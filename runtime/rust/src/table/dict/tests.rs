@@ -40,6 +40,28 @@ fn absent_invalidation_preserves_the_last_generation() {
     assert_ne!(d.table.slots[at].word.state & RETIRED, 0);
 }
 
+/// END-10, END-11. Restoring membership after a completed removal
+/// carries this walk's write barrier to the new slot.
+#[test]
+fn a_returning_key_keeps_its_write_barrier() {
+    let mut d = Dict::<i64, i64>::default();
+    // A second valid entry keeps the dictionary's delta readable (MAP-10).
+    d.evaluate(1, |out| out.replace(&[(7, 1), (8, 2)])).unwrap();
+    let old = d.id(&7).unwrap();
+    d.evaluate(2, |out| out.remove(&7));
+    d.evaluate(2, |out| {
+        out.invalidate_entry(7);
+        out.enter(7).unwrap();
+        assert_eq!(out.set(7, 2), ERROR);
+    });
+    assert!(d.table.resolve(old).is_none());
+    assert!(d.keys(2).contains(&7));
+    assert!(d.entry(&7, 2).lost());
+    assert!(d.delta(2).unwrap().eq([Removed(&7)]));
+    d.evaluate(2, |out| out.set(7, 3)).unwrap();
+    assert!(d.delta(2).unwrap().eq([Updated(&7, &3)]));
+}
+
 /// END-10. A designation can be taken even between an add and a
 /// removal. A later invalidation must not hide the actual removal.
 #[test]

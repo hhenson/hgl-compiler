@@ -592,7 +592,7 @@ fn a_slot_that_nothing_touched_can_move() {
 /// at the same time. Each move costs the same, however many there are, and the
 /// lists name each key once. Every third key moves twice.
 #[test]
-fn a_batch_that_returns_is_followed_in_one_pass() {
+fn a_batch_that_returns_updates_both_lists_in_linear_work() {
     for keys in [8_u32, 64, 512] {
         let mut t = Table::<i64>::default();
         t.begin(1);
@@ -619,8 +619,10 @@ fn a_batch_that_returns_is_followed_in_one_pass() {
             })
             .collect();
         assert_eq!(t.finish().keys, keys);
-        // Once in the cycle's list and twice in that of the walk.
-        assert_eq!(crate::trial::counts().touches, 3 * keys as usize);
+        // A search, a cycle replacement and a finish per key. A second
+        // move replaces the slot in both lists.
+        let visits = 3 * keys + 2 * keys.div_ceil(3);
+        assert_eq!(crate::trial::counts().touches, visits as usize);
         assert_eq!(t.net(2), Net::default());
         assert_eq!(t.touched_at(2), there);
         assert_eq!(t.latest(2), there);
@@ -633,6 +635,93 @@ fn a_batch_that_returns_is_followed_in_one_pass() {
         there.sort_unstable();
         assert!(there.into_iter().eq(0..t.slots()));
     }
+}
+
+fn live_members(keys: u32) -> Table<i64> {
+    let mut t = Table::default();
+    t.begin(1);
+    for key in 0..keys {
+        let at = t.reserve(key.into());
+        t.join(at);
+        t.written(at).unwrap();
+    }
+    t.finish();
+    t
+}
+
+/// Remove all members, then count visits while they return in reverse
+/// order, one per walk. Each walk and the whole cycle have their own delta.
+fn visits_on_return(t: &mut Table<i64>, keys: u32) -> usize {
+    t.begin(2);
+    for at in 0..keys {
+        t.leave(at);
+    }
+    t.finish();
+    if !t.again {
+        // G2. A first removal walk has no need for a position index.
+        assert_eq!(t.later.visits.capacity(), 0);
+    }
+
+    crate::trial::counts();
+    let mut current = vec![0; keys as usize];
+    for old in (0..keys).rev() {
+        t.begin(2);
+        let at = t.renew(old);
+        t.join(at);
+        t.written(at).unwrap();
+        current[old as usize] = at;
+        assert_eq!(
+            t.finish(),
+            Net {
+                keys: 1,
+                entries: 1
+            }
+        );
+        assert_eq!(t.latest(2), &[at]);
+        assert_eq!(t.touched_at(2)[old as usize], at);
+        assert_eq!(t.net(2).keys, old);
+        assert_eq!(t.net(2).entries, keys);
+        assert_eq!(*t.key(old), i64::from(old));
+        assert!(!t.held(old));
+    }
+    let visits = crate::trial::counts().touches;
+    assert_eq!(t.touched_at(2), current);
+    for (key, at) in current.into_iter().enumerate() {
+        assert_eq!(t.find(&(key as i64)), Some(at));
+    }
+    visits
+}
+
+/// END-10, TIME-7. One search, replacement and finish per key, plus
+/// clearing the previous return on every walk after the first.
+#[test]
+fn separate_returns_share_one_search() {
+    for keys in [8_u32, 64, 512] {
+        let mut t = live_members(keys);
+        assert_eq!(visits_on_return(&mut t, keys), 4 * keys as usize - 1);
+        t.begin(3);
+        assert!(t.touched_at(3).is_empty());
+        assert!(t.latest(3).is_empty());
+    }
+}
+
+/// TIME-7, END-10. An ordinary batch needs no position index. If the
+/// removals come on a later walk, the first return also clears that walk.
+#[test]
+fn later_removals_share_one_search_across_returns() {
+    let keys = 64_u32;
+    let mut t = live_members(keys);
+    t.begin(2);
+    for at in 0..keys {
+        t.written(at).unwrap();
+    }
+    t.finish();
+    assert_eq!(t.later.visits.capacity(), 0);
+
+    assert_eq!(visits_on_return(&mut t, keys), 5 * keys as usize - 1);
+    t.begin(3);
+    assert!(t.later.visits.is_empty());
+    assert_eq!(t.later.indexed, 0);
 }
 
 /// END-10. A kept slot after its last generation has no other member. The new one
