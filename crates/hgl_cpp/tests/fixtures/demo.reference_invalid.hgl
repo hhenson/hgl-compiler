@@ -1,0 +1,40 @@
+module demo.reference_invalid
+
+# TIME-10, END-4: a move to an endpoint without a value wakes its active
+# reader once, invalid and unmodified; it wakes again when that endpoint ticks.
+fn observe(input: i64) -> i64 {
+    when valid([]) {
+        if valid(input) { return input }
+        if modified(input) { return -2 }
+        return -1
+    }
+}
+
+fn pick(flag: bool, ref low: i64, ref high: i64) -> ref i64 {
+    when modified(flag) {
+        if flag { return high }
+        return low
+    }
+}
+
+fn selector(flag: bool, low: i64, high: i64) -> i64 => observe(pick(flag, low, high))
+fn position(values: list<i64>) -> i64 => observe(values[0])
+fn entry(key: str, values: dict<str, i64>) -> i64 => observe(values[key])
+fn nested(outer: str, key: i64, values: dict<str, dict<i64, i64>>) -> i64 =>
+    observe(values[outer][key])
+
+test selector_moves_to_invalid {
+    assert eval selector(flag: [false, true, _, _], low: [7, _, _, _], high: [_, _, _, 9]) == [7, -1, _, 9]
+}
+
+test growing_list_position_becomes_invalid {
+    assert eval position(values: [[7], [], _, [9]]) == [7, -1, _, 9]
+}
+
+test dictionary_key_moves_to_invalid {
+    assert eval entry(key: ["a", "b", _, _], values: [["a": 7], _, _, ["a": 7, "b": 9]]) == [7, -1, _, 9]
+}
+
+test nested_dictionary_key_moves_to_invalid {
+    assert eval nested(outer: ["o", _, _, _], key: [1, 2, _, _], values: [["o": [1: 7]], _, _, ["o": [1: 7, 2: 9]]]) == [7, -1, _, 9]
+}

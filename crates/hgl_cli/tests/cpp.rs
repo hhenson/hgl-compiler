@@ -1498,6 +1498,35 @@ fn reference_designations_run_on_the_sdk() {
     );
 }
 
+/// A reference reader sees one invalid, unmodified wake and recovery for
+/// a selector, growing-list position, dictionary key and nested key
+/// (TIME-10, END-4).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn reference_invalid_targets_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("reference-invalid");
+    let file = write(
+        &root,
+        "src/demo.reference_invalid.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.reference_invalid.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// The timing of nodes and sources on the SDK (`demo.timing`): nodes woken
 /// by a scheduler or an alarm, alone or with an input's tick, `scheduled()`
 /// and `modified([])` read as values, a wake dropped and one that fails,
