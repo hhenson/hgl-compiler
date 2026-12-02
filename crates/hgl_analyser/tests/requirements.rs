@@ -3067,6 +3067,61 @@ fn a_requirement_past_the_bound_is_judged_for_each_instance() {
     assert_eq!(held.summary(), NONE, "{}", held.report);
 }
 
+/// GEN-3, GEN-13 and GEN-17: the instances a test's written type makes
+/// are judged as a function's are, `let held: Outer<i64>? = null`; and a
+/// struct applied with a reflected pack member, `Only<Ps[key]>?`, is
+/// judged with the pack a call gives, `Only<i64>` for `subject(item:
+/// i64)`. Each reports the bound, and holds where another candidate
+/// answers `text(i64)`.
+#[test]
+fn a_requirement_past_the_bound_is_judged_in_tests_and_packs() {
+    let shape = concat!(
+        "struct Outer<T> {\n",
+        "    x: T\n",
+        "    held: Only<T>?\n",
+        "}\n",
+        "test local {\n",
+        "    let held: Outer<i64>? = null\n",
+        "    assert held == null\n",
+        "}\n",
+        "const key: str = \"item\"\n",
+        "const fn subject(item: i64) -> i64 => item\n",
+        "const fn relay<...Ps>(f: const fn(...{Ps}) -> i64, held: Only<Ps[key]>?) -> i64 => 1\n",
+        "const fn relayed() -> i64 => relay(subject, null)\n",
+    );
+    let past = module(&format!(
+        "{GROWING}struct Only<T> requires text(T) -> str {{ v: T }}\n{shape}"
+    ));
+    assert_eq!(
+        past.summary(),
+        [
+            "m.hgl:10:15 type/generic.instance_limit GEN-13",
+            "m.hgl:16:30 type/generic.instance_limit GEN-13",
+        ],
+        "{}",
+        past.report
+    );
+    let held = module(&format!(
+        "{GROWING}impl const fn text(value: i64) -> str => \"i64\"\n\
+         struct Only<T> requires text(T) -> str {{ v: T }}\n{shape}"
+    ));
+    assert_eq!(held.summary(), NONE, "{}", held.report);
+    // GEN-3: a `requires` that does not hold for the instance is unmet
+    // there too, the bound aside.
+    let unmet = module(&format!(
+        "{GROWING}struct Only<T> requires T == str {{ v: T }}\n{shape}"
+    ));
+    assert_eq!(
+        unmet.summary(),
+        [
+            "m.hgl:10:15 constraint/requires.unmet GEN-3",
+            "m.hgl:16:30 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        unmet.report
+    );
+}
+
 /// GEN-7 and GEN-13: a generic body whose stated membership admits a
 /// member that the bound leaves untold reports the bound, as a call that
 /// gives the member itself does, and not that the `requires` is unmet.

@@ -3362,6 +3362,9 @@ pub(super) fn instances_hold(
                 if call.required.is_some()
                     || needs_instance
                     || passes_on(&call.generics, &declared)
+                    // GEN-17: `Only<Ps[key]>` is told with the pack an
+                    // instance is given.
+                    || reflects(&call.generics, &declared)
                     || call
                         .type_packs
                         .iter()
@@ -3391,6 +3394,20 @@ pub(super) fn instances_hold(
             .chain(&module.store_body)
         {
             made_in(program, body, &mut given);
+        }
+        // A struct a type written in a test applies, a local's
+        // `Outer<i64>?` among them, as one written in a declaration is.
+        for test in &module.tests {
+            let span = test.syntax.span();
+            let file = module.files[test.file].file;
+            for written in &module.written {
+                if written.at.file == file
+                    && written.at.span.start >= span.start
+                    && written.at.span.end <= span.end
+                {
+                    applied_in(&written.ty, written.at, &mut given);
+                }
+            }
         }
         if let Some(run) = &module.run_body {
             made_by(program, &run.call, &mut given);
@@ -3819,7 +3836,22 @@ pub(super) fn instances_hold(
                         let generics: Vec<Argument> = call
                             .generics
                             .iter()
-                            .map(|argument| given_in(program, argument, &map, &declared))
+                            .map(|argument| match argument {
+                                // GEN-17: `Only<Ps[key]>` with the pack this
+                                // instance is given, `Only<i64>`.
+                                Argument::Type(ty)
+                                    if ty.any_part(
+                                        &|part| matches!(part, Type::PackMember { .. }),
+                                        &|_| false,
+                                    ) =>
+                                {
+                                    enclosing_packs.project(ty, &map).map_or_else(
+                                        |_| given_in(program, argument, &map, &declared),
+                                        |ty| Argument::Type(placed(ty, &declared)),
+                                    )
+                                }
+                                _ => given_in(program, argument, &map, &declared),
+                            })
                             .collect();
                         // ERR-9: "Failure during argument evaluation
                         // precedes later admission checks."
