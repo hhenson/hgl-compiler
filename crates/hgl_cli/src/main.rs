@@ -50,6 +50,7 @@ mod test_paths;
 
 use std::collections::HashMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -582,27 +583,68 @@ fn discover_sources(
             add(root.clone(), &mut found);
             continue;
         }
-        let mut contains_source = false;
-        // `follow_links` enters linked directories; the walker reports a
-        // link that leads back into its own path and does not follow it.
-        for entry in WalkDir::new(root).follow_links(true).sort_by_file_name() {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    eprintln!("hgl: cannot read {}: {error}", root.display());
-                    return Err(ExitCode::from(EXIT_FAILED));
-                }
-            };
-            let is_source = entry.file_type().is_file()
-                && entry.path().extension().is_some_and(|found| found == "hgl");
-            if is_source {
-                contains_source = true;
-                add(entry.into_path(), &mut found);
-            }
-        }
+        let contains_source =
+            walk_sources(root, |path| add(path, &mut found)).map_err(|error| {
+                eprintln!("hgl: cannot read {}: {error}", root.display());
+                ExitCode::from(EXIT_FAILED)
+            })?;
         if !contains_source {
             eprintln!("hgl: no .hgl file under {}", root.display());
             return Err(ExitCode::from(EXIT_FAILED));
+        }
+    }
+    Ok(found)
+}
+
+/// Visit sources in name order, keeping the written path even through a link.
+/// Each walker handles ordinary directories. A linked directory gets its own
+/// walker so loop detection never needs to open a directory above a root.
+fn walk_sources(root: &Path, mut visit: impl FnMut(PathBuf)) -> io::Result<bool> {
+    let entries = |dir: &Path| {
+        WalkDir::new(dir)
+            .min_depth(1)
+            .sort_by_file_name()
+            .into_iter()
+    };
+    let mut walks = vec![(root.canonicalize()?, entries(root))];
+    let mut found = false;
+    while let Some((_, walk)) = walks.last_mut() {
+        let Some(entry) = walk.next() else {
+            walks.pop();
+            continue;
+        };
+        let entry = entry?;
+        let mut kind = entry.file_type();
+        let path = entry.into_path();
+        if kind.is_symlink() {
+            kind = fs::metadata(&path)
+                .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", path.display())))?
+                .file_type();
+            if kind.is_dir() {
+                let target = path.canonicalize()?;
+                let parent = path
+                    .parent()
+                    .expect("a non-root entry has a parent")
+                    .canonicalize()?;
+                // The active route includes the source parent of each link crossed.
+                // A sibling alias remains eligible after its walker has finished.
+                if parent.starts_with(&target)
+                    || walks
+                        .iter()
+                        .any(|(ancestor, _)| ancestor.starts_with(&target))
+                {
+                    return Err(io::Error::other(format!(
+                        "File system loop found: {} points to an ancestor {}",
+                        path.display(),
+                        target.display()
+                    )));
+                }
+                walks.push((parent, entries(&path)));
+            }
+        }
+        if kind.is_file() && path.extension().is_some_and(|ext| ext == "hgl") {
+            found = true;
+            visit(path);
         }
     }
     Ok(found)
