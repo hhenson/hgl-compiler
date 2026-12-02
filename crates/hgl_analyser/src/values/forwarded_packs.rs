@@ -1008,7 +1008,7 @@ impl<'a> Typer<'a> {
 }
 
 /// An integer position or a name read from the pass in which it is bound.
-fn pack_key_argument(key: &PackKey) -> Option<Argument> {
+pub(super) fn pack_key_argument(key: &PackKey) -> Option<Argument> {
     let value = match key {
         PackKey::Name(name) => ConstantValue::Str(name.clone()),
         PackKey::Position(position) => ConstantValue::Int(i64::try_from(*position).ok()?),

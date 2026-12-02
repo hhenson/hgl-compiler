@@ -1,0 +1,385 @@
+//! Literals a dependent argument pack captures take the type the
+//! candidate's `requires` admits for them (EXPR-9, MAP-2, GEN-17).
+
+mod common;
+
+use common::check;
+
+const CALLBACKS: &str = r#"module m
+fn add_bonus(member: i64, catalog: dict<str, i64>) -> i64 => member + 1
+fn add_two(member: i64, bonus: i64) -> i64 => member + bonus
+"#;
+
+fn accepts(body: &str) {
+    let checked = check(&[("m.hgl", &format!("{CALLBACKS}{body}"))]);
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+fn rejects(body: &str, code: &str) {
+    let checked = check(&[("m.hgl", &format!("{CALLBACKS}{body}"))]);
+    assert!(
+        checked.findings.iter().any(|finding| finding.code == code),
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn an_inline_dictionary_is_given_whole_to_a_dictionary_parameter() {
+    // MAP-2: an argument of its parameter's type is given whole. EXPR-9:
+    // the place, `catalog: dict<str, i64>`, makes the pairs a dictionary,
+    // as the typed binding does.
+    accepts(
+        r#"fn inline_catalog(items: dict<str, i64>) -> dict<str, i64> =>
+    map(add_bonus, items, ["bonus": 5])
+fn named_catalog(items: dict<str, i64>) -> dict<str, i64> =>
+    map(add_bonus, items, catalog: ["bonus": 5])
+fn typed_catalog(items: dict<str, i64>) -> dict<str, i64> {
+    let catalog: dict<str, i64> = ["bonus": 5]
+    return map(add_bonus, items, catalog)
+}
+fn unplaced(items: dict<str, i64>) -> dict<str, i64> {
+    let out = map(add_bonus, items, ["bonus": 5])
+    return out
+}
+"#,
+    );
+}
+
+#[test]
+fn an_inline_dictionary_is_whole_in_the_forms_by_position() {
+    // MAP-1, MAP-2: the native unsized candidate and the HGL candidate
+    // over lists of a fixed size take it whole as well.
+    accepts(
+        r#"fn growing(items: list<i64>) -> list<i64> =>
+    map(add_bonus, items, ["bonus": 5])
+fn fixed(items: list<i64, 2>) -> list<i64, 2> =>
+    map(add_bonus, items, ["bonus": 5])
+"#,
+    );
+}
+
+#[test]
+fn an_inline_dictionary_of_members_is_split() {
+    // MAP-2: a `dict<K, P>` for a parameter of type `P` is split.
+    accepts(
+        r#"fn split(bonus: i64) -> dict<str, i64> =>
+    map(add_two, ["a": 1, "b": 2], bonus)
+"#,
+    );
+}
+
+#[test]
+fn a_literal_that_is_no_admitted_type_has_no_candidate() {
+    // MAP-2, GEN-5: neither `dict<str, i64>` nor `dict<K, dict<str, i64>>`.
+    rejects(
+        r#"fn neither(items: dict<str, i64>) -> dict<str, i64> =>
+    map(add_bonus, items, [1, 2])
+"#,
+        "operator/operator.no_candidate",
+    );
+    rejects(
+        r#"fn wrong_value(items: dict<str, i64>) -> dict<str, i64> =>
+    map(add_bonus, items, ["bonus": "five"])
+"#,
+        "operator/operator.no_candidate",
+    );
+    // MAP-1: a positional split and a keyed result.
+    rejects(
+        r#"fn mixed(items: list<i64>) -> dict<str, i64> =>
+    map(add_bonus, items, ["bonus": 5])
+"#,
+        "operator/operator.no_candidate",
+    );
+}
+
+/// A source with `fn id(a: i64) -> i64` and the operator `name` over a
+/// callback and its dependent pack, with one candidate for each condition.
+fn picking(name: &str, conditions: &[&str], call: &str) -> String {
+    let mut source = format!(
+        "module m\nfn id(a: i64) -> i64 => a\n\
+         operator {name}<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n"
+    );
+    for (value, condition) in conditions.iter().enumerate() {
+        source.push_str(&format!(
+            "impl fn {name}<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n    \
+             requires {condition} => {value}\n"
+        ));
+    }
+    source.push_str(call);
+    source
+}
+
+fn codes(source: &str) -> Vec<String> {
+    let checked = check(&[("m.hgl", source)]);
+    checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.clone())
+        .collect()
+}
+
+#[test]
+fn a_list_reading_outranks_a_set_a_requirement_supplies() {
+    // GEN-5: the list reading wins in either declaration order, and the
+    // call warns that a set reading also fits.
+    let list = "each k in arg_keys(As) { As[k] in {list<i64>} }";
+    let set = "each k in arg_keys(As) { As[k] in {set<i64>} }";
+    for conditions in [[list, set], [set, list]] {
+        let source = picking("pick", &conditions, "fn ranked() -> i64 => pick(id, [3])\n");
+        assert_eq!(
+            codes(&source),
+            ["warning/operator.sequence_reading"],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_membership_holds_only_of_the_keys_its_quantifier_visits() {
+    // GEN-10: `each k in arg_keys(Os)` over an empty `Os` visits no key,
+    // so it says nothing of `As`'s members.
+    accepts(
+        r#"fn id(a: i64) -> i64 => a
+fn zero() -> i64 => 0
+operator both<R, S, ...Os, ...Ps, ...As>(
+    g: fn(...{Os}) -> S, f: fn(...{Ps}) -> R, args: ...{As for f},
+) -> i64
+impl fn both<R, S, ...Os, ...Ps, ...As>(
+    g: fn(...{Os}) -> S, f: fn(...{Ps}) -> R, args: ...{As for f},
+) -> i64
+    requires each k in arg_keys(Os) { As[k] in {dict<str, i64>} }
+          && each k in arg_keys(As) { As[k] == list<tuple<str, i64>> } => 1
+fn visited() -> i64 => both(zero, id, ["a": 3])
+"#,
+    );
+}
+
+#[test]
+fn conjoined_memberships_admit_only_their_common_types() {
+    // GEN-15: each conjunct holds, so only `dict<str, i64>` is admitted.
+    let source = picking(
+        "meet",
+        &[
+            "each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>, 1>} } \
+           && each k in arg_keys(As) { As[k] in {dict<str, i64>} }",
+        ],
+        "fn intersected() -> i64 => meet(id, [\"a\": 3])\n",
+    );
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+}
+
+#[test]
+fn a_literal_one_candidate_admits_as_two_types_is_ambiguous() {
+    // EXPR-9: `["a": 3]` is a value of both types the membership states.
+    // GEN-3 only proposes how one candidate's alternatives rank, so the
+    // call has no one reading. Each typed binding selects one.
+    let condition = "each k in arg_keys(As) { As[k] in {dict<str, i64>, dict<str, i64?>} }";
+    let typed = picking(
+        "either",
+        &[condition],
+        "fn plain() -> i64 {\n    let d: dict<str, i64> = [\"a\": 3]\n    return either(id, d)\n}\n\
+         fn nullable() -> i64 {\n    let d: dict<str, i64?> = [\"a\": 3]\n    return either(id, d)\n}\n",
+    );
+    assert_eq!(codes(&typed), Vec::<String>::new(), "{typed}");
+    let inline = picking(
+        "either",
+        &[condition],
+        "fn inline() -> i64 => either(id, [\"a\": 3])\n",
+    );
+    assert_eq!(codes(&inline), ["operator/operator.ambiguous"], "{inline}");
+    // A reading with which the rest of the condition fails is no reading.
+    let settled = picking(
+        "settled",
+        &[&format!(
+            "{condition} && any k in arg_keys(As) {{ As[k] == dict<str, i64?> }}"
+        )],
+        "fn inline() -> i64 => settled(id, [\"a\": 3])\n",
+    );
+    assert_eq!(codes(&settled), Vec::<String>::new(), "{settled}");
+}
+
+#[test]
+fn a_membership_holds_of_a_key_another_pack_visits() {
+    // GEN-10, GEN-17: `arg_keys(Ps)` visits `a`, which `As` has too, so
+    // the set says what `As[a]` may be; the literal is read as it.
+    let condition = "each k in arg_keys(Ps) { As[k] in {dict<str, i64>} }";
+    let source = picking(
+        "pick",
+        &[condition],
+        "fn inline() -> i64 => pick(id, [\"x\": 3])\n\
+         fn typed() -> i64 {\n    let d: dict<str, i64> = [\"x\": 3]\n    return pick(id, d)\n}\n",
+    );
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+}
+
+#[test]
+fn literals_are_read_together_whatever_their_order() {
+    // GEN-3, GEN-15: the equality fixes both members to `dict<str, i64?>`.
+    // Each literal's reading is judged with the others', so the order of
+    // the named arguments does not change the verdict.
+    let source = "module m\nfn id(a: i64, b: str) -> i64 => a\n\
+         operator duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n\
+         impl fn duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
+         requires each k in arg_keys(As) { As[k] in {dict<str, Ps[k]>, dict<str, i64?>} }\n          \
+         && each k in arg_keys(As) { As[k] == dict<str, i64?> } => 1\n\
+         fn forward() -> i64 => duo(id, a: [\"x\": 3], b: [\"y\": 4])\n\
+         fn backward() -> i64 => duo(id, b: [\"y\": 4], a: [\"x\": 3])\n";
+    assert_eq!(codes(source), Vec::<String>::new(), "{source}");
+}
+
+#[test]
+fn a_member_named_by_a_sibling_is_read_first() {
+    // GEN-17: `b` may be a `dict<str, As[anchor]>`, which is known once
+    // `a`, the anchor, is read as the one type it fits. `dict<str, As[a]>`
+    // names `a` itself and is no type `a` can be. In either order.
+    let source = "module m\nconst anchor: str = \"a\"\n\
+         fn id(a: i64, b: str) -> i64 => a\n\
+         operator duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n\
+         impl fn duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
+         requires each k in arg_keys(As) { As[k] in {dict<str, Ps[k]>, dict<str, As[anchor]>} } => 1\n\
+         fn forward() -> i64 => duo(id, a: [\"x\": 3], b: [\"y\": [\"x\": 4]])\n\
+         fn backward() -> i64 => duo(id, b: [\"y\": [\"x\": 4]], a: [\"x\": 3])\n";
+    assert_eq!(codes(source), Vec::<String>::new(), "{source}");
+}
+
+/// `count` literals `["x": 3]`, one for each `i64` parameter of the
+/// callback, given to the sole candidate of `many` under `condition`.
+fn many_literals(count: usize, condition: &str) -> String {
+    let names: Vec<_> = (0..count).map(|index| format!("p{index}")).collect();
+    let parameters: Vec<_> = names.iter().map(|name| format!("{name}: i64")).collect();
+    let arguments: Vec<_> = names
+        .iter()
+        .map(|name| format!("{name}: [\"x\": 3]"))
+        .collect();
+    format!(
+        "module m\nfn wide({}) -> i64 => p0\n\
+         operator many<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n\
+         impl fn many<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n    \
+         requires {condition} => 1\n\
+         fn call() -> i64 => many(wide, {})\n",
+        parameters.join(", "),
+        arguments.join(", "),
+    )
+}
+
+#[test]
+fn many_literals_keep_an_ambiguous_verdict() {
+    // GEN-3, EXPR-9: each literal is a dictionary or a list of pairs, and
+    // nothing ranks them, however many there are.
+    let condition = "each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>>} }";
+    for count in [8, 9, 12] {
+        let source = many_literals(count, condition);
+        assert_eq!(codes(&source), ["operator/operator.ambiguous"], "{source}");
+    }
+}
+
+#[test]
+fn many_literals_keep_a_unique_reading() {
+    // GEN-15: the equality leaves each literal one reading, however many
+    // literals there are.
+    let condition = "each k in arg_keys(As) { As[k] in {dict<str, i64>, dict<str, i64?>} } \
+                     && each k in arg_keys(As) { As[k] == dict<str, i64> }";
+    for count in [8, 9, 12] {
+        let source = many_literals(count, condition);
+        assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    }
+}
+
+#[test]
+fn members_that_name_each_other_take_their_known_types() {
+    // GEN-17: each literal may be a `dict<str, Ps[k]>`, known at once, or
+    // a dictionary of its sibling's type, which waits on the sibling. One
+    // of them takes its known type first, in either order, as typed
+    // bindings do.
+    let declarations = "module m\nconst left: str = \"a\"\nconst right: str = \"b\"\n\
+         fn id(a: i64, b: i64) -> i64 => a\n\
+         operator duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n\
+         impl fn duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
+         requires each k in arg_keys(As) \
+         { As[k] in {dict<str, Ps[k]>, dict<str, As[left]>, dict<str, As[right]>} } => 1\n";
+    for call in [
+        "fn forward() -> i64 => duo(id, a: [\"x\": 3], b: [\"y\": 4])\n",
+        "fn backward() -> i64 => duo(id, b: [\"y\": 4], a: [\"x\": 3])\n",
+        "fn typed() -> i64 {\n    let a: dict<str, i64> = [\"x\": 3]\n    \
+         let b: dict<str, i64> = [\"y\": 4]\n    return duo(id, a: a, b: b)\n}\n",
+    ] {
+        let source = format!("{declarations}{call}");
+        assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    }
+}
+
+#[test]
+fn a_set_holding_the_member_itself_constrains_nothing() {
+    // GEN-3: `As[k] in {As[k], ...}` holds of every type, so the literal
+    // keeps its own reading, the list of pairs the equality asks for.
+    let source = picking(
+        "solo",
+        &[
+            "each k in arg_keys(As) { As[k] in {As[k], dict<str, i64>} } \
+           && each k in arg_keys(As) { As[k] == list<tuple<str, i64>> }",
+        ],
+        "fn bare_self() -> i64 => solo(id, a: [\"x\": 3])\n",
+    );
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+}
+
+#[test]
+fn a_later_known_conjunct_reads_members_that_name_each_other() {
+    // GEN-15: both members are one type, which only the last conjunct
+    // knows. Its type is a choice although earlier sets still wait, in
+    // either argument order.
+    let declarations = "module m\nconst left: str = \"a\"\nconst right: str = \"b\"\n\
+         fn id(a: i64, b: i64) -> i64 => a\n\
+         operator duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n\
+         impl fn duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
+         requires each k in arg_keys(As) { As[k] in {As[left]} }\n          \
+         && each k in arg_keys(As) { As[k] in {As[right]} }\n          \
+         && each k in arg_keys(As) { As[k] in {dict<str, i64>} } => 1\n";
+    for call in [
+        "fn forward() -> i64 => duo(id, a: [\"x\": 3], b: [\"y\": 4])\n",
+        "fn backward() -> i64 => duo(id, b: [\"y\": 4], a: [\"x\": 3])\n",
+    ] {
+        let source = format!("{declarations}{call}");
+        assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    }
+}
+
+#[test]
+fn literals_waiting_on_siblings_are_read_once_each() {
+    // EXPR-9: `[3]` is no dictionary, so it does not wait on the
+    // dictionaries of its siblings. It is a list, but no list of the
+    // lists its siblings are read as, and each such type is tried once.
+    // Each is the list, however many, in either argument order.
+    let shapes: [fn(usize) -> String; 2] = [
+        |index| format!("dict<str, As[k{index}]>"),
+        |index| format!("list<As[k{index}]>"),
+    ];
+    for shape in shapes {
+        for count in [6, 9, 10] {
+            let names: Vec<_> = (0..count).map(|index| format!("p{index}")).collect();
+            let constants: String = names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| format!("const k{index}: str = \"{name}\"\n"))
+                .collect();
+            let parameters: Vec<_> = names.iter().map(|name| format!("{name}: i64")).collect();
+            let alternatives: Vec<_> = (0..count).map(shape).collect();
+            let mut arguments: Vec<_> = names.iter().map(|name| format!("{name}: [3]")).collect();
+            for _ in 0..2 {
+                let source = format!(
+                    "module m\n{constants}fn wide({}) -> i64 => p0\n\
+                     operator chain<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n\
+                     impl fn chain<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n    \
+                     requires each k in arg_keys(As) {{ As[k] in {{list<i64>, {}}} }} => 1\n\
+                     fn call() -> i64 => chain(wide, {})\n",
+                    parameters.join(", "),
+                    alternatives.join(", "),
+                    arguments.join(", "),
+                );
+                assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+                arguments.reverse();
+            }
+        }
+    }
+}

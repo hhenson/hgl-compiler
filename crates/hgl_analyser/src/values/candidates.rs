@@ -184,7 +184,7 @@ impl<'a> Typer<'a> {
         template_role: Option<Role>,
         pending_default: Option<&ReflectedCall>,
     ) -> Selection<'a> {
-        if sequence_readings::may_compete(candidates, given, wanted)
+        if sequence_readings::may_compete(self.program, candidates, given, wanted)
             && let Some(selection) = self.sequence_candidates(
                 operator,
                 candidates,
@@ -730,6 +730,7 @@ impl<'a> Typer<'a> {
                     continue;
                 };
                 let mut callbacks = Vec::new();
+                let mut ambiguous_literal = None;
                 if reflects(declared_in, signature) {
                     let slots: Vec<_> = bound.iter().map(|place| place.parameter()).collect();
                     let Ok(resolved) =
@@ -743,6 +744,13 @@ impl<'a> Typer<'a> {
                         type_packs.push(pack);
                     }
                     type_packs.sort_by_key(|pack| pack.parameter);
+                    ambiguous_literal = self.fit_pack_literals(
+                        (module, declaration, candidate, signature),
+                        &generics,
+                        &mut type_packs,
+                        (given, &bound),
+                        widening,
+                    );
                     let types = PackTypes::new(&signature.generics, &type_packs);
                     let map: Vec<_> = signature
                         .generics
@@ -892,6 +900,7 @@ impl<'a> Typer<'a> {
                     sequence_warnings: Vec::new(),
                     valued_anonymous_parameters,
                     ambiguous_reads: false,
+                    ambiguous_literal,
                     nullable_result_fallback,
                     selecting: None,
                 };
@@ -922,6 +931,331 @@ impl<'a> Typer<'a> {
             }
         }
         admitted
+    }
+
+    /// EXPR-9, GEN-17: a literal captured by a type pack is read as the
+    /// one type the candidate's `requires` admits for its member that it
+    /// is a value of. Until then the pack holds the literal's own reading,
+    /// a list. So `map(add_bonus, items, ["bonus": 5])`, for a parameter
+    /// `catalog: dict<str, i64>`, gives the literal whole as that
+    /// dictionary (MAP-2), where `As[arg] in {Ps[arg], dict<K, Ps[arg]>}`.
+    /// A type admitted is one in every conjoined set that holds of the
+    /// member's key (GEN-10, GEN-15).
+    ///
+    /// The literals are read together, by a search over their readings:
+    /// a set may name another member, `dict<str, As[anchor]>`, whose
+    /// literal must be read first, so a literal is read once nothing its
+    /// sets name is still unread, whatever the order of the arguments.
+    /// A partial reading with which the `requires` already fails is not
+    /// followed (GEN-3). The search stops at the second complete reading
+    /// that holds: nothing here ranks one candidate's readings (GEN-3 only
+    /// proposes how), so a literal they differ at and its two types are
+    /// returned, and the call is ambiguous. A literal whose sets stay
+    /// unknown keeps its own reading. Each reading judged spends the
+    /// construct's allowance; where that is spent it is reported (local
+    /// `reading.limit`) and the literals keep their own readings.
+    fn fit_pack_literals(
+        &mut self,
+        (module, declaration, candidate, signature): (usize, usize, &Declaration, &Signature),
+        generics: &[Argument],
+        type_packs: &mut [hir::TypePackArgument],
+        (given, bound): (&[Given], &[Place]),
+        widening: bool,
+    ) -> Option<(Location, Vec<Type>)> {
+        let literal = |argument: &Given| argument.by_place && argument.explicit.is_none();
+        if !given.iter().any(literal) {
+            return None;
+        }
+        let sets = super::requirements::each_member_sets(self.program, module, candidate);
+        if sets.is_empty() {
+            return None;
+        }
+        let mut literals = Vec::new();
+        for (position, (argument, &place)) in given.iter().zip(bound).enumerate() {
+            let Place::Pack(index, entry) = place else {
+                continue;
+            };
+            if !literal(argument) {
+                continue;
+            }
+            let Some(generic) = type_pack(&signature.parameters[index], &signature.generics) else {
+                continue;
+            };
+            if let Some(slot) = type_packs
+                .iter()
+                .position(|pack| pack.parameter == generic)
+                .filter(|&pack| entry < type_packs[pack].types.len())
+            {
+                literals.push(PackLiteral {
+                    slot,
+                    entry,
+                    generic,
+                    position,
+                });
+            }
+        }
+        if literals.is_empty() {
+            return None;
+        }
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(generics)
+            .collect();
+        let own: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .collect();
+        let own_readings: Vec<_> = literals
+            .iter()
+            .map(|literal| type_packs[literal.slot].types[literal.entry].clone())
+            .collect();
+        let search = PackLiteralSearch {
+            module,
+            declaration,
+            signature,
+            generics,
+            sets: &sets,
+            map: &map,
+            own: &own,
+            literals: &literals,
+            given,
+            own_readings: &own_readings,
+            widening,
+        };
+        // An unread literal has no type: a set that names it is unknown.
+        for literal in &literals {
+            type_packs[literal.slot].types[literal.entry] = Type::Unknown;
+        }
+        let mut found = Found::default();
+        let mut unread: Vec<usize> = (0..literals.len()).collect();
+        let mut reading = own_readings.clone();
+        self.search_pack_literals(
+            &search,
+            type_packs,
+            (&mut unread, &mut reading),
+            false,
+            &mut found,
+        );
+        let chosen = match found.readings.first() {
+            Some(first) if !found.spent => first,
+            _ => &own_readings,
+        };
+        for (literal, ty) in literals.iter().zip(chosen) {
+            type_packs[literal.slot].types[literal.entry] = ty.clone();
+        }
+        let [first, second] = found.readings.as_slice() else {
+            return None;
+        };
+        (0..literals.len())
+            .find(|&index| first[index] != second[index])
+            .map(|index| {
+                (
+                    given[literals[index].position].value.at,
+                    vec![first[index].clone(), second[index].clone()],
+                )
+            })
+    }
+
+    /// One step of [`Typer::fit_pack_literals`]. A literal no set
+    /// constrains keeps its own reading. Otherwise the first literal whose
+    /// types are all known is read each way it may be. Where every unread
+    /// literal waits on another, each is tried in turn with the types it
+    /// already has: a cycle of members that only name one another has no
+    /// finite reading, so some member of it takes a known type. `branched`
+    /// is whether a choice has been made: only then is the `requires`
+    /// judged here.
+    fn search_pack_literals(
+        &mut self,
+        search: &PackLiteralSearch<'_>,
+        type_packs: &mut [hir::TypePackArgument],
+        (unread, reading): (&mut Vec<usize>, &mut Vec<Type>),
+        branched: bool,
+        found: &mut Found,
+    ) {
+        if found.readings.len() > 1 || found.spent {
+            return;
+        }
+        // Members read in another order can reach a partial reading the
+        // search has already followed: it is not followed again.
+        let partial: Vec<_> = reading
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| (!unread.contains(&index)).then_some(ty))
+            .collect();
+        if !found.visited.insert(format!("{partial:?}")) {
+            return;
+        }
+        if unread.is_empty() {
+            if (!branched || self.reading_holds(search, type_packs, found))
+                && !found.readings.contains(reading)
+            {
+                found.readings.push(reading.clone());
+            }
+            return;
+        }
+        let mut free = Vec::new();
+        let mut known = None;
+        let mut waiting = Vec::new();
+        for &index in unread.iter() {
+            match self.pack_literal_types(search, type_packs, (index, unread), found) {
+                LiteralTypes::Free => free.push(index),
+                LiteralTypes::Known(types) => {
+                    known.get_or_insert((index, types));
+                }
+                LiteralTypes::Waiting(types) => waiting.push((index, types)),
+            }
+        }
+        if !free.is_empty() {
+            unread.retain(|index| !free.contains(index));
+            for &index in &free {
+                let literal = &search.literals[index];
+                let own = &search.own_readings[index];
+                type_packs[literal.slot].types[literal.entry] = own.clone();
+                reading[index] = own.clone();
+            }
+            self.search_pack_literals(search, type_packs, (unread, reading), branched, found);
+            for &index in &free {
+                let literal = &search.literals[index];
+                type_packs[literal.slot].types[literal.entry] = Type::Unknown;
+            }
+            unread.extend(free);
+            unread.sort_unstable();
+            return;
+        }
+        let (choices, branching) = match known {
+            Some((index, types)) => {
+                let branching = types.len() > 1;
+                (vec![(index, types)], branching)
+            }
+            None => (waiting, true),
+        };
+        for (index, types) in choices {
+            let literal = &search.literals[index];
+            let at = unread.iter().position(|&other| other == index);
+            if let Some(at) = at {
+                unread.remove(at);
+            }
+            for ty in types {
+                type_packs[literal.slot].types[literal.entry] = ty.clone();
+                reading[index] = ty;
+                if branching && !self.reading_holds(search, type_packs, found) {
+                    continue;
+                }
+                self.search_pack_literals(
+                    search,
+                    type_packs,
+                    (unread, reading),
+                    branched || branching,
+                    found,
+                );
+                if found.readings.len() > 1 || found.spent {
+                    break;
+                }
+            }
+            type_packs[literal.slot].types[literal.entry] = Type::Unknown;
+            if let Some(at) = at {
+                unread.insert(at, index);
+            }
+            if found.readings.len() > 1 || found.spent {
+                break;
+            }
+        }
+    }
+
+    /// Whether the candidate's `requires` may hold with the literals read
+    /// so far, those unread being unknown (GEN-3). Each judgement spends
+    /// the construct's allowance.
+    fn reading_holds(
+        &mut self,
+        search: &PackLiteralSearch<'_>,
+        type_packs: &[hir::TypePackArgument],
+        found: &mut Found,
+    ) -> bool {
+        if !self.may_reread() {
+            found.spent = true;
+            return false;
+        }
+        self.requires_told_with_laws(
+            (search.module, search.declaration),
+            search.generics,
+            type_packs,
+            None,
+            &[],
+        )
+        .and_then(|(_, held, _)| held)
+            != Some(false)
+    }
+
+    /// The types the sets admit for one literal's member that it is a
+    /// value of (GEN-10, GEN-15, GEN-17). Each unread literal's entry is
+    /// marked while the sets are read, so that a type naming one is told
+    /// from a type not yet known. Whether the literal is a value of a type
+    /// does not depend on its siblings: each is asked once per literal.
+    fn pack_literal_types(
+        &mut self,
+        search: &PackLiteralSearch<'_>,
+        type_packs: &mut [hir::TypePackArgument],
+        (index, unread): (usize, &[usize]),
+        found: &mut Found,
+    ) -> LiteralTypes {
+        let markers: Vec<_> = unread
+            .iter()
+            .map(|&other| search.given[search.literals[other].position].value.at)
+            .collect();
+        for (&other, &at) in unread.iter().zip(&markers) {
+            let literal = &search.literals[other];
+            type_packs[literal.slot].types[literal.entry] = Type::Parameter {
+                name: String::new(),
+                at,
+            };
+        }
+        let own = search.given[search.literals[index].position].value.at;
+        let stated = stated_member_types(search, type_packs, index, own, &markers);
+        for &other in unread {
+            let literal = &search.literals[other];
+            type_packs[literal.slot].types[literal.entry] = Type::Unknown;
+        }
+        let Some(stated) = stated else {
+            return LiteralTypes::Free;
+        };
+        if stated.is_empty() {
+            return LiteralTypes::Free;
+        }
+        // GEN-15: each conjoined set holds, so the member is in all. A type
+        // any set knows is a choice where every other set holds it or still
+        // waits on another member, which may yet hold it.
+        let argument = &search.given[search.literals[index].position];
+        let mut tried: Vec<&Type> = Vec::new();
+        let mut fitting: Vec<Type> = Vec::new();
+        for choice in stated.iter().flat_map(|(set, _)| set) {
+            if tried.contains(&choice)
+                || !stated
+                    .iter()
+                    .all(|(set, waits)| *waits || set.contains(choice))
+            {
+                continue;
+            }
+            tried.push(choice);
+            let fits = match found.fits.get(&(index, format!("{choice:?}"))) {
+                Some(&fits) => fits,
+                None => {
+                    let fits = self.fits_argument_place(argument, choice, search.widening);
+                    found.fits.insert((index, format!("{choice:?}")), fits);
+                    fits
+                }
+            };
+            if fits {
+                fitting.push(choice.clone());
+            }
+        }
+        if stated.iter().any(|(_, waits)| *waits) {
+            LiteralTypes::Waiting(fitting)
+        } else {
+            LiteralTypes::Known(fitting)
+        }
     }
 
     /// ERR-15 ranks result reads before GEN-5's specificity and phase rules.
@@ -3195,6 +3529,155 @@ pub(crate) fn select_in_instance(
     changed_results
 }
 
+/// A literal a dependent pack captures, read by its candidate's sets
+/// ([`Typer::fit_pack_literals`]).
+struct PackLiteral {
+    /// Its pack's position in the candidate's type packs.
+    slot: usize,
+    /// Its entry in that pack.
+    entry: usize,
+    /// The generic parameter of its pack.
+    generic: usize,
+    /// Its position among the call's arguments.
+    position: usize,
+}
+
+/// What the search over a candidate's pack literals reads.
+struct PackLiteralSearch<'s> {
+    module: usize,
+    declaration: usize,
+    signature: &'s Signature,
+    generics: &'s [Argument],
+    sets: &'s [super::requirements::EachMemberSet],
+    map: &'s [(Location, &'s Argument)],
+    own: &'s [Location],
+    literals: &'s [PackLiteral],
+    given: &'s [Given],
+    /// Each literal's own reading, a list, in the order of `literals`.
+    own_readings: &'s [Type],
+    widening: bool,
+}
+
+/// The known types each set that holds of a literal's key states for
+/// its member, in the order of the sets, each with whether it also has a
+/// type naming another unread literal, marked at one of `unread`. A type
+/// naming the member's own entry, marked at `own`, inside another,
+/// `dict<str, As[a]>` for `As[a]`, is no type it can be, and is left out.
+/// A set holding the member itself, `As[k] in {As[k], ...}`, admits every
+/// type and constrains nothing. `None` where a set cannot be read: a type
+/// in it stays unknown, or the pack its quantifier visits is not bound.
+fn stated_member_types(
+    search: &PackLiteralSearch<'_>,
+    type_packs: &[hir::TypePackArgument],
+    index: usize,
+    own: Location,
+    unread: &[Location],
+) -> Option<Vec<(Vec<Type>, bool)>> {
+    let literal = &search.literals[index];
+    let pack_at = search.signature.generics[literal.generic].at;
+    let key = type_packs[literal.slot]
+        .keys
+        .get(literal.entry)
+        .and_then(super::forwarded_packs::pack_key_argument)?;
+    let Argument::Constant(Constant {
+        value: key_value, ..
+    }) = &key
+    else {
+        return None;
+    };
+    let types = PackTypes::new(&search.signature.generics, type_packs);
+    let mut stated = Vec::new();
+    'sets: for set in search.sets.iter().filter(|set| set.pack == pack_at) {
+        // GEN-10: the set holds of the keys its quantifier visits, those
+        // of the pack it names, which may be another pack.
+        let visited = search
+            .signature
+            .generics
+            .iter()
+            .position(|generic| generic.name == set.visited);
+        if visited != Some(literal.generic) {
+            let pack = visited
+                .and_then(|visited| type_packs.iter().find(|pack| pack.parameter == visited))?;
+            if pack.member(key_value).is_none() {
+                continue;
+            }
+        }
+        let mut known = Vec::new();
+        let mut waits = false;
+        for ty in &set.types {
+            let ty = substitute_within(ty, &[(set.key, &key)]);
+            let ty = placed(types.project(&ty, search.map).ok()?, search.own);
+            match ty {
+                Type::Parameter { at, .. } if at == own => continue 'sets,
+                _ if crate::declared::mentions(&ty, &[own]) => {}
+                // A type the literal's form cannot be is not waited for.
+                _ if crate::declared::mentions(&ty, unread) => {
+                    waits |= form_admits(&search.given[literal.position].node, &ty);
+                }
+                _ if whole(&ty) => known.push(ty),
+                _ => return None,
+            }
+        }
+        stated.push((known, waits));
+    }
+    Some(stated)
+}
+
+/// Whether a literal written as `node` may be a value of a type of the
+/// form of `ty`, by its brackets alone (EXPR-8, EXPR-9): brackets are a
+/// sequence, which is a dictionary only of pairs; `{a,}` is a set; a
+/// keyed brace is a dictionary or a struct; parentheses are a tuple.
+/// Only what the form rules out is false.
+fn form_admits(node: &SyntaxNode, ty: &Type) -> bool {
+    let node = ungrouped(node.clone());
+    let ty = not_null(Some(ty)).unwrap_or(ty);
+    let collection = matches!(
+        ty,
+        Type::List { .. } | Type::Set(_) | Type::Dict { .. } | Type::Tuple(_)
+    );
+    match node.kind() {
+        SyntaxKind::SequenceExpr => match ty {
+            Type::Dict { .. } => {
+                node.children().next().is_none()
+                    || node
+                        .children()
+                        .any(|entry| entry.kind() == SyntaxKind::SequencePair)
+            }
+            Type::Tuple(_) | Type::Scalar(_) => false,
+            _ => true,
+        },
+        SyntaxKind::SetExpr => matches!(ty, Type::Set(_)) || !collection,
+        SyntaxKind::KeyedExpr => matches!(ty, Type::Dict { .. }) || !collection,
+        SyntaxKind::TupleExpr => matches!(ty, Type::Tuple(_)) || !collection,
+        _ => true,
+    }
+}
+
+/// What the sets say of one unread literal ([`Typer::fit_pack_literals`]).
+enum LiteralTypes {
+    /// No set constrains it, or one cannot be read: it keeps its own reading.
+    Free,
+    /// Every type its sets admit is known: those it is a value of.
+    Known(Vec<Type>),
+    /// Some type waits on another literal: the known ones it is a value of.
+    Waiting(Vec<Type>),
+}
+
+/// The complete readings that hold, at most two, whether the construct's
+/// allowance was spent before the search ended, and the partial readings
+/// already followed.
+#[derive(Default)]
+struct Found {
+    readings: Vec<Vec<Type>>,
+    spent: bool,
+    /// Each partial reading followed, written out: which literals are
+    /// read, and as what.
+    visited: HashSet<String>,
+    /// Whether each literal, by its index, is a value of each type tried,
+    /// written out.
+    fits: HashMap<(usize, String), bool>,
+}
+
 /// One argument of an operator's call, before a candidate is selected.
 #[derive(Debug, Clone)]
 pub(super) struct Given {
@@ -3802,6 +4285,9 @@ pub(super) struct Chosen<'s> {
     valued_anonymous_parameters: Vec<usize>,
     /// Equally preferred choices of which operands to read (ERR-15).
     pub(super) ambiguous_reads: bool,
+    /// A literal the candidate's `requires` admits as more than one
+    /// type, and those types (EXPR-9, GEN-3).
+    pub(super) ambiguous_literal: Option<(Location, Vec<Type>)>,
     /// A nullable place supplied an unresolved bare success type for
     /// ranking. A named call cannot use that type to settle the result.
     pub(super) nullable_result_fallback: bool,
