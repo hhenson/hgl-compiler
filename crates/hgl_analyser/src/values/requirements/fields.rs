@@ -10,7 +10,7 @@ use hgl_diagnostics::Location;
 use crate::declared::{substitute_with_packs, weight};
 use crate::program::Program;
 use crate::syntax::{FIELD_TYPES, child, name_token, ungrouped};
-use crate::types::{Argument, Detail, GenericKind, NamedKind, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Type};
 use crate::values::inference::fixed;
 
 /// The view name and the type's name in a `field_types(S)` form, the
@@ -104,6 +104,14 @@ pub(in crate::values) fn field_types(program: &Program, ty: &Type) -> Option<Opt
                 .collect();
             let at = generics[pack].at;
             let heaviest = types.iter().map(weight).max().unwrap_or(1);
+            // `Ts[key]` (GEN-17): the member at the key the struct's
+            // arguments give, as a read of the field finds it.
+            let indexed = |parameter: Location, _: &str, key: &Constant| match key.value {
+                ConstantValue::Int(position) if parameter == at => usize::try_from(position)
+                    .ok()
+                    .and_then(|position| types.get(position).cloned()),
+                _ => None,
+            };
             Some(Some(
                 read.members
                     .iter()
@@ -111,7 +119,7 @@ pub(in crate::values) fn field_types(program: &Program, ty: &Type) -> Option<Opt
                         program.resolve_instance_type(substitute_with_packs(
                             &member.ty,
                             &map,
-                            &|_, _, _| None,
+                            &indexed,
                             &|parameter| (parameter == at).then(|| types.clone()),
                             heaviest,
                         ))

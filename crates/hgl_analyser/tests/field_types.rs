@@ -319,3 +319,43 @@ fn a_positive_each_over_the_view_makes_s_a_struct_for_a_loop() {
         ["m.hgl:42:23 type/type.mismatch CTRL-12"]
     );
 }
+
+/// GEN-10: an enum named where the declaration is written is no struct,
+/// so neither quantifier over its view holds.
+#[test]
+fn the_view_of_an_enum_named_directly_holds_for_neither_quantifier() {
+    assert_eq!(
+        example(concat!(
+            "enum Side { buy, sell }\n",
+            "const fn every(value: i64) -> i64\n",
+            "    requires each F in field_types(Side) { F == i64 } => 17\n",
+            "const fn some(value: i64) -> i64\n",
+            "    requires any F in field_types(Side) { F == i64 } => 41\n",
+            "const fn not_every(value: i64) -> i64\n",
+            "    requires !(each F in field_types(Side) { F == i64 }) => 5\n",
+            "const fn call() -> i64 => every(1) + some(1) + not_every(1)\n",
+        )),
+        [
+            "m.hgl:32:27 constraint/requires.unmet GEN-3",
+            "m.hgl:32:38 constraint/requires.unmet GEN-3",
+        ]
+    );
+}
+
+/// GEN-10, GEN-17: a field written as a member of the struct's type pack,
+/// `Ts[key]`, is the member at the key the struct's arguments give, as a
+/// read of the field finds it.
+#[test]
+fn a_field_indexed_into_a_struct_type_pack_takes_its_member() {
+    assert_eq!(
+        example(concat!(
+            "struct Pick<const key: i64, ...Ts> { value: Ts[key] }\n",
+            "const fn picked<S>(value: S) -> bool\n",
+            "    requires each F in field_types(S) { F == i64 } => true\n",
+            "const fn first(value: Pick<0, i64, str>) -> bool => picked(value)\n",
+            "const fn second(value: Pick<1, i64, str>) -> bool => picked(value)\n",
+            "const fn read(value: Pick<0, i64, str>) -> i64 => value.value\n",
+        )),
+        ["m.hgl:29:54 constraint/requires.unmet GEN-3"]
+    );
+}

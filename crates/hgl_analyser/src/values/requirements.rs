@@ -5873,8 +5873,10 @@ fn requires_holds(
         }
     };
     let written = |node: &SyntaxNode| keyed_type(node, &[]);
-    // GEN-10: `field_types(Row)` names a struct where the declaration is
-    // written. One that takes generic arguments names no one type.
+    // GEN-10: `field_types(Row)` names a type where the declaration is
+    // written: a struct, an enum or a native type, over which neither
+    // quantifier holds. A struct that takes generic arguments names no
+    // one type.
     let named = |name: &SyntaxToken| -> Option<Type> {
         let used = declared_in
             .uses
@@ -5888,18 +5890,24 @@ fn requires_holds(
             return None;
         };
         declarations.iter().find_map(|&declaration| {
-            let Some(Detail::Struct(read)) = program.modules[*module].details.get(declaration)
-            else {
-                return None;
+            let declared = &program.modules[*module].declarations[declaration];
+            let kind = match declared.kind {
+                DeclarationKind::Struct => {
+                    match program.modules[*module].details.get(declaration) {
+                        Some(Detail::Struct(read)) if read.generics.is_empty() => NamedKind::Struct,
+                        _ => return None,
+                    }
+                }
+                DeclarationKind::Enum => NamedKind::Enum,
+                DeclarationKind::NativeType => NamedKind::Native,
+                _ => return None,
             };
-            read.generics.is_empty().then(|| Type::Named {
-                name: program.modules[*module].declarations[declaration]
-                    .name
-                    .clone(),
+            Some(Type::Named {
+                name: declared.name.clone(),
                 module: *module,
                 declaration,
                 arguments: Vec::new(),
-                kind: NamedKind::Struct,
+                kind,
             })
         })
     };
