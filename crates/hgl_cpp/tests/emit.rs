@@ -2071,6 +2071,37 @@ fn a_keyed_form_not_written_yet_is_reported() {
     assert_eq!(emitted.blocked("a_child_in_a_graph"), None);
 }
 
+/// Nested output reads are not input children: both a named key and a key
+/// selected at runtime retain the unsupported output-read report (ERR-6).
+#[test]
+fn nested_dictionary_reads_of_out_are_reported() {
+    for read in ["out[\"A\"][\"B\"]", "out[\"A\"][key]"] {
+        let source = format!(
+            concat!(
+                "module m\n",
+                "fn output(key: str) -> dict<str, dict<str, i64>> {{\n",
+                "    inject out\n",
+                "    when valid(key) {{\n",
+                "        if valid(out) && {read} == 1 {{ return [\"A\": [\"B\": 2]] }}\n",
+                "        return [\"A\": [\"B\": 1]]\n",
+                "    }}\n",
+                "}}\n",
+                "test output_read {{\n",
+                "    assert eval output(key: [\"B\"]) == [[\"A\": [\"B\": 1]]]\n",
+                "}}\n",
+            ),
+            read = read,
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_cpp::runtime::provides);
+        assert_eq!(emitted.reported.len(), 1, "{read}: {:?}", emitted.reported);
+        assert!(
+            emitted.reported[0].ends_with("the cpp target does not write a read of `out` yet"),
+            "{read}: {:?}",
+            emitted.reported
+        );
+    }
+}
+
 /// An instance that only a piece left out asks for is not written: an
 /// eval that reaches a form the target does not write asks for core's
 /// `replay` and `record` of its types, which are left out of core's unit
