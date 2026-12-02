@@ -1068,9 +1068,7 @@ impl<'a> Typer<'a> {
                 type_packs[*slot].types[*entry] = types[choice].clone();
             }
         };
-        let Some(count) = count else {
-            return None;
-        };
+        let count = count?;
         if count == 1 {
             set(type_packs, &vec![0; literals.len()]);
             return None;
