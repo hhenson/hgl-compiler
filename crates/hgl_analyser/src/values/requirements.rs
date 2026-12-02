@@ -2832,7 +2832,8 @@ pub(super) fn each_member_sets(
         };
         let key = Location::new(file, key.span());
         let mut parts = term.children();
-        let (Some((view, _)), Some(body)) = (parts.next().and_then(pack_view), parts.next()) else {
+        let (Some((view, visited)), Some(body)) = (parts.next().and_then(pack_view), parts.next())
+        else {
             continue;
         };
         if view.text() != "arg_keys" {
@@ -2853,13 +2854,17 @@ pub(super) fn each_member_sets(
             }
             let Some(Type::PackMember {
                 pack,
+                name,
                 key: member_key,
-                ..
             }) = written(&member)
             else {
                 continue;
             };
-            if !matches!(member_key.value, ConstantValue::Parameter { at, .. } if at == key) {
+            // GEN-10: the quantifier visits only its own pack's keys. A
+            // relation of another pack's members holds of none it does not visit.
+            if *name != visited.text()
+                || !matches!(member_key.value, ConstantValue::Parameter { at, .. } if at == key)
+            {
                 continue;
             }
             let Some(types) = set

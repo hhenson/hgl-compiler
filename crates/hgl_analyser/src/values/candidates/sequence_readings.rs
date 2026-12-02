@@ -6,9 +6,10 @@ use super::{
     ungrouped, value_of_branch,
 };
 use crate::hir::TypePackArgument;
-use crate::program::{OperatorRef, Role};
+use crate::program::{OperatorRef, Program, Role};
 use crate::syntax::child;
 use crate::types::{Signature, Type};
+use crate::values::requirements::each_member_sets;
 use crate::values::{calls::arguments_of, expressions::result_constructor, results::tagged_side};
 use crate::{codes, warning};
 use hgl_diagnostics::{Category, Location};
@@ -67,8 +68,14 @@ pub(in crate::values) fn contains_sequence(node: &SyntaxNode) -> bool {
 }
 
 /// Include a set supplied by a sibling or requested result when a candidate
-/// has an unconstrained input parameter.
-pub(super) fn may_compete(candidates: &[Candidate], given: &[Given], wanted: &Wanted) -> bool {
+/// has an unconstrained input parameter, or by the membership a candidate's
+/// `requires` states for a pack's members (GEN-17).
+pub(super) fn may_compete(
+    program: &Program,
+    candidates: &[Candidate],
+    given: &[Given],
+    wanted: &Wanted,
+) -> bool {
     let contains_set = |ty: &Type| ty.any_part(&|part| matches!(part, Type::Set(_)), &|_| false);
     candidates.len() > 1
         && given
@@ -80,7 +87,13 @@ pub(super) fn may_compete(candidates: &[Candidate], given: &[Given], wanted: &Wa
                 .iter()
                 .any(|parameter| contains_set(&parameter.ty))
         }) || given.iter().any(|arg| contains_set(arg.ty()))
-            || wanted.place.is_some_and(contains_set))
+            || wanted.place.is_some_and(contains_set)
+            || candidates.iter().any(|&(module, declaration, _)| {
+                let candidate = &program.modules[module].declarations[declaration];
+                each_member_sets(program, module, candidate)
+                    .iter()
+                    .any(|set| set.types.iter().any(contains_set))
+            }))
 }
 
 /// The type a candidate supplies to an actual sequence at its source

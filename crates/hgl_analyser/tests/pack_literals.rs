@@ -92,3 +92,109 @@ fn a_literal_that_is_no_admitted_type_has_no_candidate() {
         "operator/operator.no_candidate",
     );
 }
+
+/// A source with `fn id(a: i64) -> i64` and the operator `name` over a
+/// callback and its dependent pack, with one candidate for each condition.
+fn picking(name: &str, conditions: &[&str], call: &str) -> String {
+    let mut source = format!(
+        "module m\nfn id(a: i64) -> i64 => a\n\
+         operator {name}<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n"
+    );
+    for (value, condition) in conditions.iter().enumerate() {
+        source.push_str(&format!(
+            "impl fn {name}<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n    \
+             requires {condition} => {value}\n"
+        ));
+    }
+    source.push_str(call);
+    source
+}
+
+fn codes(source: &str) -> Vec<String> {
+    let checked = check(&[("m.hgl", source)]);
+    checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.clone())
+        .collect()
+}
+
+#[test]
+fn a_list_reading_outranks_a_set_a_requirement_supplies() {
+    // GEN-5: the list reading wins in either declaration order, and the
+    // call warns that a set reading also fits.
+    let list = "each k in arg_keys(As) { As[k] in {list<i64>} }";
+    let set = "each k in arg_keys(As) { As[k] in {set<i64>} }";
+    for conditions in [[list, set], [set, list]] {
+        let source = picking("pick", &conditions, "fn ranked() -> i64 => pick(id, [3])\n");
+        assert_eq!(
+            codes(&source),
+            ["warning/operator.sequence_reading"],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_membership_holds_only_of_the_keys_its_quantifier_visits() {
+    // GEN-10: `each k in arg_keys(Os)` over an empty `Os` visits no key,
+    // so it says nothing of `As`'s members.
+    accepts(
+        r#"fn id(a: i64) -> i64 => a
+fn zero() -> i64 => 0
+operator both<R, S, ...Os, ...Ps, ...As>(
+    g: fn(...{Os}) -> S, f: fn(...{Ps}) -> R, args: ...{As for f},
+) -> i64
+impl fn both<R, S, ...Os, ...Ps, ...As>(
+    g: fn(...{Os}) -> S, f: fn(...{Ps}) -> R, args: ...{As for f},
+) -> i64
+    requires each k in arg_keys(Os) { As[k] in {dict<str, i64>} }
+          && each k in arg_keys(As) { As[k] == list<tuple<str, i64>> } => 1
+fn visited() -> i64 => both(zero, id, ["a": 3])
+"#,
+    );
+}
+
+#[test]
+fn conjoined_memberships_admit_only_their_common_types() {
+    // GEN-15: each conjunct holds, so only `dict<str, i64>` is admitted.
+    let source = picking(
+        "meet",
+        &[
+            "each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>, 1>} } \
+           && each k in arg_keys(As) { As[k] in {dict<str, i64>} }",
+        ],
+        "fn intersected() -> i64 => meet(id, [\"a\": 3])\n",
+    );
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+}
+
+#[test]
+fn a_literal_one_candidate_admits_as_two_types_is_ambiguous() {
+    // EXPR-9: `["a": 3]` is a value of both types the membership states.
+    // GEN-3 only proposes how one candidate's alternatives rank, so the
+    // call has no one reading. Each typed binding selects one.
+    let condition = "each k in arg_keys(As) { As[k] in {dict<str, i64>, dict<str, i64?>} }";
+    let typed = picking(
+        "either",
+        &[condition],
+        "fn plain() -> i64 {\n    let d: dict<str, i64> = [\"a\": 3]\n    return either(id, d)\n}\n\
+         fn nullable() -> i64 {\n    let d: dict<str, i64?> = [\"a\": 3]\n    return either(id, d)\n}\n",
+    );
+    assert_eq!(codes(&typed), Vec::<String>::new(), "{typed}");
+    let inline = picking(
+        "either",
+        &[condition],
+        "fn inline() -> i64 => either(id, [\"a\": 3])\n",
+    );
+    assert_eq!(codes(&inline), ["operator/operator.ambiguous"], "{inline}");
+    // A reading with which the rest of the condition fails is no reading.
+    let settled = picking(
+        "settled",
+        &[&format!(
+            "{condition} && any k in arg_keys(As) {{ As[k] == dict<str, i64?> }}"
+        )],
+        "fn inline() -> i64 => settled(id, [\"a\": 3])\n",
+    );
+    assert_eq!(codes(&settled), Vec::<String>::new(), "{settled}");
+}

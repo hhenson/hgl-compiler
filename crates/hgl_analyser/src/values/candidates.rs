@@ -184,7 +184,7 @@ impl<'a> Typer<'a> {
         template_role: Option<Role>,
         pending_default: Option<&ReflectedCall>,
     ) -> Selection<'a> {
-        if sequence_readings::may_compete(candidates, given, wanted)
+        if sequence_readings::may_compete(self.program, candidates, given, wanted)
             && let Some(selection) = self.sequence_candidates(
                 operator,
                 candidates,
@@ -730,6 +730,7 @@ impl<'a> Typer<'a> {
                     continue;
                 };
                 let mut callbacks = Vec::new();
+                let mut ambiguous_literal = None;
                 if reflects(declared_in, signature) {
                     let slots: Vec<_> = bound.iter().map(|place| place.parameter()).collect();
                     let Ok(resolved) =
@@ -743,8 +744,8 @@ impl<'a> Typer<'a> {
                         type_packs.push(pack);
                     }
                     type_packs.sort_by_key(|pack| pack.parameter);
-                    self.fit_pack_literals(
-                        (module, candidate, signature),
+                    ambiguous_literal = self.fit_pack_literals(
+                        (module, declaration, candidate, signature),
                         &generics,
                         &mut type_packs,
                         (given, &bound),
@@ -899,6 +900,7 @@ impl<'a> Typer<'a> {
                     sequence_warnings: Vec::new(),
                     valued_anonymous_parameters,
                     ambiguous_reads: false,
+                    ambiguous_literal,
                     nullable_result_fallback,
                     selecting: None,
                 };
@@ -937,24 +939,28 @@ impl<'a> Typer<'a> {
     /// a list. So `map(add_bonus, items, ["bonus": 5])`, for a parameter
     /// `catalog: dict<str, i64>`, gives the literal whole as that
     /// dictionary (MAP-2), where `As[arg] in {Ps[arg], dict<K, Ps[arg]>}`.
-    /// Where no set is stated, a type in a set is not yet known, or the
-    /// literal is a value of more than one of them, the reading stays.
+    /// A type admitted is one in every conjoined set for the member (GEN-15),
+    /// with which the whole `requires` holds. Where no set is stated or a
+    /// type in one is not yet known, the reading stays. Where more than one
+    /// type is admitted, nothing here ranks them (GEN-3 only proposes how),
+    /// so the literal and its types are returned: the call is ambiguous.
     fn fit_pack_literals(
         &mut self,
-        (module, candidate, signature): (usize, &Declaration, &Signature),
+        (module, declaration, candidate, signature): (usize, usize, &Declaration, &Signature),
         generics: &[Argument],
         type_packs: &mut [hir::TypePackArgument],
         (given, bound): (&[Given], &[Place]),
         widening: bool,
-    ) {
+    ) -> Option<(Location, Vec<Type>)> {
         let literal = |argument: &Given| argument.by_place && argument.explicit.is_none();
         if !given.iter().any(literal) {
-            return;
+            return None;
         }
         let sets = super::requirements::each_member_sets(self.program, module, candidate);
         if sets.is_empty() {
-            return;
+            return None;
         }
+        let mut ambiguous = None;
         let map: Vec<_> = signature
             .generics
             .iter()
@@ -986,35 +992,72 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let types = PackTypes::new(&signature.generics, type_packs);
-            let mut choices = Vec::new();
+            let mut stated = Vec::new();
             let mut told = true;
             for set in sets.iter().filter(|set| set.pack == pack_at) {
+                let mut types_of_set = Vec::new();
                 for ty in &set.types {
                     let ty = substitute_within(ty, &[(set.key, &key)]);
                     match types.project(&ty, &map).map(|ty| placed(ty, &own)) {
-                        Ok(ty) if whole(&ty) => choices.push(ty),
+                        Ok(ty) if whole(&ty) => types_of_set.push(ty),
                         _ => told = false,
                     }
                 }
+                stated.push(types_of_set);
             }
-            if !told || choices.is_empty() {
+            let Some((first, rest)) = stated.split_first().filter(|_| told) else {
                 continue;
-            }
+            };
+            // GEN-15: each conjoined set holds, so the member is in all.
             let mut fitting: Vec<Type> = Vec::new();
-            for choice in choices {
-                if !fitting.contains(&choice)
-                    && self.fits_argument_place(argument, &choice, widening)
+            for choice in first {
+                if !fitting.contains(choice)
+                    && rest.iter().all(|set| set.contains(choice))
+                    && self.fits_argument_place(argument, choice, widening)
                 {
-                    fitting.push(choice);
+                    fitting.push(choice.clone());
                 }
             }
-            if let [one] = fitting.as_slice()
-                && let Some(pack) = type_packs.iter_mut().find(|pack| pack.parameter == generic)
-                && let Some(slot) = pack.types.get_mut(entry)
-            {
-                *slot = one.clone();
+            let Some(slot) = type_packs
+                .iter()
+                .position(|pack| pack.parameter == generic)
+                .filter(|&pack| entry < type_packs[pack].types.len())
+            else {
+                continue;
+            };
+            if fitting.len() > 1 {
+                // A reading with which the candidate's condition does not
+                // hold is no reading of the call (GEN-3).
+                let original = type_packs[slot].types[entry].clone();
+                let mut holding = Vec::new();
+                for choice in fitting {
+                    type_packs[slot].types[entry] = choice.clone();
+                    let held = self
+                        .requires_told_with_laws(
+                            (module, declaration),
+                            generics,
+                            type_packs,
+                            None,
+                            &[],
+                        )
+                        .and_then(|(_, held, _)| held);
+                    if held != Some(false) {
+                        holding.push(choice);
+                    }
+                }
+                type_packs[slot].types[entry] = original;
+                fitting = holding;
+            }
+            match fitting.as_slice() {
+                [] => {}
+                [one] => type_packs[slot].types[entry] = one.clone(),
+                [one, ..] => {
+                    type_packs[slot].types[entry] = one.clone();
+                    ambiguous.get_or_insert((argument.value.at, fitting.clone()));
+                }
             }
         }
+        ambiguous
     }
 
     /// ERR-15 ranks result reads before GEN-5's specificity and phase rules.
@@ -3895,6 +3938,9 @@ pub(super) struct Chosen<'s> {
     valued_anonymous_parameters: Vec<usize>,
     /// Equally preferred choices of which operands to read (ERR-15).
     pub(super) ambiguous_reads: bool,
+    /// A literal the candidate's `requires` admits as more than one
+    /// type, and those types (EXPR-9, GEN-3).
+    pub(super) ambiguous_literal: Option<(Location, Vec<Type>)>,
     /// A nullable place supplied an unresolved bare success type for
     /// ranking. A named call cannot use that type to settle the result.
     pub(super) nullable_result_fallback: bool,
