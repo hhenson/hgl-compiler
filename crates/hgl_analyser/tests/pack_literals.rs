@@ -198,3 +198,34 @@ fn a_literal_one_candidate_admits_as_two_types_is_ambiguous() {
     );
     assert_eq!(codes(&settled), Vec::<String>::new(), "{settled}");
 }
+
+#[test]
+fn a_membership_holds_of_a_key_another_pack_visits() {
+    // GEN-10, GEN-17: `arg_keys(Ps)` visits `a`, which `As` has too, so
+    // the set says what `As[a]` may be; the literal is read as it.
+    let condition = "each k in arg_keys(Ps) { As[k] in {dict<str, i64>} }";
+    let source = picking(
+        "pick",
+        &[condition],
+        "fn inline() -> i64 => pick(id, [\"x\": 3])\n\
+         fn typed() -> i64 {\n    let d: dict<str, i64> = [\"x\": 3]\n    return pick(id, d)\n}\n",
+    );
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+}
+
+#[test]
+fn literals_are_read_together_whatever_their_order() {
+    // GEN-3, GEN-15: the equality fixes both members to `dict<str, i64?>`.
+    // Each literal's reading is judged with the others', so the order of
+    // the named arguments does not change the verdict.
+    let source = format!(
+        "module m\nfn id(a: i64, b: str) -> i64 => a\n\
+         operator duo<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n\
+         impl fn duo<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n    \
+         requires each k in arg_keys(As) {{ As[k] in {{dict<str, Ps[k]>, dict<str, i64?>}} }}\n          \
+         && each k in arg_keys(As) {{ As[k] == dict<str, i64?> }} => 1\n\
+         fn forward() -> i64 => duo(id, a: [\"x\": 3], b: [\"y\": 4])\n\
+         fn backward() -> i64 => duo(id, b: [\"y\": 4], a: [\"x\": 3])\n"
+    );
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+}

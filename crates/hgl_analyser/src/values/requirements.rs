@@ -2788,6 +2788,9 @@ enum StatedPackKey {
 pub(super) struct EachMemberSet {
     /// The type pack the set constrains.
     pub(super) pack: Location,
+    /// The name of the pack whose keys the quantifier visits (GEN-10):
+    /// the set holds of a member only under a key that pack has.
+    pub(super) visited: String,
     /// The quantified key, to be replaced by a member's own key.
     pub(super) key: Location,
     /// The types written in the set, as the candidate declares them.
@@ -2854,17 +2857,13 @@ pub(super) fn each_member_sets(
             }
             let Some(Type::PackMember {
                 pack,
-                name,
                 key: member_key,
+                ..
             }) = written(&member)
             else {
                 continue;
             };
-            // GEN-10: the quantifier visits only its own pack's keys. A
-            // relation of another pack's members holds of none it does not visit.
-            if *name != visited.text()
-                || !matches!(member_key.value, ConstantValue::Parameter { at, .. } if at == key)
-            {
+            if !matches!(member_key.value, ConstantValue::Parameter { at, .. } if at == key) {
                 continue;
             }
             let Some(types) = set
@@ -2876,6 +2875,7 @@ pub(super) fn each_member_sets(
             };
             sets.push(EachMemberSet {
                 pack: *pack,
+                visited: visited.text().to_string(),
                 key,
                 types,
             });
