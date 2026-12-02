@@ -4604,7 +4604,7 @@ fn keyed_temporal_code_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 37 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 38 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -4681,6 +4681,16 @@ export fn staged_invalidate_then_return(step: i64) -> dict<str, set<i64>> {
     }
 }
 
+export fn staged_invalidate_inside_return_literal(step: i64) -> dict<str, set<i64>> {
+    inject out
+    when {
+        return ["a": [1, 2], "z": [if step > 0 {
+            invalidate(out)
+            9
+        } else { 8 }]]
+    }
+}
+
 export fn direct_with_invalidation(step: i64) -> dict<i64, set<i64>> {
     inject out
     when {
@@ -4707,10 +4717,10 @@ export fn direct_if_else_invalidation(step: i64) -> dict<i64, set<i64>> {
     assert!(result.status.success(), "{}", text(&result.stderr));
     let cpp =
         fs::read_to_string(out.join("modules/mod-demo-keyed_invalidation_staging.cpp")).unwrap();
-    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 2, "{cpp}");
+    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 3, "{cpp}");
     assert_eq!(
         cpp.matches("::hglrt::fn_invalidate(out_)").count(),
-        4,
+        5,
         "{cpp}"
     );
 }

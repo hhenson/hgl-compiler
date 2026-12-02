@@ -561,3 +561,80 @@ test invalidate_followed_by_return_matches_staged_path_for_unchanged_siblings {
     assert eval wake_invalidate_return_direct(step: [0, 1]) == [true, true]
     assert eval wake_invalidate_return_with_untaken(step: [0, 1]) == [true, true]
 }
+
+fn return_invalidating_nested_element(step: i64) -> dict<str, set<i64>> {
+    inject out
+    when {
+        return ["a": [1, 2], "z": [if step > 0 {
+            invalidate(out)
+            9
+        } else { 8 }]]
+    }
+}
+
+fn return_invalidating_nested_element_with_untaken(step: i64) -> dict<str, set<i64>> {
+    inject out
+    when {
+        if step == 99 { out = ["x": [100]] }
+        return ["a": [1, 2], "z": [if step > 0 {
+            invalidate(out)
+            9
+        } else { 8 }]]
+    }
+}
+
+fn str_set_step_kind(book: dict<str, set<i64>>) -> i64 {
+    when {
+        let seen = delta_value(book)
+        if seen == delta<dict<str, set<i64>>>(
+            updated: ["a": delta<set<i64>>(added: [1, 2]), "z": delta<set<i64>>(added: [8])],
+        ) {
+            return 0
+        }
+        if seen == delta<dict<str, set<i64>>>(
+            updated: ["z": delta<set<i64>>(added: [9], removed: [8])],
+        ) {
+            return 1
+        }
+        if seen == delta<dict<str, set<i64>>>() {
+            return 2
+        }
+        return -1
+    }
+}
+
+fn check_return_elem_direct(step: i64) -> i64 =>
+    str_set_step_kind(return_invalidating_nested_element(step))
+
+fn check_return_elem_untaken(step: i64) -> i64 =>
+    str_set_step_kind(return_invalidating_nested_element_with_untaken(step))
+
+fn wake_return_elem_direct(step: i64) -> bool =>
+    wake_str_set(return_invalidating_nested_element(step))
+
+fn wake_return_elem_untaken(step: i64) -> bool =>
+    wake_str_set(return_invalidating_nested_element_with_untaken(step))
+
+# TIME-7, END-3, END-4: invalidate(out) evaluated inside a returned collection
+# literal counts as an output action before publication, keeping direct and
+# staged traces and downstream readers identical across steps [0, 1, 2].
+test invalidate_inside_returned_collection_matches_staged_trace_and_reader {
+    assert eval return_invalidating_nested_element(step: [0, 1, 2]) == [
+        ["a": [1, 2], "z": [8]],
+        delta<dict<str, set<i64>>>(
+            updated: ["z": delta<set<i64>>(added: [9], removed: [8])],
+        ),
+        delta<dict<str, set<i64>>>(),
+    ]
+    assert eval return_invalidating_nested_element_with_untaken(step: [0, 1, 2]) == [
+        ["a": [1, 2], "z": [8]],
+        delta<dict<str, set<i64>>>(
+            updated: ["z": delta<set<i64>>(added: [9], removed: [8])],
+        ),
+        delta<dict<str, set<i64>>>(),
+    ]
+    assert eval check_return_elem_direct(step: [0, 1, 2]) == [0, 1, 2]
+    assert eval check_return_elem_untaken(step: [0, 1, 2]) == [0, 1, 2]
+    assert eval wake_return_elem_direct(step: [0, 1, 2]) == [true, true, true]
+    assert eval wake_return_elem_untaken(step: [0, 1, 2]) == [true, true, true]
+}
