@@ -1078,6 +1078,16 @@ impl<'a> Typer<'a> {
         if found.readings.len() > 1 || found.spent {
             return;
         }
+        // Members read in another order can reach a partial reading the
+        // search has already followed: it is not followed again.
+        let partial: Vec<_> = reading
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| (!unread.contains(&index)).then_some(ty))
+            .collect();
+        if !found.visited.insert(format!("{partial:?}")) {
+            return;
+        }
         if unread.is_empty() {
             if (!branched || self.reading_holds(search, type_packs, found))
                 && !found.readings.contains(reading)
@@ -1210,16 +1220,17 @@ impl<'a> Typer<'a> {
         let Some(stated) = stated else {
             return LiteralTypes::Free;
         };
-        let Some(((first, _), rest)) = stated.split_first() else {
+        if stated.is_empty() {
             return LiteralTypes::Free;
-        };
-        // GEN-15: each conjoined set holds, so the member is in all. A
-        // set still waiting on another member may yet hold a type.
+        }
+        // GEN-15: each conjoined set holds, so the member is in all. A type
+        // any set knows is a choice where every other set holds it or still
+        // waits on another member, which may yet hold it.
         let argument = &search.given[search.literals[index].position];
         let mut fitting: Vec<Type> = Vec::new();
-        for choice in first {
+        for choice in stated.iter().flat_map(|(set, _)| set) {
             if !fitting.contains(choice)
-                && rest
+                && stated
                     .iter()
                     .all(|(set, waits)| *waits || set.contains(choice))
                 && self.fits_argument_place(argument, choice, search.widening)
@@ -3586,7 +3597,10 @@ fn stated_member_types(
             match ty {
                 Type::Parameter { at, .. } if at == own => continue 'sets,
                 _ if crate::declared::mentions(&ty, &[own]) => {}
-                _ if crate::declared::mentions(&ty, unread) => waits = true,
+                // A type the literal's form cannot be is not waited for.
+                _ if crate::declared::mentions(&ty, unread) => {
+                    waits |= form_admits(&search.given[literal.position].node, &ty);
+                }
                 _ if whole(&ty) => known.push(ty),
                 _ => return None,
             }
@@ -3594,6 +3608,36 @@ fn stated_member_types(
         stated.push((known, waits));
     }
     Some(stated)
+}
+
+/// Whether a literal written as `node` may be a value of a type of the
+/// form of `ty`, by its brackets alone (EXPR-8, EXPR-9): brackets are a
+/// sequence, which is a dictionary only of pairs; `{a,}` is a set; a
+/// keyed brace is a dictionary or a struct; parentheses are a tuple.
+/// Only what the form rules out is false.
+fn form_admits(node: &SyntaxNode, ty: &Type) -> bool {
+    let node = ungrouped(node.clone());
+    let ty = not_null(Some(ty)).unwrap_or(ty);
+    let collection = matches!(
+        ty,
+        Type::List { .. } | Type::Set(_) | Type::Dict { .. } | Type::Tuple(_)
+    );
+    match node.kind() {
+        SyntaxKind::SequenceExpr => match ty {
+            Type::Dict { .. } => {
+                node.children().next().is_none()
+                    || node
+                        .children()
+                        .any(|entry| entry.kind() == SyntaxKind::SequencePair)
+            }
+            Type::Tuple(_) | Type::Scalar(_) => false,
+            _ => true,
+        },
+        SyntaxKind::SetExpr => matches!(ty, Type::Set(_)) || !collection,
+        SyntaxKind::KeyedExpr => matches!(ty, Type::Dict { .. }) || !collection,
+        SyntaxKind::TupleExpr => matches!(ty, Type::Tuple(_)) || !collection,
+        _ => true,
+    }
 }
 
 /// What the sets say of one unread literal ([`Typer::fit_pack_literals`]).
@@ -3606,12 +3650,16 @@ enum LiteralTypes {
     Waiting(Vec<Type>),
 }
 
-/// The complete readings that hold, at most two, and whether the
-/// construct's allowance was spent before the search ended.
+/// The complete readings that hold, at most two, whether the construct's
+/// allowance was spent before the search ended, and the partial readings
+/// already followed.
 #[derive(Default)]
 struct Found {
     readings: Vec<Vec<Type>>,
     spent: bool,
+    /// Each partial reading followed, written out: which literals are
+    /// read, and as what.
+    visited: HashSet<String>,
 }
 
 /// One argument of an operator's call, before a candidate is selected.

@@ -323,3 +323,54 @@ fn a_set_holding_the_member_itself_constrains_nothing() {
     );
     assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
 }
+
+#[test]
+fn a_later_known_conjunct_reads_members_that_name_each_other() {
+    // GEN-15: both members are one type, which only the last conjunct
+    // knows. Its type is a choice although earlier sets still wait, in
+    // either argument order.
+    let declarations = "module m\nconst left: str = \"a\"\nconst right: str = \"b\"\n\
+         fn id(a: i64, b: i64) -> i64 => a\n\
+         operator duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n\
+         impl fn duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
+         requires each k in arg_keys(As) { As[k] in {As[left]} }\n          \
+         && each k in arg_keys(As) { As[k] in {As[right]} }\n          \
+         && each k in arg_keys(As) { As[k] in {dict<str, i64>} } => 1\n";
+    for call in [
+        "fn forward() -> i64 => duo(id, a: [\"x\": 3], b: [\"y\": 4])\n",
+        "fn backward() -> i64 => duo(id, b: [\"y\": 4], a: [\"x\": 3])\n",
+    ] {
+        let source = format!("{declarations}{call}");
+        assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    }
+}
+
+#[test]
+fn literals_waiting_on_siblings_are_read_once_each() {
+    // EXPR-9: `[3]` is no dictionary, so it does not wait on the
+    // dictionaries of its siblings, and each is the list, however many.
+    for count in [6, 10] {
+        let names: Vec<_> = (0..count).map(|index| format!("p{index}")).collect();
+        let constants: String = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| format!("const k{index}: str = \"{name}\"\n"))
+            .collect();
+        let parameters: Vec<_> = names.iter().map(|name| format!("{name}: i64")).collect();
+        let alternatives: Vec<_> = (0..count)
+            .map(|index| format!("dict<str, As[k{index}]>"))
+            .collect();
+        let arguments: Vec<_> = names.iter().map(|name| format!("{name}: [3]")).collect();
+        let source = format!(
+            "module m\n{constants}fn wide({}) -> i64 => p0\n\
+             operator chain<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n\
+             impl fn chain<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n    \
+             requires each k in arg_keys(As) {{ As[k] in {{list<i64>, {}}} }} => 1\n\
+             fn call() -> i64 => chain(wide, {})\n",
+            parameters.join(", "),
+            alternatives.join(", "),
+            arguments.join(", "),
+        );
+        assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    }
+}
