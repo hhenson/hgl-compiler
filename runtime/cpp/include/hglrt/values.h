@@ -290,11 +290,12 @@ struct nullable_delta {
     friend bool operator==(const nullable_delta&, const nullable_delta&) = default;
 };
 
-/// The hash of `value`, part by part: what `std::hash` gives a list (TYPE-8:
-/// equal values hash alike). A tuple and an optional are hashed through
-/// their parts, as the standard library hashes neither a tuple nor an
-/// optional of every type; a type whose `value_form` gives a `hash`, as it
-/// says.
+/// The hash of `value`, part by part: what `std::hash` gives a list and a
+/// configuration (TYPE-8: equal values hash alike), and what a set or a
+/// dictionary gives a key (OPS-2, NUM-5). Floating-point zeros hash alike,
+/// a tuple and an optional are hashed through their parts, as the standard
+/// library hashes neither a tuple nor an optional of every type, and a type
+/// whose `value_form` gives a `hash` is hashed as it says.
 template <class T>
 std::size_t hash_of(const T& value);
 
@@ -343,7 +344,10 @@ struct is_nullable_delta<nullable_delta<T, D>> : std::true_type {};
 
 template <class T>
 std::size_t hash_of(const T& value) {
-    if constexpr (detail::is_tuple<T>::value) {
+    if constexpr (std::is_floating_point_v<T>) {
+        // `-0.0 == 0.0` (OPS-2, NUM-5): the two hash alike. A NaN is equal to nothing.
+        return std::hash<T>{}(value == 0 ? T{0} : value);
+    } else if constexpr (detail::is_tuple<T>::value) {
         std::size_t seed = std::tuple_size_v<T>;
         std::apply([&](const auto&... part) { ((seed = detail::combined(seed, hash_of(part))), ...); },
                    value);
@@ -378,12 +382,12 @@ std::size_t hash_of(const T& value) {
 }
 
 /// What a header of this library says of a value type it declares that the
-/// chains of `type_name` and of `text_of` (value_text.h) do not know, a
-/// set's or a dictionary's (keyed.h) and a struct's (structs.h) among them: a
-/// specialization gives `name()`, the HGL name of the type, `text(value)`,
-/// a value of it as the language writes it, and `hash(value)`, its hash
-/// where the standard library has none (`hash_of`), or any of them. The
-/// primary says nothing.
+/// chains of `type_name`, of `hash_of` and of `text_of` (value_text.h) do
+/// not know, a set's or a dictionary's and a struct's (collections.h) or an
+/// error's and a result's (failure.h) among them: a specialization gives
+/// `name()`, the HGL name of the type, `text(value)`, a value of it as the
+/// language writes it, and `hash(value)`, its hash (`hash_of`), or any of
+/// them. The primary says nothing.
 template <class T>
 struct value_form {};
 

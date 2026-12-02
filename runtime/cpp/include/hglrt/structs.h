@@ -597,51 +597,6 @@ struct value_form<atomic_trace<S>> {
     static std::string text(const atomic_trace<S>& value) { return hglrt::text_of(value.value); }
 };
 
-/// The name of a struct and of its delta, the compiler's `type_named`, and
-/// their text, as the language writes them (TYPE-5, TYPE-16): `Quote(bid: 1,
-/// ask: 2)`, and `delta<Quote>(bid: 1)`, a property that is null left out
-/// ("A property left out is ... null for a struct's field").
-template <class T>
-    requires requires { type_named<T>::name; }
-struct value_form<T> {
-    static std::string name() {
-        if constexpr (requires { type_named<T>::name(); }) {
-            return type_named<T>::name();
-        } else {
-            return std::string{type_named<T>::name};
-        }
-    }
-
-    static std::string text(const T& value)
-        requires requires {
-            type_named<T>::fields;
-            type_named<T>::delta;
-            fields<T>::members;
-        }
-    {
-        std::string parts;
-        const auto& members = fields<T>::members;
-        [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (
-                [&] {
-                    const auto& field = value.*std::get<I>(members);
-                    if constexpr (type_named<T>::delta) {
-                        if (!field.has_value()) {
-                            return;
-                        }
-                        parts += (parts.empty() ? "" : ", ") + std::string{type_named<T>::fields[I]} + ": " +
-                                 hglrt::text_of(*field);
-                    } else {
-                        parts += (parts.empty() ? "" : ", ") + std::string{type_named<T>::fields[I]} + ": " +
-                                 hglrt::text_of(field);
-                    }
-                }(),
-                ...);
-        }(std::make_index_sequence<std::tuple_size_v<std::remove_cvref_t<decltype(members)>>>{});
-        return name() + "(" + parts + ")";
-    }
-};
-
 } // namespace hglrt
 
 namespace hglrt {
