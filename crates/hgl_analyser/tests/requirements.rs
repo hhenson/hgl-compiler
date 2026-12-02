@@ -3022,6 +3022,72 @@ fn a_requirement_that_grows_without_end_reports_the_bound() {
     );
 }
 
+/// The growing `text` of the bound's tests: `text(T)` requires
+/// `text(list<T>)`, which never ends.
+const GROWING: &str = concat!(
+    "operator text<T>(value: T) -> str\n",
+    "impl const fn text<T>(value: T) -> str requires text(list<T>) -> str => \"grow\"\n",
+);
+
+/// GEN-3, GEN-7 and GEN-13: the bound is reported where the instance
+/// that passes it is made, and not where it is written with the
+/// declaration's own parameters. `Only<T>?`, a field of `Outer<T>`, is
+/// judged for each instance: `Outer<i64>` reports the bound where
+/// `Only<i64>` needs the growing `text(i64)`, as `Only<i64>?` written
+/// out does, and holds where another candidate answers `text(i64)`.
+#[test]
+fn a_requirement_past_the_bound_is_judged_for_each_instance() {
+    let shape = concat!(
+        "struct Outer<T> {\n",
+        "    x: T\n",
+        "    held: Only<T>?\n",
+        "}\n",
+        "const fn made() -> i64 => Outer<i64>(x: 1, held: null).x\n",
+        "const fn written(held: Only<i64>?) -> i64 => 1\n",
+    );
+    let past = module(&format!(
+        "{GROWING}operator checkit<T>(x: T) -> str\n\
+         impl const fn checkit<T>(x: T) -> str requires T == str => \"s\"\n\
+         impl const fn checkit(x: i64) -> str requires text(i64) -> str => \"i\"\n\
+         struct Only<T> requires checkit(T) -> str {{ v: T }}\n{shape}"
+    ));
+    assert_eq!(
+        past.summary(),
+        [
+            "m.hgl:12:27 type/generic.instance_limit GEN-13",
+            "m.hgl:13:24 type/generic.instance_limit GEN-13",
+        ],
+        "{}",
+        past.report
+    );
+    let held = module(&format!(
+        "{GROWING}impl const fn text(value: i64) -> str => \"i64\"\n\
+         struct Only<T> requires text(T) -> str {{ v: T }}\n{shape}"
+    ));
+    assert_eq!(held.summary(), NONE, "{}", held.report);
+}
+
+/// GEN-7 and GEN-13: a generic body whose stated membership admits a
+/// member that the bound leaves untold reports the bound, as a call that
+/// gives the member itself does, and not that the `requires` is unmet.
+#[test]
+fn a_member_past_the_bound_reports_the_bound() {
+    let checked = module(&format!(
+        "{GROWING}const fn frame<T>(x: T) -> str requires text(T) -> str => \"f\"\n\
+         const fn relay<T>(x: T) -> str requires T in {{i64}} => frame(x)\n\
+         const fn direct() -> str => frame(1)\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:55 type/generic.instance_limit GEN-13",
+            "m.hgl:6:29 type/generic.instance_limit GEN-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-13 bounds the instances of one declaration, and not how long a
 /// chain of distinct ones is: each `opN(i64)` has one candidate, which
 /// requires `opN+1(i64)`, and the last none. Two hundred of them, more

@@ -522,8 +522,13 @@ impl<'a> Typer<'a> {
                 return self.check_stated_requirements(at, callee, (generics, &[]), &condition);
             }
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
-            // is not told, and the call is not taken to hold.
-            None if self.past_requiring > past_requiring => {
+            // is not told, and the call is not taken to hold. A struct
+            // applied with the declaration's own parameters, `Only<T>?`
+            // in `Outer<T>`, is told for each instance ([`instances_hold`]).
+            None if self.past_requiring > past_requiring
+                && !passes_on(generics, &own)
+                && !reflects(generics, &own) =>
+            {
                 self.report_past_requiring(past_requiring, at);
             }
             None if unvalued && !passes_on(generics, &own) => self
@@ -864,6 +869,7 @@ impl<'a> Typer<'a> {
                         pack
                     })
                     .collect::<Vec<_>>();
+                let before = self.past_requiring;
                 let held = self
                     .requires_for_trial(
                         callee,
@@ -875,9 +881,17 @@ impl<'a> Typer<'a> {
                             .any(|(_, ty)| matches!(ty, Type::Parameter { .. })),
                     )
                     .map(|(_, held, _)| held);
-                (held != Some(Some(true))).then_some(held)
+                (held != Some(Some(true))).then_some((held, before))
             });
-            let Some(held) = failed else { continue };
+            let Some((held, before)) = failed else {
+                continue;
+            };
+            // GEN-13: where the member's trial is not told for a
+            // requirement tested past [`REQUIRING`], that is the reason,
+            // as it is at a call that gives the member itself.
+            if held != Some(Some(false)) && self.report_past_requiring(before, at) {
+                return !reflected;
+            }
             let members = self.members_named(combination);
             let message = match (held, members.is_empty()) {
                 (Some(Some(false)), false) => format!(
@@ -1593,6 +1607,7 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         generics: &[Argument],
     ) {
+        let past_requiring = self.past_requiring;
         let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
             return;
         };
@@ -1602,8 +1617,15 @@ impl<'a> Typer<'a> {
         let program = self.program;
         let report = match held {
             Some(false) => unmet(program, callee, at, &condition),
-            None if unvalued => untold(program, callee, at, &condition),
-            _ => return,
+            // GEN-13: a requirement tested past [`REQUIRING`] is why it
+            // is not told, at the application that makes the instance.
+            None => match self.past_requiring_since(past_requiring, at) {
+                Some(report) if !limit_reported(self.diagnostics, at) => report,
+                Some(_) => return,
+                None if unvalued => untold(program, callee, at, &condition),
+                None => return,
+            },
+            Some(true) => return,
         };
         let name = &program.modules[callee.0].declarations[callee.1].name;
         self.diagnostics.emit(report.with_related(
@@ -2016,12 +2038,7 @@ impl<'a> Typer<'a> {
         };
         // ERR-9: a construction that writes its type, `Box<i64>(x: 1)`,
         // is judged as the type and as the call, which start together.
-        let reported = self.diagnostics.as_slice().iter().any(|earlier| {
-            earlier.code == Code::Catalogued(codes::INSTANCE_LIMIT)
-                && earlier.primary.file == at.file
-                && earlier.primary.span.start == at.span.start
-        });
-        if !reported {
+        if !limit_reported(self.diagnostics, at) {
             instance_limit(&[at], report.message, self.diagnostics);
         }
         true
@@ -4401,6 +4418,16 @@ fn selected_call_for_connection(
 }
 
 /// True where a `requires.unmet` has been reported at `at` already.
+/// True where the bound on a requirement's test has been reported at a
+/// span that starts where `at` does (GEN-13, ERR-9).
+fn limit_reported(diagnostics: &Diagnostics, at: Location) -> bool {
+    diagnostics.as_slice().iter().any(|earlier| {
+        earlier.code == Code::Catalogued(codes::INSTANCE_LIMIT)
+            && earlier.primary.file == at.file
+            && earlier.primary.span.start == at.span.start
+    })
+}
+
 fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
     diagnostics.as_slice().iter().any(|earlier| {
         earlier.code == Code::Catalogued(codes::REQUIRES_UNMET)
