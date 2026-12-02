@@ -2295,60 +2295,67 @@ impl<'a> Typer<'a> {
     /// type". The name is an operator when it is bound to one; a
     /// requirement supplied with what is no type is not read here.
     fn requirements(&self) -> Vec<Requirement> {
-        let Some(clause) = child(&self.declaration.syntax, SyntaxKind::RequiresClause) else {
+        let Some(condition) = child(&self.declaration.syntax, SyntaxKind::RequiresClause)
+            .and_then(|clause| clause.children().next())
+        else {
             return Vec::new();
         };
         let mut calls = Vec::new();
-        let mut each = Vec::new();
-        if let Some(condition) = clause.children().next() {
-            required_calls(&condition, &mut calls);
-            positive_field_views(&condition, &mut each);
-        }
-        // GEN-10: the requirements a positive `each` over
-        // `field_types(S)` states, of the field value of each loop over
-        // a value of `S` being read, with its name bound to that value's
-        // type. They follow the others, which `answers` gives in order.
-        let mut items: Vec<(SyntaxNode, Vec<(Location, Argument)>)> =
-            calls.drain(..).map(|call| (call, Vec::new())).collect();
-        for quantifier in each {
-            let mut parts = quantifier.children();
-            let (Some((_, subject)), Some(body)) =
-                (parts.next().and_then(field_view), parts.next())
-            else {
+        required_calls(&condition, &mut calls);
+        let mut found: Vec<Requirement> = calls
+            .iter()
+            .enumerate()
+            .filter_map(|(index, call)| {
+                let (operator, operands, result) = self.requirement_of(call, &[])?;
+                Some(Requirement {
+                    index,
+                    operator,
+                    operands,
+                    result,
+                })
+            })
+            .collect();
+        // GEN-10: the requirements the whole condition cannot hold
+        // without, of the field value of each loop over a value of `S`
+        // being read. They follow the others, which `answers` gives in
+        // order.
+        let mut index = calls.len();
+        for (item, name, over) in &self.field_items {
+            let Type::Parameter { at: subject, .. } = over else {
                 continue;
             };
-            let Some(bound) = tokens(&quantifier)
-                .filter(|token| token.kind() == SyntaxKind::Ident)
-                .nth(1)
-            else {
-                continue;
+            let field = Type::Parameter {
+                name: name.clone(),
+                at: *item,
             };
-            let Some(generic) = self
-                .signature
-                .generics
-                .iter()
-                .find(|generic| generic.name == subject.text())
-            else {
-                continue;
-            };
-            let mut stated = Vec::new();
-            required_calls(&body, &mut stated);
-            for (item, name, over) in &self.field_items {
-                if !matches!(over, Type::Parameter { at, .. } if *at == generic.at) {
-                    continue;
-                }
-                let field = Argument::Type(Type::Parameter {
-                    name: name.clone(),
-                    at: *item,
+            for (operator, operands, result) in self.field_guarantees(&condition, *subject, &field)
+            {
+                found.push(Requirement {
+                    index,
+                    operator,
+                    operands,
+                    result,
                 });
-                let binding = vec![(Location::new(self.file, bound.span()), field)];
-                items.extend(stated.iter().map(|call| (call.clone(), binding.clone())));
+                index += 1;
             }
         }
+        found
+    }
+
+    /// The operator a constraint call written in the enclosing
+    /// declaration's `requires` names, the types it is supplied with and
+    /// the type its arrow states, with `binding` in place of a
+    /// quantifier's name. `None` for one that names no operator, or is
+    /// supplied with what is no type.
+    fn requirement_of(
+        &self,
+        call: &SyntaxNode,
+        binding: &[(Location, Argument)],
+    ) -> Option<(OperatorRef, Vec<Type>, Option<Type>)> {
         let program = self.program;
         // What the `read` pass said a type written here means, with a
         // quantifier's name in place.
-        let type_at = |node: &SyntaxNode, binding: &[(Location, Argument)]| -> Option<Type> {
+        let type_at = |node: &SyntaxNode| -> Option<Type> {
             let ty = self.written.get(&(self.file, node.span().start))?;
             let map: Vec<(Location, &Argument)> = binding
                 .iter()
@@ -2356,40 +2363,107 @@ impl<'a> Typer<'a> {
                 .collect();
             Some(substitute_within(ty, &map))
         };
-        items
-            .iter()
-            .enumerate()
-            .filter_map(|(index, (call, binding))| {
-                let name = name_token(call)?;
-                let (module, declarations) = self.declarations(&name)?;
-                let declaration = declarations.iter().copied().find(|&declaration| {
-                    program.modules[module].declarations[declaration].kind
-                        == DeclarationKind::Operator
-                })?;
-                let mut operands = Vec::new();
-                let mut result = None;
-                for part in call.children() {
-                    match part.kind() {
-                        // `alias::name`: the callee.
-                        SyntaxKind::QualifiedName => {}
-                        SyntaxKind::ReturnType => {
-                            result = Some(type_at(&part.children().next()?, binding)?);
-                        }
-                        kind if is_type(kind) => operands.push(type_at(&part, binding)?),
-                        _ => return None,
-                    }
+        let name = name_token(call)?;
+        let (module, declarations) = self.declarations(&name)?;
+        let declaration = declarations.iter().copied().find(|&declaration| {
+            program.modules[module].declarations[declaration].kind == DeclarationKind::Operator
+        })?;
+        let mut operands = Vec::new();
+        let mut result = None;
+        for part in call.children() {
+            match part.kind() {
+                // `alias::name`: the callee.
+                SyntaxKind::QualifiedName => {}
+                SyntaxKind::ReturnType => {
+                    result = Some(type_at(&part.children().next()?)?);
                 }
-                Some(Requirement {
-                    index,
-                    operator: OperatorRef {
-                        module,
-                        declaration,
-                    },
-                    operands,
-                    result,
-                })
-            })
-            .collect()
+                kind if is_type(kind) => operands.push(type_at(&part)?),
+                _ => return None,
+            }
+        }
+        Some((
+            OperatorRef {
+                module,
+                declaration,
+            },
+            operands,
+            result,
+        ))
+    }
+
+    /// GEN-10: the named operator requirements `node` cannot hold
+    /// without, of `field`, a field of a value of the generic parameter
+    /// declared at `subject`: those of an `each` over
+    /// `field_types(S)`, `S` bound to that parameter, with its name in
+    /// place of `field`. A conjunction has both sides', and a
+    /// disjunction those both alternatives have, compared as resolved
+    /// operations: the quantifier's name and how each is written do
+    /// not matter.
+    fn field_guarantees(
+        &self,
+        node: &SyntaxNode,
+        subject: Location,
+        field: &Type,
+    ) -> Vec<(OperatorRef, Vec<Type>, Option<Type>)> {
+        match node.kind() {
+            SyntaxKind::ConstraintParen => node
+                .children()
+                .next()
+                .map(|inner| self.field_guarantees(&inner, subject, field))
+                .unwrap_or_default(),
+            SyntaxKind::ConstraintBinary => {
+                let mut sides = node.children();
+                let (Some(left), Some(right)) = (sides.next(), sides.next()) else {
+                    return Vec::new();
+                };
+                let mut left = self.field_guarantees(&left, subject, field);
+                let right = self.field_guarantees(&right, subject, field);
+                if has_token(node, SyntaxKind::AmpAmp) {
+                    left.extend(right);
+                } else {
+                    left.retain(|guarantee| right.contains(guarantee));
+                }
+                left
+            }
+            SyntaxKind::ConstraintEach => {
+                let mut parts = node.children();
+                let (Some((_, name)), Some(body)) =
+                    (parts.next().and_then(field_view), parts.next())
+                else {
+                    return Vec::new();
+                };
+                // The parameter the name is bound to, however it is
+                // spelled: `s::Row` names no generic parameter `Row`.
+                let at = Location::new(self.file, name.span());
+                let bound_to = self.module.uses.iter().find_map(|used| match used.binding {
+                    Binding::Local {
+                        at: declared,
+                        kind: LocalKind::GenericParameter,
+                    } if used.at == at => Some(declared),
+                    _ => None,
+                });
+                let Some(bound) = tokens(node)
+                    .filter(|token| token.kind() == SyntaxKind::Ident)
+                    .nth(1)
+                else {
+                    return Vec::new();
+                };
+                if bound_to != Some(subject) {
+                    return Vec::new();
+                }
+                let binding = [(
+                    Location::new(self.file, bound.span()),
+                    Argument::Type(field.clone()),
+                )];
+                let mut stated = Vec::new();
+                required_calls(&body, &mut stated);
+                stated
+                    .iter()
+                    .filter_map(|call| self.requirement_of(call, &binding))
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// What the enclosing declaration's requirements say of a call of
@@ -2875,49 +2949,6 @@ fn required_calls(node: &SyntaxNode, calls: &mut Vec<SyntaxNode>) {
             for side in node.children() {
                 required_calls(&side, calls);
             }
-        }
-        _ => {}
-    }
-}
-
-/// GEN-10: each `each` over `field_types(S)` that stands alone in a
-/// condition or is joined to the rest by `&&`, so that the condition
-/// cannot hold unless it does.
-fn positive_field_views(node: &SyntaxNode, found: &mut Vec<SyntaxNode>) {
-    match node.kind() {
-        SyntaxKind::ConstraintEach if over_fields(node) => found.push(node.clone()),
-        SyntaxKind::ConstraintParen => {
-            if let Some(inner) = node.children().next() {
-                positive_field_views(&inner, found);
-            }
-        }
-        SyntaxKind::ConstraintBinary if has_token(node, SyntaxKind::AmpAmp) => {
-            for side in node.children() {
-                positive_field_views(&side, found);
-            }
-        }
-        // Where either alternative may hold, an `each` both state, written
-        // alike, must hold.
-        SyntaxKind::ConstraintBinary => {
-            let mut sides = node.children();
-            let (Some(left), Some(right)) = (sides.next(), sides.next()) else {
-                return;
-            };
-            let (mut first, mut second) = (Vec::new(), Vec::new());
-            positive_field_views(&left, &mut first);
-            positive_field_views(&right, &mut second);
-            let written = |node: &SyntaxNode| {
-                node.text()
-                    .to_string()
-                    .split_whitespace()
-                    .collect::<String>()
-            };
-            let shared: Vec<String> = second.iter().map(written).collect();
-            found.extend(
-                first
-                    .into_iter()
-                    .filter(|each| shared.contains(&written(each))),
-            );
         }
         _ => {}
     }

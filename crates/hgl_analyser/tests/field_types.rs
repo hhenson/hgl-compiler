@@ -462,3 +462,115 @@ fn an_each_both_alternatives_state_makes_its_operations_known() {
         ["m.hgl:38:43 operator/operator.no_candidate GEN-5"]
     );
 }
+
+/// Operators with candidates for `i64` alone, for the disjunction tests.
+const MARKS: &str = concat!(
+    "struct Label<const text: str> {}\n",
+    "operator mark<T, U>(value: T, label: U) -> str\n",
+    "impl const fn mark(value: i64, label: i64) -> str => \"marked\"\n",
+    "impl const fn mark(value: i64, label: Label<\"a b\">) -> str => \"spaced\"\n",
+);
+
+/// GEN-10, GEN-15: alternatives share an operation when it resolves to
+/// the same requirement of the field: the quantifier's name does not
+/// matter, a conjunct one alternative adds is not shared, and a constant
+/// in a type is compared by what it is.
+#[test]
+fn alternatives_share_resolved_operations() {
+    assert_eq!(
+        example(&format!(
+            "{MARKS}{}",
+            concat!(
+                "const fn renamed<S>(value: S) -> str\n",
+                "    requires each F in field_types(S) { leaf(F) -> str }\n",
+                "        || each G in field_types(S) { leaf(G) -> str }\n",
+                "{\n",
+                "    var out = \"\"\n",
+                "    for name, item in value { out = out + leaf(item) }\n",
+                "    return out\n",
+                "}\n",
+                "const fn extra<S>(value: S) -> str\n",
+                "    requires each F in field_types(S) { leaf(F) -> str && mark(F, i64) -> str }\n",
+                "        || each F in field_types(S) { leaf(F) -> str }\n",
+                "{\n",
+                "    var out = \"\"\n",
+                "    for name, item in value { out = out + leaf(item) + mark(item, 1) }\n",
+                "    return out\n",
+                "}\n",
+                "const fn spaced<S>(value: S) -> str\n",
+                "    requires each F in field_types(S) { mark(F, Label<\"a b\">) -> str }\n",
+                "        || each F in field_types(S) { mark(F, Label<\"ab\">) -> str }\n",
+                "{\n",
+                "    var out = \"\"\n",
+                "    for name, item in value { out = out + mark(item, Label<\"a b\">()) }\n",
+                "    return out\n",
+                "}\n",
+                "const fn both<S>(value: S) -> str\n",
+                "    requires each F in field_types(S) { mark(F, Label<\"a b\">) -> str }\n",
+                "        || each G in field_types(S) { mark(G, Label<\"a b\">) -> str }\n",
+                "{\n",
+                "    var out = \"\"\n",
+                "    for name, item in value { out = out + mark(item, Label<\"a b\">()) }\n",
+                "    return out\n",
+                "}\n",
+            )
+        )),
+        [
+            "m.hgl:42:56 operator/operator.no_candidate GEN-5",
+            "m.hgl:50:43 operator/operator.no_candidate GEN-5",
+        ]
+    );
+}
+
+/// GEN-10, UNIT-2: an `each` over `field_types(s::Row)` speaks for no
+/// generic parameter named `Row`; one over `field_types(S)` speaks for
+/// a loop over a value of `S`.
+#[test]
+fn an_aliased_subject_speaks_for_no_parameter_of_its_name() {
+    let checked = check(&[
+        ("sides.hgl", "module sides\nexport struct Row { n: i64 }\n"),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "use sides as s\n",
+                "operator leaf<T>(value: T) -> str\n",
+                "impl const fn leaf(value: i64) -> str => \"an integer\"\n",
+                "const fn collide<Row, S>(value: Row, other: S) -> str\n",
+                "    requires Row in struct && each F in field_types(s::Row) { leaf(F) -> str }\n",
+                "        && each F in field_types(S) { leaf(F) -> str }\n",
+                "{\n",
+                "    var out = \"\"\n",
+                "    for name, item in value { out = out + leaf(item) }\n",
+                "    for name, item in other { out = out + leaf(item) }\n",
+                "    return out\n",
+                "}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:43 operator/operator.no_candidate GEN-5"]
+    );
+}
+
+/// GEN-10, GEN-13: a generic value parameter or a type pack is no one
+/// type, and the view of it rejects where it is written. A type
+/// parameter is one.
+#[test]
+fn the_view_of_a_value_or_a_pack_parameter_rejects() {
+    assert_eq!(
+        example(concat!(
+            "const fn value_n<const N: i64>() -> i64\n",
+            "    requires each F in field_types(N) { F == i64 } => 1\n",
+            "const fn pack_ts<...Ts>(items: ...Ts) -> i64\n",
+            "    requires each F in field_types(Ts) { F == i64 } => 1\n",
+            "const fn plain_t<T>(value: T) -> i64\n",
+            "    requires each F in field_types(T) { F == i64 } => 1\n",
+        )),
+        [
+            "m.hgl:26:36 type/type.not_a_type GEN-10",
+            "m.hgl:28:36 type/type.not_a_type GEN-10",
+        ]
+    );
+}

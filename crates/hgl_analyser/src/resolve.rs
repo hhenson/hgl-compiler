@@ -985,7 +985,9 @@ impl Resolver<'_> {
             return;
         };
         let a_type = match &used.binding {
-            Binding::Local { kind, .. } => *kind == LocalKind::GenericParameter,
+            Binding::Local { at: declared, kind } => {
+                *kind == LocalKind::GenericParameter && !value_or_pack(&call, *declared)
+            }
             Binding::Declarations {
                 module,
                 declarations,
@@ -1659,4 +1661,25 @@ impl Resolver<'_> {
             )),
         );
     }
+}
+
+/// GEN-10, GEN-13: whether the generic parameter declared at `declared`,
+/// of the declaration `within` stands in, is declared a value, `const
+/// N: i64`, or a type pack, `...Ts`: no one type `field_types` takes.
+fn value_or_pack(within: &SyntaxNode, declared: Location) -> bool {
+    within
+        .ancestors()
+        .filter_map(|ancestor| child(&ancestor, SyntaxKind::GenericParams))
+        .flat_map(|generics| generics.children())
+        .filter(|parameter| parameter.kind() == SyntaxKind::GenericParam)
+        .find(|parameter| {
+            tokens(parameter)
+                .take_while(|token| token.kind() != SyntaxKind::Colon)
+                .filter(|token| token.kind() == SyntaxKind::Ident)
+                .last()
+                .is_some_and(|name| name.span() == declared.span)
+        })
+        .is_some_and(|parameter| {
+            has_token(&parameter, SyntaxKind::Ellipsis) || has_token(&parameter, SyntaxKind::Colon)
+        })
 }
