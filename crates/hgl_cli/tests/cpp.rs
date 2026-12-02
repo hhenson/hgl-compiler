@@ -1036,7 +1036,7 @@ fn nested_forms_run_on_the_sdk() {
     );
 }
 
-/// CTRL-12/15/16: ordinary struct fields are heterogeneous and ordered.
+/// CTRL-12/15/16, SOURCE-4: traverse fields in order and complete empty sources.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn ordinary_struct_fields_iterate_on_the_sdk() {
@@ -1053,7 +1053,7 @@ fn ordinary_struct_fields_iterate_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

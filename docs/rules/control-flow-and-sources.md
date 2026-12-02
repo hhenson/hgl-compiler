@@ -142,8 +142,11 @@ analyser: partial
   written value argument to an ordinary function can use the field name as
   a constant string in each pass. Its declared type can come from a later
   written or inferred type argument (GEN-8, GEN-13).
-- Left: Traversal over a generic parameter constrained to the struct
-  category still rejects at its declaration (#373, #751).
+- A `T in struct` requirement admits ordinary field traversal. The name has
+  type `str` and the generic body assumes no particular field type. Each
+  concrete instance expands the loop using its own ordered layout (GEN-3/7).
+- Left: checks that need the specific field name or type to select a
+  branch or supply a constant argument in the generic body (#373).
 
 transpiler: partial
 
@@ -277,3 +280,5 @@ transpiler: done
 
 - Completes on a bare return or body end, retaining locals across suspension. A source
   can loop without a condition. A valued return has a defensive target report.
+- A source instance with an empty field layout or with every yield removed by a
+  constant field guard completes without publishing.
