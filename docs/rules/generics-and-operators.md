@@ -220,6 +220,8 @@ analyser: partial
 - Left: positive existential constraints do not yet prove a nonempty pack for tuple indexing (#724).
 - A named operator requirement under `each` or `any` checks the value candidates for the current concrete type or key, including nested written types (GEN-16). The candidate's return value does not determine the verdict.
 - An ordinary value context rejects the borrowed view from `schemas(pack)`.
+- `each` and `any` over `field_types(S)` in the `requires` of a function, a candidate and a struct. The view is each field's declared type, a parent's first, with the struct's arguments in place (TYPE-4). Over a type that is no struct neither holds. It is tested in candidate selection (GEN-5) and for a named operator requirement (GEN-16); no body is read. A requirement that comes through the view to itself with no `!` on the cycle holds there. A positive `each` makes its requirements known for the field value of a value-code loop over a value of `S` (GEN-7, CTRL-12); each instance rereads the loop with its own fields. `field_types` elsewhere is `name.unknown`.
+- Left: the view over a value of an abstract `S` in a loop (hgl_spec#298); a cycle through `!` is not told (hgl_spec#292); a requirement that recurs outside the view past the depth bound leaves its candidate possible (#1073); a candidate that mixes the view with a call-site option reads only generic arguments; graph field loops (#373).
 
 transpiler: partial
 

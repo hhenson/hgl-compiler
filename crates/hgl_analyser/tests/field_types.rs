@@ -1,0 +1,239 @@
+//! The analyser against GEN-10's `field_types(S)` view: a requirement of
+//! every field's type, tested in a `requires` during candidate selection
+//! and for a named operator requirement, through a recursive struct, and
+//! as evidence for a loop over the struct's fields. Each test cites its
+//! rule.
+//!
+//! A finding is written `file:line:column category/code rule`.
+
+mod common;
+
+use common::module;
+
+/// The specification's example module for the view (GEN-10, GEN-16).
+const EXAMPLE: &str = concat!(
+    "abstract struct Tagged {\n",
+    "    tag: bytes\n",
+    "}\n",
+    "struct Row {\n",
+    "    x: i64\n",
+    "}\n",
+    "struct Raw {\n",
+    "    x: bytes\n",
+    "}\n",
+    "struct Empty {}\n",
+    "struct Entry : Tagged {\n",
+    "    count: i64\n",
+    "}\n",
+    "struct Box<T> {\n",
+    "    value: T\n",
+    "}\n",
+    "operator leaf<T>(value: T) -> str\n",
+    "impl const fn leaf(value: i64) -> str => \"an integer\"\n",
+    "operator shown<T>(value: T) -> str\n",
+    "impl const fn shown<S>(value: S) -> str\n",
+    "    requires S in struct && each T in field_types(S) { leaf(T) -> str }\n",
+    "    => \"a struct\"\n",
+    "const fn has_text<T>(value: T) -> bool requires shown(T) -> str => true\n",
+);
+
+/// The example, then `text` from its line 25.
+fn example(text: &str) -> Vec<String> {
+    module(&format!("{EXAMPLE}{text}")).summary()
+}
+
+/// GEN-10, GEN-5, GEN-16: the view of `Row` is `i64`, which `leaf` takes,
+/// and `Empty` has no field, over which an `each` holds. `Box<i64>` has
+/// its argument in place (TYPE-4).
+#[test]
+fn a_struct_whose_every_field_meets_the_requirement_selects_the_candidate() {
+    assert_eq!(
+        example(concat!(
+            "test fields {\n",
+            "    assert shown(Row(x: 7)) == \"a struct\"\n",
+            "    assert shown(Empty()) == \"a struct\"\n",
+            "    assert has_text(Row(x: 7))\n",
+            "    assert shown(Box<i64>(value: 1)) == \"a struct\"\n",
+            "}\n",
+        )),
+        Vec::<String>::new()
+    );
+}
+
+/// GEN-10, GEN-5, GEN-16: a field that does not meet the `each` leaves
+/// the struct candidate out, each rejected at the call written:
+/// `Raw`'s `bytes`, the inherited `bytes` of `Entry`, listed first, and
+/// `Box<bytes>`'s argument.
+#[test]
+fn a_field_that_fails_the_requirement_removes_the_candidate() {
+    assert_eq!(
+        example(concat!(
+            "const fn raw(value: Raw) -> str => shown(value)\n",
+            "const fn raw_text(value: Raw) -> bool => has_text(value)\n",
+            "const fn entry(value: Entry) -> str => shown(value)\n",
+            "const fn boxed(value: Box<bytes>) -> str => shown(value)\n",
+        )),
+        [
+            "m.hgl:25:36 operator/operator.no_candidate GEN-5",
+            "m.hgl:26:42 constraint/requires.unmet GEN-3",
+            "m.hgl:27:40 operator/operator.no_candidate GEN-5",
+            "m.hgl:28:45 operator/operator.no_candidate GEN-5",
+        ]
+    );
+}
+
+/// GEN-10: over a type that is no struct neither quantifier holds, so a
+/// negated `each` holds for an `i64`. Over a struct with no field an
+/// `any` does not hold. The whole `requires` decides (GEN-15).
+#[test]
+fn a_type_that_is_no_struct_meets_neither_quantifier() {
+    assert_eq!(
+        example(concat!(
+            "operator other<T>(value: T) -> str\n",
+            "impl const fn other<S>(value: S) -> str\n",
+            "    requires !(each T in field_types(S) { leaf(T) -> str }) => \"other\"\n",
+            "operator some<T>(value: T) -> str\n",
+            "impl const fn some<S>(value: S) -> str\n",
+            "    requires any T in field_types(S) { leaf(T) -> str } => \"some\"\n",
+            "const fn number(value: i64) -> str => other(value)\n",
+            "const fn raw(value: Raw) -> str => other(value)\n",
+            "const fn entry(value: Entry) -> str => some(value)\n",
+            "const fn row(value: Row) -> str => other(value)\n",
+            "const fn empty(value: Empty) -> str => some(value)\n",
+            "const fn some_number(value: i64) -> str => some(value)\n",
+        )),
+        [
+            "m.hgl:34:36 operator/operator.no_candidate GEN-5",
+            "m.hgl:35:40 operator/operator.no_candidate GEN-5",
+            "m.hgl:36:44 operator/operator.no_candidate GEN-5",
+        ]
+    );
+}
+
+/// GEN-10, GEN-3: the view is tested in the `requires` of a function and
+/// of a struct as one term of it.
+#[test]
+fn a_function_and_a_struct_test_the_view() {
+    assert_eq!(
+        example(concat!(
+            "const fn leaves<S>(value: S) -> bool\n",
+            "    requires each T in field_types(S) { leaf(T) -> str } => true\n",
+            "struct Holder<S> requires each T in field_types(S) { leaf(T) -> str } { value: S }\n",
+            "const fn row(value: Row) -> bool => leaves(value)\n",
+            "const fn raw(value: Raw) -> bool => leaves(value)\n",
+            "const fn held(value: Holder<Row>) -> Row => value.value\n",
+            "const fn unheld(value: Holder<Raw>) -> Raw => value.value\n",
+        )),
+        [
+            "m.hgl:29:37 constraint/requires.unmet GEN-3",
+            "m.hgl:31:24 constraint/requires.unmet GEN-3",
+        ]
+    );
+}
+
+/// GEN-10: the view is written after the `in` of an `each` or an `any`
+/// in a `requires`, and nowhere else.
+#[test]
+fn the_view_is_no_name_elsewhere() {
+    assert_eq!(
+        example("const fn outside() -> i64 { let x = field_types(1) \n return 0 }\n"),
+        ["m.hgl:25:37 name/name.unknown UNIT-10"]
+    );
+}
+
+/// A struct that holds itself through a nullable field (TYPE-6), and a
+/// candidate for a nullable of a type the operator takes.
+const RECURSIVE: &str = concat!(
+    "struct Node {\n",
+    "    value: i64\n",
+    "    next: Node?\n",
+    "}\n",
+    "struct BadNode {\n",
+    "    next: BadNode?\n",
+    "    value: bytes\n",
+    "}\n",
+    "operator text<T>(value: T) -> str\n",
+    "impl const fn text(value: i64) -> str => \"i64\"\n",
+    "impl const fn text<T>(value: T?) -> str requires text(T) -> str => \"nullable\"\n",
+    "impl const fn text<S>(value: S) -> str\n",
+    "    requires S in struct && each T in field_types(S) { text(T) -> str }\n",
+    "    => \"struct\"\n",
+    "operator untext<T>(value: T) -> str\n",
+    "impl const fn untext<S>(value: S) -> str\n",
+    "    requires S in struct && !(each T in field_types(S) { text(T) -> str })\n",
+    "    => \"not text\"\n",
+);
+
+/// GEN-10: testing `text(Node?)` comes through the view to the same
+/// requirement of the same types with no negation on the way, so it
+/// holds there and `Node` meets the `each`: the negated candidate is
+/// none for it. `BadNode`'s `bytes` still fails the `each`, the field
+/// that holds itself listed before it. Without the rule the recursion
+/// ends at the depth bound, the `each` is not told, and `untext(node)`
+/// is not rejected.
+#[test]
+fn a_requirement_met_again_through_the_view_holds_there() {
+    let checked = module(&format!(
+        "{RECURSIVE}{}",
+        concat!(
+            "const fn node(value: Node) -> str => untext(value)\n",
+            "const fn bad(value: BadNode) -> str => untext(value)\n",
+        )
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:20:38 operator/operator.no_candidate GEN-5"]
+    );
+}
+
+/// GEN-10: a cycle through a `!` is not taken to hold (hgl_spec#292
+/// settles one). The test is not told, and the negated candidate is
+/// not ruled out.
+#[test]
+fn a_requirement_met_again_through_a_negation_is_not_taken_to_hold() {
+    let checked = module(&format!(
+        "{}{}",
+        RECURSIVE.replace(
+            "{ text(T) -> str }\n    => \"struct\"",
+            "{ !(!text(T) -> str) }\n    => \"struct\""
+        ),
+        "const fn node(value: Node) -> str => untext(value)\n",
+    ));
+    assert_eq!(checked.summary(), Vec::<String>::new());
+}
+
+/// GEN-10, GEN-7, CTRL-12: where the `each` is a positive conjunct, a
+/// loop over a value of `S` is judged where it is declared with a field
+/// of a type `leaf` takes. Each instance has the loop's passes for its
+/// own fields. Under a disjunction the `each` makes nothing known:
+/// `S == Raw` admits a `Raw` whatever its fields.
+#[test]
+fn a_positive_each_makes_its_operations_known_in_a_field_loop() {
+    assert_eq!(
+        example(concat!(
+            "operator listed<T>(value: T) -> str\n",
+            "impl const fn listed<S>(value: S) -> str\n",
+            "    requires S in struct && each T in field_types(S) { leaf(T) -> str }\n",
+            "{\n",
+            "    var out = \"\"\n",
+            "    for name, item in value { out = out + name + leaf(item) }\n",
+            "    return out\n",
+            "}\n",
+            "operator either<T>(value: T) -> str\n",
+            "impl const fn either<S>(value: S) -> str\n",
+            "    requires S in struct && (S == Raw || each T in field_types(S) { leaf(T) -> str })\n",
+            "{\n",
+            "    var out = \"\"\n",
+            "    for name, item in value { out = out + leaf(item) }\n",
+            "    return out\n",
+            "}\n",
+            "const fn row(value: Row) -> str => listed(value)\n",
+            "const fn boxed(value: Box<i64>) -> str => listed(value)\n",
+            "const fn raw(value: Raw) -> str => listed(value)\n",
+        )),
+        [
+            "m.hgl:38:43 operator/operator.no_candidate GEN-5",
+            "m.hgl:43:36 operator/operator.no_candidate GEN-5",
+        ]
+    );
+}

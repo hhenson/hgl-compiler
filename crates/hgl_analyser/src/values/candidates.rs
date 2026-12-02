@@ -1977,7 +1977,13 @@ impl<'a> Typer<'a> {
                 .is_some_and(|(view, _)| view.text() == "arg_keys"),
             _ => false,
         };
-        if !type_packs.is_empty() && condition.descendants().any(pack_operand) {
+        // GEN-10: the `field_types(S)` view is read of the candidate's
+        // generic arguments, a pack or none.
+        if (!type_packs.is_empty() && condition.descendants().any(pack_operand))
+            || condition
+                .descendants()
+                .any(|node| super::requirements::over_fields(&node))
+        {
             return match self
                 .requires_told_with_laws((module, declaration), generics, type_packs, None, &laws)
                 .and_then(|(_, held, _)| held)

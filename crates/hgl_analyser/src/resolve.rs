@@ -31,8 +31,9 @@ use crate::program::{
     Program, RUN_CONFIG,
 };
 use crate::syntax::{
-    child, has_token, is_arg_keys_call, leads_its_test, name_before_less_than, name_token,
-    pack_for_names, parent_outside_grouping, suppresses_warning, tokens, ungrouped,
+    FIELD_TYPES, child, has_token, is_arg_keys_call, is_field_types_view, leads_its_test,
+    name_before_less_than, name_token, pack_for_names, parent_outside_grouping, suppresses_warning,
+    tokens, ungrouped,
 };
 use crate::{Detail, INJECTABLES, RESULT_FORMS, Type, codes, error, warning};
 
@@ -1117,6 +1118,16 @@ impl Resolver<'_> {
             && node
                 .ancestors()
                 .any(|part| part.kind() == SyntaxKind::RequiresClause)
+        {
+            return None;
+        }
+        // GEN-10: `field_types(S)` after the `in` of an `each` or an
+        // `any` in a requirement is a language form. Its argument still
+        // uses normal name resolution.
+        if name.text() == FIELD_TYPES
+            && node.kind() == SyntaxKind::NameExpr
+            && is_callee(node)
+            && is_field_types_view(node)
         {
             return None;
         }
