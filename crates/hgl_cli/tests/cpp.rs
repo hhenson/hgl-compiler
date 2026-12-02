@@ -4593,6 +4593,34 @@ export fn selected(step: i64) -> set<i64> {
     assert!(!cpp.contains("KeyedEvaluation"), "{cpp}");
 }
 
+/// A guard on the selected nested entry admits its payload without reading
+/// its parent dictionary whole (TIME-1, EXPR-7).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn guarded_nested_dictionary_entry_read_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("guarded-nested-dictionary-read");
+    let file = write(
+        &root,
+        "src/demo.nested_dictionary_read.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.nested_dictionary_read.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// Nested dictionary entry observations retain the final child's validity,
 /// modification and delta, including where an intermediate key is absent (END-8).
 #[test]

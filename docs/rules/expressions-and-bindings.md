@@ -117,11 +117,11 @@ transpiler: partial
 
 - Writes ordinary checked list and dictionary indexing, tuple and struct projection,
   temporal child access, atomic struct projection, and keyed graph references.
-- A hook can read a guarded field or tuple position of a fixed-list child.
+- A hook can read a guarded field or tuple position of a fixed-list child, and
+  a guarded nested dictionary entry through its selected child's endpoint.
   The emitter reports an unresolved tuple position defensively.
-- Left: Reports a list child at a connection-valued index in a graph, a nested
-  dictionary entry's payload read in a hook, and other unsupported endpoint
-  operations and projection forms.
+- Left: Reports a list child at a connection-valued index in a graph and other
+  unsupported endpoint operations and projection forms.
 
 ## EXPR-8
 

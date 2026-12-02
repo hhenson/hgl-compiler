@@ -1,0 +1,12 @@
+module demo.nested_dictionary_read
+
+# TIME-1, EXPR-7: the guard admits only the selected nested child.
+fn item(values: dict<str, dict<str, i64>>) -> i64 {
+    when valid([]) {
+        if valid(values["outer"]["inner"]) { return values["outer"]["inner"] }
+    }
+}
+
+test guarded_nested_dictionary_payload_read {
+    assert eval item(values: [["outer": ["inner": 7]]]) == [7]
+}

@@ -2007,9 +2007,9 @@ fn keyed_temporal_code_is_written() {
     );
 }
 
-/// An unsupported dictionary key and a direct nested entry read block
-/// what reaches them. A constant set and a graph connection to a
-/// dictionary child are written (FN-3, EXPR-7).
+/// An unsupported dictionary key blocks what reaches it. A guarded direct
+/// nested entry read, a constant set and a graph connection to a dictionary
+/// child are written (TIME-1, FN-3, EXPR-7).
 #[test]
 fn a_keyed_form_not_written_yet_is_reported() {
     let emitted = emit_with(
@@ -2056,9 +2056,17 @@ fn a_keyed_form_not_written_yet_is_reported() {
         Some("m.hgl:18:31 the cpp target does not write a temporal value of `dict<Side, i64>` yet")
     );
     assert_eq!(emitted.blocked("a_constant_set"), None);
-    assert_eq!(
-        emitted.blocked("an_entry_of_an_entry").as_deref(),
-        Some("m.hgl:12:46 the cpp target does not write an entry of a dictionary's entry yet")
+    assert_eq!(emitted.blocked("an_entry_of_an_entry"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hglrt::checked_whole(::hglrt::keyed_child(::hglrt::keyed_child(book,"),
+        "{unit}"
     );
     assert_eq!(emitted.blocked("a_child_in_a_graph"), None);
 }
