@@ -27,6 +27,8 @@ pub struct Program {
     pub(crate) callback_phase_bodies: HashSet<(usize, usize)>,
     /// Graphs with local list extents whose category needs concrete inputs (TYPE-10).
     pub(crate) deferred_list_sizes: HashSet<(usize, usize)>,
+    /// Ordinary loops whose ordered struct fields are known only in the instance (CTRL-12).
+    pub(crate) generic_field_loops: HashSet<(usize, usize)>,
     /// Checked TYPE-18 identities needed by reached struct applications.
     pub(crate) layout_queries: crate::layout_queries::LayoutQueries,
     /// Storage dependencies after declared struct fields resolve (TYPE-18).

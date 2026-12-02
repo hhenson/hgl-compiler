@@ -117,11 +117,11 @@ transpiler: partial
 
 - Writes ordinary checked list and dictionary indexing, tuple and struct projection,
   temporal child access, atomic struct projection, and keyed graph references.
-- A hook can read a guarded field or tuple position of a fixed-list child.
+- A hook can read a guarded field or tuple position of a fixed-list child, and
+  a guarded nested dictionary entry through its selected child's endpoint.
   The emitter reports an unresolved tuple position defensively.
-- Left: Reports a list child at a connection-valued index in a graph, a nested
-  dictionary entry's payload read in a hook, and other unsupported endpoint
-  operations and projection forms.
+- Left: Reports a list child at a connection-valued index in a graph and other
+  unsupported endpoint operations and projection forms.
 
 ## EXPR-8
 
@@ -146,6 +146,7 @@ analyser: partial
 - A keyed brace can construct a known concrete struct with bare field names, with the same field defaults, validation and written evaluation order as a named construction. A dictionary evaluates bare keys as expressions.
 - A named function's empty sequence argument takes the parameter type when another argument supplies the missing type in a graph instance (GEN-2, GEN-7).
 - An inline operator argument uses a list reading before an admitted set reading (GEN-5). The public parameter can supply a set directly, including through a written type argument.
+- A literal a dependent argument pack captures takes the one type the candidate's `each arg in arg_keys(As) { As[arg] in {...} }` admits that it is a value of (GEN-17, MAP-2).
 - A dictionary key or set member already known to repeat when its source is checked reports at the later occurrence, with the first as a related location (`dict.duplicate_key`, `set.duplicate_member`, UNIT-13).
 - In a trace, timed pairs have explicit publications. `_` is admitted in a dense
   trace and rejected in a timed trace or ordinary sequence (EXPR-8, TST-7).

@@ -2781,6 +2781,109 @@ enum StatedPackKey {
     Every(Location),
 }
 
+/// The types a candidate's `requires` admits for every member of one of
+/// its type packs: the set of `each arg in arg_keys(As) { As[arg] in
+/// {...} }` (GEN-3, GEN-17). Each type may name the member's key, `arg`,
+/// whose declaration is at `key`.
+pub(super) struct EachMemberSet {
+    /// The type pack the set constrains.
+    pub(super) pack: Location,
+    /// The name of the pack whose keys the quantifier visits (GEN-10):
+    /// the set holds of a member only under a key that pack has.
+    pub(super) visited: String,
+    /// The quantified key, to be replaced by a member's own key.
+    pub(super) key: Location,
+    /// The types written in the set, as the candidate declares them.
+    pub(super) types: Vec<Type>,
+}
+
+/// Each [`EachMemberSet`] a candidate's `requires` states, among the
+/// terms that hold wherever the condition does.
+pub(super) fn each_member_sets(
+    program: &Program,
+    module: usize,
+    candidate: &Declaration,
+) -> Vec<EachMemberSet> {
+    let Some(condition) = child(&candidate.syntax, SyntaxKind::RequiresClause)
+        .and_then(|clause| clause.children().next())
+    else {
+        return Vec::new();
+    };
+    let declared_in = &program.modules[module];
+    let file = declared_in.files[candidate.file].file;
+    let written = |node: &SyntaxNode| {
+        declared_in
+            .written
+            .iter()
+            .find(|read| read.at.file == file && read.at.span.start == node.span().start)
+            .map(|read| &read.ty)
+    };
+    let mut terms = Vec::new();
+    conjoined_terms(
+        &condition,
+        &|kind| kind == SyntaxKind::ConstraintEach,
+        &mut terms,
+    );
+    let mut sets = Vec::new();
+    for term in terms {
+        // `each` itself is the first name, and the key the second.
+        let Some(key) = tokens(&term)
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+            .nth(1)
+        else {
+            continue;
+        };
+        let key = Location::new(file, key.span());
+        let mut parts = term.children();
+        let (Some((view, visited)), Some(body)) = (parts.next().and_then(pack_view), parts.next())
+        else {
+            continue;
+        };
+        if view.text() != "arg_keys" {
+            continue;
+        }
+        let mut relations = Vec::new();
+        conjoined_relations(&body, &mut relations);
+        for relation in relations {
+            if !tokens(&relation).any(|token| token.text() == "in") {
+                continue;
+            }
+            let mut operands = relation.children();
+            let (Some(member), Some(set)) = (operands.next(), operands.next()) else {
+                continue;
+            };
+            if set.kind() != SyntaxKind::ConstraintSet {
+                continue;
+            }
+            let Some(Type::PackMember {
+                pack,
+                key: member_key,
+                ..
+            }) = written(&member)
+            else {
+                continue;
+            };
+            if !matches!(member_key.value, ConstantValue::Parameter { at, .. } if at == key) {
+                continue;
+            }
+            let Some(types) = set
+                .children()
+                .map(|item| written(&item).cloned())
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            sets.push(EachMemberSet {
+                pack: *pack,
+                visited: visited.text().to_string(),
+                key,
+                types,
+            });
+        }
+    }
+    sets
+}
+
 /// The relations of a condition that hold wherever the condition does
 /// (GEN-15).
 fn conjoined_relations(node: &SyntaxNode, relations: &mut Vec<SyntaxNode>) {
@@ -3167,6 +3270,7 @@ pub(super) fn instances_hold(
         .chain(dependent_indices.iter().copied())
         .chain(dependent_patterns.iter().copied())
         .chain(program.const_demands.keys().copied())
+        .chain(program.generic_field_loops.iter().copied())
         .chain(program.generic_store_bodies.iter().copied())
         .chain(crate::type_values::instance_declarations(program))
         .collect();
@@ -3295,7 +3399,8 @@ pub(super) fn instances_hold(
             let recheck_results = selecting.iter().any(|call| call.result.is_some());
             let recheck_indices = dependent_indices.contains(&made.callee);
             let constants = made.constants.values.as_slice();
-            let recheck_values = dependent_patterns.contains(&made.callee)
+            let recheck_values = program.generic_field_loops.contains(&made.callee)
+                || dependent_patterns.contains(&made.callee)
                 || !constants.is_empty()
                 || program.generic_store_bodies.contains(&made.callee)
                 || crate::type_values::has_instance_query(program, made.callee);

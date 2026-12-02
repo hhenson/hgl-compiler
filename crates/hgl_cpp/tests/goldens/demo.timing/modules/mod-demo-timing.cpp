@@ -880,6 +880,7 @@ struct impl_
             co_yield yielded_type_{::hgraph::TimeDelta{2}, (slot_.clock.get()).evaluation_time()};
             co_yield yielded_type_{::hgraph::TimeDelta{3}, (slot_.clock.get()).evaluation_time()};
         }
+        co_return;
     }
 
     // The node's state (TIME-6): the body, where it is, and the
@@ -976,6 +977,7 @@ struct impl_
     {
         co_yield yielded_type_{first, 10};
         co_yield yielded_type_{second, 20};
+        co_return;
     }
 
     // The node's state (TIME-6): the body, where it is, and the
@@ -1095,6 +1097,7 @@ struct impl_
             }
             co_yield yielded_type_{::hglrt::add__datetime_duration(opening, ::hgraph::TimeDelta{4}), 20};
         }
+        co_return;
     }
 
     // The node's state (TIME-6): the body, where it is, and the
@@ -1203,6 +1206,7 @@ struct impl_
             count = ::hglrt::add__i64_i64(count, 1);
             co_yield yielded_type_{::hgraph::TimeDelta{1}, count};
         }
+        co_return;
     }
 
     // The node's state (TIME-6): the body, where it is, and the
@@ -1315,6 +1319,7 @@ struct impl_
             co_yield yielded_type_{::hgraph::TimeDelta{1}, next};
             next = ::hglrt::add__i64_i64(next, 1);
         }
+        co_return;
     }
 
     // The node's state (TIME-6): the body, where it is, and the
@@ -1425,6 +1430,7 @@ struct impl_
             done = ::hglrt::add__i64_i64(done, 1);
             co_yield yielded_type_{::hgraph::TimeDelta{1}, value};
         }
+        co_return;
     }
 
     // The node's state (TIME-6): the body, where it is, and the

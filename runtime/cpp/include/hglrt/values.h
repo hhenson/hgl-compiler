@@ -290,11 +290,12 @@ struct nullable_delta {
     friend bool operator==(const nullable_delta&, const nullable_delta&) = default;
 };
 
-/// The hash of `value`, part by part: what `std::hash` gives a list (TYPE-8:
-/// equal values hash alike). A tuple and an optional are hashed through
-/// their parts, as the standard library hashes neither a tuple nor an
-/// optional of every type; a type whose `value_form` gives a `hash`, as it
-/// says.
+/// The hash of `value`, part by part: what `std::hash` gives a list and a
+/// configuration (TYPE-8: equal values hash alike), and what a set or a
+/// dictionary gives a key (OPS-2, NUM-5). Floating-point zeros hash alike,
+/// a tuple and an optional are hashed through their parts, as the standard
+/// library hashes neither a tuple nor an optional of every type, and a type
+/// whose `value_form` gives a `hash` is hashed as it says.
 template <class T>
 std::size_t hash_of(const T& value);
 
@@ -343,33 +344,38 @@ struct is_nullable_delta<nullable_delta<T, D>> : std::true_type {};
 
 template <class T>
 std::size_t hash_of(const T& value) {
-    if constexpr (detail::is_tuple<T>::value) {
+    if constexpr (std::is_floating_point_v<T>) {
+        // `-0.0 == 0.0` (OPS-2, NUM-5): the two hash alike. A NaN is equal to nothing.
+        return std::hash<T>{}(value == 0 ? T{0} : value);
+    } else if constexpr (detail::is_tuple<T>::value) {
         std::size_t seed = std::tuple_size_v<T>;
-        std::apply([&](const auto&... part) { ((seed = detail::combined(seed, hash_of(part))), ...); },
-                   value);
+        std::apply(
+            [&](const auto&... part) { ((seed = detail::combined(seed, ::hglrt::hash_of(part))), ...); },
+            value);
         return seed;
     } else if constexpr (detail::is_optional<T>::value) {
-        return value.has_value() ? detail::combined(1, hash_of(*value)) : 0;
+        return value.has_value() ? detail::combined(1, ::hglrt::hash_of(*value)) : 0;
     } else if constexpr (detail::is_nullable_delta<T>::value) {
-        return detail::combined(2, hash_of(value.value));
+        return detail::combined(2, ::hglrt::hash_of(value.value));
     } else if constexpr (detail::is_list<T>::value || detail::is_fixed_list<T>::value) {
         std::size_t seed = value.size();
         // Each element as the list's value type: libc++ gives an element
         // of a `const std::vector<bool>` as a reference to its bit, which this
         // binds as a `bool`.
         for (const typename T::value_type& element : value) {
-            seed = detail::combined(seed, hash_of(element));
+            seed = detail::combined(seed, ::hglrt::hash_of(element));
         }
         return seed;
     } else if constexpr (detail::is_list_delta<T>::value) {
         std::size_t seed = detail::combined(value.updated.size(), value.removed.size());
         for (const auto& [position, change] : value.updated) {
-            seed = detail::combined(detail::combined(seed, hash_of(position)), hash_of(change));
+            seed = detail::combined(detail::combined(seed, ::hglrt::hash_of(position)),
+                                    ::hglrt::hash_of(change));
         }
         for (const i64 position : value.removed) {
-            seed = detail::combined(seed, hash_of(position));
+            seed = detail::combined(seed, ::hglrt::hash_of(position));
         }
-        return detail::combined(seed, hash_of(value.size_modified));
+        return detail::combined(seed, ::hglrt::hash_of(value.size_modified));
     } else if constexpr (requires { value_form<T>::hash(value); }) {
         return value_form<T>::hash(value);
     } else {
@@ -378,12 +384,12 @@ std::size_t hash_of(const T& value) {
 }
 
 /// What a header of this library says of a value type it declares that the
-/// chains of `type_name` and of `text_of` (value_text.h) do not know, a
-/// set's or a dictionary's (keyed.h) and a struct's (structs.h) among them: a
-/// specialization gives `name()`, the HGL name of the type, `text(value)`,
-/// a value of it as the language writes it, and `hash(value)`, its hash
-/// where the standard library has none (`hash_of`), or any of them. The
-/// primary says nothing.
+/// chains of `type_name`, of `hash_of` and of `text_of` (value_text.h) do
+/// not know, a set's or a dictionary's and a struct's (collections.h) or an
+/// error's and a result's (failure.h) among them: a specialization gives
+/// `name()`, the HGL name of the type, `text(value)`, a value of it as the
+/// language writes it, and `hash(value)`, its hash (`hash_of`), or any of
+/// them. The primary says nothing.
 template <class T>
 struct value_form {};
 
@@ -519,7 +525,7 @@ struct std::hash<hglrt::type_value> {
 
 template <class T>
 struct std::hash<hglrt::list<T>> {
-    std::size_t operator()(const hglrt::list<T>& value) const { return hglrt::hash_of(value); }
+    std::size_t operator()(const hglrt::list<T>& value) const { return ::hglrt::hash_of(value); }
 };
 
 /// A list is registered with hgraph as an atomic, under `hgl.` and its HGL
@@ -545,7 +551,7 @@ struct hgraph::scalar_descriptor<E> {
 
 template <class T>
 struct std::hash<hglrt::configured<T>> {
-    std::size_t operator()(const hglrt::configured<T>& value) const { return hglrt::hash_of(value.held); }
+    std::size_t operator()(const hglrt::configured<T>& value) const { return ::hglrt::hash_of(value.held); }
 };
 
 /// A configuration that hgraph has no scalar of its value's own type for is

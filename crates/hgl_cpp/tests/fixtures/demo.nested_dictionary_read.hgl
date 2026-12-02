@@ -1,0 +1,41 @@
+module demo.nested_dictionary_read
+
+# TIME-1, EXPR-7: the guard admits only the selected nested child.
+fn item(values: dict<str, dict<str, i64>>) -> i64 {
+    when valid([]) {
+        if valid(values["outer"]["inner"]) { return values["outer"]["inner"] }
+    }
+}
+
+test guarded_nested_dictionary_payload_read {
+    assert eval item(values: [
+        [],
+        ["outer": []],
+        ["outer": ["other": 5]],
+        ["outer": ["inner": 7]],
+        delta<dict<str, dict<str, i64>>>(updated: ["outer": delta<dict<str, i64>>(removed: ["inner"])]),
+        delta<dict<str, dict<str, i64>>>(updated: ["outer": delta<dict<str, i64>>(updated: ["inner": 8])]),
+        delta<dict<str, dict<str, i64>>>(removed: ["outer"]),
+        ["outer": ["inner": 9]],
+    ]) == [_, _, _, 7, _, 8, _, 9]
+}
+
+# The runtime-selected inner key takes the checked-child path (ERR-14).
+fn dynamic_item(values: dict<str, dict<str, i64>>, outer: str, inner: str) -> i64 {
+    when valid(outer, inner) {
+        if valid(values[outer][inner]) { return values[outer][inner] }
+    }
+}
+
+test guarded_dynamic_nested_dictionary_payload_read {
+    assert eval dynamic_item(
+        values: [
+            ["outer": ["inner": 7]],
+            ["outer": ["inner": 7]],
+            ["outer": ["inner": 8]],
+            ["outer": []],
+        ],
+        outer: ["outer", "outer", "outer", "outer"],
+        inner: ["inner", "missing", "inner", "inner"],
+    ) == [7, _, 8, _]
+}

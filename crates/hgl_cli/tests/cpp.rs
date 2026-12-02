@@ -1036,7 +1036,7 @@ fn nested_forms_run_on_the_sdk() {
     );
 }
 
-/// CTRL-12/15/16: ordinary struct fields are heterogeneous and ordered.
+/// CTRL-12/15/16, SOURCE-4: traverse fields in order and complete empty sources.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn ordinary_struct_fields_iterate_on_the_sdk() {
@@ -1053,7 +1053,7 @@ fn ordinary_struct_fields_iterate_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -1128,7 +1128,7 @@ fn endpoint_read_forms_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 10 passed, 3 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 10 passed, 5 failed, 0 not run\n"),
         "{stdout}"
     );
     let line = fixture
@@ -1154,6 +1154,33 @@ fn endpoint_read_forms_run_on_the_sdk() {
             )),
         "{stdout}"
     );
+    for (case, marker) in [
+        (
+            "bound_nested_child_failure_points_to_the_read",
+            "# nested bound-child read",
+        ),
+        (
+            "bound_single_child_failure_points_to_the_read",
+            "# single bound-child read",
+        ),
+    ] {
+        let line = fixture
+            .lines()
+            .position(|line| line.contains(marker))
+            .expect("the bound-child read to which the error points")
+            + 1;
+        let failure = stdout
+            .split_once(&format!(
+                "FAILED   executable  demo.endpoint_read_forms::{case}\n"
+            ))
+            .and_then(|(_, tail)| tail.lines().next());
+        assert!(
+            failure.is_some_and(|report| report.contains(&format!(
+                "value.unset_read: the child read has no complete value, raised at {file}:{line}"
+            ))),
+            "{case}: {stdout}"
+        );
+    }
     assert!(
         stdout
             .split_once(
@@ -2902,6 +2929,65 @@ fn keyed_map_membership_changes_run_on_the_sdk() {
     );
 }
 
+/// MAP-2, EXPR-9: an inline dictionary is wired as its typed binding is,
+/// a dictionary constant given whole, or split for a member parameter.
+#[test]
+fn keyed_map_literals_emit_as_their_typed_bindings() {
+    let root = scratch("keyed-map-literals-emit");
+    let file = write(
+        &root,
+        "demo.keyed_map_literals.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.keyed_map_literals.hgl"),
+    );
+    let out = root.join("out");
+    let emitted = hgl_in(
+        &["emit", &file, "--target", "cpp", "--out", &argument(&out)],
+        &[],
+        &[],
+    );
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    let cpp = fs::read_to_string(out.join("modules/mod-demo-keyed_map_literals.cpp")).unwrap();
+    assert_eq!(
+        cpp.matches("::hglrt::constant<::hglrt::dict<::hgraph::Str, ::hgraph::Int>, ")
+            .count(),
+        3,
+        "{cpp}"
+    );
+    assert_eq!(
+        cpp.matches("constexpr ::std::array<::std::size_t, 1> split_{0};")
+            .count(),
+        3,
+        "{cpp}"
+    );
+}
+
+/// MAP-2, EXPR-9: the inline dictionaries publish what the typed binding does.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn keyed_map_literals_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("keyed-map-literals");
+    let file = write(
+        &root,
+        "demo.keyed_map_literals.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.keyed_map_literals.hgl"),
+    );
+    let tested = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&tested.stdout);
+    assert_eq!(
+        tested.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&tested.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// RED-5 and TYPE-14: a plain seed widens to the selected nullable accumulator.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
@@ -4640,6 +4726,34 @@ export fn selected(step: i64) -> set<i64> {
     assert!(!cpp.contains("KeyedEvaluation"), "{cpp}");
 }
 
+/// A guard on the selected nested entry admits its payload without reading
+/// its parent dictionary whole (TIME-1, EXPR-7).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn guarded_nested_dictionary_entry_read_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("guarded-nested-dictionary-read");
+    let file = write(
+        &root,
+        "src/demo.nested_dictionary_read.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.nested_dictionary_read.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// Nested dictionary entry observations retain the final child's validity,
 /// modification and delta, including where an intermediate key is absent (END-8).
 #[test]
@@ -4694,6 +4808,67 @@ fn composite_values_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 16 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// A module declaring a struct `Point` and a user `const fn hash_of(point: Point) -> str`
+/// still constructs, hits, and misses `set<Point>` and `dict<Point, i64>` without
+/// ADL selecting the user function inside `hglrt::hash_of`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn colliding_hash_of_collections_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("colliding-hash-of");
+    let file = write(
+        &root,
+        "src/demo.colliding_hash.hgl",
+        concat!(
+            "module demo.colliding_hash\n",
+            "\n",
+            "struct Point {\n",
+            "    x: i64\n",
+            "    y: i64\n",
+            "}\n",
+            "\n",
+            "const fn hash_of(point: Point) -> str => \"user\"\n",
+            "\n",
+            "const fn has_point(points: set<Point>, target: Point) -> bool {\n",
+            "    for point in points {\n",
+            "        if point == target {\n",
+            "            return true\n",
+            "        }\n",
+            "    }\n",
+            "    return false\n",
+            "}\n",
+            "\n",
+            "test constructs_hits_and_misses_with_colliding_hash_of {\n",
+            "    assert hash_of(Point(x: 1, y: 2)) == \"user\"\n",
+            "    let points: set<Point> = [Point(x: 1, y: 2), Point(x: 3, y: 4)]\n",
+            "    assert points == [Point(x: 3, y: 4), Point(x: 1, y: 2)]\n",
+            "    assert points != [Point(x: 1, y: 2), Point(x: 5, y: 6)]\n",
+            "    assert has_point(points, Point(x: 1, y: 2))\n",
+            "    assert !has_point(points, Point(x: 5, y: 6))\n",
+            "    var book: dict<Point, i64> = []\n",
+            "    book[Point(x: 1, y: 2)] = 10\n",
+            "    book[Point(x: 3, y: 4)] = 20\n",
+            "    assert get(book, Point(x: 1, y: 2)) == 10\n",
+            "    assert get(book, Point(x: 5, y: 6)) == null\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

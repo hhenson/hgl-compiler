@@ -19,10 +19,10 @@
 //! A set's element and a dictionary's key are a scalar, which hgraph
 //! holds as a value of its own; a dictionary's value is a scalar, a set,
 //! a dictionary or a tuple of such positions, whose form the library
-//! converts (TIME-1). This family reports unsupported temporal forms
-//! and direct payload reads of nested entries (`book["a"]["b"]`). Observations of
-//! nested entries (END-8) use the `endpoints` family's view of the complete
-//! path. A key's child as a graph connection (EXPR-7) is the `references`
+//! converts (TIME-1). This family reports unsupported temporal forms.
+//! Nested entries (`book["a"]["b"]`) use the `endpoints` family's view of
+//! the complete path for observations (END-8) and checked payload reads.
+//! A key's child as a graph connection (EXPR-7) is the `references`
 //! family's, a designation of the entry.
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Node, Stmt, walk_statement_nodes};
@@ -409,6 +409,9 @@ impl Family for Keyed {
                     "::{library}::keyed_entry_delta_checked({view}, {key})"
                 ))
             }
+            // TIME-1, EXPR-7: the endpoints family reads the selected nested
+            // child through its recursive view, without reading its parent.
+            ExprKind::CheckedChild { read, .. } if nested_dictionary_entry(read) => None,
             // TIME-1: "a child that is not valid fails it
             // (`value.unset_read`), or gives an `err` where its place takes
             // a `result`": a read named when compiled is checked too.
@@ -426,6 +429,13 @@ impl Family for Keyed {
                 };
                 Some(format!("::{library}::{native}({view}, {key})"))
             }
+            ExprKind::Index { .. } if nested_dictionary_entry(value) => {
+                let view = emitter.read_endpoint_view(scope, value)?;
+                let at = emitter.source_location(value.at);
+                scope.read = true;
+                scope.acted = true;
+                Some(format!("::{library}::checked_whole({view}, {at})"))
+            }
             ExprKind::Index { .. } => {
                 let (view, key) = match entry_of(emitter, scope, value)? {
                     Ok(entry) => entry,
@@ -440,20 +450,22 @@ impl Family for Keyed {
     }
 }
 
-/// An observation of an entry in a nested dictionary uses the endpoint
-/// family's recursive view, which also represents a missing parent (END-8).
+/// A nested dictionary entry rooted at an input uses the endpoint family's
+/// recursive view, which also represents a missing parent (TIME-1, EXPR-7,
+/// END-8). A bound child stays with that family's own read path (ERR-14).
 fn nested_dictionary_entry(child: &Expr) -> bool {
-    matches!(
-        &child.kind,
-        ExprKind::Index { base, .. }
-            if matches!(base.ty, Type::Dict { .. }) && matches!(base.kind, ExprKind::Index { .. })
-    )
+    !matches!(child.place_root().kind, ExprKind::BoundChild(_))
+        && matches!(
+            &child.kind,
+            ExprKind::Index { base, .. }
+                if matches!(base.ty, Type::Dict { .. }) && matches!(base.kind, ExprKind::Index { .. })
+        )
 }
 
 /// The view of the dictionary input and the C++ of the key, where `read`
-/// is the entry `book[key]` of a temporal input of a dictionary this
-/// family writes; `None` where it is not. An entry of an entry,
-/// `book[a][b]`, is reported, and its stand-in given as the error.
+/// is the direct entry `book[key]` of a temporal input of a dictionary this
+/// family writes; `None` where another family writes the read. Nested entries
+/// are answered before this helper.
 fn entry_of(
     emitter: &mut Emitter,
     scope: &mut Scope,

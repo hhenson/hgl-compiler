@@ -222,7 +222,9 @@ impl Emitter<'_> {
         eval.extend(hooked.eval_parameters.iter().cloned());
         let mut stop = vec![state.clone()];
         stop.extend(hooked.stop_parameters.iter().cloned());
-        let closing = self.debug_end(at, end, format!("{INDENT}}}\n"));
+        // SOURCE-1/4: body completion must end a coroutine even when
+        // expanding the source's loops and branches removes every yield.
+        let closing = self.debug_end(at, end, format!("{INDENT}{INDENT}co_return;\n{INDENT}}}\n"));
         let Some(prepare) = store_keys.prepare(self, signature, body) else {
             return;
         };

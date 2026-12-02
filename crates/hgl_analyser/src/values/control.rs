@@ -897,7 +897,31 @@ impl<'a> Typer<'a> {
         {
             return self.field_loop(node, sequence, &names, &layout.members);
         }
-        let types = self.loop_bindings(&sequence, names.len());
+        // CTRL-12, GEN-7: check a category-bound loop without assuming any
+        // field type. The instance reads this syntax with its nominal layout.
+        let types = if !self.graph
+            && matches!(names.len(), 1 | 2)
+            && matches!(
+                sequence.ty,
+                Type::Parameter { .. } | Type::PackMember { .. }
+            )
+            && super::requirements::category_holds(self.program, &sequence.ty, SyntaxKind::KwStruct)
+                == Some(true)
+        {
+            if let Some(deferred) = self.generic_field_loop {
+                deferred.set(true);
+            }
+            let mut types = vec![Type::Scalar(Scalar::Str)];
+            if let Some(value) = names.get(1) {
+                types.push(Type::Parameter {
+                    name: value.text().to_string(),
+                    at: Location::new(self.file, value.span()),
+                });
+            }
+            types
+        } else {
+            self.loop_bindings(&sequence, names.len())
+        };
         // CTRL-15: what the loop binds, and whether it makes one child
         // for each member.
         let over = if self.graph {

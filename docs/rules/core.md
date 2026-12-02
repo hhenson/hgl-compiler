@@ -436,13 +436,12 @@ analyser: partial
 transpiler: partial
 
 - Emits child reads and endpoint observations for supported list, tuple, struct and
-  dictionary projections. Observes nested dictionary entries, including where a
-  parent key or the final key is absent.
+  dictionary projections. Reads and observes nested dictionary entries, including
+  where a parent key or the final key is absent.
 - Captures each held child's position or key at binding. A valid but incomplete
   dictionary entry fails the whole read, and a wholly unset entry is omitted.
 - Left: The unsupported child forms under EXPR-7 and TYPE-9 are reported, including
-  direct payload reads of nested dictionary entries and unsupported operations on a
-  field or child.
+  unsupported operations on a field or child.
 
 ## END-9
 
@@ -821,12 +820,13 @@ transpiler: partial
 analyser: partial
 
 - A bare operator or generic function prefers the collection member when its type fits the call. A known type can require a less specific whole-collection reading. The candidate's declared membership supplies both possibilities, and the call still splits an input (GEN-3, FN-17, MAP-3).
+- A non-empty inline list or dictionary argument takes the one type its candidate's `each` membership admits that it is a value of: whole where it is its parameter's type, split where it is a `dict<K, P>` or `list<P>` (EXPR-9, GEN-17). Left: an empty `[]` or `{:}` argument and an integer literal widened to an `f64` member (#1055).
 
 transpiler: partial
 
 - A fixed-size map binds positional and named inputs, splits the fitted list inputs, and supplies whole inputs to each child. An explicitly specialized operator can supply the callback's member types (FN-17). An omitted callback input uses the callback's default (FN-8, UNIT-8).
 - The native keyed map binds the callback's checked arguments, passes the selected entry from each split dictionary, and gives each whole input to every child.
-- Left: a function supplied to a keyed child and growing lists (#370). Bare operator selection is tracked in #776 and inline dictionary argument fitting in #826.
+- Left: a function supplied to a keyed child and growing lists (#370). Bare operator selection is tracked in #776.
 
 ## MAP-3
 

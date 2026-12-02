@@ -66,12 +66,12 @@ struct hglrt::fields<::hgl::demo::nested::m_::d_::Basket>
 template <>
 struct std::hash<::hgl::demo::nested::m_::Basket>
 {
-    ::std::size_t operator()(const ::hgl::demo::nested::m_::Basket& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::nested::m_::Basket& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::nested::m_::d_::Basket>
 {
-    ::std::size_t operator()(const ::hgl::demo::nested::m_::d_::Basket& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::nested::m_::d_::Basket& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Basket` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
