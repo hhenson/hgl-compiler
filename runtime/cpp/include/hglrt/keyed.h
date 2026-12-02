@@ -768,19 +768,12 @@ class KeyedEvaluation {
             return endpoint_read<schema>::delta(output_);
         }
         materialize_whole();
-        if (cleared_ && output_.valid()) {
-            const auto base = output_.base().data_view().borrowed_ref();
-            keyed_detail::KeyedWrites<schema> net;
-            net.withdraw(base);
-            net.record(base, staged_.delta());
-            return net.delta();
-        }
         return staged_.delta();
     }
 
     /// END-4: clear the staged state and any pre-existing publication.
     void invalidate() {
-        staged_ = keyed_detail::KeyedWrites<schema>{};
+        staged_.withdraw(original());
         whole_.reset();
         wrote_ = false;
         cleared_ = true;
@@ -814,8 +807,7 @@ class KeyedEvaluation {
 
   private:
     hgraph::TSDataView original() const {
-        return (!cleared_ && output_.valid()) ? output_.base().data_view().borrowed_ref()
-                                              : hgraph::TSDataView{};
+        return output_.valid() ? output_.base().data_view().borrowed_ref() : hgraph::TSDataView{};
     }
 
     void materialize_whole() const {
@@ -834,17 +826,27 @@ class KeyedEvaluation {
         return wrote_ && (staged_.has_change() || cleared_ || !output_.valid());
     }
 
+    void touch_output() const {
+        if constexpr (detail::is_dict<Value>::value) {
+            output_.base().as_dict().begin_mutation(output_.evaluation_time()).touch();
+        } else {
+            output_.base().as_set().begin_mutation(output_.evaluation_time()).touch();
+        }
+    }
+
     void commit() {
-        if (cleared_) {
+        if (cleared_ && !wrote_) {
             fn_invalidate(output_);
-            if (wrote_) {
-                materialize_whole();
-                keyed_publish(output_, staged_.delta());
-            }
             return;
         }
         if (staged_tick()) {
-            keyed_publish(output_, staged_.delta());
+            if (cleared_ && output_.valid() && !staged_.has_change()) {
+                // END-4: invalidate followed by writes that leave every entry
+                // unchanged still ticks with an empty delta, matching staged_delta().
+                touch_output();
+            } else {
+                keyed_publish(output_, staged_.delta());
+            }
         }
     }
 
