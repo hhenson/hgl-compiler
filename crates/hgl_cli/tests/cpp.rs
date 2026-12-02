@@ -254,7 +254,9 @@ const LIVE: &str = concat!(
     "run counted(every: 50ms)\n",
 );
 
-/// RUN-3: `run`, in real time, with no end: until its host stops it.
+/// RUN-3: `run`, in real time, with no end: until its host stops it. Only
+/// the Unix-only interrupt test uses it.
+#[cfg(unix)]
 const ENDLESS: &str = concat!(
     "application demo.ticks.endless\n",
     "\n",

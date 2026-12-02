@@ -247,11 +247,11 @@ fn set_times(path: &Path, metadata: &fs::Metadata, link: bool) -> io::Result<()>
     }
 }
 
-#[cfg(test)]
+// The only test needs Unix symlinks, so the module is Unix-only.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn copies_and_reuses_complete_native_caches_with_debug_links() -> Result<()> {
         let root = tempfile::tempdir()?;

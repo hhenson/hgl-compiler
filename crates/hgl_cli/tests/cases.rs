@@ -317,10 +317,13 @@ fn test_paths_select_files_and_recursive_directories() {
 }
 
 /// A linked subtree can select a source even when an earlier root
-/// supplied the same file through a different path.
+/// supplied the same file through a different path. Only search permission
+/// is needed on a directory above both roots (TST-13, hgl-ai#696).
 #[cfg(unix)]
 #[test]
 fn a_test_path_matches_an_alternate_discovered_path() {
+    use std::os::unix::fs::PermissionsExt;
+
     let root = scratch("linked_test_path");
     let file = write(
         &root,
@@ -331,7 +334,10 @@ fn a_test_path_matches_an_alternate_discovered_path() {
     std::fs::create_dir(&directory).unwrap();
     std::os::unix::fs::symlink(root.join("outside"), directory.join("linked")).unwrap();
     let directory = argument(&directory);
+    let permissions = std::fs::metadata(&root).unwrap().permissions();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o100)).unwrap();
     let output = hgl(&["test", &file, &directory, "--test-path", &directory]);
+    std::fs::set_permissions(&root, permissions).unwrap();
     assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
     assert_eq!(text(&output.stderr), "");
     assert_eq!(
@@ -342,6 +348,26 @@ fn a_test_path_matches_an_alternate_discovered_path() {
             "executable cases: 1 not run: no target was given to run a test on\n",
         )
     );
+}
+
+/// Following a link out of a source tree and a second link back to a
+/// directory on the active path must report the loop.
+#[cfg(unix)]
+#[test]
+fn linked_source_directories_report_a_loop() {
+    let root = scratch("linked_source_loop");
+    let directory = root.join("src");
+    let nested = directory.join("nested");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, nested.join("linked")).unwrap();
+    std::os::unix::fs::symlink(&nested, outside.join("back")).unwrap();
+    let output = hgl(&["check", &argument(&directory)]);
+    assert_eq!(output.status.code(), Some(2));
+    let message = text(&output.stderr);
+    assert!(message.contains("File system loop found"), "{message}");
+    assert!(message.contains("nested/linked/back"), "{message}");
 }
 
 /// TST-13, TST-17: rejected integration tests keep their kind even though
