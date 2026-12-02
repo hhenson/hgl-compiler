@@ -198,3 +198,16 @@ test guarded_hook_reads_ordinary_fields {
         Quote(label: "next", bid: 2, ask: 3.5, open: false),
     ]) == ["label=top1", "label=next2"]
 }
+
+# SOURCE-1/4, CTRL-12/16: each instance is a source, even when no pass yields.
+fn yield_rank<S>(const row: S) -> str requires S in struct {
+    for name, item in row {
+        if name == "rank" { yield 1s: name + "=" + format("{}", item) }
+    }
+}
+
+test source_finishes_after_field_traversal {
+    assert eval yield_rank(row: Flags(ready: true, rank: 7)) == [1s: "rank=7"]
+    assert eval yield_rank(row: Empty()) == []
+    assert eval yield_rank(row: Quote(label: "top", bid: 1, ask: 2.5, open: true)) == []
+}
