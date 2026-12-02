@@ -283,22 +283,30 @@ fn suite_args(core: &Path, suite: &str, execute: bool) -> Vec<OsString> {
     args
 }
 
+/// Status for a process that ended without an exit code: the negated
+/// terminating signal on Unix.
+#[cfg(unix)]
+fn signal_status(status: &std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    -status.signal().unwrap_or(1)
+}
+
+/// Status for a process that ended without an exit code: `-1`, as there are
+/// no signals off Unix.
+#[cfg(not(unix))]
+fn signal_status(_status: &std::process::ExitStatus) -> i32 {
+    -1
+}
+
 fn run(hgl: &Path, args: &[OsString]) -> Result<Run> {
     let result = Command::new(hgl)
         .args(args)
         .stderr(Stdio::inherit())
         .output()?;
-    let status = result.status.code().unwrap_or_else(|| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::ExitStatusExt;
-            -result.status.signal().unwrap_or(1)
-        }
-        #[cfg(not(unix))]
-        {
-            -1
-        }
-    });
+    let status = result
+        .status
+        .code()
+        .unwrap_or_else(|| signal_status(&result.status));
     let stdout = String::from_utf8(result.stdout)?
         .replace("\r\n", "\n")
         .replace('\r', "\n");
