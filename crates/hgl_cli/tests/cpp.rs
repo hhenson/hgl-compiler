@@ -4710,6 +4710,67 @@ fn composite_values_run_on_the_sdk() {
     );
 }
 
+/// A module declaring a struct `Point` and a user `const fn hash_of(point: Point) -> str`
+/// still constructs, hits, and misses `set<Point>` and `dict<Point, i64>` without
+/// ADL selecting the user function inside `hglrt::hash_of`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn colliding_hash_of_collections_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("colliding-hash-of");
+    let file = write(
+        &root,
+        "src/demo.colliding_hash.hgl",
+        concat!(
+            "module demo.colliding_hash\n",
+            "\n",
+            "struct Point {\n",
+            "    x: i64\n",
+            "    y: i64\n",
+            "}\n",
+            "\n",
+            "const fn hash_of(point: Point) -> str => \"user\"\n",
+            "\n",
+            "const fn has_point(points: set<Point>, target: Point) -> bool {\n",
+            "    for point in points {\n",
+            "        if point == target {\n",
+            "            return true\n",
+            "        }\n",
+            "    }\n",
+            "    return false\n",
+            "}\n",
+            "\n",
+            "test constructs_hits_and_misses_with_colliding_hash_of {\n",
+            "    assert hash_of(Point(x: 1, y: 2)) == \"user\"\n",
+            "    let points: set<Point> = [Point(x: 1, y: 2), Point(x: 3, y: 4)]\n",
+            "    assert points == [Point(x: 3, y: 4), Point(x: 1, y: 2)]\n",
+            "    assert points != [Point(x: 1, y: 2), Point(x: 5, y: 6)]\n",
+            "    assert has_point(points, Point(x: 1, y: 2))\n",
+            "    assert !has_point(points, Point(x: 5, y: 6))\n",
+            "    var book: dict<Point, i64> = []\n",
+            "    book[Point(x: 1, y: 2)] = 10\n",
+            "    book[Point(x: 3, y: 4)] = 20\n",
+            "    assert get(book, Point(x: 1, y: 2)) == 10\n",
+            "    assert get(book, Point(x: 5, y: 6)) == null\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// FN-1: read fields and constant-index entries as const arguments.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]

@@ -1,9 +1,9 @@
 // A temporal error boundary, `capture(callable, args...)` (the language's
 // ERR-7 and ERR-8), and the temporal values of what HGL's errors are: an
-// `error` and a `result<T, error>` (ERR-2, ERR-4), with the name, the text
-// and the hash the library gives each (`value_form`, values.h), by which a
-// trace of either is compared and written, and a replay of one is
-// configuration hgraph can intern.
+// `error` and a `result<T, error>` (ERR-2, ERR-4), with `result` registered
+// with hgraph as an atomic (`value_form`, failure.h), by which a trace of
+// either is compared and written, and a replay of one is configuration
+// hgraph can intern.
 //
 // ERR-7: "In composition, `capture(callable, args...)` creates a temporal
 // error boundary ... read through two connections: `.value` retains the
@@ -152,44 +152,6 @@ hgraph::Port<hgraph::TS<error>> captured_error(const hgraph::Port<captured<S>>& 
 inline hgraph::Port<hgraph::TS<error>> captured_error(const hgraph::Port<hgraph::TS<error>>& boundary) {
     return boundary;
 }
-
-/// An `error`'s name and text (ERR-4), as the library names a type and
-/// writes a value (`value_form`, values.h): `error(message: "m", code:
-/// "c")`, its code where it has one. Its context is no part of its text, as
-/// it is none of its equality ("Equality excludes provenance").
-template <>
-struct value_form<error> {
-    static std::string name() { return "error"; }
-    /// The hash of its code and its message, which its equality compares.
-    static std::size_t hash(const error& value) {
-        return detail::combined(hash_of(value.code), hash_of(value.message));
-    }
-    static std::string text(const error& value) {
-        std::string text = "error(message: " + hglrt::text_of(value.message);
-        if (value.code.has_value()) {
-            text += ", code: " + hglrt::text_of(*value.code);
-        }
-        return text + ")";
-    }
-};
-
-/// A result's name and text (ERR-2): `result<i64, error>`; `ok(2)`,
-/// `err(error(message: "m"))`.
-template <class V, class E>
-struct value_form<std::expected<V, E>> {
-    static std::string name() { return "result<" + type_name<V>() + ", " + type_name<E>() + ">"; }
-    /// The hash of its tag and its payload, which its equality compares.
-    static std::size_t hash(const std::expected<V, E>& value) {
-        return value.has_value() ? detail::combined(1, hash_of(*value))
-                                 : detail::combined(2, hash_of(value.error()));
-    }
-    static std::string text(const std::expected<V, E>& value) {
-        if (value.has_value()) {
-            return "ok(" + hglrt::text_of(*value) + ")";
-        }
-        return "err(" + hglrt::text_of(value.error()) + ")";
-    }
-};
 
 } // namespace hglrt
 
