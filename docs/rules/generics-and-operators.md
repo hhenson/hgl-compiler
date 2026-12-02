@@ -261,6 +261,7 @@ analyser: partial
 - A result-only parameter bound to none denotes no result and identifies a separate instance (GEN-1).
 - Calls and symbolic operations whose candidates become known in a graph instance contribute to the same bounded traversal of instances and their requirements (GEN-3, GEN-7).
 - "Where the instances of one declaration never end when the program is compiled, the program rejects": no more than `hgl_analyser::INSTANCES` (4096) instances of one declaration are followed from one call, by the analyser and by `hgl_lower`, and a call past that is `generic.instance_limit`, at the call that makes the first of them: the worked fragment's `climbed`; through constants worked out from the body's own parameters, and through a type that grows, `nest<list<T>>`
+- A requirement's test is followed no more than 128 requirements deep (`REQUIRING`), each a candidate's answer requiring another, so a list's text formats at every depth the parser reads (FMT-5, #711). A call left unjudged past it, `text<T>(T)` requiring `text(list<T>)`, is `generic.instance_limit` at the call, and an FMT-5 conversion reports it in place of `operator.no_candidate`. `hgl_analyser::stack_size` allows for the bound.
 - The forwarding walk uses the same argument size and nesting limits. It also reports `generic.instance_limit` at the initiating call after more than 64 increases in the pack width of one declaration along a path.
 - A const input that grows through a forwarded call, `grow(p + "x", ...args)`, makes a new forwarding instance at each call, and the walk reports `generic.instance_limit` at the initiating call past the same instance bound, or where its text passes the argument size (#706). A walk that has followed an instance for a call does not follow it again for that call, and a call where any walk meets the bound is reported once.
 - Left: a default that names anything else; the kind a constraint gives; `type(N)`; a call that supplies no type for a function's parameter its signature does not settle
@@ -299,6 +300,7 @@ analyser: partial
 - A call of a declaration that states requirements records what answers each (`hir::Answer`): the value candidate selected with the call's types, with its own requirements answered; or, in a generic body, the requirement of that body's declaration that states the same
 - `Program::instance` gives a generic declaration's signature and body for one call: its generic arguments in place, and each operation it requires as the call of the candidate that answers there
 - A function's requirement that does not hold at a call of it, and a struct's where it is constructed, is `requires.unmet` (GEN-3)
+- A test that comes back to a requirement still being tested, the same operator, types and output, does not hold that way: `text(T?)` requiring `text(T)` takes no `bytes` (#1073), directly or through another operator
 - Left: a predicate, and the arrow rejected on one; a requirement supplied with a value or a set; a requirement checked where it is declared
 
 transpiler: partial

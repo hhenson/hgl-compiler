@@ -1014,6 +1014,14 @@ struct Typer<'a> {
     /// How many requirements deep a candidate's condition is being
     /// tested: see [`REQUIRING`].
     requiring: u32,
+    /// The requirements being tested, outermost first: each operator
+    /// with the types it is supplied and the output asked of it. A test
+    /// that comes back to one of them does not hold: see [`REQUIRING`].
+    under_test: Vec<(OperatorRef, Vec<Type>, Option<Type>)>,
+    /// How many times a requirement's test has gone past [`REQUIRING`]
+    /// in this reading. A call whose candidates cannot be told for it
+    /// reports the bound (GEN-13) and is not left unjudged.
+    past_requiring: u32,
     /// The operator of core's module each symbol met so far stands for,
     /// by the operator's name; `None` for one the program has not.
     identities: HashMap<&'static str, Option<OperatorRef>>,
@@ -1105,10 +1113,16 @@ const REREADS_PER_NODE: u32 = 16;
 
 /// How deep a requirement's test may go. Testing `requires add_(T, T)`
 /// tries the candidates of `add_`, one of which may state a requirement
-/// of its own, and so on; candidates that require each other would
-/// never end. Past the bound a requirement is not told to hold or not,
-/// and the call is not judged.
-const REQUIRING: u32 = 8;
+/// of its own, and so on. A test that comes back to a requirement still
+/// being tested does not hold (`Typer::under_test`), so candidates that
+/// require each other end. Types that differ at each step need not: a
+/// list's text requires its element's, at any depth (FMT-5, #711), and
+/// `text<T>(T)` requiring `text(list<T>)` never ends. Past the bound a
+/// requirement is not told to hold or not, and a call that is left
+/// unjudged for it reports the bound (`generic.instance_limit`, GEN-13).
+/// The parser reads no deeper than 100 nested levels, so every list
+/// written out is within it.
+pub(crate) const REQUIRING: u32 = 128;
 
 impl<'a> Typer<'a> {
     fn new(
@@ -1235,6 +1249,8 @@ impl<'a> Typer<'a> {
             caching: false,
             naming: None,
             requiring: 0,
+            under_test: Vec::new(),
+            past_requiring: 0,
             identities: HashMap::new(),
             candidates: HashMap::new(),
             test_candidates: declaration

@@ -152,6 +152,7 @@ struct PairEvaluation {
     generating: bool,
     valued: u32,
     requiring: u32,
+    under_test: usize,
 }
 
 impl PairEvaluation {
@@ -165,6 +166,7 @@ impl PairEvaluation {
             generating: typer.generating,
             valued: typer.valued,
             requiring: typer.requiring,
+            under_test: typer.under_test.len(),
         }
     }
 
@@ -176,6 +178,7 @@ impl PairEvaluation {
                 && self.generating == other.generating
                 && self.valued == other.valued
                 && self.requiring == other.requiring
+                && self.under_test == other.under_test
         } else {
             self == other
         }

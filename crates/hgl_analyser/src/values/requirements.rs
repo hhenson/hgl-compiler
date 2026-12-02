@@ -1890,6 +1890,7 @@ impl<'a> Typer<'a> {
             return Vec::new();
         }
         if self.requiring >= REQUIRING {
+            self.past_requiring += 1;
             return vec![hir::Answer::Unread; calls.len()];
         }
         let file = declared_in.files[declared.file].file;
@@ -1967,6 +1968,37 @@ impl<'a> Typer<'a> {
     ) -> Option<bool> {
         self.answered(operator, supplied, result, true)
             .map(|answered| !matches!(answered, Answered::Unmet))
+    }
+
+    /// The report of a call at `at` that is left unjudged because a
+    /// requirement's test went past [`REQUIRING`]: GEN-13, "an
+    /// implementation has a bound on the instances of one declaration,
+    /// and rejects the program where they pass it". `None` when no test
+    /// has gone past it since the count was `before`.
+    pub(super) fn past_requiring_since(&self, before: u32, at: Location) -> Option<Diagnostic> {
+        (self.past_requiring > before).then(|| {
+            error(
+                Category::Type,
+                codes::INSTANCE_LIMIT,
+                at,
+                format!(
+                    "which candidate this call takes is not told: a candidate's `requires` \
+                     names a call whose candidate requires another in turn, more than \
+                     {REQUIRING} deep, which this compiler does not follow"
+                ),
+                "GEN-13",
+            )
+        })
+    }
+
+    /// Emits [`Typer::past_requiring_since`], once at `at`; true where
+    /// it applies.
+    pub(super) fn report_past_requiring(&mut self, before: u32, at: Location) -> bool {
+        let Some(report) = self.past_requiring_since(before, at) else {
+            return false;
+        };
+        instance_limit(&[at], report.message, self.diagnostics);
+        true
     }
 
     /// FMT-5 asks for the normal value conversion to `str` for a type
@@ -2121,9 +2153,6 @@ impl<'a> Typer<'a> {
                 return Some(Answered::Stated(stated.index));
             }
         }
-        if self.requiring >= REQUIRING {
-            return None;
-        }
         // In a graph the candidates of a call are the temporal ones
         // too (GEN-5): a requirement is for the value ones.
         let mut candidates = self.value_candidates(operator);
@@ -2144,6 +2173,28 @@ impl<'a> Typer<'a> {
             )
         });
         if unreadable(public, &candidates) {
+            return None;
+        }
+        // GEN-16 and GEN-3: the requirement holds where a candidate takes
+        // the types, and a candidate takes them where its own `requires`
+        // holds. A test that comes back to a requirement still being
+        // tested, `text(T?)` requiring `text(T)` with `bytes` for `T`
+        // (#1073), finds no candidate there that is shown to take them:
+        // that way does not hold. Types that differ at each step, a list
+        // in a list, are not a return, and are tested to [`REQUIRING`].
+        let key = (
+            operator,
+            operands
+                .iter()
+                .map(|(_, ty)| ty.clone())
+                .collect::<Vec<_>>(),
+            asked.clone(),
+        );
+        if self.under_test.contains(&key) {
+            return Some(Answered::Unmet);
+        }
+        if self.requiring >= REQUIRING {
+            self.past_requiring += 1;
             return None;
         }
         // Each operand as an argument in its place, of the type
@@ -2173,7 +2224,9 @@ impl<'a> Typer<'a> {
         // candidates' actual requirements spend requirement depth there.
         let depth = u32::from(testing_requirement);
         self.requiring += depth;
+        self.under_test.push(key);
         let (mut selected, untold) = self.admitted(operator, &candidates, &given, &wanted);
+        self.under_test.pop();
         self.requiring -= depth;
         if untold {
             return None;

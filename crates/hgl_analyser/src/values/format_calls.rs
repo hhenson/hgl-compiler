@@ -356,8 +356,11 @@ impl Typer<'_> {
                 && conversions[index].is_none()
             {
                 let at = arguments[index].value.at;
+                let past_requiring = self.past_requiring;
                 conversions[index] = self.text_conversion(text_type, at);
-                if conversions[index].is_none() {
+                // GEN-13: a requirement tested past the bound reports the
+                // bound, and not that no candidate exists (#711).
+                if conversions[index].is_none() && !self.report_past_requiring(past_requiring, at) {
                     self.diagnostics.emit(error(
                         Category::Operator,
                         codes::OPERATOR_NO_CANDIDATE,

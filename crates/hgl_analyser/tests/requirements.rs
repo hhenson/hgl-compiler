@@ -2887,3 +2887,109 @@ fn a_requires_is_held_to_a_constant_however_its_value_is_written() {
         ]
     );
 }
+
+/// GEN-16 and GEN-3: a requirement holds where a candidate takes the
+/// types, and a candidate takes them where its `requires` holds. A test
+/// that comes back to a requirement still being tested shows nothing:
+/// `text(T?)` requiring `text(T)` with `bytes` for `T` is no candidate
+/// for `bytes` (#1073), directly or through another operator. Where
+/// another way holds, the call is clean.
+#[test]
+fn a_requirement_that_comes_back_to_itself_does_not_hold() {
+    let checked = module(concat!(
+        "operator text<T>(value: T) -> str\n",
+        "impl const fn text(value: i64) -> str => \"i64\"\n",
+        "impl const fn text<T>(value: T?) -> str requires text(T) -> str => \"nullable\"\n",
+        // Line 5.
+        "const fn raw_bytes(value: bytes) -> str => text(value)\n",
+        "const fn one(value: i64) -> str => text(value)\n",
+        "const fn some(value: i64?) -> str => text(value)\n",
+        "operator a<T>(value: T) -> str\n",
+        "operator b<T>(value: T) -> str\n",
+        "impl const fn a(value: i64) -> str => \"a\"\n",
+        "impl const fn a<T>(value: T?) -> str requires b(T) -> str => \"a?\"\n",
+        "impl const fn b<T>(value: T) -> str requires a(T?) -> str => \"b\"\n",
+        // Line 13.
+        "const fn mutual(value: bytes) -> str => a(value)\n",
+        "const fn mutual_held(value: i64) -> str => b(value)\n",
+        "const fn generic<U>(value: U?) -> str requires text(U) -> str => text(value)\n",
+        "const fn generic_held(value: i64?) -> str => generic(value)\n",
+        // Line 17.
+        "const fn generic_raw(value: bytes?) -> str => generic(value)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:44 operator/operator.no_candidate GEN-5",
+            "m.hgl:13:41 operator/operator.no_candidate GEN-5",
+            "m.hgl:17:47 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13: a requirement whose types grow at each step, `text(T)`
+/// requiring `text(list<T>)`, is followed to the analyser's bound and
+/// no further. A call that bound leaves unjudged reports it, and is not
+/// accepted; one another candidate settles is clean. FMT-5's conversion
+/// reports the bound too, and not that no candidate exists (#711).
+///
+/// The test runs on the stack the compiler gives the analyser
+/// (`hgl_analyser::stack_size`), which allows for the bound.
+#[test]
+fn a_requirement_that_grows_without_end_reports_the_bound() {
+    on_analyser_stack(|| {
+        let checked = module(concat!(
+            "operator text<T>(value: T) -> str\n",
+            "impl const fn text(value: str) -> str => value\n",
+            "impl const fn text<T>(value: T) -> str requires text(list<T>) -> str => \"grow\"\n",
+            // Line 5.
+            "const fn grow(value: i64) -> str => text(value)\n",
+            "const fn exact(value: str) -> str => text(value)\n",
+            "struct Wrap<T> { x: T }\n",
+            "impl const fn convert<T>(value: Wrap<T>) -> str\n",
+            "    requires convert(Wrap<list<T>>) -> str => \"w\"\n",
+            // Line 10.
+            "test wrapped { assert format(\"{}\", Wrap<i64>(x: 1)) == \"w\" }\n",
+        ));
+        assert_eq!(
+            checked.summary(),
+            [
+                "m.hgl:5:37 type/generic.instance_limit GEN-13",
+                "m.hgl:10:36 type/generic.instance_limit GEN-13",
+            ],
+            "{}",
+            checked.report
+        );
+    });
+}
+
+/// FMT-5 and GEN-13: a list's text requires its element's, one
+/// requirement deeper for each list, and the specification sets no
+/// depth at which a list has none (#711). Seven, eight and nine deep
+/// were the old bound's edge; ninety is near the deepest the parser
+/// reads (`hgl_parser::Limits`).
+#[test]
+fn a_list_nested_deep_has_a_text() {
+    on_analyser_stack(|| {
+        for depth in [7, 8, 9, 90] {
+            let list = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+            let checked = module(&format!(
+                "test nested {{ assert format(\"{{}}\", {list}) == \"{list}\" }}\n"
+            ));
+            assert_eq!(checked.summary(), NONE, "{depth}\n{}", checked.report);
+        }
+    });
+}
+
+/// Runs `test` on a thread with the stack the compiler gives the
+/// analyser for the default limits.
+fn on_analyser_stack(test: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(test)
+        .expect("a thread starts")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
