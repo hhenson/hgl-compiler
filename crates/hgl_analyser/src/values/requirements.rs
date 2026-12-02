@@ -489,6 +489,7 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         generics: &[Argument],
     ) -> bool {
+        let past_requiring = self.past_requiring;
         let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
             return true;
         };
@@ -519,6 +520,11 @@ impl<'a> Typer<'a> {
             // so is a call in it of another generic function).
             None if function && (passes_on(generics, &own) || reflects(generics, &own)) => {
                 return self.check_stated_requirements(at, callee, (generics, &[]), &condition);
+            }
+            // GEN-13: a requirement tested past [`REQUIRING`] is why it
+            // is not told, and the call is not taken to hold.
+            None if self.past_requiring > past_requiring => {
+                self.report_past_requiring(past_requiring, at);
             }
             None if unvalued && !passes_on(generics, &own) => self
                 .diagnostics
@@ -554,6 +560,7 @@ impl<'a> Typer<'a> {
             return true;
         }
         let member_fault = std::cell::RefCell::new(None);
+        let past_requiring = self.past_requiring;
         let Some((condition, held, unvalued)) =
             self.requires_told_with_packs(callee, generics, type_packs, Some(&member_fault))
         else {
@@ -586,6 +593,11 @@ impl<'a> Typer<'a> {
                     (generics, type_packs),
                     &condition,
                 );
+            }
+            // GEN-13: a requirement tested past [`REQUIRING`] is why.
+            None if self.past_requiring > past_requiring => {
+                self.report_past_requiring(past_requiring, at);
+                return true;
             }
             None if unvalued => untold(program, callee, at, &condition),
             None => untold_with_reason(
@@ -1889,10 +1901,6 @@ impl<'a> Typer<'a> {
         if calls.is_empty() {
             return Vec::new();
         }
-        if self.requiring >= REQUIRING {
-            self.past_requiring += 1;
-            return vec![hir::Answer::Unread; calls.len()];
-        }
         let file = declared_in.files[declared.file].file;
         let read =
             self.requirements_read(declared, &signature.generics, (module, generics), &calls);
@@ -1912,10 +1920,19 @@ impl<'a> Typer<'a> {
                         declaration,
                         generics,
                         type_packs,
+                        tested,
                     }) => {
-                        self.requiring += 1;
-                        let requirements = self.answers(module, declaration, &generics);
-                        self.requiring -= 1;
+                        // The candidate's own requirements are answered
+                        // with this one under test, as they were tested
+                        // when it was selected: one that comes back to it,
+                        // or goes past [`REQUIRING`], is not answered.
+                        let pushed = tested.map(|tested| self.under_test.push(*tested)).is_some();
+                        let requirements = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
+                            self.answers(module, declaration, &generics)
+                        });
+                        if pushed {
+                            self.under_test.pop();
+                        }
                         hir::Answer::Candidate {
                             operator: (operator.module, operator.declaration),
                             module,
@@ -1983,8 +2000,8 @@ impl<'a> Typer<'a> {
                 at,
                 format!(
                     "which candidate this call takes is not told: a candidate's `requires` \
-                     names a call whose candidate requires another in turn, more than \
-                     {REQUIRING} deep, which this compiler does not follow"
+                     names a call whose candidate requires another in turn, one operator's \
+                     more than {REQUIRING} times over, which this compiler does not follow"
                 ),
                 "GEN-13",
             )
@@ -1997,22 +2014,38 @@ impl<'a> Typer<'a> {
         let Some(report) = self.past_requiring_since(before, at) else {
             return false;
         };
-        instance_limit(&[at], report.message, self.diagnostics);
+        // ERR-9: a construction that writes its type, `Box<i64>(x: 1)`,
+        // is judged as the type and as the call, which start together.
+        let reported = self.diagnostics.as_slice().iter().any(|earlier| {
+            earlier.code == Code::Catalogued(codes::INSTANCE_LIMIT)
+                && earlier.primary.file == at.file
+                && earlier.primary.span.start == at.span.start
+        });
+        if !reported {
+            instance_limit(&[at], report.message, self.diagnostics);
+        }
         true
     }
 
     /// FMT-5 asks for the normal value conversion to `str` for a type
     /// that the native formatter does not directly format.
-    pub(super) fn text_converter(&mut self, operand: SyntaxNode, ty: &Type) -> Option<Callee> {
+    pub(super) fn text_converter(
+        &mut self,
+        operand: SyntaxNode,
+        ty: &Type,
+    ) -> Result<Callee, Unconverted> {
+        use Unconverted::NoCandidate;
         let program = self.program;
-        let module = program.core()?;
+        let module = program.core().ok_or(NoCandidate)?;
         let core = &program.modules[module];
         let declaration = core
             .scope
-            .get("convert")?
+            .get("convert")
+            .ok_or(NoCandidate)?
             .iter()
             .copied()
-            .find(|&index| core.declarations[index].kind == DeclarationKind::Operator)?;
+            .find(|&index| core.declarations[index].kind == DeclarationKind::Operator)
+            .ok_or(NoCandidate)?;
         let operator = OperatorRef {
             module,
             declaration,
@@ -2023,33 +2056,42 @@ impl<'a> Typer<'a> {
             declaration,
             generics,
             type_packs,
-        } = self.answered(
-            operator,
-            (self.file, vec![(operand, ty.clone())]),
-            Some(&result),
-            false,
-        )?
+            ..
+        } = self
+            .answered(
+                operator,
+                (self.file, vec![(operand, ty.clone())]),
+                Some(&result),
+                false,
+            )
+            .ok_or(Unconverted::Untold)?
         else {
-            return None;
+            return Err(NoCandidate);
         };
         let Detail::Callable(signature) = &program.modules[module].details[declaration] else {
-            return None;
+            return Err(NoCandidate);
         };
         let given: Vec<_> = fixed(&signature.generics).zip(&generics).collect();
         let packs = PackTypes::new(&signature.generics, &type_packs);
         let supplied = signature
             .parameters
             .iter()
-            .find(|parameter| !parameter.configuration)?;
+            .find(|parameter| !parameter.configuration)
+            .ok_or(NoCandidate)?;
         // The formatter holds the whole argument and needs the text
         // itself. Use the selected tuple types when checking that fit.
-        if !self.admits(&packs.project(&supplied.ty, &given).ok()?, ty)
-            || packs.project(signature.result.as_ref()?, &given).ok()? != result
-        {
-            return None;
+        let fits = packs
+            .project(&supplied.ty, &given)
+            .is_ok_and(|taken| self.admits(&taken, ty));
+        let gives = signature
+            .result
+            .as_ref()
+            .and_then(|given_result| packs.project(given_result, &given).ok());
+        if !fits || gives.as_ref() != Some(&result) {
+            return Err(NoCandidate);
         }
         let requirements = self.answers(module, declaration, &generics);
-        Some(Callee::Candidate {
+        Ok(Callee::Candidate {
             operator: (operator.module, operator.declaration),
             operator_generics: vec![
                 Argument::Type(result.clone()),
@@ -2180,22 +2222,37 @@ impl<'a> Typer<'a> {
         // holds. A test that comes back to a requirement still being
         // tested, `text(T?)` requiring `text(T)` with `bytes` for `T`
         // (#1073), finds no candidate there that is shown to take them:
-        // that way does not hold. Types that differ at each step, a list
-        // in a list, are not a return, and are tested to [`REQUIRING`].
-        let key = (
-            operator,
-            operands
+        // that way does not hold. FMT-5's conversion is a call, as a named
+        // one is, and not a requirement under test: the requirements of
+        // its candidates are (`testing_requirement`).
+        let key = testing_requirement.then(|| {
+            (
+                operator,
+                operands
+                    .iter()
+                    .map(|(_, ty)| ty.clone())
+                    .collect::<Vec<_>>(),
+                asked.clone(),
+            )
+        });
+        if let Some(key) = &key {
+            if self.under_test.contains(key) {
+                return Some(Answered::Unmet);
+            }
+            // GEN-13: types that differ at each step, a list in a list,
+            // are not a return. One operator's requirement is under test
+            // no more than [`REQUIRING`] times at once; a chain through
+            // as many distinct operators as the program declares is not
+            // bounded here, and ends.
+            let instances = self
+                .under_test
                 .iter()
-                .map(|(_, ty)| ty.clone())
-                .collect::<Vec<_>>(),
-            asked.clone(),
-        );
-        if self.under_test.contains(&key) {
-            return Some(Answered::Unmet);
-        }
-        if self.requiring >= REQUIRING {
-            self.past_requiring += 1;
-            return None;
+                .filter(|(tested, ..)| *tested == operator)
+                .count();
+            if instances >= REQUIRING {
+                self.past_requiring += 1;
+                return None;
+            }
         }
         // Each operand as an argument in its place, of the type
         // supplied: there is no expression to read.
@@ -2220,14 +2277,15 @@ impl<'a> Typer<'a> {
             written: false,
             callback: None,
         };
-        // FMT-5 selects a regular conversion call. Only the selected
-        // candidates' actual requirements spend requirement depth there.
-        let depth = u32::from(testing_requirement);
-        self.requiring += depth;
-        self.under_test.push(key);
-        let (mut selected, untold) = self.admitted(operator, &candidates, &given, &wanted);
-        self.under_test.pop();
-        self.requiring -= depth;
+        let pushed = key.clone().map(|key| self.under_test.push(key)).is_some();
+        // Each requirement under test is a level of the typer calling
+        // itself; `stacker` gives the thread more stack where it runs low.
+        let (mut selected, untold) = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
+            self.admitted(operator, &candidates, &given, &wanted)
+        });
+        if pushed {
+            self.under_test.pop();
+        }
         if untold {
             return None;
         }
@@ -2238,6 +2296,7 @@ impl<'a> Typer<'a> {
                 declaration: chosen.declaration,
                 generics: chosen.generics,
                 type_packs: chosen.type_packs,
+                tested: key.map(Box::new),
             },
             _ => Answered::Unmet,
         })
@@ -2744,8 +2803,33 @@ enum Answered {
         generics: Vec<Argument>,
         /// The selected types of each heterogeneous pack (GEN-10).
         type_packs: Vec<hir::TypePackArgument>,
+        /// The requirement it answers, as it was under test, while its
+        /// own are answered; `None` for FMT-5's conversion, which is a
+        /// call and not a requirement.
+        tested: Option<Box<Tested>>,
     },
 }
+
+/// Why FMT-5 finds no conversion to text ([`Typer::text_converter`]).
+pub(super) enum Unconverted {
+    /// No one candidate of `convert` gives the text.
+    NoCandidate,
+    /// Which candidate does cannot be told.
+    Untold,
+}
+
+/// A requirement under test: its operator, the types it is supplied
+/// with, and the output asked of it ([`Typer::answered`]).
+pub(super) type Tested = (OperatorRef, Vec<Type>, Option<Type>);
+
+/// How near the end of its stack a thread may be before a requirement's
+/// test is given more ([`Typer::answered`]). A level of the test takes
+/// about 35 KiB in an unoptimised build.
+const RED_ZONE: usize = 256 * 1024;
+
+/// How much more stack a thread is given where it runs low: room for
+/// some dozens of levels.
+const STACK_GROWTH: usize = 4 * 1024 * 1024;
 
 /// A named operator requirement of a declaration (GEN-16): `add_(T, T)
 /// -> T` requires that `add_` is callable with two values of `T`, and

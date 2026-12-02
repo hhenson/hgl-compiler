@@ -7,6 +7,7 @@ use hgl_lexer::literal::string_source_range;
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::Span;
 
+use super::requirements::Unconverted;
 use super::{Tables, Typer, calls::call_callee, fit::not_null, tables};
 use crate::declared::names_parameter;
 use crate::formatting::{
@@ -357,10 +358,15 @@ impl Typer<'_> {
             {
                 let at = arguments[index].value.at;
                 let past_requiring = self.past_requiring;
-                conversions[index] = self.text_conversion(text_type, at);
-                // GEN-13: a requirement tested past the bound reports the
-                // bound, and not that no candidate exists (#711).
-                if conversions[index].is_none() && !self.report_past_requiring(past_requiring, at) {
+                let conversion = self.text_conversion(text_type, at);
+                // GEN-13: where which conversion applies is not told for a
+                // requirement tested past the bound, the bound is reported,
+                // and not that no candidate exists (#711). One no candidate
+                // takes is that, whatever else was tried.
+                let past_bound = matches!(conversion, Err(Unconverted::Untold))
+                    && self.report_past_requiring(past_requiring, at);
+                conversions[index] = conversion.ok();
+                if conversions[index].is_none() && !past_bound {
                     self.diagnostics.emit(error(
                         Category::Operator,
                         codes::OPERATOR_NO_CANDIDATE,
@@ -555,18 +561,19 @@ impl Typer<'_> {
 
     /// Record the selected ordinary call, with an input supplied by
     /// the formatter when it uses the call.
-    fn text_conversion(&mut self, ty: &Type, at: Location) -> Option<Expr> {
-        let written = self.node_at(at)?;
+    fn text_conversion(&mut self, ty: &Type, at: Location) -> Result<Expr, Unconverted> {
+        let written = self.node_at(at).ok_or(Unconverted::NoCandidate)?;
         let callee = self.text_converter(written, ty)?;
-        let (module, declaration) = callee.declaration()?;
+        let (module, declaration) = callee.declaration().ok_or(Unconverted::NoCandidate)?;
         let Detail::Callable(signature) = &self.program.modules[module].details[declaration] else {
-            return None;
+            return Err(Unconverted::NoCandidate);
         };
         let parameter = signature
             .parameters
             .iter()
-            .position(|parameter| !parameter.configuration)?;
-        Some(Expr {
+            .position(|parameter| !parameter.configuration)
+            .ok_or(Unconverted::NoCandidate)?;
+        Ok(Expr {
             kind: ExprKind::Call {
                 callee,
                 arguments: vec![Argument {

@@ -691,18 +691,11 @@ impl ParsedFile {
 /// costs none. Measured in an unoptimised build, a level of nesting
 /// costs about 12 KiB and a level of tree depth about 6 KiB. This
 /// allows near three times that, on top of 1 MiB.
-///
-/// Testing a candidate's `requires` calls itself for each requirement
-/// its answer states in turn, at most `values::REQUIRING` deep whatever
-/// the source's depth. A level costs about 35 KiB; this allows 64 KiB.
 pub fn stack_size(limits: hgl_parser::Limits) -> usize {
     const KIB: usize = 1024;
-    // `as usize` widens the `u32` bound; it cannot lose a value.
-    let requiring = values::REQUIRING as usize * 64 * KIB;
     // `saturating_*` stops at the largest number instead of wrapping
     // round to a small one when the limits are absurdly large.
     (1024 * KIB)
-        .saturating_add(requiring)
         .saturating_add(limits.nesting.saturating_mul(32 * KIB))
         .saturating_add(limits.tree_depth.saturating_mul(16 * KIB))
 }

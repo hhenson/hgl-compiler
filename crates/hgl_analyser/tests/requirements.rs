@@ -2929,67 +2929,177 @@ fn a_requirement_that_comes_back_to_itself_does_not_hold() {
     );
 }
 
+/// FMT-5 and GEN-16: `format("{}", v)` converts `v` as the call
+/// `convert<str>(v)` does, and a requirement comes back to itself the
+/// same way from either. With `derived` requiring `convert(Wrap<T>)`,
+/// which `base` answers there, both select `derived`.
+#[test]
+fn a_conversion_formatted_selects_as_the_named_call() {
+    let checked = module(concat!(
+        "struct Wrap<T> { x: T }\n",
+        "impl const fn convert<T>(x: T) -> str requires T in struct => \"base\"\n",
+        "impl const fn convert<T>(x: Wrap<T>) -> str requires convert(Wrap<T>) -> str\n",
+        "    => \"derived\"\n",
+        "const fn named(v: Wrap<i64>) -> str => convert<str>(v)\n",
+        "const fn formatted(v: Wrap<i64>) -> str => format(\"{}\", v)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked.program.module("m").expect("module m exists");
+    let in_m = checked
+        .program
+        .modules
+        .iter()
+        .position(|each| std::ptr::eq(each, module))
+        .expect("module m is among the program's");
+    let derived = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.syntax.text().to_string().contains("derived"))
+        .expect("the derived candidate is declared");
+    for name in ["named", "formatted"] {
+        let mut selected = Vec::new();
+        hgl_analyser::hir::walk_statements(&body(&checked, name).statements, &mut |value| {
+            if let ExprKind::Call {
+                callee:
+                    Callee::Candidate {
+                        module,
+                        declaration,
+                        ..
+                    },
+                ..
+            } = &value.kind
+                && *module == in_m
+            {
+                selected.push(*declaration);
+            }
+        });
+        assert_eq!(selected, [derived], "{name}");
+    }
+}
+
 /// GEN-13: a requirement whose types grow at each step, `text(T)`
 /// requiring `text(list<T>)`, is followed to the analyser's bound and
-/// no further. A call that bound leaves unjudged reports it, and is not
-/// accepted; one another candidate settles is clean. FMT-5's conversion
-/// reports the bound too, and not that no candidate exists (#711).
-///
-/// The test runs on the stack the compiler gives the analyser
-/// (`hgl_analyser::stack_size`), which allows for the bound.
+/// no further. Whatever is left unjudged for it reports the bound, and
+/// is not accepted: a call that selects by it, a function's and a
+/// struct's `requires` that state it, at a call, a construction, a
+/// written type and a generic instance. One another candidate settles
+/// is clean. FMT-5's conversion reports the bound too, and not that no
+/// candidate exists (#711).
 #[test]
 fn a_requirement_that_grows_without_end_reports_the_bound() {
-    on_analyser_stack(|| {
-        let checked = module(concat!(
-            "operator text<T>(value: T) -> str\n",
-            "impl const fn text(value: str) -> str => value\n",
-            "impl const fn text<T>(value: T) -> str requires text(list<T>) -> str => \"grow\"\n",
-            // Line 5.
-            "const fn grow(value: i64) -> str => text(value)\n",
-            "const fn exact(value: str) -> str => text(value)\n",
-            "struct Wrap<T> { x: T }\n",
-            "impl const fn convert<T>(value: Wrap<T>) -> str\n",
-            "    requires convert(Wrap<list<T>>) -> str => \"w\"\n",
-            // Line 10.
-            "test wrapped { assert format(\"{}\", Wrap<i64>(x: 1)) == \"w\" }\n",
+    let checked = module(concat!(
+        "operator text<T>(value: T) -> str\n",
+        "impl const fn text(value: str) -> str => value\n",
+        "impl const fn text<T>(value: T) -> str requires text(list<T>) -> str => \"grow\"\n",
+        "const fn frame<T>(x: T) -> str requires text(T) -> str => \"accepted\"\n",
+        "struct Box<T> requires text(T) -> str { x: T }\n",
+        "const fn outer<T>(x: T) -> str requires text(T) -> str => frame(x)\n",
+        "struct Wrap<T> { x: T }\n",
+        "impl const fn convert<T>(value: Wrap<T>) -> str\n",
+        "    requires convert(Wrap<list<T>>) -> str => \"w\"\n",
+        // Line 11.
+        "const fn grow(value: i64) -> str => text(value)\n",
+        "const fn exact(value: str) -> str => text(value)\n",
+        "const fn framed() -> str => frame(1)\n",
+        "const fn boxed() -> i64 => Box<i64>(x: 1).x\n",
+        "const fn held(b: Box<i64>) -> i64 => b.x\n",
+        // Line 16.
+        "const fn relayed() -> str => outer(1)\n",
+        "test wrapped { assert format(\"{}\", Wrap<i64>(x: 1)) == \"w\" }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:37 type/generic.instance_limit GEN-13",
+            "m.hgl:13:29 type/generic.instance_limit GEN-13",
+            "m.hgl:14:28 type/generic.instance_limit GEN-13",
+            "m.hgl:15:18 type/generic.instance_limit GEN-13",
+            "m.hgl:16:30 type/generic.instance_limit GEN-13",
+            "m.hgl:17:36 type/generic.instance_limit GEN-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13 bounds the instances of one declaration, and not how long a
+/// chain of distinct ones is: each `opN(i64)` has one candidate, which
+/// requires `opN+1(i64)`, and the last none. Two hundred of them, more
+/// than the bound, hold. The test runs on the test harness's stack: the
+/// analyser takes more where testing a requirement runs low.
+#[test]
+fn a_chain_of_distinct_requirements_is_not_bounded() {
+    let links = 200;
+    let mut text = String::new();
+    for link in 0..=links {
+        text.push_str(&format!("operator op{link}(x: i64) -> bool\n"));
+    }
+    for link in 0..links {
+        let next = link + 1;
+        text.push_str(&format!(
+            "impl const fn op{link}(x: i64) -> bool requires op{next}(i64) -> bool => true\n"
+        ));
+    }
+    text.push_str(&format!(
+        "impl const fn op{links}(x: i64) -> bool => true\n"
+    ));
+    text.push_str("const fn go() -> bool => op0(1)\n");
+    let checked = module(&text);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3 and GEN-13: a condition another conjunct settles is not what
+/// the bound leaves untold. `Wrap<T>`'s only conversion requires `T in
+/// {str}` and a `text(T)` that grows without end: for `Wrap<i64>` the
+/// membership fails, so no candidate takes it, formatted (FMT-5) or
+/// named, in either order of the conjuncts.
+#[test]
+fn a_condition_settled_otherwise_reports_no_candidate() {
+    for condition in [
+        "T in {str} && text(T) -> str",
+        "text(T) -> str && T in {str}",
+    ] {
+        let checked = module(&format!(
+            "operator text<T>(value: T) -> str\n\
+             impl const fn text<T>(value: T) -> str requires text(list<T>) -> str => \"grow\"\n\
+             struct Wrap<T> {{ x: T }}\n\
+             impl const fn convert<T>(x: Wrap<T>) -> str requires {condition} => \"w\"\n\
+             const fn formatted() -> str => format(\"{{}}\", Wrap<i64>(x: 1))\n\
+             const fn named() -> str => convert<str>(Wrap<i64>(x: 1))\n"
         ));
         assert_eq!(
             checked.summary(),
             [
-                "m.hgl:5:37 type/generic.instance_limit GEN-13",
-                "m.hgl:10:36 type/generic.instance_limit GEN-13",
+                "m.hgl:6:45 operator/operator.no_candidate FMT-5",
+                "m.hgl:7:28 operator/operator.no_candidate GEN-5",
             ],
-            "{}",
+            "{condition}\n{}",
             checked.report
         );
-    });
+    }
 }
 
 /// FMT-5 and GEN-13: a list's text requires its element's, one
-/// requirement deeper for each list, and the specification sets no
-/// depth at which a list has none (#711). Seven, eight and nine deep
-/// were the old bound's edge; ninety is near the deepest the parser
-/// reads (`hgl_parser::Limits`).
+/// requirement of `convert` deeper for each list, and the specification
+/// sets no depth at which a list has none (#711). Seven, eight and nine
+/// deep were the old bound's edge; ninety is near the deepest the
+/// parser reads (`hgl_parser::Limits`), and is read on the stack the
+/// compiler gives the analyser for that (`hgl_analyser::stack_size`).
 #[test]
 fn a_list_nested_deep_has_a_text() {
-    on_analyser_stack(|| {
-        for depth in [7, 8, 9, 90] {
-            let list = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
-            let checked = module(&format!(
-                "test nested {{ assert format(\"{{}}\", {list}) == \"{list}\" }}\n"
-            ));
-            assert_eq!(checked.summary(), NONE, "{depth}\n{}", checked.report);
-        }
-    });
-}
-
-/// Runs `test` on a thread with the stack the compiler gives the
-/// analyser for the default limits.
-fn on_analyser_stack(test: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
+    let deep = std::thread::Builder::new()
         .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
-        .spawn(test)
-        .expect("a thread starts")
-        .join()
+        .spawn(|| {
+            for depth in [7, 8, 9, 90] {
+                let list = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+                let checked = module(&format!(
+                    "test nested {{ assert format(\"{{}}\", {list}) == \"{list}\" }}\n"
+                ));
+                assert_eq!(checked.summary(), NONE, "{depth}\n{}", checked.report);
+            }
+        })
+        .expect("a thread starts");
+    // `join` waits; a panic in the thread carries on here.
+    deep.join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }

@@ -972,3 +972,36 @@ test describe_previous {
         "{stdout}"
     );
 }
+
+/// FMT-5 and GEN-16 (#1073): `format("{}", v)` runs the conversion
+/// `convert<str>(v)` selects. `derived` requires `convert(Wrap<T>)`,
+/// which `base` answers there, so both give "derived".
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn formatted_conversion_runs_the_named_one_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("formatted-conversion");
+    let file = write(
+        &root,
+        "conversion.hgl",
+        r#"module demo.conversion
+struct Wrap<T> { x: T }
+impl const fn convert<T>(x: T) -> str requires T in struct => "base"
+impl const fn convert<T>(x: Wrap<T>) -> str requires convert(Wrap<T>) -> str => "derived"
+test alike {
+    let v = Wrap<i64>(x: 1)
+    assert convert<str>(v) == "derived"
+    assert format("{}", v) == convert<str>(v)
+}
+"#,
+    );
+    let report = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&report.stdout);
+    assert!(report.status.success(), "{stdout}{}", text(&report.stderr));
+    assert!(
+        stdout.contains("passed   executable  demo.conversion::alike"),
+        "{stdout}"
+    );
+}
