@@ -27,8 +27,10 @@
 
 #include <hglrt/checked.h>
 #include <hglrt/failure.h>
+#include <hglrt/value_text.h>
 #include <hglrt/values.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -46,6 +48,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 /// Marks a function that gives a reference into what its first argument
 /// holds, and never into a key it is given: GCC would otherwise take a key
@@ -80,14 +83,11 @@ using nullable_t = std::conditional_t<detail::is_optional<T>::value, T, std::opt
 template <class A>
 concept abstract_value = requires(const A& value) { value.held_->hash_(); };
 
-template <class T>
-std::size_t key_hash_of(const T& value);
-
-/// The hash of a key, alike for keys that are `==`.
+/// The hash of a key, alike for keys that are `==` (`hash_of`, values.h).
 struct key_hash {
     template <class T>
     std::size_t operator()(const T& value) const {
-        return key_hash_of(value);
+        return ::hglrt::hash_of(value);
     }
 };
 
@@ -343,7 +343,7 @@ struct held_as : Interface {
         return of != nullptr && held_ == of->held_;
     }
     [[nodiscard]] std::size_t hash_() const final {
-        return detail::combined(typeid(S).hash_code(), key_hash_of(held_));
+        return detail::combined(typeid(S).hash_code(), ::hglrt::hash_of(held_));
     }
 };
 
@@ -409,11 +409,6 @@ struct is_dict : std::false_type {};
 template <class K, class V>
 struct is_dict<dict<K, V>> : std::true_type {};
 
-template <class T>
-struct is_expected : std::false_type {};
-template <class T, class E>
-struct is_expected<std::expected<T, E>> : std::true_type {};
-
 /// `hash` mixed so that a sum of several, which does not hang on their
 /// order, keeps their bits apart (splitmix64's finalizer).
 inline std::size_t mixed(std::uint64_t hash) {
@@ -421,102 +416,175 @@ inline std::size_t mixed(std::uint64_t hash) {
     hash = (hash ^ (hash >> 27U)) * 0x94d049bb133111ebULL;
     return static_cast<std::size_t>(hash ^ (hash >> 31U));
 }
+
+/// The hash of a `written_struct` through `fields<T>::members`, in order.
+template <written_struct T>
+std::size_t fields_hash(const T& value) {
+    std::size_t seed = std::tuple_size_v<std::remove_cvref_t<decltype(fields<T>::members)>>;
+    std::apply(
+        [&](const auto... member) { ((seed = detail::combined(seed, ::hglrt::hash_of(value.*member))), ...); },
+        fields<T>::members);
+    return seed;
+}
+
+/// The members of `members` as the language writes each, in the order of
+/// their text: a set promises no order, and a failure says the same thing
+/// each time.
+template <class Members, class Text>
+std::string sorted_text(const Members& members, Text text) {
+    std::vector<std::string> parts;
+    for (const auto& member : members) {
+        parts.push_back(text(member));
+    }
+    std::ranges::sort(parts);
+    std::string joined;
+    for (const std::string& part : parts) {
+        joined += (joined.empty() ? "" : ", ") + part;
+    }
+    return "[" + joined + "]";
+}
+
+/// A set's members as the language writes them.
+template <class K>
+std::string set_text(const set<K>& members) {
+    return sorted_text(members, [](const K& member) { return hglrt::text_of(member); });
+}
+
+/// A dictionary's entries as the language writes them.
+template <class K, class V>
+std::string dict_text(const dict<K, V>& entries) {
+    return sorted_text(entries, [](const auto& entry) {
+        return hglrt::text_of(entry.first) + ": " + hglrt::text_of(entry.second);
+    });
+}
 } // namespace detail
 
-/// The hash of a key, alike for keys that are `==`: one for both zeros, and a
-/// set's and a dictionary's whatever the order of their members.
-template <class T>
-std::size_t key_hash_of(const T& value) {
-    if constexpr (std::is_floating_point_v<T>) {
-        // `-0.0 == 0.0`: the two hash alike. A NaN is equal to nothing.
-        return std::hash<T>{}(value == 0 ? T{0} : value);
-    } else if constexpr (detail::is_optional<T>::value) {
-        return value.has_value() ? detail::combined(1, key_hash_of(*value)) : 0;
-    } else if constexpr (detail::is_nullable_delta<T>::value) {
-        return detail::combined(2, key_hash_of(value.value));
-    } else if constexpr (detail::is_tuple<T>::value) {
-        std::size_t seed = std::tuple_size_v<T>;
-        std::apply([&](const auto&... part) { ((seed = detail::combined(seed, key_hash_of(part))), ...); },
-                   value);
-        return seed;
-    } else if constexpr (detail::is_list<T>::value || detail::is_fixed_list<T>::value) {
-        std::size_t seed = value.size();
-        // Each element as the list's value type: libc++ gives an element
-        // of a `const std::vector<bool>` as a reference to its bit, which this
-        // binds as a `bool`.
-        for (const typename T::value_type& element : value) {
-            seed = detail::combined(seed, key_hash_of(element));
-        }
-        return seed;
-    } else if constexpr (detail::is_set<T>::value) {
+/// A set's name, hash and text (values.h, value_text.h): `set<i64>`, `[1, 2]`.
+template <class K>
+struct value_form<set<K>> {
+    static std::string name() { return "set<" + type_name<K>() + ">"; }
+    static std::size_t hash(const set<K>& value) {
         std::size_t sum = 0;
-        for (const auto& member : value) {
-            sum += detail::mixed(key_hash_of(member));
+        for (const K& member : value) {
+            sum += detail::mixed(::hglrt::hash_of(member));
         }
         return detail::combined(value.size(), sum);
-    } else if constexpr (detail::is_dict<T>::value) {
+    }
+    static std::string text(const set<K>& value) { return detail::set_text(value); }
+};
+
+/// A dictionary's: `dict<str, i64>`, `["a": 1]`.
+template <class K, class V>
+struct value_form<dict<K, V>> {
+    static std::string name() { return "dict<" + type_name<K>() + ", " + type_name<V>() + ">"; }
+    static std::size_t hash(const dict<K, V>& value) {
         std::size_t sum = 0;
         for (const auto& [key, held] : value) {
-            sum += detail::mixed(detail::combined(key_hash_of(key), key_hash_of(held)));
+            sum += detail::mixed(detail::combined(::hglrt::hash_of(key), ::hglrt::hash_of(held)));
         }
         return detail::combined(value.size(), sum);
-    } else if constexpr (detail::is_list_delta<T>::value) {
-        std::size_t seed = detail::combined(value.updated.size(), value.removed.size());
-        for (const auto& [position, change] : value.updated) {
-            seed = detail::combined(detail::combined(seed, key_hash_of(position)), key_hash_of(change));
-        }
-        for (const i64 position : value.removed) {
-            seed = detail::combined(seed, key_hash_of(position));
-        }
-        return detail::combined(seed, key_hash_of(value.size_modified));
-    } else if constexpr (written_struct<T>) {
-        std::size_t seed = std::tuple_size_v<std::remove_cvref_t<decltype(fields<T>::members)>>;
-        std::apply(
-            [&](const auto... member) { ((seed = detail::combined(seed, key_hash_of(value.*member))), ...); },
-            fields<T>::members);
-        return seed;
-    } else if constexpr (abstract_value<T>) {
-        return value.held_->hash_();
-    } else if constexpr (detail::is_expected<T>::value) {
-        if (value.has_value()) {
-            if constexpr (std::is_void_v<typename T::value_type>) {
-                return 1;
-            } else {
-                return detail::combined(1, key_hash_of(*value));
-            }
-        }
-        if constexpr (std::is_same_v<typename T::error_type, error>) {
-            // ERR-4: an `error`'s equality excludes its context; equal
-            // errors have one message.
-            return detail::combined(2, std::hash<std::string>{}(value.error().message));
-        } else {
-            return detail::combined(2, key_hash_of(value.error()));
-        }
-    } else if constexpr (std::is_same_v<T, error>) {
-        return std::hash<std::string>{}(value.message);
-    } else {
-        return std::hash<T>{}(value);
     }
-}
+    static std::string text(const dict<K, V>& value) { return detail::dict_text(value); }
+};
+
+/// A set's delta's: `delta<set<i64>>`, by its properties.
+template <class K>
+struct value_form<set_delta<K>> {
+    static std::string name() { return "delta<" + type_name<set<K>>() + ">"; }
+    static std::size_t hash(const set_delta<K>& value) { return detail::fields_hash(value); }
+    static std::string text(const set_delta<K>& value) {
+        return name() + "(added: " + detail::set_text(value.added) +
+               ", removed: " + detail::set_text(value.removed) + ")";
+    }
+};
+
+/// A dictionary's delta's: `delta<dict<str, i64>>`, by its properties.
+template <class K, class V>
+struct value_form<dict_delta<K, V>> {
+    static std::string name() { return "delta<" + type_name<dict<K, V>>() + ">"; }
+    static std::size_t hash(const dict_delta<K, V>& value) { return detail::fields_hash(value); }
+    static std::string text(const dict_delta<K, V>& value) {
+        return name() + "(updated: " + detail::dict_text(value.updated) +
+               ", removed: " + detail::set_text(value.removed) + ")";
+    }
+};
+
+/// A struct's or abstract struct's hash (`fields`, `held_value`), and the name
+/// and text of a struct and its delta (`type_named`, TYPE-5, TYPE-16):
+/// `Quote(bid: 1, ask: 2)`, and `delta<Quote>(bid: 1)`, a property that is
+/// null left out ("A property left out is ... null for a struct's field").
+template <class T>
+    requires(written_struct<T> || abstract_value<T> || requires { type_named<T>::name; })
+struct value_form<T> {
+    static std::string name()
+        requires requires { type_named<T>::name; }
+    {
+        if constexpr (requires { type_named<T>::name(); }) {
+            return type_named<T>::name();
+        } else {
+            return std::string{type_named<T>::name};
+        }
+    }
+
+    static std::size_t hash(const T& value)
+        requires(written_struct<T> || abstract_value<T>)
+    {
+        if constexpr (written_struct<T>) {
+            return detail::fields_hash(value);
+        } else {
+            return value.held_->hash_();
+        }
+    }
+
+    static std::string text(const T& value)
+        requires requires {
+            type_named<T>::name;
+            type_named<T>::fields;
+            type_named<T>::delta;
+            fields<T>::members;
+        }
+    {
+        std::string parts;
+        const auto& members = fields<T>::members;
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (
+                [&] {
+                    const auto& field = value.*std::get<I>(members);
+                    if constexpr (type_named<T>::delta) {
+                        if (!field.has_value()) {
+                            return;
+                        }
+                        parts += (parts.empty() ? "" : ", ") + std::string{type_named<T>::fields[I]} + ": " +
+                                 hglrt::text_of(*field);
+                    } else {
+                        parts += (parts.empty() ? "" : ", ") + std::string{type_named<T>::fields[I]} + ": " +
+                                 hglrt::text_of(field);
+                    }
+                }(),
+                ...);
+        }(std::make_index_sequence<std::tuple_size_v<std::remove_cvref_t<decltype(members)>>>{});
+        return name() + "(" + parts + ")";
+    }
+};
 
 } // namespace hglrt
 
 template <class K>
 struct std::hash<hglrt::set<K>> {
-    std::size_t operator()(const hglrt::set<K>& value) const { return hglrt::key_hash_of(value); }
+    std::size_t operator()(const hglrt::set<K>& value) const { return ::hglrt::hash_of(value); }
 };
 
 template <class K, class V>
 struct std::hash<hglrt::dict<K, V>> {
-    std::size_t operator()(const hglrt::dict<K, V>& value) const { return hglrt::key_hash_of(value); }
+    std::size_t operator()(const hglrt::dict<K, V>& value) const { return ::hglrt::hash_of(value); }
 };
 
 template <class K>
 struct std::hash<hglrt::set_delta<K>> {
-    std::size_t operator()(const hglrt::set_delta<K>& value) const { return hglrt::key_hash_of(value); }
+    std::size_t operator()(const hglrt::set_delta<K>& value) const { return ::hglrt::hash_of(value); }
 };
 
 template <class K, class V>
 struct std::hash<hglrt::dict_delta<K, V>> {
-    std::size_t operator()(const hglrt::dict_delta<K, V>& value) const { return hglrt::key_hash_of(value); }
+    std::size_t operator()(const hglrt::dict_delta<K, V>& value) const { return ::hglrt::hash_of(value); }
 };

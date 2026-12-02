@@ -92,6 +92,10 @@ TEST_CASE("a set holds each member once and is equal whatever the order (TYPE-14
     CHECK(made != hglrt::set<i64>{1, 2});
     CHECK(made != hglrt::set<i64>{1, 2, 4});
     CHECK(hglrt::set<str>{} == hglrt::set<str>{});
+    CHECK(hglrt::hash_of(made) == hglrt::hash_of(hglrt::set<i64>{1, 2, 3}));
+    const hglrt::set<hglrt::set<i64>> nested{{1, 2}, {2, 1}, {3}};
+    CHECK(nested.size() == 2);
+    CHECK(nested.contains(hglrt::set<i64>{2, 1}));
 }
 
 TEST_CASE("a key is told apart by == (OPS-2, NUM-5): the two zeros are one, a NaN is no key's") {
@@ -100,7 +104,7 @@ TEST_CASE("a key is told apart by == (OPS-2, NUM-5): the two zeros are one, a Na
     CHECK(made.size() == 2);
     CHECK(made.contains(0.0));
     CHECK(made.contains(-0.0));
-    CHECK(hglrt::key_hash_of(0.0) == hglrt::key_hash_of(-0.0));
+    CHECK(hglrt::hash_of(0.0) == hglrt::hash_of(-0.0));
     // A NaN is equal to no value, itself included: no read finds it, a
     // second is a member of its own, and a set that holds one is not equal
     // to itself, as `==` has it inside a value.
@@ -112,13 +116,17 @@ TEST_CASE("a key is told apart by == (OPS-2, NUM-5): the two zeros are one, a Na
     hglrt::set<std::tuple<f64, i64>> tuples{{-0.0, 2}, {0.0, 2}};
     CHECK(tuples.size() == 1);
     CHECK_FALSE(tuples.contains({nan, 2}));
+    CHECK(hglrt::hash_of(std::tuple<f64, i64>{-0.0, 2}) == hglrt::hash_of(std::tuple<f64, i64>{0.0, 2}));
 }
 
 TEST_CASE("a dictionary is equal where its keys are and each value is equal (OPS-2)") {
     const hglrt::dict<str, i64> book{{"a", 1}, {"b", 2}};
     CHECK(book == hglrt::dict<str, i64>{{"b", 2}, {"a", 1}});
+    CHECK(hglrt::hash_of(book) == hglrt::hash_of(hglrt::dict<str, i64>{{"b", 2}, {"a", 1}}));
     CHECK(book != hglrt::dict<str, i64>{{"a", 1}, {"b", 3}});
     CHECK(book != hglrt::dict<str, i64>{{"a", 1}, {"c", 2}});
+    const hglrt::set<hglrt::dict<str, i64>> keyed{book, {{"b", 2}, {"a", 1}}};
+    CHECK(keyed.size() == 1);
     // NUM-5 holds inside a value: a dictionary that holds a NaN is not equal
     // to itself.
     const hglrt::dict<i64, f64> odd{{1, std::numeric_limits<f64>::quiet_NaN()}};
@@ -242,27 +250,50 @@ TEST_CASE("a list<bool> is a key, a member and a field (TYPE-14)") {
     CHECK(hglrt::entry_at(keyed, hglrt::list<bool>{true, false}) == 1);
     hglrt::set<Bits> fields{Bits{flags}, Bits{flags}, Bits{{false}}};
     CHECK(fields.size() == 2);
-    CHECK(hglrt::key_hash_of(Bits{flags}) == hglrt::key_hash_of(Bits{{true, false}}));
+    CHECK(hglrt::hash_of(Bits{flags}) == hglrt::hash_of(Bits{{true, false}}));
     CHECK(hglrt::hash_of(flags) == hglrt::hash_of(hglrt::list<bool>{true, false}));
     const hglrt::set<bool> truths{true, false, true};
     CHECK(truths.size() == 2);
 }
 
-TEST_CASE("a result is a key whatever its failure's type (ERR-2)") {
+TEST_CASE("a result is a key whatever its failure's type (ERR-2, ERR-4)") {
     using failing = std::expected<i64, str>;
     hglrt::set<failing> results{failing{1}, failing{std::unexpect, "no"}, failing{std::unexpect, "no"}};
     CHECK(results.size() == 2);
     CHECK(results.contains(failing{std::unexpect, "no"}));
-    hglrt::set<hglrt::result<i64>> errors{hglrt::result<i64>{std::unexpect, hglrt::make_error("a", "x")},
+    const hglrt::error uncoded = hglrt::make_error("a");
+    const hglrt::error coded_x = hglrt::make_error("a", "x");
+    const hglrt::error coded_y = hglrt::make_error("a", "y");
+    hglrt::error placed_x = coded_x;
+    placed_x.context = hgraph::ErrorContext{"test::node@1", "evaluate", hglrt::datetime{}};
+    CHECK(hglrt::hash_of(uncoded) == hglrt::hash_of(hglrt::make_error("a")));
+    CHECK(hglrt::hash_of(coded_x) == hglrt::hash_of(placed_x));
+    CHECK(hglrt::hash_of(uncoded) != hglrt::hash_of(coded_x));
+    CHECK(hglrt::hash_of(coded_x) != hglrt::hash_of(coded_y));
+    const hglrt::set<hglrt::error> error_keys{uncoded, coded_x, placed_x, coded_y};
+    CHECK(error_keys.size() == 3);
+    CHECK(error_keys.contains(coded_x));
+    const hglrt::dict<hglrt::error, i64> error_book{{uncoded, 1}, {coded_x, 2}};
+    CHECK(hglrt::entry_at(error_book, uncoded) == 1);
+    CHECK(hglrt::entry_at(error_book, placed_x) == 2);
+    hglrt::set<hglrt::result<i64>> errors{hglrt::result<i64>{std::unexpect, uncoded},
+                                          hglrt::result<i64>{std::unexpect, coded_x},
+                                          hglrt::result<i64>{std::unexpect, placed_x},
                                           hglrt::result<i64>{2}};
-    CHECK(errors.size() == 2);
-    CHECK(errors.contains(hglrt::result<i64>{std::unexpect, hglrt::make_error("a", "x")}));
-    CHECK(hglrt::key_hash_of(hglrt::make_error("a")) == hglrt::key_hash_of(hglrt::make_error("a")));
+    CHECK(errors.size() == 3);
+    CHECK(errors.contains(hglrt::result<i64>{std::unexpect, coded_x}));
+    CHECK(hglrt::hash_of(hglrt::result<i64>{std::unexpect, uncoded}) !=
+          hglrt::hash_of(hglrt::result<i64>{std::unexpect, coded_x}));
+    using void_result = std::expected<void, hglrt::error>;
+    CHECK(hglrt::hash_of(void_result{}) == hglrt::hash_of(void_result{}));
+    CHECK(hglrt::hash_of(void_result{std::unexpect, coded_x}) ==
+          hglrt::hash_of(void_result{std::unexpect, placed_x}));
 }
 
 TEST_CASE("the deltas of a set, a dictionary and a list are values (TYPE-16)") {
     const hglrt::set_delta<i64> change{{1, 2}, {3}};
     CHECK(change == hglrt::set_delta<i64>{{2, 1}, {3}});
+    CHECK(hglrt::hash_of(change) == hglrt::hash_of(hglrt::set_delta<i64>{{2, 1}, {3}}));
     CHECK(change != hglrt::set_delta<i64>{{1, 2}, {}});
     hglrt::set<hglrt::set_delta<i64>> changes{change, change};
     CHECK(changes.size() == 1);
@@ -272,6 +303,9 @@ TEST_CASE("the deltas of a set, a dictionary and a list are values (TYPE-16)") {
     const hglrt::dict_delta<str, i64> booked{{{"a", 1}}, {"b"}};
     CHECK(booked.updated.size() == 1);
     CHECK(booked == hglrt::dict_delta<str, i64>{{{"a", 1}}, {"b"}});
+    CHECK(hglrt::hash_of(booked) == hglrt::hash_of(hglrt::dict_delta<str, i64>{{{"a", 1}}, {"b"}}));
+    const hglrt::set<hglrt::dict_delta<str, i64>> booked_set{booked, booked};
+    CHECK(booked_set.size() == 1);
     const auto listed = hglrt::list_delta_of<hglrt::list<i64>>(hglrt::dict<i64, i64>{{0, 4}},
                                                                hglrt::set<i64>{1}, std::nullopt);
     CHECK(listed.updated == std::map<i64, i64>{{0, 4}});
@@ -287,7 +321,8 @@ TEST_CASE("a value of an abstract struct holds a struct that inherits from it (T
     CHECK(round == Shape{Round{1, 2.0}});
     // One of one struct is no value of another, whatever their fields.
     CHECK_FALSE(round == square);
-    CHECK(hglrt::key_hash_of(round) == hglrt::key_hash_of(Shape{Round{1, 2.0}}));
+    CHECK(hglrt::hash_of(round) == hglrt::hash_of(Shape{Round{1, 2.0}}));
+    CHECK(hglrt::hash_of(Shape{Round{1, -0.0}}) == hglrt::hash_of(Shape{Round{1, 0.0}}));
     hglrt::set<Shape> shapes{round, square, Shape{Round{1, 2.0}}};
     CHECK(shapes.size() == 2);
     // A copy holds the same struct.
@@ -305,4 +340,40 @@ TEST_CASE("an enum's member is made from its number or its name (TYPE-7)") {
     CHECK(hglrt::enum_member<Side>(str{"buy"}, {{"buy", Side::buy}, {"sell", Side::sell}}) == Side::buy);
     CHECK_THROWS_AS(hglrt::enum_member<Side>(i64{2}, {{0, Side::buy}, {1, Side::sell}}), hglrt::Failure);
     CHECK_THROWS_AS(hglrt::enum_member<Side>(str{"BUY"}, {{"buy", Side::buy}}), hglrt::Failure);
+}
+
+namespace {
+namespace colliding_hash {
+/// A struct in a module-like namespace with a user function named `hash_of`,
+/// which ADL must not select when `hglrt` hashes keys or composite parts.
+struct Point {
+    i64 x;
+    i64 y;
+
+    friend bool operator==(const Point&, const Point&) = default;
+};
+
+inline str hash_of(const Point&) { return "user"; }
+} // namespace colliding_hash
+} // namespace
+
+template <>
+struct hglrt::fields<colliding_hash::Point> {
+    static constexpr auto members =
+        std::tuple{&colliding_hash::Point::x, &colliding_hash::Point::y};
+};
+
+TEST_CASE("a user function named hash_of does not shadow hglrt::hash_of via ADL") {
+    using colliding_hash::Point;
+    CHECK(hash_of(Point{1, 2}) == "user");
+    const hglrt::set<Point> points{Point{1, 2}, Point{3, 4}};
+    CHECK(points.size() == 2);
+    CHECK(points.contains(Point{1, 2}));
+    CHECK_FALSE(points.contains(Point{5, 6}));
+    const hglrt::dict<Point, i64> book{{Point{1, 2}, 10}, {Point{3, 4}, 20}};
+    CHECK(hglrt::get_dict_K__T__K(book, Point{1, 2}) == std::optional<i64>{10});
+    CHECK(hglrt::get_dict_K__T__K(book, Point{5, 6}) == std::nullopt);
+    const hglrt::set<std::tuple<Point, i64>> tuples{{Point{1, 2}, 7}};
+    CHECK(tuples.contains({Point{1, 2}, 7}));
+    CHECK_FALSE(tuples.contains({Point{5, 6}, 7}));
 }

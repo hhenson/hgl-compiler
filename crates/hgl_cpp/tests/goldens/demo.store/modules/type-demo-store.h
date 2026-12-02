@@ -67,12 +67,12 @@ struct hglrt::fields<::hgl::demo::store::m_::d_::Quote>
 template <>
 struct std::hash<::hgl::demo::store::m_::Quote>
 {
-    ::std::size_t operator()(const ::hgl::demo::store::m_::Quote& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::store::m_::Quote& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::store::m_::d_::Quote>
 {
-    ::std::size_t operator()(const ::hgl::demo::store::m_::d_::Quote& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::store::m_::d_::Quote& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Quote` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
