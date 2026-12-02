@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::module;
+use common::{check, module};
 
 /// The specification's example module for the view (GEN-10, GEN-16).
 const EXAMPLE: &str = concat!(
@@ -357,5 +357,108 @@ fn a_field_indexed_into_a_struct_type_pack_takes_its_member() {
             "const fn read(value: Pick<0, i64, str>) -> i64 => value.value\n",
         )),
         ["m.hgl:29:54 constraint/requires.unmet GEN-3"]
+    );
+}
+
+/// GEN-10, UNIT-2: a type named through a module alias, `s::Row`, is read
+/// as the same type named through an import.
+#[test]
+fn the_view_of_a_type_named_through_an_alias() {
+    let checked = check(&[
+        (
+            "sides.hgl",
+            "module sides\nexport enum Side { buy, sell }\nexport struct Row { n: i64 }\n",
+        ),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "use sides as s\n",
+                "use sides::{Row}\n",
+                "const fn some_side(value: i64) -> i64\n",
+                "    requires any F in field_types(s::Side) { F == str } => 1\n",
+                "const fn every_text(value: i64) -> i64\n",
+                "    requires each F in field_types(s::Row) { F == str } => 2\n",
+                "const fn imported(value: i64) -> i64\n",
+                "    requires each F in field_types(Row) { F == str } => 3\n",
+                "const fn every_integer(value: i64) -> i64\n",
+                "    requires each F in field_types(s::Row) { F == i64 } => 4\n",
+                "const fn call() -> i64 => some_side(1) + every_text(1) + imported(1) + every_integer(1)\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:12:27 constraint/requires.unmet GEN-3",
+            "m.hgl:12:42 constraint/requires.unmet GEN-3",
+            "m.hgl:12:58 constraint/requires.unmet GEN-3",
+        ]
+    );
+}
+
+/// GEN-10: a struct whose only parameter is a pack that admits none is
+/// named bare, with the empty pack.
+#[test]
+fn the_view_of_a_bare_struct_with_an_empty_pack() {
+    assert_eq!(
+        example(concat!(
+            "struct Pack<...Ts> { value: bool }\n",
+            "const fn text(value: i64) -> i64\n",
+            "    requires each F in field_types(Pack) { F == str } => 37\n",
+            "const fn flag(value: i64) -> i64\n",
+            "    requires each F in field_types(Pack) { F == bool } => 38\n",
+            "const fn call() -> i64 => text(1) + flag(1)\n",
+        )),
+        ["m.hgl:30:27 constraint/requires.unmet GEN-3"]
+    );
+}
+
+/// GEN-10: the view takes one type, written as its name. Anything else
+/// rejects where it is written.
+#[test]
+fn the_view_takes_one_type() {
+    assert_eq!(
+        example(concat!(
+            "const fn none(value: i64) -> i64 requires each F in field_types() { F == str } => 1\n",
+            "const fn two(value: i64) -> i64 requires each F in field_types(Row, Row) { F == str } => 1\n",
+            "const fn number(value: i64) -> i64 requires each F in field_types(3) { F == str } => 1\n",
+            "const fn local(value: i64) -> i64 requires each F in field_types(value) { F == str } => 1\n",
+        )),
+        [
+            "m.hgl:25:53 local:type/field_types.form GEN-10",
+            "m.hgl:26:52 local:type/field_types.form GEN-10",
+            "m.hgl:27:55 local:type/field_types.form GEN-10",
+            "m.hgl:28:66 type/type.not_a_type GEN-10",
+        ]
+    );
+}
+
+/// GEN-10, GEN-15: an `each` both alternatives of a disjunction state is
+/// one the whole `requires` cannot hold without, so a field loop may use
+/// it. One that only one alternative states says nothing in the body.
+#[test]
+fn an_each_both_alternatives_state_makes_its_operations_known() {
+    assert_eq!(
+        example(concat!(
+            "const fn shared<S>(value: S) -> str\n",
+            "    requires (each F in field_types(S) { leaf(F) -> str } && S == Row)\n",
+            "        || (each F in field_types(S) { leaf(F) -> str } && S != Row)\n",
+            "{\n",
+            "    var out = \"\"\n",
+            "    for name, item in value { out = out + leaf(item) }\n",
+            "    return out\n",
+            "}\n",
+            "const fn one_side<S>(value: S) -> str\n",
+            "    requires S in struct && ((each F in field_types(S) { leaf(F) -> str } && S == Row)\n",
+            "        || S == Raw)\n",
+            "{\n",
+            "    var out = \"\"\n",
+            "    for name, item in value { out = out + leaf(item) }\n",
+            "    return out\n",
+            "}\n",
+            "const fn row(value: Row) -> str => shared(value)\n",
+        )),
+        ["m.hgl:38:43 operator/operator.no_candidate GEN-5"]
     );
 }

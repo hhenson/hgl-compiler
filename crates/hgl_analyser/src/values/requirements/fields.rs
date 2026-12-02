@@ -31,12 +31,19 @@ pub(in crate::values) fn field_view(source: SyntaxNode) -> Option<(SyntaxToken, 
         return None;
     }
     let subject = ungrouped(argument.children().next()?);
-    if subject.kind() != SyntaxKind::NameExpr
-        || child(&subject, SyntaxKind::QualifiedName).is_some()
-    {
+    if subject.kind() != SyntaxKind::NameExpr {
         return None;
     }
-    Some((view, name_token(&subject)?))
+    // `alias::Row` (UNIT-2): the name after the alias is the one bound.
+    let name = match child(&subject, SyntaxKind::QualifiedName) {
+        Some(qualified) => qualified
+            .children_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+            .last()?,
+        None => name_token(&subject)?,
+    };
+    Some((view, name))
 }
 
 /// Whether `node` is an `each` or `any` over `field_types(S)`.

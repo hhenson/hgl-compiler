@@ -2896,6 +2896,29 @@ fn positive_field_views(node: &SyntaxNode, found: &mut Vec<SyntaxNode>) {
                 positive_field_views(&side, found);
             }
         }
+        // Where either alternative may hold, an `each` both state, written
+        // alike, must hold.
+        SyntaxKind::ConstraintBinary => {
+            let mut sides = node.children();
+            let (Some(left), Some(right)) = (sides.next(), sides.next()) else {
+                return;
+            };
+            let (mut first, mut second) = (Vec::new(), Vec::new());
+            positive_field_views(&left, &mut first);
+            positive_field_views(&right, &mut second);
+            let written = |node: &SyntaxNode| {
+                node.text()
+                    .to_string()
+                    .split_whitespace()
+                    .collect::<String>()
+            };
+            let shared: Vec<String> = second.iter().map(written).collect();
+            found.extend(
+                first
+                    .into_iter()
+                    .filter(|each| shared.contains(&written(each))),
+            );
+        }
         _ => {}
     }
 }
@@ -5894,7 +5917,19 @@ fn requires_holds(
             let kind = match declared.kind {
                 DeclarationKind::Struct => {
                     match program.modules[*module].details.get(declaration) {
-                        Some(Detail::Struct(read)) if read.generics.is_empty() => NamedKind::Struct,
+                        // GEN-10: "one whose only parameter is a pack that
+                        // admits none may be named bare", with the empty pack.
+                        Some(Detail::Struct(read))
+                            if matches!(
+                                read.generics.as_slice(),
+                                [] | [GenericParameter {
+                                    kind: GenericKind::Pack { minimum: 0, .. },
+                                    ..
+                                }]
+                            ) =>
+                        {
+                            NamedKind::Struct
+                        }
                         _ => return None,
                     }
                 }
@@ -6401,15 +6436,20 @@ fn each_holds(
     if let Some((_, subject)) = field_view(iterable.clone()) {
         // GEN-10: the type the view is of: a name an enclosing
         // quantifier binds, or a generic parameter of the declaration.
+        // `alias::Row` is only a declaration of the module aliased.
+        let qualified = subject
+            .parent()
+            .is_some_and(|parent| parent.kind() == SyntaxKind::QualifiedName);
         let ty = keys
             .iter()
             .rev()
+            .filter(|_| !qualified)
             .find(|key| key.name == subject.text())
             .and_then(|key| match &key.argument {
                 Argument::Type(ty) => Some(ty.clone()),
                 Argument::Constant(_) | Argument::NoResult => None,
             })
-            .or_else(|| (of.type_of)(subject.text()))
+            .or_else(|| (!qualified).then(|| (of.type_of)(subject.text())).flatten())
             .or_else(|| (scope.named)(&subject))?;
         // "Over a type that is no struct neither quantifier holds."
         let Some(types) = field_types(of.program, &ty)? else {

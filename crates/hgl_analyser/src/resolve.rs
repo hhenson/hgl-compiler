@@ -919,6 +919,7 @@ impl Resolver<'_> {
                 kind = LocalKind::PackKey;
             }
             self.walk(&operand);
+            self.field_view_form(&operand);
         }
         self.frames.push(Frame::default());
         if let Some(name) = name {
@@ -928,6 +929,82 @@ impl Resolver<'_> {
             self.walk(&part);
         }
         self.frames.pop();
+    }
+
+    /// GEN-10: `field_types(S)` takes one type, written as its name.
+    /// Anything else rejects where the view is written: no argument,
+    /// more than one, or one that is no name (local
+    /// `field_types.form`); a name that binds no type
+    /// (`type.not_a_type`).
+    fn field_view_form(&mut self, call: &SyntaxNode) {
+        let call = ungrouped(call.clone());
+        if call.kind() != SyntaxKind::CallExpr {
+            return;
+        }
+        let Some(callee) = child(&call, SyntaxKind::NameExpr) else {
+            return;
+        };
+        let Some(view) = identifiers(&callee).next() else {
+            return;
+        };
+        if view.text() != FIELD_TYPES || child(&callee, SyntaxKind::QualifiedName).is_some() {
+            return;
+        }
+        let arguments: Vec<SyntaxNode> = child(&call, SyntaxKind::ArgList)
+            .into_iter()
+            .flat_map(|list| list.children())
+            .collect();
+        let subject = match arguments.as_slice() {
+            [argument] if argument.kind() == SyntaxKind::Arg => argument
+                .children()
+                .next()
+                .map(ungrouped)
+                .filter(|subject| subject.kind() == SyntaxKind::NameExpr),
+            _ => None,
+        };
+        let Some(subject) = subject else {
+            self.diagnostics.emit(crate::local_error(
+                Category::Type,
+                codes::local::FIELD_TYPES_FORM,
+                self.at(&view),
+                "`field_types` takes one type, written as its name: `field_types(S)`".to_string(),
+                "GEN-10",
+            ));
+            return;
+        };
+        let name = match child(&subject, SyntaxKind::QualifiedName) {
+            Some(qualified) => identifiers(&qualified).last(),
+            None => identifiers(&subject).next(),
+        };
+        let Some(name) = name else {
+            return;
+        };
+        let at = self.at(&name);
+        // A name nothing binds has been reported.
+        let Some(used) = self.uses.iter().rev().find(|used| used.at == at) else {
+            return;
+        };
+        let a_type = match &used.binding {
+            Binding::Local { kind, .. } => *kind == LocalKind::GenericParameter,
+            Binding::Declarations {
+                module,
+                declarations,
+            } => declarations.iter().any(|&declaration| {
+                matches!(
+                    self.program.modules[*module].declarations[declaration].kind,
+                    DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
+                )
+            }),
+        };
+        if !a_type {
+            self.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_NOT_A_TYPE,
+                at,
+                format!("`{}` is no type, and `field_types` takes one", name.text()),
+                "GEN-10",
+            ));
+        }
     }
 
     // ---- Binding ----
