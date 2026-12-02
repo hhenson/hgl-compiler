@@ -859,7 +859,7 @@ impl<'a> Typer<'a> {
                         callee,
                         (&placed_generics, &placed_packs),
                         None,
-                        &[],
+                        (&[], &[]),
                         members
                             .iter()
                             .any(|(_, ty)| matches!(ty, Type::Parameter { .. })),
@@ -1733,7 +1733,25 @@ impl<'a> Typer<'a> {
             (module, declaration),
             (generics, type_packs),
             member_fault,
-            laws,
+            (laws, &[]),
+            false,
+        )
+    }
+
+    /// The same requirement at a call of a candidate, with the values
+    /// the call gives its options, a default included (GEN-6).
+    pub(super) fn requires_told_with_options(
+        &mut self,
+        (module, declaration): (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        laws: &[(u32, Option<bool>)],
+        options: &[CandidateOption],
+    ) -> Option<(SyntaxNode, Option<bool>, bool)> {
+        self.requires_for_trial(
+            (module, declaration),
+            (generics, type_packs),
+            None,
+            (laws, options),
             false,
         )
     }
@@ -1745,7 +1763,7 @@ impl<'a> Typer<'a> {
         (module, declaration): (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         member_fault: Option<&RefCell<Option<super::dependent_packs::MemberFault>>>,
-        laws: &[(u32, Option<bool>)],
+        (laws, options): (&[(u32, Option<bool>)], &[CandidateOption]),
         symbolic_member: bool,
     ) -> Option<(SyntaxNode, Option<bool>, bool)> {
         let program = self.program;
@@ -1791,6 +1809,7 @@ impl<'a> Typer<'a> {
             &condition,
             &Told {
                 symbolic_member,
+                options,
                 constant: &constant,
                 callable: &callable,
                 quantified: &quantified,
@@ -5496,6 +5515,22 @@ fn category_facts(
             let (Some(view), Some(body)) = (children.next(), children.next()) else {
                 return Vec::new();
             };
+            let names_subject = |name: &SyntaxToken| {
+                module.uses.iter().any(|used| {
+                    used.at == Location::new(file, name.span())
+                        && matches!(&used.binding, Binding::Local { at: declared, .. } if *declared == at)
+                })
+            };
+            // GEN-10: over a type that is no struct an `each` over
+            // `field_types(S)` does not hold, so where it must hold `S`
+            // is a struct.
+            if let Some((_, name)) = field_view(view.clone()) {
+                return if names_subject(&name) {
+                    vec![(SyntaxKind::KwStruct, true)]
+                } else {
+                    Vec::new()
+                };
+            }
             let Some((view, name)) = pack_view(view) else {
                 return Vec::new();
             };
@@ -5679,6 +5714,10 @@ fn required(
     Some((parameters, clause.children().next()?))
 }
 
+/// An option of a candidate, by its name, with its type and the value a
+/// call gives it, a default included (GEN-6).
+pub(super) type CandidateOption = (String, Type, ConstantValue);
+
 type QuantifiedCall<'a> = dyn Fn(&SyntaxNode, &RequirementType<'_>) -> Option<bool> + 'a;
 
 /// What the place a `requires` is tested at says of it, beyond the
@@ -5686,6 +5725,9 @@ type QuantifiedCall<'a> = dyn Fn(&SyntaxNode, &RequirementType<'_>) -> Option<bo
 struct Told<'t> {
     /// Whether this trial has established an outer type parameter's identity.
     symbolic_member: bool,
+    /// The options of a candidate that are no generic parameters of it,
+    /// each with its type and the value the call gives it (GEN-6).
+    options: &'t [CandidateOption],
     /// What a constant written in the condition comes to as a value of
     /// the type given (`crate::constant`), read where the declaration
     /// is written. `None` where it is no constant read so.
@@ -5719,6 +5761,7 @@ pub(super) fn declared_requirement(
         &condition,
         &Told {
             symbolic_member: false,
+            options: &[],
             constant: &|node, ty| crate::constant::read(node, ty, scope).ok(),
             callable: &|_| None,
             quantified: &|_, _| None,
@@ -5753,7 +5796,11 @@ fn requires_holds(
     };
     // GEN-3: the value it has is the constant the generic arguments give
     // it, a default included.
+    let given = |name: &str| place.options.iter().find(|(option, _, _)| option == name);
     let value_of = |name: &str| -> Option<ConstantValue> {
+        if let Some((_, _, value)) = given(name) {
+            return Some(value.clone());
+        }
         match generics.get(option(name)?)? {
             Argument::Constant(constant) => Some(constant.value.clone()),
             Argument::Type(_) | Argument::NoResult => None,
@@ -5826,6 +5873,36 @@ fn requires_holds(
         }
     };
     let written = |node: &SyntaxNode| keyed_type(node, &[]);
+    // GEN-10: `field_types(Row)` names a struct where the declaration is
+    // written. One that takes generic arguments names no one type.
+    let named = |name: &SyntaxToken| -> Option<Type> {
+        let used = declared_in
+            .uses
+            .iter()
+            .find(|used| used.at == Location::new(file, name.span()))?;
+        let Binding::Declarations {
+            module,
+            declarations,
+        } = &used.binding
+        else {
+            return None;
+        };
+        declarations.iter().find_map(|&declaration| {
+            let Some(Detail::Struct(read)) = program.modules[*module].details.get(declaration)
+            else {
+                return None;
+            };
+            read.generics.is_empty().then(|| Type::Named {
+                name: program.modules[*module].declarations[declaration]
+                    .name
+                    .clone(),
+                module: *module,
+                declaration,
+                arguments: Vec::new(),
+                kind: NamedKind::Struct,
+            })
+        })
+    };
     let callable = |call: &SyntaxNode, keys: &[ConstraintKey<'_>]| {
         let written = |operand: &SyntaxNode| {
             let ty = placed(keyed_type(operand, keys)?, &own);
@@ -5836,6 +5913,9 @@ fn requires_holds(
     // A constant the condition compares an option with is a value of
     // the option's type (EXPR-5), its generic parameters in place.
     let constant = |node: &SyntaxNode, name: &str| -> Option<ConstantValue> {
+        if let Some((_, ty, _)) = given(name) {
+            return (place.constant)(node, Some(ty));
+        }
         let ty = match &parameters[option(name)?].kind {
             GenericKind::Value(ty) => placed(substitute_within(ty, &map), &own),
             _ => return None,
@@ -5883,6 +5963,7 @@ fn requires_holds(
             written: &keyed_type,
             callable: &callable,
             constant: place.constant,
+            named: &named,
         }),
         &[],
     )
@@ -6065,6 +6146,9 @@ struct PackScope<'a> {
     written: &'a KeyedType<'a>,
     callable: &'a KeyedCall<'a>,
     constant: &'a ScopedConstant<'a>,
+    /// The type a name written in the condition declares, a struct
+    /// that takes no generic argument (GEN-10's `field_types(Row)`).
+    named: &'a dyn Fn(&SyntaxToken) -> Option<Type>,
 }
 
 /// The verdict for a condition with any resolved type packs in scope.
@@ -6317,7 +6401,8 @@ fn each_holds(
                 Argument::Type(ty) => Some(ty.clone()),
                 Argument::Constant(_) | Argument::NoResult => None,
             })
-            .or_else(|| (of.type_of)(subject.text()))?;
+            .or_else(|| (of.type_of)(subject.text()))
+            .or_else(|| (scope.named)(&subject))?;
         // "Over a type that is no struct neither quantifier holds."
         let Some(types) = field_types(of.program, &ty)? else {
             return Some(false);

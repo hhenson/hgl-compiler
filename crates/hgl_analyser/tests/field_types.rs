@@ -237,3 +237,85 @@ fn a_positive_each_makes_its_operations_known_in_a_field_loop() {
         ]
     );
 }
+
+/// GEN-10: the view of a struct named where the declaration is written,
+/// `field_types(Row)`, is read as the view of a `Row` given through `S`.
+#[test]
+fn the_view_of_a_struct_named_directly() {
+    assert_eq!(
+        example(concat!(
+            "const fn guarded(value: i64) -> i64\n",
+            "    requires each F in field_types(Row) { F == bytes } => value\n",
+            "const fn allowed(value: i64) -> i64\n",
+            "    requires each F in field_types(Row) { F == i64 } => value\n",
+            "const fn call() -> i64 => guarded(1) + allowed(1)\n",
+        )),
+        ["m.hgl:29:27 constraint/requires.unmet GEN-3"]
+    );
+}
+
+/// GEN-10, GEN-6: a candidate's option keeps the value the call gives
+/// it, or its default, beside the view.
+#[test]
+fn an_option_beside_the_view_keeps_its_value() {
+    assert_eq!(
+        example(concat!(
+            "operator pick<T>(value: T, const mode: i64 = 1) -> i64\n",
+            "impl const fn pick<S>(value: S, const mode: i64 = 1) -> i64\n",
+            "    requires mode == 1 && each F in field_types(S) { F == i64 } => 1\n",
+            "const fn wrong() -> i64 => pick(Row(x: 1), mode: 2)\n",
+            "const fn given() -> i64 => pick(Row(x: 1), mode: 1)\n",
+            "const fn defaulted() -> i64 => pick(Row(x: 1))\n",
+        )),
+        ["m.hgl:28:28 operator/operator.no_candidate GEN-5"]
+    );
+}
+
+/// GEN-10, TYPE-4: a field written with the struct's type pack has the
+/// pack's arguments in place.
+#[test]
+fn a_field_of_a_struct_type_pack_has_the_pack_in_place() {
+    assert_eq!(
+        example(concat!(
+            "struct Packed<...Ts> { data: tuple<Ts> }\n",
+            "const fn packed<S>(value: S) -> bool\n",
+            "    requires each F in field_types(S) { F == tuple<i64, bool> } => true\n",
+            "const fn pair(value: Packed<i64, bool>) -> bool => packed(value)\n",
+            "const fn other(value: Packed<i64, str>) -> bool => packed(value)\n",
+        )),
+        ["m.hgl:29:52 constraint/requires.unmet GEN-3"]
+    );
+}
+
+/// GEN-10, CTRL-12: an `each` over `field_types(S)` that must hold says
+/// `S` is a struct, so a loop over a value of `S` takes its fields, beside
+/// `S == Row` or alone.
+#[test]
+fn a_positive_each_over_the_view_makes_s_a_struct_for_a_loop() {
+    assert_eq!(
+        example(concat!(
+            "const fn fixed<S>(value: S) -> str\n",
+            "    requires S == Row && each F in field_types(S) { leaf(F) -> str }\n",
+            "{\n",
+            "    var out = \"\"\n",
+            "    for name, item in value { out = out + leaf(item) }\n",
+            "    return out\n",
+            "}\n",
+            "const fn alone<S>(value: S) -> str\n",
+            "    requires each F in field_types(S) { leaf(F) -> str }\n",
+            "{\n",
+            "    var out = \"\"\n",
+            "    for name, item in value { out = out + leaf(item) }\n",
+            "    return out\n",
+            "}\n",
+            "const fn negated<S>(value: S) -> str\n",
+            "    requires !(each F in field_types(S) { leaf(F) -> str })\n",
+            "{\n",
+            "    for name, item in value { }\n",
+            "    return \"\"\n",
+            "}\n",
+            "const fn row(value: Row) -> str => fixed(value) + alone(value)\n",
+        )),
+        ["m.hgl:42:23 type/type.mismatch CTRL-12"]
+    );
+}

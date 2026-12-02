@@ -5,9 +5,12 @@
 
 use hgl_parser::{SyntaxKind, SyntaxNode, SyntaxToken};
 
+use hgl_diagnostics::Location;
+
+use crate::declared::{substitute_with_packs, weight};
 use crate::program::Program;
 use crate::syntax::{FIELD_TYPES, child, name_token, ungrouped};
-use crate::types::{Argument, Detail, NamedKind, Type};
+use crate::types::{Argument, Detail, GenericKind, NamedKind, Type};
 use crate::values::inference::fixed;
 
 /// The view name and the type's name in a `field_types(S)` form, the
@@ -64,12 +67,55 @@ pub(in crate::values) fn field_types(program: &Program, ty: &Type) -> Option<Opt
             else {
                 return None;
             };
-            let map: Vec<(hgl_diagnostics::Location, &Argument)> =
-                fixed(&read.generics).zip(arguments).collect();
+            // A type pack takes the arguments its neighbours leave, in
+            // order (GEN-10): `Packed<i64, bool>` gives `Ts` both.
+            let generics = &read.generics;
+            let Some(pack) = generics
+                .iter()
+                .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+            else {
+                let map: Vec<(Location, &Argument)> = fixed(generics).zip(arguments).collect();
+                return Some(Some(
+                    read.members
+                        .iter()
+                        .map(|member| program.specialize_type(&member.ty, &map))
+                        .collect(),
+                ));
+            };
+            let after = generics.len() - pack - 1;
+            let taken = arguments.len().checked_sub(pack + after)?;
+            let types: Vec<Type> = arguments[pack..pack + taken]
+                .iter()
+                .map(|argument| match argument {
+                    Argument::Type(ty) => Some(ty.clone()),
+                    Argument::Constant(_) | Argument::NoResult => None,
+                })
+                .collect::<Option<_>>()?;
+            let map: Vec<(Location, &Argument)> = generics[..pack]
+                .iter()
+                .map(|generic| generic.at)
+                .zip(&arguments[..pack])
+                .chain(
+                    generics[pack + 1..]
+                        .iter()
+                        .map(|generic| generic.at)
+                        .zip(&arguments[pack + taken..]),
+                )
+                .collect();
+            let at = generics[pack].at;
+            let heaviest = types.iter().map(weight).max().unwrap_or(1);
             Some(Some(
                 read.members
                     .iter()
-                    .map(|member| program.specialize_type(&member.ty, &map))
+                    .map(|member| {
+                        program.resolve_instance_type(substitute_with_packs(
+                            &member.ty,
+                            &map,
+                            &|_, _, _| None,
+                            &|parameter| (parameter == at).then(|| types.clone()),
+                            heaviest,
+                        ))
+                    })
                     .collect(),
             ))
         }
