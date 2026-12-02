@@ -87,7 +87,7 @@ concept abstract_value = requires(const A& value) { value.held_->hash_(); };
 struct key_hash {
     template <class T>
     std::size_t operator()(const T& value) const {
-        return hash_of(value);
+        return ::hglrt::hash_of(value);
     }
 };
 
@@ -343,7 +343,7 @@ struct held_as : Interface {
         return of != nullptr && held_ == of->held_;
     }
     [[nodiscard]] std::size_t hash_() const final {
-        return detail::combined(typeid(S).hash_code(), hash_of(held_));
+        return detail::combined(typeid(S).hash_code(), ::hglrt::hash_of(held_));
     }
 };
 
@@ -421,8 +421,9 @@ inline std::size_t mixed(std::uint64_t hash) {
 template <written_struct T>
 std::size_t fields_hash(const T& value) {
     std::size_t seed = std::tuple_size_v<std::remove_cvref_t<decltype(fields<T>::members)>>;
-    std::apply([&](const auto... member) { ((seed = detail::combined(seed, hash_of(value.*member))), ...); },
-               fields<T>::members);
+    std::apply(
+        [&](const auto... member) { ((seed = detail::combined(seed, ::hglrt::hash_of(value.*member))), ...); },
+        fields<T>::members);
     return seed;
 }
 
@@ -465,7 +466,7 @@ struct value_form<set<K>> {
     static std::size_t hash(const set<K>& value) {
         std::size_t sum = 0;
         for (const K& member : value) {
-            sum += detail::mixed(hash_of(member));
+            sum += detail::mixed(::hglrt::hash_of(member));
         }
         return detail::combined(value.size(), sum);
     }
@@ -479,7 +480,7 @@ struct value_form<dict<K, V>> {
     static std::size_t hash(const dict<K, V>& value) {
         std::size_t sum = 0;
         for (const auto& [key, held] : value) {
-            sum += detail::mixed(detail::combined(hash_of(key), hash_of(held)));
+            sum += detail::mixed(detail::combined(::hglrt::hash_of(key), ::hglrt::hash_of(held)));
         }
         return detail::combined(value.size(), sum);
     }
@@ -570,20 +571,20 @@ struct value_form<T> {
 
 template <class K>
 struct std::hash<hglrt::set<K>> {
-    std::size_t operator()(const hglrt::set<K>& value) const { return hglrt::hash_of(value); }
+    std::size_t operator()(const hglrt::set<K>& value) const { return ::hglrt::hash_of(value); }
 };
 
 template <class K, class V>
 struct std::hash<hglrt::dict<K, V>> {
-    std::size_t operator()(const hglrt::dict<K, V>& value) const { return hglrt::hash_of(value); }
+    std::size_t operator()(const hglrt::dict<K, V>& value) const { return ::hglrt::hash_of(value); }
 };
 
 template <class K>
 struct std::hash<hglrt::set_delta<K>> {
-    std::size_t operator()(const hglrt::set_delta<K>& value) const { return hglrt::hash_of(value); }
+    std::size_t operator()(const hglrt::set_delta<K>& value) const { return ::hglrt::hash_of(value); }
 };
 
 template <class K, class V>
 struct std::hash<hglrt::dict_delta<K, V>> {
-    std::size_t operator()(const hglrt::dict_delta<K, V>& value) const { return hglrt::hash_of(value); }
+    std::size_t operator()(const hglrt::dict_delta<K, V>& value) const { return ::hglrt::hash_of(value); }
 };

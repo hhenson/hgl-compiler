@@ -206,7 +206,7 @@ struct value_form<error> {
     static std::string name() { return "error"; }
     /// The hash of its code and its message, which its equality compares.
     static std::size_t hash(const error& value) {
-        return detail::combined(hash_of(value.code), hash_of(value.message));
+        return detail::combined(::hglrt::hash_of(value.code), ::hglrt::hash_of(value.message));
     }
     static std::string text(const error& value) {
         std::string text = "error(message: " + hglrt::text_of(value.message);
@@ -228,10 +228,10 @@ struct value_form<std::expected<V, E>> {
             if constexpr (std::is_void_v<V>) {
                 return 1;
             } else {
-                return detail::combined(1, hash_of(*value));
+                return detail::combined(1, ::hglrt::hash_of(*value));
             }
         }
-        return detail::combined(2, hash_of(value.error()));
+        return detail::combined(2, ::hglrt::hash_of(value.error()));
     }
     static std::string text(const std::expected<V, E>& value) {
         if (value.has_value()) {

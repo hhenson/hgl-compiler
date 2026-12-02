@@ -341,3 +341,39 @@ TEST_CASE("an enum's member is made from its number or its name (TYPE-7)") {
     CHECK_THROWS_AS(hglrt::enum_member<Side>(i64{2}, {{0, Side::buy}, {1, Side::sell}}), hglrt::Failure);
     CHECK_THROWS_AS(hglrt::enum_member<Side>(str{"BUY"}, {{"buy", Side::buy}}), hglrt::Failure);
 }
+
+namespace {
+namespace colliding_hash {
+/// A struct in a module-like namespace with a user function named `hash_of`,
+/// which ADL must not select when `hglrt` hashes keys or composite parts.
+struct Point {
+    i64 x;
+    i64 y;
+
+    friend bool operator==(const Point&, const Point&) = default;
+};
+
+inline str hash_of(const Point&) { return "user"; }
+} // namespace colliding_hash
+} // namespace
+
+template <>
+struct hglrt::fields<colliding_hash::Point> {
+    static constexpr auto members =
+        std::tuple{&colliding_hash::Point::x, &colliding_hash::Point::y};
+};
+
+TEST_CASE("a user function named hash_of does not shadow hglrt::hash_of via ADL") {
+    using colliding_hash::Point;
+    CHECK(hash_of(Point{1, 2}) == "user");
+    const hglrt::set<Point> points{Point{1, 2}, Point{3, 4}};
+    CHECK(points.size() == 2);
+    CHECK(points.contains(Point{1, 2}));
+    CHECK_FALSE(points.contains(Point{5, 6}));
+    const hglrt::dict<Point, i64> book{{Point{1, 2}, 10}, {Point{3, 4}, 20}};
+    CHECK(hglrt::get_dict_K__T__K(book, Point{1, 2}) == std::optional<i64>{10});
+    CHECK(hglrt::get_dict_K__T__K(book, Point{5, 6}) == std::nullopt);
+    const hglrt::set<std::tuple<Point, i64>> tuples{{Point{1, 2}, 7}};
+    CHECK(tuples.contains({Point{1, 2}, 7}));
+    CHECK_FALSE(tuples.contains({Point{5, 6}, 7}));
+}
