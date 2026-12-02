@@ -3406,19 +3406,19 @@ pub(super) fn instances_hold(
         // declaration written in the test is the declaration walk's: its
         // `Outer<T>?` is told for each instance.
         let scope = crate::TestCandidateScope::of(program, module);
-        for test in &module.tests {
+        for (owner, test) in module.tests.iter().enumerate() {
             let span = test.syntax.span();
             let file = module.files[test.file].file;
             let within = |at: Location, outer: hgl_source::Span| {
                 at.file == file && at.span.start >= outer.start && at.span.end <= outer.end
             };
+            // The test's own declarations, by owner: a span alone may
+            // be another file's (UNIT-1).
             let nested: Vec<_> = module
                 .declarations
                 .iter()
+                .filter(|declaration| declaration.test_owner == Some(owner))
                 .map(|declaration| declaration.syntax.span())
-                .filter(|inner| {
-                    inner.start >= span.start && inner.end <= span.end && *inner != span
-                })
                 .collect();
             for written in &module.written {
                 if within(written.at, span)

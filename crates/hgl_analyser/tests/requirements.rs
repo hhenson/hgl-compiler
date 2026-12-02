@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{Checked, body, locals, module};
+use common::{Checked, body, check, locals, module};
 use hgl_analyser::Detail;
 use hgl_analyser::hir::{Answer, Body, Callee, Expr, ExprKind, Stmt, ValueCategory};
 
@@ -3180,6 +3180,40 @@ fn a_test_judges_its_instances_with_its_own_candidates() {
         "{}",
         past.report
     );
+}
+
+/// UNIT-1, GEN-3 and GEN-13: a test's annotation is judged whatever
+/// the module's other files hold. A declaration in another part whose
+/// offsets happen to cover the annotation is not the test's own, with or
+/// without a comment that moves it.
+#[test]
+fn a_test_annotation_is_judged_beside_another_part() {
+    let test = concat!(
+        "module m\n",
+        "test sample {\n",
+        "    let held: Outer<i64>? = null\n",
+        "    assert held == null\n",
+        "}\n",
+    );
+    for (requires, code) in [
+        ("T == str", "constraint/requires.unmet GEN-3"),
+        ("text(T) -> str", "type/generic.instance_limit GEN-13"),
+    ] {
+        for comment in ["", "/* Ordinary helper. */\n"] {
+            let defs = format!(
+                "module m part defs\n{comment}{GROWING}\
+                 struct Only<T> requires {requires} {{ v: T }}\n\
+                 struct Outer<T> {{ held: Only<T>? }}\n"
+            );
+            let checked = check(&[("m.hgl", test), ("defs.hgl", &defs)]);
+            assert_eq!(
+                checked.summary(),
+                [format!("m.hgl:3:15 {code}")],
+                "{requires} {comment:?}\n{}",
+                checked.report
+            );
+        }
+    }
 }
 
 /// GEN-7 and GEN-13: a generic body whose stated membership admits a
