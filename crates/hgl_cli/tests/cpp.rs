@@ -1128,7 +1128,7 @@ fn endpoint_read_forms_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 10 passed, 3 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 10 passed, 5 failed, 0 not run\n"),
         "{stdout}"
     );
     let line = fixture
@@ -1154,6 +1154,33 @@ fn endpoint_read_forms_run_on_the_sdk() {
             )),
         "{stdout}"
     );
+    for (case, marker) in [
+        (
+            "bound_nested_child_failure_points_to_the_read",
+            "# nested bound-child read",
+        ),
+        (
+            "bound_single_child_failure_points_to_the_read",
+            "# single bound-child read",
+        ),
+    ] {
+        let line = fixture
+            .lines()
+            .position(|line| line.contains(marker))
+            .expect("the bound-child read to which the error points")
+            + 1;
+        let failure = stdout
+            .split_once(&format!(
+                "FAILED   executable  demo.endpoint_read_forms::{case}\n"
+            ))
+            .and_then(|(_, tail)| tail.lines().next());
+        assert!(
+            failure.is_some_and(|report| report.contains(&format!(
+                "value.unset_read: the child read has no complete value, raised at {file}:{line}"
+            ))),
+            "{case}: {stdout}"
+        );
+    }
     assert!(
         stdout
             .split_once(
@@ -4616,7 +4643,7 @@ fn guarded_nested_dictionary_entry_read_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

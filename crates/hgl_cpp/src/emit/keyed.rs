@@ -449,20 +449,22 @@ impl Family for Keyed {
     }
 }
 
-/// A nested dictionary entry uses the endpoint family's recursive view,
-/// which also represents a missing parent (TIME-1, EXPR-7, END-8).
+/// A nested dictionary entry rooted at an input uses the endpoint family's
+/// recursive view, which also represents a missing parent (TIME-1, EXPR-7,
+/// END-8). A bound child stays with that family's own read path (ERR-14).
 fn nested_dictionary_entry(child: &Expr) -> bool {
-    matches!(
-        &child.kind,
-        ExprKind::Index { base, .. }
-            if matches!(base.ty, Type::Dict { .. }) && matches!(base.kind, ExprKind::Index { .. })
-    )
+    !matches!(child.place_root().kind, ExprKind::BoundChild(_))
+        && matches!(
+            &child.kind,
+            ExprKind::Index { base, .. }
+                if matches!(base.ty, Type::Dict { .. }) && matches!(base.kind, ExprKind::Index { .. })
+        )
 }
 
 /// The view of the dictionary input and the C++ of the key, where `read`
-/// is the entry `book[key]` of a temporal input of a dictionary this
-/// family writes; `None` where it is not. An entry of an entry,
-/// `book[a][b]`, is reported, and its stand-in given as the error.
+/// is the direct entry `book[key]` of a temporal input of a dictionary this
+/// family writes; `None` where another family writes the read. Nested entries
+/// are answered before this helper.
 fn entry_of(
     emitter: &mut Emitter,
     scope: &mut Scope,
