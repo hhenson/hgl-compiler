@@ -1100,7 +1100,7 @@ impl<'a> Typer<'a> {
         let mut known = None;
         let mut waiting = Vec::new();
         for &index in unread.iter() {
-            match self.pack_literal_types(search, type_packs, index, unread) {
+            match self.pack_literal_types(search, type_packs, (index, unread), found) {
                 LiteralTypes::Free => free.push(index),
                 LiteralTypes::Known(types) => {
                     known.get_or_insert((index, types));
@@ -1192,13 +1192,14 @@ impl<'a> Typer<'a> {
     /// The types the sets admit for one literal's member that it is a
     /// value of (GEN-10, GEN-15, GEN-17). Each unread literal's entry is
     /// marked while the sets are read, so that a type naming one is told
-    /// from a type not yet known.
+    /// from a type not yet known. Whether the literal is a value of a type
+    /// does not depend on its siblings: each is asked once per literal.
     fn pack_literal_types(
         &mut self,
         search: &PackLiteralSearch<'_>,
         type_packs: &mut [hir::TypePackArgument],
-        index: usize,
-        unread: &[usize],
+        (index, unread): (usize, &[usize]),
+        found: &mut Found,
     ) -> LiteralTypes {
         let markers: Vec<_> = unread
             .iter()
@@ -1227,14 +1228,26 @@ impl<'a> Typer<'a> {
         // any set knows is a choice where every other set holds it or still
         // waits on another member, which may yet hold it.
         let argument = &search.given[search.literals[index].position];
+        let mut tried: Vec<&Type> = Vec::new();
         let mut fitting: Vec<Type> = Vec::new();
         for choice in stated.iter().flat_map(|(set, _)| set) {
-            if !fitting.contains(choice)
-                && stated
+            if tried.contains(&choice)
+                || !stated
                     .iter()
                     .all(|(set, waits)| *waits || set.contains(choice))
-                && self.fits_argument_place(argument, choice, search.widening)
             {
+                continue;
+            }
+            tried.push(choice);
+            let fits = match found.fits.get(&(index, format!("{choice:?}"))) {
+                Some(&fits) => fits,
+                None => {
+                    let fits = self.fits_argument_place(argument, choice, search.widening);
+                    found.fits.insert((index, format!("{choice:?}")), fits);
+                    fits
+                }
+            };
+            if fits {
                 fitting.push(choice.clone());
             }
         }
@@ -3660,6 +3673,9 @@ struct Found {
     /// Each partial reading followed, written out: which literals are
     /// read, and as what.
     visited: HashSet<String>,
+    /// Whether each literal, by its index, is a value of each type tried,
+    /// written out.
+    fits: HashMap<(usize, String), bool>,
 }
 
 /// One argument of an operator's call, before a candidate is selected.
