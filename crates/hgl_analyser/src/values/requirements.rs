@@ -3270,6 +3270,7 @@ pub(super) fn instances_hold(
         .chain(dependent_indices.iter().copied())
         .chain(dependent_patterns.iter().copied())
         .chain(program.const_demands.keys().copied())
+        .chain(program.generic_field_loops.iter().copied())
         .chain(program.generic_store_bodies.iter().copied())
         .chain(crate::type_values::instance_declarations(program))
         .collect();
@@ -3398,7 +3399,8 @@ pub(super) fn instances_hold(
             let recheck_results = selecting.iter().any(|call| call.result.is_some());
             let recheck_indices = dependent_indices.contains(&made.callee);
             let constants = made.constants.values.as_slice();
-            let recheck_values = dependent_patterns.contains(&made.callee)
+            let recheck_values = program.generic_field_loops.contains(&made.callee)
+                || dependent_patterns.contains(&made.callee)
                 || !constants.is_empty()
                 || program.generic_store_bodies.contains(&made.callee)
                 || crate::type_values::has_instance_query(program, made.callee);

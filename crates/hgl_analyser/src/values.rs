@@ -216,10 +216,12 @@ pub(crate) fn check(
         let mut graph_return_checks = Vec::with_capacity(module.declarations.len());
         let mut deferred_type_fits = Vec::new();
         let mut callback_phase_bodies = Vec::new();
+        let mut generic_field_loops = Vec::new();
         let mut deferred_list_sizes = Vec::new();
         for (position, declaration) in module.declarations.iter().enumerate() {
             let mut check_return = None;
             let deferred_fit = Cell::new(false);
+            let generic_field_loop = Cell::new(false);
             let body = match (&declaration.kind, module.details.get(position)) {
                 // FN-1: a `const fn`. GEN-4: "an `impl const fn` a value
                 // candidate", whose body is a value function's.
@@ -231,6 +233,7 @@ pub(crate) fn check(
                     let mut typer =
                         Typer::new(program, module, declaration, signature, found, diagnostics);
                     typer.deferred_type_fit = Some(&deferred_fit);
+                    typer.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
                     }
@@ -249,6 +252,7 @@ pub(crate) fn check(
                     let mut typer =
                         Typer::new(program, module, declaration, signature, found, diagnostics);
                     typer.deferred_type_fit = Some(&deferred_fit);
+                    typer.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
                     }
@@ -267,6 +271,7 @@ pub(crate) fn check(
                     let mut typer =
                         Typer::new(program, module, declaration, signature, found, diagnostics);
                     typer.deferred_type_fit = Some(&deferred_fit);
+                    typer.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
                     }
@@ -306,6 +311,9 @@ pub(crate) fn check(
                     None
                 }
             };
+            if generic_field_loop.get() {
+                generic_field_loops.push((index, position));
+            }
             if deferred_fit.get() {
                 deferred_type_fits.push((index, position));
             }
@@ -435,6 +443,7 @@ pub(crate) fn check(
         program.modules[index].defaults = defaults;
         program.modules[index].selecting = selected;
         program.modules[index].graph_return_checks = graph_return_checks;
+        program.generic_field_loops.extend(generic_field_loops);
         program.deferred_type_fits.extend(deferred_type_fits);
         program.callback_phase_bodies.extend(callback_phase_bodies);
         program.deferred_list_sizes.extend(deferred_list_sizes);
@@ -1021,6 +1030,8 @@ struct Typer<'a> {
     /// Log of `type(...)` cache insertions in `constants`, with their previous
     /// value, so speculative rollbacks (`take_back`) restore the cache cleanly.
     type_query_locations: Vec<(Location, Option<crate::constant::QueryType>)>,
+    /// A committed field loop needs the concrete struct layout (CTRL-12).
+    generic_field_loop: Option<&'a Cell<bool>>,
     /// A committed fit in this declaration depends on a concrete Type identity.
     deferred_type_fit: Option<&'a Cell<bool>>,
     /// Non-generic written types whose deferred `type(...)` arguments resolved
@@ -1232,6 +1243,7 @@ impl<'a> Typer<'a> {
                 .flatten(),
             constants: Default::default(),
             type_query_locations: Vec::new(),
+            generic_field_loop: None,
             deferred_type_fit: None,
             resolved_written: None,
             selecting: tables.selecting,
@@ -1400,6 +1412,7 @@ impl<'a> Typer<'a> {
             selecting: self.selecting.borrow().len(),
             type_queries: self.type_query_locations.len(),
             nested_query_selects: self.nested_query_selects,
+            generic_field_loop: self.generic_field_loop.is_some_and(Cell::get),
             deferred_type_fit: self.deferred_type_fit.is_some_and(Cell::get),
             immediate_calls: self
                 .anonymous
@@ -1440,6 +1453,9 @@ impl<'a> Typer<'a> {
         self.unsettled_list_size = mark.unsettled_list_size;
         if let Some(selected) = self.selected_pack_branches {
             selected.borrow_mut().truncate(mark.selected_pack_branches);
+        }
+        if let Some(deferred) = self.generic_field_loop {
+            deferred.set(mark.generic_field_loop);
         }
         if let Some(deferred) = self.deferred_type_fit {
             deferred.set(mark.deferred_type_fit);
@@ -1638,6 +1654,8 @@ struct Mark {
     type_queries: usize,
     /// Whether a nested cold operand already required instance selection.
     nested_query_selects: bool,
+    /// Whether a struct traversal was deferred before this tentative reading.
+    generic_field_loop: bool,
     /// Whether a fit was deferred before this tentative reading.
     deferred_type_fit: bool,
     /// Number of direct-call bodies kept by the enclosing immediate read.

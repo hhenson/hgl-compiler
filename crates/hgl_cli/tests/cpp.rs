@@ -1036,7 +1036,7 @@ fn nested_forms_run_on_the_sdk() {
     );
 }
 
-/// CTRL-12/15/16: ordinary struct fields are heterogeneous and ordered.
+/// CTRL-12/15/16, SOURCE-4: traverse fields in order and complete empty sources.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn ordinary_struct_fields_iterate_on_the_sdk() {
@@ -1053,7 +1053,7 @@ fn ordinary_struct_fields_iterate_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -1496,6 +1496,35 @@ fn reference_designations_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// A reference reader sees one invalid, unmodified wake and recovery for
+/// a selector, growing-list position, dictionary key and nested key
+/// (TIME-10, END-4).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn reference_invalid_targets_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("reference-invalid");
+    let file = write(
+        &root,
+        "src/demo.reference_invalid.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.reference_invalid.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

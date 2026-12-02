@@ -42,6 +42,7 @@ struct impl_
         {
             co_yield yielded_type_{every, value};
         }
+        co_return;
     }
 
     // The node's state (TIME-6): the body, where it is, and the

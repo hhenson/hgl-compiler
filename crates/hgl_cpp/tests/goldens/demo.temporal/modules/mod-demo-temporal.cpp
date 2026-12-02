@@ -227,6 +227,7 @@ struct impl_
         {
             co_yield yielded_type_{::hgraph::TimeDelta{1}, value};
         }
+        co_return;
     }
 
     // The node's state (TIME-6): the body, where it is, and the
