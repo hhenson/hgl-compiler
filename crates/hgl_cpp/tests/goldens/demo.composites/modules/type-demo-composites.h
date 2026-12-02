@@ -908,12 +908,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Point>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Point>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Point& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Point& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Point>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Point& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Point& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Point` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
@@ -949,12 +949,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Line>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Line>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Line& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Line& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Line>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Line& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Line& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Line` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
@@ -990,12 +990,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Book>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Book>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Book& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Book& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Book>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Book& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Book& value) const { return ::hglrt::hash_of(value); }
 };
 template <class T_p_>
 struct hglrt::fields<::hgl::demo::composites::m_::Box<T_p_>>
@@ -1010,12 +1010,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Box<T_p_>>
 template <class T_p_>
 struct std::hash<::hgl::demo::composites::m_::Box<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Box<T_p_>& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Box<T_p_>& value) const { return ::hglrt::hash_of(value); }
 };
 template <class T_p_>
 struct std::hash<::hgl::demo::composites::m_::d_::Box<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Box<T_p_>& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Box<T_p_>& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Box` as hgraph's nominal bundle, its fields as `fields` names them.
 template <class T_p_>
@@ -1051,12 +1051,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Empty>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Empty>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Empty& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Empty& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Empty>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Empty& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Empty& value) const { return ::hglrt::hash_of(value); }
 };
 template <::hgl::demo::composites::m_::Side side_p_>
 struct hglrt::fields<::hgl::demo::composites::m_::Sided<side_p_>>
@@ -1071,12 +1071,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Sided<side_p_>>
 template <::hgl::demo::composites::m_::Side side_p_>
 struct std::hash<::hgl::demo::composites::m_::Sided<side_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Sided<side_p_>& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Sided<side_p_>& value) const { return ::hglrt::hash_of(value); }
 };
 template <::hgl::demo::composites::m_::Side side_p_>
 struct std::hash<::hgl::demo::composites::m_::d_::Sided<side_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Sided<side_p_>& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Sided<side_p_>& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Sided` as hgraph's nominal bundle, its fields as `fields` names them.
 template <::hgl::demo::composites::m_::Side side_p_>
@@ -1112,12 +1112,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Outcome>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Outcome>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Outcome& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Outcome& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Outcome>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Outcome& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Outcome& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct hglrt::fields<::hgl::demo::composites::m_::Flags>
@@ -1132,12 +1132,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Flags>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Flags>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Flags& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Flags& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Flags>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Flags& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Flags& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Flags` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
@@ -1168,12 +1168,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Base>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Base>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Base& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Base& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Base>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Base& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Base& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct hglrt::fields<::hgl::demo::composites::m_::d_::Shape>
@@ -1183,12 +1183,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Shape>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Shape>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Shape& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Shape& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Shape>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Shape& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Shape& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct hglrt::fields<::hgl::demo::composites::m_::Round>
@@ -1203,12 +1203,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Round>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Round>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Round& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Round& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Round>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Round& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Round& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Round` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
@@ -1244,12 +1244,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Tagged<T_p_>>
 template <class T_p_>
 struct std::hash<::hgl::demo::composites::m_::Tagged<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Tagged<T_p_>& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Tagged<T_p_>& value) const { return ::hglrt::hash_of(value); }
 };
 template <class T_p_>
 struct std::hash<::hgl::demo::composites::m_::d_::Tagged<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Tagged<T_p_>& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Tagged<T_p_>& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Tagged` as hgraph's nominal bundle, its fields as `fields` names them.
 template <class T_p_>
@@ -1280,12 +1280,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Noted>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Noted>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Noted& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Noted& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Noted>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Noted& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Noted& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct hglrt::fields<::hgl::demo::composites::m_::Memo>
@@ -1300,12 +1300,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Memo>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Memo>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Memo& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Memo& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Memo>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Memo& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Memo& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Memo` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
@@ -1336,12 +1336,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Holder<T_p_>>
 template <class T_p_>
 struct std::hash<::hgl::demo::composites::m_::Holder<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Holder<T_p_>& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Holder<T_p_>& value) const { return ::hglrt::hash_of(value); }
 };
 template <class T_p_>
 struct std::hash<::hgl::demo::composites::m_::d_::Holder<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Holder<T_p_>& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Holder<T_p_>& value) const { return ::hglrt::hash_of(value); }
 };
 template <::hgraph::Int n_p_>
 struct hglrt::fields<::hgl::demo::composites::m_::d_::Sized<n_p_>>
@@ -1351,12 +1351,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Sized<n_p_>>
 template <::hgraph::Int n_p_>
 struct std::hash<::hgl::demo::composites::m_::Sized<n_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Sized<n_p_>& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Sized<n_p_>& value) const { return ::hglrt::hash_of(value); }
 };
 template <::hgraph::Int n_p_>
 struct std::hash<::hgl::demo::composites::m_::d_::Sized<n_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Sized<n_p_>& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Sized<n_p_>& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct hglrt::fields<::hgl::demo::composites::m_::Pair>
@@ -1371,12 +1371,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Pair>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Pair>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Pair& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Pair& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Pair>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Pair& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Pair& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Pair` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
@@ -1412,12 +1412,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::std>
 template <>
 struct std::hash<::hgl::demo::composites::m_::std>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::std& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::std& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::std>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::std& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::std& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `std` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
@@ -1453,12 +1453,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Stocked>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Stocked>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Stocked& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Stocked& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Stocked>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Stocked& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Stocked& value) const { return ::hglrt::hash_of(value); }
 };
 template <class T_p_>
 struct hglrt::fields<::hgl::demo::composites::m_::Shelf<T_p_>>
@@ -1473,12 +1473,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Shelf<T_p_>>
 template <class T_p_>
 struct std::hash<::hgl::demo::composites::m_::Shelf<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Shelf<T_p_>& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Shelf<T_p_>& value) const { return ::hglrt::hash_of(value); }
 };
 template <class T_p_>
 struct std::hash<::hgl::demo::composites::m_::d_::Shelf<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Shelf<T_p_>& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Shelf<T_p_>& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Shelf` as hgraph's nominal bundle, its fields as `fields` names them.
 template <class T_p_>
@@ -1509,12 +1509,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Slot<T_p_>>
 template <class T_p_>
 struct std::hash<::hgl::demo::composites::m_::Slot<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Slot<T_p_>& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Slot<T_p_>& value) const { return ::hglrt::hash_of(value); }
 };
 template <class T_p_>
 struct std::hash<::hgl::demo::composites::m_::d_::Slot<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Slot<T_p_>& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Slot<T_p_>& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct hglrt::fields<::hgl::demo::composites::m_::Filled>
@@ -1529,12 +1529,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Filled>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Filled>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Filled& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Filled& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Filled>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Filled& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Filled& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct hglrt::fields<::hgl::demo::composites::m_::Reading>
@@ -1549,12 +1549,12 @@ struct hglrt::fields<::hgl::demo::composites::m_::d_::Reading>
 template <>
 struct std::hash<::hgl::demo::composites::m_::Reading>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Reading& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Reading& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::composites::m_::d_::Reading>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Reading& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Reading& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Reading` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>

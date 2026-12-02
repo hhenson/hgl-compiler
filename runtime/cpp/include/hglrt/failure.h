@@ -17,6 +17,9 @@
 // `NodeResult<T>` is too.
 #pragma once
 
+#include <hglrt/value_text.h>
+#include <hglrt/values.h>
+
 #include <hgraph/runtime/canonical_error.h>
 
 #include <exception>
@@ -192,5 +195,54 @@ T propagate_non_null(std::optional<T> held) {
 /// in this library or in the generated code of a test's body is not said;
 /// any other failure's own text.
 [[nodiscard]] std::string describe(const std::exception& failure);
+
+/// An `error`'s name, hash and text (ERR-4), as the library names a type,
+/// hashes a value (`hash_of`, values.h) and writes one (`value_text.h`):
+/// `error(message: "m", code: "c")`, its code where it has one. Its context
+/// is no part of its text or hash, as it is none of its equality
+/// ("Equality excludes provenance").
+template <>
+struct value_form<error> {
+    static std::string name() { return "error"; }
+    /// The hash of its code and its message, which its equality compares.
+    static std::size_t hash(const error& value) {
+        return detail::combined(::hglrt::hash_of(value.code), ::hglrt::hash_of(value.message));
+    }
+    static std::string text(const error& value) {
+        std::string text = "error(message: " + hglrt::text_of(value.message);
+        if (value.code.has_value()) {
+            text += ", code: " + hglrt::text_of(*value.code);
+        }
+        return text + ")";
+    }
+};
+
+/// A result's name, hash and text (ERR-2): `result<i64, error>`; `ok(2)`,
+/// `err(error(message: "m"))`.
+template <class V, class E>
+struct value_form<std::expected<V, E>> {
+    static std::string name() { return "result<" + type_name<V>() + ", " + type_name<E>() + ">"; }
+    /// The hash of its tag and its payload, which its equality compares.
+    static std::size_t hash(const std::expected<V, E>& value) {
+        if (value.has_value()) {
+            if constexpr (std::is_void_v<V>) {
+                return 1;
+            } else {
+                return detail::combined(1, ::hglrt::hash_of(*value));
+            }
+        }
+        return detail::combined(2, ::hglrt::hash_of(value.error()));
+    }
+    static std::string text(const std::expected<V, E>& value) {
+        if (value.has_value()) {
+            if constexpr (std::is_void_v<V>) {
+                return "ok()";
+            } else {
+                return "ok(" + hglrt::text_of(*value) + ")";
+            }
+        }
+        return "err(" + hglrt::text_of(value.error()) + ")";
+    }
+};
 
 } // namespace hglrt

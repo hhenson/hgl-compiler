@@ -862,7 +862,7 @@ impl Emitter<'_> {
         // library's, and a specialization's name takes no leading `::`.
         let hash_of = |of: &str| -> String {
             format!(
-                "{specialized}struct std::hash<{of}>\n{{\n{INDENT}::std::size_t operator()(const {of}& value) const {{ return ::{}::key_hash_of(value); }}\n}};\n",
+                "{specialized}struct std::hash<{of}>\n{{\n{INDENT}::std::size_t operator()(const {of}& value) const {{ return ::{}::hash_of(value); }}\n}};\n",
                 runtime::NAMESPACE
             )
         };
