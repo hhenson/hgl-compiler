@@ -66,6 +66,47 @@ fn ordinary_struct_iteration_checks_each_selected_field_type() {
     );
 }
 
+/// CTRL-12, GEN-3/7: a struct constraint establishes the sequence shape.
+/// Nothing establishes a particular field type for the generic body.
+#[test]
+fn generic_struct_iteration_requires_a_shape_and_checks_field_operations() {
+    let checked = module(concat!(
+        "operator integer_only(value: i64) -> i64\n",
+        "impl const fn integer_only(value: i64) -> i64 => value\n",
+        "const fn shape<S>(row: S) { for name in row {} }\n",
+        "const fn fields<S>(row: S) requires S in struct {\n",
+        "    for name, item in row { let invalid = integer_only(item) }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:41 type/type.mismatch CTRL-12",
+            "m.hgl:6:43 operator/operator.no_candidate GEN-5",
+        ]
+    );
+}
+
+/// CTRL-12, GEN-7 and FMT-5: a concrete field with only a fallible
+/// conversion rejects where the outer caller makes the instance.
+#[test]
+fn generic_field_text_checks_the_field_at_the_outside_call() {
+    let checked = module(concat!(
+        "struct Raw { data: bytes }\n",
+        "const fn fields<S>(row: S) -> str requires S in struct {\n",
+        "    var text = \"\"\n",
+        "    for name, value in row { text += format(\"{}\", value) }\n",
+        "    return text\n",
+        "}\n",
+        "const fn through<T>(row: T) -> str requires T in struct => fields(row)\n",
+        "const fn direct(value: Raw) -> str => through(value)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:39 operator/operator.no_candidate FMT-5"]
+    );
+}
+
 /// CTRL-12/16 and GEN-8: only the name of a known struct field is a
 /// compile-time string. A runtime iteration or field value stays dynamic,
 /// including inside a struct pass. Each error points to its written argument.
