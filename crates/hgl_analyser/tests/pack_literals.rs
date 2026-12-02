@@ -285,3 +285,41 @@ fn many_literals_keep_a_unique_reading() {
         assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
     }
 }
+
+#[test]
+fn members_that_name_each_other_take_their_known_types() {
+    // GEN-17: each literal may be a `dict<str, Ps[k]>`, known at once, or
+    // a dictionary of its sibling's type, which waits on the sibling. One
+    // of them takes its known type first, in either order, as typed
+    // bindings do.
+    let declarations = "module m\nconst left: str = \"a\"\nconst right: str = \"b\"\n\
+         fn id(a: i64, b: i64) -> i64 => a\n\
+         operator duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n\
+         impl fn duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
+         requires each k in arg_keys(As) \
+         { As[k] in {dict<str, Ps[k]>, dict<str, As[left]>, dict<str, As[right]>} } => 1\n";
+    for call in [
+        "fn forward() -> i64 => duo(id, a: [\"x\": 3], b: [\"y\": 4])\n",
+        "fn backward() -> i64 => duo(id, b: [\"y\": 4], a: [\"x\": 3])\n",
+        "fn typed() -> i64 {\n    let a: dict<str, i64> = [\"x\": 3]\n    \
+         let b: dict<str, i64> = [\"y\": 4]\n    return duo(id, a: a, b: b)\n}\n",
+    ] {
+        let source = format!("{declarations}{call}");
+        assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    }
+}
+
+#[test]
+fn a_set_holding_the_member_itself_constrains_nothing() {
+    // GEN-3: `As[k] in {As[k], ...}` holds of every type, so the literal
+    // keeps its own reading, the list of pairs the equality asks for.
+    let source = picking(
+        "solo",
+        &[
+            "each k in arg_keys(As) { As[k] in {As[k], dict<str, i64>} } \
+           && each k in arg_keys(As) { As[k] == list<tuple<str, i64>> }",
+        ],
+        "fn bare_self() -> i64 => solo(id, a: [\"x\": 3])\n",
+    );
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+}
