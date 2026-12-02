@@ -2455,12 +2455,41 @@ impl<'a> Typer<'a> {
                     Location::new(self.file, bound.span()),
                     Argument::Type(field.clone()),
                 )];
-                let mut stated = Vec::new();
-                required_calls(&body, &mut stated);
-                stated
-                    .iter()
-                    .filter_map(|call| self.requirement_of(call, &binding))
-                    .collect()
+                self.stated_guarantees(&body, &binding)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// GEN-10: the named operator requirements the body of a quantifier
+    /// cannot hold without, its name bound by `binding`. A conjunction
+    /// has both sides', and a disjunction those both alternatives
+    /// resolve to alike.
+    fn stated_guarantees(
+        &self,
+        node: &SyntaxNode,
+        binding: &[(Location, Argument)],
+    ) -> Vec<(OperatorRef, Vec<Type>, Option<Type>)> {
+        match node.kind() {
+            SyntaxKind::ConstraintCall => self.requirement_of(node, binding).into_iter().collect(),
+            SyntaxKind::ConstraintParen => node
+                .children()
+                .next()
+                .map(|inner| self.stated_guarantees(&inner, binding))
+                .unwrap_or_default(),
+            SyntaxKind::ConstraintBinary => {
+                let mut sides = node.children();
+                let (Some(left), Some(right)) = (sides.next(), sides.next()) else {
+                    return Vec::new();
+                };
+                let mut left = self.stated_guarantees(&left, binding);
+                let right = self.stated_guarantees(&right, binding);
+                if has_token(node, SyntaxKind::AmpAmp) {
+                    left.extend(right);
+                } else {
+                    left.retain(|guarantee| right.contains(guarantee));
+                }
+                left
             }
             _ => Vec::new(),
         }

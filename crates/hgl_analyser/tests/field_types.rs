@@ -574,3 +574,39 @@ fn the_view_of_a_value_or_a_pack_parameter_rejects() {
         ]
     );
 }
+
+/// GEN-10, GEN-15: inside an `each` body too, a disjunction makes known
+/// what both alternatives require alike, and not what one alone does.
+#[test]
+fn a_disjunction_inside_the_each_body_shares_its_operations() {
+    assert_eq!(
+        example(&format!(
+            "{MARKS}{}",
+            concat!(
+                "const fn either<S>(value: S) -> str\n",
+                "    requires each F in field_types(S) { leaf(F) -> str || leaf(F) -> str }\n",
+                "{\n",
+                "    var out = \"\"\n",
+                "    for name, item in value { out = out + leaf(item) }\n",
+                "    return out\n",
+                "}\n",
+                "const fn one_arm<S>(value: S) -> str\n",
+                "    requires each F in field_types(S) { (leaf(F) -> str && mark(F, Label<\"a b\">) -> str) || leaf(F) -> str }\n",
+                "{\n",
+                "    var out = \"\"\n",
+                "    for name, item in value { out = out + leaf(item) + mark(item, Label<\"a b\">()) }\n",
+                "    return out\n",
+                "}\n",
+                "const fn both_arms<S>(value: S) -> str\n",
+                "    requires each F in field_types(S) { (leaf(F) -> str && mark(F, Label<\"a b\">) -> str) || (mark(F, Label<\"a b\">) -> str && leaf(F) -> str) }\n",
+                "{\n",
+                "    var out = \"\"\n",
+                "    for name, item in value { out = out + leaf(item) + mark(item, Label<\"a b\">()) }\n",
+                "    return out\n",
+                "}\n",
+                "const fn row(value: Row) -> str => either(value) + both_arms(value)\n",
+            )
+        )),
+        ["m.hgl:40:56 operator/operator.no_candidate GEN-5"]
+    );
+}
