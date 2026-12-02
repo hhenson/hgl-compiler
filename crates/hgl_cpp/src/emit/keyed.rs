@@ -202,6 +202,7 @@ fn stages_writes(selected: &[(&Handler<'_>, Location)], out: usize) -> bool {
                         | EndpointOperation::Modified
                         | EndpointOperation::LastModified
                         | EndpointOperation::DeltaValue
+                        | EndpointOperation::Invalidate
                 );
             }
             Node::Expression(Expr {

@@ -385,32 +385,66 @@ auto keyed_value(const E& endpoint, std::source_location where = std::source_loc
     return keyed_form<schema_of<E>>::read(endpoint, where);
 }
 
-/// `return value`, `out = value` of a set's or a dictionary's result
-/// (TIME-7): a value given whole, "published as its change from what the
-/// result holds", through hgraph's whole write.
-template <class E>
-void keyed_publish(const E& out, const typename keyed_form<schema_of<E>>::type& value) {
-    hgraph::apply_current_value(out.base(), keyed_form<schema_of<E>>::whole(value).view());
-}
+namespace keyed_detail {
 
-/// `return delta`, `out = delta` (TIME-7): a `delta<T>`, "published as that
-/// change", through hgraph's write of a delta.
-template <class E>
-void keyed_publish(const E& out, const endpoint_delta_t<E>& delta) {
-    using Form = keyed_form<schema_of<E>>;
-    if constexpr (detail::is_dict<typename Form::type>::value) {
-        // TIME-7, TYPE-16: ignored removals name no change, but make an
-        // unset dictionary valid and empty. hgraph's removal-only delta
-        // leaves it unset; its whole empty publication establishes validity.
-        if (!out.valid() && delta.updated.empty() && !delta.removed.empty()) {
-            keyed_publish(out, typename Form::type{});
-            return;
+/// Whether `S` is a scalar, set or nested dictionary form that `KeyedWrites`
+/// models directly (TIME-7).
+template <class S>
+struct is_staged_keyed_value : std::false_type {};
+template <class T>
+struct is_staged_keyed_value<hgraph::TS<T>> : std::true_type {};
+template <class K>
+struct is_staged_keyed_value<hgraph::TSS<K>> : std::true_type {};
+template <class K, class V>
+struct is_staged_keyed_value<hgraph::TSD<K, V>> : is_staged_keyed_value<V> {};
+
+/// Whether `S` is a set or nested dictionary value form that `KeyedWrites`
+/// models directly.
+template <class S>
+struct is_staged_keyed_collection : std::false_type {};
+template <class K>
+struct is_staged_keyed_collection<hgraph::TSS<K>> : std::true_type {};
+template <class K, class V>
+struct is_staged_keyed_collection<hgraph::TSD<K, V>> : is_staged_keyed_value<V> {};
+
+/// Whether `S` is a dictionary whose entries are nested sets or dictionaries
+/// modelled by `KeyedWrites`. Whole writes to an already-valid dictionary of
+/// this shape compute their net delta so unchanged nested entries stay silent
+/// instead of letting hgraph's whole-map touch emit an empty delta (TIME-7).
+template <class S>
+struct is_nested_keyed_dict : std::false_type {};
+template <class K, class V>
+struct is_nested_keyed_dict<hgraph::TSD<K, V>> : is_staged_keyed_collection<V> {};
+
+/// TIME-7, TYPE-16: a removal-only delta applied to an unset nested dictionary
+/// entry makes that entry valid and empty. hgraph leaves an unset `TSD` invalid
+/// on a removal-only delta, so clear ignored removals on unset nested entries.
+template <class S>
+struct NormalizeUnsetDictRemovals {
+    static constexpr bool needed = false;
+};
+
+template <class K, class K2, class V2>
+struct NormalizeUnsetDictRemovals<hgraph::TSD<K, hgraph::TSD<K2, V2>>> {
+    static constexpr bool needed = true;
+    using Child = hgraph::TSD<K2, V2>;
+    using Delta = typename endpoint_read<hgraph::TSD<K, Child>>::delta_type;
+
+    static void apply(const hgraph::TSDataView& current, Delta& delta) {
+        for (auto& [key, child_delta] : delta.updated) {
+            const auto child = current.valid() && current.has_current_value()
+                                   ? current.as_dict().at(hgraph::Value{key}.view())
+                                   : hgraph::TSDataView{};
+            const bool child_valid = child.valid() && child.has_current_value();
+            if (!child_valid && child_delta.updated.empty() && !child_delta.removed.empty()) {
+                child_delta.removed.clear();
+            } else if constexpr (NormalizeUnsetDictRemovals<Child>::needed) {
+                NormalizeUnsetDictRemovals<Child>::apply(
+                    child_valid ? child.borrowed_ref() : hgraph::TSDataView{}, child_delta);
+            }
         }
     }
-    hgraph::apply_delta(out.base(), keyed_form<schema_of<E>>::change(delta).view());
-}
-
-namespace keyed_detail {
+};
 
 /// A keyed evaluation visits only keys named by its writes (TIME-7).
 struct Membership {
@@ -442,7 +476,8 @@ struct KeyedWrites<hgraph::TSS<K>> {
 
     void record(const hgraph::TSDataView& original, const set_delta<K>& delta) {
         const auto write = [&](const K& key, bool present) {
-            const bool held = original.valid() && original.as_set().contains(hgraph::Value{key}.view());
+            const bool held = original.valid() && original.has_current_value() &&
+                              original.as_set().contains(hgraph::Value{key}.view());
             auto& member = members.try_emplace(key, Membership{held, held}).first->second;
             const bool was = member.initial != member.current;
             member.current = present;
@@ -631,6 +666,68 @@ struct KeyedWrites<hgraph::TSD<K, V>> {
 
 } // namespace keyed_detail
 
+/// `return delta`, `out = delta` (TIME-7): a `delta<T>`, "published as that
+/// change", through hgraph's write of a delta.
+template <class E>
+void keyed_publish(const E& out, const endpoint_delta_t<E>& delta) {
+    using Schema = schema_of<E>;
+    using Form = keyed_form<Schema>;
+    if constexpr (detail::is_dict<typename Form::type>::value) {
+        // TIME-7, TYPE-16: ignored removals name no change, but make an
+        // unset dictionary valid and empty. hgraph's removal-only delta
+        // leaves it unset; its whole empty publication establishes validity.
+        if (!out.valid() && delta.updated.empty() && !delta.removed.empty()) {
+            hgraph::apply_current_value(out.base(), Form::whole(typename Form::type{}).view());
+            return;
+        }
+        if constexpr (keyed_detail::NormalizeUnsetDictRemovals<Schema>::needed) {
+            auto normalized = delta;
+            const auto base = out.valid() ? out.base().data_view().borrowed_ref() : hgraph::TSDataView{};
+            keyed_detail::NormalizeUnsetDictRemovals<Schema>::apply(base, normalized);
+            hgraph::apply_delta(out.base(), Form::change(normalized).view());
+            return;
+        }
+    }
+    hgraph::apply_delta(out.base(), Form::change(delta).view());
+}
+
+/// `return value`, `out = value` of a set's or a dictionary's result
+/// (TIME-7): a value given whole, "published as its change from what the
+/// result holds", through hgraph's whole write. For an already-valid
+/// dictionary of sets or nested dictionaries, compute the net change so
+/// unchanged nested entries do not emit an empty tick.
+template <class E>
+void keyed_publish(const E& out, const typename keyed_form<schema_of<E>>::type& value) {
+    using Schema = schema_of<E>;
+    if constexpr (keyed_detail::is_nested_keyed_dict<Schema>::value) {
+        if (out.valid()) {
+            keyed_detail::KeyedWrites<Schema> writes;
+            const auto base = out.base().data_view().borrowed_ref();
+            writes.withdraw(base);
+            writes.record(base, keyed_detail::KeyedWrites<Schema>::additions(value));
+            if (writes.has_change()) {
+                keyed_publish(out, writes.delta());
+            }
+            return;
+        }
+    }
+    hgraph::apply_current_value(out.base(), keyed_form<Schema>::whole(value).view());
+}
+
+/// `invalidate(out)` of a set's result (END-4): clears its validity and its
+/// members.
+template <class K>
+void fn_invalidate(const hgraph::Out<hgraph::TSS<K>>& out) {
+    static_cast<void>(out.base().begin_mutation(out.evaluation_time()).invalidate());
+}
+
+/// `invalidate(out)` of a dictionary's result (END-4): clears its validity
+/// and its entries.
+template <class K, class V>
+void fn_invalidate(const hgraph::Out<hgraph::TSD<K, V>>& out) {
+    static_cast<void>(out.base().begin_mutation(out.evaluation_time()).invalidate());
+}
+
 /// Hold the changes of a multiply written keyed result until the evaluation
 /// ends. Within the evaluation, the endpoint reads its staged state and delta.
 template <class O>
@@ -643,10 +740,10 @@ class KeyedEvaluation {
     explicit KeyedEvaluation(const O& output) : output_(output) {}
 
     /// Whether an earlier action in this evaluation established validity.
-    bool valid() const { return wrote_ || output_.valid(); }
+    bool valid() const { return wrote_ || (!cleared_ && output_.valid()); }
 
     /// Whether the staged writes would publish a tick on top of `output_`.
-    bool modified() const { return staged_tick() || output_.modified(); }
+    bool modified() const { return staged_tick() || (!cleared_ && output_.modified()); }
 
     /// Time of the most recent staged or already published change.
     hgraph::DateTime last_modified_time() const {
@@ -659,6 +756,9 @@ class KeyedEvaluation {
             writes.all_valid(output, true);
         }
     {
+        if (cleared_) {
+            return wrote_;
+        }
         return whole_.has_value() || staged_.all_valid(output_, wrote_);
     }
 
@@ -668,11 +768,26 @@ class KeyedEvaluation {
             return endpoint_read<schema>::delta(output_);
         }
         materialize_whole();
+        if (cleared_ && output_.valid()) {
+            const auto base = output_.base().data_view().borrowed_ref();
+            keyed_detail::KeyedWrites<schema> net;
+            net.withdraw(base);
+            net.record(base, staged_.delta());
+            return net.delta();
+        }
         return staged_.delta();
     }
 
+    /// END-4: clear the staged state and any pre-existing publication.
+    void invalidate() {
+        staged_ = keyed_detail::KeyedWrites<schema>{};
+        whole_.reset();
+        wrote_ = false;
+        cleared_ = true;
+    }
+
     /// TIME-7: a whole write supersedes every earlier write. Leave it whole
-    /// for direct publication if nothing subsequently needs its effective delta.
+    /// until an observation, later delta or commit computes the net change.
     void write(Value value) {
         whole_.emplace(std::move(value));
         wrote_ = true;
@@ -699,7 +814,8 @@ class KeyedEvaluation {
 
   private:
     hgraph::TSDataView original() const {
-        return output_.valid() ? output_.base().data_view().borrowed_ref() : hgraph::TSDataView{};
+        return (!cleared_ && output_.valid()) ? output_.base().data_view().borrowed_ref()
+                                              : hgraph::TSDataView{};
     }
 
     void materialize_whole() const {
@@ -715,12 +831,16 @@ class KeyedEvaluation {
 
     bool staged_tick() const {
         materialize_whole();
-        return wrote_ && (staged_.has_change() || !output_.valid());
+        return wrote_ && (staged_.has_change() || cleared_ || !output_.valid());
     }
 
     void commit() {
-        if (whole_) {
-            keyed_publish(output_, *whole_);
+        if (cleared_) {
+            fn_invalidate(output_);
+            if (wrote_) {
+                materialize_whole();
+                keyed_publish(output_, staged_.delta());
+            }
             return;
         }
         if (staged_tick()) {
@@ -732,7 +852,14 @@ class KeyedEvaluation {
     mutable keyed_detail::KeyedWrites<schema> staged_{};
     mutable std::optional<Value> whole_{};
     bool wrote_{};
+    bool cleared_{};
 };
+
+/// END-4: clear a staged keyed output within its evaluation.
+template <class O>
+void fn_invalidate(KeyedEvaluation<O>& out) {
+    out.invalidate();
+}
 
 /// A keyed write within an evaluation is held until its result is known.
 template <class O>
@@ -1007,20 +1134,6 @@ auto keyed_entry_result(const E& book, const keyed_detail::key_of_t<E>& key,
         return detail::unset_result(keyed_detail::incomplete_tuple_read);
     }
     return std::move(*held);
-}
-
-/// `invalidate(out)` of a set's result (END-4): clears its validity and its
-/// members.
-template <class K>
-void fn_invalidate(const hgraph::Out<hgraph::TSS<K>>& out) {
-    static_cast<void>(out.base().begin_mutation(out.evaluation_time()).invalidate());
-}
-
-/// `invalidate(out)` of a dictionary's result (END-4): clears its validity
-/// and its entries.
-template <class K, class V>
-void fn_invalidate(const hgraph::Out<hgraph::TSD<K, V>>& out) {
-    static_cast<void>(out.base().begin_mutation(out.evaluation_time()).invalidate());
 }
 
 namespace keyed_detail {

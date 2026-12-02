@@ -86,3 +86,267 @@ test dictionary_controls_publish_their_changes {
 test set_control_publishes_the_last_addition {
     assert eval set_control(step: [1, 2]) == [[1], delta<set<i64>>(added: [7])]
 }
+
+fn nested_set_restore(step: i64) -> dict<i64, set<i64>> {
+    inject out
+    when {
+        if step == 1 { return [1: [10]] }
+        if step == 2 {
+            out = delta<dict<i64, set<i64>>>(removed: [1])
+            out = delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [12])])
+        }
+        if step == 3 {
+            out = delta<dict<i64, set<i64>>>(removed: [1])
+            out = delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [12])])
+        }
+        if step == 4 {
+            out = delta<dict<i64, set<i64>>>(removed: [1])
+            out = delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [13])])
+            out = delta<dict<i64, set<i64>>>(removed: [1])
+            out = delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [14])])
+        }
+        if step == 5 {
+            out = delta<dict<i64, set<i64>>>(updated: [7: delta<set<i64>>(added: [20])])
+            out = delta<dict<i64, set<i64>>>(removed: [7])
+            out = delta<dict<i64, set<i64>>>(updated: [7: delta<set<i64>>(added: [21])])
+        }
+        if step == 6 {
+            out = delta<dict<i64, set<i64>>>(removed: [1])
+            let whole: dict<i64, set<i64>> = [1: [14], 7: [21]]
+            out = whole
+        }
+        if step == 99 { invalidate(out) }
+    }
+}
+
+fn relay_nested_set(book: dict<i64, set<i64>>) -> dict<i64, set<i64>> {
+    when { return delta_value(book) }
+}
+
+fn wake_nested_set(book: dict<i64, set<i64>>) -> bool {
+    when valid([]) { return valid(book) }
+}
+
+fn relay_nested_set_restore(step: i64) -> dict<i64, set<i64>> =>
+    relay_nested_set(nested_set_restore(step))
+
+fn wake_nested_set_restore(step: i64) -> bool => wake_nested_set(nested_set_restore(step))
+
+# TIME-7: nested set withdraw-and-restore drops old members, stays silent on
+# unchanged delta or whole restores, and still stages alongside invalidate(out).
+test nested_set_withdraw_and_restore_publishes_net_change {
+    assert eval nested_set_restore(step: [1, 2, 3, 4, 5, 6]) == [
+        [1: [10]],
+        delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [12], removed: [10])]),
+        _,
+        delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [14], removed: [12])]),
+        delta<dict<i64, set<i64>>>(updated: [7: delta<set<i64>>(added: [21])]),
+        _,
+    ]
+    assert eval relay_nested_set_restore(step: [1, 2, 3, 4, 5, 6]) == [
+        [1: [10]],
+        delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [12], removed: [10])]),
+        _,
+        delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [14], removed: [12])]),
+        delta<dict<i64, set<i64>>>(updated: [7: delta<set<i64>>(added: [21])]),
+        _,
+    ]
+    assert eval wake_nested_set_restore(step: [1, 2, 3, 4, 5, 6]) == [
+        true, true, _, true, true, _,
+    ]
+}
+
+fn nested_dict_restore(step: i64) -> dict<i64, dict<i64, i64>> {
+    inject out
+    when {
+        if step == 1 { return [1: [10: 100]] }
+        if step == 2 {
+            out = delta<dict<i64, dict<i64, i64>>>(removed: [1])
+            out = delta<dict<i64, dict<i64, i64>>>(
+                updated: [1: delta<dict<i64, i64>>(updated: [12: 200])],
+            )
+        }
+        if step == 3 {
+            out = delta<dict<i64, dict<i64, i64>>>(removed: [1])
+            out = delta<dict<i64, dict<i64, i64>>>(
+                updated: [1: delta<dict<i64, i64>>(updated: [12: 200])],
+            )
+        }
+        if step == 4 {
+            out = delta<dict<i64, dict<i64, i64>>>(removed: [1])
+            out = delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>()])
+        }
+        if step == 5 {
+            out = delta<dict<i64, dict<i64, i64>>>(removed: [1])
+            out = delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>()])
+        }
+        if step == 6 {
+            out = delta<dict<i64, dict<i64, i64>>>(removed: [1])
+            let whole: dict<i64, dict<i64, i64>> = [1: []]
+            out = whole
+        }
+        if step == 7 {
+            out = delta<dict<i64, dict<i64, i64>>>(
+                updated: [7: delta<dict<i64, i64>>(updated: [1: 1])],
+            )
+            out = delta<dict<i64, dict<i64, i64>>>(removed: [7])
+            out = delta<dict<i64, dict<i64, i64>>>(
+                updated: [7: delta<dict<i64, i64>>(updated: [2: 2])],
+            )
+        }
+        if step == 99 { invalidate(out) }
+    }
+}
+
+fn relay_nested_dict(book: dict<i64, dict<i64, i64>>) -> dict<i64, dict<i64, i64>> {
+    when { return delta_value(book) }
+}
+
+fn wake_nested_dict(book: dict<i64, dict<i64, i64>>) -> bool {
+    when valid([]) { return valid(book) }
+}
+
+fn relay_nested_dict_restore(step: i64) -> dict<i64, dict<i64, i64>> =>
+    relay_nested_dict(nested_dict_restore(step))
+
+fn wake_nested_dict_restore(step: i64) -> bool => wake_nested_dict(nested_dict_restore(step))
+
+# TIME-7: nested dictionary withdraw-and-restore drops old inner keys, preserves
+# equal scalar republishing, and stays silent when an empty inner entry is unchanged.
+test nested_dict_withdraw_and_restore_publishes_net_change {
+    assert eval nested_dict_restore(step: [1, 2, 3, 4, 5, 6, 7]) == [
+        [1: [10: 100]],
+        delta<dict<i64, dict<i64, i64>>>(
+            updated: [1: delta<dict<i64, i64>>(updated: [12: 200], removed: [10])],
+        ),
+        delta<dict<i64, dict<i64, i64>>>(
+            updated: [1: delta<dict<i64, i64>>(updated: [12: 200])],
+        ),
+        delta<dict<i64, dict<i64, i64>>>(
+            updated: [1: delta<dict<i64, i64>>(removed: [12])],
+        ),
+        _,
+        _,
+        delta<dict<i64, dict<i64, i64>>>(
+            updated: [7: delta<dict<i64, i64>>(updated: [2: 2])],
+        ),
+    ]
+    assert eval relay_nested_dict_restore(step: [1, 2, 3, 4, 5, 6, 7]) == [
+        [1: [10: 100]],
+        delta<dict<i64, dict<i64, i64>>>(
+            updated: [1: delta<dict<i64, i64>>(updated: [12: 200], removed: [10])],
+        ),
+        delta<dict<i64, dict<i64, i64>>>(
+            updated: [1: delta<dict<i64, i64>>(updated: [12: 200])],
+        ),
+        delta<dict<i64, dict<i64, i64>>>(
+            updated: [1: delta<dict<i64, i64>>(removed: [12])],
+        ),
+        _,
+        _,
+        delta<dict<i64, dict<i64, i64>>>(
+            updated: [7: delta<dict<i64, i64>>(updated: [2: 2])],
+        ),
+    ]
+    assert eval wake_nested_dict_restore(step: [1, 2, 3, 4, 5, 6, 7]) == [
+        true, true, true, true, _, _, true,
+    ]
+}
+
+fn direct_nested_whole_controls(step: i64) -> dict<i64, dict<i64, set<i64>>> {
+    when {
+        if step == 1 { return [1: [10: [100]]] }
+        if step == 2 { return [1: [10: [100]]] }
+        if step == 3 { return [1: [10: [100]], 2: [20: [200]]] }
+    }
+}
+
+fn direct_new_inner_ignored_removal(step: i64) -> dict<i64, dict<i64, i64>> {
+    when {
+        if step == 1 { return [5: [1: 1]] }
+        if step == 2 {
+            return delta<dict<i64, dict<i64, i64>>>(
+                updated: [1: delta<dict<i64, i64>>(removed: [99])],
+            )
+        }
+    }
+}
+
+fn wake_deep_whole(book: dict<i64, dict<i64, set<i64>>>) -> bool {
+    when valid([]) { return valid(book) }
+}
+
+fn observe_direct_nested_whole(step: i64) -> bool =>
+    wake_deep_whole(direct_nested_whole_controls(step))
+
+# TIME-7, TYPE-16: direct nested whole writes keep unchanged nested entries
+# silent, and a single-write ignored removal validates an absent inner dictionary.
+test direct_nested_whole_and_unset_inner_removal_controls {
+    assert eval direct_nested_whole_controls(step: [1, 2, 3]) == [
+        [1: [10: [100]]],
+        _,
+        delta<dict<i64, dict<i64, set<i64>>>>(
+            updated: [2: delta<dict<i64, set<i64>>>(updated: [20: delta<set<i64>>(added: [200])])],
+        ),
+    ]
+    assert eval observe_direct_nested_whole(step: [1, 2, 3]) == [true, _, true]
+    assert eval direct_new_inner_ignored_removal(step: [1, 2]) == [
+        [5: [1: 1]],
+        delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>()]),
+    ]
+}
+
+fn scalar_restore_and_invalidation(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 1 { return [1: 10] }
+        if step == 2 {
+            out = delta<dict<i64, i64>>(updated: [7: 1])
+            out = delta<dict<i64, i64>>(removed: [7])
+            out = delta<dict<i64, i64>>(updated: [7: 2])
+        }
+        if step == 3 {
+            out = delta<dict<i64, i64>>(updated: [8: 1])
+            out = delta<dict<i64, i64>>(removed: [8])
+        }
+        if step == 4 {
+            out = delta<dict<i64, i64>>(updated: [9: 3])
+            invalidate(out)
+            if valid(out) || modified(out) || all_valid(out) || last_modified(out) != null {
+                out = delta<dict<i64, i64>>(updated: [99: 4])
+            }
+        }
+        if step == 5 {
+            invalidate(out)
+            out = delta<dict<i64, i64>>(updated: [3: 30])
+            out = delta<dict<i64, i64>>(removed: [3])
+            out = delta<dict<i64, i64>>(updated: [3: 31])
+            if !valid(out) || !modified(out) || !all_valid(out) ||
+               delta_value(out) != delta<dict<i64, i64>>(updated: [3: 31]) {
+                out = delta<dict<i64, i64>>(updated: [99: 5])
+            }
+        }
+    }
+}
+
+fn wake_scalar_invalidation(book: dict<i64, i64>) -> bool {
+    when valid([]) { return valid(book) }
+}
+
+fn observe_scalar_invalidation(step: i64) -> bool =>
+    wake_scalar_invalidation(scalar_restore_and_invalidation(step))
+
+# TIME-7, END-4: staging preserves #889 scalar restores, cancellation and
+# END-4 invalidate ordering in handlers that also call invalidate(out).
+test staged_invalidation_preserves_scalar_restore_and_end4_order {
+    assert eval scalar_restore_and_invalidation(step: [1, 2, 3, 4, 5]) == [
+        [1: 10],
+        delta<dict<i64, i64>>(updated: [7: 2]),
+        _,
+        _,
+        [3: 31],
+    ]
+    assert eval observe_scalar_invalidation(step: [1, 2, 3, 4, 5]) == [
+        true, true, _, false, true,
+    ]
+}

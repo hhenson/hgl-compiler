@@ -4518,7 +4518,7 @@ fn keyed_temporal_code_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 30 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 34 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -4562,6 +4562,53 @@ export fn observes_delta(step: i64) -> dict<i64, i64> {
     assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 2, "{cpp}");
     assert!(cpp.contains("::hglrt::fn_all_valid(out_)"), "{cpp}");
     assert!(cpp.contains("::hglrt::fn_delta_value(out_)"), "{cpp}");
+}
+
+/// TIME-7, END-4: multiply-written keyed nodes that also call `invalidate(out)`
+/// stay on the staged path while single-write nodes remain direct.
+#[test]
+fn keyed_invalidation_keeps_staging_for_multiple_writes() {
+    let root = scratch("keyed-invalidation-staging");
+    let source = write(
+        &root,
+        "src/demo.keyed_invalidation_staging.hgl",
+        r#"module demo.keyed_invalidation_staging
+export fn staged_with_invalidation(step: i64) -> dict<i64, set<i64>> {
+    inject out
+    when {
+        if step == 1 { return [1: [10]] }
+        if step == 2 {
+            out = delta<dict<i64, set<i64>>>(removed: [1])
+            out = delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [12])])
+        }
+        if step == 99 { invalidate(out) }
+    }
+}
+
+export fn direct_with_invalidation(step: i64) -> dict<i64, set<i64>> {
+    inject out
+    when {
+        if step == 1 { return [1: [10]] }
+        if step == 99 { invalidate(out) }
+    }
+}
+"#,
+    );
+    let out = root.join("out");
+    let result = hgl_in(
+        &["emit", &source, "--target", "cpp", "--out", &argument(&out)],
+        &[],
+        &[],
+    );
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let cpp =
+        fs::read_to_string(out.join("modules/mod-demo-keyed_invalidation_staging.cpp")).unwrap();
+    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 1, "{cpp}");
+    assert_eq!(
+        cpp.matches("::hglrt::fn_invalidate(out_)").count(),
+        2,
+        "{cpp}"
+    );
 }
 
 /// TIME-7: mutually exclusive writes still use the single-write path.
