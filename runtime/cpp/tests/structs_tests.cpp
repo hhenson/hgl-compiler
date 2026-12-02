@@ -138,11 +138,11 @@ struct hglrt::fields<t::d_::Book> {
 };
 template <>
 struct std::hash<t::Quote> {
-    std::size_t operator()(const t::Quote& value) const { return ::hglrt::key_hash_of(value); }
+    std::size_t operator()(const t::Quote& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<t::d_::Quote> {
-    std::size_t operator()(const t::d_::Quote& value) const { return ::hglrt::key_hash_of(value); }
+    std::size_t operator()(const t::d_::Quote& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct hgraph::native_bundle<t::Quote> {

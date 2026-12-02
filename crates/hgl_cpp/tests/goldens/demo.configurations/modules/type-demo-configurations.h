@@ -128,12 +128,12 @@ struct hglrt::fields<::hgl::demo::configurations::m_::d_::Holder>
 template <>
 struct std::hash<::hgl::demo::configurations::m_::Holder>
 {
-    ::std::size_t operator()(const ::hgl::demo::configurations::m_::Holder& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::configurations::m_::Holder& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::configurations::m_::d_::Holder>
 {
-    ::std::size_t operator()(const ::hgl::demo::configurations::m_::d_::Holder& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::configurations::m_::d_::Holder& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Holder` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
@@ -169,12 +169,12 @@ struct hglrt::fields<::hgl::demo::configurations::m_::d_::Tagged>
 template <>
 struct std::hash<::hgl::demo::configurations::m_::Tagged>
 {
-    ::std::size_t operator()(const ::hgl::demo::configurations::m_::Tagged& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::configurations::m_::Tagged& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::configurations::m_::d_::Tagged>
 {
-    ::std::size_t operator()(const ::hgl::demo::configurations::m_::d_::Tagged& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::configurations::m_::d_::Tagged& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct hglrt::fields<::hgl::demo::configurations::m_::Noted>
@@ -189,12 +189,12 @@ struct hglrt::fields<::hgl::demo::configurations::m_::d_::Noted>
 template <>
 struct std::hash<::hgl::demo::configurations::m_::Noted>
 {
-    ::std::size_t operator()(const ::hgl::demo::configurations::m_::Noted& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::configurations::m_::Noted& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
 struct std::hash<::hgl::demo::configurations::m_::d_::Noted>
 {
-    ::std::size_t operator()(const ::hgl::demo::configurations::m_::d_::Noted& value) const { return ::hglrt::key_hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo::configurations::m_::d_::Noted& value) const { return ::hglrt::hash_of(value); }
 };
 // TYPE-9: `Noted` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>

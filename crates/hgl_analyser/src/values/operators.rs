@@ -1629,14 +1629,42 @@ impl<'a> Typer<'a> {
     }
 
     /// ERR-15: equally few result reads in different operands leave no
-    /// way to choose which values the candidate takes.
+    /// way to choose which values the candidate takes. Nor does a literal
+    /// the candidate admits as more than one type (EXPR-9).
     pub(super) fn ambiguous_result_reads(
         &self,
         chosen: &Chosen,
         at: Location,
     ) -> Option<Diagnostic> {
+        let candidate = &self.program.modules[chosen.module].declarations[chosen.declaration];
+        // EXPR-9, GEN-3: a literal its candidate admits as two types has
+        // no one reading; nothing ranks the alternatives of one candidate.
+        if let Some((literal, types)) = &chosen.ambiguous_literal {
+            let listed: Vec<_> = types.iter().map(|ty| format!("`{ty}`")).collect();
+            let text = self
+                .node_at(*literal)
+                .map(|node| node.text().to_string())
+                .unwrap_or_default();
+            return Some(
+                error(
+                    Category::Operator,
+                    codes::OPERATOR_AMBIGUOUS,
+                    *literal,
+                    format!(
+                        "this literal is a value of {}, each of which the candidate admits here",
+                        listed.join(" and ")
+                    ),
+                    "EXPR-9",
+                )
+                .with_related(candidate.at, "this candidate")
+                .with_related(at, "the call")
+                .with_note(format!(
+                    "to select one, bind it with its type, `let value: {} = {text}`, and pass `value`",
+                    types[0]
+                )),
+            );
+        }
         chosen.ambiguous_reads.then(|| {
-            let candidate = &self.program.modules[chosen.module].declarations[chosen.declaration];
             error(
                 Category::Operator,
                 codes::OPERATOR_AMBIGUOUS,
