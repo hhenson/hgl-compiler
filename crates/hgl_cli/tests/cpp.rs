@@ -2871,6 +2871,65 @@ fn keyed_map_membership_changes_run_on_the_sdk() {
     );
 }
 
+/// MAP-2, EXPR-9: an inline dictionary is wired as its typed binding is,
+/// a dictionary constant given whole, or split for a member parameter.
+#[test]
+fn keyed_map_literals_emit_as_their_typed_bindings() {
+    let root = scratch("keyed-map-literals-emit");
+    let file = write(
+        &root,
+        "demo.keyed_map_literals.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.keyed_map_literals.hgl"),
+    );
+    let out = root.join("out");
+    let emitted = hgl_in(
+        &["emit", &file, "--target", "cpp", "--out", &argument(&out)],
+        &[],
+        &[],
+    );
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    let cpp = fs::read_to_string(out.join("modules/mod-demo-keyed_map_literals.cpp")).unwrap();
+    assert_eq!(
+        cpp.matches("::hglrt::constant<::hglrt::dict<::hgraph::Str, ::hgraph::Int>, ")
+            .count(),
+        3,
+        "{cpp}"
+    );
+    assert_eq!(
+        cpp.matches("constexpr ::std::array<::std::size_t, 1> split_{0};")
+            .count(),
+        3,
+        "{cpp}"
+    );
+}
+
+/// MAP-2, EXPR-9: the inline dictionaries publish what the typed binding does.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn keyed_map_literals_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("keyed-map-literals");
+    let file = write(
+        &root,
+        "demo.keyed_map_literals.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.keyed_map_literals.hgl"),
+    );
+    let tested = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&tested.stdout);
+    assert_eq!(
+        tested.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&tested.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// RED-5 and TYPE-14: a plain seed widens to the selected nullable accumulator.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]

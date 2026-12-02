@@ -2781,6 +2781,104 @@ enum StatedPackKey {
     Every(Location),
 }
 
+/// The types a candidate's `requires` admits for every member of one of
+/// its type packs: the set of `each arg in arg_keys(As) { As[arg] in
+/// {...} }` (GEN-3, GEN-17). Each type may name the member's key, `arg`,
+/// whose declaration is at `key`.
+pub(super) struct EachMemberSet {
+    /// The type pack the set constrains.
+    pub(super) pack: Location,
+    /// The quantified key, to be replaced by a member's own key.
+    pub(super) key: Location,
+    /// The types written in the set, as the candidate declares them.
+    pub(super) types: Vec<Type>,
+}
+
+/// Each [`EachMemberSet`] a candidate's `requires` states, among the
+/// terms that hold wherever the condition does.
+pub(super) fn each_member_sets(
+    program: &Program,
+    module: usize,
+    candidate: &Declaration,
+) -> Vec<EachMemberSet> {
+    let Some(condition) = child(&candidate.syntax, SyntaxKind::RequiresClause)
+        .and_then(|clause| clause.children().next())
+    else {
+        return Vec::new();
+    };
+    let declared_in = &program.modules[module];
+    let file = declared_in.files[candidate.file].file;
+    let written = |node: &SyntaxNode| {
+        declared_in
+            .written
+            .iter()
+            .find(|read| read.at.file == file && read.at.span.start == node.span().start)
+            .map(|read| &read.ty)
+    };
+    let mut terms = Vec::new();
+    conjoined_terms(
+        &condition,
+        &|kind| kind == SyntaxKind::ConstraintEach,
+        &mut terms,
+    );
+    let mut sets = Vec::new();
+    for term in terms {
+        // `each` itself is the first name, and the key the second.
+        let Some(key) = tokens(&term)
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+            .nth(1)
+        else {
+            continue;
+        };
+        let key = Location::new(file, key.span());
+        let mut parts = term.children();
+        let (Some((view, _)), Some(body)) = (parts.next().and_then(pack_view), parts.next()) else {
+            continue;
+        };
+        if view.text() != "arg_keys" {
+            continue;
+        }
+        let mut relations = Vec::new();
+        conjoined_relations(&body, &mut relations);
+        for relation in relations {
+            if !tokens(&relation).any(|token| token.text() == "in") {
+                continue;
+            }
+            let mut operands = relation.children();
+            let (Some(member), Some(set)) = (operands.next(), operands.next()) else {
+                continue;
+            };
+            if set.kind() != SyntaxKind::ConstraintSet {
+                continue;
+            }
+            let Some(Type::PackMember {
+                pack,
+                key: member_key,
+                ..
+            }) = written(&member)
+            else {
+                continue;
+            };
+            if !matches!(member_key.value, ConstantValue::Parameter { at, .. } if at == key) {
+                continue;
+            }
+            let Some(types) = set
+                .children()
+                .map(|item| written(&item).cloned())
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            sets.push(EachMemberSet {
+                pack: *pack,
+                key,
+                types,
+            });
+        }
+    }
+    sets
+}
+
 /// The relations of a condition that hold wherever the condition does
 /// (GEN-15).
 fn conjoined_relations(node: &SyntaxNode, relations: &mut Vec<SyntaxNode>) {

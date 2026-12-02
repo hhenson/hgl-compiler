@@ -743,6 +743,13 @@ impl<'a> Typer<'a> {
                         type_packs.push(pack);
                     }
                     type_packs.sort_by_key(|pack| pack.parameter);
+                    self.fit_pack_literals(
+                        (module, candidate, signature),
+                        &generics,
+                        &mut type_packs,
+                        (given, &bound),
+                        widening,
+                    );
                     let types = PackTypes::new(&signature.generics, &type_packs);
                     let map: Vec<_> = signature
                         .generics
@@ -922,6 +929,92 @@ impl<'a> Typer<'a> {
             }
         }
         admitted
+    }
+
+    /// EXPR-9, GEN-17: a literal captured by a type pack is read as the
+    /// one type the candidate's `requires` admits for its member that it
+    /// is a value of. Until then the pack holds the literal's own reading,
+    /// a list. So `map(add_bonus, items, ["bonus": 5])`, for a parameter
+    /// `catalog: dict<str, i64>`, gives the literal whole as that
+    /// dictionary (MAP-2), where `As[arg] in {Ps[arg], dict<K, Ps[arg]>}`.
+    /// Where no set is stated, a type in a set is not yet known, or the
+    /// literal is a value of more than one of them, the reading stays.
+    fn fit_pack_literals(
+        &mut self,
+        (module, candidate, signature): (usize, &Declaration, &Signature),
+        generics: &[Argument],
+        type_packs: &mut [hir::TypePackArgument],
+        (given, bound): (&[Given], &[Place]),
+        widening: bool,
+    ) {
+        let literal = |argument: &Given| argument.by_place && argument.explicit.is_none();
+        if !given.iter().any(literal) {
+            return;
+        }
+        let sets = super::requirements::each_member_sets(self.program, module, candidate);
+        if sets.is_empty() {
+            return;
+        }
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(generics)
+            .collect();
+        let own: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .collect();
+        for (argument, &place) in given.iter().zip(bound) {
+            let Place::Pack(index, entry) = place else {
+                continue;
+            };
+            if !literal(argument) {
+                continue;
+            }
+            let Some(generic) = type_pack(&signature.parameters[index], &signature.generics) else {
+                continue;
+            };
+            let pack_at = signature.generics[generic].at;
+            let Some(key) = type_packs
+                .iter()
+                .find(|pack| pack.parameter == generic)
+                .and_then(|pack| pack.keys.get(entry))
+                .and_then(super::forwarded_packs::pack_key_argument)
+            else {
+                continue;
+            };
+            let types = PackTypes::new(&signature.generics, type_packs);
+            let mut choices = Vec::new();
+            let mut told = true;
+            for set in sets.iter().filter(|set| set.pack == pack_at) {
+                for ty in &set.types {
+                    let ty = substitute_within(ty, &[(set.key, &key)]);
+                    match types.project(&ty, &map).map(|ty| placed(ty, &own)) {
+                        Ok(ty) if whole(&ty) => choices.push(ty),
+                        _ => told = false,
+                    }
+                }
+            }
+            if !told || choices.is_empty() {
+                continue;
+            }
+            let mut fitting: Vec<Type> = Vec::new();
+            for choice in choices {
+                if !fitting.contains(&choice)
+                    && self.fits_argument_place(argument, &choice, widening)
+                {
+                    fitting.push(choice);
+                }
+            }
+            if let [one] = fitting.as_slice()
+                && let Some(pack) = type_packs.iter_mut().find(|pack| pack.parameter == generic)
+                && let Some(slot) = pack.types.get_mut(entry)
+            {
+                *slot = one.clone();
+            }
+        }
     }
 
     /// ERR-15 ranks result reads before GEN-5's specificity and phase rules.
