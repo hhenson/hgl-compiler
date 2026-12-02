@@ -496,3 +496,68 @@ test staged_set_invalidate_then_unchanged_restore_publishes_empty_delta {
     assert eval check_set_invalidate_unchanged(step: [1, 2]) == [1, 2]
     assert eval wake_set_invalidate_unchanged(step: [1, 2]) == [true, true]
 }
+
+fn invalidate_then_return_whole(step: i64) -> dict<str, set<i64>> {
+    inject out
+    when {
+        if step == 0 { return ["a": [1, 2], "z": [8]] }
+        invalidate(out)
+        return ["a": [1, 2], "z": [9]]
+    }
+}
+
+fn invalidate_then_untaken_assign_then_return(step: i64) -> dict<str, set<i64>> {
+    inject out
+    when {
+        if step == 0 { return ["a": [1, 2], "z": [8]] }
+        invalidate(out)
+        if step == 99 { out = ["unused": [4]] }
+        return ["a": [1, 2], "z": [9]]
+    }
+}
+
+fn str_set_only_z_changed(book: dict<str, set<i64>>) -> bool {
+    when {
+        return delta_value(book) == delta<dict<str, set<i64>>>(
+            updated: ["z": delta<set<i64>>(added: [9], removed: [8])],
+        )
+    }
+}
+
+fn wake_str_set(book: dict<str, set<i64>>) -> bool {
+    when valid([]) { return valid(book) }
+}
+
+fn check_invalidate_return_direct(step: i64) -> bool =>
+    str_set_only_z_changed(invalidate_then_return_whole(step))
+
+fn check_invalidate_return_with_untaken(step: i64) -> bool =>
+    str_set_only_z_changed(invalidate_then_untaken_assign_then_return(step))
+
+fn wake_invalidate_return_direct(step: i64) -> bool =>
+    wake_str_set(invalidate_then_return_whole(step))
+
+fn wake_invalidate_return_with_untaken(step: i64) -> bool =>
+    wake_str_set(invalidate_then_untaken_assign_then_return(step))
+
+# TIME-7, END-3, END-4: invalidate(out) followed by a single publication stages
+# consistently with a path containing an untaken assignment, omitting unchanged
+# sibling "a" from both the trace and downstream delta_value.
+test invalidate_followed_by_return_matches_staged_path_for_unchanged_siblings {
+    assert eval invalidate_then_return_whole(step: [0, 1]) == [
+        ["a": [1, 2], "z": [8]],
+        delta<dict<str, set<i64>>>(
+            updated: ["z": delta<set<i64>>(added: [9], removed: [8])],
+        ),
+    ]
+    assert eval invalidate_then_untaken_assign_then_return(step: [0, 1]) == [
+        ["a": [1, 2], "z": [8]],
+        delta<dict<str, set<i64>>>(
+            updated: ["z": delta<set<i64>>(added: [9], removed: [8])],
+        ),
+    ]
+    assert eval check_invalidate_return_direct(step: [0, 1]) == [false, true]
+    assert eval check_invalidate_return_with_untaken(step: [0, 1]) == [false, true]
+    assert eval wake_invalidate_return_direct(step: [0, 1]) == [true, true]
+    assert eval wake_invalidate_return_with_untaken(step: [0, 1]) == [true, true]
+}

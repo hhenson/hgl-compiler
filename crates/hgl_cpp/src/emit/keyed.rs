@@ -80,8 +80,9 @@ fn schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     }
 }
 
-/// How many keyed writes a path can make before it finishes or reaches
-/// the next statement. We only need to distinguish zero, one and many.
+/// How many keyed output actions (writes or `invalidate(out)`) a path can make
+/// before it finishes or reaches the next statement. We only need to
+/// distinguish zero, one and many.
 #[derive(Clone, Copy)]
 struct Writes {
     continuing: Option<usize>,
@@ -92,6 +93,11 @@ impl Writes {
     const NONE: Self = Self {
         continuing: Some(0),
         maximum: 0,
+    };
+
+    const ONE: Self = Self {
+        continuing: Some(1),
+        maximum: 1,
     };
 
     fn followed_by(self, next: Self) -> Self {
@@ -114,6 +120,10 @@ impl Writes {
 
 fn expression_writes(value: &Expr, out: usize) -> Writes {
     match &value.kind {
+        ExprKind::Endpoint {
+            operation: EndpointOperation::Invalidate,
+            inputs: Some(inputs),
+        } if inputs.contains(&out) => Writes::ONE,
         ExprKind::Block { statements, value } => statement_writes(statements, out).followed_by(
             value
                 .as_deref()
@@ -138,15 +148,23 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
 fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
     statements.iter().fold(Writes::NONE, |writes, statement| {
         let next = match statement {
-            Stmt::Assign { local, value, .. } if *local == out => expression_writes(value, out)
-                .followed_by(Writes {
-                    continuing: Some(1),
-                    maximum: 1,
-                }),
-            Stmt::Return { value, .. } => Writes {
-                continuing: None,
-                maximum: usize::from(value.is_some()),
-            },
+            Stmt::Assign { local, value, .. } if *local == out => {
+                expression_writes(value, out).followed_by(Writes::ONE)
+            }
+            Stmt::Return { value, .. } => {
+                let evaluated = value
+                    .as_ref()
+                    .map_or(Writes::NONE, |v| expression_writes(v, out));
+                let publish = if value.is_some() {
+                    Writes::ONE
+                } else {
+                    Writes::NONE
+                };
+                Writes {
+                    continuing: None,
+                    maximum: evaluated.followed_by(publish).maximum,
+                }
+            }
             Stmt::Expr(value)
             | Stmt::Assign { value, .. }
             | Stmt::Declare {

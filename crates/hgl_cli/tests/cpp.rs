@@ -4604,7 +4604,7 @@ fn keyed_temporal_code_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 36 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 37 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -4650,8 +4650,9 @@ export fn observes_delta(step: i64) -> dict<i64, i64> {
     assert!(cpp.contains("::hglrt::fn_delta_value(out_)"), "{cpp}");
 }
 
-/// TIME-7, END-4: multiply-written keyed nodes that also call `invalidate(out)`
-/// stay on the staged path while single-write nodes remain direct.
+/// TIME-7, END-4: keyed paths that combine `invalidate(out)` with a write or
+/// multiple writes stay on the staged path while mutually exclusive single
+/// actions remain direct.
 #[test]
 fn keyed_invalidation_keeps_staging_for_multiple_writes() {
     let root = scratch("keyed-invalidation-staging");
@@ -4671,11 +4672,28 @@ export fn staged_with_invalidation(step: i64) -> dict<i64, set<i64>> {
     }
 }
 
+export fn staged_invalidate_then_return(step: i64) -> dict<str, set<i64>> {
+    inject out
+    when {
+        if step == 0 { return ["a": [1, 2], "z": [8]] }
+        invalidate(out)
+        return ["a": [1, 2], "z": [9]]
+    }
+}
+
 export fn direct_with_invalidation(step: i64) -> dict<i64, set<i64>> {
     inject out
     when {
         if step == 1 { return [1: [10]] }
         if step == 99 { invalidate(out) }
+    }
+}
+
+export fn direct_if_else_invalidation(step: i64) -> dict<i64, set<i64>> {
+    inject out
+    when {
+        if step == 1 { out = [1: [10]] }
+        else { invalidate(out) }
     }
 }
 "#,
@@ -4689,10 +4707,10 @@ export fn direct_with_invalidation(step: i64) -> dict<i64, set<i64>> {
     assert!(result.status.success(), "{}", text(&result.stderr));
     let cpp =
         fs::read_to_string(out.join("modules/mod-demo-keyed_invalidation_staging.cpp")).unwrap();
-    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 1, "{cpp}");
+    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 2, "{cpp}");
     assert_eq!(
         cpp.matches("::hglrt::fn_invalidate(out_)").count(),
-        2,
+        4,
         "{cpp}"
     );
 }
