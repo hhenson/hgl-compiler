@@ -227,3 +227,61 @@ fn literals_are_read_together_whatever_their_order() {
          fn backward() -> i64 => duo(id, b: [\"y\": 4], a: [\"x\": 3])\n";
     assert_eq!(codes(source), Vec::<String>::new(), "{source}");
 }
+
+#[test]
+fn a_member_named_by_a_sibling_is_read_first() {
+    // GEN-17: `b` may be a `dict<str, As[anchor]>`, which is known once
+    // `a`, the anchor, is read as the one type it fits. `dict<str, As[a]>`
+    // names `a` itself and is no type `a` can be. In either order.
+    let source = "module m\nconst anchor: str = \"a\"\n\
+         fn id(a: i64, b: str) -> i64 => a\n\
+         operator duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n\
+         impl fn duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
+         requires each k in arg_keys(As) { As[k] in {dict<str, Ps[k]>, dict<str, As[anchor]>} } => 1\n\
+         fn forward() -> i64 => duo(id, a: [\"x\": 3], b: [\"y\": [\"x\": 4]])\n\
+         fn backward() -> i64 => duo(id, b: [\"y\": [\"x\": 4]], a: [\"x\": 3])\n";
+    assert_eq!(codes(source), Vec::<String>::new(), "{source}");
+}
+
+/// `count` literals `["x": 3]`, one for each `i64` parameter of the
+/// callback, given to the sole candidate of `many` under `condition`.
+fn many_literals(count: usize, condition: &str) -> String {
+    let names: Vec<_> = (0..count).map(|index| format!("p{index}")).collect();
+    let parameters: Vec<_> = names.iter().map(|name| format!("{name}: i64")).collect();
+    let arguments: Vec<_> = names
+        .iter()
+        .map(|name| format!("{name}: [\"x\": 3]"))
+        .collect();
+    format!(
+        "module m\nfn wide({}) -> i64 => p0\n\
+         operator many<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n\
+         impl fn many<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n    \
+         requires {condition} => 1\n\
+         fn call() -> i64 => many(wide, {})\n",
+        parameters.join(", "),
+        arguments.join(", "),
+    )
+}
+
+#[test]
+fn many_literals_keep_an_ambiguous_verdict() {
+    // GEN-3, EXPR-9: each literal is a dictionary or a list of pairs, and
+    // nothing ranks them, however many there are.
+    let condition = "each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>>} }";
+    for count in [8, 9, 12] {
+        let source = many_literals(count, condition);
+        assert_eq!(codes(&source), ["operator/operator.ambiguous"], "{source}");
+    }
+}
+
+#[test]
+fn many_literals_keep_a_unique_reading() {
+    // GEN-15: the equality leaves each literal one reading, however many
+    // literals there are.
+    let condition = "each k in arg_keys(As) { As[k] in {dict<str, i64>, dict<str, i64?>} } \
+                     && each k in arg_keys(As) { As[k] == dict<str, i64> }";
+    for count in [8, 9, 12] {
+        let source = many_literals(count, condition);
+        assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    }
+}
