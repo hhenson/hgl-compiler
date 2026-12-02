@@ -3293,6 +3293,11 @@ pub(super) fn instances_hold(
             // A struct a type written in it applies, a field's or a
             // parameter's (GEN-3: "an application of a struct whose
             // `requires` does not hold with its arguments").
+            // TST-1: a test's own declaration sees the test's candidates.
+            let scope = module.declarations[position]
+                .test_only
+                .then(|| crate::TestCandidateScope::of(program, module))
+                .flatten();
             let span = module.declarations[position].syntax.span();
             let file = module.files[module.declarations[position].file].file;
             for written in &module.written {
@@ -3300,7 +3305,7 @@ pub(super) fn instances_hold(
                     && written.at.span.start >= span.start
                     && written.at.span.end <= span.end
                 {
-                    applied_in(&written.ty, written.at, &mut made);
+                    applied_in(&written.ty, written.at, scope, &mut made);
                 }
             }
             if !declared.is_empty()
@@ -3395,17 +3400,31 @@ pub(super) fn instances_hold(
         {
             made_in(program, body, &mut given);
         }
-        // A struct a type written in a test applies, a local's
-        // `Outer<i64>?` among them, as one written in a declaration is.
+        // A struct a type written in a test's statements applies, a
+        // local's `Outer<i64>?` among them, as one written in a
+        // declaration is, with the test's candidates in view (TST-1). A
+        // declaration written in the test is the declaration walk's: its
+        // `Outer<T>?` is told for each instance.
+        let scope = crate::TestCandidateScope::of(program, module);
         for test in &module.tests {
             let span = test.syntax.span();
             let file = module.files[test.file].file;
+            let within = |at: Location, outer: hgl_source::Span| {
+                at.file == file && at.span.start >= outer.start && at.span.end <= outer.end
+            };
+            let nested: Vec<_> = module
+                .declarations
+                .iter()
+                .map(|declaration| declaration.syntax.span())
+                .filter(|inner| {
+                    inner.start >= span.start && inner.end <= span.end && *inner != span
+                })
+                .collect();
             for written in &module.written {
-                if written.at.file == file
-                    && written.at.span.start >= span.start
-                    && written.at.span.end <= span.end
+                if within(written.at, span)
+                    && !nested.iter().any(|inner| within(written.at, *inner))
                 {
-                    applied_in(&written.ty, written.at, &mut given);
+                    applied_in(&written.ty, written.at, scope, &mut given);
                 }
             }
         }
@@ -4111,6 +4130,9 @@ pub(super) fn instances_hold(
                         },
                         diagnostics,
                     );
+                    // TST-1: the struct's `requires` is tested with the
+                    // candidates the making call sees.
+                    typer.test_candidates = test_candidates.or(typer.test_candidates);
                     let before = typer.diagnostics.len();
                     for &root in &from {
                         if forwarded {
@@ -4826,7 +4848,12 @@ fn instance_limit(from: &[Location], message: String, diagnostics: &mut Diagnost
 
 /// The struct applications `ty`, written at `at`, makes, at any depth,
 /// each that gives generic arguments.
-fn applied_in(ty: &Type, at: Location, made: &mut Vec<Made>) {
+fn applied_in(
+    ty: &Type,
+    at: Location,
+    test_candidates: Option<crate::TestCandidateScope>,
+    made: &mut Vec<Made>,
+) {
     let mut found = Vec::new();
     struct_applications(ty, &mut found);
     for (callee, generics) in found {
@@ -4837,7 +4864,7 @@ fn applied_in(ty: &Type, at: Location, made: &mut Vec<Made>) {
                 type_packs: Vec::new(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
-                test_candidates: None,
+                test_candidates,
                 required: None,
                 at,
                 via: None,

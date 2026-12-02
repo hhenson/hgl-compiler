@@ -3122,6 +3122,66 @@ fn a_requirement_past_the_bound_is_judged_in_tests_and_packs() {
     );
 }
 
+/// TST-1, GEN-7 and GEN-13: a test's own candidates answer the
+/// instances its statements make: `text(i64)` written in the test holds
+/// `Outer<i64>?`, `relay(subject, null)` and `Only<i64>?` there. A
+/// generic function written in a test is judged per instance, as one
+/// written in the module is: its `Outer<T>?` is not, and `helper(1,
+/// null)` holds where `text(i64)` does. Without that candidate each
+/// instance reports the bound.
+#[test]
+fn a_test_judges_its_instances_with_its_own_candidates() {
+    let prefix = concat!(
+        "struct Only<T> requires text(T) -> str { v: T }\n",
+        "struct Outer<T> {\n",
+        "    x: T\n",
+        "    held: Only<T>?\n",
+        "}\n",
+        "const key: str = \"item\"\n",
+        "const fn subject(item: i64) -> i64 => item\n",
+        "const fn relay<...Ps>(f: const fn(...{Ps}) -> i64, held: Only<Ps[key]>?) -> i64 => 1\n",
+    );
+    let unconditional = "impl const fn text(value: i64) -> str => \"i64\"\n";
+    let helper = concat!(
+        "test helped {\n",
+        "    const fn helper<T>(value: T, held: Outer<T>?) -> i64 => 3\n",
+        "    assert helper(1, null) == 3\n",
+        "}\n",
+    );
+    let local = |candidate: &str| {
+        format!(
+            "test local {{\n{candidate}    let held: Outer<i64>? = null\n    \
+             assert held == null\n    assert relay(subject, null) == 1\n    \
+             let direct: Only<i64>? = null\n}}\n"
+        )
+    };
+    let held = module(&format!("{GROWING}{prefix}{unconditional}{helper}"));
+    assert_eq!(held.summary(), NONE, "{}", held.report);
+    let held = module(&format!(
+        "{GROWING}{prefix}{}",
+        local(&format!("    {unconditional}"))
+    ));
+    assert_eq!(held.summary(), NONE, "{}", held.report);
+    let past = module(&format!("{GROWING}{prefix}{helper}"));
+    assert_eq!(
+        past.summary(),
+        ["m.hgl:14:12 type/generic.instance_limit GEN-13"],
+        "{}",
+        past.report
+    );
+    let past = module(&format!("{GROWING}{prefix}{}", local("")));
+    assert_eq!(
+        past.summary(),
+        [
+            "m.hgl:13:15 type/generic.instance_limit GEN-13",
+            "m.hgl:15:12 type/generic.instance_limit GEN-13",
+            "m.hgl:16:17 type/generic.instance_limit GEN-13",
+        ],
+        "{}",
+        past.report
+    );
+}
+
 /// GEN-7 and GEN-13: a generic body whose stated membership admits a
 /// member that the bound leaves untold reports the bound, as a call that
 /// gives the member itself does, and not that the `requires` is unmet.
