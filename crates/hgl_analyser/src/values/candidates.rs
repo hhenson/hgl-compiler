@@ -1341,7 +1341,7 @@ impl<'a> Typer<'a> {
                         && selected.iter().any(|other| {
                             role(other) == Some(preferred)
                                 && exact(other, chosen) == Specific::Same
-                                && same_parameter_types(other, chosen)
+                                && same_parameter_types(public, other, chosen)
                         })
                 })
                 .collect();
@@ -4157,11 +4157,11 @@ impl Place {
 /// types, the condition under which a call's phase prefers one. Each
 /// generic candidate declares its own variables, so two candidates
 /// written `...As` differ as declared; they are the same where each
-/// ordinary parameter, supplied or omitted, takes the same type and each
-/// pack takes the same element types, an empty pack included.
-/// Configuration is by name (FN-18): a name both declare takes the same
-/// type, and one only a candidate declares is its own option (GEN-6).
-fn same_parameter_types(left: &Chosen, right: &Chosen) -> bool {
+/// parameter the operator declares, supplied or omitted, takes the same
+/// type and each pack takes the same element types, an empty pack
+/// included. An option only a candidate declares, even one two candidates
+/// share by name, is its own (GEN-6) and is not compared.
+fn same_parameter_types(public: &Signature, left: &Chosen, right: &Chosen) -> bool {
     /// What one parameter takes at this call: its pack kind and its
     /// types, those of a heterogeneous pack as the call gave them
     /// (GEN-10). A pack the call did not instantiate keeps its declared
@@ -4179,30 +4179,16 @@ fn same_parameter_types(left: &Chosen, right: &Chosen) -> bool {
         };
         (parameter.pack, types)
     }
-    let ordinary = |chosen: &Chosen| -> Vec<_> {
-        chosen
-            .taken
-            .parameters
-            .iter()
-            .filter(|parameter| !parameter.configuration)
-            .map(|parameter| taken(chosen, parameter))
-            .collect()
-    };
-    let options = |chosen: &Chosen| -> Vec<_> {
-        chosen
-            .taken
-            .parameters
-            .iter()
-            .filter(|parameter| parameter.configuration)
-            .map(|parameter| (parameter.name.clone(), taken(chosen, parameter)))
-            .collect()
-    };
-    let right_options = options(right);
-    ordinary(left) == ordinary(right)
-        && options(left).iter().all(|(name, left)| {
-            right_options
-                .iter()
-                .all(|(other, right)| other != name || right == left)
+    // Each operator parameter, with the candidate parameter that takes it
+    // (GEN-6): `zip` pairs the two candidates' slots for the same one.
+    public
+        .candidate_parameters(&left.taken)
+        .zip(public.candidate_parameters(&right.taken))
+        .all(|slots| match slots {
+            (Some(l), Some(r)) => {
+                taken(left, &left.taken.parameters[l]) == taken(right, &right.taken.parameters[r])
+            }
+            _ => true,
         })
 }
 

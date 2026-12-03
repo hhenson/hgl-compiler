@@ -301,41 +301,55 @@ fn candidates_with_their_own_packs_are_ranked_by_phase() {
 }
 
 /// GEN-5: the phase decides only between candidates of the same
-/// parameter types, those the call omits and an empty pack's element
-/// type included. Candidates unlike in either stay ambiguous, in value
-/// code and in composition, whichever phase the call's arguments have.
+/// parameter types of the operator's own parameters, those the call
+/// omits and an empty pack's element type included. Candidates unlike in
+/// either stay ambiguous, in value code and in composition, whichever
+/// phase the call's arguments have (the pick and gather examples of
+/// hgl_spec#301), and each pair warns `operator.candidates_tie` (GEN-6).
 #[test]
 fn unlike_omitted_parameters_and_empty_packs_are_not_ranked_by_phase() {
-    let value = "impl const fn pick";
-    let node = "impl fn pick";
+    let value = "impl const fn";
+    let node = "impl fn";
     let block = "{\n    when valid([]) { return 1 }\n}\n";
+    // Operator, value candidate, temporal candidate, call written.
     let cases = [
         // Unlike omitted defaults.
         (
-            format!("{value}(value: i64, extra: i64 = 0) -> i64 => 0\n"),
-            format!("{node}(value: i64, extra: str = \"\") -> i64 {block}"),
+            "export operator pick<T>(value: i64, extra: T) -> i64\n".to_owned(),
+            format!("{value} pick(value: i64, extra: i64 = 0) -> i64 => 0\n"),
+            format!("{node} pick(value: i64, extra: str = \"\") -> i64 {block}"),
+            "pick",
+            true,
         ),
         // Unlike omitted defaults, then independent packs.
         (
-            format!("{value}<...As>(value: i64, extra: i64 = 0, rest: ...As) -> i64 => 0\n"),
-            format!("{node}<...As>(value: i64, extra: str = \"\", rest: ...As) -> i64 {block}"),
+            "export operator pick<T, ...Bs>(value: i64, extra: T, rest: ...Bs) -> i64\n".to_owned(),
+            format!("{value} pick<...As>(value: i64, extra: i64 = 0, rest: ...As) -> i64 => 0\n"),
+            format!(
+                "{node} pick<...As>(value: i64, extra: str = \"\", rest: ...As) -> i64 {block}"
+            ),
+            "pick",
+            false,
         ),
         // Empty packs of unlike element types.
         (
-            format!("{value}(value: i64, rest: ...i64) -> i64 => 0\n"),
-            format!("{node}(value: i64, rest: ...str) -> i64 {block}"),
+            "export operator gather<T>(items: ...T) -> i64\n".to_owned(),
+            format!("{value} gather(items: ...i64) -> i64 => 0\n"),
+            format!("{node} gather(items: ...str) -> i64 {block}"),
+            "gather",
+            true,
         ),
     ];
-    for (const_candidate, node_candidate) in cases {
+    for (operator, const_candidate, node_candidate, name, warns) in cases {
+        let arguments = if name == "pick" { "1" } else { "" };
+        let wired = if name == "pick" { "a" } else { "" };
         for call in [
-            "test t {\n    let v = pick(1)\n}\n",
-            "fn constant() -> i64 => pick(1)\n",
+            format!("test t {{\n    let v = {name}({arguments})\n}}\n"),
+            format!("fn constant() -> i64 => {name}({arguments})\n"),
             // A temporal first argument.
-            "fn wired(a: i64) -> i64 => pick(a)\n",
+            format!("fn wired(a: i64) -> i64 => {name}({wired})\n"),
         ] {
-            let source = format!(
-                "export operator pick(value: i64) -> i64\n{const_candidate}{node_candidate}{call}"
-            );
+            let source = format!("{operator}{const_candidate}{node_candidate}{call}");
             let checked = module(&source);
             assert!(
                 checked
@@ -345,7 +359,43 @@ fn unlike_omitted_parameters_and_empty_packs_are_not_ranked_by_phase() {
                 "{source}\n{}",
                 checked.report
             );
+            if warns {
+                let ties = checked
+                    .findings
+                    .iter()
+                    .filter(|finding| finding.code == "warning/operator.candidates_tie")
+                    .count();
+                assert_eq!(ties, 2, "{source}\n{}", checked.report);
+            }
         }
+    }
+}
+
+/// GEN-5: an option only the candidates declare is no parameter of the
+/// operator, so two candidates sharing its name with unlike types are
+/// still of the same parameter types, omitted or given, and the phase
+/// decides (GEN-6, hgl_spec#300).
+#[test]
+fn a_shared_candidate_only_option_does_not_stop_the_phase_deciding() {
+    let declared = concat!(
+        "export operator pick(value: i64) -> i64\n",
+        "impl const fn pick{style: i64 = 0}(value: i64) -> i64 => 0\n",
+        "impl fn pick{style: str = \"x\"}(value: i64) -> i64 {\n",
+        "    when valid([]) { return 1 }\n",
+        "}\n",
+    );
+    for call in [
+        // Omitted, in value code and in composition.
+        "test t {\n    let v = pick(1)\n}\n",
+        "fn constant() -> i64 => pick(1)\n",
+        "fn wired(a: i64) -> i64 => pick(a)\n",
+        // Given as each candidate takes it.
+        "test t {\n    let v = pick{style: 2}(1)\n}\n",
+        "fn wired(a: i64) -> i64 => pick{style: \"y\"}(a)\n",
+    ] {
+        let source = format!("{declared}{call}");
+        let checked = module(&source);
+        assert!(checked.findings.is_empty(), "{source}\n{}", checked.report);
     }
 }
 
