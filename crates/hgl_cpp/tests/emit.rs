@@ -1171,11 +1171,11 @@ fn references_are_written() {
     }
 }
 
-/// FN-16: a designation the target does not write yet is reported, a
-/// child of a `ref` parameter; a list designated whole, one by a
-/// position, and an ordinary input's struct field are written.
+/// FN-16: a `ref` result designates a child of a `ref` parameter, a
+/// position of a tuple and of a growing list, as of an ordinary input:
+/// each is given to the node again, and none is reported.
 #[test]
-fn a_designation_not_written_yet_is_reported() {
+fn child_designations_are_written() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -1199,17 +1199,42 @@ fn a_designation_not_written_yet_is_reported() {
                 "fn mixed(idx: i64, items: list<i64, 3>) -> ref i64 {\n",
                 "    when modified(idx) { return items[idx] }\n",
                 "}\n",
+                "\n",
+                "fn tuple_position(data: tuple<i64, i64>) -> ref i64 {\n",
+                "    when valid([]) { return data[1] }\n",
+                "}\n",
+                "\n",
+                "fn growing(idx: i64, data: list<i64>) -> ref i64 {\n",
+                "    when modified(idx) { return data[idx] }\n",
+                "}\n",
             ),
         )],
         &hgl_cpp::runtime::provides,
     );
-    assert_eq!(
-        emitted.reported,
-        [
-            "m.hgl:7:33 the cpp target does not write a designation of this child yet",
-            "m.hgl:11:29 the cpp target does not write a designation of this child yet",
-        ]
-    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        // A position of a `ref` list: each given again, as an input's is.
+        "::hgraph::In<\"designated:items[1]\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_1_",
+        // A field of a `ref` struct.
+        "::hgraph::In<\"designated:pair.0\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_00_f0_",
+        "::hglrt::field_port<0>(pair)",
+        // A position of a tuple, as a field is.
+        "::hgraph::In<\"designated:data.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_00_f1_",
+        "::hglrt::field_port<1>(data)",
+        // A position of a growing list, read when the `return` runs.
+        "::hgraph::In<\"designated:data[]\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_elem_",
+        "::hglrt::designate_element(designated_01_elem_, ::hglrt::checked_value(idx), state_.modify().designated_01_elem_, out_);",
+        "::hglrt::refresh_element_designation(designated_01_elem_, state_.modify().designated_01_elem_, out_);",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
 }
 
 /// FN-16, TIME-10: an ordinary struct input's field, nested field, or

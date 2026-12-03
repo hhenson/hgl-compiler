@@ -470,8 +470,9 @@ analyser: done
 
 transpiler: partial
 
-- A reader observes the designated input, fixed-list child or dictionary entry through
-  the reference port, including changes caused by rebinding or removing the target.
+- A reader observes the designated input, fixed-list or growing-list child, tuple or struct
+  field, or dictionary entry, of an input that is a `ref` parameter or not, through the
+  reference port, including changes caused by rebinding or removing the target.
 - A timer can wake a node that designates an ordinary input. A follower-only wake refreshes
   the result without running the node's handlers.
 - Left: Unsupported reference destinations follow FN-16.

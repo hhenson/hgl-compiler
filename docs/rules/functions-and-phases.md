@@ -228,10 +228,11 @@ analyser: partial
 transpiler: partial
 
 - Writes node `ref` inputs and results. A return can sample a ref-parameter designation,
-  designate a whole ordinary input, a fixed-list position, a dictionary entry, or a struct
-  field path of an ordinary input. Nodes with a scheduler or an alarm can make these
-  designations.
-- Left: C++ declines a child of a `ref` input, a tuple position, and a growing-list position as a `ref` result (#1006). An assignment to the whole `out` can designate a supported path. An assignment to a part of `out` rejects during analysis.
+  designate a whole ordinary input, or designate a child of an input, `ref` or not: a
+  fixed-list position, a growing-list position, a dictionary entry, or a struct field or
+  tuple position path. Nodes with a scheduler or an alarm can make these designations.
+  An assignment to the whole `out` designates as a return does. An assignment to a part of
+  `out` rejects during analysis.
 
 ## FN-17
 
