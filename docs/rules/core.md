@@ -244,6 +244,28 @@ transpiler: done
 
 - Writes Core's HGL loops using the list or fitted pack entries in order.
 
+## OPS-12
+
+transpiler: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## OPS-13
+
+transpiler: done
+
+- `a % b` and `mod_(a, b)` of two durations call the runtime's `mod__duration_duration`. It
+  takes the floor remainder of the exact microsecond counts: a nonzero result has the divisor's
+  sign, and the least duration `% -1us` is `0us`. `.fail`, the default, raises
+  `numeric.division_by_zero`; `.error` returns `result<duration, error>`. `.ieee` and `.nan`
+  stay `operator.no_candidate`.
+
+## OPS-14
+
+transpiler: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
 ## LIST-1
 
 analyser: done
@@ -476,6 +498,54 @@ transpiler: partial
 - A timer can wake a node that designates an ordinary input. A follower-only wake refreshes
   the result without running the node's handlers.
 - Left: Unsupported reference destinations follow FN-16.
+
+## END-11
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## ASG-1
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## ASG-2
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## ASG-3
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## ASG-4
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## ASG-5
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## ASG-6
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## ASG-7
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
 
 ## CAP-1
 

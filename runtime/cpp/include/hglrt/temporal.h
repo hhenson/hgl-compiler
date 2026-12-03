@@ -116,6 +116,28 @@ floordiv__duration_duration(duration lhs, duration rhs,
     return floordiv__i64_i64<zero>(lhs.count(), rhs.count(), where);
 }
 
+/// `mod_<zero>(lhs: duration, rhs: duration)`: the remainder of the exact
+/// floor quotient (OPS-13), as microseconds: a nonzero remainder has the
+/// divisor's sign (`-7m % 3m` is `2m`, `7m % -3m` is `-2m`). The least
+/// duration by `-1us` is `0us`, though its quotient is out of range of an
+/// `i64`. It admits `.fail`, the default, and `.error` (NUM-12).
+template <ZeroPolicy zero = ZeroPolicy::fail>
+detail::divided<duration, zero>
+mod__duration_duration(duration lhs, duration rhs,
+                       std::source_location where = std::source_location::current()) {
+    static_assert(zero == ZeroPolicy::fail || zero == ZeroPolicy::error,
+                  "NUM-12: a duration modulo admits only .fail and .error");
+    if constexpr (zero == ZeroPolicy::error) {
+        const result<i64> count = mod__i64_i64<zero>(lhs.count(), rhs.count(), where);
+        if (!count) {
+            return std::unexpected(count.error());
+        }
+        return duration{*count};
+    } else {
+        return duration{mod__i64_i64<zero>(lhs.count(), rhs.count(), where)};
+    }
+}
+
 // ---- Instants (OPS-1, OPS-10) --------------------------------------------
 
 /// `add_(lhs: datetime, rhs: duration) -> datetime`: the instant `rhs` after

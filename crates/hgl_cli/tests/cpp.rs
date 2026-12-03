@@ -3197,7 +3197,9 @@ fn fixed_lists_supply_unsized_value_parameters_on_the_sdk() {
 
 /// TYPE-10, GEN-5, GEN-12: an operator's unsized candidate takes a fixed
 /// list, a sized one outranks it in either order, and Core's `join` runs
-/// on a fixed list and a `map` result.
+/// on a fixed list and a `map` result. Temporal source, graph, node and
+/// configured candidates take one at a `const` parameter, directly and
+/// through a capture boundary.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn fixed_list_operator_candidates_run_on_the_sdk() {
@@ -3219,7 +3221,7 @@ fn fixed_list_operator_candidates_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 10 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
