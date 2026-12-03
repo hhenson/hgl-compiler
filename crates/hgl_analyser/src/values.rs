@@ -346,6 +346,18 @@ pub(crate) fn check(
             selected.push(calls);
             graph_return_checks.push(check_return);
         }
+        for (file_index, node) in &module.instantiations {
+            let file = module.files[*file_index].file;
+            let stand_in = Declaration::stand_in(
+                "instantiate",
+                Location::new(file, node.span()),
+                *file_index,
+                node,
+                false,
+            );
+            let mut header = Typer::bare(program, module, &stand_in, &empty, found, diagnostics);
+            header.check_declaration_size_expressions();
+        }
         // TST-3: "A test is a composition-phase block with assertions."
         // It is no declaration: it has a name, and neither a parameter
         // nor a result, so it is read as a graph of that name with an

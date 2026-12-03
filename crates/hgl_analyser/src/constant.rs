@@ -221,6 +221,21 @@ impl Typed {
         self.failed
     }
 
+    /// True when an unevaluated or symbolic operator expression whose
+    /// constant-pass type differs from `expected` should be resolved by
+    /// operator selection in `expected` context.
+    pub(crate) fn defers_to_expected_operator(&self, expected: Option<&Type>) -> bool {
+        expected.is_some_and(|exp| {
+            self.ty.as_ref() != Some(exp)
+                && matches!(
+                    self.value,
+                    ConstantValue::Unevaluated
+                        | ConstantValue::Binary(..)
+                        | ConstantValue::Unary(..)
+                )
+        })
+    }
+
     /// A constant that already has the type of its declaring place.
     pub(crate) fn of(value: ConstantValue, ty: Option<Type>) -> Typed {
         Typed {

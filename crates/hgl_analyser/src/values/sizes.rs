@@ -27,6 +27,10 @@ use crate::types::{
 };
 use crate::{codes, error};
 
+fn is_type_node(kind: SyntaxKind) -> bool {
+    is_type(kind) || matches!(kind, SyntaxKind::FunctionType | SyntaxKind::PackType)
+}
+
 impl Typer<'_> {
     /// Checks constant size expressions in declaration-level `rolling_window`
     /// and `list` types where `read` could not establish a type, such as an
@@ -34,15 +38,15 @@ impl Typer<'_> {
     /// checks the resulting type against TYPE-10 / TYPE-11.
     pub(super) fn check_declaration_size_expressions(&mut self) {
         let syntax = self.declaration.syntax.clone();
-        let is_header_type = |node: &SyntaxNode| {
-            is_type(node.kind())
-                || matches!(node.kind(), SyntaxKind::FunctionType | SyntaxKind::PackType)
-        };
+        let is_header_type = |node: &SyntaxNode| is_type_node(node.kind());
         match syntax.kind() {
             SyntaxKind::ConstantDecl => {
                 if let Some(ty) = type_child(&syntax) {
                     self.check_type_size_expressions(&ty, true);
                 }
+            }
+            SyntaxKind::InstantiateDecl => {
+                self.check_type_size_expressions(&syntax, true);
             }
             SyntaxKind::StructDecl => {
                 for part in syntax.children() {
@@ -99,7 +103,7 @@ impl Typer<'_> {
             .declaration
             .syntax
             .descendants()
-            .find(|node| is_type(node.kind()) && node.span().start == start)
+            .find(|node| is_type_node(node.kind()) && node.span().start == start)
         else {
             return;
         };
@@ -117,11 +121,11 @@ impl Typer<'_> {
             match node.kind() {
                 SyntaxKind::ListType => {
                     self.check_list_size_expression(&node, in_header);
-                    nodes.extend(node.children().filter(|part| is_type(part.kind())));
+                    nodes.extend(node.children().filter(|part| is_type_node(part.kind())));
                 }
                 SyntaxKind::RollingWindowType => {
                     self.check_window_size_expressions(&node, in_header);
-                    nodes.extend(node.children().filter(|part| is_type(part.kind())));
+                    nodes.extend(node.children().filter(|part| is_type_node(part.kind())));
                 }
                 _ => nodes.extend(node.children()),
             }
@@ -132,7 +136,7 @@ impl Typer<'_> {
     /// it a type, enforcing `i64` (TYPE-10) on the resolved expression type.
     fn check_list_size_expression(&mut self, node: &SyntaxNode, in_header: bool) {
         let Some(size) = node.children().find(|part| {
-            !is_type(part.kind())
+            !is_type_node(part.kind())
                 && !matches!(part.kind(), SyntaxKind::Error | SyntaxKind::UnboundedSize)
         }) else {
             return;
@@ -248,40 +252,59 @@ impl Typer<'_> {
         match self.typed_in(self.file, size, expected) {
             Err(ConstantFault::Reported) => return None,
             Ok(read) => {
-                if let Some(ty) = read.ty() {
+                if !read.defers_to_expected_operator(expected)
+                    && let Some(ty) = read.ty()
+                {
                     return Some(ResolvedSize::Constant(ty.clone()));
                 }
             }
             Err(_) => {}
         }
-        let mark = self.mark();
-        let was_graph = self.graph;
-        if in_header {
-            self.graph = false;
-        }
-        let expr = self.expression(size, None);
-        let is_connection = was_graph && self.category(&expr) == ValueCategory::Connection;
-        self.graph = was_graph;
-        let has_lambda = !in_header
-            && was_graph
-            && size
-                .descendants()
-                .any(|node| node.kind() == SyntaxKind::FnExpr);
-        let lambda_phase_only = has_lambda
-            && self.diagnostics.len() > mark.diagnostics
-            && self.diagnostics.as_slice()[mark.diagnostics..]
-                .iter()
-                .all(|d| {
-                    matches!(
-                        d.code,
-                        hgl_diagnostics::Code::Catalogued(
-                            codes::BINDING_CATEGORY | codes::CONNECTION_AS_CONSTANT
+        let evaluate = |this: &mut Self, place: Option<&Type>| {
+            let mark = this.mark();
+            let was_graph = this.graph;
+            if in_header {
+                this.graph = false;
+            }
+            let expr = this.expression(size, place);
+            let is_connection = was_graph && this.category(&expr) == ValueCategory::Connection;
+            this.graph = was_graph;
+            let has_lambda = !in_header
+                && was_graph
+                && size
+                    .descendants()
+                    .any(|node| node.kind() == SyntaxKind::FnExpr);
+            let lambda_phase_only = has_lambda
+                && this.diagnostics.len() > mark.diagnostics
+                && this.diagnostics.as_slice()[mark.diagnostics..]
+                    .iter()
+                    .all(|d| {
+                        matches!(
+                            d.code,
+                            hgl_diagnostics::Code::Catalogued(
+                                codes::BINDING_CATEGORY | codes::CONNECTION_AS_CONSTANT
+                            )
                         )
-                    )
-                });
+                    });
+            (mark, expr, is_connection, lambda_phase_only)
+        };
+        let (mut mark, mut expr, is_connection, lambda_phase_only) = evaluate(self, expected);
         if is_connection || lambda_phase_only {
             self.take_back(mark, false);
             return None;
+        }
+        // If expecting a specific count type rejected an expression that has a
+        // clean non-count candidate (such as Core's `date + tenor -> date`),
+        // re-evaluate without expectation so TYPE-10 can report the wrong kind.
+        if self.diagnostics.len() > mark.diagnostics && expected.is_some() {
+            self.take_back(mark, false);
+            let fallback = evaluate(self, None);
+            if fallback.2 || fallback.3 {
+                self.take_back(fallback.0, false);
+                return None;
+            }
+            mark = fallback.0;
+            expr = fallback.1;
         }
         let clean = self.diagnostics.len() == mark.diagnostics;
         self.unsettled_callback_pair = mark.unsettled_callback_pair;

@@ -331,4 +331,52 @@ fn resolved_size_operator_results_and_callback_and_local_calls_are_checked() {
         "{}",
         tick_floordiv.report
     );
+
+    // User-defined `add_(date, tenor) -> i64` resolves `@2026-01-31 + 1M`
+    // in the expected count context for expressions and `list` sizes, while
+    // unoverloaded subtraction retains Core's `date` result (`list.size`).
+    let date_to_count = module(concat!(
+        "impl const fn add_(lhs: date, rhs: tenor) -> i64 => 3\n",
+        "const fn pick<T>() -> i64 => 0\n",
+        "instantiate pick<list<i64, @2026-01-31 + 1M>>\n",
+        "fn count_expr() -> i64 => @2026-01-31 + 1M\n",
+        "fn count_param(xs: list<i64, @2026-01-31 + 1M>) -> i64 => 0\n",
+        "fn count_local() -> i64 {\n",
+        "    var xs: list<i64, @2026-01-31 + 1M>\n",
+        "    return 0\n",
+        "}\n",
+        "fn still_date(xs: list<i64, @2026-01-31 - 1M>) -> i64 => 0\n",
+    ));
+    assert_eq!(
+        date_to_count.summary(),
+        ["m.hgl:11:29 type/list.size TYPE-10"],
+        "{}",
+        date_to_count.report
+    );
+}
+
+/// GEN-8, TYPE-11, and OPS-1: standalone `instantiate` declarations check
+/// size expressions inside their written type arguments just like calls do.
+#[test]
+fn standalone_instantiate_checks_window_and_list_size_expressions() {
+    let checked = module(concat!(
+        "const fn pick<T>() -> i64 => 0\n",
+        "operator op<T>(x: T) -> i64\n",
+        "struct Wrap<T> { value: T }\n",
+        "instantiate pick<rolling_window<i64, 3us, 6us // 2>>\n",
+        "instantiate pick<list<i64, 6us // 2>>\n",
+        "instantiate op<Wrap<rolling_window<i64, 3us, 6us // 2>>>\n",
+        "fn via_call() -> i64 => pick<rolling_window<i64, 3us, 6us // 2>>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:47 operator/operator.no_candidate OPS-1",
+            "m.hgl:6:32 operator/operator.no_candidate OPS-1",
+            "m.hgl:7:50 operator/operator.no_candidate OPS-1",
+            "m.hgl:8:59 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
 }

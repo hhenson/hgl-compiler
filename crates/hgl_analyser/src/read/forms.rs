@@ -437,11 +437,19 @@ impl Reader<'_> {
         }
         let count = Type::Scalar(Scalar::I64);
         let read = self.typed_constant(node, Some(&count));
+        // Operator expressions (`date + tenor`, `duration // i64`) whose
+        // fallback type is not `i64` may resolve to a user candidate in the
+        // expected count context during `values`.
+        let deferred_operator = matches!(
+            &read,
+            Ok(read) if read.defers_to_expected_operator(Some(&count))
+        );
         let problem = match &read {
             Ok(Typed {
                 value: ConstantValue::Int(count),
                 ..
             }) if *count < 0 => Some("a list's size is not negative".to_string()),
+            Ok(_) if deferred_operator => None,
             Ok(read) => self
                 .other_kind(node, read, &[Scalar::I64])
                 .map(|wrong| format!("a list's size is a count, and {wrong}")),
@@ -459,6 +467,7 @@ impl Reader<'_> {
         // A size reported, or one whose reading was, says nothing more
         // (ERR-9).
         let value = match read {
+            Ok(_) if deferred_operator => ConstantValue::Unevaluated,
             Ok(read) => crate::constant::fit(read, Some(&count), self.program)
                 .unwrap_or(ConstantValue::Unknown),
             Err(Fault::NotConstant) => ConstantValue::Unevaluated,
