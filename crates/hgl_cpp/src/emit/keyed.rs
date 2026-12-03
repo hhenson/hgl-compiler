@@ -25,7 +25,9 @@
 //! A key's child as a graph connection (EXPR-7) is the `references`
 //! family's, a designation of the entry.
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Node, Stmt, walk_statement_nodes};
+use hgl_analyser::hir::{
+    BinaryOperator, EndpointOperation, Expr, ExprKind, Node, Stmt, walk_statement_nodes,
+};
 use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::Handler;
@@ -80,8 +82,9 @@ fn schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     }
 }
 
-/// How many keyed writes a path can make before it finishes or reaches
-/// the next statement. We only need to distinguish zero, one and many.
+/// How many keyed output actions (writes or `invalidate(out)`) a path can make
+/// before it finishes or reaches the next statement. We only need to
+/// distinguish zero, one and many.
 #[derive(Clone, Copy)]
 struct Writes {
     continuing: Option<usize>,
@@ -92,6 +95,11 @@ impl Writes {
     const NONE: Self = Self {
         continuing: Some(0),
         maximum: 0,
+    };
+
+    const ONE: Self = Self {
+        continuing: Some(1),
+        maximum: 1,
     };
 
     fn followed_by(self, next: Self) -> Self {
@@ -112,8 +120,34 @@ impl Writes {
     }
 }
 
+fn loop_writes(iteration: Writes) -> Writes {
+    let repeats = iteration.continuing.unwrap_or(0) > 0;
+    Writes {
+        continuing: Some(usize::from(repeats) * 2),
+        maximum: if repeats { 2 } else { iteration.maximum },
+    }
+}
+
 fn expression_writes(value: &Expr, out: usize) -> Writes {
     match &value.kind {
+        ExprKind::Endpoint {
+            operation: EndpointOperation::Invalidate,
+            inputs: Some(inputs),
+        } if inputs.contains(&out) => Writes::ONE,
+        ExprKind::Literal(_)
+        | ExprKind::Constant { .. }
+        | ExprKind::Endpoint { .. }
+        | ExprKind::Local(_)
+        | ExprKind::PackEntry { .. }
+        | ExprKind::DeferredPackRead
+        | ExprKind::DeferredPackCondition
+        | ExprKind::BoundChild(_)
+        | ExprKind::DeferredPresent(_)
+        | ExprKind::EndpointOf(_)
+        | ExprKind::GenericValue { .. }
+        | ExprKind::EnumMember { .. }
+        | ExprKind::StaticCallable(_)
+        | ExprKind::Unread => Writes::NONE,
         ExprKind::Block { statements, value } => statement_writes(statements, out).followed_by(
             value
                 .as_deref()
@@ -131,42 +165,189 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
                     .map_or(Writes::NONE, |v| expression_writes(v, out)),
             ),
         ),
-        _ => Writes::NONE,
+        ExprKind::Binary {
+            operator: BinaryOperator::And | BinaryOperator::Or,
+            left,
+            right,
+            ..
+        } => expression_writes(left, out)
+            .followed_by(expression_writes(right, out).alternative(Writes::NONE)),
+        ExprKind::ListComprehension {
+            sequence, entry, ..
+        } => {
+            expression_writes(sequence, out).followed_by(loop_writes(expression_writes(entry, out)))
+        }
+        ExprKind::Unary { operand: inner, .. }
+        | ExprKind::Widen(inner)
+        | ExprKind::ParentList(inner)
+        | ExprKind::EnumFrom { value: inner, .. }
+        | ExprKind::DeferredEnumFrom(inner)
+        | ExprKind::Field { base: inner, .. }
+        | ExprKind::DeferredMember { base: inner, .. }
+        | ExprKind::Tagged { payload: inner, .. }
+        | ExprKind::TagTest { value: inner, .. }
+        | ExprKind::Payload { result: inner, .. }
+        | ExprKind::ErrorPart { base: inner, .. }
+        | ExprKind::Raised { result: inner, .. }
+        | ExprKind::OrNull { result: inner, .. }
+        | ExprKind::NullRead { value: inner, .. }
+        | ExprKind::PresentChild(inner)
+        | ExprKind::Capture(inner)
+        | ExprKind::Captured { capture: inner, .. }
+        | ExprKind::ChildEndpoint { child: inner, .. }
+        | ExprKind::ChildEndpointOf(inner)
+        | ExprKind::CheckedChild { read: inner, .. }
+        | ExprKind::CheckedWindow(inner)
+        | ExprKind::CheckedWhole(inner)
+        | ExprKind::CheckedDelta(inner)
+        | ExprKind::Publications(inner) => expression_writes(inner, out),
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Range {
+            lower: left,
+            upper: right,
+        }
+        | ExprKind::Index {
+            base: left,
+            index: right,
+        }
+        | ExprKind::TraceCompare { left, right, .. } => {
+            expression_writes(left, out).followed_by(expression_writes(right, out))
+        }
+        ExprKind::PackedEndpoint { inputs, .. }
+        | ExprKind::Tuple(inputs)
+        | ExprKind::Sequence(inputs) => inputs.iter().fold(Writes::NONE, |writes, entry| {
+            writes.followed_by(expression_writes(entry, out))
+        }),
+        ExprKind::Pairs(entries) => entries.iter().fold(Writes::NONE, |writes, (key, value)| {
+            writes
+                .followed_by(expression_writes(key, out))
+                .followed_by(expression_writes(value, out))
+        }),
+        ExprKind::Construct { arguments, .. } | ExprKind::Delta { arguments } => {
+            arguments.iter().fold(Writes::NONE, |writes, argument| {
+                writes.followed_by(expression_writes(&argument.value, out))
+            })
+        }
+        ExprKind::Call {
+            arguments, text, ..
+        } => {
+            let called = arguments.iter().fold(Writes::NONE, |writes, argument| {
+                writes.followed_by(expression_writes(&argument.value, out))
+            });
+            text.as_ref().map_or(called, |formatted| {
+                formatted
+                    .conversions
+                    .iter()
+                    .flatten()
+                    .fold(called, |writes, conversion| {
+                        writes.followed_by(expression_writes(conversion, out))
+                    })
+            })
+        }
+        ExprKind::Error { message, code } => expression_writes(message, out).followed_by(
+            code.as_deref()
+                .map_or(Writes::NONE, |value| expression_writes(value, out)),
+        ),
+        ExprKind::DeferredNegation {
+            configuration,
+            operand,
+            ..
+        } => configuration
+            .iter()
+            .filter_map(|entry| entry.value.as_ref())
+            .fold(Writes::NONE, |writes, value| {
+                writes.followed_by(expression_writes(value, out))
+            })
+            .followed_by(expression_writes(operand, out)),
+        ExprKind::DeferredBinary {
+            left,
+            configuration,
+            right,
+            ..
+        } => configuration
+            .iter()
+            .filter_map(|entry| entry.value.as_ref())
+            .fold(expression_writes(left, out), |writes, value| {
+                writes.followed_by(expression_writes(value, out))
+            })
+            .followed_by(expression_writes(right, out)),
+        ExprKind::Eval { call, config, .. } => config
+            .iter()
+            .fold(expression_writes(call, out), |writes, entry| {
+                writes.followed_by(expression_writes(&entry.value, out))
+            }),
+        ExprKind::Trace(cells) => cells.iter().fold(Writes::NONE, |writes, cell| {
+            [&cell.time, &cell.value]
+                .into_iter()
+                .flatten()
+                .fold(writes, |writes, part| {
+                    writes.followed_by(expression_writes(part, out))
+                })
+        }),
     }
 }
 
 fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
     statements.iter().fold(Writes::NONE, |writes, statement| {
         let next = match statement {
-            Stmt::Assign { local, value, .. } if *local == out => expression_writes(value, out)
-                .followed_by(Writes {
-                    continuing: Some(1),
-                    maximum: 1,
-                }),
-            Stmt::Return { value, .. } => Writes {
-                continuing: None,
-                maximum: usize::from(value.is_some()),
-            },
-            Stmt::Expr(value)
-            | Stmt::Assign { value, .. }
-            | Stmt::Declare {
-                value: Some(value), ..
-            } => expression_writes(value, out),
-            Stmt::For { body, .. } | Stmt::While { body, .. } => {
-                let iteration = statement_writes(body, out);
-                let repeats = iteration.continuing.unwrap_or(0) > 0;
+            Stmt::Assign { local, value, .. } if *local == out => {
+                expression_writes(value, out).followed_by(Writes::ONE)
+            }
+            Stmt::Return { value, .. } => {
+                let evaluated = value
+                    .as_ref()
+                    .map_or(Writes::NONE, |v| expression_writes(v, out));
+                let publish = if value.is_some() {
+                    Writes::ONE
+                } else {
+                    Writes::NONE
+                };
                 Writes {
-                    continuing: Some(usize::from(repeats) * 2),
-                    maximum: if repeats { 2 } else { iteration.maximum },
+                    continuing: None,
+                    maximum: evaluated.followed_by(publish).maximum,
                 }
             }
-            Stmt::Switch { cases, default, .. } => cases.iter().fold(
-                default
-                    .as_deref()
-                    .map_or(Writes::NONE, |body| statement_writes(body, out)),
-                |paths, case| paths.alternative(statement_writes(&case.body, out)),
+            Stmt::Expr(value)
+            | Stmt::Assign { value, .. }
+            | Stmt::Assert {
+                condition: value, ..
+            } => expression_writes(value, out),
+            Stmt::Declare { value, .. } => value
+                .as_ref()
+                .map_or(Writes::NONE, |v| expression_writes(v, out)),
+            Stmt::AssignPlace { place, value, .. } => {
+                expression_writes(place, out).followed_by(expression_writes(value, out))
+            }
+            Stmt::For { sequence, body, .. } => expression_writes(sequence, out)
+                .followed_by(loop_writes(statement_writes(body, out))),
+            Stmt::While {
+                condition, body, ..
+            } => {
+                let checked = condition
+                    .as_ref()
+                    .map_or(Writes::NONE, |c| expression_writes(c, out));
+                checked.followed_by(loop_writes(
+                    statement_writes(body, out).followed_by(checked),
+                ))
+            }
+            Stmt::Switch {
+                selector,
+                cases,
+                default,
+                ..
+            } => expression_writes(selector, out).followed_by(
+                cases.iter().fold(
+                    default
+                        .as_deref()
+                        .map_or(Writes::NONE, |body| statement_writes(body, out)),
+                    |paths, case| paths.alternative(statement_writes(&case.body, out)),
+                ),
             ),
-            _ => Writes::NONE,
+            Stmt::Yield { time, value, .. } => {
+                expression_writes(time, out).followed_by(expression_writes(value, out))
+            }
+            Stmt::AssertRaises { body, .. } => statement_writes(body, out),
+            Stmt::Inject { .. } | Stmt::Hook { .. } | Stmt::Unread { .. } => Writes::NONE,
         };
         writes.followed_by(next)
     })
@@ -202,6 +383,7 @@ fn stages_writes(selected: &[(&Handler<'_>, Location)], out: usize) -> bool {
                         | EndpointOperation::Modified
                         | EndpointOperation::LastModified
                         | EndpointOperation::DeltaValue
+                        | EndpointOperation::Invalidate
                 );
             }
             Node::Expression(Expr {
