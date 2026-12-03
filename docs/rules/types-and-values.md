@@ -176,10 +176,17 @@ analyser: partial
 - `list<T>` and `list<T, unbounded>` share one type, instance identity and API documentation type name. Fixed sizes are nonnegative counts and participate in list identity. Tuples have positional identity.
 - A size is read by the one reader (`constant`) as an `i64`: a constant of a module, and a constant expression of those, is its value (UNIT-13); a list constant of another length than its place's size is of another type
 - A size a generic value parameter gives is held where the parameter is given (`values::sizes`): by a struct application written in any type, a construction's and a parent's included, its argument written, defaulted, or worked out from a size expression, through the fields of the structs it applies; and by a call of a generic function, in its parameters and result. A negative count, or no count, is `list.size` there
-- Ordinary and generic value functions, and an operator's value candidates,
-  accept a fixed-size list at an unsized `list<T>` parameter when the element
-  type agrees. A candidate does in a lifted call too, as Core's `join` of a
+- Ordinary and generic value functions, an operator's value candidates, and a
+  temporal candidate's `const` parameter given a construction-time value accept
+  a fixed-size list at an unsized `list<T>` parameter when the element type
+  agrees. A value candidate does in a lifted call too, as Core's `join` of a
   `map` result.
+- A sized pattern `list<T, N>` never binds `unbounded`: passing `list<T>` or
+  `list<T, unbounded>` to a sized plain-function parameter reports
+  `type.mismatch` at the argument (value, temporal and lifted calls), and an
+  operator candidate over `list<T, N>` is not admitted for an unsized list.
+  Outside a written list size, a generic argument spelled `unbounded` uses
+  ordinary name lookup.
 - Left: A fixed-size connection is rejected at an unsized input of a node, a
   graph or a lifted value function (#1045, #1047). An unsized pattern does not
   reach an element's type (`list<list<i64>>` given `list<list<i64, 2>, 3>`)

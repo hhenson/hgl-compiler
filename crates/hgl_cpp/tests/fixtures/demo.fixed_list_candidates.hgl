@@ -153,3 +153,45 @@ test lifted_defaults_take_fixed_connections {
         trigger: [true, true, true],
     ) == [19, _, 7]
 }
+
+
+# TYPE-10, GEN-5: a fixed construction-time list supplies an unsized `const`
+# parameter of each temporal candidate form. Capture forwards the same value
+# through an error boundary's configuration input.
+operator temporal_source<T>(const values: list<T>) -> T
+impl fn temporal_source<T>(const values: list<T>) -> T {
+    yield 0us: values[0]
+}
+
+operator temporal_graph<T>(const values: list<T>) -> T
+impl fn temporal_graph<T>(const values: list<T>) -> T => values[0]
+
+operator temporal_node<T>(trigger: bool, const values: list<T>) -> T
+impl fn temporal_node<T>(trigger: bool, const values: list<T>) -> T {
+    when modified(trigger) { return values[0] }
+}
+
+operator temporal_config{const offset: i64}(const values: list<i64>) -> i64
+impl fn temporal_config{const offset: i64}(const values: list<i64>) -> i64 {
+    yield 0us: values[0] + offset
+}
+
+fn direct_source(const values: list<i64, 2>) -> i64 => temporal_source(values)
+fn arithmetic_source(const values: list<i64, 2>) -> i64 => temporal_source(values) + 1
+fn direct_graph(const values: list<i64, 2>) -> i64 => temporal_graph(values)
+fn direct_node(trigger: bool, const values: list<i64, 2>) -> i64 =>
+    temporal_node(trigger, values)
+fn direct_config(const values: list<i64, 2>) -> i64 => temporal_config{offset: 5}(values)
+fn forwarded_graph(const values: list<i64, 2>) -> i64 => capture(temporal_graph, values).value
+
+test temporal_const_candidates_take_fixed_lists {
+    assert eval direct_source(values: [3, 4]) == [3]
+    assert eval arithmetic_source(values: [3, 4]) == [4]
+    assert eval direct_graph(values: [5, 6]) == [5]
+    assert eval direct_node(trigger: [true], values: [7, 8]) == [7]
+    assert eval direct_config(values: [9, 10]) == [14]
+}
+
+test forwarded_temporal_const_candidate_takes_a_fixed_list {
+    assert eval forwarded_graph(values: [11, 12]) == [11]
+}

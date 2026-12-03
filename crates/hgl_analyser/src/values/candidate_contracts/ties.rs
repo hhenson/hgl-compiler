@@ -278,16 +278,27 @@ fn witness_ties<'a>(
             .copied()
             .filter(|&candidate| typer.graph || declared_role(candidate) == Some(Role::Value))
             .collect();
+        // GEN-5: in composition a value candidate is lifted, so it can
+        // tie with a temporal one whose parameter types differ; two
+        // value candidates are tried only in value code.
         let witnesses: Vec<_> = matching
             .iter()
             .copied()
             .filter(|&candidate| {
-                declared_role(candidate) == Some(role) && witness_shape(candidate.2)
+                (declared_role(candidate) == Some(role)
+                    || typer.graph && declared_role(candidate) == Some(Role::Value))
+                    && witness_shape(candidate.2)
             })
             .collect();
         let mut tried = Vec::new();
         for (index, left) in witnesses.iter().enumerate() {
             for right in &witnesses[index + 1..] {
+                if typer.graph
+                    && declared_role(*left) == Some(Role::Value)
+                    && declared_role(*right) == Some(Role::Value)
+                {
+                    continue;
+                }
                 let Some(expected) = common_output(left.2, right.2) else {
                     continue;
                 };
@@ -339,12 +350,14 @@ fn witness_ties<'a>(
     }
 }
 
-/// This witness looks for calls with fixed ordinary inputs. A static callback,
-/// place, endpoint designation or compile-time value would need its own proof.
+/// This witness looks for calls with fixed ordinary inputs, a pack left
+/// empty (GEN-5). A static callback, place, endpoint designation or
+/// compile-time value would need its own proof.
 fn witness_shape(signature: &Signature) -> bool {
-    signature.parameters.iter().all(|parameter| {
-        parameter.pack.is_none() && !parameter.constant && !parameter.var && !parameter.reference
-    })
+    signature
+        .parameters
+        .iter()
+        .all(|parameter| !parameter.constant && !parameter.var && !parameter.reference)
 }
 
 /// A witness asks for a result both declarations can be seen to provide.

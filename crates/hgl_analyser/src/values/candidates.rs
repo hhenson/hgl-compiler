@@ -1341,16 +1341,7 @@ impl<'a> Typer<'a> {
                         && selected.iter().any(|other| {
                             role(other) == Some(preferred)
                                 && exact(other, chosen) == Specific::Same
-                                && other
-                                    .taken
-                                    .parameters
-                                    .iter()
-                                    .map(|parameter| &parameter.ty)
-                                    .eq(chosen
-                                        .taken
-                                        .parameters
-                                        .iter()
-                                        .map(|parameter| &parameter.ty))
+                                && same_parameter_types(public, other, chosen)
                         })
                 })
                 .collect();
@@ -1709,9 +1700,13 @@ impl<'a> Typer<'a> {
                 }
                 let value = if matches!(input.kind, ExprKind::StaticCallable(_)) {
                     input
-                } else if value_candidate && fixed_list_for_unsized(ty, &input.ty) {
-                    // TYPE-10: the argument keeps its fixed-list type;
-                    // lowering takes its entries.
+                } else if (value_candidate
+                    || parameter.constant && self.category(&input) == hir::ValueCategory::Value)
+                    && fixed_list_for_unsized(ty, &input.ty)
+                {
+                    // TYPE-10: a value candidate, or a temporal candidate's
+                    // `const` parameter given a construction-time value, keeps
+                    // the argument's fixed-list type; lowering takes its entries.
                     input
                 } else {
                     self.fit(input, ty, &place)
@@ -1904,6 +1899,9 @@ impl<'a> Typer<'a> {
                 ty,
                 (widening, converting),
                 value_candidate,
+                place
+                    .parameter()
+                    .is_some_and(|index| signature.parameters[index].constant),
             ) {
                 return Admits::Misfit;
             }
@@ -2189,6 +2187,7 @@ impl<'a> Typer<'a> {
         ty: &Type,
         (widening, converting): (bool, bool),
         value_candidate: bool,
+        constant: bool,
     ) -> bool {
         match (ty, given.ty()) {
             (Type::Function(template), Type::Function(actual)) => {
@@ -2214,11 +2213,14 @@ impl<'a> Typer<'a> {
                     && self.fits_argument_place(given, ty, widening)
             }
             _ => {
-                // TYPE-10: an unsized `list<T>` parameter of a value candidate
-                // accepts a fixed-size list of the same element type. Generic
-                // value parameters (`Place::Generic`) keep exact size identity.
+                // TYPE-10: an unsized `list<T>` parameter accepts a fixed-size
+                // list of the same element type in a value candidate, or at a
+                // temporal candidate's `const` parameter given a construction-
+                // time value. Generic value parameters (`Place::Generic`) keep
+                // exact size identity.
                 self.admits(ty, given.ty())
-                    || value_candidate
+                    || (value_candidate
+                        || constant && self.category(&given.value) == hir::ValueCategory::Value)
                         && place.parameter().is_some()
                         && fixed_list_for_unsized(ty, given.ty())
                     || converting
@@ -2446,6 +2448,8 @@ impl<'a> Typer<'a> {
                                     ty,
                                     (true, true),
                                     value_candidate,
+                                    slot.parameter()
+                                        .is_some_and(|index| partial.parameters[index].constant),
                                 )
                             })
                     })
@@ -4167,6 +4171,55 @@ impl Place {
             Self::Generic(_) | Self::OperatorGeneric => None,
         }
     }
+}
+
+/// GEN-5: whether two admitted candidates take the same parameter
+/// types, the condition under which a call's phase prefers one. Each
+/// generic candidate declares its own variables, so two candidates
+/// written `...As` differ as declared; they are the same where each
+/// parameter the operator declares, supplied or omitted, takes the same
+/// type and each pack takes the same element types, an empty pack
+/// included. An option only a candidate declares, even one two candidates
+/// share by name, is its own (GEN-6) and is not compared.
+fn same_parameter_types(public: &Signature, left: &Chosen, right: &Chosen) -> bool {
+    /// What one parameter takes at this call: its pack kind and one type
+    /// for each argument it takes, those of a heterogeneous pack as the
+    /// call gave them (GEN-10) and those of a homogeneous one its element
+    /// type at the bound cardinality, so the two compare equal where they
+    /// take the same types. A pack the call leaves empty keeps its
+    /// declared element type, which another candidate's variable never
+    /// equals.
+    fn taken(chosen: &Chosen, slot: usize) -> (Option<Pack>, Vec<Type>) {
+        let parameter = &chosen.taken.parameters[slot];
+        let instantiated = type_pack(parameter, &chosen.taken.generics).and_then(|generic| {
+            chosen
+                .type_packs
+                .iter()
+                .find(|pack| pack.parameter == generic)
+        });
+        let types = match (instantiated, parameter.pack) {
+            (Some(pack), _) => pack.types.clone(),
+            (None, Some(_)) => {
+                let count = chosen
+                    .bound
+                    .iter()
+                    .filter(|place| matches!(place, Place::Pack(at, _) if *at == slot))
+                    .count();
+                vec![parameter.ty.clone(); count.max(1)]
+            }
+            (None, None) => vec![parameter.ty.clone()],
+        };
+        (parameter.pack, types)
+    }
+    // Each operator parameter, with the candidate parameter that takes it
+    // (GEN-6): `zip` pairs the two candidates' slots for the same one.
+    public
+        .candidate_parameters(&left.taken)
+        .zip(public.candidate_parameters(&right.taken))
+        .all(|slots| match slots {
+            (Some(l), Some(r)) => taken(left, l) == taken(right, r),
+            _ => true,
+        })
 }
 
 /// The type of one argument of the instantiated signature, including

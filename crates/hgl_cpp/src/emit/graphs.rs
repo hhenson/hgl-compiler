@@ -446,7 +446,7 @@ impl Emitter<'_> {
                 .iter()
                 .find(|(at, _)| *at == position)
                 .map(|(_, port)| port.clone());
-            let input = match port {
+            let mut input = match port {
                 Some(port) => port,
                 None if parameter.constant => self.expression(scope, &argument.value),
                 None if reads
@@ -457,6 +457,29 @@ impl Emitter<'_> {
                 None if signal => self.connection(scope, &argument.value, &argument.value.ty),
                 None => self.connection(scope, &argument.value, &parameter.ty),
             };
+            // TYPE-10: an unsized `const` list parameter takes the fixed
+            // list's entries, whether the value is direct or forwarded
+            // through a capture boundary. Read the array once, in argument order.
+            if parameter.constant
+                && let (
+                    Type::List { size: None, .. },
+                    Type::List {
+                        element,
+                        size: Some(_),
+                    },
+                ) = (&parameter.ty, &argument.value.ty)
+            {
+                let list_type = Type::List {
+                    element: element.clone(),
+                    size: None,
+                };
+                let Some(ty) = self.named_type(&list_type) else {
+                    return self.missing(argument.value.at, &format!("the type `{list_type}`"));
+                };
+                input = format!(
+                    "[](const auto& entries) {{ return {ty}(entries.begin(), entries.end()); }}({input})"
+                );
+            }
             // TYPE-12: observe the producer's publications without reading
             // its payload, including when the test runner wired its replay.
             written[index] = Some(if signal {
