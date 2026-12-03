@@ -1542,6 +1542,7 @@ pub(crate) fn builtin_operation(program: &Program, value: &Expr) -> bool {
                 *declaration,
                 requirements,
                 comparison,
+                &[],
                 &mut Vec::new(),
             )
         }
@@ -1558,6 +1559,7 @@ fn is_builtin_candidate(
     declaration: usize,
     requirements: &[Answer],
     comparison: Option<BinaryOperator>,
+    supplied_slots: &[usize],
     visiting: &mut Vec<usize>,
 ) -> bool {
     let Some(core) = program.core() else {
@@ -1567,11 +1569,19 @@ fn is_builtin_candidate(
         return false;
     }
     let owner = &program.modules[core];
-    let declared = &owner.declarations[declaration];
+    let Some(declared) = owner.declarations.get(declaration) else {
+        return false;
+    };
     match declared.kind {
         crate::DeclarationKind::NativeCandidate(Role::Value, Some(operator)) => {
             operator.module == core
-                && comparison.is_none_or(|op| owner.declarations[operator.declaration].name == op.identity())
+                && owner
+                    .declarations
+                    .get(operator.declaration)
+                    .is_some_and(|op| comparison.is_none_or(|wanted| op.name == wanted.identity()))
+                && comparison.is_none_or(|_| {
+                    exact_comparison_omitted_defaults(program, core, declaration, supplied_slots)
+                })
                 && requirements.iter().all(|answer| {
                     matches!(
                         answer,
@@ -1580,7 +1590,7 @@ fn is_builtin_candidate(
                             declaration,
                             requirements,
                             ..
-                        } if is_builtin_candidate(program, *module, *declaration, requirements, None, visiting)
+                        } if is_builtin_candidate(program, *module, *declaration, requirements, None, &[], visiting)
                     )
                 })
         }
@@ -1599,7 +1609,11 @@ fn is_builtin_candidate(
                 return false;
             };
             if operator.module != core
-                || owner.declarations[operator.declaration].name != op.identity()
+                || owner
+                    .declarations
+                    .get(operator.declaration)
+                    .is_none_or(|decl| decl.name != op.identity())
+                || !exact_comparison_omitted_defaults(program, core, declaration, supplied_slots)
             {
                 return false;
             }
@@ -1637,6 +1651,29 @@ fn comparison_operand_slots(signature: &Signature) -> Option<(usize, usize)> {
         [lhs, rhs] => Some((*lhs, *rhs)),
         _ => None,
     }
+}
+
+/// True when every omitted non-operand option of `(core, declaration)` keeps
+/// its exact comparison default (`0.0` for `abs`/`rel`, `false` for `utc`).
+fn exact_comparison_omitted_defaults(
+    program: &Program,
+    core: usize,
+    declaration: usize,
+    supplied_slots: &[usize],
+) -> bool {
+    let owner = &program.modules[core];
+    let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
+        return false;
+    };
+    let Some((lhs, rhs)) = comparison_operand_slots(signature) else {
+        return false;
+    };
+    signature.parameters.iter().enumerate().all(|(slot, _)| {
+        slot == lhs
+            || slot == rhs
+            || supplied_slots.contains(&slot)
+            || exact_comparison_default(program, core, declaration, slot)
+    })
 }
 
 /// True when an optional parameter default preserves exact unconfigured
@@ -1687,7 +1724,10 @@ fn resolve_inner_callee<'a>(
             ..
         } if *module == core
             && operator.0 == core
-            && owner.declarations[operator.1].name == expected_operator =>
+            && owner
+                .declarations
+                .get(operator.1)
+                .is_some_and(|decl| decl.name == expected_operator) =>
         {
             Some((*declaration, requirements.as_slice()))
         }
@@ -1695,7 +1735,12 @@ fn resolve_inner_callee<'a>(
             operator,
             requirement,
             ..
-        } if operator.0 == core && owner.declarations[operator.1].name == expected_operator => {
+        } if operator.0 == core
+            && owner
+                .declarations
+                .get(operator.1)
+                .is_some_and(|decl| decl.name == expected_operator) =>
+        {
             let Some(Answer::Candidate {
                 module,
                 declaration,
@@ -1867,12 +1912,14 @@ fn cmp_outcome_number_arg<'a>(program: &Program, core: usize, expr: &'a Expr) ->
     else {
         return None;
     };
+    if *module != core {
+        return None;
+    }
     let [arg] = arguments.as_slice() else {
         return None;
     };
-    let declared = &owner.declarations[*declaration];
-    (*module == core
-        && declared.kind == crate::DeclarationKind::NativeFunction(Role::Value)
+    let declared = owner.declarations.get(*declaration)?;
+    (declared.kind == crate::DeclarationKind::NativeFunction(Role::Value)
         && declared.name == "cmp_outcome_number")
         .then_some(&arg.value)
 }
@@ -1888,8 +1935,15 @@ fn cmp_result_member_name<'a>(program: &'a Program, core: usize, expr: &Expr) ->
     else {
         return None;
     };
+    if *module != core {
+        return None;
+    }
     let owner = &program.modules[core];
-    if *module != core || owner.declarations[*declaration].name != "CmpResult" {
+    if owner
+        .declarations
+        .get(*declaration)
+        .is_none_or(|decl| decl.name != "CmpResult")
+    {
         return None;
     }
     let Some(Detail::Enum(enum_ty)) = owner.details.get(*declaration) else {
@@ -1930,11 +1984,18 @@ fn cmp_outcome_member_check<'a>(
     };
     if *module != core
         || !requirements.is_empty()
-        || !matches!(
-            owner.declarations[*declaration].kind,
-            crate::DeclarationKind::NativeCandidate(Role::Value, Some(op))
-                if op.module == core && owner.declarations[op.declaration].name == "eq_"
-        )
+        || !exact_comparison_omitted_defaults(program, core, *declaration, &[])
+        || !owner.declarations.get(*declaration).is_some_and(|decl| {
+            matches!(
+                decl.kind,
+                crate::DeclarationKind::NativeCandidate(Role::Value, Some(op))
+                    if op.module == core
+                        && owner
+                            .declarations
+                            .get(op.declaration)
+                            .is_some_and(|op_decl| op_decl.name == "eq_")
+            )
+        })
     {
         return None;
     }
@@ -1972,11 +2033,17 @@ fn is_cmp_outcome_of_compare(
         return false;
     };
     let owner = &program.modules[core];
-    if !matches!(
-        owner.declarations[callee_decl].kind,
-        crate::DeclarationKind::NativeCandidate(Role::Value, Some(op))
-            if op.module == core && owner.declarations[op.declaration].name == "compare_"
-    ) || !callee_reqs.iter().all(|answer| {
+    if !owner.declarations.get(callee_decl).is_some_and(|decl| {
+        matches!(
+            decl.kind,
+            crate::DeclarationKind::NativeCandidate(Role::Value, Some(op))
+                if op.module == core
+                    && owner
+                        .declarations
+                        .get(op.declaration)
+                        .is_some_and(|op_decl| op_decl.name == "compare_")
+        )
+    }) || !callee_reqs.iter().all(|answer| {
         matches!(
             answer,
             Answer::Candidate {
@@ -1984,7 +2051,7 @@ fn is_cmp_outcome_of_compare(
                 declaration,
                 requirements,
                 ..
-            } if is_builtin_candidate(program, *module, *declaration, requirements, None, visiting)
+            } if is_builtin_candidate(program, *module, *declaration, requirements, None, &[], visiting)
         )
     }) {
         return false;
@@ -2005,7 +2072,7 @@ fn is_cmp_outcome_of_compare(
 }
 
 /// Match a forwarding call `eq_(lhs, rhs, ...)` or `ne_(rhs, lhs, ...)`
-/// whose forwarded defaults stay exact and whose target stays builtin.
+/// whose forwarded and omitted defaults stay exact and whose target stays builtin.
 #[allow(clippy::too_many_arguments)]
 fn is_forwarded_comparison_call(
     program: &Program,
@@ -2039,6 +2106,7 @@ fn is_forwarded_comparison_call(
     };
     let mut given_lhs = None;
     let mut given_rhs = None;
+    let mut supplied_slots = Vec::new();
     for argument in arguments {
         let Some(slot) = argument.parameter else {
             return false;
@@ -2063,9 +2131,11 @@ fn is_forwarded_comparison_call(
             };
             if outer_param.name != inner_param.name
                 || !exact_comparison_default(program, core, outer_declaration, local)
+                || supplied_slots.contains(&slot)
             {
                 return false;
             }
+            supplied_slots.push(slot);
         }
     }
     let valid_operands = matches!(
@@ -2079,6 +2149,7 @@ fn is_forwarded_comparison_call(
             callee_decl,
             callee_reqs,
             Some(inner_op),
+            &supplied_slots,
             visiting,
         )
 }
@@ -3724,6 +3795,7 @@ const OK: bool = 1.0 == 1
             eq_impl,
             &[core_answer],
             Some(BinaryOperator::Equal),
+            &[],
             &mut Vec::new(),
         ));
         assert!(!is_builtin_candidate(
@@ -3732,6 +3804,7 @@ const OK: bool = 1.0 == 1
             eq_impl,
             &[user_answer],
             Some(BinaryOperator::Equal),
+            &[],
             &mut Vec::new(),
         ));
         assert!(!is_builtin_candidate(
@@ -3740,6 +3813,7 @@ const OK: bool = 1.0 == 1
             eq_impl,
             &[Answer::Stated(0)],
             Some(BinaryOperator::Equal),
+            &[],
             &mut Vec::new(),
         ));
         assert!(!is_builtin_candidate(
@@ -3748,6 +3822,7 @@ const OK: bool = 1.0 == 1
             eq_impl,
             &[Answer::Unread],
             Some(BinaryOperator::Equal),
+            &[],
             &mut Vec::new(),
         ));
         assert!(!is_builtin_candidate(
@@ -3756,7 +3831,41 @@ const OK: bool = 1.0 == 1
             add_impl,
             &[],
             None,
+            &[],
             &mut Vec::new(),
         ));
+
+        let foreign_call = Expr {
+            kind: ExprKind::Call {
+                callee: Callee::Function {
+                    module: user_module,
+                    declaration: program.modules[core].declarations.len() + 10,
+                    generics: Vec::new(),
+                    type_packs: Vec::new(),
+                    requirements: Vec::new(),
+                    defer_pack_members: false,
+                    contextual: Vec::new(),
+                    test_candidates: None,
+                },
+                arguments: vec![Argument {
+                    parameter: Some(0),
+                    pack: None,
+                    value: Expr {
+                        kind: ExprKind::Literal(Value::Int(0)),
+                        at: program.modules[user_module].declarations[0].at,
+                        ty: Type::Scalar(Scalar::I64),
+                        category: ValueCategory::Value,
+                    },
+                }],
+                form: Form::Named,
+                text: None,
+                braced: Vec::new(),
+                lifted: false,
+            },
+            at: program.modules[user_module].declarations[0].at,
+            ty: Type::Scalar(Scalar::I64),
+            category: ValueCategory::Value,
+        };
+        assert!(cmp_outcome_number_arg(&program, core, &foreign_call).is_none());
     }
 }

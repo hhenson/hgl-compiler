@@ -1245,6 +1245,69 @@ fn a_local_list_size_rejects_non_ops12_core_part_comparisons() {
     }
 }
 
+/// OPS-2, OPS-12, EXPR-16 and TYPE-10: an omitted inner comparison option
+/// takes the callee's default, so a nonzero inner tolerance default keeps
+/// the comparison out of range proofs even when the outer wrapper's own
+/// defaults are zero.
+#[test]
+fn a_local_list_size_checks_omitted_inner_comparison_defaults() {
+    let caller = "module m\n\
+                  fn measured(input: i64) -> i64 {\n\
+                      let width = (fn() -> i64 {\n\
+                          for n in 2..<4 {\n\
+                              if n != 4 { return 3 }\n\
+                              return input\n\
+                          }\n\
+                          return 3\n\
+                      })()\n\
+                      var held: list<i64, width>\n\
+                      return input\n\
+                  }\n";
+    let exact = check(&[("m.hgl", caller)]);
+    assert_eq!(found(&exact), Vec::<String>::new(), "{}", exact.report);
+
+    let mut modified = false;
+    let mut patched_core: Vec<(&str, String)> = hgl_analyser::CORE_FILES
+        .iter()
+        .map(|&(name, text)| {
+            let mut updated = text.to_string();
+            if name == "<core>/native/scalar_operators.hgl" {
+                let eq_orig =
+                    "native impl const fn eq_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool";
+                let eq_new =
+                    "native impl const fn eq_{abs: f64 = 2.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool";
+                assert!(updated.contains(eq_orig));
+                updated = updated.replace(eq_orig, eq_new);
+                let ne_orig =
+                    "native impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool";
+                if updated.contains(ne_orig) {
+                    let ne_new =
+                        "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool => !eq_(lhs, rhs)";
+                    updated = updated.replace(ne_orig, ne_new);
+                }
+                modified = true;
+            } else if name == "<core>/core/core.hgl" {
+                let ne_core_orig =
+                    "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool =>\n    !eq_{abs: abs, rel: rel}(lhs, rhs)";
+                if updated.contains(ne_core_orig) {
+                    let ne_core_new =
+                        "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool =>\n    !eq_(lhs, rhs)";
+                    updated = updated.replace(ne_core_orig, ne_core_new);
+                }
+            }
+            (name, updated)
+        })
+        .collect();
+    assert!(modified);
+    patched_core.push(("m.hgl", caller.to_string()));
+    let files: Vec<(&str, &str)> = patched_core
+        .iter()
+        .map(|(name, text)| (*name, text.as_str()))
+        .collect();
+    let checked = check(&files);
+    assert_eq!(found(&checked), ["10 list.size"], "{}", checked.report);
+}
+
 /// EXPR-16 and TYPE-10: an immediate call inside a fixed iteration reads
 /// the enclosing bindings from the pass in which it is reached.
 #[test]
