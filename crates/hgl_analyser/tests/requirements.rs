@@ -3002,7 +3002,12 @@ fn a_field_cycle_answers_as_the_direct_call_selects() {
             "spin(T)",
             "\"row\"",
         ),
-        ("spin<T>", "spin(Row) -> i64", "spin(T) -> str", "\"base\""),
+        (
+            "spin<T, const mode: i64 = 0>",
+            "spin(Row) -> i64",
+            "spin(T) -> str",
+            "\"base\"",
+        ),
     ] {
         let checked = module(&format!(
             "struct Row {{ item: i64 }}\n\
@@ -3054,6 +3059,26 @@ fn a_field_cycle_answers_as_the_direct_call_selects() {
             "{case}"
         );
     }
+    // GEN-3 and GEN-5: without `base`, the `-> i64` the default does not
+    // give leaves no candidate, called directly or through `via`.
+    let checked = module(concat!(
+        "struct Row { item: i64 }\n",
+        "operator spin<T, const mode: i64 = 0>(x: T) -> str\n",
+        "impl const fn spin(x: Row) -> str\n",
+        "    requires each F in field_types(Row) { spin(Row) -> i64 } => \"row\"\n",
+        "const fn via<T>(x: T) -> str requires spin(T) -> str => spin(x)\n",
+        "const fn directly() -> str => spin(Row(item: 2))\n",
+        "const fn forwarded() -> str => via(Row(item: 2))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:31 operator/operator.no_candidate GEN-5",
+            "m.hgl:8:32 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-13: a requirement whose types grow at each step, `text(T)`

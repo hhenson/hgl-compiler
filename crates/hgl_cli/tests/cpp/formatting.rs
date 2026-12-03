@@ -1017,19 +1017,36 @@ fn field_cycle_dispatch_runs_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    for (case, operator, inner, outer) in [
-        ("both", "spin<T>", "spin(Row) -> str", "spin(T) -> str"),
+    // A field requirement that asks a result the default does not give,
+    // `-> i64`, is met by no candidate: both take `base`.
+    for (case, operator, inner, outer, selected) in [
+        (
+            "both",
+            "spin<T>",
+            "spin(Row) -> str",
+            "spin(T) -> str",
+            "row",
+        ),
         (
             "outer",
             "spin<T, const mode: i64 = 0>",
             "spin(Row)",
             "spin(T) -> str",
+            "row",
         ),
         (
             "inner",
             "spin<T, const mode: i64 = 0>",
             "spin(Row) -> str",
             "spin(T)",
+            "row",
+        ),
+        (
+            "other",
+            "spin<T, const mode: i64 = 0>",
+            "spin(Row) -> i64",
+            "spin(T) -> str",
+            "base",
         ),
     ] {
         let root = scratch(&format!("field-cycle-dispatch-{case}"));
@@ -1043,8 +1060,8 @@ operator {operator}(x: T) -> str
 impl const fn spin<T>(x: T) -> str => \"base\"
 impl const fn spin(x: Row) -> str requires each F in field_types(Row) {{ {inner} }} => \"row\"
 const fn via<T>(x: T) -> str requires {outer} => spin(x)
-test directly {{ assert spin(Row(item: 2)) == \"row\" }}
-test forwarded {{ assert via(Row(item: 2)) == \"row\" }}
+test directly {{ assert spin(Row(item: 2)) == \"{selected}\" }}
+test forwarded {{ assert via(Row(item: 2)) == \"{selected}\" }}
 "
             ),
         );

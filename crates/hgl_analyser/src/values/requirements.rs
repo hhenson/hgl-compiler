@@ -2082,6 +2082,7 @@ impl<'a> Typer<'a> {
         result: Option<&Type>,
         site: &SyntaxNode,
     ) -> (Testing, bool) {
+        let requested = self.requested_result(operator, operands, result);
         let testing = Testing {
             operator,
             operands: operands.iter().map(|(_, ty)| ty.clone()).collect(),
@@ -2089,52 +2090,69 @@ impl<'a> Typer<'a> {
             // defaults in place, as `answered` tells a return by: `spin(Row)`
             // and `spin(Row) -> str` are one requirement where the default
             // gives `str`.
-            result: self.requested_result(operator, operands, result),
+            result: requested.clone().flatten(),
             through_fields: site.ancestors().any(|node| over_fields(&node)),
             negated: site
                 .ancestors()
                 .take_while(|node| node.kind() != SyntaxKind::RequiresClause)
                 .any(|node| node.kind() == SyntaxKind::ConstraintNot),
         };
-        let holds = self
-            .requirements_testing
-            .iter()
-            .rposition(|earlier| earlier.same_requirement(&testing))
-            .is_some_and(|earlier| {
-                // The steps from the earlier test to this one, this
-                // one's included, are the cycle.
-                let cycle = || {
-                    self.requirements_testing[earlier + 1..]
-                        .iter()
-                        .chain([&testing])
-                };
-                cycle().any(|step| step.through_fields) && !cycle().any(|step| step.negated)
-            });
+        // A requirement no call meets, an arrow the call does not give,
+        // holds through no cycle: [`Typer::answered`] tells it unmet.
+        let holds = requested.is_some()
+            && self
+                .requirements_testing
+                .iter()
+                .rposition(|earlier| earlier.same_requirement(&testing))
+                .is_some_and(|earlier| {
+                    // The steps from the earlier test to this one, this
+                    // one's included, are the cycle.
+                    let cycle = || {
+                        self.requirements_testing[earlier + 1..]
+                            .iter()
+                            .chain([&testing])
+                    };
+                    cycle().any(|step| step.through_fields) && !cycle().any(|step| step.negated)
+                });
         (testing, holds)
     }
 
     /// What a requirement asks of its operator's result, as the call it
     /// names would (GEN-8): the operator's result with its defaults and
     /// the types supplied in place, or the arrow where those say nothing.
-    /// [`Typer::answered`] tests it so.
+    /// The outer `None` is for a requirement no call meets: an arrow the
+    /// call does not give, `spin(Row) -> i64` where the default gives
+    /// `str`, or a default that does not fit (GEN-13). [`Typer::answered`]
+    /// tests it so.
     fn requested_result(
         &self,
         operator: OperatorRef,
         operands: &[(SyntaxNode, Type)],
         result: Option<&Type>,
-    ) -> Option<Type> {
+    ) -> Option<Option<Type>> {
         let Some(Detail::Callable(public)) = self.program.modules[operator.module]
             .details
             .get(operator.declaration)
         else {
-            return result.cloned();
+            return Some(result.cloned());
         };
         let mut found: Vec<Option<Argument>> = vec![None; public.generics.len()];
         from_place(public, result, &mut found);
         let supplied = requirement_inputs(public, operands.iter().map(|(_, ty)| ty));
-        self.output_requested(operator, public, found, &supplied, false)
-            .place
-            .or_else(|| result.cloned())
+        let Requested {
+            place: requested,
+            unfit,
+            ..
+        } = self.output_requested(operator, public, found, &supplied, false);
+        if unfit.is_some() {
+            return None;
+        }
+        if let (Some(requested), Some(arrow)) = (&requested, result)
+            && !self.admits(arrow, requested)
+        {
+            return None;
+        }
+        Some(requested.or_else(|| result.cloned()))
     }
 
     /// The report of a call at `at` that is left unjudged because a
