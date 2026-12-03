@@ -187,3 +187,68 @@ fn a_window_is_all_valid_and_its_value_a_list() {
         ]
     );
 }
+
+/// TYPE-11 and OPS-1: a window size expression whose operator pairing has no
+/// candidate (`duration // i64`, such as `6us // 2`) is diagnosed at the
+/// declaration itself, rather than accepted with an unevaluated minimum.
+/// Core's `floordiv_(duration, duration) -> i64` gives a tick count (`size_kind`),
+/// while the valid subtraction control `4us - 1us` matches an omitted minimum on
+/// a `3us` window.
+#[test]
+fn an_unsupported_duration_floor_division_in_a_window_minimum_is_diagnosed() {
+    let invalid = module(concat!(
+        "const D: duration = 6us // 2\n",
+        "fn param_min(w: rolling_window<i64, 3us, 6us // 2>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "operator pick<W>(w: W) -> i64\n",
+        "impl fn pick(w: rolling_window<i64, 3us, 6us // 2>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "fn generic_min<const M: duration>(w: rolling_window<i64, 3us, M // 2>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "fn duration_quotient(w: rolling_window<i64, 3us, 6us // 2us>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "fn list_extent(xs: list<i64, 6us // 2>) -> i64 => 0\n",
+        "struct Field { w: rolling_window<i64, 3us, 6us // 2> }\n",
+        "fn local_var(reading: i64) -> i64 {\n",
+        "    var held: rolling_window<i64, 3us, 6us // 2>\n",
+        "    return reading\n",
+        "}\n",
+    ));
+    assert_eq!(
+        invalid.summary(),
+        [
+            "m.hgl:2:25 operator/operator.no_candidate OPS-1",
+            "m.hgl:3:46 operator/operator.no_candidate OPS-1",
+            "m.hgl:7:46 operator/operator.no_candidate OPS-1",
+            "m.hgl:10:65 operator/operator.no_candidate OPS-1",
+            "m.hgl:13:50 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:16:34 operator/operator.no_candidate OPS-1",
+            "m.hgl:17:48 operator/operator.no_candidate OPS-1",
+            "m.hgl:19:44 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        invalid.report
+    );
+
+    let control = module(concat!(
+        "fn collect(reading: i64) -> rolling_window<i64, 3us> {\n",
+        "    when { return reading }\n",
+        "}\n",
+        "fn subtracted(w: rolling_window<i64, 3us, 4us - 1us>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "fn omitted(w: rolling_window<i64, 3us>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "fn caller(reading: i64) -> i64 => subtracted(collect(reading))\n",
+    ));
+    assert_eq!(control.summary(), [""; 0], "{}", control.report);
+    assert_eq!(
+        parameter(&control, "subtracted", "w"),
+        parameter(&control, "omitted", "w")
+    );
+}

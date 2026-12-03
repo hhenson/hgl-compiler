@@ -219,6 +219,27 @@ pub(crate) fn check(
         let mut generic_field_loops = Vec::new();
         let mut deferred_list_sizes = Vec::new();
         for (position, declaration) in module.declarations.iter().enumerate() {
+            {
+                let of_struct;
+                let header_signature = match module.details.get(position) {
+                    Some(Detail::Callable(signature)) => signature,
+                    Some(Detail::Struct(read)) => {
+                        of_struct = Signature::of_struct(read);
+                        &of_struct
+                    }
+                    _ => &empty,
+                };
+                let mut header = Typer::bare(
+                    program,
+                    module,
+                    declaration,
+                    header_signature,
+                    found,
+                    diagnostics,
+                );
+                header.bound = header.bindings();
+                header.check_declaration_size_expressions();
+            }
             let mut check_return = None;
             let deferred_fit = Cell::new(false);
             let generic_field_loop = Cell::new(false);
@@ -1296,6 +1317,9 @@ impl<'a> Typer<'a> {
     fn written_type_at(&mut self, start: u32) -> Option<Cow<'a, Type>> {
         let written = self.written.get(&(self.file, start)).copied()?;
         self.check_written_type(start);
+        if self.instance.is_empty() && !self.lexical_default_dependencies {
+            self.check_written_size_expressions_at(start);
+        }
         if !crate::constant::type_has_deferred_query(written) {
             return Some(Cow::Borrowed(written));
         }
@@ -1321,6 +1345,15 @@ impl<'a> Typer<'a> {
     fn call_arguments_at(&mut self, start: u32) -> Option<&'a CallArguments> {
         let call = self.calls.get(&(self.file, start)).copied()?;
         self.check_written_type(start);
+        if self.instance.is_empty() && !self.lexical_default_dependencies {
+            for (location, argument) in &call.arguments {
+                if matches!(argument, Argument::Type(_))
+                    && let Some(node) = self.node_at(*location)
+                {
+                    self.check_type_size_expressions(&node, false);
+                }
+            }
+        }
         Some(call)
     }
 

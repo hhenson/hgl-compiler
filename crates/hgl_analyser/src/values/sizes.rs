@@ -14,19 +14,139 @@
 //! against the body scope as they are read.
 
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
-use hgl_parser::{SyntaxKind, SyntaxNode};
+use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
 use super::{Typer, inference::mentions};
+use crate::constant::Fault as ConstantFault;
 use crate::declared::substitute_within;
 use crate::hir::ValueCategory;
 use crate::program::Program;
-use crate::read::is_type;
+use crate::read::{is_type, type_child};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type,
 };
 use crate::{codes, error};
 
 impl Typer<'_> {
+    /// Checks constant size expressions in declaration-level `rolling_window`
+    /// and `list` types where `read` could not establish a type, such as an
+    /// unsupported operator pairing (`duration // i64`, TYPE-11 / OPS-1).
+    pub(super) fn check_declaration_size_expressions(&mut self) {
+        let syntax = self.declaration.syntax.clone();
+        match syntax.kind() {
+            SyntaxKind::ConstantDecl => {
+                if let Some(ty) = type_child(&syntax) {
+                    self.check_type_size_expressions(&ty, true);
+                }
+            }
+            SyntaxKind::StructDecl => {
+                for part in syntax.children() {
+                    match part.kind() {
+                        SyntaxKind::GenericParams
+                        | SyntaxKind::StructBases
+                        | SyntaxKind::RequiresClause => {
+                            self.check_type_size_expressions(&part, true);
+                        }
+                        SyntaxKind::StructMember => {
+                            if let Some(ty) = type_child(&part) {
+                                self.check_type_size_expressions(&ty, true);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            SyntaxKind::NativeTypeDecl => {
+                for part in syntax.children() {
+                    if part.kind() == SyntaxKind::NativeProperty
+                        && let Some(ty) = type_child(&part)
+                    {
+                        self.check_type_size_expressions(&ty, true);
+                    }
+                }
+            }
+            SyntaxKind::FnDecl | SyntaxKind::OperatorDecl | SyntaxKind::NativeFnDecl => {
+                for part in syntax.children() {
+                    match part.kind() {
+                        SyntaxKind::GenericParams
+                        | SyntaxKind::ConfigParamList
+                        | SyntaxKind::ParamList => {
+                            for child in part.children() {
+                                if let Some(ty) = type_child(&child) {
+                                    self.check_type_size_expressions(&ty, true);
+                                }
+                            }
+                        }
+                        SyntaxKind::ReturnType | SyntaxKind::RequiresClause => {
+                            self.check_type_size_expressions(&part, true);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Checks size expressions inside a written type node at byte offset `start`.
+    pub(super) fn check_written_size_expressions_at(&mut self, start: u32) {
+        let Some(node) = self
+            .declaration
+            .syntax
+            .descendants()
+            .find(|node| is_type(node.kind()) && node.span().start == start)
+        else {
+            return;
+        };
+        self.check_type_size_expressions(&node, false);
+    }
+
+    /// Walks `root` for `rolling_window` and `list` size expressions that need
+    /// expression/operator checking.
+    pub(super) fn check_type_size_expressions(&mut self, root: &SyntaxNode, in_header: bool) {
+        let mut nodes = vec![root.clone()];
+        while let Some(node) = nodes.pop() {
+            if node.kind() == SyntaxKind::TypeOfExpr {
+                continue;
+            }
+            if matches!(
+                node.kind(),
+                SyntaxKind::RollingWindowType | SyntaxKind::ListType
+            ) {
+                for size in node.children().filter(|part| {
+                    !is_type(part.kind())
+                        && !matches!(part.kind(), SyntaxKind::Error | SyntaxKind::UnboundedSize)
+                }) {
+                    self.check_size_expression(&size, in_header);
+                }
+            }
+            nodes.extend(node.children());
+        }
+    }
+
+    /// Checks one constant size expression in the declaration's value scope.
+    fn check_size_expression(&mut self, size: &SyntaxNode, in_header: bool) {
+        if matches!(
+            size.kind(),
+            SyntaxKind::SequenceExpr | SyntaxKind::ImpliedMember | SyntaxKind::TypeOfExpr
+        ) || super::expressions::written_null(size)
+        {
+            return;
+        }
+        match self.typed_in(self.file, size, None) {
+            Err(ConstantFault::Reported) => return,
+            Ok(read) if read.ty().is_some() => return,
+            Err(ConstantFault::NotConstant) if !in_header => return,
+            Ok(_) | Err(_) => {}
+        }
+        let mark = self.mark();
+        let was_graph = self.graph;
+        self.graph = false;
+        let _ = self.expression(size, None);
+        self.graph = was_graph;
+        self.restore_read(mark, false);
+    }
+
     /// TYPE-10 and TIME-2: an annotation in a graph cannot take a
     /// connection as its fixed list size. The type pass cannot classify
     /// the expression until the body has assigned categories to locals.
