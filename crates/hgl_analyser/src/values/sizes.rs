@@ -220,9 +220,17 @@ impl Typer<'_> {
             return;
         };
         let min_kind = check_kind(self, &min_node, min_resolved.as_ref());
-        let any_evaluated = matches!(max_resolved, Some(ResolvedSize::Evaluated(_)))
-            || matches!(min_resolved, Some(ResolvedSize::Evaluated(_)));
-        if any_evaluated
+        // The constant reader has already reported the kinds of the sizes
+        // it could value; only a size this pass resolved says something
+        // new here.
+        let newly_resolved = matches!(
+            max_resolved,
+            Some(ResolvedSize::Evaluated(_) | ResolvedSize::Connection(_))
+        ) || matches!(
+            min_resolved,
+            Some(ResolvedSize::Evaluated(_) | ResolvedSize::Connection(_))
+        );
+        if newly_resolved
             && let (Some(max_kind), Some(min_kind)) = (max_kind, min_kind)
             && matches!(
                 (max_kind, min_kind),
@@ -248,8 +256,10 @@ impl Typer<'_> {
     }
 
     /// Resolves a size expression: returns `Constant` when `crate::constant`
-    /// already typed it (already checked in `read`), or `Evaluated` when
-    /// `self.expression` checked it cleanly here and established a type.
+    /// already typed it (already checked in `read`), `Evaluated` when
+    /// `self.expression` checked it cleanly here and established a type, or
+    /// `Connection` when a graph read is a live connection (TYPE-11: its
+    /// type gives its kind, while it is no constant).
     fn resolve_size_expression(
         &mut self,
         size: &SyntaxNode,
@@ -303,9 +313,16 @@ impl Typer<'_> {
             (mark, expr, is_connection, lambda_phase_only)
         };
         let (mut mark, mut expr, is_connection, lambda_phase_only) = evaluate(self, expected);
-        if is_connection || lambda_phase_only {
+        if lambda_phase_only {
             self.take_back(mark, false);
             return None;
+        }
+        // A type annotation is no runtime read: the connection is taken
+        // back either way. Its type still tells TYPE-11 the kind of a
+        // size the constant reader could not value.
+        if is_connection {
+            let clean = self.take_back(mark, false);
+            return clean.then_some(ResolvedSize::Connection(expr.ty));
         }
         // If expecting a specific count type rejected an expression that has a
         // clean non-count candidate (such as Core's `date + tenor -> date`),
@@ -899,12 +916,15 @@ enum ResolvedSize {
     Constant(Type),
     /// Newly resolved by `Typer::expression` in `values`.
     Evaluated(Type),
+    /// A live connection read in a graph: a runtime value whose type gives
+    /// its size kind (TYPE-11), though the size is no constant.
+    Connection(Type),
 }
 
 impl ResolvedSize {
     fn ty(&self) -> &Type {
         match self {
-            Self::Constant(ty) | Self::Evaluated(ty) => ty,
+            Self::Constant(ty) | Self::Evaluated(ty) | Self::Connection(ty) => ty,
         }
     }
 }
