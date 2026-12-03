@@ -1,6 +1,6 @@
-//! Value operator candidates over an unsized `list<T>` given a fixed-size
-//! list (TYPE-10), and a sized candidate outranking an unsized one that
-//! also admits it (GEN-5, GEN-12).
+//! Operator candidates over an unsized `list<T>` given a fixed-size list
+//! (TYPE-10), and a sized candidate outranking an unsized one that also
+//! admits it (GEN-5, GEN-12).
 
 mod common;
 
@@ -45,6 +45,34 @@ fn selected(checked: &Checked, function: &str) -> Vec<String> {
             unit.declarations[*declaration].name,
             parameters.join(", ")
         ));
+    });
+    found
+}
+
+/// The resolved generic arguments of each call of `candidate` in `function`.
+fn resolved_generics(checked: &Checked, function: &str, candidate: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    walk_statement_nodes(&body(checked, function).statements, &mut |node| {
+        let Node::Expression(Expr {
+            kind:
+                ExprKind::Call {
+                    callee:
+                        Callee::Candidate {
+                            module,
+                            declaration,
+                            generics,
+                            ..
+                        },
+                    ..
+                },
+            ..
+        }) = node
+        else {
+            return;
+        };
+        if checked.program.modules[*module].declarations[*declaration].name == candidate {
+            found.extend(generics.iter().map(ToString::to_string));
+        }
     });
     found
 }
@@ -96,6 +124,55 @@ const fn fn_configured(a: list<i64, 2>) -> i64 => fn_cfg{cfg: a}()",
     ] {
         assert_eq!(selected(&checked, function), [candidate], "{function}");
     }
+}
+
+/// GEN-5, FN-1, TYPE-10: a temporal candidate's construction-time `const`
+/// parameter takes a fixed list at an unsized `list<T>`, both as the whole
+/// result and inside arithmetic. The issue's unsized, sized and value
+/// candidate controls select too, with the expected generic arguments.
+#[test]
+fn a_temporal_candidate_takes_a_construction_time_fixed_list() {
+    let checked = module(
+        "operator choose<T>(const v: list<T>) -> i64
+impl fn choose<T>(const v: list<T>) -> i64 { yield 0us: 10 }
+operator sized<T, N>(const v: list<T, N>) -> i64
+impl fn sized<T, N>(const v: list<T, N>) -> i64 { yield 0us: 20 }
+operator value<T>(const v: list<T>) -> i64
+impl const fn value<T>(const v: list<T>) -> i64 => 1
+fn fixed(const v: list<i64, 2>) -> i64 => choose(v)
+fn arithmetic(const v: list<i64, 2>) -> i64 => choose(v) + 1
+fn unsized(const v: list<i64>) -> i64 => choose(v)
+fn fixed_sized(const v: list<i64, 2>) -> i64 => sized(v)
+fn value_fixed(const v: list<i64, 2>) -> i64 => value(v)",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(selected(&checked, "fixed"), ["choose(list<T>)"]);
+    assert_eq!(resolved_generics(&checked, "fixed", "choose"), ["i64"]);
+    assert_eq!(resolved_generics(&checked, "arithmetic", "choose"), ["i64"]);
+    assert_eq!(selected(&checked, "unsized"), ["choose(list<T>)"]);
+    assert_eq!(selected(&checked, "fixed_sized"), ["sized(list<T, N>)"]);
+    assert_eq!(
+        resolved_generics(&checked, "fixed_sized", "sized"),
+        ["i64", "2"]
+    );
+    assert_eq!(selected(&checked, "value_fixed"), ["value(list<T>)"]);
+}
+
+/// GEN-5, TYPE-10: an omitted size does not bind the size variable of a
+/// temporal candidate's `list<T, N>` parameter (hgl_spec#302).
+#[test]
+fn a_temporal_sized_candidate_still_rejects_an_unsized_list() {
+    let checked = module(
+        "operator sized<T, N>(const v: list<T, N>) -> i64
+impl fn sized<T, N>(const v: list<T, N>) -> i64 { yield 0us: 20 }
+fn unsized(const v: list<i64>) -> i64 => sized(v)",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:42 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-5, GEN-12, TYPE-10: where a candidate over `list<T, N>` and one

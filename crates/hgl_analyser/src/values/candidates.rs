@@ -1709,9 +1709,12 @@ impl<'a> Typer<'a> {
                 }
                 let value = if matches!(input.kind, ExprKind::StaticCallable(_)) {
                     input
-                } else if value_candidate && fixed_list_for_unsized(ty, &input.ty) {
-                    // TYPE-10: the argument keeps its fixed-list type;
-                    // lowering takes its entries.
+                } else if (value_candidate || self.category(&input) == hir::ValueCategory::Value)
+                    && fixed_list_for_unsized(ty, &input.ty)
+                {
+                    // TYPE-10: a value candidate, or a temporal candidate
+                    // given a construction-time value, keeps the argument's
+                    // fixed-list type; lowering takes its entries.
                     input
                 } else {
                     self.fit(input, ty, &place)
@@ -2214,11 +2217,12 @@ impl<'a> Typer<'a> {
                     && self.fits_argument_place(given, ty, widening)
             }
             _ => {
-                // TYPE-10: an unsized `list<T>` parameter of a value candidate
-                // accepts a fixed-size list of the same element type. Generic
+                // TYPE-10: an unsized `list<T>` parameter accepts a fixed-size
+                // list of the same element type in a value candidate, or in a
+                // temporal candidate given a construction-time value. Generic
                 // value parameters (`Place::Generic`) keep exact size identity.
                 self.admits(ty, given.ty())
-                    || value_candidate
+                    || (value_candidate || self.category(&given.value) == hir::ValueCategory::Value)
                         && place.parameter().is_some()
                         && fixed_list_for_unsized(ty, given.ty())
                     || converting
