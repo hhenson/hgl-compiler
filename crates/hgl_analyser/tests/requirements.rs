@@ -2977,6 +2977,56 @@ fn a_conversion_formatted_selects_as_the_named_call() {
     }
 }
 
+/// GEN-10 and GEN-16: a requirement that comes back to itself through
+/// `field_types` holds there, and what answers a generic call's
+/// requirement is the candidate a direct call selects. `spin(Row)`
+/// requires `spin(Row)` under `each F in field_types(Row)`: the call and
+/// `via`'s requirement both take the `Row` candidate, not `base`.
+#[test]
+fn a_field_cycle_answers_as_the_direct_call_selects() {
+    let checked = module(concat!(
+        "struct Row { item: i64 }\n",
+        "operator spin<T>(x: T) -> str\n",
+        "impl const fn spin<T>(x: T) -> str => \"base\"\n",
+        "impl const fn spin(x: Row) -> str\n",
+        "    requires each F in field_types(Row) { spin(Row) -> str } => \"row\"\n",
+        "const fn via<T>(x: T) -> str requires spin(T) -> str => spin(x)\n",
+        "const fn directly() -> str => spin(Row(item: 2))\n",
+        "const fn forwarded() -> str => via(Row(item: 2))\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked.program.module("m").expect("module m exists");
+    let row = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.syntax.text().to_string().contains("\"row\""))
+        .expect("the Row candidate is declared");
+    let mut direct = Vec::new();
+    let mut answered = Vec::new();
+    for (name, found) in [("directly", &mut direct), ("forwarded", &mut answered)] {
+        hgl_analyser::hir::walk_statements(&body(&checked, name).statements, &mut |value| {
+            match &value.kind {
+                ExprKind::Call {
+                    callee: Callee::Candidate { declaration, .. },
+                    ..
+                } => found.push(*declaration),
+                ExprKind::Call {
+                    callee: Callee::Function { requirements, .. },
+                    ..
+                } => {
+                    for answer in requirements {
+                        if let Answer::Candidate { declaration, .. } = answer {
+                            found.push(*declaration);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+    assert_eq!((direct, answered), (vec![row], vec![row]));
+}
+
 /// GEN-13: a requirement whose types grow at each step, `text(T)`
 /// requiring `text(list<T>)`, is followed to the analyser's bound and
 /// no further. Whatever is left unjudged for it reports the bound, and

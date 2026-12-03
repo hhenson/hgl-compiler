@@ -1956,52 +1956,79 @@ impl<'a> Typer<'a> {
                 let Some((operator, operands, result)) = read else {
                     return hir::Answer::Unread;
                 };
-                match self.answered(operator, (file, operands), result.as_ref(), true) {
-                    Some(Answered::Stated(index)) => hir::Answer::Stated(index),
-                    Some(Answered::Selected {
-                        module,
-                        declaration,
-                        generics,
-                        type_packs,
-                        tested,
-                    }) => {
-                        // The candidate's own requirements are answered
-                        // with this one under test, as they were tested
-                        // when it was selected: one that comes back to it,
-                        // or goes past [`REQUIRING`], is not answered.
-                        let pushed = tested.map(|tested| self.under_test.push(*tested)).is_some();
-                        let requirements = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
-                            self.answers(module, declaration, &generics)
-                        });
-                        if pushed {
-                            self.under_test.pop();
-                        }
-                        hir::Answer::Candidate {
-                            operator: (operator.module, operator.declaration),
-                            module,
-                            declaration,
-                            generics,
-                            type_packs,
-                            requirements,
-                        }
-                    }
-                    Some(Answered::Unmet) if report_unmet => {
-                        for &(_, at) in uses.iter().filter(|(used, _)| *used == index) {
-                            if !unmet_reported(self.diagnostics, at) {
-                                self.diagnostics.emit(unmet(
-                                    program,
-                                    (module, declaration),
-                                    at,
-                                    &condition,
-                                ));
-                            }
-                        }
-                        hir::Answer::Unread
-                    }
-                    Some(Answered::Unmet) | None => hir::Answer::Unread,
+                // GEN-10: answered with the steps it was tested with. One
+                // that holds by coming back through `field_types` has no
+                // answer of its own to give.
+                let (testing, holds) =
+                    self.requirement_step(operator, &operands, result.as_ref(), &calls[index]);
+                if holds {
+                    return hir::Answer::Unread;
                 }
+                self.requirements_testing.push(testing);
+                let answer = self.answer(
+                    (module, declaration),
+                    (index, operator),
+                    (file, operands),
+                    result.as_ref(),
+                    (report_unmet, uses, &condition),
+                );
+                self.requirements_testing.pop();
+                answer
             })
             .collect()
+    }
+
+    /// What answers one requirement of `declared`, at `index` among its
+    /// calls ([`Typer::answers_for_default`]).
+    fn answer(
+        &mut self,
+        (module, declaration): (usize, usize),
+        (index, operator): (usize, OperatorRef),
+        (file, operands): (FileId, Vec<(SyntaxNode, Type)>),
+        result: Option<&Type>,
+        (report_unmet, uses, condition): (bool, &[(usize, Location)], &SyntaxNode),
+    ) -> hir::Answer {
+        let program = self.program;
+        match self.answered(operator, (file, operands), result, true) {
+            Some(Answered::Stated(index)) => hir::Answer::Stated(index),
+            Some(Answered::Selected {
+                module,
+                declaration,
+                generics,
+                type_packs,
+                tested,
+            }) => {
+                // The candidate's own requirements are answered
+                // with this one under test, as they were tested
+                // when it was selected: one that comes back to it,
+                // or goes past [`REQUIRING`], is not answered.
+                let pushed = tested.map(|tested| self.under_test.push(*tested)).is_some();
+                let requirements = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
+                    self.answers(module, declaration, &generics)
+                });
+                if pushed {
+                    self.under_test.pop();
+                }
+                hir::Answer::Candidate {
+                    operator: (operator.module, operator.declaration),
+                    module,
+                    declaration,
+                    generics,
+                    type_packs,
+                    requirements,
+                }
+            }
+            Some(Answered::Unmet) if report_unmet => {
+                for &(_, at) in uses.iter().filter(|(used, _)| *used == index) {
+                    if !unmet_reported(self.diagnostics, at) {
+                        self.diagnostics
+                            .emit(unmet(program, (module, declaration), at, condition));
+                    }
+                }
+                hir::Answer::Unread
+            }
+            Some(Answered::Unmet) | None => hir::Answer::Unread,
+        }
     }
 
     /// Whether `operator` is callable with values of the types
@@ -2032,9 +2059,32 @@ impl<'a> Typer<'a> {
         result: Option<&Type>,
         site: &SyntaxNode,
     ) -> Option<bool> {
+        let (testing, holds) = self.requirement_step(operator, &supplied.1, result, site);
+        if holds {
+            return Some(true);
+        }
+        self.requirements_testing.push(testing);
+        let answered = self.answered(operator, supplied, result, true);
+        self.requirements_testing.pop();
+        answered.map(|answered| !matches!(answered, Answered::Unmet))
+    }
+
+    /// The step a requirement at `site` adds to those being tested, and
+    /// whether it holds there without a test: GEN-10, one that comes back
+    /// to a requirement still being tested through `field_types`, with
+    /// no `!` on the way. Answering a call's requirements takes the same
+    /// steps as testing them did, so a candidate tested to hold is the
+    /// one answered (#1073).
+    fn requirement_step(
+        &self,
+        operator: OperatorRef,
+        operands: &[(SyntaxNode, Type)],
+        result: Option<&Type>,
+        site: &SyntaxNode,
+    ) -> (Testing, bool) {
         let testing = Testing {
             operator,
-            operands: supplied.1.iter().map(|(_, ty)| ty.clone()).collect(),
+            operands: operands.iter().map(|(_, ty)| ty.clone()).collect(),
             result: result.cloned(),
             through_fields: site.ancestors().any(|node| over_fields(&node)),
             negated: site
@@ -2042,26 +2092,21 @@ impl<'a> Typer<'a> {
                 .take_while(|node| node.kind() != SyntaxKind::RequiresClause)
                 .any(|node| node.kind() == SyntaxKind::ConstraintNot),
         };
-        if let Some(earlier) = self
+        let holds = self
             .requirements_testing
             .iter()
             .rposition(|earlier| earlier.same_requirement(&testing))
-        {
-            // The steps from the earlier test to this one, this one's
-            // included, are the cycle.
-            let cycle = || {
-                self.requirements_testing[earlier + 1..]
-                    .iter()
-                    .chain([&testing])
-            };
-            if cycle().any(|step| step.through_fields) && !cycle().any(|step| step.negated) {
-                return Some(true);
-            }
-        }
-        self.requirements_testing.push(testing);
-        let answered = self.answered(operator, supplied, result, true);
-        self.requirements_testing.pop();
-        answered.map(|answered| !matches!(answered, Answered::Unmet))
+            .is_some_and(|earlier| {
+                // The steps from the earlier test to this one, this
+                // one's included, are the cycle.
+                let cycle = || {
+                    self.requirements_testing[earlier + 1..]
+                        .iter()
+                        .chain([&testing])
+                };
+                cycle().any(|step| step.through_fields) && !cycle().any(|step| step.negated)
+            });
+        (testing, holds)
     }
 
     /// The report of a call at `at` that is left unjudged because a

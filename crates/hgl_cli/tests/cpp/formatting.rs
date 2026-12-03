@@ -1005,3 +1005,37 @@ test alike {
         "{stdout}"
     );
 }
+
+/// GEN-10 and GEN-16 (#1073): a requirement that comes back to itself
+/// through `field_types` holds, and a generic call's requirement is
+/// answered by the candidate a direct call selects: both give "row".
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn field_cycle_dispatch_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("field-cycle-dispatch");
+    let file = write(
+        &root,
+        "spin.hgl",
+        r#"module demo.spin
+struct Row { item: i64 }
+operator spin<T>(x: T) -> str
+impl const fn spin<T>(x: T) -> str => "base"
+impl const fn spin(x: Row) -> str requires each F in field_types(Row) { spin(Row) -> str } => "row"
+const fn via<T>(x: T) -> str requires spin(T) -> str => spin(x)
+test directly { assert spin(Row(item: 2)) == "row" }
+test forwarded { assert via(Row(item: 2)) == "row" }
+"#,
+    );
+    let report = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&report.stdout);
+    assert!(report.status.success(), "{stdout}{}", text(&report.stderr));
+    for test in ["directly", "forwarded"] {
+        assert!(
+            stdout.contains(&format!("passed   executable  demo.spin::{test}")),
+            "{stdout}"
+        );
+    }
+}
