@@ -749,7 +749,6 @@ impl<'a> Typer<'a> {
                         &generics,
                         &mut type_packs,
                         (given, &bound),
-                        widening,
                     );
                     let types = PackTypes::new(&signature.generics, &type_packs);
                     let map: Vec<_> = signature
@@ -960,9 +959,10 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         type_packs: &mut [hir::TypePackArgument],
         (given, bound): (&[Given], &[Place]),
-        widening: bool,
     ) -> Option<(Location, Vec<Type>)> {
-        let literal = |argument: &Given| argument.by_place && argument.explicit.is_none();
+        let literal = |argument: &Given| {
+            argument.explicit.is_none() && (argument.by_place || is_integer_written(&argument.node))
+        };
         if !given.iter().any(literal) {
             return None;
         }
@@ -1023,7 +1023,6 @@ impl<'a> Typer<'a> {
             literals: &literals,
             given,
             own_readings: &own_readings,
-            widening,
         };
         // An unread literal has no type: a set that names it is unknown.
         for literal in &literals {
@@ -1242,13 +1241,36 @@ impl<'a> Typer<'a> {
             let fits = match found.fits.get(&(index, format!("{choice:?}"))) {
                 Some(&fits) => fits,
                 None => {
-                    let fits = self.fits_argument_place(argument, choice, search.widening);
+                    // EXPR-5: recognize a widened reading here. Final
+                    // admission still rejects it in the non-widening pass,
+                    // so a candidate that takes the integer as i64 wins.
+                    let fits = self.fits_argument_place(argument, choice, true);
                     found.fits.insert((index, format!("{choice:?}")), fits);
                     fits
                 }
             };
             if fits {
                 fitting.push(choice.clone());
+            }
+        }
+        if fitting.len() > 1 && empty_collection(&argument.node) {
+            // MAP-2, EXPR-9: with no entry to establish a split, an empty
+            // collection takes its callback parameter's type. Another pack
+            // reading remains possible only when no one reflected parameter
+            // type identifies it.
+            let literal = &search.literals[index];
+            let key = &type_packs[literal.slot].keys[literal.entry];
+            let direct: Vec<_> = type_packs
+                .iter()
+                .filter(|pack| pack.reflected.is_some())
+                .filter_map(|pack| {
+                    let entry = pack.keys.iter().position(|candidate| candidate == key)?;
+                    let ty = &pack.types[entry];
+                    fitting.contains(ty).then_some(ty)
+                })
+                .collect();
+            if let [parameter] = direct.as_slice() {
+                fitting.retain(|ty| ty == *parameter);
             }
         }
         if stated.iter().any(|(_, waits)| *waits) {
@@ -3603,7 +3625,6 @@ struct PackLiteralSearch<'s> {
     given: &'s [Given],
     /// Each literal's own reading, a list, in the order of `literals`.
     own_readings: &'s [Type],
-    widening: bool,
 }
 
 /// The known types each set that holds of a literal's key states for
@@ -3669,6 +3690,15 @@ fn stated_member_types(
         stated.push((known, waits));
     }
     Some(stated)
+}
+
+/// Whether a collection literal has no entry that could establish its type.
+fn empty_collection(node: &SyntaxNode) -> bool {
+    let node = ungrouped(node.clone());
+    matches!(
+        node.kind(),
+        SyntaxKind::SequenceExpr | SyntaxKind::SetExpr | SyntaxKind::KeyedExpr
+    ) && node.children().next().is_none()
 }
 
 /// Whether a literal written as `node` may be a value of a type of the
@@ -4660,20 +4690,18 @@ fn candidate_bindings(
             .zip(bound)
             .filter_map(|(given, place)| (place.parameter() == Some(index)).then_some(given));
         if let Some(generic) = type_pack(parameter, generics) {
-            let entries: Vec<_> = arguments
-                .enumerate()
-                .map(|(position, given)| {
-                    let key = given
-                        .key
-                        .name()
-                        .map_or(hir::PackKey::Position(position), |name| {
-                            hir::PackKey::Name(name.to_string())
-                        });
-                    (key, given.ty().clone())
-                })
-                .collect();
-            if !entries.iter().all(|(_, ty)| whole(ty)) {
-                return None;
+            let mut entries = Vec::new();
+            for (position, given) in arguments.enumerate() {
+                if !whole(given.ty()) && !given.by_place {
+                    return None;
+                }
+                let key = given
+                    .key
+                    .name()
+                    .map_or(hir::PackKey::Position(position), |name| {
+                        hir::PackKey::Name(name.to_string())
+                    });
+                entries.push((key, given.ty().clone()));
             }
             found[generic] = Some(Argument::Type(Type::Unknown));
             type_packs.push(hir::TypePackArgument::keyed(generic, entries));

@@ -6,8 +6,11 @@ mod common;
 use common::check;
 
 const CALLBACKS: &str = r#"module m
+fn add_list(member: i64, catalog: list<i64>) -> i64 => member + 1
 fn add_bonus(member: i64, catalog: dict<str, i64>) -> i64 => member + 1
 fn add_two(member: i64, bonus: i64) -> i64 => member + bonus
+fn scaled(member: f64, factor: f64) -> f64 => member * factor
+fn rated(member: f64, rates: dict<str, f64>) -> f64 => member
 "#;
 
 fn accepts(body: &str) {
@@ -21,6 +24,41 @@ fn rejects(body: &str, code: &str) {
         checked.findings.iter().any(|finding| finding.code == code),
         "{}",
         checked.report
+    );
+}
+
+#[test]
+fn empty_and_integer_literals_take_their_admitted_parameter_types() {
+    // MAP-2 gives each pack argument its callback parameter's type. EXPR-9
+    // types empty collections from that place, and EXPR-5 widens integer
+    // literals to an expected f64. Typed bindings are the controls.
+    accepts(
+        r#"fn empty_list(items: dict<str, i64>) -> dict<str, i64> => map(add_list, items, [])
+fn empty_dict(items: dict<str, i64>) -> dict<str, i64> => map(add_bonus, items, {:})
+fn scalar_widened(items: dict<str, f64>) -> dict<str, f64> => map(scaled, items, 2)
+fn whole_widened(items: dict<str, f64>) -> dict<str, f64> => map(rated, items, ["a": 2])
+fn split_widened(factor: f64) -> dict<str, f64> => map(scaled, ["a": 1, "b": 2], factor)
+fn typed_empty_list(items: dict<str, i64>) -> dict<str, i64> {
+    let catalog: list<i64> = []
+    return map(add_list, items, catalog)
+}
+fn typed_empty_dict(items: dict<str, i64>) -> dict<str, i64> {
+    let catalog: dict<str, i64> = {:}
+    return map(add_bonus, items, catalog)
+}
+fn typed_scalar(items: dict<str, f64>) -> dict<str, f64> {
+    let factor: f64 = 2
+    return map(scaled, items, factor)
+}
+fn typed_whole(items: dict<str, f64>) -> dict<str, f64> {
+    let rates: dict<str, f64> = ["a": 2]
+    return map(rated, items, rates)
+}
+fn typed_split(factor: f64) -> dict<str, f64> {
+    let items: dict<str, f64> = ["a": 1, "b": 2]
+    return map(scaled, items, factor)
+}
+"#,
     );
 }
 
