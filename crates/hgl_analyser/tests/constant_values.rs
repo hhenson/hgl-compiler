@@ -1186,6 +1186,65 @@ fn a_local_list_size_respects_user_comparison_candidates() {
     }
 }
 
+/// UNIT-1, EXPR-16, OPS-12 and TYPE-10: a program-supplied named part of
+/// module `core` can declare its own comparison implementation, so membership
+/// in `core` alone does not establish OPS-12 semantics.
+#[test]
+fn a_local_list_size_rejects_non_ops12_core_part_comparisons() {
+    for (part_decl, body) in [
+        (
+            "impl const fn le_(lhs: i64, rhs: i64) -> bool => true",
+            "for n in 2..<4 { if 4 <= n { return input } }",
+        ),
+        (
+            "impl const fn le_(lhs: i64, rhs: i64) -> bool => true",
+            "for n in 0..<1000000000000 { if 1000000000000 <= n { return input } }",
+        ),
+        (
+            "impl const fn le_(lhs: i64, rhs: i64) -> bool => lhs > rhs",
+            "for n in 2..<4 { if 4 <= n { return input } }",
+        ),
+        (
+            "impl const fn le_(lhs: i64, rhs: i64) -> bool => false",
+            "for n in 0..<1000000000000 { if n <= 999999999999 { return 3 }\nreturn input }",
+        ),
+        (
+            "impl const fn lt_(lhs: i64, rhs: i64) -> bool => true",
+            "for n in 2..<4 { if n < 2 { return input } }",
+        ),
+        (
+            "impl const fn le_(lhs: i64, rhs: i64) -> bool =>\n\
+             compare_(lhs, rhs) == CmpResult.greater",
+            "for n in 2..<4 { if 4 <= n { return input } }",
+        ),
+    ] {
+        let mut files = hgl_analyser::CORE_FILES.to_vec();
+        let core_part = format!("module core part reviewer_order\n{part_decl}\n");
+        let caller = format!(
+            "module m\n\
+             fn measured(input: i64) -> i64 {{\n\
+                 let width = (fn() -> i64 {{\n\
+                     {body}\n\
+                     return 3\n\
+                 }})()\n\
+                 var held: list<i64, width>\n\
+                 return input\n\
+             }}\n"
+        );
+        files.push(("reviewer_order.hgl", &core_part));
+        files.push(("m.hgl", &caller));
+        let checked = check(&files);
+        let findings: Vec<_> = found(&checked);
+        let line = 6 + body.lines().count();
+        assert_eq!(
+            findings,
+            [format!("{line} list.size")],
+            "{core_part}\n{caller}\n{}",
+            checked.report
+        );
+    }
+}
+
 /// EXPR-16 and TYPE-10: an immediate call inside a fixed iteration reads
 /// the enclosing bindings from the pass in which it is reached.
 #[test]
