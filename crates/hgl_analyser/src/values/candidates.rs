@@ -4167,8 +4167,12 @@ fn same_parameter_types(left: &Chosen, right: &Chosen) -> bool {
     /// (GEN-10). A pack the call did not instantiate keeps its declared
     /// type, which another candidate's variable never equals.
     fn taken(chosen: &Chosen, parameter: &Parameter) -> (Option<Pack>, Vec<Type>) {
-        let instantiated = type_pack(parameter, &chosen.taken.generics)
-            .and_then(|generic| chosen.type_packs.iter().find(|pack| pack.parameter == generic));
+        let instantiated = type_pack(parameter, &chosen.taken.generics).and_then(|generic| {
+            chosen
+                .type_packs
+                .iter()
+                .find(|pack| pack.parameter == generic)
+        });
         let types = match instantiated {
             Some(pack) => pack.types.clone(),
             None => vec![parameter.ty.clone()],
