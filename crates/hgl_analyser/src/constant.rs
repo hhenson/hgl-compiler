@@ -221,6 +221,21 @@ impl Typed {
         self.failed
     }
 
+    /// True when an unevaluated or symbolic operator expression whose
+    /// constant-pass type differs from `expected` should be resolved by
+    /// operator selection in `expected` context.
+    pub(crate) fn defers_to_expected_operator(&self, expected: Option<&Type>) -> bool {
+        expected.is_some_and(|exp| {
+            self.ty.as_ref() != Some(exp)
+                && matches!(
+                    self.value,
+                    ConstantValue::Unevaluated
+                        | ConstantValue::Binary(..)
+                        | ConstantValue::Unary(..)
+                )
+        })
+    }
+
     /// A constant that already has the type of its declaring place.
     pub(crate) fn of(value: ConstantValue, ty: Option<Type>) -> Typed {
         Typed {
@@ -2020,8 +2035,18 @@ fn binary_type(
             _,
             _,
         ) => Scalar::Bool,
-        // NUM-1: "Unconfigured mixed i64/f64 and f64 arithmetic returns
-        // f64".
+        // NUM-1: "For i64 operands, `+`, `-`, `*`, `//`, and `%` return
+        // i64"; for f64, f64; "Unconfigured mixed i64/f64 and f64
+        // arithmetic returns f64".
+        (
+            BinaryOperator::Add
+            | BinaryOperator::Subtract
+            | BinaryOperator::Multiply
+            | BinaryOperator::FloorDivide
+            | BinaryOperator::Modulo,
+            Some(Scalar::I64),
+            Some(Scalar::I64),
+        ) => Scalar::I64,
         (
             BinaryOperator::Add
             | BinaryOperator::Subtract
@@ -2042,20 +2067,75 @@ fn binary_type(
         ) => Scalar::F64,
         // NUM-3: "Division whose numeric result is f64"; a duration by
         // a duration is an `f64` too (OPS-1).
-        (BinaryOperator::Divide, Some(Scalar::I64 | Scalar::F64), _)
+        (
+            BinaryOperator::Divide,
+            Some(Scalar::I64 | Scalar::F64),
+            Some(Scalar::I64 | Scalar::F64),
+        )
         | (BinaryOperator::Divide, Some(Scalar::Duration), Some(Scalar::Duration)) => Scalar::F64,
+        // OPS-1: duration, instant, and string arithmetic.
+        (
+            BinaryOperator::Add | BinaryOperator::Subtract,
+            Some(Scalar::Duration),
+            Some(Scalar::Duration),
+        )
+        | (
+            BinaryOperator::Multiply | BinaryOperator::Divide,
+            Some(Scalar::Duration),
+            Some(Scalar::I64 | Scalar::F64),
+        )
+        | (BinaryOperator::Multiply, Some(Scalar::I64 | Scalar::F64), Some(Scalar::Duration))
+        | (BinaryOperator::Modulo, Some(Scalar::Duration), Some(Scalar::Duration)) => {
+            Scalar::Duration
+        }
         // OPS-1: "`//` | `duration` by `duration` | `i64`".
         (BinaryOperator::FloorDivide, Some(Scalar::Duration), Some(Scalar::Duration)) => {
             Scalar::I64
         }
         (
-            BinaryOperator::Multiply,
-            Some(Scalar::I64),
-            Some(other @ (Scalar::Duration | Scalar::Tenor)),
-        ) => other,
+            BinaryOperator::Add,
+            Some(instant @ (Scalar::Datetime | Scalar::CivilDatetime | Scalar::ZonedDatetime)),
+            Some(Scalar::Duration),
+        )
+        | (
+            BinaryOperator::Add,
+            Some(Scalar::Duration),
+            Some(instant @ (Scalar::Datetime | Scalar::CivilDatetime | Scalar::ZonedDatetime)),
+        )
+        | (
+            BinaryOperator::Subtract,
+            Some(instant @ (Scalar::Datetime | Scalar::CivilDatetime | Scalar::ZonedDatetime)),
+            Some(Scalar::Duration),
+        ) => instant,
+        (BinaryOperator::Add, Some(Scalar::Date), Some(Scalar::Duration | Scalar::Time))
+        | (BinaryOperator::Add, Some(Scalar::Duration | Scalar::Time), Some(Scalar::Date))
+        | (BinaryOperator::Subtract, Some(Scalar::Date), Some(Scalar::Duration)) => {
+            Scalar::CivilDatetime
+        }
+        // TEN-1: `date + tenor` and `date - tenor` yield `date`.
+        (
+            BinaryOperator::Add | BinaryOperator::Subtract,
+            Some(Scalar::Date),
+            Some(Scalar::Tenor),
+        ) => Scalar::Date,
+        (BinaryOperator::Subtract, Some(Scalar::Datetime), Some(Scalar::Datetime))
+        | (BinaryOperator::Subtract, Some(Scalar::Date), Some(Scalar::Date))
+        | (BinaryOperator::Subtract, Some(Scalar::CivilDatetime), Some(Scalar::CivilDatetime)) => {
+            Scalar::Duration
+        }
+        (BinaryOperator::Add, Some(Scalar::Str), Some(Scalar::Str))
+        | (BinaryOperator::Multiply, Some(Scalar::Str), Some(Scalar::I64))
+        | (BinaryOperator::Multiply, Some(Scalar::I64), Some(Scalar::Str)) => Scalar::Str,
+        // TEN-2: tenor addition, subtraction, and integer scaling.
+        (
+            BinaryOperator::Add | BinaryOperator::Subtract,
+            Some(Scalar::Tenor),
+            Some(Scalar::Tenor),
+        )
+        | (BinaryOperator::Multiply, Some(Scalar::Tenor), Some(Scalar::I64))
+        | (BinaryOperator::Multiply, Some(Scalar::I64), Some(Scalar::Tenor)) => Scalar::Tenor,
         // `<=>` gives a `CmpResult` (OPS-3), which is not worked out.
-        (BinaryOperator::Compare, _, _) => return None,
-        (_, Some(left), _) => left,
+        // Any other pairing has no constant result type here.
         _ => return None,
     };
     Some(Type::Scalar(result))
