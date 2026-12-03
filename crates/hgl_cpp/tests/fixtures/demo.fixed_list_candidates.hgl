@@ -166,9 +166,9 @@ impl fn temporal_source<T>(const values: list<T>) -> T {
 operator temporal_graph<T>(const values: list<T>) -> T
 impl fn temporal_graph<T>(const values: list<T>) -> T => values[0]
 
-operator temporal_node<T>(const values: list<T>) -> T
-impl fn temporal_node<T>(const values: list<T>) -> T {
-    when { return values[0] }
+operator temporal_node<T>(trigger: bool, const values: list<T>) -> T
+impl fn temporal_node<T>(trigger: bool, const values: list<T>) -> T {
+    when modified(trigger) { return values[0] }
 }
 
 operator temporal_config{const offset: i64}(const values: list<i64>) -> i64
@@ -179,7 +179,8 @@ impl fn temporal_config{const offset: i64}(const values: list<i64>) -> i64 {
 fn direct_source(const values: list<i64, 2>) -> i64 => temporal_source(values)
 fn arithmetic_source(const values: list<i64, 2>) -> i64 => temporal_source(values) + 1
 fn direct_graph(const values: list<i64, 2>) -> i64 => temporal_graph(values)
-fn direct_node(const values: list<i64, 2>) -> i64 => temporal_node(values)
+fn direct_node(trigger: bool, const values: list<i64, 2>) -> i64 =>
+    temporal_node(trigger, values)
 fn direct_config(const values: list<i64, 2>) -> i64 => temporal_config{offset: 5}(values)
 fn forwarded_graph(const values: list<i64, 2>) -> i64 => capture(temporal_graph, values).value
 
@@ -187,7 +188,7 @@ test temporal_const_candidates_take_fixed_lists {
     assert eval direct_source(values: [3, 4]) == [3]
     assert eval arithmetic_source(values: [3, 4]) == [4]
     assert eval direct_graph(values: [5, 6]) == [5]
-    assert eval direct_node(values: [7, 8]) == [7]
+    assert eval direct_node(trigger: [true], values: [7, 8]) == [7]
     assert eval direct_config(values: [9, 10]) == [14]
 }
 
