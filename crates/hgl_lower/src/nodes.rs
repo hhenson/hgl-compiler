@@ -5,7 +5,7 @@
 //! lowering: a transpiler writes each handler's guards and each
 //! designation with these (TIME-3, TIME-4, TIME-9, FN-16).
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Header, Local, Stmt};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Header, Local, Stmt, Value};
 use hgl_analyser::{LocalKind, NamedKind, Signature, Type};
 use hgl_diagnostics::Location;
 
@@ -214,25 +214,33 @@ pub fn designates(value: &Expr) -> bool {
 }
 
 /// How a node designates a temporal input (FN-16: "A parameter that is
-/// not `ref` may be designated too"): whole, by a position of a fixed list,
-/// by a dictionary key, or by a struct field path.
+/// not `ref` may be designated too", "a temporal input of the node, ref or
+/// not, or a child of one"): whole, by a position of a fixed list, by a
+/// position of a growing list, by a dictionary key, or by a struct field or
+/// tuple position path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Designated {
     /// `return value`
     Whole,
     /// `return items[idx]`, of a `list<T, N>`.
     Position,
+    /// `return items[idx]`, of a growing `list<T>`: the index is read when
+    /// the `return` runs, and the list's positions are not all known when
+    /// the node is wired.
+    Element,
     /// `return dictionary[key]`.
     Key,
-    /// `return pair.left` or `return outer.inner.left`, of an ordinary struct
-    /// input (field indices from outermost to innermost).
+    /// `return pair.left`, `return outer.inner.left` or `return pair[1]`,
+    /// of a struct or tuple input (member indices from outermost to
+    /// innermost).
     Field(Vec<usize>),
 }
 
 /// What `value`, a designation (`designates`), designates of a temporal
 /// input of the node whose locals are `locals` and whose signature is
-/// `signature`: the input, and how. `None` for a child of a `ref`
-/// parameter, and for a child of another shape.
+/// `signature`: the input, and how. The input of a child may be a `ref`
+/// parameter, whose connection the node is given again and the child
+/// followed through (FN-16). `None` for a child of another shape.
 pub fn designated(
     locals: &[Local],
     signature: Option<&Signature>,
@@ -245,50 +253,67 @@ pub fn designated(
         ExprKind::ChildEndpointOf(child) => match &child.kind {
             ExprKind::Index { base, .. } => match (&base.kind, &base.ty) {
                 (ExprKind::Local(local), Type::List { size, .. })
-                    if fixed_list_size(size.as_ref()).is_some()
-                        && is_input(locals, signature, *local)
-                        && !is_reference(locals, signature, *local) =>
+                    if is_input(locals, signature, *local) =>
                 {
-                    Some((*local, Designated::Position))
+                    Some((
+                        *local,
+                        if fixed_list_size(size.as_ref()).is_some() {
+                            Designated::Position
+                        } else {
+                            Designated::Element
+                        },
+                    ))
                 }
                 (ExprKind::Local(local), Type::Dict { .. })
-                    if is_input(locals, signature, *local)
-                        && !is_reference(locals, signature, *local) =>
+                    if is_input(locals, signature, *local) =>
                 {
                     Some((*local, Designated::Key))
                 }
-                _ => None,
+                _ => member_path(locals, signature, child),
             },
-            ExprKind::Field { .. } => {
-                let mut path = Vec::new();
-                let mut current = child.as_ref();
-                while let ExprKind::Field { base, member } = &current.kind {
-                    if !matches!(
-                        base.ty,
-                        Type::Named {
-                            kind: NamedKind::Struct,
-                            ..
-                        }
-                    ) {
-                        return None;
-                    }
-                    path.push(*member);
-                    current = base.as_ref();
-                }
-                match current.kind {
-                    ExprKind::Local(local)
-                        if !path.is_empty()
-                            && is_input(locals, signature, local)
-                            && !is_reference(locals, signature, local) =>
-                    {
-                        path.reverse();
-                        Some((local, Designated::Field(path)))
-                    }
-                    _ => None,
-                }
-            }
+            ExprKind::Field { .. } => member_path(locals, signature, child),
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// The input and the path of struct fields and tuple positions, outermost
+/// first, that `child` names (`pair.left`, `outer.inner.left`, `pair[1]`),
+/// as [`Designated::Field`]. A tuple's position is a literal (FN-3).
+fn member_path(
+    locals: &[Local],
+    signature: Option<&Signature>,
+    child: &Expr,
+) -> Option<(usize, Designated)> {
+    let mut path = Vec::new();
+    let mut current = child;
+    loop {
+        match &current.kind {
+            ExprKind::Field { base, member }
+                if matches!(
+                    base.ty,
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+                ) =>
+            {
+                path.push(*member);
+                current = base;
+            }
+            ExprKind::Index { base, index } if matches!(base.ty, Type::Tuple(_)) => {
+                let ExprKind::Literal(Value::Int(position)) = index.kind else {
+                    return None;
+                };
+                path.push(usize::try_from(position).ok()?);
+                current = base;
+            }
+            ExprKind::Local(local) if !path.is_empty() && is_input(locals, signature, *local) => {
+                path.reverse();
+                return Some((*local, Designated::Field(path)));
+            }
+            _ => return None,
+        }
     }
 }

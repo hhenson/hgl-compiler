@@ -15,17 +15,18 @@
 //! | `-> ref i64`, a `ref` result | hgraph's `REF` output, `::hgraph::Out<::hgraph::REF<...>>`; the wiring function gives it as a connection of T, `.as<::hgraph::TS<...>>()`, to which an ordinary reader is bound as hgraph binds a reader of a `REF` |
 //! | `return low` of a whole `ref` parameter | `out_.set(::hglrt::designation(low));`: what it designates as the `return` runs, which the result keeps until the node writes it again |
 //! | `return price` of an input that is no `ref` parameter | the input is given to the node again, as a `REF` input it is active on (`designated_00_`); the node keeps which it designates in its state (`designates_`), publishes what that `REF` holds, and, where it ticks while the result designates it, publishes it again and runs no handler for that wake |
-//! | `return items[idx]` of a position of a fixed list that is no `ref` parameter | each position given to the node again, `::hglrt::element_port(items, 0)`, as a `REF` input it follows as it follows an input (`designated_01_0_`); the index checked (`::hglrt::designated_position`), and the position it names published (`::hglrt::designation_of`) |
+//! | `return items[idx]` of a position of a fixed list of an ordinary input | each position given to the node again, `::hglrt::element_port(items, 0)`, as a `REF` input it follows as it follows an input (`designated_01_0_`); the index checked (`::hglrt::designated_position`), and the position it names published (`::hglrt::designation_of`) |
 //! | `return book[key]` of an ordinary dictionary input | a structural view of the input and the selected key in node state (`::hglrt::designate_key`); membership and binding changes refresh the designation (FN-16) |
-//! | `return pair.left` of a field of an ordinary struct input | the designated field port, `::hglrt::field_port<0>(pair)`, given as a `REF` input the node follows (`designated_01_f0_`) |
+//! | `return pair.left` of a field of a struct input, or `return pair[1]` of a position of a tuple input | the designated field port, `::hglrt::field_port<0>(pair)`, given as a `REF` input the node follows (`designated_01_f0_`) |
+//! | `return items[idx]` of a position of a growing list | the list given to the node again as an input it is active on (`designated_01_elem_`), the position held in node state (`::hglrt::designate_element`), and the reference of the child there, or the empty reference where the list does not reach it, published again as the list grows or is bound again (`::hglrt::refresh_element_designation`) |
+//! | `return items[idx]`, `pair.left`, `book[key]` of a `ref` parameter | as of an input that is no `ref` parameter: the connection given to the node again, the child followed through it. Returning the whole parameter is the sample above |
 //! | `out = ...` of a `ref` result | as the `return`, and the evaluation goes on |
 //! | `invalidate(out)` of a `ref` result that follows an input | the result follows none, then is invalidated |
 //! | `prices[key]` of a dictionary connection in a graph (EXPR-7), the key a connection or a value | a node of its own, `selected_00_`, written in the graph's struct as a lifted call's is, whose `REF` result designates the entry the key names (`::hglrt::select_entry`, hgraph's own form of an entry by key: the dictionary observed for its membership), given as a connection of the entry |
 //!
-//! Not written yet, and reported: a designation of any other child, of a
-//! `ref` parameter's (`xs[i]`, `pair.left`), of a tuple position, of a growing
-//! list's position; an input designated whole and by a position in one node;
-//! and a `ref` result of a source.
+//! Not written yet, and reported: a designation of any other child; an input
+//! designated whole and by a position in one node; and a `ref` result of a
+//! source.
 
 use hgl_analyser::hir::{Body, EndpointOperation, Expr, ExprKind, Hook, Local, Stmt};
 use hgl_analyser::{ConstantValue, Program, Signature, Type};
@@ -47,6 +48,11 @@ use crate::runtime;
 /// place among those [`followed`] gives, or -1 for none. A name no HGL
 /// name gives (`names`).
 const DESIGNATES: &str = "designates_";
+
+/// The name of the local in `eval` that refreshes the designation the
+/// result follows as `eval` ends (`hglrt::after_eval`). A name no HGL name
+/// gives (`names`).
+const REFRESH: &str = "refresh_";
 
 /// The references' family: the statements of a hook that designate.
 pub(super) struct References;
@@ -177,6 +183,8 @@ struct Place {
 enum Projection {
     Whole,
     Position(i64),
+    /// A position of a growing list, chosen when the `return` runs.
+    Element,
     Key,
     Field(Vec<usize>),
 }
@@ -192,6 +200,7 @@ impl Place {
             Projection::Whole => input,
             Projection::Position(position) => format!("{input}{position}_"),
             Projection::Key => format!("{input}key_"),
+            Projection::Element => format!("{input}elem_"),
             Projection::Field(path) => {
                 let fields: Vec<String> = path.iter().map(usize::to_string).collect();
                 format!("{input}f{}_", fields.join("_"))
@@ -204,8 +213,13 @@ impl Place {
 fn field_path_type(program: &Program, root: &Type, path: &[usize]) -> Option<Type> {
     let mut ty = root.clone();
     for &member in path {
-        let fields = hgl_lower::types::fields_of(program, &ty)?;
-        ty = fields.get(member)?.1.clone();
+        ty = match &ty {
+            Type::Tuple(positions) => positions.get(member)?.clone(),
+            _ => hgl_lower::types::fields_of(program, &ty)?
+                .get(member)?
+                .1
+                .clone(),
+        };
     }
     Some(ty)
 }
@@ -236,10 +250,16 @@ fn followed(signature: &Signature, body: &Body) -> Vec<Place> {
     }
     let mut found: Vec<Place> = Vec::new();
     for (local, how, _) in designations(&body.locals, Some(signature), &body.statements) {
-        if is_reference(&body.locals, Some(signature), local) {
+        // A whole `ref` parameter is sampled, not followed; a child of one is
+        // followed through its connection, given again as an input's is.
+        if how == Designated::Whole && is_reference(&body.locals, Some(signature), local) {
             continue;
         }
         let places: Vec<Place> = match how {
+            Designated::Element => vec![Place {
+                local,
+                projection: Projection::Element,
+            }],
             Designated::Whole => vec![Place {
                 local,
                 projection: Projection::Whole,
@@ -311,12 +331,17 @@ impl Designations {
              {INDENT}{INDENT}::hgraph::Int {DESIGNATES}{{-1}};\n"
         );
         for (place, _) in &self.followed {
-            if place.projection == Projection::Key {
-                let name = place.follower();
-                let lib = runtime::NAMESPACE;
-                state.push_str(&format!(
+            let name = place.follower();
+            let lib = runtime::NAMESPACE;
+            match place.projection {
+                Projection::Key => state.push_str(&format!(
                     "{INDENT}{INDENT}::{lib}::KeyDesignation {name}{{}};\n"
-                ));
+                )),
+                // The position a growing list's follower designates.
+                Projection::Element => {
+                    state.push_str(&format!("{INDENT}{INDENT}::hgraph::Int {name}{{0}};\n"))
+                }
+                _ => {}
             }
         }
         state
@@ -366,14 +391,16 @@ impl Emitter<'_> {
             if *how != Designated::Whole {
                 self.temporal_schema(&body.locals[*local].ty, *at)?;
             }
-            if found.iter().any(|(other, again, _)| {
-                other == local
-                    && matches!(
-                        (how, again),
-                        (Designated::Whole, Designated::Position)
-                            | (Designated::Position, Designated::Whole)
-                    )
-            }) {
+            if !is_reference(&body.locals, Some(signature), *local)
+                && found.iter().any(|(other, again, _)| {
+                    other == local
+                        && matches!(
+                            (how, again),
+                            (Designated::Whole, Designated::Position)
+                                | (Designated::Position, Designated::Whole)
+                        )
+                })
+            {
                 self.unsupported(
                     *at,
                     "an input designated whole and by a position in one node",
@@ -393,6 +420,10 @@ impl Emitter<'_> {
                 (Projection::Position(position), Type::List { element, .. }) => (
                     self.endpoint_schema(element, true, declared.at)?,
                     format!("designated:{}[{position}]", declared.name),
+                ),
+                (Projection::Element, Type::List { .. }) => (
+                    self.temporal_schema(&declared.ty, declared.at)?,
+                    format!("designated:{}[]", declared.name),
                 ),
                 (Projection::Key, Type::Dict { .. }) => (
                     self.temporal_schema(&declared.ty, declared.at)?,
@@ -457,23 +488,35 @@ impl Emitter<'_> {
             "{indent}// FN-16: the input the `ref` result follows, kept in the node's state.\n\
              {indent}::hgraph::Int& {DESIGNATES} = {STATE}.modify().{DESIGNATES};\n\
              {indent}// FN-16: \"Readers follow a later rebinding of that endpoint without\n\
-             {indent}// waking the node for it\".\n"
+             {indent}// waking the node for it\". The refresh runs as `eval` ends, so that\n\
+             {indent}// a handler's designation of this wake is the one a reader observes,\n\
+             {indent}// and the designation the node held is not published first (TIME-10).\n"
         );
         let lib = runtime::NAMESPACE;
+        text.push_str(&format!(
+            "{indent}[[maybe_unused]] const auto {REFRESH} = ::{lib}::after_eval([&]\n{indent}{{\n\
+             {inner}if ({OUT}.modified())\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
+        ));
         for (place, (followed, _)) in designated.followed.iter().enumerate() {
             let view = followed.follower();
             if followed.projection == Projection::Key {
                 text.push_str(&format!(
-                    "{indent}if ({DESIGNATES} == {place})\n{indent}{{\n\
-                     {inner}::{lib}::refresh_key_designation({view}, {STATE}.modify().{view}, {OUT});\n{indent}}}\n"
+                    "{inner}if ({DESIGNATES} == {place})\n{inner}{{\n\
+                     {inner}{INDENT}::{lib}::refresh_key_designation({view}, {STATE}.modify().{view}, {OUT});\n{inner}}}\n"
+                ));
+            } else if followed.projection == Projection::Element {
+                text.push_str(&format!(
+                    "{inner}if ({DESIGNATES} == {place})\n{inner}{{\n\
+                     {inner}{INDENT}::{lib}::refresh_element_designation({view}, {STATE}.modify().{view}, {OUT});\n{inner}}}\n"
                 ));
             } else {
                 text.push_str(&format!(
-                    "{indent}if ({DESIGNATES} == {place} && {view}.modified())\n{indent}{{\n\
-                     {inner}{OUT}.set(::{lib}::designation({view}));\n{indent}}}\n"
+                    "{inner}if ({DESIGNATES} == {place} && {view}.modified())\n{inner}{{\n\
+                     {inner}{INDENT}{OUT}.set(::{lib}::designation({view}));\n{inner}}}\n"
                 ));
             }
         }
+        text.push_str(&format!("{indent}}});\n"));
         // An input wakes the node where it is active and publishes, or is
         // invalidated (END-4: "The transition to invalid notifies active
         // subscribers"). Where the body changes an input's activity
@@ -525,7 +568,7 @@ impl Emitter<'_> {
             .map(|place| {
                 let port = identifier(&body.locals[place.local].name);
                 match &place.projection {
-                    Projection::Whole | Projection::Key => port,
+                    Projection::Whole | Projection::Key | Projection::Element => port,
                     Projection::Position(position) => {
                         format!("::{}::element_port({port}, {position})", runtime::NAMESPACE)
                     }
@@ -720,6 +763,27 @@ impl Emitter<'_> {
                      {indent}{DESIGNATES} = {base} + {held};\n\
                      {indent}{OUT}.set(::{namespace}::designation_of({held}, {}));\n",
                     views.join(", ")
+                ))
+            }
+            // FN-16: a position of a growing list is read when the `return`
+            // runs, and followed as the list grows or is bound again.
+            Some((local, Designated::Element)) => {
+                let ExprKind::ChildEndpointOf(child) = &value.kind else {
+                    unreachable!("an element designates a list child");
+                };
+                let ExprKind::Index { index, .. } = &child.kind else {
+                    unreachable!("a list child has an index");
+                };
+                let endpoint = Place {
+                    local,
+                    projection: Projection::Element,
+                };
+                let place = following.iter().position(|item| item == &endpoint)?;
+                let view = endpoint.follower();
+                let position = self.expression(scope, index);
+                Some(format!(
+                    "{indent}::{namespace}::designate_element({view}, {position}, {STATE}.modify().{view}, {OUT});\n\
+                     {indent}{DESIGNATES} = {place};\n"
                 ))
             }
             Some((local, Designated::Key)) => {

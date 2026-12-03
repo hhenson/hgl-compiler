@@ -1527,6 +1527,34 @@ fn reference_designations_run_on_the_sdk() {
     );
 }
 
+/// A `ref` result designates a tuple position, a growing list's position and
+/// a child of a `ref` input, and the reader follows it (FN-16, TIME-10).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn reference_children_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("reference-children");
+    let file = write(
+        &root,
+        "src/demo.reference_children.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.reference_children.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// A reference reader sees one invalid, unmodified wake and recovery for
 /// a selector, growing-list position, dictionary key and nested key
 /// (TIME-10, END-4).
