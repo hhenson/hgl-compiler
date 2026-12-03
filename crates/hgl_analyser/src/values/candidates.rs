@@ -155,8 +155,8 @@ impl<'a> Typer<'a> {
             .0
     }
 
-    /// Test a requirement without reading a result or nullable operand.
-    /// A candidate must prove its requirement for the form it keeps.
+    /// Test a named requirement without reading a result or nullable
+    /// operand. Requirement proofs always use the supplied whole types.
     pub(super) fn admitted_whole(
         &mut self,
         operator: OperatorRef,
@@ -341,7 +341,8 @@ impl<'a> Typer<'a> {
             }
             untold |= unknown;
             // GEN-5: at this precision, a type fit decides whether to
-            // widen literals, even if the candidate's condition fails.
+            // widen literals when an option guard fails. A failed type or
+            // named-operator requirement on a generic candidate does not.
             if fits {
                 return ((Vec::new(), untold), Vec::new());
             }
@@ -884,7 +885,7 @@ impl<'a> Typer<'a> {
                     widening,
                     converting,
                 );
-                admitted.fits |= admits != Admits::Misfit;
+                admitted.fits |= !matches!(admits, Admits::Misfit | Admits::No);
                 if !matches!(admits, Admits::Yes | Admits::Unknown) {
                     continue;
                 }
@@ -2003,6 +2004,24 @@ impl<'a> Typer<'a> {
         let Some(condition) = clause.children().next() else {
             return Admits::Yes;
         };
+        let option_guard = {
+            let declared_in = &self.program.modules[module];
+            let span = condition.span();
+            signature.generics.iter().any(|generic| {
+                matches!(generic.kind, GenericKind::Value(_))
+                    && declared_in.uses.iter().any(|used| {
+                        matches!(
+                            used.binding,
+                            Binding::Local {
+                                at,
+                                kind: LocalKind::GenericParameter,
+                            } if at == generic.at
+                        ) && used.at.file == candidate.at.file
+                            && span.start <= used.at.span.start
+                            && used.at.span.end <= span.end
+                    })
+            })
+        };
         let laws = crate::laws::verdicts(&condition, &|node| {
             self.law_call((module, declaration), signature, node, &|parameter| {
                 let position = bound
@@ -2044,9 +2063,6 @@ impl<'a> Typer<'a> {
                 &signature.generics,
                 (module, generics),
                 &condition,
-                signature.parameters.iter().any(|parameter| {
-                    matches!(parameter.ty, Type::Result { .. } | Type::Nullable(_))
-                }),
             )
         };
         let callable = |node: &SyntaxNode| -> Option<bool> {
@@ -2156,6 +2172,7 @@ impl<'a> Typer<'a> {
                 .and_then(|(_, held, _)| held)
             {
                 Some(true) => Admits::Yes,
+                Some(false) if option_guard => Admits::Guarded,
                 Some(false) => Admits::No,
                 None => Admits::Unknown,
             };
@@ -2211,6 +2228,7 @@ impl<'a> Typer<'a> {
         };
         match holds(&condition, &condition_of) {
             Some(true) => Admits::Yes,
+            Some(false) if option_guard => Admits::Guarded,
             Some(false) => Admits::No,
             None => Admits::Unknown,
         }
@@ -3981,8 +3999,12 @@ impl Key {
 #[derive(Clone, Copy, PartialEq)]
 enum Admits {
     Yes,
-    /// Its condition does not hold for the call (GEN-6).
+    /// A type or named-operator condition does not hold. It does not
+    /// settle literal precision (EXPR-5, GEN-5).
     No,
+    /// A generic value option's condition does not hold. The parameter
+    /// types still settle literal precision before the option is judged.
+    Guarded,
     /// It does not take the call's arguments or give the result asked
     /// for: the types do not fit, or the call names an option it does
     /// not declare.

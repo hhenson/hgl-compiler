@@ -3620,11 +3620,9 @@ fn a_symbol_is_its_call_in_its_place_and_in_its_operands() {
         "    let symbol: f64 = n + 1\n",
         "    let named: f64 = add_(n, 1)\n",
         // An operand with no type of its own is read as its parameter:
-        // a `list<f64>`. The entries are floats because OPS-12's mixed
-        // candidate fits integer entries as `list<i64>` and fails `L != R`;
-        // GEN-5 then keeps that precision instead of widening them.
-        "    let same = xs == [1.0, 2.0]\n",
-        "    let also = eq_(xs, [1.0, 2.0])\n",
+        // a `list<f64>`.
+        "    let same = xs == [1, 2]\n",
+        "    let also = eq_(xs, [1, 2])\n",
         // A link inside a chain is an operand, and is asked for
         // nothing: `n + 1` is an `i64` here.
         "    let chain: f64 = n + 1 + 2.5\n",
@@ -3664,6 +3662,14 @@ fn a_symbol_is_its_call_in_its_place_and_in_its_operands() {
         assert_eq!(
             call_of(&checked, value(index)).0,
             "eq_<T>(lhs: T, rhs: T) -> bool"
+        );
+        let ExprKind::Call { arguments, .. } = &value(index).kind else {
+            panic!("an equality call");
+        };
+        assert!(
+            arguments
+                .iter()
+                .all(|argument| argument.value.ty.to_string() == "list<f64>")
         );
     }
     assert_eq!(
@@ -3759,6 +3765,74 @@ fn what_an_integer_literal_is_at_a_call_is_settled_by_types() {
         );
     }
     assert_eq!(locals(&checked, "uses")[6..], ["mixed: f64", "plain: i64"]);
+}
+
+/// EXPR-5 and GEN-5: a failed type or named-operator requirement on an
+/// unconstrained mixed candidate does not settle an integer literal. The
+/// same widening applies inside containers and to concrete candidates.
+#[test]
+fn comparison_requirements_do_not_freeze_integer_literals() {
+    let checked = module(concat!(
+        "struct Meter { v: f64 }\n",
+        "impl const fn eq_(lhs: Meter, rhs: f64) -> bool => lhs.v == rhs\n",
+        "impl const fn ne_(lhs: Meter, rhs: f64) -> bool => lhs.v != rhs\n",
+        "impl const fn lt_(lhs: Meter, rhs: f64) -> bool => lhs.v < rhs\n",
+        "impl const fn le_(lhs: Meter, rhs: f64) -> bool => lhs.v <= rhs\n",
+        "impl const fn gt_(lhs: Meter, rhs: f64) -> bool => lhs.v > rhs\n",
+        "impl const fn ge_(lhs: Meter, rhs: f64) -> bool => lhs.v >= rhs\n",
+        "const fn compares(m: Meter, xs: list<f64>, d: dict<str, f64>, t: tuple<f64, str>) {\n",
+        "    let list_eq = xs == [1, 2]\n",
+        "    let list_ne = xs != [1, 2]\n",
+        "    let dict_eq = d == [\"a\": 1]\n",
+        "    let dict_ne = d != [\"a\": 1]\n",
+        "    let tuple_eq = t == (1, \"a\")\n",
+        "    let tuple_ne = t != (1, \"a\")\n",
+        "    let direct_eq = m == 1\n",
+        "    let direct_ne = m != 1\n",
+        "    let direct_lt = m < 1\n",
+        "    let direct_le = m <= 1\n",
+        "    let direct_gt = m > 1\n",
+        "    let direct_ge = m >= 1\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let statements = &body(&checked, "compares").statements;
+    let value = |index: usize| match &statements[index] {
+        Stmt::Declare {
+            value: Some(value), ..
+        } => value,
+        other => panic!("a declaration with a value: {other:?}"),
+    };
+    for (index, name) in [
+        (0, "eq_"),
+        (1, "ne_"),
+        (2, "eq_"),
+        (3, "ne_"),
+        (4, "eq_"),
+        (5, "ne_"),
+    ] {
+        assert_eq!(
+            call_of(&checked, value(index)).0,
+            format!("{name}<T>(lhs: T, rhs: T) -> bool")
+        );
+    }
+    for (index, name) in [
+        (6, "eq_"),
+        (7, "ne_"),
+        (8, "lt_"),
+        (9, "le_"),
+        (10, "gt_"),
+        (11, "ge_"),
+    ] {
+        assert_eq!(
+            call_of(&checked, value(index)).0,
+            format!("{name}(lhs: Meter, rhs: f64) -> bool")
+        );
+        let ExprKind::Call { arguments, .. } = &value(index).kind else {
+            panic!("a comparison call");
+        };
+        assert_eq!(arguments[1].value.ty.to_string(), "f64");
+    }
 }
 
 /// EXPR-10: "A symbol operator may carry named configuration
