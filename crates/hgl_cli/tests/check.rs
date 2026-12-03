@@ -534,6 +534,45 @@ fn json_clean_warning_and_invocation_failure() {
     }
 }
 
+/// TYPE-11: "Its maximum and minimum have one constant kind: tick count
+/// or duration." A local annotation's minimum read as a live `i64`
+/// connection is a tick count under the duration maximum, so the check
+/// rejects it (`rolling_window.size_kind`) at that minimum. The pinned
+/// issue's literal and duration controls are window tests in the
+/// analyser.
+#[test]
+fn json_rejects_a_runtime_local_as_a_duration_windows_minimum() {
+    let root = scratch("json-window-runtime-minimum");
+    let file = write(
+        &root,
+        "local.hgl",
+        concat!(
+            "module audit.window_min\n",
+            "fn local_min(width: i64) -> i64 {\n",
+            "    let local = width\n",
+            "    var w: rolling_window<i64, 3us, local>\n",
+            "    return 0\n",
+            "}\n",
+        ),
+    );
+    let (status, report) = json_check(&[&file]);
+    assert_eq!(status, Some(1));
+    let items = report["diagnostics"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{report}");
+    assert_eq!(items[0]["severity"], "error");
+    assert_eq!(items[0]["category"], "type");
+    assert_eq!(items[0]["code"], "rolling_window.size_kind");
+    assert_eq!(items[0]["rule"], "TYPE-11");
+    assert_eq!(items[0]["primary"], place(&file, (3, 36), (3, 41)));
+    assert_eq!(
+        items[0]["related"][0],
+        serde_json::json!({
+            "message": "the maximum",
+            "location": place(&file, (3, 31), (3, 34)),
+        })
+    );
+}
+
 /// Runs `hgl check --json` on `roots`, and gives its exit status and
 /// the report it wrote. It writes nothing else: standard error is empty.
 fn json_check(roots: &[&str]) -> (Option<i32>, serde_json::Value) {
