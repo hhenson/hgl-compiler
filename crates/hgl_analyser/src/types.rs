@@ -909,6 +909,29 @@ pub(crate) struct DeltaInput {
     pub payload: Type,
 }
 
+/// A `set<E>` or `dict<K, V>` key position written in source (TYPE-1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeyTypeInput {
+    /// Where the element or key type is written.
+    pub at: Location,
+    /// The read element or key type.
+    pub ty: Type,
+    /// True for a dictionary key, false for a set element.
+    pub dict: bool,
+}
+
+/// An `instantiate callee<...>` request whose target callable and generic
+/// arguments are checked for unstable key/element types (TYPE-1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InstantiationCheck {
+    /// Where the `instantiate` request is written.
+    pub at: Location,
+    /// Target callable `(module, declaration)`.
+    pub callee: (usize, usize),
+    /// Generic arguments given in the request.
+    pub arguments: Vec<Argument>,
+}
+
 /// The generic arguments a call writes after its callee's name,
 /// `count<i64>(3)` (GEN-8).
 #[derive(Debug, Clone, PartialEq, Eq)]

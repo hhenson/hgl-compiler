@@ -7,7 +7,7 @@ use hgl_source::FileId;
 use crate::constant::{Fault, Scope, Typed};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::syntax::{child, name_token};
-use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type};
+use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
 use crate::{codes, error};
 
 use super::declarations::{Form, Kind, generic_forms};
@@ -158,7 +158,7 @@ impl Reader<'_> {
                         arguments
                     }
                 };
-                Type::Named {
+                let ty = Type::Named {
                     name: declaration.name.clone(),
                     module: *module,
                     declaration: index,
@@ -168,7 +168,20 @@ impl Reader<'_> {
                         DeclarationKind::NativeType => NamedKind::Native,
                         _ => NamedKind::Struct,
                     },
+                };
+                if let Type::Named {
+                    kind: NamedKind::Struct,
+                    arguments,
+                    ..
+                } = &ty
+                    && !arguments.is_empty()
+                {
+                    self.struct_applications.push(WrittenType {
+                        at: self.at(node.span()),
+                        ty: ty.clone(),
+                    });
                 }
+                ty
             }
         }
     }
