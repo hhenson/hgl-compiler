@@ -273,27 +273,16 @@ impl<'a> Typer<'a> {
         if self.admits(expected, ty) {
             return;
         }
+        let shown_actual = display_sized_type(ty);
         let shown_expected = display_sized_type(expected);
-        if unsized_at_sized_pattern(expected, ty) {
-            self.diagnostics.emit(
-                error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    at,
-                    format!("this is `{ty}`, and {what} is `{shown_expected}`"),
-                    "TYPE-10",
-                )
-                .with_note("a sized list pattern does not admit an unsized list"),
-            );
-            return;
-        }
-        self.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
-            at,
-            format!("this is `{ty}`, and {what} is `{shown_expected}`"),
-            "EXPR-5",
-        ));
+        let message = format!("this is `{shown_actual}`, and {what} is `{shown_expected}`");
+        let diagnostic = if unsized_at_sized_pattern(expected, ty) {
+            error(Category::Type, codes::TYPE_MISMATCH, at, message, "TYPE-10")
+                .with_note("a sized list pattern does not admit an unsized list")
+        } else {
+            error(Category::Type, codes::TYPE_MISMATCH, at, message, "EXPR-5")
+        };
+        self.diagnostics.emit(diagnostic);
     }
 
     /// True when an argument of type `later` widens a generic parameter

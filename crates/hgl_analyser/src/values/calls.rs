@@ -1878,15 +1878,16 @@ impl<'a> Typer<'a> {
                 let actual =
                     self.inference_input(pattern, &actual, generics, &found, result_fallback);
                 if unsized_at_sized_pattern(pattern, actual) {
+                    let shown_actual = display_sized_type(actual);
                     let expected = crate::declared::substitute_within(pattern, &resolved_map);
-                    let expected = display_sized_type(&expected);
+                    let shown_expected = display_sized_type(&expected);
                     self.diagnostics.emit(
                         error(
                             Category::Type,
                             codes::TYPE_MISMATCH,
                             argument.value.at,
                             format!(
-                                "this is `{actual}`, and the parameter `{}` is `{expected}`",
+                                "this is `{shown_actual}`, and the parameter `{}` is `{shown_expected}`",
                                 signature.parameters[index].name
                             ),
                             "TYPE-10",

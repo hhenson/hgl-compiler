@@ -471,3 +471,42 @@ fn an_unsized_argument_beside_inferred_or_explicit_n_cites_type_10() {
         checked.report
     );
 }
+
+/// TYPE-10, EXPR-5, LEX-10: when an integer constant named `unbounded` supplies
+/// a list size, diagnostics display the resolved integer size on both the actual
+/// and expected sides for fixed-size mismatches and for nested call results
+/// whose outer list is unsized.
+#[test]
+fn named_unbounded_list_sizes_render_numerically_on_both_sides() {
+    let checked = module(concat!(
+        "const unbounded: i64 = 2\n",
+        "const fn keep<T, N>(xs: list<T, N>) -> list<T, N> => xs\n",
+        "const fn wrap<T, N>(xs: list<T, N>) -> list<list<T, N>> => [xs]\n",
+        "const fn take<T, M, N>(xs: list<list<T, M>, N>) -> i64 => N\n",
+        "const fn mismatch(xs: list<i64, 2>) -> list<i64, 3> => keep<i64, 3>(keep<i64, unbounded>(xs))\n",
+        "const fn nested_inferred(xs: list<i64, 2>) -> i64 => take(wrap<i64, unbounded>(xs))\n",
+        "const fn nested_explicit(xs: list<i64, 2>) -> i64 => take<i64, unbounded, 3>(wrap<i64, unbounded>(xs))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:69 type/type.mismatch EXPR-5",
+            "m.hgl:7:59 type/type.mismatch TYPE-10",
+            "m.hgl:8:78 type/type.mismatch TYPE-10",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        checked.findings[0].message,
+        "this is `list<i64, 2>`, and the parameter `xs` is `list<i64, 3>`"
+    );
+    assert_eq!(
+        checked.findings[1].message,
+        "this is `list<list<i64, 2>>`, and the parameter `xs` is `list<list<i64, 2>, N>`"
+    );
+    assert_eq!(
+        checked.findings[2].message,
+        "this is `list<list<i64, 2>>`, and the parameter `xs` is `list<list<i64, 2>, 3>`"
+    );
+}
