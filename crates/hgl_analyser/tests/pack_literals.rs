@@ -362,8 +362,8 @@ impl fn branch_gen5<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -
     requires each k in arg_keys(As) { As[k] in {list<i64>, set<i64>} }
           && any k in arg_keys(As) { As[k] == dict<str, i64> } => 1
 impl fn branch_gen5<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
-    requires each k in arg_keys(As) { As[k] in {list<f64>, set<f64>} } => 2
-fn cross_branch() -> i64 => branch_gen5(id_i, a: [1], b: {1,})
+    requires each k in arg_keys(As) { As[k] in {list<f64>} } => 2
+fn cross_branch() -> i64 => branch_gen5(id_i, a: [1], b: [2])
 "#;
     assert_eq!(
         codes(cross_branch),
