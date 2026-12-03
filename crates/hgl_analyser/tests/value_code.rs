@@ -279,6 +279,27 @@ fn an_operator_in_value_code_selects_a_value_candidate() {
     );
 }
 
+/// GEN-5: the phase decides between a value and a temporal candidate
+/// "of the same parameter types" where each declares its own generic
+/// pack: in value code the value candidate, in composition the temporal
+/// one for a temporal argument and the value one for scalars (FN-6).
+#[test]
+fn candidates_with_their_own_packs_are_ranked_by_phase() {
+    let checked = module(concat!(
+        "export operator joined<...As>(args: ...As) -> i64\n",
+        "impl const fn joined<...As>(args: ...As) -> i64 => 0\n",
+        "impl fn joined<...As>(args: ...As) -> i64 {\n",
+        "    when valid([]) { return 1 }\n",
+        "}\n",
+        "fn wired(a: i64, b: i64) -> i64 => joined(a, b)\n",
+        "fn constant() -> i64 => joined(1, 2)\n",
+        "test t {\n",
+        "    let v = joined(1, 2)\n",
+        "}\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
 /// UNIT-14: "Those statements, and the arguments of the run statement's
 /// call and its configuration, are value code; the call itself, of the
 /// entry, is composition (RUN-1). Value code calls `const fn`s only ...

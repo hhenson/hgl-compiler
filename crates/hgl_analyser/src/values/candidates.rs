@@ -1341,16 +1341,7 @@ impl<'a> Typer<'a> {
                         && selected.iter().any(|other| {
                             role(other) == Some(preferred)
                                 && exact(other, chosen) == Specific::Same
-                                && other
-                                    .taken
-                                    .parameters
-                                    .iter()
-                                    .map(|parameter| &parameter.ty)
-                                    .eq(chosen
-                                        .taken
-                                        .parameters
-                                        .iter()
-                                        .map(|parameter| &parameter.ty))
+                                && same_parameter_types(other, chosen)
                         })
                 })
                 .collect();
@@ -4160,6 +4151,30 @@ impl Place {
             Self::Generic(_) | Self::OperatorGeneric => None,
         }
     }
+}
+
+/// GEN-5: whether two admitted candidates take the same parameter
+/// types, the condition under which a call's phase prefers one. Each
+/// generic candidate declares its own variables, so two candidates
+/// written `...As` differ as declared; they are the same where they take
+/// the call's arguments as the same types.
+fn same_parameter_types(left: &Chosen, right: &Chosen) -> bool {
+    let declared = |chosen: &Chosen| -> Vec<Type> {
+        chosen
+            .taken
+            .parameters
+            .iter()
+            .map(|parameter| parameter.ty.clone())
+            .collect()
+    };
+    if declared(left) == declared(right) {
+        return true;
+    }
+    left.bound.len() == right.bound.len()
+        && left.bound.iter().zip(&right.bound).all(|(&l, &r)| {
+            parameter_type(&left.taken, &left.type_packs, l)
+                == parameter_type(&right.taken, &right.type_packs, r)
+        })
 }
 
 /// The type of one argument of the instantiated signature, including

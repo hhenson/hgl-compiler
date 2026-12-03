@@ -1032,9 +1032,9 @@ transpiler: partial
 
 transpiler: partial
 
-- A graph call with connections lifts the native value formatter (FN-11), publishing text at every admitted evaluation, including an equal result.
-- In the review prototype, an explicit `require_valid` selects the HGL candidate for scalar positional and named inputs. The candidate observes input validity and tick state each cycle.
-- Left: general graph dispatch, triggers and graph-start publication (#434). The lifted value candidate currently binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
+- A graph call with a temporal `i64`, `f64`, `bool` or `str` positional or named argument selects Core's HGL candidate by default, with `require_valid` true: it ticks in each cycle an argument ticks, once every argument is valid. The candidate observes input validity and tick state each cycle (GEN-5 ranks it above the value candidate where the call has a temporal argument).
+- Any other argument type lifts the native value formatter (FN-11), publishing text at every admitted evaluation, including an equal result.
+- Left: triggers, zero-argument graph-start publication and the other argument types (#434). The lifted value candidate binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
 
 ## FMT-7
 
@@ -1047,8 +1047,8 @@ transpiler: done
 transpiler: partial
 
 - The lifted native value candidate formats a collection whole when it ticks. Explicit `Marked<T>` values retain the value formatter's existing tick-prefix support (FMT-7, FMT-9).
-- The prototype HGL graph candidate forwards positional and named input endpoints to the private renderer with the two text options. A wire-time scalar bound to a temporal input supplies a one-publication endpoint (FN-3).
-- Left: collection deltas, sampling, triggers and graph dispatch with default options (#434).
+- The HGL graph candidate, selected by default for scalar inputs, forwards positional and named input endpoints to the private renderer with the two text options. A wire-time scalar bound to a temporal input supplies a one-publication endpoint (FN-3).
+- Left: collection deltas, sampling and triggers (#434).
 
 ## FMT-9
 
