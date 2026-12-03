@@ -813,7 +813,8 @@ transpiler: partial
 
 - Fixed-size list `map` runs its HGL candidates. C++ wires a result-bearing keyed map over one or more split dictionaries.
 - Core currently declares result-bearing native map candidates. Native calls with resultless callbacks reject during checking.
-- Left: native growing lists (#370).
+- C++ also wires the result-bearing positional map over one split growing list.
+- Left: several split growing lists (#370).
 
 ## MAP-2
 
@@ -826,7 +827,8 @@ transpiler: partial
 
 - A fixed-size map binds positional and named inputs, splits the fitted list inputs, and supplies whole inputs to each child. An explicitly specialized operator can supply the callback's member types (FN-17). An omitted callback input uses the callback's default (FN-8, UNIT-8).
 - The native keyed map binds the callback's checked arguments, passes the selected entry from each split dictionary, and gives each whole input to every child.
-- Left: a function supplied to a keyed child and growing lists (#370). Bare operator selection is tracked in #776.
+- The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
+- Left: a function supplied to a keyed child and several split growing lists (#370). Bare operator selection is tracked in #776.
 
 ## MAP-3
 
@@ -851,14 +853,15 @@ transpiler: partial
 
 transpiler: partial
 
-- Fixed-size maps compose positions `0..<N`. The join of lengths for growing lists awaits #370.
+- Fixed-size maps compose positions `0..<N`. One split growing list gives positions `0..<n` for its length n, as hgraph's list map does. The join of lengths for several growing lists awaits #370.
 
 ## MAP-7
 
 transpiler: partial
 
 - A fixed-size map composes a child for each position at build time. In the supported keyed map, hgraph keeps a child as its inputs change and starts a new child when a removed key returns.
-- Left: child lifetimes for the remaining native forms (#370).
+- One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
+- Left: child lifetimes for several split growing lists (#370).
 
 ## MAP-8
 
@@ -876,7 +879,8 @@ analyser: partial
 transpiler: partial
 
 - A fixed-size map supplies each child's position to the default `key` parameter or the renamed parameter. The supported keyed map supplies a key connection when the child starts, regardless of the parameter's position.
-- Left: Key injection in the other native forms remains in #370.
+- The positional map over a growing list supplies the position as an `i64` connection when the child starts.
+- Left: Key injection in the remaining native forms remains in #370.
 
 ## MAP-10
 
@@ -886,6 +890,7 @@ transpiler: partial
 - The C++ target's existing [size-zero temporal list limit](https://github.com/hhenson/hgl-compiler/issues/829) applies to both fixed-size forms (TYPE-10).
 - The native keyed map holds published entries, including a child's first empty dictionary, and publishes a valid empty dictionary once if no child publishes. Lifecycle changes of an unpublished child leave an already valid result silent (TIME-7). A child failure propagates, and an entry is removed when its child stops.
 - Proposed. Invalidating a child result removes its entry until that child publishes again. Under explicit keys, a pass-through result withdraws when its split entry leaves, while the child remains alive (MAP-8).
+- The positional map over one split growing list gives a list entry for each child. The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element (hgraph 0.9.33). The tick, validity and value rules are checked plain and sanitized on `demo.growing_map`.
 - Left: other native result shapes (#370).
 
 ## RED-1

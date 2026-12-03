@@ -1,4 +1,4 @@
-//! Writes result-bearing keyed map over split dictionaries (MAP-1, MAP-2).
+//! Writes result-bearing map over split dictionaries, or one split growing list (MAP-1, MAP-2).
 //! hgraph owns child lifetime. The keyed publisher exposes the children's publications (MAP-7, MAP-10).
 
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Local};
@@ -242,6 +242,13 @@ impl Emitter<'_> {
             };
             format!("::hglrt::joined_map_keys({WIRING}, inputs_, split_, {join})")
         };
+        // MAP-6, MAP-10: hgraph's list map publishes each position's child
+        // as a list element, with no key set for SET-1 to read.
+        let publish = if map.positional {
+            "children_".to_string()
+        } else {
+            format!("::hglrt::published_map_entries({WIRING}, children_)")
+        };
         let mut wiring = String::new();
         for (source, (argument, mode)) in arguments.iter().zip(parent_arguments).enumerate() {
             let Some(mode) = mode else { continue };
@@ -279,7 +286,7 @@ impl Emitter<'_> {
              const ::hgraph::Port<{result}> children_{{{WIRING}, ::hgraph::compiled::map_(\
              {WIRING}, inputs_, split_, ::hgraph::compile_subgraph<{name}>({}), \
              ::hgraph::MapKeyArg::{key_policy}, {keys})}}; \
-             return ::hglrt::published_map_entries({WIRING}, children_); }}()",
+             return {publish}; }}()",
             input_ports.len(),
             input_ports.join(", "),
             split.len(),

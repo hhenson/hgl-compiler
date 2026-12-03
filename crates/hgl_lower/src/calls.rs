@@ -121,8 +121,12 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     Some(OrderedReduction { inputs, combiner })
 }
 
-/// A checked result-bearing keyed map (MAP-1, MAP-2).
+/// A checked result-bearing map over split dictionaries, or over one split
+/// growing list (MAP-1, MAP-2).
 pub struct KeyedMap {
+    /// Whether the children are by position over a growing list (MAP-6), not
+    /// by key over dictionaries (MAP-5). A positional map has no key set.
+    pub positional: bool,
     /// The written lifecycle key set, if one is supplied (MAP-5).
     pub keys: Option<usize>,
     /// The written join option. An omitted option takes the inner join (MAP-5).
@@ -136,9 +140,10 @@ pub struct KeyedMap {
 /// How a checked map argument is delivered to one child.
 #[derive(Clone, Copy)]
 pub enum KeyedMapInput {
-    /// The key that the engine publishes when the child starts (MAP-9).
+    /// The key, or the position, that the engine publishes when the child
+    /// starts (MAP-9).
     Key,
-    /// The entry of this child in the written dictionary argument.
+    /// The entry of this child in the written dictionary or list argument.
     Split(usize),
     /// The entire connection supplied by the written argument.
     Whole(usize),
@@ -214,8 +219,14 @@ pub fn keyed_map_call(
         return Some(Err(KeyedMapProblem::FunctionArgument(callback.value.at)));
     }
     // MAP-4: the selected result carries the split dictionary's key type.
-    let Type::Dict { key, value: result } = &value.ty else {
-        return None;
+    // MAP-1: a growing list result is by position, which has no key type.
+    let (key, result) = match &value.ty {
+        Type::Dict { key, value } => (Some(key.as_ref()), value),
+        Type::List {
+            element,
+            size: None,
+        } => (None, element),
+        _ => return None,
     };
     let (module, declaration) = callee.declaration()?;
     if Some(module) != program.core() {
@@ -240,7 +251,11 @@ pub fn keyed_map_call(
             .iter()
             .position(|item| item.name == name)
     };
-    let keys_parameter = position("keys")?;
+    // MAP-1: only the keyed candidate has `keys`.
+    let keys_parameter = position("keys");
+    if keys_parameter.is_some() != key.is_some() {
+        return None;
+    }
     let join_parameter = position("join")?;
     let callback_parameter = position("f")?;
     let pack_parameter = position("args")?;
@@ -274,7 +289,8 @@ pub fn keyed_map_call(
         }
     };
     let keys = arguments.iter().position(|arg| {
-        arg.parameter == Some(keys_parameter)
+        keys_parameter.is_some()
+            && arg.parameter == keys_parameter
             && !matches!(arg.value.kind, ExprKind::Literal(Value::Null))
     });
     let join = arguments
@@ -325,9 +341,24 @@ pub fn keyed_map_call(
                 )
             } else if &arg.value.ty == ty {
                 (KeyedMapInput::Whole(source), None)
-            } else if matches!(&arg.value.ty, Type::Dict { key: actual_key, value: member }
-                if actual_key == key && member.as_ref() == ty)
-            {
+            } else if match (&arg.value.ty, key) {
+                (
+                    Type::Dict {
+                        key: actual,
+                        value: member,
+                    },
+                    Some(key),
+                ) => actual.as_ref() == key && member.as_ref() == ty,
+                // MAP-6: a growing list is split by position.
+                (
+                    Type::List {
+                        element: member,
+                        size: None,
+                    },
+                    None,
+                ) => member.as_ref() == ty,
+                _ => false,
+            } {
                 splits += 1;
                 (KeyedMapInput::Split(source), None)
             } else {
@@ -347,7 +378,8 @@ pub fn keyed_map_call(
             }),
         });
     }
-    if splits == 0 || supplied.len() != matched {
+    // MAP-6: the join of several growing lists' lengths awaits #370.
+    if splits == 0 || (key.is_none() && splits > 1) || supplied.len() != matched {
         return None;
     }
     let callback = Expr {
@@ -364,6 +396,7 @@ pub fn keyed_map_call(
         category: ValueCategory::Connection,
     };
     Some(Ok(KeyedMap {
+        positional: key.is_none(),
         keys,
         join,
         callback,
