@@ -19,7 +19,9 @@
 
 #include <concepts>
 #include <cstddef>
+#include <exception>
 #include <source_location>
+#include <utility>
 
 namespace hglrt {
 
@@ -181,6 +183,35 @@ void designate_element(const List& list, i64 index, i64& held, const Out& out,
     }
     held = index;
     refresh_element_designation(list, held, out);
+}
+
+/// A call made as the scope it is held in ends, unless that is by a failure
+/// leaving it: a node's refresh of the designation it follows, which runs
+/// after any handler of the same wake has written its own, so that a reader
+/// observes only the final designation (FN-16, TIME-10).
+template <class F>
+class [[nodiscard]] AfterEval {
+  public:
+    explicit AfterEval(F call) : call_(std::move(call)), unwinding_(std::uncaught_exceptions()) {}
+    AfterEval(const AfterEval&) = delete;
+    AfterEval& operator=(const AfterEval&) = delete;
+    // A refresh may fail as any publication may; it is skipped where a
+    // failure is already leaving the scope.
+    ~AfterEval() noexcept(false) {
+        if (std::uncaught_exceptions() == unwinding_) {
+            call_();
+        }
+    }
+
+  private:
+    F call_;
+    int unwinding_;
+};
+
+/// `AfterEval` of `call`.
+template <class F>
+AfterEval<F> after_eval(F call) {
+    return AfterEval<F>(std::move(call));
 }
 
 /// What the `REF` input among `inputs` at `position` designates
