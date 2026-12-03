@@ -20,7 +20,7 @@ use super::candidates::{AtInstance, Given, Wanted};
 use super::dependent_packs::PackTypes;
 use super::fit::{open, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
-use super::inference::{fixed, mentions, placed, unsaid};
+use super::inference::{fixed, infer, mentions, placed, unsaid};
 use super::operators::{Requested, from_place, has_generic_configuration_default, unreadable};
 use super::{REQUIRING, Typer};
 use crate::constant::Scope;
@@ -435,8 +435,9 @@ impl<'a> Typer<'a> {
     /// or intrinsic ... a named operator requirement tests callability
     /// with the supplied types. A result arrow constrains that
     /// operator's result type". A constraint call that names no
-    /// operator is a predicate, which is not read here. Supplied result
-    /// and nullable operand types stay whole (ERR-15).
+    /// operator is a predicate, which is not read here. Conditions never
+    /// infer generic result or nullable payloads; concrete candidates retain
+    /// ordinary contextual conversions (ERR-15).
     pub(super) fn requirements_hold(
         &mut self,
         candidate: &Declaration,
@@ -2324,8 +2325,8 @@ impl<'a> Typer<'a> {
         }
         // FMT-5 needs a conversion that gives text directly. This also
         // applies to the named `convert(T) -> str` requirement used by
-        // Core's compound conversions. Requirement probes keep supplied
-        // result and nullable operands whole (ERR-15).
+        // Core's compound conversions. Requirement probes do not use
+        // conditions to infer generic result or nullable payloads (ERR-15).
         let text = Type::Scalar(crate::Scalar::Str);
         if result == Some(&text)
             && program.core() == Some(operator.module)
@@ -2349,9 +2350,10 @@ impl<'a> Typer<'a> {
                 requirement.operator == operator
                     && requirement.operands.iter().eq(types.iter().copied())
                     && match self.asked_by(requirement) {
-                        // With no default deciding it, an unarrowed requirement
-                        // tests callability and imposes no result restriction.
-                        Some(None) => true,
+                        Some(None) => asked.as_ref().is_none_or(|asked| {
+                            determined_public_result(public, &requirement.operands)
+                                .is_some_and(|declared| self.admits(asked, &declared))
+                        }),
                         Some(Some(stated)) => asked
                             .as_ref()
                             .is_none_or(|asked| self.admits(asked, &stated)),
@@ -2448,7 +2450,7 @@ impl<'a> Typer<'a> {
         // Each requirement under test is a level of the typer calling
         // itself; `stacker` gives the thread more stack where it runs low.
         let (mut selected, untold) = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
-            self.admitted_whole(operator, &candidates, &given, &wanted)
+            self.admitted_for_requirement(operator, &candidates, &given, &wanted)
         });
         if pushed {
             self.under_test.pop();
@@ -3030,6 +3032,29 @@ impl<'a> Typer<'a> {
         };
         (kind, result.unwrap_or(Type::Unknown))
     }
+}
+
+/// The public result determined by a requirement's operand types. `None`
+/// leaves an open result generic unresolved, so an unarrowed requirement
+/// cannot supply an arbitrary arrowed result (GEN-7, GEN-16).
+fn determined_public_result(public: &Signature, operands: &[Type]) -> Option<Type> {
+    let result = public.result.as_ref()?;
+    let mut found = vec![None; public.generics.len()];
+    let supplied = requirement_inputs(public, operands.iter());
+    for (parameter, actual) in public.parameters.iter().zip(supplied) {
+        if let Some(actual) = actual {
+            infer(&parameter.ty, actual, &public.generics, &mut found);
+        }
+    }
+    let own: Vec<Location> = fixed(&public.generics).collect();
+    let map: Vec<(Location, &Argument)> = own
+        .iter()
+        .copied()
+        .zip(found.iter())
+        .filter_map(|(at, argument)| Some((at, argument.as_ref()?)))
+        .collect();
+    let result = placed(substitute_within(result, &map), &own);
+    whole(&result).then_some(result)
 }
 
 /// GEN-16 names ordinary operand types. Output inference takes a slot

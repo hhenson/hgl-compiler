@@ -67,6 +67,9 @@ enum ArgumentForms {
     /// Also infer an open parameter from a payload when whole matching
     /// did not admit a candidate.
     Payload,
+    /// Let only candidates with concrete declared input types read a
+    /// result or nullable while proving a named requirement (GEN-16).
+    RequirementPayload,
 }
 
 /// How an unresolved generic can bind from a result operand.
@@ -102,7 +105,7 @@ struct FunctionTrial<'a> {
 struct AdmissionOptions<'a> {
     template_role: Option<Role>,
     pending_default: Option<&'a ReflectedCall>,
-    whole_only: bool,
+    requirement_probe: bool,
 }
 
 impl<'s> Admissions<'s> {
@@ -155,9 +158,10 @@ impl<'a> Typer<'a> {
             .0
     }
 
-    /// Test a named requirement without reading a result or nullable
-    /// operand. Requirement proofs always use the supplied whole types.
-    pub(super) fn admitted_whole(
+    /// Test a named requirement without using candidate conditions to infer
+    /// generic payload operands. Concrete candidates keep ordinary contextual
+    /// result and nullable conversions (GEN-16, ERR-15).
+    pub(super) fn admitted_for_requirement(
         &mut self,
         operator: OperatorRef,
         candidates: &[Candidate<'a>],
@@ -170,7 +174,7 @@ impl<'a> Typer<'a> {
             given,
             wanted,
             AdmissionOptions {
-                whole_only: true,
+                requirement_probe: true,
                 ..AdmissionOptions::default()
             },
         )
@@ -233,7 +237,7 @@ impl<'a> Typer<'a> {
             AdmissionOptions {
                 template_role,
                 pending_default,
-                whole_only: false,
+                requirement_probe: false,
             },
         )
     }
@@ -264,7 +268,12 @@ impl<'a> Typer<'a> {
                 options.pending_default,
             )
         });
-        let forms = if has_forms && !options.whole_only {
+        let forms = if options.requirement_probe {
+            // GEN-16 does not use a candidate's condition or another argument
+            // to infer a generic payload. Concrete candidates still take the
+            // ordinary conversion of a result or nullable (ERR-12, ERR-15).
+            &[ArgumentForms::Whole, ArgumentForms::RequirementPayload][..]
+        } else if has_forms {
             &[
                 ArgumentForms::Whole,
                 ArgumentForms::Contextual,
@@ -574,6 +583,14 @@ impl<'a> Typer<'a> {
         let mut admitted = Admissions::default();
         let converting = forms != ArgumentForms::Whole;
         for &(module, declaration, signature) in group.candidates {
+            if forms == ArgumentForms::RequirementPayload
+                && signature
+                    .parameters
+                    .iter()
+                    .any(|parameter| names_parameter(&parameter.ty))
+            {
+                continue;
+            }
             let declared_in = &program.modules[module];
             let candidate = &declared_in.declarations[declaration];
             let Some(bound) = bound(

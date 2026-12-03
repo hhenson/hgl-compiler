@@ -286,7 +286,7 @@ impl<'a> Typer<'a> {
                 AdmissionOptions {
                     template_role: role,
                     pending_default: default,
-                    whole_only: false,
+                    requirement_probe: false,
                 },
             );
             unknown |= pending;
@@ -368,7 +368,7 @@ impl<'a> Typer<'a> {
             AdmissionOptions {
                 template_role: role,
                 pending_default: default,
-                whole_only: false,
+                requirement_probe: false,
             },
         );
         if let [chosen] = selected.as_mut_slice()

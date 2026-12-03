@@ -2476,6 +2476,74 @@ fn a_stated_comparison_requirement_admits_boolean_comparisons() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-7 and GEN-16: an unarrowed stated requirement does not supply an
+/// arbitrary result. A fixed public result such as `compare_`'s is safe;
+/// open-result `convert`, `measure` and a bogus `compare_` arrow reject.
+#[test]
+fn an_unarrowed_requirement_does_not_supply_an_arbitrary_result() {
+    let cases = [
+        concat!(
+            "struct OnlyInt { v: i64 }\n",
+            "impl const fn convert(value: OnlyInt) -> i64 => value.v\n",
+            "const fn to_str<T>(x: T) -> str requires convert(T) -> str => convert<str>(x)\n",
+            "const fn bad_convert<T>(x: T) -> str requires convert(T) => to_str(x)\n",
+            "const fn boom_convert(x: OnlyInt) -> str => bad_convert(x)\n",
+        ),
+        concat!(
+            "operator measure<T, R>(x: T) -> R\n",
+            "impl const fn measure(x: i64) -> str => \"ok\"\n",
+            "const fn needs_i64<T>(x: T) -> i64 requires measure(T) -> i64 => measure(x)\n",
+            "const fn bad_caller<T>(x: T) -> i64 requires measure(T) => needs_i64(x)\n",
+            "const fn boom() -> i64 => bad_caller(1)\n",
+        ),
+        concat!(
+            "const fn wants_str_cmp<T>(a: T, b: T) -> bool requires compare_(T, T) -> str => true\n",
+            "const fn calls_bogus<T>(a: T, b: T) -> bool requires compare_(T, T) => wants_str_cmp(a, b)\n",
+            "const fn boom_cmp() -> bool => calls_bogus(1, 2)\n",
+        ),
+        concat!(
+            "struct OnlyInt { v: i64 }\n",
+            "impl const fn convert(value: OnlyInt) -> i64 => value.v\n",
+            "operator show<T>(x: T) -> str\n",
+            "impl const fn show<T>(x: T) -> str requires convert(T) -> str => convert<str>(x)\n",
+            "const fn bad_show<T>(x: T) -> str requires convert(T) => show(x)\n",
+            "const fn boom_show(x: OnlyInt) -> str => bad_show(x)\n",
+        ),
+    ];
+    for (index, source) in cases.into_iter().enumerate() {
+        let checked = module(source);
+        assert!(checked.rejected, "accepted an arbitrary result:\n{source}");
+        let expected = if index == 3 {
+            "operator/operator.no_candidate"
+        } else {
+            "constraint/requires.unmet"
+        };
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|finding| finding.code == expected),
+            "expected {expected}:\n{}\n{source}",
+            checked.report
+        );
+    }
+}
+
+/// ERR-12, ERR-15 and GEN-16: a requirement never uses a candidate's
+/// condition to infer a generic payload, but a concrete candidate keeps its
+/// ordinary contextual result and nullable conversions.
+#[test]
+fn concrete_candidates_keep_contextual_requirement_conversions() {
+    let checked = module(concat!(
+        "struct OnlyInt { v: i64 }\n",
+        "impl const fn convert(value: OnlyInt) -> str => \"int\"\n",
+        "const fn stringify<T>(x: T) -> str requires convert(T) -> str => convert<str>(x)\n",
+        "const fn nullable(x: OnlyInt?) -> str => stringify(x)\n",
+        "const fn fallible(x: result<OnlyInt, error>) -> str => stringify(x)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-7: "A generic body is checked under its stated requirements".
 /// Where a call's types name a generic parameter of the declaration it
 /// is written in, what that declaration states is the answer: which
@@ -3084,8 +3152,8 @@ fn a_requirement_that_comes_back_to_itself_does_not_hold() {
         "operator a<T>(value: T) -> str\n",
         "operator b<T>(value: T) -> str\n",
         "impl const fn a(value: i64) -> str => \"a\"\n",
-        // A requirement keeps a supplied nullable whole; this direct
-        // candidate is the other way that holds without reading its payload.
+        // This direct whole-nullable candidate is another way that holds
+        // without generic payload inference in the recursive requirement.
         "impl const fn a(value: i64?) -> str => \"a nullable\"\n",
         "impl const fn a<T>(value: T?) -> str requires b(T) -> str => \"a?\"\n",
         "impl const fn b<T>(value: T) -> str requires a(T?) -> str => \"b\"\n",
