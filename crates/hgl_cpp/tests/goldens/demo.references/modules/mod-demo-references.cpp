@@ -272,15 +272,24 @@ struct impl_
         // FN-16: the input the `ref` result follows, kept in the node's state.
         ::hgraph::Int& designates_ = state_.modify().designates_;
         // FN-16: "Readers follow a later rebinding of that endpoint without
-        // waking the node for it".
-        if (designates_ == 0 && designated_01_.modified())
+        // waking the node for it". The refresh runs as `eval` ends, so that
+        // a handler's designation of this wake is the one a reader observes,
+        // and the designation the node held is not published first (TIME-10).
+        [[maybe_unused]] const auto refresh_ = ::hglrt::after_eval([&]
         {
-            out_.set(::hglrt::designation(designated_01_));
-        }
-        if (designates_ == 1 && designated_02_.modified())
-        {
-            out_.set(::hglrt::designation(designated_02_));
-        }
+            if (out_.modified())
+            {
+                return;
+            }
+            if (designates_ == 0 && designated_01_.modified())
+            {
+                out_.set(::hglrt::designation(designated_01_));
+            }
+            if (designates_ == 1 && designated_02_.modified())
+            {
+                out_.set(::hglrt::designation(designated_02_));
+            }
+        });
         if (!(flag.modified() || flag.invalidated()))
         {
             return;
@@ -377,15 +386,24 @@ struct impl_
         // FN-16: the input the `ref` result follows, kept in the node's state.
         ::hgraph::Int& designates_ = state_.modify().designates_;
         // FN-16: "Readers follow a later rebinding of that endpoint without
-        // waking the node for it".
-        if (designates_ == 0 && designated_01_0_.modified())
+        // waking the node for it". The refresh runs as `eval` ends, so that
+        // a handler's designation of this wake is the one a reader observes,
+        // and the designation the node held is not published first (TIME-10).
+        [[maybe_unused]] const auto refresh_ = ::hglrt::after_eval([&]
         {
-            out_.set(::hglrt::designation(designated_01_0_));
-        }
-        if (designates_ == 1 && designated_01_1_.modified())
-        {
-            out_.set(::hglrt::designation(designated_01_1_));
-        }
+            if (out_.modified())
+            {
+                return;
+            }
+            if (designates_ == 0 && designated_01_0_.modified())
+            {
+                out_.set(::hglrt::designation(designated_01_0_));
+            }
+            if (designates_ == 1 && designated_01_1_.modified())
+            {
+                out_.set(::hglrt::designation(designated_01_1_));
+            }
+        });
         if (!(idx.modified() || idx.invalidated()))
         {
             return;

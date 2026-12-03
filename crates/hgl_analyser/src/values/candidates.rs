@@ -3007,8 +3007,15 @@ impl<'a> Typer<'a> {
             written: selecting.written,
             callback: None,
         };
+        let past_requiring = self.past_requiring;
         let (mut selected, untold) = self.admitted(operator, &candidates, &given, &wanted);
         if untold || self.rereads == 0 && given.iter().any(|given| given.by_place) {
+            // GEN-13: a requirement tested past [`REQUIRING`] is why.
+            if untold
+                && let Some(report) = self.past_requiring_since(past_requiring, selecting.name)
+            {
+                return AtInstance::Rejected(report);
+            }
             return AtInstance::Untold;
         }
         if selected.len() == 1
