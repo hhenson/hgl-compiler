@@ -4,13 +4,17 @@
 mod common;
 
 use common::check;
+use hgl_analyser::Type;
+use hgl_analyser::hir::{ExprKind, Stmt};
 
 const CALLBACKS: &str = r#"module m
 fn add_list(member: i64, catalog: list<i64>) -> i64 => member + 1
 fn add_bonus(member: i64, catalog: dict<str, i64>) -> i64 => member + 1
 fn add_two(member: i64, bonus: i64) -> i64 => member + bonus
+fn double_i(member: i64) -> i64 => member * 2
 fn scaled(member: f64, factor: f64) -> f64 => member * factor
 fn rated(member: f64, rates: dict<str, f64>) -> f64 => member
+fn take_any(member: i64, value: any) -> i64 => member
 "#;
 
 fn accepts(body: &str) {
@@ -60,6 +64,77 @@ fn typed_split(factor: f64) -> dict<str, f64> {
 }
 "#,
     );
+}
+
+#[test]
+fn empty_sequences_keep_non_dictionary_pack_readings() {
+    // MAP-1, MAP-2: an empty sequence can be the split list of a positional
+    // map, or another operator's admitted list, even when it is not the
+    // callback parameter's direct type. Only a dictionary reading is removed.
+    accepts(
+        r#"fn empty_pos() -> list<i64> => map(double_i, [])
+fn empty_pos_scaled(factor: f64) -> list<f64> => map(scaled, [], factor)
+fn empty_pos_second(items: list<f64>) -> list<f64> => map(scaled, items, [])
+fn empty_fixed() -> list<i64, 0> => map(double_i, [])
+operator take_list<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...As) -> i64
+impl fn take_list<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...As) -> i64
+    requires each k in arg_keys(As) { As[k] in {list<i64>} } => 1
+fn call_take_list() -> i64 => take_list(double_i, [])
+"#,
+    );
+    let source = r#"module m
+fn id_i(a: i64) -> i64 => a
+fn also_set(a: set<i64>) -> i64 => 0
+operator two<R, S, ...Ps, ...Qs, ...As>(
+    f: fn(...{Ps}) -> R, g: fn(...{Qs}) -> S, args: ...{As for f},
+) -> i64
+impl fn two<R, S, ...Ps, ...Qs, ...As>(
+    f: fn(...{Ps}) -> R, g: fn(...{Qs}) -> S, args: ...{As for f},
+) -> i64
+    requires each k in arg_keys(As) { As[k] in {list<i64>, set<i64>} } => 1
+fn call() -> i64 => two(id_i, also_set, [])
+"#;
+    assert_eq!(codes(source), ["operator/operator.ambiguous"], "{source}");
+}
+
+#[test]
+fn sequence_pack_literals_can_be_given_whole_as_any() {
+    // EXPR-9: `any` admits the sequence as it is, not as a dictionary of its
+    // pairs. Check the selected value's type, since either map reading accepts.
+    for literal in ["[1, 2]", "[\"a\": 1]"] {
+        let body = format!(
+            "fn call(items: dict<str, i64>) -> dict<str, i64> => \
+             map(take_any, items, {literal})\n"
+        );
+        let checked = check(&[("m.hgl", &format!("{CALLBACKS}{body}"))]);
+        assert!(!checked.rejected, "{}", checked.report);
+        let module = checked.program.module("m").unwrap();
+        let declaration = module
+            .declarations
+            .iter()
+            .position(|declaration| declaration.name == "call")
+            .unwrap();
+        let [
+            Stmt::Return {
+                value: Some(value), ..
+            },
+        ] = module.bodies[declaration]
+            .as_ref()
+            .unwrap()
+            .statements
+            .as_slice()
+        else {
+            panic!("call does not return the map");
+        };
+        let ExprKind::Call { arguments, .. } = &value.kind else {
+            panic!("call does not return a call");
+        };
+        assert!(
+            matches!(arguments[2].value.ty, Type::List { .. }),
+            "{literal} was read as {:?}",
+            arguments[2].value.ty
+        );
+    }
 }
 
 #[test]
@@ -262,6 +337,39 @@ fn widened_pack_readings_stay_out_of_exact_matching() {
         );
         assert_eq!(codes(&source), ["operator/operator.ambiguous"], "{source}");
     }
+}
+
+#[test]
+fn pack_literal_misfits_respect_waiting_and_condition_failures() {
+    // EXPR-5: two mutually dependent Waiting([]) readings still need the
+    // widening pass. GEN-5: a valid exact reading whose condition fails is
+    // not a misfit and must not admit another candidate through widening.
+    let mutual = r#"module m
+const left: str = "a"
+const right: str = "b"
+fn id_f(a: f64, b: f64) -> f64 => a
+operator duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+impl fn duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As)
+    { As[k] in {dict<str, Ps[k]>, dict<str, As[left]>, dict<str, As[right]>} } => 1
+fn mutual_widened() -> i64 => duo(id_f, a: ["x": 3], b: ["y": 4])
+"#;
+    assert_eq!(codes(mutual), Vec::<String>::new(), "{mutual}");
+    let cross_branch = r#"module m
+fn id_i(a: i64, b: i64) -> i64 => a
+operator branch_gen5<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+impl fn branch_gen5<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {list<i64>, set<i64>} }
+          && any k in arg_keys(As) { As[k] == dict<str, i64> } => 1
+impl fn branch_gen5<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {list<f64>, set<f64>} } => 2
+fn cross_branch() -> i64 => branch_gen5(id_i, a: [1], b: {1,})
+"#;
+    assert_eq!(
+        codes(cross_branch),
+        ["operator/operator.no_candidate"],
+        "{cross_branch}"
+    );
 }
 
 #[test]

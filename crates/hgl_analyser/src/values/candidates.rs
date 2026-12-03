@@ -1097,7 +1097,7 @@ impl<'a> Typer<'a> {
         };
         PackLiteralFit {
             ambiguous,
-            misfit: found.misfit && found.readings.is_empty(),
+            misfit: !found.spent && found.readings.is_empty() && !found.condition_failed,
         }
     }
 
@@ -1220,15 +1220,20 @@ impl<'a> Typer<'a> {
             found.spent = true;
             return false;
         }
-        self.requires_told_with_laws(
-            (search.module, search.declaration),
-            search.generics,
-            type_packs,
-            None,
-            &[],
-        )
-        .and_then(|(_, held, _)| held)
-            != Some(false)
+        let holds = self
+            .requires_told_with_laws(
+                (search.module, search.declaration),
+                search.generics,
+                type_packs,
+                None,
+                &[],
+            )
+            .and_then(|(_, held, _)| held)
+            != Some(false);
+        if !holds {
+            found.condition_failed = true;
+        }
+        holds
     }
 
     /// The types the sets admit for one literal's member that it is a
@@ -1294,33 +1299,34 @@ impl<'a> Typer<'a> {
                 fitting.push(choice.clone());
             }
         }
-        if crate::syntax::is_empty_collection_literal(&argument.node) {
+        let literal = &search.literals[index];
+        let key = &type_packs[literal.slot].keys[literal.entry];
+        let direct = literal
+            .reflected
+            .and_then(|generic| type_packs.iter().find(|pack| pack.parameter == generic))
+            .and_then(|pack| {
+                let entry = pack.keys.iter().position(|candidate| candidate == key)?;
+                Some(&pack.types[entry])
+            })
+            .filter(|ty| fitting.contains(ty));
+        let empty = crate::syntax::is_empty_collection_literal(&argument.node);
+        let direct_any =
+            direct.is_some_and(|ty| matches!(not_null(Some(ty)), Some(Type::Scalar(Scalar::Any))));
+        if empty || direct_any {
             // MAP-2, EXPR-9: an empty collection takes its parameter's type
             // in the callback its pack is for, not a same-named parameter of
-            // another callback. With no such reading, an empty sequence does
-            // not become a split dictionary; an explicitly keyed one can.
-            let literal = &search.literals[index];
-            let key = &type_packs[literal.slot].keys[literal.entry];
-            let direct = literal
-                .reflected
-                .and_then(|generic| type_packs.iter().find(|pack| pack.parameter == generic))
-                .and_then(|pack| {
-                    let entry = pack.keys.iter().position(|candidate| candidate == key)?;
-                    Some(&pack.types[entry])
-                })
-                .filter(|ty| fitting.contains(ty));
+            // another callback. A direct any reading likewise precedes a
+            // split dictionary. With no direct reading, an empty sequence
+            // loses only its dictionary readings, not list or set readings.
             if let Some(parameter) = direct {
                 fitting.retain(|ty| *ty == *parameter);
             } else if ungrouped(argument.node.clone()).kind() == SyntaxKind::SequenceExpr {
-                fitting.clear();
+                fitting.retain(|ty| !matches!(not_null(Some(ty)), Some(Type::Dict { .. })));
             }
         }
         if stated.iter().any(|(_, waits)| *waits) {
             LiteralTypes::Waiting(fitting)
         } else {
-            // With every set known, no fitting type is a type misfit, not a
-            // failed condition that should stop the later widening pass.
-            found.misfit |= fitting.is_empty();
             LiteralTypes::Known(fitting)
         }
     }
@@ -3770,7 +3776,8 @@ fn form_admits(node: &SyntaxNode, ty: &Type) -> bool {
                         .children()
                         .any(|entry| entry.kind() == SyntaxKind::SequencePair)
             }
-            Type::Tuple(_) | Type::Scalar(_) => false,
+            Type::Tuple(_) => false,
+            Type::Scalar(scalar) if *scalar != Scalar::Any => false,
             _ => true,
         },
         SyntaxKind::SetExpr => matches!(ty, Type::Set(_)) || !collection,
@@ -3797,8 +3804,8 @@ enum LiteralTypes {
 struct Found {
     readings: Vec<Vec<Type>>,
     spent: bool,
-    /// A fully constrained literal fits none of its admitted types.
-    misfit: bool,
+    /// A possible reading was ruled out by another requirement, not by its type.
+    condition_failed: bool,
     /// Each partial reading followed, written out: which literals are
     /// read, and as what.
     visited: HashSet<String>,
