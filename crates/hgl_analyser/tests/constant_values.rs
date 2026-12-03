@@ -1106,18 +1106,30 @@ fn a_local_list_size_uses_reached_fixed_range_values() {
         "for n in 10..<1000000000000 { if n == 999999999998 { return 3 }\nif n == 999999999999 { return input } }",
         "for n in 10..<210 { switch n { case 160: return 3\ncase 161: return input } }",
         "for n in 10..<210 { let index = n\nswitch index { case 161: return input\ncase 160: return 3 } }",
+        "for n in 2..<4 { if 4 <= n || n < 2 || n > 3 || 2 > n || n >= 4 || n != n { return input } }",
         "for n in 0..<1000000000000 { for m in 2..<4 { if 1000000000000 <= n { return input } } }",
+        "for n in 0..<1000000000000 { if 999999999999 < n || 0 > n || 1000000000000 <= n || n >= 1000000000000 || n != n { return input } }",
+        "for n in 10..<1000000000000 { if n <= 999999999998 { return 3 }\nif n <= 999999999999 { return input } }",
     ] {
         expect(&program(body), &[]);
     }
     for body in [
         "for n in 2..<4 { if n == 3 { return input } }",
+        "for n in 2..<4 { if n != 2 { return input } }",
+        "for n in 2..<4 { if n <= 2 { return input } }",
+        "for n in 2..<4 { if n =={abs: 1.0} 4 { return input } }",
         "for n in 2..<4 { let m = n + 1\nif m == 4 { return input } }",
         "for n in 2..<4 { for m in n..<(n + 2) { if m == n + 1 { return input } } }",
         "for n in 2..<4 { return if n == 2 { input } else { 3 } }",
         "for n in 0..<100 { for m in 0..<3 { if n == 99 && m == 2 { return input } } }",
         "for n in 0..<1000000000000 { if n == 999999999999 { return input } }",
         "for n in 0..<1000000000000 { if n == 500000000000 { return input } }",
+        "for n in 0..<1000000000000 { if 999999999999 <= n { return input } }",
+        "for n in 0..<1000000000000 { if n < 1 { return input } }",
+        "for n in 0..<1000000000000 { if n > 999999999998 { return input } }",
+        "for n in 0..<1000000000000 { if n >= 999999999999 { return input } }",
+        "for n in 0..<1000000000000 { if n != 0 { return input } }",
+        "for n in 0..<1000000000000 { if 1000000000000 =={abs: 1.0} n { return input } }",
         "for n in 10..<150 { if n == 13 { return 3 }\nif n == 12 { return input } }",
         "for n in 10..<210 { if n == 162 { return 3 }\nif n == 161 { return input } }",
         "for n in 10..<210 { let index = n\nif index == 162 { return 3 }\nif index == 161 { return input } }",
@@ -1127,6 +1139,50 @@ fn a_local_list_size_uses_reached_fixed_range_values() {
     ] {
         let line = 6 + body.lines().count();
         expect(&program(body), &[&format!("{line} list.size")]);
+    }
+}
+
+/// EXPR-16, GEN-5, OPS-12 and TYPE-10: a program-supplied comparison candidate
+/// overrides Core's ordering, so the range proof does not assume built-in bounds.
+#[test]
+fn a_local_list_size_respects_user_comparison_candidates() {
+    let program = |candidate: &str, body: &str| {
+        format!(
+            "{candidate}\n\
+             fn measured(input: i64) -> i64 {{\n\
+                 let width = (fn() -> i64 {{\n\
+                     {body}\n\
+                     return 3\n\
+                 }})()\n\
+                 var held: list<i64, width>\n\
+                 return input\n\
+             }}\n"
+        )
+    };
+    for (candidate, body) in [
+        (
+            "impl const fn le_(lhs: i64, rhs: i64) -> bool => true",
+            "for n in 0..<1000000000000 { if 1000000000000 <= n { return input } }",
+        ),
+        (
+            "impl const fn le_(lhs: i64, rhs: i64) -> bool => false",
+            "for n in 0..<1000000000000 { if n <= 999999999999 { return 3 }\nreturn input }",
+        ),
+        (
+            "impl const fn lt_(lhs: i64, rhs: i64) -> bool => true",
+            "for n in 2..<4 { if n < 2 { return input } }",
+        ),
+        (
+            "impl const fn gt_(lhs: i64, rhs: i64) -> bool => true",
+            "for n in 0..<1000000000000 { if n > 1000000000000 { return input } }",
+        ),
+        (
+            "impl const fn ge_(lhs: i64, rhs: i64) -> bool => true",
+            "for n in 0..<1000000000000 { if n >= 1000000000000 { return input } }",
+        ),
+    ] {
+        let line = 7 + body.lines().count();
+        expect(&program(candidate, body), &[&format!("{line} list.size")]);
     }
 }
 

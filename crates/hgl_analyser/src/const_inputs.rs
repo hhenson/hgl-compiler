@@ -1497,7 +1497,8 @@ impl<'a> Reader<'a> {
 }
 
 /// A user's named candidate can run value code. Fold only the checked
-/// builtin arithmetic, with no opaque configuration operands.
+/// builtin arithmetic and Core's OPS-12 comparison defaults, with no
+/// opaque configuration operands or program-supplied overrides.
 pub(crate) fn builtin_operation(program: &Program, value: &Expr) -> bool {
     match &value.kind {
         ExprKind::Binary { .. } | ExprKind::Unary { .. } => true,
@@ -1512,17 +1513,83 @@ pub(crate) fn builtin_operation(program: &Program, value: &Expr) -> bool {
                 Form::Unary(_) => 1,
                 Form::Named => return false,
             };
-            arguments.len() == arity
-                && callee.declaration().is_some_and(|(module, declaration)| {
-                    program.core() == Some(module)
-                        && matches!(
-                            program.modules[module].declarations[declaration].kind,
-                            crate::DeclarationKind::NativeCandidate(Role::Value, _)
-                        )
-                })
+            if arguments.len() != arity {
+                return false;
+            }
+            let Callee::Candidate {
+                module,
+                declaration,
+                requirements,
+                ..
+            } = callee
+            else {
+                return false;
+            };
+            let comparison_default = matches!(
+                form,
+                Form::Binary(
+                    BinaryOperator::Equal
+                        | BinaryOperator::NotEqual
+                        | BinaryOperator::Less
+                        | BinaryOperator::LessEqual
+                        | BinaryOperator::Greater
+                        | BinaryOperator::GreaterEqual
+                )
+            );
+            is_builtin_candidate(
+                program,
+                *module,
+                *declaration,
+                requirements,
+                comparison_default,
+            )
         }
         _ => false,
     }
+}
+
+/// True when `(module, declaration)` is Core's native value candidate,
+/// or one of Core's OPS-12 comparison defaults whose required candidates
+/// also stay in Core.
+fn is_builtin_candidate(
+    program: &Program,
+    module: usize,
+    declaration: usize,
+    requirements: &[Answer],
+    comparison_default: bool,
+) -> bool {
+    let Some(core) = program.core() else {
+        return false;
+    };
+    if module != core {
+        return false;
+    }
+    let declared = &program.modules[module].declarations[declaration];
+    let core_builtin = match declared.kind {
+        crate::DeclarationKind::NativeCandidate(Role::Value, _) => true,
+        crate::DeclarationKind::Implementation(Role::Value, Some(operator))
+            if comparison_default =>
+        {
+            operator.module == core
+                && matches!(
+                    program.modules[operator.module].declarations[operator.declaration]
+                        .name
+                        .as_str(),
+                    "eq_" | "ne_" | "lt_" | "le_" | "gt_" | "ge_"
+                )
+        }
+        _ => false,
+    };
+    core_builtin
+        && requirements.iter().all(|answer| match answer {
+            Answer::Candidate {
+                module,
+                declaration,
+                requirements,
+                ..
+            } => is_builtin_candidate(program, *module, *declaration, requirements, true),
+            Answer::Stated(_) | Answer::Unread => false,
+        })
 }
 
 /// Write keys from normalized values. Brackets frame lists, tuples and
@@ -3034,5 +3101,160 @@ const C: Settings = Settings(part: ("a", -0.0), count: 1)
         };
         assert_eq!(key("A"), key("B"));
         assert_ne!(key("A"), key("C"));
+    }
+
+    /// OPS-12: Core comparison defaults count as built-in only when every
+    /// required candidate in their chain also stays inside Core.
+    #[test]
+    fn core_comparison_defaults_require_core_answers() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let mut trees = Vec::new();
+        for (name, text) in crate::CORE_FILES {
+            let file = sources.add(name, text).unwrap();
+            let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+            trees.push((
+                file,
+                parse(
+                    &sources,
+                    file,
+                    &tokens,
+                    Entry::SourceFile,
+                    Limits::default(),
+                    &mut diagnostics,
+                ),
+            ));
+        }
+        let file = sources
+            .add(
+                "m.hgl",
+                r#"module m
+struct Box {
+    value: i64
+}
+impl const fn compare_(lhs: Box, rhs: Box) -> CmpResult => .equivalent
+const OK: bool = 1.0 == 1
+"#,
+            )
+            .unwrap();
+        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+        trees.push((
+            file,
+            parse(
+                &sources,
+                file,
+                &tokens,
+                Entry::SourceFile,
+                Limits::default(),
+                &mut diagnostics,
+            ),
+        ));
+        let parsed: Vec<_> = trees
+            .iter()
+            .map(|(file, tree)| ParsedFile::new(*file, tree.syntax()))
+            .collect();
+        let program = analyse(&parsed, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+
+        let core = program.core().expect("core module");
+        let user_module = program
+            .modules
+            .iter()
+            .position(|module| module.path == "m")
+            .expect("user module");
+        let eq_op = program.modules[core].scope["eq_"][0];
+        let eq_impl = program.modules[core]
+            .declarations
+            .iter()
+            .position(|decl| {
+                matches!(
+                    decl.kind,
+                    crate::DeclarationKind::Implementation(Role::Value, Some(op))
+                        if op.module == core && op.declaration == eq_op
+                )
+            })
+            .expect("core eq_ implementation");
+        let add_op = program.modules[core].scope["add_"][0];
+        let add_impl = program.modules[core]
+            .declarations
+            .iter()
+            .position(|decl| {
+                matches!(
+                    decl.kind,
+                    crate::DeclarationKind::Implementation(Role::Value, Some(op))
+                        if op.module == core && op.declaration == add_op
+                )
+            })
+            .expect("core add_ implementation");
+        let compare_op = program.modules[core].scope["compare_"][0];
+        let core_compare = program.modules[core]
+            .declarations
+            .iter()
+            .position(|decl| {
+                matches!(
+                    decl.kind,
+                    crate::DeclarationKind::NativeCandidate(Role::Value, Some(op))
+                        if op.module == core && op.declaration == compare_op
+                )
+            })
+            .expect("core native compare_");
+        let user_compare = program.modules[user_module]
+            .declarations
+            .iter()
+            .position(|decl| {
+                matches!(
+                    decl.kind,
+                    crate::DeclarationKind::Implementation(Role::Value, Some(op))
+                        if op.module == core && op.declaration == compare_op
+                )
+            })
+            .expect("user compare_");
+
+        let core_answer = Answer::Candidate {
+            operator: (core, compare_op),
+            module: core,
+            declaration: core_compare,
+            generics: Vec::new(),
+            type_packs: Vec::new(),
+            requirements: Vec::new(),
+        };
+        let user_answer = Answer::Candidate {
+            operator: (core, compare_op),
+            module: user_module,
+            declaration: user_compare,
+            generics: Vec::new(),
+            type_packs: Vec::new(),
+            requirements: Vec::new(),
+        };
+
+        assert!(is_builtin_candidate(
+            &program,
+            core,
+            eq_impl,
+            &[core_answer],
+            true
+        ));
+        assert!(!is_builtin_candidate(
+            &program,
+            core,
+            eq_impl,
+            &[user_answer],
+            true
+        ));
+        assert!(!is_builtin_candidate(
+            &program,
+            core,
+            eq_impl,
+            &[Answer::Stated(0)],
+            true
+        ));
+        assert!(!is_builtin_candidate(
+            &program,
+            core,
+            eq_impl,
+            &[Answer::Unread],
+            true
+        ));
+        assert!(!is_builtin_candidate(&program, core, add_impl, &[], false));
     }
 }
