@@ -634,8 +634,12 @@ pub mod codes {
         /// A property clause names an unresolved generic domain (GEN-9).
         pub const PROPERTY_DOMAIN: &str = "property.domain";
 
+        /// `field_types` given no argument, more than one, or one that
+        /// is no name of a type (GEN-10).
+        pub const FIELD_TYPES_FORM: &str = "field_types.form";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 7] = [
+        pub const ALL: [&str; 8] = [
             READING_LIMIT,
             LOOP_CARRIED,
             FUNCTION_VALUE,
@@ -643,6 +647,7 @@ pub mod codes {
             PARAMETER_CONFIGURATION,
             IMPL_CONFIGURATION,
             PROPERTY_DOMAIN,
+            FIELD_TYPES_FORM,
         ];
     }
 }

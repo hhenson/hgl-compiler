@@ -899,6 +899,7 @@ impl<'a> Typer<'a> {
         }
         // CTRL-12, GEN-7: check a category-bound loop without assuming any
         // field type. The instance reads this syntax with its nominal layout.
+        let mut field_item = None;
         let types = if !self.graph
             && matches!(names.len(), 1 | 2)
             && matches!(
@@ -913,10 +914,12 @@ impl<'a> Typer<'a> {
             }
             let mut types = vec![Type::Scalar(Scalar::Str)];
             if let Some(value) = names.get(1) {
+                let at = Location::new(self.file, value.span());
                 types.push(Type::Parameter {
                     name: value.text().to_string(),
-                    at: Location::new(self.file, value.span()),
+                    at,
                 });
+                field_item = Some((at, value.text().to_string(), sequence.ty.clone()));
             }
             types
         } else {
@@ -951,7 +954,12 @@ impl<'a> Typer<'a> {
             self.dynamic = Some(outside);
         }
         let range_scope = self.enter_range_bindings(&sequence, &names);
+        // GEN-10: a positive `each` over the struct's field types makes
+        // its operations known for the field value in the body.
+        let field_items = self.field_items.len();
+        self.field_items.extend(field_item);
         let body = self.loop_body(child(node, SyntaxKind::Block).as_ref());
+        self.field_items.truncate(field_items);
         self.unrolled_range_bindings.truncate(range_scope);
         self.dynamic = outer;
         Stmt::For {
