@@ -744,12 +744,17 @@ impl<'a> Typer<'a> {
                         type_packs.push(pack);
                     }
                     type_packs.sort_by_key(|pack| pack.parameter);
-                    ambiguous_literal = self.fit_pack_literals(
+                    let fitted = self.fit_pack_literals(
                         (module, declaration, candidate, signature),
                         &generics,
                         &mut type_packs,
                         (given, &bound),
+                        widening,
                     );
+                    if fitted.misfit {
+                        continue;
+                    }
+                    ambiguous_literal = fitted.ambiguous;
                     let types = PackTypes::new(&signature.generics, &type_packs);
                     let map: Vec<_> = signature
                         .generics
@@ -775,6 +780,20 @@ impl<'a> Typer<'a> {
                     {
                         resolved.result = Some(project(result));
                     }
+                }
+                // Context may leave a pack entry open during inference, but
+                // only a complete reading can admit the candidate.
+                let incomplete_pack_argument = given.iter().zip(&bound).any(|(given, &place)| {
+                    if !given.by_place {
+                        return false;
+                    }
+                    if !matches!(place, Place::Pack(_, _)) {
+                        return false;
+                    }
+                    parameter_type(signature, &type_packs, place).is_none_or(|ty| !whole(ty))
+                });
+                if incomplete_pack_argument {
+                    continue;
                 }
                 if let Some(result) = success
                     && !candidate.kind.candidate().is_some_and(|(role, _)| {
@@ -959,16 +978,17 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         type_packs: &mut [hir::TypePackArgument],
         (given, bound): (&[Given], &[Place]),
-    ) -> Option<(Location, Vec<Type>)> {
+        widening: bool,
+    ) -> PackLiteralFit {
         let literal = |argument: &Given| {
             argument.explicit.is_none() && (argument.by_place || is_integer_written(&argument.node))
         };
         if !given.iter().any(literal) {
-            return None;
+            return PackLiteralFit::default();
         }
         let sets = super::requirements::each_member_sets(self.program, module, candidate);
         if sets.is_empty() {
-            return None;
+            return PackLiteralFit::default();
         }
         let mut literals = Vec::new();
         for (position, (argument, &place)) in given.iter().zip(bound).enumerate() {
@@ -1013,7 +1033,7 @@ impl<'a> Typer<'a> {
             }
         }
         if literals.is_empty() {
-            return None;
+            return PackLiteralFit::default();
         }
         let map: Vec<_> = signature
             .generics
@@ -1041,6 +1061,7 @@ impl<'a> Typer<'a> {
             literals: &literals,
             given,
             own_readings: &own_readings,
+            widening,
         };
         // An unread literal has no type: a set that names it is unknown.
         for literal in &literals {
@@ -1063,17 +1084,21 @@ impl<'a> Typer<'a> {
         for (literal, ty) in literals.iter().zip(chosen) {
             type_packs[literal.slot].types[literal.entry] = ty.clone();
         }
-        let [first, second] = found.readings.as_slice() else {
-            return None;
+        let ambiguous = match found.readings.as_slice() {
+            [first, second] => (0..literals.len())
+                .find(|&index| first[index] != second[index])
+                .map(|index| {
+                    (
+                        given[literals[index].position].value.at,
+                        vec![first[index].clone(), second[index].clone()],
+                    )
+                }),
+            _ => None,
         };
-        (0..literals.len())
-            .find(|&index| first[index] != second[index])
-            .map(|index| {
-                (
-                    given[literals[index].position].value.at,
-                    vec![first[index].clone(), second[index].clone()],
-                )
-            })
+        PackLiteralFit {
+            ambiguous,
+            misfit: found.misfit && found.readings.is_empty(),
+        }
     }
 
     /// One step of [`Typer::fit_pack_literals`]. A literal no set
@@ -1249,6 +1274,7 @@ impl<'a> Typer<'a> {
         let mut fitting: Vec<Type> = Vec::new();
         for choice in stated.iter().flat_map(|(set, _)| set) {
             if tried.contains(&choice)
+                || !form_admits(&argument.node, choice)
                 || !stated
                     .iter()
                     .all(|(set, waits)| *waits || set.contains(choice))
@@ -1259,10 +1285,7 @@ impl<'a> Typer<'a> {
             let fits = match found.fits.get(&(index, format!("{choice:?}"))) {
                 Some(&fits) => fits,
                 None => {
-                    // EXPR-5: recognize a widened reading here. Final
-                    // admission still rejects it in the non-widening pass,
-                    // so a candidate that takes the integer as i64 wins.
-                    let fits = self.fits_argument_place(argument, choice, true);
+                    let fits = self.fits_argument_place(argument, choice, search.widening);
                     found.fits.insert((index, format!("{choice:?}")), fits);
                     fits
                 }
@@ -1271,10 +1294,11 @@ impl<'a> Typer<'a> {
                 fitting.push(choice.clone());
             }
         }
-        if fitting.len() > 1 && crate::syntax::is_empty_collection_literal(&argument.node) {
-            // MAP-2, EXPR-9: with no entry to establish a split, an empty
-            // collection takes its parameter's type in the callback its pack
-            // is for, not a same-named parameter of another callback.
+        if crate::syntax::is_empty_collection_literal(&argument.node) {
+            // MAP-2, EXPR-9: an empty collection takes its parameter's type
+            // in the callback its pack is for, not a same-named parameter of
+            // another callback. With no such reading, an empty sequence does
+            // not become a split dictionary; an explicitly keyed one can.
             let literal = &search.literals[index];
             let key = &type_packs[literal.slot].keys[literal.entry];
             let direct = literal
@@ -1287,11 +1311,16 @@ impl<'a> Typer<'a> {
                 .filter(|ty| fitting.contains(ty));
             if let Some(parameter) = direct {
                 fitting.retain(|ty| *ty == *parameter);
+            } else if ungrouped(argument.node.clone()).kind() == SyntaxKind::SequenceExpr {
+                fitting.clear();
             }
         }
         if stated.iter().any(|(_, waits)| *waits) {
             LiteralTypes::Waiting(fitting)
         } else {
+            // With every set known, no fitting type is a type misfit, not a
+            // failed condition that should stop the later widening pass.
+            found.misfit |= fitting.is_empty();
             LiteralTypes::Known(fitting)
         }
     }
@@ -3615,6 +3644,15 @@ pub(crate) fn select_in_instance(
     changed_results
 }
 
+/// How one candidate's pack literals settled at the current literal precision.
+#[derive(Default)]
+struct PackLiteralFit {
+    /// A literal and two admitted types, where the readings are ambiguous.
+    ambiguous: Option<(Location, Vec<Type>)>,
+    /// A literal fits no admitted type at this precision.
+    misfit: bool,
+}
+
 /// A literal a dependent pack captures, read by its candidate's sets
 /// ([`Typer::fit_pack_literals`]).
 struct PackLiteral {
@@ -3643,6 +3681,8 @@ struct PackLiteralSearch<'s> {
     given: &'s [Given],
     /// Each literal's own reading, a list, in the order of `literals`.
     own_readings: &'s [Type],
+    /// Whether this pass admits integer literals where an f64 is expected.
+    widening: bool,
 }
 
 /// The known types each set that holds of a literal's key states for
@@ -3757,6 +3797,8 @@ enum LiteralTypes {
 struct Found {
     readings: Vec<Vec<Type>>,
     spent: bool,
+    /// A fully constrained literal fits none of its admitted types.
+    misfit: bool,
     /// Each partial reading followed, written out: which literals are
     /// read, and as what.
     visited: HashSet<String>,

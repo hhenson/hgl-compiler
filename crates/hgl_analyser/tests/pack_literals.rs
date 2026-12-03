@@ -22,7 +22,7 @@ fn rejects(body: &str, code: &str) {
     let checked = check(&[("m.hgl", &format!("{CALLBACKS}{body}"))]);
     assert!(
         checked.findings.iter().any(|finding| finding.code == code),
-        "{}",
+        "{}\n{body}",
         checked.report
     );
 }
@@ -58,6 +58,45 @@ fn typed_split(factor: f64) -> dict<str, f64> {
     let items: dict<str, f64> = ["a": 1, "b": 2]
     return map(scaled, items, factor)
 }
+"#,
+    );
+}
+
+#[test]
+fn unresolved_pack_literals_have_no_candidate() {
+    // EXPR-9, MAP-2: a literal that no admitted type fits is rejected, not
+    // left with an unknown type in the pack. An unconstrained pack rejects
+    // an argument whose type is unknown too.
+    for (element, callback, literal) in [
+        ("i64", "add_list", "{,}"),
+        ("f64", "scaled", "[]"),
+        ("f64", "scaled", "{,}"),
+        ("f64", "scaled", "null"),
+        ("f64", "scaled", ".nope"),
+        ("f64", "scaled", "[null]"),
+    ] {
+        rejects(
+            &format!(
+                "fn invalid(items: dict<str, {element}>) -> dict<str, {element}> => \
+                 map({callback}, items, {literal})\n"
+            ),
+            "operator/operator.no_candidate",
+        );
+    }
+    for literal in ["[]", "null", ".nope", "{:}", "{,}"] {
+        rejects(
+            &format!(
+                "operator vpack<...As>(args: ...As) -> i64\n\
+                 impl fn vpack<...As>(args: ...As) -> i64 => 1\n\
+                 fn invalid() -> i64 => vpack({literal})\n"
+            ),
+            "operator/operator.no_candidate",
+        );
+    }
+    accepts(
+        r#"operator vpack<...As>(args: ...As) -> i64
+impl fn vpack<...As>(args: ...As) -> i64 => 1
+fn valid_pack() -> i64 => vpack(2) + vpack([1])
 "#,
     );
 }
@@ -182,6 +221,47 @@ fn codes(source: &str) -> Vec<String> {
         .iter()
         .map(|finding| finding.code.clone())
         .collect()
+}
+
+#[test]
+fn widened_pack_readings_stay_out_of_exact_matching() {
+    // EXPR-5, GEN-5: the exact pass chooses i64, including inside a
+    // collection. A candidate that admits both is not ambiguous, and set
+    // order cannot make it lose to or tie with another candidate.
+    for (types, literal) in [
+        ("i64, f64", "2"),
+        ("dict<str, i64>, dict<str, f64>", "[\"a\": 2]"),
+        ("list<i64>, list<f64>", "[2]"),
+    ] {
+        let source = picking(
+            "number",
+            &[&format!(
+                "each k in arg_keys(As) {{ As[k] in {{{types}}} }}"
+            )],
+            &format!("fn call() -> i64 => number(id, {literal})\n"),
+        );
+        assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    }
+    let source = picking(
+        "two_candidates",
+        &[
+            "each k in arg_keys(As) { As[k] in {f64, i64} }",
+            "each k in arg_keys(As) { As[k] in {f64} }",
+        ],
+        "fn call() -> i64 => two_candidates(id, 2)\n",
+    );
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    for types in ["f64, i64", "i64, f64"] {
+        let source = picking(
+            "ordered",
+            &[
+                &format!("each k in arg_keys(As) {{ As[k] in {{{types}}} }}"),
+                "each k in arg_keys(As) { As[k] in {i64} }",
+            ],
+            "fn call() -> i64 => ordered(id, 2)\n",
+        );
+        assert_eq!(codes(&source), ["operator/operator.ambiguous"], "{source}");
+    }
 }
 
 #[test]
