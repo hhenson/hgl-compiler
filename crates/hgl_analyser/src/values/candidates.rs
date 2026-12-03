@@ -981,6 +981,23 @@ impl<'a> Typer<'a> {
             let Some(generic) = type_pack(&signature.parameters[index], &signature.generics) else {
                 continue;
             };
+            let reflected = self.program.modules[module]
+                .dependent_packs
+                .get(&signature.parameters[index].at)
+                .and_then(|dependent| {
+                    let callback = signature
+                        .parameters
+                        .iter()
+                        .find(|parameter| parameter.at == dependent.function)?;
+                    let Type::Function(template) = &callback.ty else {
+                        return None;
+                    };
+                    let reflected = template.named_pack.as_ref()?;
+                    signature
+                        .generics
+                        .iter()
+                        .position(|generic| generic.at == reflected.at)
+                });
             if let Some(slot) = type_packs
                 .iter()
                 .position(|pack| pack.parameter == generic)
@@ -990,6 +1007,7 @@ impl<'a> Typer<'a> {
                     slot,
                     entry,
                     generic,
+                    reflected,
                     position,
                 });
             }
@@ -1253,24 +1271,22 @@ impl<'a> Typer<'a> {
                 fitting.push(choice.clone());
             }
         }
-        if fitting.len() > 1 && empty_collection(&argument.node) {
+        if fitting.len() > 1 && crate::syntax::is_empty_collection_literal(&argument.node) {
             // MAP-2, EXPR-9: with no entry to establish a split, an empty
-            // collection takes its callback parameter's type. Another pack
-            // reading remains possible only when no one reflected parameter
-            // type identifies it.
+            // collection takes its parameter's type in the callback its pack
+            // is for, not a same-named parameter of another callback.
             let literal = &search.literals[index];
             let key = &type_packs[literal.slot].keys[literal.entry];
-            let direct: Vec<_> = type_packs
-                .iter()
-                .filter(|pack| pack.reflected.is_some())
-                .filter_map(|pack| {
+            let direct = literal
+                .reflected
+                .and_then(|generic| type_packs.iter().find(|pack| pack.parameter == generic))
+                .and_then(|pack| {
                     let entry = pack.keys.iter().position(|candidate| candidate == key)?;
-                    let ty = &pack.types[entry];
-                    fitting.contains(ty).then_some(ty)
+                    Some(&pack.types[entry])
                 })
-                .collect();
-            if let [parameter] = direct.as_slice() {
-                fitting.retain(|ty| ty == *parameter);
+                .filter(|ty| fitting.contains(ty));
+            if let Some(parameter) = direct {
+                fitting.retain(|ty| *ty == *parameter);
             }
         }
         if stated.iter().any(|(_, waits)| *waits) {
@@ -3608,6 +3624,8 @@ struct PackLiteral {
     entry: usize,
     /// The generic parameter of its pack.
     generic: usize,
+    /// The generic parameter of its designated callback's reflected pack.
+    reflected: Option<usize>,
     /// Its position among the call's arguments.
     position: usize,
 }
@@ -3690,15 +3708,6 @@ fn stated_member_types(
         stated.push((known, waits));
     }
     Some(stated)
-}
-
-/// Whether a collection literal has no entry that could establish its type.
-fn empty_collection(node: &SyntaxNode) -> bool {
-    let node = ungrouped(node.clone());
-    matches!(
-        node.kind(),
-        SyntaxKind::SequenceExpr | SyntaxKind::SetExpr | SyntaxKind::KeyedExpr
-    ) && node.children().next().is_none()
 }
 
 /// Whether a literal written as `node` may be a value of a type of the

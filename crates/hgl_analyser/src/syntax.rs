@@ -18,7 +18,8 @@ pub(crate) fn is_collection_literal(node: &SyntaxNode) -> bool {
 
 /// EXPR-9: an empty literal needs its member types from its place.
 pub(crate) fn is_empty_collection_literal(node: &SyntaxNode) -> bool {
-    is_collection_literal(node) && node.children().next().is_none()
+    let node = ungrouped(node.clone());
+    is_collection_literal(&node) && node.children().next().is_none()
 }
 
 /// The first child node of `node` of kind `kind`.
