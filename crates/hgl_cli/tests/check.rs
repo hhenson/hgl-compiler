@@ -638,6 +638,50 @@ fn json_rejects_a_live_str_connection_as_a_window_size() {
     assert_eq!(report["diagnostics"].as_array().unwrap().len(), 0);
 }
 
+/// GEN-1/8 and EXPR-5: an ordinary call holds a written literal to its
+/// parameter's type once the call supplies all its generics, whatever
+/// order they are written in. The pinned issue's reproducer rejects the
+/// `str` at `"bid"` in both orders, and the matching `str` cases check
+/// cleanly.
+#[test]
+fn json_rejects_a_literal_against_a_later_generic_type() {
+    let root = scratch("json-literal-later-type");
+    let file = write(
+        &root,
+        "written_value.hgl",
+        concat!(
+            "module example.written_value\n",
+            "const fn later<const Key: T, T>(weight: T) -> T => weight\n",
+            "const fn earlier<T, const Key: T>(weight: T) -> T => weight\n",
+            "test wrong_later { assert later<\"bid\", i64>(4) == 4 }\n",
+            "test wrong_earlier { assert earlier<i64, \"bid\">(4) == 4 }\n",
+            "test right_later { assert later<\"bid\", str>(\"bid\") == \"bid\" }\n",
+            "test right_earlier { assert earlier<str, \"bid\">(\"bid\") == \"bid\" }\n",
+        ),
+    );
+    let (status, report) = json_check(&[&file]);
+    assert_eq!(status, Some(1));
+    let items = report["diagnostics"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{report}");
+    for (item, (primary, message)) in items.iter().zip([
+        (
+            place(&file, (3, 32), (3, 37)),
+            "this is `str`, and the generic value parameter `Key` is `i64`",
+        ),
+        (
+            place(&file, (4, 41), (4, 46)),
+            "this is a `str`, and `Key` of `earlier` is `i64`",
+        ),
+    ]) {
+        assert_eq!(item["severity"], "error");
+        assert_eq!(item["category"], "type");
+        assert_eq!(item["code"], "type.mismatch");
+        assert_eq!(item["rule"], "EXPR-5");
+        assert_eq!(item["primary"], primary);
+        assert_eq!(item["message"], message);
+    }
+}
+
 /// Runs `hgl check --json` on `roots`, and gives its exit status and
 /// the report it wrote. It writes nothing else: standard error is empty.
 fn json_check(roots: &[&str]) -> (Option<i32>, serde_json::Value) {
