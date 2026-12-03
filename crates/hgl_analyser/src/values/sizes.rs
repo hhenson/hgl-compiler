@@ -30,9 +30,14 @@ use crate::{codes, error};
 impl Typer<'_> {
     /// Checks constant size expressions in declaration-level `rolling_window`
     /// and `list` types where `read` could not establish a type, such as an
-    /// unsupported operator pairing (`duration // i64`, TYPE-11 / OPS-1).
+    /// unsupported operator pairing (`duration // i64`, TYPE-11 / OPS-1), and
+    /// checks the resulting type against TYPE-10 / TYPE-11.
     pub(super) fn check_declaration_size_expressions(&mut self) {
         let syntax = self.declaration.syntax.clone();
+        let is_header_type = |node: &SyntaxNode| {
+            is_type(node.kind())
+                || matches!(node.kind(), SyntaxKind::FunctionType | SyntaxKind::PackType)
+        };
         match syntax.kind() {
             SyntaxKind::ConstantDecl => {
                 if let Some(ty) = type_child(&syntax) {
@@ -48,8 +53,8 @@ impl Typer<'_> {
                             self.check_type_size_expressions(&part, true);
                         }
                         SyntaxKind::StructMember => {
-                            if let Some(ty) = type_child(&part) {
-                                self.check_type_size_expressions(&ty, true);
+                            for child in part.children().filter(is_header_type) {
+                                self.check_type_size_expressions(&child, true);
                             }
                         }
                         _ => {}
@@ -58,10 +63,10 @@ impl Typer<'_> {
             }
             SyntaxKind::NativeTypeDecl => {
                 for part in syntax.children() {
-                    if part.kind() == SyntaxKind::NativeProperty
-                        && let Some(ty) = type_child(&part)
-                    {
-                        self.check_type_size_expressions(&ty, true);
+                    if part.kind() == SyntaxKind::NativeProperty {
+                        for child in part.children().filter(is_header_type) {
+                            self.check_type_size_expressions(&child, true);
+                        }
                     }
                 }
             }
@@ -71,9 +76,9 @@ impl Typer<'_> {
                         SyntaxKind::GenericParams
                         | SyntaxKind::ConfigParamList
                         | SyntaxKind::ParamList => {
-                            for child in part.children() {
-                                if let Some(ty) = type_child(&child) {
-                                    self.check_type_size_expressions(&ty, true);
+                            for param in part.children() {
+                                for child in param.children().filter(is_header_type) {
+                                    self.check_type_size_expressions(&child, true);
                                 }
                             }
                         }
@@ -102,49 +107,194 @@ impl Typer<'_> {
     }
 
     /// Walks `root` for `rolling_window` and `list` size expressions that need
-    /// expression/operator checking.
+    /// expression/operator checking and feeds resolved types into TYPE-10/TYPE-11.
     pub(super) fn check_type_size_expressions(&mut self, root: &SyntaxNode, in_header: bool) {
         let mut nodes = vec![root.clone()];
         while let Some(node) = nodes.pop() {
             if node.kind() == SyntaxKind::TypeOfExpr {
                 continue;
             }
-            if matches!(
-                node.kind(),
-                SyntaxKind::RollingWindowType | SyntaxKind::ListType
-            ) {
-                for size in node.children().filter(|part| {
-                    !is_type(part.kind())
-                        && !matches!(part.kind(), SyntaxKind::Error | SyntaxKind::UnboundedSize)
-                }) {
-                    self.check_size_expression(&size, in_header);
+            match node.kind() {
+                SyntaxKind::ListType => {
+                    self.check_list_size_expression(&node, in_header);
+                    nodes.extend(node.children().filter(|part| is_type(part.kind())));
                 }
+                SyntaxKind::RollingWindowType => {
+                    self.check_window_size_expressions(&node, in_header);
+                    nodes.extend(node.children().filter(|part| is_type(part.kind())));
+                }
+                _ => nodes.extend(node.children()),
             }
-            nodes.extend(node.children());
         }
     }
 
-    /// Checks one constant size expression in the declaration's value scope.
-    fn check_size_expression(&mut self, size: &SyntaxNode, in_header: bool) {
+    /// Checks one `list<T, size>` size expression when `read` could not give
+    /// it a type, enforcing `i64` (TYPE-10) on the resolved expression type.
+    fn check_list_size_expression(&mut self, node: &SyntaxNode, in_header: bool) {
+        let Some(size) = node.children().find(|part| {
+            !is_type(part.kind())
+                && !matches!(part.kind(), SyntaxKind::Error | SyntaxKind::UnboundedSize)
+        }) else {
+            return;
+        };
+        let count = Type::Scalar(Scalar::I64);
+        let Some(ResolvedSize::Evaluated(ty)) =
+            self.resolve_size_expression(&size, Some(&count), in_header)
+        else {
+            return;
+        };
+        if let Some(wrong) = resolved_size_mismatch(&ty, &[Scalar::I64]) {
+            self.diagnostics.emit(error(
+                Category::Type,
+                codes::LIST_SIZE,
+                self.at(&size),
+                format!("a list's size is a count, and this is {wrong}"),
+                "TYPE-10",
+            ));
+        }
+    }
+
+    /// Checks `rolling_window<V, max, min>` size expressions when `read` could
+    /// not give one a type, enforcing `i64` or `duration` and kind agreement
+    /// between maximum and minimum (TYPE-11).
+    fn check_window_size_expressions(&mut self, node: &SyntaxNode, in_header: bool) {
+        let mut sizes = node
+            .children()
+            .filter(|part| !is_type(part.kind()) && part.kind() != SyntaxKind::Error);
+        let Some(max_node) = sizes.next() else {
+            return;
+        };
+        let min_node = sizes.next();
+        let max_resolved = self.resolve_size_expression(&max_node, None, in_header);
+        let min_resolved = min_node
+            .as_ref()
+            .and_then(|min| self.resolve_size_expression(min, None, in_header));
+
+        let check_kind = |this: &mut Self,
+                          size_node: &SyntaxNode,
+                          resolved: Option<&ResolvedSize>|
+         -> Option<WindowSizeKind> {
+            let resolved = resolved?;
+            let ty = resolved.ty();
+            if let Some(wrong) = resolved_size_mismatch(ty, &[Scalar::I64, Scalar::Duration]) {
+                if matches!(resolved, ResolvedSize::Evaluated(_)) {
+                    this.diagnostics.emit(error(
+                        Category::Type,
+                        codes::ROLLING_WINDOW_SIZE_KIND,
+                        this.at(size_node),
+                        format!(
+                            "a window's size is a tick count or a duration, and this is {wrong}"
+                        ),
+                        "TYPE-11",
+                    ));
+                }
+                return None;
+            }
+            Some(match ty {
+                Type::Scalar(Scalar::I64) => WindowSizeKind::Ticks,
+                Type::Scalar(Scalar::Duration) => WindowSizeKind::Time,
+                _ => WindowSizeKind::Unknown,
+            })
+        };
+
+        let max_kind = check_kind(self, &max_node, max_resolved.as_ref());
+        let Some(min_node) = min_node else {
+            return;
+        };
+        let min_kind = check_kind(self, &min_node, min_resolved.as_ref());
+        let any_evaluated = matches!(max_resolved, Some(ResolvedSize::Evaluated(_)))
+            || matches!(min_resolved, Some(ResolvedSize::Evaluated(_)));
+        if any_evaluated
+            && let (Some(max_kind), Some(min_kind)) = (max_kind, min_kind)
+            && matches!(
+                (max_kind, min_kind),
+                (WindowSizeKind::Ticks, WindowSizeKind::Time)
+                    | (WindowSizeKind::Time, WindowSizeKind::Ticks)
+            )
+        {
+            self.diagnostics.emit(
+                error(
+                    Category::Type,
+                    codes::ROLLING_WINDOW_SIZE_KIND,
+                    self.at(&min_node),
+                    format!(
+                        "a window's sizes are of one kind: the maximum is {} and the minimum is {}",
+                        max_kind.describe(),
+                        min_kind.describe()
+                    ),
+                    "TYPE-11",
+                )
+                .with_related(self.at(&max_node), "the maximum"),
+            );
+        }
+    }
+
+    /// Resolves a size expression: returns `Constant` when `crate::constant`
+    /// already typed it (already checked in `read`), or `Evaluated` when
+    /// `self.expression` checked it cleanly here and established a type.
+    fn resolve_size_expression(
+        &mut self,
+        size: &SyntaxNode,
+        expected: Option<&Type>,
+        in_header: bool,
+    ) -> Option<ResolvedSize> {
         if matches!(
             size.kind(),
             SyntaxKind::SequenceExpr | SyntaxKind::ImpliedMember | SyntaxKind::TypeOfExpr
         ) || super::expressions::written_null(size)
         {
-            return;
+            return None;
         }
-        match self.typed_in(self.file, size, None) {
-            Err(ConstantFault::Reported) => return,
-            Ok(read) if read.ty().is_some() => return,
-            Err(ConstantFault::NotConstant) if !in_header => return,
-            Ok(_) | Err(_) => {}
+        match self.typed_in(self.file, size, expected) {
+            Err(ConstantFault::Reported) => return None,
+            Ok(read) => {
+                if let Some(ty) = read.ty() {
+                    return Some(ResolvedSize::Constant(ty.clone()));
+                }
+            }
+            Err(_) => {}
         }
         let mark = self.mark();
         let was_graph = self.graph;
-        self.graph = false;
-        let _ = self.expression(size, None);
+        if in_header {
+            self.graph = false;
+        }
+        let expr = self.expression(size, None);
+        let is_connection = was_graph && self.category(&expr) == ValueCategory::Connection;
         self.graph = was_graph;
+        let has_lambda = !in_header
+            && was_graph
+            && size
+                .descendants()
+                .any(|node| node.kind() == SyntaxKind::FnExpr);
+        let lambda_phase_only = has_lambda
+            && self.diagnostics.len() > mark.diagnostics
+            && self.diagnostics.as_slice()[mark.diagnostics..]
+                .iter()
+                .all(|d| {
+                    matches!(
+                        d.code,
+                        hgl_diagnostics::Code::Catalogued(
+                            codes::BINDING_CATEGORY | codes::CONNECTION_AS_CONSTANT
+                        )
+                    )
+                });
+        if is_connection || lambda_phase_only {
+            self.take_back(mark, false);
+            return None;
+        }
+        let clean = self.diagnostics.len() == mark.diagnostics;
+        self.unsettled_callback_pair = mark.unsettled_callback_pair;
+        self.unsettled_list_size = mark.unsettled_list_size;
+        self.restore_type_queries(mark.type_queries);
+        if let Some(target) = self.resolved_written {
+            target.borrow_mut().truncate(mark.resolved_written);
+        }
         self.restore_read(mark, false);
+        if !clean {
+            return None;
+        }
+        Some(ResolvedSize::Evaluated(expr.ty))
     }
 
     /// TYPE-10 and TIME-2: an annotation in a graph cannot take a
@@ -703,5 +853,49 @@ fn window_problem(
             bounds("a window's minimum cannot exceed its maximum")
         }
         _ => None,
+    }
+}
+
+/// The type resolved for a `list` or `rolling_window` size expression.
+enum ResolvedSize {
+    /// Already typed by `crate::constant` and checked in `read`.
+    Constant(Type),
+    /// Newly resolved by `Typer::expression` in `values`.
+    Evaluated(Type),
+}
+
+impl ResolvedSize {
+    fn ty(&self) -> &Type {
+        match self {
+            Self::Constant(ty) | Self::Evaluated(ty) => ty,
+        }
+    }
+}
+
+/// The two kinds a window's size may be (TYPE-11), or unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowSizeKind {
+    Ticks,
+    Time,
+    Unknown,
+}
+
+impl WindowSizeKind {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Ticks => "a tick count",
+            Self::Time => "a duration",
+            Self::Unknown => "not known",
+        }
+    }
+}
+
+/// Describes a resolved size type that is not one of `kinds`; `None` when
+/// it matches or is still unresolved.
+fn resolved_size_mismatch(ty: &Type, kinds: &[Scalar]) -> Option<String> {
+    match ty {
+        Type::Scalar(scalar) if kinds.contains(scalar) => None,
+        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
+        other => Some(crate::constant::kind_of(&ConstantValue::Unevaluated, other)),
     }
 }

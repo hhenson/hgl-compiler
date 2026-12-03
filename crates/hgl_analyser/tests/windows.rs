@@ -252,3 +252,83 @@ fn an_unsupported_duration_floor_division_in_a_window_minimum_is_diagnosed() {
         parameter(&control, "omitted", "w")
     );
 }
+
+/// TYPE-10, TYPE-11, EXPR-5, and OPS-1: date-tenor arithmetic preserves its
+/// `date` type, local const-call sizes and callback parameter types are
+/// checked, and a resolved operator's result type feeds TYPE-10/TYPE-11 size
+/// and max/min agreement checks.
+#[test]
+fn resolved_size_operator_results_and_callback_and_local_calls_are_checked() {
+    let checked = module(concat!(
+        "struct Sized<const N: i64> { items: list<i64, N> }\n",
+        "const fn six() -> duration => 6us\n",
+        "const fn ticks() -> i64 => 3\n",
+        "fn date_sizes(a: list<i64, @2026-01-31 + 1M>, b: rolling_window<i64, @2026-01-31 - 1M>,\n",
+        "    c: Sized<@2026-01-31 + 1M>) {}\n",
+        "fn local_calls() -> i64 {\n",
+        "    var items: list<i64, six() // 2>\n",
+        "    var held: rolling_window<i64, 3us, six() // 2>\n",
+        "    var mixed: rolling_window<i64, 3us, ticks()>\n",
+        "    return 0\n",
+        "}\n",
+        "const fn callback(f: const fn(list<i64, 6us // 2>) -> i64) -> i64 => 0\n",
+        "fn callback_window(f: fn(i64) -> rolling_window<i64, 3us, 6us // 2>) -> i64 {\n",
+        "    when { return 0 }\n",
+        "}\n",
+        "const VALID_DATE: date = @2026-01-31 + 1M\n",
+        "const fn valid_extents(a: list<i64, 1 + 2>, b: Sized<3>) -> i64 => 0\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:28 type/list.size TYPE-10",
+            "m.hgl:5:70 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:6:14 type/type.mismatch EXPR-5",
+            "m.hgl:8:32 operator/operator.no_candidate OPS-1",
+            "m.hgl:9:46 operator/operator.no_candidate OPS-1",
+            "m.hgl:10:41 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:13:45 operator/operator.no_candidate OPS-1",
+            "m.hgl:14:63 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
+
+    // User-defined `floordiv_(duration, i64) -> str` feeds TYPE-10 and TYPE-11.
+    let string_floordiv = module(concat!(
+        "impl const fn floordiv_(lhs: duration, rhs: i64) -> str => \"bad\"\n",
+        "fn list_bad(xs: list<i64, 6us // 2>) -> i64 => 0\n",
+        "fn win_bad(w: rolling_window<i64, 3us, 6us // 2>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        string_floordiv.summary(),
+        [
+            "m.hgl:3:27 type/list.size TYPE-10",
+            "m.hgl:4:40 type/rolling_window.size_kind TYPE-11",
+        ],
+        "{}",
+        string_floordiv.report
+    );
+
+    // User-defined `floordiv_(duration, i64) -> i64` triggers max/min kind mismatch.
+    let tick_floordiv = module(concat!(
+        "impl const fn floordiv_(lhs: duration, rhs: i64) -> i64 => 3\n",
+        "fn mismatched_min(w: rolling_window<i64, 3us, 6us // 2>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "fn mismatched_max(w: rolling_window<i64, 6us // 2, 1s>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        tick_floordiv.summary(),
+        [
+            "m.hgl:3:47 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:6:52 type/rolling_window.size_kind TYPE-11",
+        ],
+        "{}",
+        tick_floordiv.report
+    );
+}

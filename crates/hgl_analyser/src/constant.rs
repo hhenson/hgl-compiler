@@ -2097,6 +2097,12 @@ fn binary_type(
         | (BinaryOperator::Subtract, Some(Scalar::Date), Some(Scalar::Duration)) => {
             Scalar::CivilDatetime
         }
+        // TEN-1: `date + tenor` and `date - tenor` yield `date`.
+        (
+            BinaryOperator::Add | BinaryOperator::Subtract,
+            Some(Scalar::Date),
+            Some(Scalar::Tenor),
+        ) => Scalar::Date,
         (BinaryOperator::Subtract, Some(Scalar::Datetime), Some(Scalar::Datetime))
         | (BinaryOperator::Subtract, Some(Scalar::Date), Some(Scalar::Date))
         | (BinaryOperator::Subtract, Some(Scalar::CivilDatetime), Some(Scalar::CivilDatetime)) => {
