@@ -1791,9 +1791,10 @@ fn a_requirement_is_the_call_it_names_and_no_other() {
         "const fn plus<T>(a: T, b: T) -> T => a + b\n",
         "const fn less<T>(a: T, b: T) -> bool => a < b\n",
         "const fn minus<T>(a: T) -> T => -a\n",
-        // OPS-2: \"`==` and `!=` compare two values of one type\": core's
-        // candidate takes any, and so a generic parameter.
-        "const fn same<T>(a: T, b: T) -> bool => a == b\n",
+        // OPS-2 gives equality two values of one type. Under OPS-12 its
+        // guarded native fallback and `compare_` default do not each take
+        // every `T`, so GEN-7 admits this body only with `eq_` stated.
+        "const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -2081,11 +2082,12 @@ fn a_requirement_is_met_by_the_callers_own() {
         "impl const fn total<T>(a: T, b: T) -> T requires add_(T, T) -> T => add_(a, b)\n",
         "const fn stated<T>(a: T) -> T requires add_(T, T) -> T => total(a, a)\n",
         "const fn unstated<T>(a: T) -> T => total(a, a)\n",
-        // A requirement nothing states is still met by a candidate that
-        // takes any one type: core's `eq_<T>`.
+        // OPS-12 splits equality between complementary `compare_`
+        // conditions, so the caller states `eq_` itself (GEN-7).
         "operator alike<T>(a: T, b: T) -> bool\n",
         "impl const fn alike<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
-        "const fn compared<T>(a: T, b: T) -> bool => alike(a, b)\n",
+        "const fn compared<T>(a: T, b: T) -> bool\n",
+        "    requires eq_(T, T) -> bool => alike(a, b)\n",
         // Two candidates told apart by a requirement and its negation.
         "operator describe<T>(a: T) -> str\n",
         "impl const fn describe<T>(a: T) -> str requires add_(T, T) -> T => \"added\"\n",

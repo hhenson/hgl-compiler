@@ -246,6 +246,13 @@ transpiler: done
 
 ## OPS-12
 
+analyser: partial
+
+- Admits Core's comparison defaults and guarded native equality fallback. A generic body states `eq_(T, T) -> bool` for `a == b`; neither complementary candidate alone covers every `T` (GEN-7).
+- Requirement tests use the same whole or payload form as the candidate's resolved operands. Result and nullable comparisons retain their implicit reads, and an integer literal compared with a result stays `i64` before widening (ERR-12, ERR-15, GEN-5).
+- The mixed defaults preserve exact-match ranking and abstract-parent inference. Where an exact mixed list reading fails `L != R`, GEN-5 does not widen its integer entries to retry same-type equality.
+- Left: full comparison-default conformance and native outcome-reader execution (#1050).
+
 transpiler: unscheduled
 
 - Added with the Core pin raised for OPS-13; not yet assessed against this stage.

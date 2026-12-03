@@ -98,6 +98,13 @@ struct FunctionTrial<'a> {
     request: Option<Requested>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct AdmissionOptions<'a> {
+    template_role: Option<Role>,
+    pending_default: Option<&'a ReflectedCall>,
+    whole_only: bool,
+}
+
 impl<'s> Admissions<'s> {
     /// Keep each candidate's best arrangement across inference passes.
     fn include(&mut self, next: Self) {
@@ -146,6 +153,28 @@ impl<'a> Typer<'a> {
     ) -> (Vec<Chosen<'a>>, bool) {
         self.admitted_with_function_errors(operator, candidates, given, wanted, None)
             .0
+    }
+
+    /// Test a requirement without reading a result or nullable operand.
+    /// A candidate must prove its requirement for the form it keeps.
+    pub(super) fn admitted_whole(
+        &mut self,
+        operator: OperatorRef,
+        candidates: &[Candidate<'a>],
+        given: &[Given],
+        wanted: &Wanted,
+    ) -> (Vec<Chosen<'a>>, bool) {
+        self.admit_reading(
+            operator,
+            CandidateGroup::all(candidates),
+            given,
+            wanted,
+            AdmissionOptions {
+                whole_only: true,
+                ..AdmissionOptions::default()
+            },
+        )
+        .0
     }
 
     /// FN-17: the receiving template supplies the phase of a callback.
@@ -201,8 +230,11 @@ impl<'a> Typer<'a> {
             CandidateGroup::all(candidates),
             given,
             wanted,
-            template_role,
-            pending_default,
+            AdmissionOptions {
+                template_role,
+                pending_default,
+                whole_only: false,
+            },
         )
     }
 
@@ -213,8 +245,7 @@ impl<'a> Typer<'a> {
         group: CandidateGroup<'_, 'a>,
         given: &[Given],
         wanted: &Wanted,
-        template_role: Option<Role>,
-        pending_default: Option<&ReflectedCall>,
+        options: AdmissionOptions<'_>,
     ) -> Selection<'a> {
         let has_checked_children = given.iter().any(Given::reads_child);
         let has_results = given
@@ -225,9 +256,15 @@ impl<'a> Typer<'a> {
                 !argument.by_place && matches!(argument.value.ty, Type::Nullable(_))
             });
         let function_trials = given.iter().any(|argument| argument.by_function).then(|| {
-            self.function_trials(operator, group.candidates, given, wanted, pending_default)
+            self.function_trials(
+                operator,
+                group.candidates,
+                given,
+                wanted,
+                options.pending_default,
+            )
         });
-        let forms = if has_forms {
+        let forms = if has_forms && !options.whole_only {
             &[
                 ArgumentForms::Whole,
                 ArgumentForms::Contextual,
@@ -285,15 +322,20 @@ impl<'a> Typer<'a> {
                 }
                 let takes_types = admitted.fits;
                 let (selected, unknown) =
-                    self.rank_admitted(operator, given, widening, admitted, template_role);
+                    self.rank_admitted(operator, given, widening, admitted, options.template_role);
                 if !selected.is_empty() || unknown && takes_types {
                     return ((selected, unknown), Vec::new());
                 }
                 untold |= unknown;
             }
             let takes_types = result_forms.fits;
-            let (selected, unknown) =
-                self.rank_admitted(operator, given, widening, result_forms, template_role);
+            let (selected, unknown) = self.rank_admitted(
+                operator,
+                given,
+                widening,
+                result_forms,
+                options.template_role,
+            );
             if !selected.is_empty() || unknown && takes_types {
                 return ((selected, unknown), Vec::new());
             }
@@ -334,7 +376,7 @@ impl<'a> Typer<'a> {
                     group.candidates,
                     &operands,
                     wanted,
-                    pending_default,
+                    options.pending_default,
                 )
                 .failed;
         }
@@ -2002,6 +2044,9 @@ impl<'a> Typer<'a> {
                 &signature.generics,
                 (module, generics),
                 &condition,
+                signature.parameters.iter().any(|parameter| {
+                    matches!(parameter.ty, Type::Result { .. } | Type::Nullable(_))
+                }),
             )
         };
         let callable = |node: &SyntaxNode| -> Option<bool> {

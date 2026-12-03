@@ -3566,22 +3566,35 @@ fn an_abstract_parent_widens_what_an_earlier_argument_decided() {
         } => value,
         other => panic!("a declaration with a value: {other:?}"),
     };
-    // Each is the generic candidate, with `T` the `Shape`.
-    for (index, name) in [(0, "eq_"), (1, "ne_")] {
-        assert_eq!(
-            call_of(&checked, value(index)).0,
-            format!("{name}<T>(lhs: T, rhs: T) -> bool")
-        );
+    let generics_of = |value: &Expr| {
         let ExprKind::Call {
             callee: Callee::Candidate { generics, .. },
             ..
-        } = &value(index).kind
+        } = &value.kind
         else {
             panic!("a call of a candidate");
         };
-        let resolved: Vec<String> = generics.iter().map(|generic| generic.to_string()).collect();
-        assert_eq!(resolved, ["Shape"]);
-    }
+        generics
+            .iter()
+            .map(|generic| generic.to_string())
+            .collect::<Vec<_>>()
+    };
+    // Equality widens its repeated `T` to `Shape`.
+    assert_eq!(
+        call_of(&checked, value(0)).0,
+        "eq_<T>(lhs: T, rhs: T) -> bool"
+    );
+    assert_eq!(generics_of(value(0)), ["Shape"]);
+    // Current Core's native `ne_<T>` widens to `Shape` too. OPS-12's mixed
+    // candidate instead keeps `Round, Shape`, an exact match under GEN-5,
+    // and requires equality of those same two types. Both are valid at the
+    // respective Core pins.
+    let (signature, expected) = match call_of(&checked, value(1)).0.as_str() {
+        "ne_<T>(lhs: T, rhs: T) -> bool" => ("same-type", &["Shape"][..]),
+        "ne_<L, R>(lhs: L, rhs: R) -> bool" => ("mixed", &["Round", "Shape"][..]),
+        other => panic!("the native or OPS-12 inequality candidate: {other}"),
+    };
+    assert_eq!(generics_of(value(1)), expected, "{signature}");
     assert_eq!(
         locals(&checked, "uses")[3..7],
         [
@@ -3607,9 +3620,11 @@ fn a_symbol_is_its_call_in_its_place_and_in_its_operands() {
         "    let symbol: f64 = n + 1\n",
         "    let named: f64 = add_(n, 1)\n",
         // An operand with no type of its own is read as its parameter:
-        // a `list<f64>`.
-        "    let same = xs == [1, 2]\n",
-        "    let also = eq_(xs, [1, 2])\n",
+        // a `list<f64>`. The entries are floats because OPS-12's mixed
+        // candidate fits integer entries as `list<i64>` and fails `L != R`;
+        // GEN-5 then keeps that precision instead of widening them.
+        "    let same = xs == [1.0, 2.0]\n",
+        "    let also = eq_(xs, [1.0, 2.0])\n",
         // A link inside a chain is an operand, and is asked for
         // nothing: `n + 1` is an `i64` here.
         "    let chain: f64 = n + 1 + 2.5\n",

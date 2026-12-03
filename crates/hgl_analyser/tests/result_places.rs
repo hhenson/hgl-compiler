@@ -4,8 +4,31 @@
 mod common;
 
 use common::{Checked, body, module};
-use hgl_analyser::hir::{Callee, ExprKind, Raise, Stmt, Value, walk_statements};
-use hgl_analyser::{Argument, Scalar, Type};
+use hgl_analyser::hir::{Callee, Expr, ExprKind, Raise, Stmt, Value, walk_statements};
+use hgl_analyser::{Argument, Detail, Scalar, Type};
+
+/// The selected candidate as `operator(candidate's signature)`.
+fn call_of(checked: &Checked, value: &Expr) -> String {
+    let ExprKind::Call {
+        callee:
+            Callee::Candidate {
+                operator,
+                module,
+                declaration,
+                ..
+            },
+        ..
+    } = &value.kind
+    else {
+        panic!("a call of a candidate: {:?}", value.kind);
+    };
+    let modules = &checked.program.modules;
+    let Detail::Callable(signature) = &modules[*module].details[*declaration] else {
+        panic!("a candidate has a signature");
+    };
+    let name = &modules[operator.0].declarations[operator.1].name;
+    format!("{name}{signature}")
+}
 
 const CHECKED: &str = r#"
 const fn checked(value: i64) -> result<i64, error> {
@@ -172,6 +195,7 @@ fn comparison_reads_a_result_before_widening_an_integer_literal() {
             ..
         } = &expr.kind
         {
+            assert_eq!(call_of(&checked, expr), "lt_<T>(lhs: T, rhs: T) -> bool");
             assert_eq!(arguments.len(), 2);
             assert!(
                 arguments

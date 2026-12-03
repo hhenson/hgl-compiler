@@ -435,13 +435,16 @@ impl<'a> Typer<'a> {
     /// or intrinsic ... a named operator requirement tests callability
     /// with the supplied types. A result arrow constrains that
     /// operator's result type". A constraint call that names no
-    /// operator is a predicate, which is not read here.
+    /// operator is a predicate, which is not read here. `whole_only`
+    /// keeps result and nullable operands whole, so the proof uses the
+    /// same argument forms as the candidate being admitted (ERR-15).
     pub(super) fn requirements_hold(
         &mut self,
         candidate: &Declaration,
         parameters: &[GenericParameter],
         (module, generics): (usize, &[Argument]),
         condition: &SyntaxNode,
+        whole_only: bool,
     ) -> Vec<(u32, Option<bool>)> {
         let calls: Vec<SyntaxNode> = condition
             .descendants()
@@ -462,9 +465,13 @@ impl<'a> Typer<'a> {
         let mut verdicts = Vec::new();
         for (call, read) in calls.iter().zip(read) {
             let verdict = match read {
-                Some((operator, operands, result)) => {
-                    self.callable(operator, (file, operands), result.as_ref(), call)
-                }
+                Some((operator, operands, result)) => self.callable(
+                    operator,
+                    (file, operands),
+                    result.as_ref(),
+                    call,
+                    whole_only,
+                ),
                 None => None,
             };
             verdicts.push((call.span().start, verdict));
@@ -1805,7 +1812,8 @@ impl<'a> Typer<'a> {
         let declared = &program.modules[module].declarations[declaration];
         // GEN-16: "a named operator requirement tests callability with
         // the supplied types."
-        let verdicts = self.requirements_hold(declared, parameters, (module, generics), &condition);
+        let verdicts =
+            self.requirements_hold(declared, parameters, (module, generics), &condition, false);
         let callable = |node: &SyntaxNode| -> Option<bool> {
             let start = node.span().start;
             if let Some((_, answer)) = laws.iter().find(|(at, _)| *at == start) {
@@ -1833,7 +1841,7 @@ impl<'a> Typer<'a> {
                 read_requirement(program, &program.modules[module], file, call, written)?;
             typer
                 .borrow_mut()
-                .callable(operator, (file, operands), result.as_ref(), call)
+                .callable(operator, (file, operands), result.as_ref(), call, false)
         };
         let unvalued = std::cell::Cell::new(false);
         let held = requires_holds(
@@ -1989,7 +1997,7 @@ impl<'a> Typer<'a> {
         (report_unmet, uses, condition): (bool, &[(usize, Location)], &SyntaxNode),
     ) -> hir::Answer {
         let program = self.program;
-        match self.answered(operator, (file, operands), result, true) {
+        match self.answered(operator, (file, operands), result, true, false) {
             Some(Answered::Stated(index)) => hir::Answer::Stated(index),
             Some(Answered::Selected {
                 module,
@@ -2045,8 +2053,8 @@ impl<'a> Typer<'a> {
     /// read are callable where its own requirements state it (GEN-7).
     /// Otherwise, and for any other types, the operator is callable
     /// when one most-specific value candidate admits them (GEN-5). So a
-    /// candidate that takes any one type, core's `eq_<T>`, answers for
-    /// a generic parameter with nothing stated.
+    /// candidate that takes every admitted type answers for a generic
+    /// parameter. Under OPS-12, `eq_` instead needs the operation stated.
     ///
     /// GEN-10: "Where testing a named operator requirement comes,
     /// through this view and with no negation on the way, to the same
@@ -2058,13 +2066,14 @@ impl<'a> Typer<'a> {
         supplied: (FileId, Vec<(SyntaxNode, Type)>),
         result: Option<&Type>,
         site: &SyntaxNode,
+        whole_only: bool,
     ) -> Option<bool> {
         let (testing, holds) = self.requirement_step(operator, &supplied.1, result, site);
         if holds {
             return Some(true);
         }
         self.requirements_testing.push(testing);
-        let answered = self.answered(operator, supplied, result, true);
+        let answered = self.answered(operator, supplied, result, true, whole_only);
         self.requirements_testing.pop();
         answered.map(|answered| !matches!(answered, Answered::Unmet))
     }
@@ -2226,6 +2235,7 @@ impl<'a> Typer<'a> {
                 (self.file, vec![(operand, ty.clone())]),
                 Some(&result),
                 false,
+                false,
             )
             .ok_or(Unconverted::Untold)?
         else {
@@ -2281,6 +2291,7 @@ impl<'a> Typer<'a> {
         (file, operands): (FileId, Vec<(SyntaxNode, Type)>),
         result: Option<&Type>,
         testing_requirement: bool,
+        whole_only: bool,
     ) -> Option<Answered> {
         let own = self.stated_for();
         let generic = operands.iter().any(|(_, ty)| mentions(ty, &own))
@@ -2439,7 +2450,11 @@ impl<'a> Typer<'a> {
         // Each requirement under test is a level of the typer calling
         // itself; `stacker` gives the thread more stack where it runs low.
         let (mut selected, untold) = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
-            self.admitted(operator, &candidates, &given, &wanted)
+            if whole_only {
+                self.admitted_whole(operator, &candidates, &given, &wanted)
+            } else {
+                self.admitted(operator, &candidates, &given, &wanted)
+            }
         });
         if pushed {
             self.under_test.pop();
