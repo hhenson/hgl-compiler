@@ -243,10 +243,9 @@ transpiler: partial
 - Maps a temporal parameter or configuration of `signal` or `signal?` to hgraph's
   `SIGNAL`. A supplied connection is observed for publications without reading its
   payload. An omitted optional signal never ticks (UNIT-8, END-2).
-- Writes reference designations of ordinary struct fields, including nested
-  fields (FN-16, TIME-10).
-- Left: Other reference targets, including tuple positions and children of a
-  `ref` parameter, follow FN-16. Borrowed endpoint call limits are under TIME-9.
+- Writes reference designations of struct fields, including nested fields, and of
+  tuple positions, of an ordinary input or a `ref` parameter (FN-16, TIME-10).
+- Left: Other reference targets follow FN-16. Borrowed endpoint call limits are under TIME-9.
 
 ## TYPE-13
 

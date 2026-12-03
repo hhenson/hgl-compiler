@@ -228,7 +228,8 @@ analyser: done
 transpiler: partial
 
 - Uses hgraph reference ports to follow endpoint rebinding without re-evaluating the
-  designating node. Supports sampled, whole-input, fixed-list child, dictionary entry,
-  and ordinary struct field path designations.
-- Left: Other unsupported child targets (such as children of a `ref` parameter or tuple
-  positions) and output combinations are listed under FN-16.
+  designating node. Supports sampled, whole-input, fixed-list and growing-list child,
+  dictionary entry, struct field and tuple position designations, of an ordinary input or
+  a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
+  the final designation of a wake.
+- Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16).
