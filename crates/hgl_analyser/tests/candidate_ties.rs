@@ -627,3 +627,80 @@ fn result_constrained_public_requires_solves_or_rejects_unbound_generics() {
         checked.report
     );
 }
+
+/// GEN-6 and GEN-5: disjoint concrete convert declarations for the core enum
+/// and a program enum do not warn and calls select each without ambiguity.
+#[test]
+fn disjoint_concrete_convert_candidates_do_not_warn() {
+    let checked = module(concat!(
+        "enum Side { buy, sell }\n",
+        "impl const fn convert(value: CmpResult) -> i64 => 3\n",
+        "impl const fn convert(value: Side) -> i64 => 7\n",
+        "const fn read_cmp() -> i64 => convert<i64>(CmpResult.less)\n",
+        "const fn read_side() -> i64 => convert<i64>(Side.buy)\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-6 and GEN-5: unbound Boolean, category, negated equality and large
+/// finite intersections witness declaration ties regardless of member order.
+#[test]
+fn unbound_boolean_category_negated_and_intersected_requires_witness_ties() {
+    for (clause, call_arg) in [("!B", "false"), ("B", "true"), ("!(B == true)", "false")] {
+        let definitions = format!(
+            "operator pick<const B: bool>(x: i64) -> i64 requires {clause}\n\
+             impl const fn pick(x: i64) -> i64 => 0\n\
+             impl const fn pick(x: i64) -> i64 => 1\n"
+        );
+        let checked = module(&definitions);
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+        let checked = module(&format!(
+            "{definitions}const fn call_it() -> i64 => pick<{call_arg}>(1)\n"
+        ));
+        assert_ambiguous(&checked);
+    }
+
+    for (prelude, clause, call_arg) in [
+        ("enum Side { buy, sell }\n", "T in enum", "Side"),
+        ("struct Box { value: i64 }\n", "T in struct", "Box"),
+        ("", "!(T == str)", "i64"),
+        ("", "T != str", "i64"),
+    ] {
+        let definitions = format!(
+            "{prelude}\
+             operator pick<T>(x: i64) -> i64 requires {clause}\n\
+             impl const fn pick(x: i64) -> i64 => 0\n\
+             impl const fn pick(x: i64) -> i64 => 1\n"
+        );
+        let checked = module(&definitions);
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(warnings(&checked).len(), 2, "{}", checked.report);
+        let checked = module(&format!(
+            "{definitions}const fn call_it() -> i64 => pick<{call_arg}>(1)\n"
+        ));
+        assert_ambiguous(&checked);
+    }
+
+    let enums: String = (0..33).map(|i| format!("enum E{i} {{ a }}\n")).collect();
+    let names: Vec<String> = (0..33).map(|i| format!("E{i}")).collect();
+    let set = names.join(", ");
+    let definitions = format!(
+        "{enums}\
+         operator pick<T>(x: i64) -> i64 requires T in {{{set}}} && T == E32\n\
+         impl const fn pick(x: i64) -> i64 => 0\n\
+         impl const fn pick(x: i64) -> i64 => 1\n"
+    );
+    let checked = module(&definitions);
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(warnings(&checked).len(), 2, "{}", checked.report);
+    let checked = module(&format!(
+        "{definitions}const fn call_it() -> i64 => pick<E32>(1)\n"
+    ));
+    assert_ambiguous(&checked);
+}

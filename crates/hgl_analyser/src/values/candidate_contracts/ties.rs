@@ -13,7 +13,8 @@ use super::declaration_has_error;
 use crate::declared::{mentions, names_parameter, substitute_within};
 use crate::hir::{Expr, ExprKind, Local, ValueCategory};
 use crate::program::{
-    Binding, Declaration, ImportKind, LocalKind, Module, OperatorRef, Program, Role,
+    Binding, Declaration, DeclarationKind, ImportKind, LocalKind, Module, OperatorRef, Program,
+    Role,
 };
 use crate::syntax::{child, has_token, tokens};
 use crate::types::{
@@ -587,7 +588,7 @@ fn public_requirement_holds(
     else {
         return false;
     };
-    let mut budget = 32;
+    let mut budget = 256;
     public_witness_requires_holds(typer, operator, public, &mut arguments, &mut budget)
 }
 
@@ -617,15 +618,14 @@ fn public_witness_requires_holds(
     match held {
         Some(true) => return true,
         Some(false) => return false,
-        None if unvalued => return false,
         None => {}
     }
-    // GEN-6: a witness omits explicit generic arguments, so a public parameter
-    // constrained only by `requires` (such as `T` in `convert<T, V, O>`) stays
-    // open until matched against the witness's known inputs and output.
+    // GEN-6: an unresolved generic `bool` parameter sets `unvalued` on bare
+    // `B` or `!B`. Only stop when no unresolved generic can be supplied.
     let Some((index, choices)) =
         next_witness_generic_choices(typer, operator, public, &condition, arguments)
     else {
+        let _ = unvalued;
         return false;
     };
     for choice in choices {
@@ -660,8 +660,687 @@ fn argument_mentions(argument: &Argument, targets: &[Location]) -> bool {
     }
 }
 
+#[derive(Clone)]
+enum DomainValues {
+    /// Unconstrained except for excluded values and optional category filter.
+    Any {
+        category: Option<NamedKind>,
+        excluded_categories: Vec<NamedKind>,
+        excluded: Vec<Argument>,
+    },
+    /// Finite set of admitted bindings, independent of member declaration order.
+    Only(Vec<Argument>),
+}
+
+impl DomainValues {
+    fn any() -> Self {
+        Self::Any {
+            category: None,
+            excluded_categories: Vec::new(),
+            excluded: Vec::new(),
+        }
+    }
+
+    fn only(values: Vec<Argument>) -> Self {
+        let mut unique = Vec::new();
+        for value in values {
+            if !unique.contains(&value) {
+                unique.push(value);
+            }
+        }
+        Self::Only(unique)
+    }
+
+    fn with_category(kind: NamedKind) -> Self {
+        Self::Any {
+            category: Some(kind),
+            excluded_categories: Vec::new(),
+            excluded: Vec::new(),
+        }
+    }
+
+    fn exclude_category(kind: NamedKind) -> Self {
+        Self::Any {
+            category: None,
+            excluded_categories: vec![kind],
+            excluded: Vec::new(),
+        }
+    }
+
+    fn exclude(value: Argument) -> Self {
+        Self::Any {
+            category: None,
+            excluded_categories: Vec::new(),
+            excluded: vec![value],
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Only(values) if values.is_empty())
+    }
+
+    fn matches(&self, argument: &Argument) -> bool {
+        match self {
+            Self::Only(values) => values.contains(argument),
+            Self::Any {
+                category,
+                excluded_categories,
+                excluded,
+            } => {
+                if excluded.contains(argument) {
+                    return false;
+                }
+                if let Some(want) = category
+                    && !matches!(argument, Argument::Type(Type::Named { kind, .. }) if kind == want)
+                {
+                    return false;
+                }
+                if !excluded_categories.is_empty()
+                    && let Argument::Type(Type::Named { kind, .. }) = argument
+                    && excluded_categories.contains(kind)
+                {
+                    return false;
+                }
+                true
+            }
+        }
+    }
+
+    fn intersect(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Only(left), Self::Only(right)) => Self::only(
+                left.into_iter()
+                    .filter(|item| right.contains(item))
+                    .collect(),
+            ),
+            (Self::Only(values), filter @ Self::Any { .. })
+            | (filter @ Self::Any { .. }, Self::Only(values)) => Self::only(
+                values
+                    .into_iter()
+                    .filter(|item| filter.matches(item))
+                    .collect(),
+            ),
+            (
+                Self::Any {
+                    category: c1,
+                    excluded_categories: mut ec1,
+                    excluded: mut ex1,
+                },
+                Self::Any {
+                    category: c2,
+                    excluded_categories: ec2,
+                    excluded: ex2,
+                },
+            ) => {
+                let category = match (c1, c2) {
+                    (Some(a), Some(b)) if a != b => return Self::Only(Vec::new()),
+                    (Some(a), _) | (_, Some(a)) => Some(a),
+                    (None, None) => None,
+                };
+                for kind in ec2 {
+                    if !ec1.contains(&kind) {
+                        ec1.push(kind);
+                    }
+                }
+                if category.is_some_and(|want| ec1.contains(&want)) {
+                    return Self::Only(Vec::new());
+                }
+                for item in ex2 {
+                    if !ex1.contains(&item) {
+                        ex1.push(item);
+                    }
+                }
+                Self::Any {
+                    category,
+                    excluded_categories: ec1,
+                    excluded: ex1,
+                }
+            }
+        }
+    }
+
+    fn union(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Only(mut left), Self::Only(right)) => {
+                for item in right {
+                    if !left.contains(&item) {
+                        left.push(item);
+                    }
+                }
+                Self::Only(left)
+            }
+            (
+                Self::Any {
+                    category: c1,
+                    excluded_categories: ec1,
+                    excluded: ex1,
+                },
+                Self::Any {
+                    category: c2,
+                    excluded_categories: ec2,
+                    excluded: ex2,
+                },
+            ) => Self::Any {
+                category: (c1 == c2).then_some(c1).flatten(),
+                excluded_categories: ec1.into_iter().filter(|k| ec2.contains(k)).collect(),
+                excluded: ex1.into_iter().filter(|x| ex2.contains(x)).collect(),
+            },
+            (
+                Self::Only(values),
+                Self::Any {
+                    category,
+                    excluded_categories,
+                    excluded,
+                },
+            )
+            | (
+                Self::Any {
+                    category,
+                    excluded_categories,
+                    excluded,
+                },
+                Self::Only(values),
+            ) => Self::Any {
+                category: category.filter(|want| {
+                    values.iter().all(|item| {
+                        matches!(item, Argument::Type(Type::Named { kind, .. }) if kind == want)
+                    })
+                }),
+                excluded_categories: excluded_categories
+                    .into_iter()
+                    .filter(|excluded_kind| {
+                        !values.iter().any(|item| {
+                            matches!(item, Argument::Type(Type::Named { kind, .. }) if kind == excluded_kind)
+                        })
+                    })
+                    .collect(),
+                excluded: excluded
+                    .into_iter()
+                    .filter(|item| !values.contains(item))
+                    .collect(),
+            },
+        }
+    }
+}
+
+struct DomainContext<'a> {
+    typer: &'a Typer<'a>,
+    operator: OperatorRef,
+    public: &'a Signature,
+    arguments: &'a [Argument],
+    resolved_map: Vec<(Location, &'a Argument)>,
+    unresolved_locs: Vec<Location>,
+}
+
+impl<'a> DomainContext<'a> {
+    fn new(
+        typer: &'a Typer<'a>,
+        operator: OperatorRef,
+        public: &'a Signature,
+        arguments: &'a [Argument],
+    ) -> Option<Self> {
+        let unresolved_locs: Vec<Location> = public
+            .generics
+            .iter()
+            .zip(arguments)
+            .filter(|(generic, argument)| is_unresolved_generic(generic, argument))
+            .map(|(generic, _)| generic.at)
+            .collect();
+        if unresolved_locs.is_empty() {
+            return None;
+        }
+        let resolved_map: Vec<(Location, &Argument)> = public
+            .generics
+            .iter()
+            .zip(arguments)
+            .filter(|(generic, argument)| {
+                !matches!(generic.kind, GenericKind::Pack { .. })
+                    && !is_unresolved_generic(generic, argument)
+            })
+            .map(|(generic, argument)| (generic.at, argument))
+            .collect();
+        Some(Self {
+            typer,
+            operator,
+            public,
+            arguments,
+            resolved_map,
+            unresolved_locs,
+        })
+    }
+
+    fn generic_index(&self, node: &SyntaxNode) -> Option<usize> {
+        if !matches!(
+            node.kind(),
+            SyntaxKind::NamedType | SyntaxKind::ConstraintValue
+        ) {
+            return None;
+        }
+        let text = node.text().to_string();
+        let name = text.trim();
+        self.public
+            .generics
+            .iter()
+            .position(|generic| generic.name == name)
+    }
+
+    fn unresolved_type_at(&self, at: Location) -> Option<usize> {
+        self.public
+            .generics
+            .iter()
+            .enumerate()
+            .find_map(|(index, generic)| {
+                (generic.at == at
+                    && matches!(generic.kind, GenericKind::Plain | GenericKind::Type)
+                    && is_unresolved_generic(generic, &self.arguments[index]))
+                .then_some(index)
+            })
+    }
+
+    fn unresolved_type_node(&self, node: &SyntaxNode) -> Option<usize> {
+        self.generic_index(node).filter(|&index| {
+            matches!(
+                self.public.generics[index].kind,
+                GenericKind::Plain | GenericKind::Type
+            ) && is_unresolved_generic(&self.public.generics[index], &self.arguments[index])
+        })
+    }
+
+    fn unresolved_value_node(&self, node: &SyntaxNode) -> Option<usize> {
+        self.generic_index(node).filter(|&index| {
+            matches!(self.public.generics[index].kind, GenericKind::Value(_))
+                && is_unresolved_generic(&self.public.generics[index], &self.arguments[index])
+        })
+    }
+
+    fn written_type(&self, node: &SyntaxNode) -> Option<Type> {
+        if let Some(index) = self.generic_index(node) {
+            return match &self.arguments[index] {
+                Argument::Type(ty) if !matches!(ty, Type::Unknown) => Some(ty.clone()),
+                Argument::Type(Type::Unknown) => Some(Type::Parameter {
+                    name: self.public.generics[index].name.clone(),
+                    at: self.public.generics[index].at,
+                }),
+                _ => None,
+            };
+        }
+        let declared_in = &self.typer.program.modules[self.operator.module];
+        let declared = &declared_in.declarations[self.operator.declaration];
+        let file = declared_in.files[declared.file].file;
+        let start = node.span().start;
+        let read = declared_in
+            .written
+            .iter()
+            .find(|written| written.at.file == file && written.at.span.start == start)?;
+        let ty = substitute_within(&read.ty, &self.resolved_map);
+        (!matches!(ty, Type::Unknown)).then_some(ty)
+    }
+
+    fn constant_choice(&self, index: usize, node: &SyntaxNode) -> Option<Argument> {
+        let GenericKind::Value(value_ty) = &self.public.generics[index].kind else {
+            return None;
+        };
+        let expected_ty = substitute_within(value_ty, &self.resolved_map);
+        if mentions(&expected_ty, &self.unresolved_locs) {
+            return None;
+        }
+        let declared = &self.typer.program.modules[self.operator.module].declarations
+            [self.operator.declaration];
+        let constant = if let Some(other) = self.generic_index(node)
+            && !is_unresolved_generic(&self.public.generics[other], &self.arguments[other])
+            && let Argument::Constant(constant) = &self.arguments[other]
+        {
+            constant.clone()
+        } else if let Ok(value) = self
+            .typer
+            .read_in(declared.at.file, node, Some(&expected_ty))
+        {
+            Constant {
+                text: node.text().to_string().trim().to_string(),
+                value,
+            }
+        } else {
+            return None;
+        };
+        (!matches!(constant.value, ConstantValue::Unknown)
+            && !constant.value.names_one_of(&self.unresolved_locs))
+        .then_some(Argument::Constant(constant))
+    }
+
+    fn all_any(&self) -> Vec<DomainValues> {
+        vec![DomainValues::any(); self.public.generics.len()]
+    }
+
+    fn visible_named_types(&self, want: Option<NamedKind>) -> Vec<Argument> {
+        let mut results = Vec::new();
+        let mut push_type = |ty: Type| {
+            let arg = Argument::Type(ty);
+            if !argument_mentions(&arg, &self.unresolved_locs) && !results.contains(&arg) {
+                results.push(arg);
+            }
+        };
+        for argument in self.arguments {
+            if let Argument::Type(ty @ Type::Named { kind, .. }) = argument
+                && want.is_none_or(|want| *kind == want)
+            {
+                push_type(ty.clone());
+            }
+        }
+        let program = self.typer.program;
+        let core = program.core();
+        let operator_decl =
+            &program.modules[self.operator.module].declarations[self.operator.declaration];
+        for (module_index, module) in program.modules.iter().enumerate() {
+            let module_sees = test_sees_operator(
+                program,
+                module_index,
+                self.operator.module,
+                core,
+                operator_decl,
+            );
+            for (declaration_index, (declaration, detail)) in
+                module.declarations.iter().zip(&module.details).enumerate()
+            {
+                let test_visible = declaration.test_owner.is_none()
+                    || self
+                        .typer
+                        .test_candidates
+                        .is_some_and(|scope| scope.module() == module_index);
+                if !test_visible || !(declaration.exported || module_sees) {
+                    continue;
+                }
+                match (declaration.kind, detail) {
+                    (DeclarationKind::Enum, _)
+                        if want.is_none_or(|want| want == NamedKind::Enum) =>
+                    {
+                        push_type(Type::Named {
+                            name: declaration.name.clone(),
+                            module: module_index,
+                            declaration: declaration_index,
+                            arguments: Vec::new(),
+                            kind: NamedKind::Enum,
+                        });
+                    }
+                    (DeclarationKind::Struct, Detail::Struct(struct_ty))
+                        if want.is_none_or(|want| want == NamedKind::Struct)
+                            && struct_ty.generics.is_empty() =>
+                    {
+                        push_type(Type::Named {
+                            name: declaration.name.clone(),
+                            module: module_index,
+                            declaration: declaration_index,
+                            arguments: Vec::new(),
+                            kind: NamedKind::Struct,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        results
+    }
+}
+
+/// Extract per-generic witness domains from `condition` under De Morgan polarity.
+/// Returns `None` if a branch is contradictory (an empty finite domain).
+fn extract_domains(
+    node: &SyntaxNode,
+    positive: bool,
+    ctx: &DomainContext<'_>,
+) -> Option<Vec<DomainValues>> {
+    match node.kind() {
+        SyntaxKind::ConstraintParen => node.children().next().map_or_else(
+            || Some(ctx.all_any()),
+            |inner| extract_domains(&inner, positive, ctx),
+        ),
+        SyntaxKind::ConstraintNot => node.children().next().map_or_else(
+            || Some(ctx.all_any()),
+            |inner| extract_domains(&inner, !positive, ctx),
+        ),
+        SyntaxKind::ConstraintBinary => {
+            let sides: Vec<SyntaxNode> = node.children().collect();
+            let [left, right] = sides.as_slice() else {
+                return Some(ctx.all_any());
+            };
+            let is_conjunction = has_token(node, SyntaxKind::AmpAmp) == positive;
+            let left_domains = extract_domains(left, positive, ctx);
+            let right_domains = extract_domains(right, positive, ctx);
+            combine_domains(left_domains, right_domains, is_conjunction)
+        }
+        SyntaxKind::ConstraintValue => {
+            let mut domains = ctx.all_any();
+            if let Some(index) = ctx.unresolved_value_node(node)
+                && matches!(
+                    ctx.public.generics[index].kind,
+                    GenericKind::Value(Type::Scalar(Scalar::Bool))
+                )
+            {
+                domains[index] = DomainValues::only(vec![Argument::Constant(Constant {
+                    text: positive.to_string(),
+                    value: ConstantValue::Bool(positive),
+                })]);
+            }
+            Some(domains)
+        }
+        SyntaxKind::ConstraintRelation => extract_relation_domains(node, positive, ctx),
+        _ => Some(ctx.all_any()),
+    }
+}
+
+fn combine_domains(
+    left: Option<Vec<DomainValues>>,
+    right: Option<Vec<DomainValues>>,
+    is_conjunction: bool,
+) -> Option<Vec<DomainValues>> {
+    match (left, right, is_conjunction) {
+        (None, _, true) | (_, None, true) => None,
+        (Some(left), Some(right), true) => {
+            let combined: Vec<_> = left
+                .into_iter()
+                .zip(right)
+                .map(|(a, b)| a.intersect(b))
+                .collect();
+            combined.iter().all(|d| !d.is_empty()).then_some(combined)
+        }
+        (None, other, false) | (other, None, false) => other,
+        (Some(left), Some(right), false) => Some(
+            left.into_iter()
+                .zip(right)
+                .map(|(a, b)| a.union(b))
+                .collect(),
+        ),
+    }
+}
+
+fn extract_relation_domains(
+    relation: &SyntaxNode,
+    positive: bool,
+    ctx: &DomainContext<'_>,
+) -> Option<Vec<DomainValues>> {
+    let operands: Vec<SyntaxNode> = relation.children().collect();
+    let [left, right] = operands.as_slice() else {
+        return Some(ctx.all_any());
+    };
+    let mut domains = ctx.all_any();
+
+    if has_token(relation, SyntaxKind::EqEq) || has_token(relation, SyntaxKind::BangEq) {
+        let eq = positive == has_token(relation, SyntaxKind::EqEq);
+        if let (Some(left_ty), Some(right_ty)) = (ctx.written_type(left), ctx.written_type(right)) {
+            if eq {
+                for (pattern, concrete) in [(&left_ty, &right_ty), (&right_ty, &left_ty)] {
+                    if mentions(pattern, &ctx.unresolved_locs)
+                        && !mentions(concrete, &ctx.unresolved_locs)
+                    {
+                        let mut trial = vec![None; ctx.public.generics.len()];
+                        infer(pattern, concrete, &ctx.public.generics, &mut trial);
+                        for (index, found) in trial.into_iter().enumerate() {
+                            if is_unresolved_generic(
+                                &ctx.public.generics[index],
+                                &ctx.arguments[index],
+                            ) && let Some(arg) = found
+                                && !argument_mentions(&arg, &ctx.unresolved_locs)
+                            {
+                                domains[index] = domains[index]
+                                    .clone()
+                                    .intersect(DomainValues::only(vec![arg]));
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (param_ty, concrete) in [(&left_ty, &right_ty), (&right_ty, &left_ty)] {
+                    if let Type::Parameter { at, .. } = param_ty
+                        && let Some(index) = ctx.unresolved_type_at(*at)
+                        && !mentions(concrete, &ctx.unresolved_locs)
+                    {
+                        domains[index] = domains[index]
+                            .clone()
+                            .intersect(DomainValues::exclude(Argument::Type(concrete.clone())));
+                    }
+                }
+            }
+        }
+        for (param_node, value_node) in [(left, right), (right, left)] {
+            if let Some(index) = ctx.unresolved_value_node(param_node)
+                && let Some(constant) = ctx.constant_choice(index, value_node)
+            {
+                let next = if eq {
+                    DomainValues::only(vec![constant])
+                } else {
+                    DomainValues::exclude(constant)
+                };
+                domains[index] = domains[index].clone().intersect(next);
+            }
+        }
+    } else if tokens(relation).any(|token| token.text() == "in") {
+        if right.kind() == SyntaxKind::ConstraintSet {
+            if let Some(left_ty) = ctx.written_type(left) {
+                extract_type_set_domains(&left_ty, right, positive, ctx, &mut domains);
+            }
+            if let Some(index) = ctx.unresolved_value_node(left) {
+                let mut members = Vec::new();
+                let mut complete = true;
+                for member in right.children() {
+                    if let Some(constant) = ctx.constant_choice(index, &member) {
+                        members.push(constant);
+                    } else {
+                        complete = false;
+                    }
+                }
+                if positive && complete {
+                    domains[index] = domains[index]
+                        .clone()
+                        .intersect(DomainValues::only(members));
+                } else if !positive {
+                    for constant in members {
+                        domains[index] = domains[index]
+                            .clone()
+                            .intersect(DomainValues::exclude(constant));
+                    }
+                }
+            }
+        } else if right.kind() == SyntaxKind::ConstraintCategory
+            && let Some(index) = ctx.unresolved_type_node(left)
+        {
+            let kind = if has_token(right, SyntaxKind::KwEnum) {
+                NamedKind::Enum
+            } else {
+                NamedKind::Struct
+            };
+            let next = if positive {
+                DomainValues::with_category(kind)
+            } else {
+                DomainValues::exclude_category(kind)
+            };
+            domains[index] = domains[index].clone().intersect(next);
+        }
+    }
+
+    domains.iter().all(|d| !d.is_empty()).then_some(domains)
+}
+
+fn extract_type_set_domains(
+    left_ty: &Type,
+    set: &SyntaxNode,
+    positive: bool,
+    ctx: &DomainContext<'_>,
+    domains: &mut [DomainValues],
+) {
+    if !positive {
+        if let Type::Parameter { at, .. } = left_ty
+            && let Some(index) = ctx.unresolved_type_at(*at)
+        {
+            for member in set.children() {
+                if let Some(member_ty) = ctx.written_type(&member)
+                    && !mentions(&member_ty, &ctx.unresolved_locs)
+                {
+                    domains[index] = domains[index]
+                        .clone()
+                        .intersect(DomainValues::exclude(Argument::Type(member_ty)));
+                }
+            }
+        }
+        return;
+    }
+
+    let mut per_generic: Vec<Vec<Argument>> = vec![Vec::new(); ctx.public.generics.len()];
+    let mut left_param_complete = true;
+    for member in set.children() {
+        let Some(member_ty) = ctx.written_type(&member) else {
+            left_param_complete = false;
+            continue;
+        };
+        if !mentions(left_ty, &ctx.unresolved_locs) && mentions(&member_ty, &ctx.unresolved_locs) {
+            let mut trial = vec![None; ctx.public.generics.len()];
+            infer(&member_ty, left_ty, &ctx.public.generics, &mut trial);
+            for (index, found) in trial.into_iter().enumerate() {
+                if is_unresolved_generic(&ctx.public.generics[index], &ctx.arguments[index])
+                    && let Some(arg) = found
+                    && !argument_mentions(&arg, &ctx.unresolved_locs)
+                    && !per_generic[index].contains(&arg)
+                {
+                    per_generic[index].push(arg);
+                }
+            }
+        } else if mentions(left_ty, &ctx.unresolved_locs)
+            && !mentions(&member_ty, &ctx.unresolved_locs)
+        {
+            let mut trial = vec![None; ctx.public.generics.len()];
+            infer(left_ty, &member_ty, &ctx.public.generics, &mut trial);
+            for (index, found) in trial.into_iter().enumerate() {
+                if is_unresolved_generic(&ctx.public.generics[index], &ctx.arguments[index])
+                    && let Some(arg) = found
+                    && !argument_mentions(&arg, &ctx.unresolved_locs)
+                    && !per_generic[index].contains(&arg)
+                {
+                    per_generic[index].push(arg);
+                }
+            }
+        } else {
+            left_param_complete = false;
+        }
+    }
+
+    let bare_left = match left_ty {
+        Type::Parameter { at, .. } => ctx.unresolved_type_at(*at),
+        _ => None,
+    };
+    for (index, choices) in per_generic.into_iter().enumerate() {
+        let apply = if Some(index) == bare_left {
+            left_param_complete
+        } else {
+            !choices.is_empty()
+        };
+        if apply {
+            domains[index] = domains[index]
+                .clone()
+                .intersect(DomainValues::only(choices));
+        }
+    }
+}
+
 /// Collect candidate bindings for one unresolved public generic parameter from
-/// relations in the operator's `requires` clause.
+/// the operator's `requires` clause, intersecting finite bounds independently of order.
 fn next_witness_generic_choices(
     typer: &Typer<'_>,
     operator: OperatorRef,
@@ -669,252 +1348,93 @@ fn next_witness_generic_choices(
     condition: &SyntaxNode,
     arguments: &[Argument],
 ) -> Option<(usize, Vec<Argument>)> {
-    let unresolved_locs: Vec<Location> = public
-        .generics
-        .iter()
-        .zip(arguments)
-        .filter(|(generic, argument)| is_unresolved_generic(generic, argument))
-        .map(|(generic, _)| generic.at)
-        .collect();
-    if unresolved_locs.is_empty() {
-        return None;
-    }
-    let resolved_map: Vec<(Location, &Argument)> = public
-        .generics
-        .iter()
-        .zip(arguments)
-        .filter(|(generic, argument)| {
-            !matches!(generic.kind, GenericKind::Pack { .. })
-                && !is_unresolved_generic(generic, argument)
-        })
-        .map(|(generic, argument)| (generic.at, argument))
-        .collect();
-    let declared_in = &typer.program.modules[operator.module];
-    let declared = &declared_in.declarations[operator.declaration];
-    let file = declared_in.files[declared.file].file;
+    let ctx = DomainContext::new(typer, operator, public, arguments)?;
+    let domains = extract_domains(condition, true, &ctx)?;
 
-    let generic_index = |node: &SyntaxNode| -> Option<usize> {
-        if node.kind() != SyntaxKind::NamedType {
+    // Prefer unresolved generics with the smallest non-empty finite or category domain
+    // before falling back to unconstrained type/value guesses.
+    let mut best_finite: Option<(usize, Vec<Argument>)> = None;
+    for (index, (generic, domain)) in public.generics.iter().zip(&domains).enumerate() {
+        if !is_unresolved_generic(generic, &arguments[index]) {
+            continue;
+        }
+        let choices = match domain {
+            DomainValues::Only(values) => values.clone(),
+            DomainValues::Any {
+                category: Some(want),
+                ..
+            } => ctx
+                .visible_named_types(Some(*want))
+                .into_iter()
+                .filter(|arg| domain.matches(arg))
+                .collect(),
+            DomainValues::Any { category: None, .. } => continue,
+        };
+        if choices.is_empty() {
             return None;
         }
-        let text = node.text().to_string();
-        let name = text.trim();
-        public
-            .generics
-            .iter()
-            .position(|generic| generic.name == name)
-    };
-
-    let written_type = |node: &SyntaxNode| -> Option<Type> {
-        if let Some(index) = generic_index(node) {
-            return match &arguments[index] {
-                Argument::Type(ty) if !matches!(ty, Type::Unknown) => Some(ty.clone()),
-                Argument::Type(Type::Unknown) => Some(Type::Parameter {
-                    name: public.generics[index].name.clone(),
-                    at: public.generics[index].at,
-                }),
-                _ => None,
-            };
-        }
-        let start = node.span().start;
-        let read = declared_in
-            .written
-            .iter()
-            .find(|written| written.at.file == file && written.at.span.start == start)?;
-        let ty = substitute_within(&read.ty, &resolved_map);
-        (!matches!(ty, Type::Unknown)).then_some(ty)
-    };
-
-    let mut per_generic: Vec<Vec<Argument>> = vec![Vec::new(); public.generics.len()];
-    let infer_relation = |left_ty: &Type, right_ty: &Type, per_generic: &mut [Vec<Argument>]| {
-        for (pattern, concrete) in [(left_ty, right_ty), (right_ty, left_ty)] {
-            if mentions(pattern, &unresolved_locs) && !mentions(concrete, &unresolved_locs) {
-                push_inferred_choices(
-                    public,
-                    arguments,
-                    &unresolved_locs,
-                    pattern,
-                    concrete,
-                    per_generic,
-                );
-            }
-        }
-    };
-
-    for relation in condition
-        .descendants()
-        .filter(|node| node.kind() == SyntaxKind::ConstraintRelation)
-    {
-        let operands: Vec<SyntaxNode> = relation.children().collect();
-        let [left, right] = operands.as_slice() else {
-            continue;
-        };
-        let unresolved_value = |node: &SyntaxNode| {
-            generic_index(node).filter(|&index| {
-                matches!(public.generics[index].kind, GenericKind::Value(_))
-                    && is_unresolved_generic(&public.generics[index], &arguments[index])
-            })
-        };
-        if has_token(&relation, SyntaxKind::EqEq) {
-            if let (Some(left_ty), Some(right_ty)) = (written_type(left), written_type(right)) {
-                infer_relation(&left_ty, &right_ty, &mut per_generic);
-            }
-            for (param_node, value_node) in [(left, right), (right, left)] {
-                if let Some(index) = unresolved_value(param_node)
-                    && let Some(constant) = witness_constant_choice(
-                        typer,
-                        declared.at.file,
-                        public,
-                        arguments,
-                        (&resolved_map, &unresolved_locs),
-                        &generic_index,
-                        index,
-                        value_node,
-                    )
-                {
-                    push_unique_choice(&mut per_generic[index], constant, &unresolved_locs);
-                }
-            }
-        } else if tokens(&relation).any(|token| token.text() == "in") {
-            if right.kind() == SyntaxKind::ConstraintSet {
-                if let Some(left_ty) = written_type(left) {
-                    for member in right.children() {
-                        if let Some(member_ty) = written_type(&member) {
-                            infer_relation(&left_ty, &member_ty, &mut per_generic);
-                        }
-                    }
-                }
-                if let Some(index) = unresolved_value(left) {
-                    for member in right.children() {
-                        if let Some(constant) = witness_constant_choice(
-                            typer,
-                            declared.at.file,
-                            public,
-                            arguments,
-                            (&resolved_map, &unresolved_locs),
-                            &generic_index,
-                            index,
-                            &member,
-                        ) {
-                            push_unique_choice(&mut per_generic[index], constant, &unresolved_locs);
-                        }
-                    }
-                }
-            } else if right.kind() == SyntaxKind::ConstraintCategory
-                && let Some(index) = generic_index(left).filter(|&index| {
-                    matches!(
-                        public.generics[index].kind,
-                        GenericKind::Plain | GenericKind::Type
-                    ) && is_unresolved_generic(&public.generics[index], &arguments[index])
-                })
-            {
-                let want = if has_token(right, SyntaxKind::KwEnum) {
-                    NamedKind::Enum
-                } else {
-                    NamedKind::Struct
-                };
-                for argument in arguments {
-                    if let Argument::Type(ty) = argument
-                        && matches!(ty, Type::Named { kind, .. } if *kind == want)
-                    {
-                        push_unique_choice(
-                            &mut per_generic[index],
-                            Argument::Type(ty.clone()),
-                            &unresolved_locs,
-                        );
-                    }
-                }
-            }
+        if best_finite
+            .as_ref()
+            .is_none_or(|(_, current)| choices.len() < current.len())
+        {
+            best_finite = Some((index, choices));
         }
     }
+    if best_finite.is_some() {
+        return best_finite;
+    }
 
-    for (index, generic) in public.generics.iter().enumerate() {
-        if per_generic[index].is_empty()
-            && is_unresolved_generic(generic, &arguments[index])
-            && matches!(generic.kind, GenericKind::Value(Type::Scalar(Scalar::Bool)))
-            && condition
-                .descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .any(|token| token.kind() == SyntaxKind::Ident && token.text() == generic.name)
-        {
-            for value in [true, false] {
-                push_unique_choice(
-                    &mut per_generic[index],
+    for (index, (generic, domain)) in public.generics.iter().zip(&domains).enumerate() {
+        if !is_unresolved_generic(generic, &arguments[index]) {
+            continue;
+        }
+        let pool = match &generic.kind {
+            GenericKind::Plain | GenericKind::Type => {
+                let mut pool: Vec<Argument> = [Scalar::I64, Scalar::F64, Scalar::Bool, Scalar::Str]
+                    .into_iter()
+                    .map(|scalar| Argument::Type(Type::Scalar(scalar)))
+                    .collect();
+                for arg in arguments {
+                    if let Argument::Type(ty) = arg
+                        && !matches!(ty, Type::Unknown)
+                        && !argument_mentions(arg, &ctx.unresolved_locs)
+                        && !pool.contains(arg)
+                    {
+                        pool.push(Argument::Type(ty.clone()));
+                    }
+                }
+                for arg in ctx.visible_named_types(None) {
+                    if !pool.contains(&arg) {
+                        pool.push(arg);
+                    }
+                }
+                pool
+            }
+            GenericKind::Value(Type::Scalar(Scalar::Bool)) => [true, false]
+                .into_iter()
+                .map(|value| {
                     Argument::Constant(Constant {
                         text: value.to_string(),
                         value: ConstantValue::Bool(value),
-                    }),
-                    &unresolved_locs,
-                );
-            }
+                    })
+                })
+                .collect(),
+            GenericKind::Value(Type::Scalar(Scalar::I64)) => [0_i64, 1, 2]
+                .into_iter()
+                .map(|value| {
+                    Argument::Constant(Constant {
+                        text: value.to_string(),
+                        value: ConstantValue::Int(value),
+                    })
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let choices: Vec<_> = pool.into_iter().filter(|arg| domain.matches(arg)).collect();
+        if !choices.is_empty() {
+            return Some((index, choices));
         }
     }
 
-    per_generic
-        .into_iter()
-        .enumerate()
-        .find(|(_, choices)| !choices.is_empty())
-}
-
-fn push_unique_choice(
-    choices: &mut Vec<Argument>,
-    argument: Argument,
-    unresolved_locs: &[Location],
-) {
-    if !argument_mentions(&argument, unresolved_locs) && !choices.contains(&argument) {
-        choices.push(argument);
-    }
-}
-
-fn push_inferred_choices(
-    public: &Signature,
-    arguments: &[Argument],
-    unresolved_locs: &[Location],
-    pattern: &Type,
-    concrete: &Type,
-    per_generic: &mut [Vec<Argument>],
-) {
-    let mut trial = vec![None; public.generics.len()];
-    infer(pattern, concrete, &public.generics, &mut trial);
-    for (index, found) in trial.into_iter().enumerate() {
-        if is_unresolved_generic(&public.generics[index], &arguments[index])
-            && let Some(argument) = found
-        {
-            push_unique_choice(&mut per_generic[index], argument, unresolved_locs);
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn witness_constant_choice(
-    typer: &Typer<'_>,
-    file: FileId,
-    public: &Signature,
-    arguments: &[Argument],
-    (resolved_map, unresolved_locs): (&[(Location, &Argument)], &[Location]),
-    generic_index: &dyn Fn(&SyntaxNode) -> Option<usize>,
-    index: usize,
-    node: &SyntaxNode,
-) -> Option<Argument> {
-    let GenericKind::Value(value_ty) = &public.generics[index].kind else {
-        return None;
-    };
-    let expected_ty = substitute_within(value_ty, resolved_map);
-    if mentions(&expected_ty, unresolved_locs) {
-        return None;
-    }
-    let constant = if let Some(other) = generic_index(node)
-        && !is_unresolved_generic(&public.generics[other], &arguments[other])
-        && let Argument::Constant(constant) = &arguments[other]
-    {
-        constant.clone()
-    } else if let Ok(value) = typer.read_in(file, node, Some(&expected_ty)) {
-        Constant {
-            text: node.text().to_string().trim().to_string(),
-            value,
-        }
-    } else {
-        return None;
-    };
-    (!matches!(constant.value, ConstantValue::Unknown)).then_some(Argument::Constant(constant))
+    None
 }
