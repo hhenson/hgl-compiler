@@ -642,8 +642,12 @@ pub mod codes {
         /// is no name of a type (GEN-10).
         pub const FIELD_TYPES_FORM: &str = "field_types.form";
 
+        /// A named operator requirement is supplied a value or a set
+        /// where it supplies types (GEN-16).
+        pub const REQUIREMENT_OPERAND: &str = "requirement.operand";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 8] = [
+        pub const ALL: [&str; 9] = [
             READING_LIMIT,
             LOOP_CARRIED,
             FUNCTION_VALUE,
@@ -652,6 +656,7 @@ pub mod codes {
             IMPL_CONFIGURATION,
             PROPERTY_DOMAIN,
             FIELD_TYPES_FORM,
+            REQUIREMENT_OPERAND,
         ];
     }
 }

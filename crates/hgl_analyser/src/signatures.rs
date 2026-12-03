@@ -9,7 +9,9 @@
 //! * a native implementation matches a declaration of its name and
 //!   role once the parameter and result types are read (NATIVE-2);
 //! * a `var` parameter is one of a value function or a value candidate
-//!   (FN-15), and a `ref` mark one of a node (FN-16).
+//!   (FN-15), and a `ref` mark one of a node (FN-16);
+//! * a named operator requirement is supplied types, not a value or a
+//!   set (GEN-16).
 
 use std::collections::HashMap;
 
@@ -32,6 +34,7 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: boo
     constant_failures(program, diagnostics);
     generic_defaults(program, diagnostics);
     crate::laws::check_requirements(program, diagnostics);
+    crate::values::check_requirement_operands(program, diagnostics);
     crate::laws::check_properties(program, diagnostics);
     option_kinds(program, diagnostics, tests);
     pack_declarations(program, diagnostics);

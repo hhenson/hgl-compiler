@@ -37,7 +37,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
     Type,
 };
-use crate::{codes, error};
+use crate::{codes, error, local_error};
 
 impl<'a> Typer<'a> {
     /// GEN-3: each type written in the declaration being read is held
@@ -3050,14 +3050,15 @@ type Read = (OperatorRef, Vec<(SyntaxNode, Type)>, Option<Type>);
 
 type RequirementType<'a> = dyn Fn(&SyntaxNode) -> Option<Type> + 'a;
 
-/// Read a GEN-16 requirement using the types in scope at this occurrence.
-fn read_requirement(
+/// The operator a constraint call names (GEN-16), through the binding
+/// `resolve` gave its callee. `None` for a predicate, which names no
+/// operator, and for a callee that binds no declaration.
+fn named_operator(
     program: &Program,
     declared_in: &crate::Module,
     file: FileId,
     call: &SyntaxNode,
-    written: &RequirementType<'_>,
-) -> Option<Read> {
+) -> Option<OperatorRef> {
     let name = name_token(call)?;
     let start = name.span().start;
     let used = declared_in
@@ -3074,6 +3075,21 @@ fn read_requirement(
     let declaration = declarations.iter().copied().find(|&declaration| {
         program.modules[*module].declarations[declaration].kind == DeclarationKind::Operator
     })?;
+    Some(OperatorRef {
+        module: *module,
+        declaration,
+    })
+}
+
+/// Read a GEN-16 requirement using the types in scope at this occurrence.
+fn read_requirement(
+    program: &Program,
+    declared_in: &crate::Module,
+    file: FileId,
+    call: &SyntaxNode,
+    written: &RequirementType<'_>,
+) -> Option<Read> {
+    let operator = named_operator(program, declared_in, file, call)?;
     let mut operands = Vec::new();
     let mut result = None;
     for part in call.children() {
@@ -3089,14 +3105,63 @@ fn read_requirement(
             _ => return None,
         }
     }
-    Some((
-        OperatorRef {
-            module: *module,
-            declaration,
-        },
-        operands,
-        result,
-    ))
+    Some((operator, operands, result))
+}
+
+/// GEN-16: "a named operator requirement tests callability with the
+/// supplied types", and "a requirement supplies types, and no place".
+/// Reject an operand of a named operator requirement that is written as
+/// a value, `answer(7)`, or a set, `answer({i64, str})`, where the
+/// requirement is written.
+///
+/// A call that names no operator is a predicate, which is not a
+/// requirement (GEN-18). A name that stands where a type does and is
+/// none is reported by the pass that reads it (UNIT-10), and a pack
+/// member `Ps[key]` is a type where the read table resolved it (GEN-17).
+pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Diagnostics) {
+    for module in &program.modules {
+        for declaration in &module.declarations {
+            let Some(clause) = child(&declaration.syntax, SyntaxKind::RequiresClause) else {
+                continue;
+            };
+            let file = module.files[declaration.file].file;
+            for call in clause
+                .descendants()
+                .filter(|node| node.kind() == SyntaxKind::ConstraintCall)
+            {
+                if named_operator(program, module, file, &call).is_none() {
+                    continue;
+                }
+                for operand in call.children() {
+                    let a_type = match operand.kind() {
+                        // The callee's name and the arrow the call states.
+                        SyntaxKind::QualifiedName | SyntaxKind::ReturnType => true,
+                        kind if is_type(kind) => true,
+                        // A pack member is a type where the read pass
+                        // recorded one; elsewhere it is a value (GEN-17).
+                        SyntaxKind::IndexExpr => module.written.iter().any(|written| {
+                            written.at.file == file && written.at.span.start == operand.span().start
+                        }),
+                        _ => false,
+                    };
+                    if a_type {
+                        continue;
+                    }
+                    let what = match operand.kind() {
+                        SyntaxKind::ConstraintSet => "a set",
+                        _ => "a value",
+                    };
+                    diagnostics.emit(local_error(
+                        Category::Constraint,
+                        codes::local::REQUIREMENT_OPERAND,
+                        Location::new(file, operand.span()),
+                        format!("a named operator requirement supplies types, and this is {what}"),
+                        "GEN-16",
+                    ));
+                }
+            }
+        }
+    }
 }
 
 /// What answers a requirement: see [`Typer::answered`].

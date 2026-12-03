@@ -3422,3 +3422,93 @@ fn a_list_nested_deep_has_a_text() {
     deep.join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
+
+/// GEN-16: "a named operator requirement tests callability with the
+/// supplied types", and "a requirement supplies types, and no place". A
+/// literal supplies a value, not a type, and rejects where the
+/// requirement is written.
+#[test]
+fn a_named_requirement_operand_supplies_a_type_not_a_value() {
+    let checked = module(concat!(
+        "operator answer<T>(value: T) -> i64\n",
+        "impl const fn answer(value: i64) -> i64 => 7\n",
+        "const fn check() -> i64 requires answer(7) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:41 local:constraint/requirement.operand GEN-16"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings[0]
+            .message
+            .contains("supplies types, and this is a value"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a set is no type where a named operator requirement supplies
+/// types, and rejects where the requirement is written.
+#[test]
+fn a_named_requirement_operand_supplies_a_type_not_a_set() {
+    let checked = module(concat!(
+        "operator answer<T>(value: T) -> i64\n",
+        "impl const fn answer(value: i64) -> i64 => 7\n",
+        "const fn check() -> i64 requires answer({i64, str}) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:41 local:constraint/requirement.operand GEN-16"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings[0]
+            .message
+            .contains("supplies types, and this is a set"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a named operator requirement supplies types, so a concrete
+/// type, a generic type parameter, a membership over one, and a pack
+/// member all stand. The set of a membership is not an operand of the
+/// call, and a call that names no operator is a predicate (GEN-18).
+#[test]
+fn a_named_requirement_operand_of_a_type_is_accepted() {
+    let checked = module(concat!(
+        "operator answer<T>(value: T) -> i64\n",
+        "impl const fn answer(value: i64) -> i64 => 7\n",
+        "const fn check() -> i64 requires answer(i64) -> i64 => 1\n",
+        "const fn generic<T>(value: T) -> i64 requires answer(T) -> i64 => 1\n",
+        "const fn within<T>(value: T) -> i64 requires T in {i64, str} => 1\n",
+        "operator describe<T>(value: T) -> str\n",
+        "impl const fn describe(value: i64) -> str => \"i\"\n",
+        "const fn keyed<...Ts, const key: str = \"item\">(value: tuple<Ts>) -> str\n",
+        "    requires describe(Ts[key]) -> str => \"k\"\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3 and GEN-16: a well-formed requirement for a concrete type with
+/// no candidate that answers it still holds only at the call of the
+/// declaration that states it. The declaration is accepted, and the
+/// call is `requires.unmet`.
+#[test]
+fn an_unsatisfied_named_requirement_is_reported_at_the_call() {
+    let checked = module(concat!(
+        "operator answer<T>(value: T) -> i64\n",
+        "impl const fn answer(value: i64) -> i64 => 7\n",
+        "const fn check() -> i64 requires answer(str) -> i64 => 1\n",
+        "const fn caller() -> i64 => check()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:29 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}

@@ -125,7 +125,7 @@ mod operators;
 mod provisional_types;
 mod quantifiers;
 mod requirements;
-pub(crate) use requirements::bounded_instance_key;
+pub(crate) use requirements::{bounded_instance_key, check_requirement_operands};
 // The result forms, the parts of a result and of an error, and `capture` (ERR-2 to ERR-7).
 mod results;
 // The sizes a struct application or a call gives a list or a window (TYPE-10, TYPE-11).
