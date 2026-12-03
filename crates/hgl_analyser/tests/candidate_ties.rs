@@ -526,3 +526,104 @@ fn an_inherited_public_default_is_a_tie_witness() {
     ));
     assert_ambiguous(&checked);
 }
+
+/// GEN-6 and GEN-5: unused tied concrete `convert` candidates warn at both
+/// declarations for core and program enums, and matching calls remain
+/// ambiguous, matching the user-defined operator control.
+#[test]
+fn tied_concrete_convert_candidates_warn_for_core_and_program_enums() {
+    let core_enum = concat!(
+        "impl const fn convert(value: CmpResult) -> i64 => 0\n",
+        "impl const fn convert(value: CmpResult) -> i64 => 1\n",
+    );
+    let checked = module(core_enum);
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:2", "m.hgl:3"],
+        "{}",
+        checked.report
+    );
+    let checked = module(&format!(
+        "{core_enum}const fn use_cmp() -> i64 => convert<i64>(CmpResult.less)\n"
+    ));
+    assert_ambiguous(&checked);
+
+    let single = "impl const fn convert(value: CmpResult) -> i64 => 0\n\
+                  const fn use_cmp() -> i64 => convert<i64>(CmpResult.less)\n";
+    let checked = module(single);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+
+    let program_enum = concat!(
+        "enum Side { buy, sell }\n",
+        "impl const fn convert(value: Side) -> i64 => 0\n",
+        "impl const fn convert(value: Side) -> i64 => 1\n",
+    );
+    let checked = module(program_enum);
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    let checked = module(&format!(
+        "{program_enum}const fn use_side() -> i64 => convert<i64>(Side.buy)\n"
+    ));
+    assert_ambiguous(&checked);
+
+    let control = concat!(
+        "operator pick(x: i64) -> i64\n",
+        "impl const fn pick(x: i64) -> i64 => 0\n",
+        "impl const fn pick(x: i64) -> i64 => 1\n",
+    );
+    let checked = module(control);
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    let checked = module(&format!("{control}const fn use_pick() -> i64 => pick(1)\n"));
+    assert_ambiguous(&checked);
+}
+
+/// GEN-6: solving an unbound public type parameter against `requires`
+/// witnesses valid result-wrapped ties and still rejects impossible bounds.
+#[test]
+fn result_constrained_public_requires_solves_or_rejects_unbound_generics() {
+    let checked = module(concat!(
+        "impl const fn convert(value: CmpResult) -> result<i64, error> => ok(0)\n",
+        "impl const fn convert(value: CmpResult) -> result<i64, error> => ok(1)\n",
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:2", "m.hgl:3"],
+        "{}",
+        checked.report
+    );
+
+    let operator = "operator cast_num<T, V, O>(value: V) -> O \
+                    requires O in {T, result<T, error>} && T in {i64, f64}\n";
+    let impossible = format!(
+        "{operator}impl const fn cast_num(value: CmpResult) -> str => \"a\"\n\
+         impl const fn cast_num(value: CmpResult) -> str => \"b\"\n"
+    );
+    let checked = module(&impossible);
+    assert!(warnings(&checked).is_empty(), "{}", checked.report);
+
+    let admitted = format!(
+        "{operator}impl const fn cast_num(value: CmpResult) -> i64 => 0\n\
+         impl const fn cast_num(value: CmpResult) -> i64 => 1\n"
+    );
+    let checked = module(&admitted);
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+}
