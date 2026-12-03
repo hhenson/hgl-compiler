@@ -19,7 +19,9 @@
 
 #include <concepts>
 #include <cstddef>
+#include <exception>
 #include <source_location>
+#include <utility>
 
 namespace hglrt {
 
@@ -137,6 +139,79 @@ void designate_key(Dictionary& dictionary, const typename Dictionary::key_type& 
                    KeyDesignation& held, const Out& out) {
     held.key = hgraph::Value{key};
     refresh_key_designation(dictionary, held, out);
+}
+
+namespace detail {
+
+/// Make `out` designate position `position` of the growing list `list`: the
+/// reference of the child there, or the empty reference where the list does
+/// not reach it, published only where it changes (TIME-10), as hgraph's own
+/// `getitem_tsl_by_index` does (`GrowingElement`).
+template <class Out>
+void publish_element(const hgraph::TSLInputView& list, i64 position, const Out& out) {
+    hgraph::TimeSeriesReference reference = hgraph::TimeSeriesReference::empty();
+    if (static_cast<std::size_t>(position) < list.size()) {
+        reference = list.at(static_cast<std::size_t>(position)).reference();
+    }
+    if (!out.valid() || !(out.value().template checked_as<hgraph::TimeSeriesReference>() == reference)) {
+        out.set(reference);
+    }
+}
+
+} // namespace detail
+
+/// Refresh the designation of the position `held` of the growing list `list`
+/// after the list grew, shrank or was bound again (FN-16: "Readers follow a
+/// later rebinding of that endpoint").
+template <class List, class Out>
+void refresh_element_designation(const List& list, const i64& held, const Out& out) {
+    const hgraph::TSLInputView& view = list;
+    detail::publish_element(view, held, out);
+}
+
+/// `return items[idx]` of a growing list: `index` is read once, as a key is,
+/// and the result designates that position of the list, `items`, from then
+/// on, where the list has one or comes to. An index below zero is outside the
+/// list and fails with `value.index_out_of_range` (EXPR-3); one past its end
+/// designates a child that is not valid (TIME-1: "A child of a collection ...
+/// is an endpoint whether or not it is valid").
+template <class List, class Out>
+void designate_element(const List& list, i64 index, i64& held, const Out& out,
+                       std::source_location where = std::source_location::current()) {
+    if (index < 0) {
+        detail::check_index(index, 0, where);
+    }
+    held = index;
+    refresh_element_designation(list, held, out);
+}
+
+/// A call made as the scope it is held in ends, unless that is by a failure
+/// leaving it: a node's refresh of the designation it follows, which runs
+/// after any handler of the same wake has written its own, so that a reader
+/// observes only the final designation (FN-16, TIME-10).
+template <class F>
+class [[nodiscard]] AfterEval {
+  public:
+    explicit AfterEval(F call) : call_(std::move(call)), unwinding_(std::uncaught_exceptions()) {}
+    AfterEval(const AfterEval&) = delete;
+    AfterEval& operator=(const AfterEval&) = delete;
+    // A refresh may fail as any publication may; it is skipped where a
+    // failure is already leaving the scope.
+    ~AfterEval() noexcept(false) {
+        if (std::uncaught_exceptions() == unwinding_) {
+            call_();
+        }
+    }
+
+  private:
+    F call_;
+    int unwinding_;
+};
+
+/// `AfterEval` of `call`.
+template <class F>
+AfterEval<F> after_eval(F call) {
+    return AfterEval<F>(std::move(call));
 }
 
 /// What the `REF` input among `inputs` at `position` designates

@@ -1,0 +1,108 @@
+module demo.reference_children
+
+# FN-16: "a temporal input of the node, ref or not, or a child of one" may be
+# designated; the reader follows the selected endpoint (TIME-10).
+fn observe(x: i64) -> i64 {
+    when { return x }
+}
+
+# A position of a tuple.
+fn follow_tuple(data: tuple<i64, i64>) -> ref i64 {
+    when { return data[1] }
+}
+
+fn drive_tuple(x: tuple<i64, i64>) -> i64 => observe(follow_tuple(x))
+
+# A position of a growing list, fixed when the `return` runs, which the list
+# may not reach yet.
+fn follow_growing(data: list<i64>) -> ref i64 {
+    when { return data[0] }
+}
+
+fn drive_growing(x: list<i64>) -> i64 => observe(follow_growing(x))
+
+fn select_growing(idx: i64, data: list<i64>) -> ref i64 {
+    when modified(idx) { return data[idx] }
+}
+
+fn drive_selected(idx: i64, data: list<i64>) -> i64 => observe(select_growing(idx, data))
+
+# A child of a `ref` input.
+fn follow_child(ref data: list<i64, 2>) -> ref i64 {
+    when { return data[0] }
+}
+
+fn drive_child(x: list<i64, 2>) -> i64 => observe(follow_child(x))
+
+struct Pair {
+    left: i64
+    right: i64
+}
+
+fn follow_field(ref pair: Pair) -> ref i64 {
+    when { return pair.right }
+}
+
+fn drive_field(x: Pair) -> i64 => observe(follow_field(x))
+
+fn follow_entry(ref book: dict<str, i64>) -> ref i64 {
+    when { return book["a"] }
+}
+
+fn drive_entry(x: dict<str, i64>) -> i64 => observe(follow_entry(x))
+
+test a_tuple_position_is_designated {
+    assert eval drive_tuple([(5, 8)]) == [8]
+    assert eval drive_tuple([(5, 8), (6, 9)]) == [8, 9]
+}
+
+test a_growing_list_position_is_designated {
+    assert eval drive_growing([[5, 8]]) == [5]
+    assert eval drive_growing([[5, 8], [6, 8]]) == [5, 6]
+}
+
+test a_growing_list_position_is_followed_as_the_list_grows {
+    assert eval drive_selected(
+        idx: [2, _, _],
+        data: [[1], [1, 2], [1, 2, 3]],
+    ) == [_, _, 3]
+}
+
+# TIME-10, FN-16: a wake that rebinds the followed endpoint and selects another
+# publishes only the selection; an active reader that answers an invalid
+# endpoint is not woken by the child the node held before.
+fn observe_invalid(input: i64) -> i64 {
+    when valid([]) {
+        if valid(input) { return input }
+        if modified(input) { return -2 }
+        return -1
+    }
+}
+
+fn select_entry(key: str, input: dict<str, i64>) -> ref i64 {
+    when modified(key) { return input[key] }
+}
+
+fn drive_selected_invalid(idx: i64, data: list<i64>) -> i64 =>
+    observe_invalid(select_growing(idx, data))
+
+fn drive_entry_invalid(key: str, input: dict<str, i64>) -> i64 =>
+    observe_invalid(select_entry(key, input))
+
+test a_selection_on_a_rebinding_wake_is_the_only_designation_published {
+    assert eval drive_selected_invalid(
+        idx: [0, 1, _],
+        data: [[], [3], [3, 4]],
+    ) == [_, _, 4]
+    assert eval drive_entry_invalid(
+        key: ["a", "b", _],
+        input: [[], ["a": 3], ["a": 3, "b": 4]],
+    ) == [_, _, 4]
+}
+
+test a_child_of_a_ref_input_is_designated {
+    assert eval drive_child([[5, 8]]) == [5]
+    assert eval drive_child([[5, 8], [6, 8]]) == [5, 6]
+    assert eval drive_field([Pair(left: 1, right: 2), delta<Pair>(right: 3)]) == [2, 3]
+    assert eval drive_entry([["a": 1], ["a": 2, "b": 5], _, ["b": 6]]) == [1, 2, _, _]
+}
