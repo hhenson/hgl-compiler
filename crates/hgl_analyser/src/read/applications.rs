@@ -603,6 +603,11 @@ impl Reader<'_> {
                 None => (1, Some(1)),
                 Some((minimum, maximum)) => (minimum, maximum),
             };
+            // The places this argument itself may land on, kept for
+            // the checks below: after the advance they would be the
+            // next argument's.
+            let fewest = next_fewest;
+            let most = next_most;
             // The packs before leave one place when their lengths are
             // all exact.
             let known_at = next_most.filter(|most| *most == next_fewest);
@@ -634,6 +639,20 @@ impl Reader<'_> {
                     .or_else(|| kinds.last().filter(|kind| **kind == Kind::Pack))
                     .copied()
                     .unwrap_or(Kind::Unknown);
+            }
+            // Where every place the packs before leave for the
+            // argument is of one kind, it is given to that kind of
+            // parameter wherever it lands (GEN-14, GEN-10): a name
+            // that is a value given to only type slots is read as a
+            // type and reported, and one given to only value slots
+            // as a value.
+            if want == Kind::Unknown && at_least > 0 {
+                if let Some((_, kind)) = all_type_slots(&parameters, pack_at, fewest, most) {
+                    want = *kind;
+                } else if let Some((_, kind)) = all_value_slots(&parameters, pack_at, fewest, most)
+                {
+                    want = *kind;
+                }
             }
             // What a value given to this parameter is a value of
             // (EXPR-5), with what an earlier argument gave a type
@@ -691,12 +710,6 @@ impl Reader<'_> {
             // many, and a range to an interval. A pack parameter
             // takes every argument from its place on, and the places
             // at and past it are all the pack's.
-            //
-            // The places this argument itself may land on are kept
-            // for the kind checks below: after the advance they
-            // would be the next argument's.
-            let fewest = next_fewest;
-            let most = next_most;
             next_fewest = next_fewest.saturating_add(at_least);
             next_most = next_most
                 .zip(at_most)

@@ -687,3 +687,37 @@ fn a_range_pack_checks_the_argument_after_it() {
         ]
     );
 }
+
+/// GEN-14, GEN-10: a lone name that names a value is a constant; but
+/// given after a pack whose length is a range, it is read as a type
+/// where every permitted length puts it in a type slot, and stays a
+/// value where some length leaves it a value slot (#1044).
+#[test]
+fn a_range_pack_reads_a_named_value_by_its_places() {
+    let checked = module(concat!(
+        "struct Row<T, ...Ts> { first: T }\n",
+        "struct Mixed<T, const N: i64, ...Ts> { first: T }\n",
+        "const THREE: i64 = 3\n",
+        // A module constant where every length leaves a type slot.
+        "fn bad_const<...Us{1:2}>(row: Row<Us, THREE>) -> i64 => 1\n",
+        // A generic value parameter there too.
+        "fn bad_param<const N: i64, ...Us{1:2}>(row: Row<Us, N>) -> i64 => 1\n",
+        // Where a length leaves a value slot, each stays a value.
+        "fn maybe_const<...Us{1:2}>(row: Mixed<Us, THREE>) -> i64 => 1\n",
+        "fn maybe_param<const N: i64, ...Us{1:2}>(row: Mixed<Us, N>) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:39 type/type.not_a_type UNIT-10",
+            "m.hgl:6:53 type/type.not_a_type GEN-13",
+        ]
+    );
+    assert_eq!(
+        messages(&checked),
+        [
+            "`THREE` is a constant, not a type",
+            "`N` is a generic value parameter, not a type",
+        ]
+    );
+}
