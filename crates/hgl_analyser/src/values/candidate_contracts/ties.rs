@@ -10,17 +10,22 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, ast::Item};
 use hgl_source::{FileId, Span};
 
 use super::declaration_has_error;
-use crate::declared::names_parameter;
+use crate::declared::{mentions, names_parameter, same_type, substitute_within};
 use crate::hir::{Expr, ExprKind, Local, ValueCategory};
 use crate::program::{
-    Binding, Declaration, ImportKind, LocalKind, Module, OperatorRef, Program, Role,
+    Binding, Declaration, DeclarationKind, ImportKind, LocalKind, Module, OperatorRef, Program,
+    Role,
 };
-use crate::syntax::child;
-use crate::types::{ConstantValue, Detail, Scalar, Signature, Type};
+use crate::syntax::{child, has_token, tokens};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Scalar,
+    Signature, Type,
+};
 use crate::values::candidates::{Chosen, Given, Key, Wanted};
 use crate::values::constants::default_at;
 use crate::values::expressions::written_null;
 use crate::values::fit::{open, whole};
+use crate::values::inference::infer;
 use crate::values::operators::{from_place, public_inputs};
 use crate::values::{Candidate, Tables, Typer, tables};
 use crate::{TestCandidateScope, codes, warning};
@@ -579,17 +584,891 @@ fn public_requirement_holds(
         .collect();
     let mut found = vec![None; public.generics.len()];
     from_place(public, expected, &mut found);
-    let Some(arguments) = typer.public_witness_arguments(operator, public, found, &supplied) else {
+    let Some(mut arguments) = typer.public_witness_arguments(operator, public, found, &supplied)
+    else {
         return false;
     };
+    let mut budget = 256;
+    public_witness_requires_holds(typer, operator, public, &mut arguments, &mut budget)
+}
+
+/// Evaluate the operator's `requires` for a declaration witness, resolving any
+/// public generic parameters constrained only by that `requires` clause.
+fn public_witness_requires_holds(
+    typer: &mut Typer<'_>,
+    operator: OperatorRef,
+    public: &Signature,
+    arguments: &mut [Argument],
+    budget: &mut usize,
+) -> bool {
     let mark = typer.mark();
-    let holds = typer
-        .requires_told_with_packs(
-            (operator.module, operator.declaration),
-            &arguments,
-            &[],
-            None,
-        )
-        .is_none_or(|(_, holds, _)| holds == Some(true));
-    typer.take_back(mark, false) && holds
+    let outcome = typer.requires_told_with_packs(
+        (operator.module, operator.declaration),
+        arguments,
+        &[],
+        None,
+    );
+    let kept = typer.take_back(mark, false);
+    if !kept {
+        return false;
+    }
+    let Some((condition, held, unvalued)) = outcome else {
+        return true;
+    };
+    match held {
+        Some(true) => return true,
+        Some(false) => return false,
+        None => {}
+    }
+    // GEN-6: an unresolved generic `bool` parameter sets `unvalued` on bare
+    // `B` or `!B`. Only stop when no unresolved generic can be supplied.
+    let Some((index, choices)) =
+        next_witness_generic_choices(typer, operator, public, &condition, arguments)
+    else {
+        let _ = unvalued;
+        return false;
+    };
+    for choice in choices {
+        if *budget == 0 {
+            break;
+        }
+        *budget -= 1;
+        let previous = std::mem::replace(&mut arguments[index], choice);
+        if public_witness_requires_holds(typer, operator, public, arguments, budget) {
+            return true;
+        }
+        arguments[index] = previous;
+    }
+    false
+}
+
+fn is_unresolved_generic(generic: &GenericParameter, argument: &Argument) -> bool {
+    match (&generic.kind, argument) {
+        (GenericKind::Plain | GenericKind::Type, Argument::Type(Type::Unknown)) => true,
+        (GenericKind::Value(_), Argument::Constant(constant)) => {
+            matches!(constant.value, ConstantValue::Unknown)
+        }
+        _ => false,
+    }
+}
+
+fn argument_mentions(argument: &Argument, targets: &[Location]) -> bool {
+    match argument {
+        Argument::Type(ty) => mentions(ty, targets),
+        Argument::Constant(constant) => constant.value.names_one_of(targets),
+        Argument::NoResult => false,
+    }
+}
+
+#[derive(Clone)]
+enum DomainValues {
+    /// Unconstrained except for excluded values, optional category filter,
+    /// and explicit candidate hints preserved across disjunctions.
+    Any {
+        category: Option<NamedKind>,
+        excluded_categories: Vec<NamedKind>,
+        excluded: Vec<Argument>,
+        hints: Vec<Argument>,
+    },
+    /// Finite set of admitted bindings, independent of member declaration order.
+    Only(Vec<Argument>),
+}
+
+impl DomainValues {
+    fn any() -> Self {
+        Self::Any {
+            category: None,
+            excluded_categories: Vec::new(),
+            excluded: Vec::new(),
+            hints: Vec::new(),
+        }
+    }
+
+    fn only(values: Vec<Argument>) -> Self {
+        let mut unique = Vec::new();
+        for value in values {
+            if !unique.contains(&value) {
+                unique.push(value);
+            }
+        }
+        Self::Only(unique)
+    }
+
+    fn with_category(kind: NamedKind) -> Self {
+        Self::Any {
+            category: Some(kind),
+            excluded_categories: Vec::new(),
+            excluded: Vec::new(),
+            hints: Vec::new(),
+        }
+    }
+
+    fn exclude_category(kind: NamedKind) -> Self {
+        Self::Any {
+            category: None,
+            excluded_categories: vec![kind],
+            excluded: Vec::new(),
+            hints: Vec::new(),
+        }
+    }
+
+    fn exclude(value: Argument) -> Self {
+        Self::Any {
+            category: None,
+            excluded_categories: Vec::new(),
+            excluded: vec![value],
+            hints: Vec::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Only(values) if values.is_empty())
+    }
+
+    fn matches(&self, argument: &Argument) -> bool {
+        match self {
+            Self::Only(values) => values.contains(argument),
+            Self::Any {
+                category,
+                excluded_categories,
+                excluded,
+                ..
+            } => {
+                if excluded.contains(argument) {
+                    return false;
+                }
+                if let Some(want) = category
+                    && !matches!(argument, Argument::Type(Type::Named { kind, .. }) if kind == want)
+                {
+                    return false;
+                }
+                if !excluded_categories.is_empty()
+                    && let Argument::Type(Type::Named { kind, .. }) = argument
+                    && excluded_categories.contains(kind)
+                {
+                    return false;
+                }
+                true
+            }
+        }
+    }
+
+    fn merge_unique(into: &mut Vec<Argument>, from: impl IntoIterator<Item = Argument>) {
+        for item in from {
+            if !into.contains(&item) {
+                into.push(item);
+            }
+        }
+    }
+
+    fn intersect(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Only(left), Self::Only(right)) => Self::only(
+                left.into_iter()
+                    .filter(|item| right.contains(item))
+                    .collect(),
+            ),
+            (Self::Only(values), filter @ Self::Any { .. })
+            | (filter @ Self::Any { .. }, Self::Only(values)) => Self::only(
+                values
+                    .into_iter()
+                    .filter(|item| filter.matches(item))
+                    .collect(),
+            ),
+            (
+                Self::Any {
+                    category: c1,
+                    excluded_categories: mut ec1,
+                    excluded: mut ex1,
+                    hints: h1,
+                },
+                Self::Any {
+                    category: c2,
+                    excluded_categories: ec2,
+                    excluded: ex2,
+                    hints: h2,
+                },
+            ) => {
+                let category = match (c1, c2) {
+                    (Some(a), Some(b)) if a != b => return Self::Only(Vec::new()),
+                    (Some(a), _) | (_, Some(a)) => Some(a),
+                    (None, None) => None,
+                };
+                for kind in ec2 {
+                    if !ec1.contains(&kind) {
+                        ec1.push(kind);
+                    }
+                }
+                if category.is_some_and(|want| ec1.contains(&want)) {
+                    return Self::Only(Vec::new());
+                }
+                Self::merge_unique(&mut ex1, ex2);
+                let mut combined_hints = Vec::new();
+                Self::merge_unique(&mut combined_hints, h1.into_iter().chain(h2));
+                let mut result = Self::Any {
+                    category,
+                    excluded_categories: ec1,
+                    excluded: ex1,
+                    hints: Vec::new(),
+                };
+                let filtered_hints: Vec<_> = combined_hints
+                    .into_iter()
+                    .filter(|hint| result.matches(hint))
+                    .collect();
+                if let Self::Any { hints, .. } = &mut result {
+                    *hints = filtered_hints;
+                }
+                result
+            }
+        }
+    }
+
+    fn union(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Only(mut left), Self::Only(right)) => {
+                Self::merge_unique(&mut left, right);
+                Self::Only(left)
+            }
+            (
+                Self::Any {
+                    category: c1,
+                    excluded_categories: ec1,
+                    excluded: ex1,
+                    hints: mut h1,
+                },
+                Self::Any {
+                    category: c2,
+                    excluded_categories: ec2,
+                    excluded: ex2,
+                    hints: h2,
+                },
+            ) => {
+                Self::merge_unique(&mut h1, h2);
+                let mut result = Self::Any {
+                    category: (c1 == c2).then_some(c1).flatten(),
+                    excluded_categories: ec1.into_iter().filter(|k| ec2.contains(k)).collect(),
+                    excluded: ex1.into_iter().filter(|x| ex2.contains(x)).collect(),
+                    hints: Vec::new(),
+                };
+                let filtered_hints: Vec<_> =
+                    h1.into_iter().filter(|hint| result.matches(hint)).collect();
+                if let Self::Any { hints, .. } = &mut result {
+                    *hints = filtered_hints;
+                }
+                result
+            }
+            (
+                Self::Only(values),
+                Self::Any {
+                    category,
+                    excluded_categories,
+                    excluded,
+                    mut hints,
+                },
+            )
+            | (
+                Self::Any {
+                    category,
+                    excluded_categories,
+                    excluded,
+                    mut hints,
+                },
+                Self::Only(values),
+            ) => {
+                let category = category.filter(|want| {
+                    values.iter().all(|item| {
+                        matches!(item, Argument::Type(Type::Named { kind, .. }) if kind == want)
+                    })
+                });
+                let excluded_categories: Vec<_> = excluded_categories
+                    .into_iter()
+                    .filter(|excluded_kind| {
+                        !values.iter().any(|item| {
+                            matches!(item, Argument::Type(Type::Named { kind, .. }) if kind == excluded_kind)
+                        })
+                    })
+                    .collect();
+                let excluded: Vec<_> = excluded
+                    .into_iter()
+                    .filter(|item| !values.contains(item))
+                    .collect();
+                Self::merge_unique(&mut hints, values);
+                let mut result = Self::Any {
+                    category,
+                    excluded_categories,
+                    excluded,
+                    hints: Vec::new(),
+                };
+                let filtered_hints: Vec<_> = hints
+                    .into_iter()
+                    .filter(|hint| result.matches(hint))
+                    .collect();
+                if let Self::Any { hints, .. } = &mut result {
+                    *hints = filtered_hints;
+                }
+                result
+            }
+        }
+    }
+}
+
+struct DomainContext<'a> {
+    typer: &'a Typer<'a>,
+    operator: OperatorRef,
+    public: &'a Signature,
+    arguments: &'a [Argument],
+    resolved_map: Vec<(Location, &'a Argument)>,
+    unresolved_locs: Vec<Location>,
+}
+
+impl<'a> DomainContext<'a> {
+    fn new(
+        typer: &'a Typer<'a>,
+        operator: OperatorRef,
+        public: &'a Signature,
+        arguments: &'a [Argument],
+    ) -> Option<Self> {
+        let unresolved_locs: Vec<Location> = public
+            .generics
+            .iter()
+            .zip(arguments)
+            .filter(|(generic, argument)| is_unresolved_generic(generic, argument))
+            .map(|(generic, _)| generic.at)
+            .collect();
+        if unresolved_locs.is_empty() {
+            return None;
+        }
+        let resolved_map: Vec<(Location, &Argument)> = public
+            .generics
+            .iter()
+            .zip(arguments)
+            .filter(|(generic, argument)| {
+                !matches!(generic.kind, GenericKind::Pack { .. })
+                    && !is_unresolved_generic(generic, argument)
+            })
+            .map(|(generic, argument)| (generic.at, argument))
+            .collect();
+        Some(Self {
+            typer,
+            operator,
+            public,
+            arguments,
+            resolved_map,
+            unresolved_locs,
+        })
+    }
+
+    fn generic_index(&self, node: &SyntaxNode) -> Option<usize> {
+        if !matches!(
+            node.kind(),
+            SyntaxKind::NamedType | SyntaxKind::ConstraintValue
+        ) {
+            return None;
+        }
+        let text = node.text().to_string();
+        let name = text.trim();
+        self.public
+            .generics
+            .iter()
+            .position(|generic| generic.name == name)
+    }
+
+    fn unresolved_type_at(&self, at: Location) -> Option<usize> {
+        self.public
+            .generics
+            .iter()
+            .enumerate()
+            .find_map(|(index, generic)| {
+                (generic.at == at
+                    && matches!(generic.kind, GenericKind::Plain | GenericKind::Type)
+                    && is_unresolved_generic(generic, &self.arguments[index]))
+                .then_some(index)
+            })
+    }
+
+    fn unresolved_type_node(&self, node: &SyntaxNode) -> Option<usize> {
+        self.generic_index(node).filter(|&index| {
+            matches!(
+                self.public.generics[index].kind,
+                GenericKind::Plain | GenericKind::Type
+            ) && is_unresolved_generic(&self.public.generics[index], &self.arguments[index])
+        })
+    }
+
+    fn unresolved_value_node(&self, node: &SyntaxNode) -> Option<usize> {
+        self.generic_index(node).filter(|&index| {
+            matches!(self.public.generics[index].kind, GenericKind::Value(_))
+                && is_unresolved_generic(&self.public.generics[index], &self.arguments[index])
+        })
+    }
+
+    fn written_type(&self, node: &SyntaxNode) -> Option<Type> {
+        if let Some(index) = self.generic_index(node) {
+            return match &self.arguments[index] {
+                Argument::Type(ty) if !matches!(ty, Type::Unknown) => Some(ty.clone()),
+                Argument::Type(Type::Unknown) => Some(Type::Parameter {
+                    name: self.public.generics[index].name.clone(),
+                    at: self.public.generics[index].at,
+                }),
+                _ => None,
+            };
+        }
+        let declared_in = &self.typer.program.modules[self.operator.module];
+        let declared = &declared_in.declarations[self.operator.declaration];
+        let file = declared_in.files[declared.file].file;
+        let start = node.span().start;
+        let read = declared_in
+            .written
+            .iter()
+            .find(|written| written.at.file == file && written.at.span.start == start)?;
+        let ty = substitute_within(&read.ty, &self.resolved_map);
+        (!matches!(ty, Type::Unknown)).then_some(ty)
+    }
+
+    fn constant_value(&self, node: &SyntaxNode, expected: Option<&Type>) -> Option<Constant> {
+        let declared = &self.typer.program.modules[self.operator.module].declarations
+            [self.operator.declaration];
+        let constant = if let Some(other) = self.generic_index(node)
+            && !is_unresolved_generic(&self.public.generics[other], &self.arguments[other])
+            && let Argument::Constant(constant) = &self.arguments[other]
+        {
+            constant.clone()
+        } else if let Ok(value) = self.typer.read_in(declared.at.file, node, expected) {
+            Constant {
+                text: node.text().to_string().trim().to_string(),
+                value,
+            }
+        } else {
+            return None;
+        };
+        (!matches!(constant.value, ConstantValue::Unknown)
+            && !constant.value.names_one_of(&self.unresolved_locs))
+        .then_some(constant)
+    }
+
+    fn constant_choice(&self, index: usize, node: &SyntaxNode) -> Option<Argument> {
+        let GenericKind::Value(value_ty) = &self.public.generics[index].kind else {
+            return None;
+        };
+        let expected_ty = substitute_within(value_ty, &self.resolved_map);
+        if mentions(&expected_ty, &self.unresolved_locs) {
+            return None;
+        }
+        self.constant_value(node, Some(&expected_ty))
+            .map(Argument::Constant)
+    }
+
+    fn all_any(&self) -> Vec<DomainValues> {
+        vec![DomainValues::any(); self.public.generics.len()]
+    }
+
+    fn visible_named_types(&self, want: Option<NamedKind>) -> Vec<Argument> {
+        let mut results = Vec::new();
+        let mut push_type = |ty: Type| {
+            let arg = Argument::Type(ty);
+            if !argument_mentions(&arg, &self.unresolved_locs) && !results.contains(&arg) {
+                results.push(arg);
+            }
+        };
+        for argument in self.arguments {
+            if let Argument::Type(ty @ Type::Named { kind, .. }) = argument
+                && want.is_none_or(|want| *kind == want)
+            {
+                push_type(ty.clone());
+            }
+        }
+        let program = self.typer.program;
+        let core = program.core();
+        let operator_decl =
+            &program.modules[self.operator.module].declarations[self.operator.declaration];
+        for (module_index, module) in program.modules.iter().enumerate() {
+            let module_sees = test_sees_operator(
+                program,
+                module_index,
+                self.operator.module,
+                core,
+                operator_decl,
+            );
+            for (declaration_index, (declaration, detail)) in
+                module.declarations.iter().zip(&module.details).enumerate()
+            {
+                let test_visible = declaration.test_owner.is_none()
+                    || self
+                        .typer
+                        .test_candidates
+                        .is_some_and(|scope| scope.module() == module_index);
+                if !test_visible || !(declaration.exported || module_sees) {
+                    continue;
+                }
+                match (declaration.kind, detail) {
+                    (DeclarationKind::Enum, _)
+                        if want.is_none_or(|want| want == NamedKind::Enum) =>
+                    {
+                        push_type(Type::Named {
+                            name: declaration.name.clone(),
+                            module: module_index,
+                            declaration: declaration_index,
+                            arguments: Vec::new(),
+                            kind: NamedKind::Enum,
+                        });
+                    }
+                    (DeclarationKind::Struct, Detail::Struct(struct_ty))
+                        if want.is_none_or(|want| want == NamedKind::Struct)
+                            && struct_ty.generics.is_empty() =>
+                    {
+                        push_type(Type::Named {
+                            name: declaration.name.clone(),
+                            module: module_index,
+                            declaration: declaration_index,
+                            arguments: Vec::new(),
+                            kind: NamedKind::Struct,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        results
+    }
+}
+
+/// Extract per-generic witness domains from `condition` under De Morgan polarity.
+/// Returns `None` if a branch is contradictory (an empty finite domain).
+fn extract_domains(
+    node: &SyntaxNode,
+    positive: bool,
+    ctx: &DomainContext<'_>,
+) -> Option<Vec<DomainValues>> {
+    match node.kind() {
+        SyntaxKind::ConstraintParen => node.children().next().map_or_else(
+            || Some(ctx.all_any()),
+            |inner| extract_domains(&inner, positive, ctx),
+        ),
+        SyntaxKind::ConstraintNot => node.children().next().map_or_else(
+            || Some(ctx.all_any()),
+            |inner| extract_domains(&inner, !positive, ctx),
+        ),
+        SyntaxKind::ConstraintBinary => {
+            let sides: Vec<SyntaxNode> = node.children().collect();
+            let [left, right] = sides.as_slice() else {
+                return Some(ctx.all_any());
+            };
+            let is_conjunction = has_token(node, SyntaxKind::AmpAmp) == positive;
+            let left_domains = extract_domains(left, positive, ctx);
+            let right_domains = extract_domains(right, positive, ctx);
+            combine_domains(left_domains, right_domains, is_conjunction)
+        }
+        SyntaxKind::ConstraintValue => {
+            let mut domains = ctx.all_any();
+            if let Some(index) = ctx.unresolved_value_node(node)
+                && matches!(
+                    ctx.public.generics[index].kind,
+                    GenericKind::Value(Type::Scalar(Scalar::Bool))
+                )
+            {
+                domains[index] = DomainValues::only(vec![Argument::Constant(Constant {
+                    text: positive.to_string(),
+                    value: ConstantValue::Bool(positive),
+                })]);
+            }
+            Some(domains)
+        }
+        SyntaxKind::ConstraintRelation => extract_relation_domains(node, positive, ctx),
+        _ => Some(ctx.all_any()),
+    }
+}
+
+fn combine_domains(
+    left: Option<Vec<DomainValues>>,
+    right: Option<Vec<DomainValues>>,
+    is_conjunction: bool,
+) -> Option<Vec<DomainValues>> {
+    match (left, right, is_conjunction) {
+        (None, _, true) | (_, None, true) => None,
+        (Some(left), Some(right), true) => {
+            let combined: Vec<_> = left
+                .into_iter()
+                .zip(right)
+                .map(|(a, b)| a.intersect(b))
+                .collect();
+            combined.iter().all(|d| !d.is_empty()).then_some(combined)
+        }
+        (None, other, false) | (other, None, false) => other,
+        (Some(left), Some(right), false) => Some(
+            left.into_iter()
+                .zip(right)
+                .map(|(a, b)| a.union(b))
+                .collect(),
+        ),
+    }
+}
+
+fn extract_relation_domains(
+    relation: &SyntaxNode,
+    positive: bool,
+    ctx: &DomainContext<'_>,
+) -> Option<Vec<DomainValues>> {
+    let operands: Vec<SyntaxNode> = relation.children().collect();
+    let [left, right] = operands.as_slice() else {
+        return Some(ctx.all_any());
+    };
+    let mut domains = ctx.all_any();
+
+    if has_token(relation, SyntaxKind::EqEq) || has_token(relation, SyntaxKind::BangEq) {
+        let eq = positive == has_token(relation, SyntaxKind::EqEq);
+        if let (Some(left_ty), Some(right_ty)) = (ctx.written_type(left), ctx.written_type(right)) {
+            return extract_type_equality_domains(&left_ty, &right_ty, eq, ctx);
+        }
+        let mut resolved_constant = false;
+        for (param_node, value_node) in [(left, right), (right, left)] {
+            if let Some(index) = ctx.unresolved_value_node(param_node)
+                && let Some(constant) = ctx.constant_choice(index, value_node)
+            {
+                let next = if eq {
+                    DomainValues::only(vec![constant])
+                } else {
+                    DomainValues::exclude(constant)
+                };
+                domains[index] = domains[index].clone().intersect(next);
+                resolved_constant = true;
+            }
+        }
+        if !resolved_constant
+            && ctx.unresolved_value_node(left).is_none()
+            && ctx.unresolved_value_node(right).is_none()
+            && let (Some(left_val), Some(right_val)) = (
+                ctx.constant_value(left, None),
+                ctx.constant_value(right, None),
+            )
+            && let Some(same) = left_val.value.equals(&right_val.value)
+            && same != eq
+        {
+            return None;
+        }
+    } else if tokens(relation).any(|token| token.text() == "in") {
+        if right.kind() == SyntaxKind::ConstraintSet {
+            if let Some(left_ty) = ctx.written_type(left) {
+                return extract_type_set_domains(&left_ty, right, positive, ctx);
+            }
+            if let Some(index) = ctx.unresolved_value_node(left) {
+                let mut members = Vec::new();
+                let mut complete = true;
+                for member in right.children() {
+                    if let Some(constant) = ctx.constant_choice(index, &member) {
+                        members.push(constant);
+                    } else {
+                        complete = false;
+                    }
+                }
+                if positive && complete {
+                    domains[index] = domains[index]
+                        .clone()
+                        .intersect(DomainValues::only(members));
+                } else if !positive {
+                    for constant in members {
+                        domains[index] = domains[index]
+                            .clone()
+                            .intersect(DomainValues::exclude(constant));
+                    }
+                }
+            }
+        } else if right.kind() == SyntaxKind::ConstraintCategory
+            && let Some(index) = ctx.unresolved_type_node(left)
+        {
+            let kind = if has_token(right, SyntaxKind::KwEnum) {
+                NamedKind::Enum
+            } else {
+                NamedKind::Struct
+            };
+            let next = if positive {
+                DomainValues::with_category(kind)
+            } else {
+                DomainValues::exclude_category(kind)
+            };
+            domains[index] = domains[index].clone().intersect(next);
+        }
+    }
+
+    domains.iter().all(|d| !d.is_empty()).then_some(domains)
+}
+
+fn extract_type_equality_domains(
+    left_ty: &Type,
+    right_ty: &Type,
+    eq: bool,
+    ctx: &DomainContext<'_>,
+) -> Option<Vec<DomainValues>> {
+    if let Some(same) = same_type(left_ty, right_ty) {
+        return (same == eq).then(|| ctx.all_any());
+    }
+    let mut domains = ctx.all_any();
+    if eq {
+        for (pattern, concrete) in [(left_ty, right_ty), (right_ty, left_ty)] {
+            if mentions(pattern, &ctx.unresolved_locs) && !mentions(concrete, &ctx.unresolved_locs)
+            {
+                let mut trial = vec![None; ctx.public.generics.len()];
+                infer(pattern, concrete, &ctx.public.generics, &mut trial);
+                for (index, found) in trial.into_iter().enumerate() {
+                    if is_unresolved_generic(&ctx.public.generics[index], &ctx.arguments[index])
+                        && let Some(arg) = found
+                        && !argument_mentions(&arg, &ctx.unresolved_locs)
+                    {
+                        domains[index] = domains[index]
+                            .clone()
+                            .intersect(DomainValues::only(vec![arg]));
+                    }
+                }
+            }
+        }
+    } else {
+        for (param_ty, concrete) in [(left_ty, right_ty), (right_ty, left_ty)] {
+            if let Type::Parameter { at, .. } = param_ty
+                && let Some(index) = ctx.unresolved_type_at(*at)
+                && !mentions(concrete, &ctx.unresolved_locs)
+            {
+                domains[index] = domains[index]
+                    .clone()
+                    .intersect(DomainValues::exclude(Argument::Type(concrete.clone())));
+            }
+        }
+    }
+    domains.iter().all(|d| !d.is_empty()).then_some(domains)
+}
+
+fn extract_type_set_domains(
+    left_ty: &Type,
+    set: &SyntaxNode,
+    positive: bool,
+    ctx: &DomainContext<'_>,
+) -> Option<Vec<DomainValues>> {
+    let mut acc: Option<Vec<DomainValues>> = if positive { None } else { Some(ctx.all_any()) };
+    for member in set.children() {
+        let branch = match ctx.written_type(&member) {
+            Some(member_ty) => extract_type_equality_domains(left_ty, &member_ty, positive, ctx),
+            None => Some(ctx.all_any()),
+        };
+        acc = combine_domains(acc, branch, !positive);
+    }
+    acc
+}
+
+/// Collect candidate bindings for one unresolved public generic parameter from
+/// the operator's `requires` clause, intersecting finite bounds independently of order.
+fn next_witness_generic_choices(
+    typer: &Typer<'_>,
+    operator: OperatorRef,
+    public: &Signature,
+    condition: &SyntaxNode,
+    arguments: &[Argument],
+) -> Option<(usize, Vec<Argument>)> {
+    let ctx = DomainContext::new(typer, operator, public, arguments)?;
+    let domains = extract_domains(condition, true, &ctx)?;
+
+    // Prefer unresolved generics with the smallest non-empty finite or category domain
+    // before falling back to unconstrained type/value guesses.
+    let mut best_finite: Option<(usize, Vec<Argument>)> = None;
+    for (index, (generic, domain)) in public.generics.iter().zip(&domains).enumerate() {
+        if !is_unresolved_generic(generic, &arguments[index]) {
+            continue;
+        }
+        let choices = match domain {
+            DomainValues::Only(values) => values.clone(),
+            DomainValues::Any {
+                category: Some(want),
+                hints,
+                ..
+            } => {
+                let mut combined: Vec<_> = hints
+                    .iter()
+                    .filter(|arg| domain.matches(arg))
+                    .cloned()
+                    .collect();
+                for arg in ctx.visible_named_types(Some(*want)) {
+                    if domain.matches(&arg) && !combined.contains(&arg) {
+                        combined.push(arg);
+                    }
+                }
+                combined
+            }
+            DomainValues::Any { category: None, .. } => continue,
+        };
+        if choices.is_empty() {
+            return None;
+        }
+        if best_finite
+            .as_ref()
+            .is_none_or(|(_, current)| choices.len() < current.len())
+        {
+            best_finite = Some((index, choices));
+        }
+    }
+    if best_finite.is_some() {
+        return best_finite;
+    }
+
+    let mut fallback: Option<(usize, Vec<Argument>, bool)> = None;
+    for (index, (generic, domain)) in public.generics.iter().zip(&domains).enumerate() {
+        if !is_unresolved_generic(generic, &arguments[index]) {
+            continue;
+        }
+        let mut pool = Vec::new();
+        let has_hints = match domain {
+            DomainValues::Any { hints, .. } => {
+                pool.extend(hints.iter().cloned());
+                !hints.is_empty()
+            }
+            DomainValues::Only(_) => false,
+        };
+        match &generic.kind {
+            GenericKind::Plain | GenericKind::Type => {
+                for scalar in [Scalar::I64, Scalar::F64, Scalar::Bool, Scalar::Str] {
+                    DomainValues::merge_unique(&mut pool, [Argument::Type(Type::Scalar(scalar))]);
+                }
+                for arg in arguments {
+                    if let Argument::Type(ty) = arg
+                        && !matches!(ty, Type::Unknown)
+                        && !argument_mentions(arg, &ctx.unresolved_locs)
+                    {
+                        DomainValues::merge_unique(&mut pool, [Argument::Type(ty.clone())]);
+                    }
+                }
+                DomainValues::merge_unique(&mut pool, ctx.visible_named_types(None));
+            }
+            GenericKind::Value(Type::Scalar(Scalar::Bool)) => {
+                DomainValues::merge_unique(
+                    &mut pool,
+                    [true, false].into_iter().map(|value| {
+                        Argument::Constant(Constant {
+                            text: value.to_string(),
+                            value: ConstantValue::Bool(value),
+                        })
+                    }),
+                );
+            }
+            GenericKind::Value(Type::Scalar(Scalar::I64)) => {
+                let ints = (0_i64..)
+                    .map(|value| {
+                        Argument::Constant(Constant {
+                            text: value.to_string(),
+                            value: ConstantValue::Int(value),
+                        })
+                    })
+                    .filter(|arg| domain.matches(arg))
+                    .take(4);
+                DomainValues::merge_unique(&mut pool, ints);
+            }
+            _ => {}
+        }
+        let choices: Vec<_> = pool.into_iter().filter(|arg| domain.matches(arg)).collect();
+        if !choices.is_empty() {
+            if has_hints {
+                return Some((index, choices));
+            }
+            if fallback.is_none() {
+                fallback = Some((index, choices, false));
+            }
+        }
+    }
+
+    fallback.map(|(index, choices, _)| (index, choices))
 }
