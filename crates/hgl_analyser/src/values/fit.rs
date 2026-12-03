@@ -4,6 +4,7 @@
 //! `T?` takes there (EXPR-5, TYPE-6, TYPE-14, ERR-12, ERR-15).
 //! Part of the typing pass ([`super`]).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Location};
@@ -20,7 +21,7 @@ use crate::hir::{
 };
 use crate::program::{DeclarationKind, Program};
 use crate::syntax::has_token;
-use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Scalar, Type};
 use crate::{codes, error};
 
 /// The complete fallible form of a child checked at runtime (ERR-14).
@@ -272,11 +273,25 @@ impl<'a> Typer<'a> {
         if self.admits(expected, ty) {
             return;
         }
+        let shown_expected = display_sized_type(expected);
+        if unsized_at_sized_pattern(expected, ty) {
+            self.diagnostics.emit(
+                error(
+                    Category::Type,
+                    codes::TYPE_MISMATCH,
+                    at,
+                    format!("this is `{ty}`, and {what} is `{shown_expected}`"),
+                    "TYPE-10",
+                )
+                .with_note("a sized list pattern does not admit an unsized list"),
+            );
+            return;
+        }
         self.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             at,
-            format!("this is `{ty}`, and {what} is `{expected}`"),
+            format!("this is `{ty}`, and {what} is `{shown_expected}`"),
             "EXPR-5",
         ));
     }
@@ -590,5 +605,187 @@ pub(super) fn not_null(expected: Option<&Type>) -> Option<&Type> {
     match expected {
         Some(Type::Nullable(inner)) => not_null(Some(inner)),
         other => other,
+    }
+}
+
+/// TYPE-10: true when `actual` supplies an unsized list at a position
+/// where `pattern` requires a sized list (`list<T, N>`).
+pub(super) fn unsized_at_sized_pattern(pattern: &Type, actual: &Type) -> bool {
+    match (pattern, actual) {
+        (
+            Type::List {
+                element: expected_element,
+                size: Some(expected_size),
+            },
+            Type::List {
+                element: actual_element,
+                size: actual_size,
+            },
+        ) if !matches!(expected_size.value, ConstantValue::Unbounded) => {
+            actual_size
+                .as_ref()
+                .is_none_or(|size| matches!(size.value, ConstantValue::Unbounded))
+                || unsized_at_sized_pattern(expected_element, actual_element)
+        }
+        (
+            Type::List {
+                element: expected_element,
+                size: None,
+            },
+            Type::List {
+                element: actual_element,
+                ..
+            },
+        ) => unsized_at_sized_pattern(expected_element, actual_element),
+        (Type::Nullable(expected), Type::Nullable(actual)) => {
+            unsized_at_sized_pattern(expected, actual)
+        }
+        (Type::Nullable(expected), actual) => unsized_at_sized_pattern(expected, actual),
+        (Type::Tuple(expected), Type::Tuple(actual)) if expected.len() == actual.len() => expected
+            .iter()
+            .zip(actual)
+            .any(|(expected, actual)| unsized_at_sized_pattern(expected, actual)),
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            },
+            Type::Named {
+                module: actual_module,
+                declaration: actual_declaration,
+                arguments: actual_arguments,
+                ..
+            },
+        ) if (module, declaration) == (actual_module, actual_declaration) => arguments
+            .iter()
+            .zip(actual_arguments)
+            .any(|pair| match pair {
+                (Argument::Type(expected), Argument::Type(actual)) => {
+                    unsized_at_sized_pattern(expected, actual)
+                }
+                _ => false,
+            }),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: actual_key,
+                value: actual_value,
+            },
+        ) => {
+            unsized_at_sized_pattern(key, actual_key)
+                || unsized_at_sized_pattern(value, actual_value)
+        }
+        (Type::Set(expected), Type::Set(actual))
+        | (Type::Endpoint(expected), Type::Endpoint(actual))
+        | (Type::Atomic(expected), Type::Atomic(actual))
+        | (Type::Delta(expected), Type::Delta(actual))
+        | (
+            Type::RollingWindow {
+                value: expected, ..
+            },
+            Type::RollingWindow { value: actual, .. },
+        ) => unsized_at_sized_pattern(expected, actual),
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: actual_value,
+                error: actual_error,
+            },
+        ) => {
+            unsized_at_sized_pattern(value, actual_value)
+                || unsized_at_sized_pattern(error, actual_error)
+        }
+        (Type::Trace { cell: expected, .. }, Type::Trace { cell: actual, .. }) => match &**actual {
+            Type::Delta(of) if !matches!(&**expected, Type::Delta(_)) => {
+                unsized_at_sized_pattern(expected, of)
+            }
+            _ => unsized_at_sized_pattern(expected, actual),
+        },
+        (Type::Atomic(expected), actual)
+            if !matches!(Type::atomic(actual.clone()), Type::Atomic(_)) =>
+        {
+            unsized_at_sized_pattern(expected, actual)
+        }
+        _ => false,
+    }
+}
+
+/// For diagnostics, render a list size spelled `unbounded` from an
+/// in-scope integer constant as its numeric value so it is not
+/// confused with the unsized `list<T, unbounded>` spelling (TYPE-10,
+/// LEX-10).
+pub(super) fn display_sized_type(ty: &Type) -> Cow<'_, Type> {
+    let has_named_unbounded = |constant: &Constant| {
+        constant.text == "unbounded" && matches!(constant.value, ConstantValue::Int(_))
+    };
+    if !ty.any_part(&|_| false, &has_named_unbounded) {
+        return Cow::Borrowed(ty);
+    }
+    Cow::Owned(rewrite_named_unbounded_sizes(ty))
+}
+
+fn rewrite_named_unbounded_sizes(ty: &Type) -> Type {
+    match ty {
+        Type::List { element, size } => Type::List {
+            element: Box::new(rewrite_named_unbounded_sizes(element)),
+            size: size.as_ref().map(|constant| match constant.value {
+                ConstantValue::Int(n) if constant.text == "unbounded" => Constant {
+                    text: n.to_string(),
+                    value: ConstantValue::Int(n),
+                },
+                _ => constant.clone(),
+            }),
+        },
+        Type::Named {
+            name,
+            module,
+            declaration,
+            arguments,
+            kind,
+        } => Type::Named {
+            name: name.clone(),
+            module: *module,
+            declaration: *declaration,
+            arguments: arguments
+                .iter()
+                .map(|argument| match argument {
+                    Argument::Type(inner) => Argument::Type(rewrite_named_unbounded_sizes(inner)),
+                    other => other.clone(),
+                })
+                .collect(),
+            kind: *kind,
+        },
+        Type::Tuple(elements) => {
+            Type::Tuple(elements.iter().map(rewrite_named_unbounded_sizes).collect())
+        }
+        Type::Set(inner) => Type::Set(Box::new(rewrite_named_unbounded_sizes(inner))),
+        Type::Endpoint(inner) => Type::Endpoint(Box::new(rewrite_named_unbounded_sizes(inner))),
+        Type::Atomic(inner) => Type::Atomic(Box::new(rewrite_named_unbounded_sizes(inner))),
+        Type::Delta(inner) => Type::Delta(Box::new(rewrite_named_unbounded_sizes(inner))),
+        Type::Nullable(inner) => Type::Nullable(Box::new(rewrite_named_unbounded_sizes(inner))),
+        Type::Dict { key, value } => Type::Dict {
+            key: Box::new(rewrite_named_unbounded_sizes(key)),
+            value: Box::new(rewrite_named_unbounded_sizes(value)),
+        },
+        Type::RollingWindow {
+            value,
+            maximum,
+            minimum,
+        } => Type::RollingWindow {
+            value: Box::new(rewrite_named_unbounded_sizes(value)),
+            maximum: maximum.clone(),
+            minimum: minimum.clone(),
+        },
+        Type::Result { value, error } => Type::Result {
+            value: Box::new(rewrite_named_unbounded_sizes(value)),
+            error: Box::new(rewrite_named_unbounded_sizes(error)),
+        },
+        Type::Trace { cell, style } => Type::Trace {
+            cell: Box::new(rewrite_named_unbounded_sizes(cell)),
+            style: *style,
+        },
+        _ => ty.clone(),
     }
 }

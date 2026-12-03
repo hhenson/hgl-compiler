@@ -390,22 +390,37 @@ fn in_scope_unbounded_constant_supplies_n_while_list_sentinel_stays_unsized() {
         "const unbounded: i64 = 2\n",
         "const fn vsz<T, N>(x: list<T, N>) -> i64 => N\n",
         "fn tsz<T, N>(x: list<T, N>) -> i64 => N\n",
+        "const fn pair<T, N>(a: list<T, N>, b: list<T, N>) -> i64 => N\n",
         "const fn ok_named(x: list<i64, 2>) -> i64 => vsz<i64, unbounded>(x)\n",
         "const fn ok_lit() -> i64 => vsz<i64, unbounded>([1, 2])\n",
         "export fn tok_named(x: list<i64, 2>) -> i64 => tsz<i64, unbounded>(x)\n",
         "const fn sentinel_still_unsized(x: list<i64, unbounded>) -> i64 => vsz(x)\n",
         "const fn mismatch_named(x: list<i64, 3>) -> i64 => vsz<i64, unbounded>(x)\n",
         "const fn unsized_named(x: list<i64>) -> i64 => vsz<i64, unbounded>(x)\n",
+        "const fn pair_unsized_named(a: list<i64, 2>, b: list<i64>) -> i64 => pair<i64, unbounded>(a, b)\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:8:72 type/type.mismatch TYPE-10",
-            "m.hgl:9:72 type/type.mismatch EXPR-5",
-            "m.hgl:10:68 type/type.mismatch EXPR-5",
+            "m.hgl:9:72 type/type.mismatch TYPE-10",
+            "m.hgl:10:72 type/type.mismatch EXPR-5",
+            "m.hgl:11:68 type/type.mismatch TYPE-10",
+            "m.hgl:12:94 type/type.mismatch TYPE-10",
         ],
         "{}",
         checked.report
+    );
+    assert_eq!(
+        checked.findings[1].message,
+        "this is `list<i64, 3>`, and the parameter `x` is `list<i64, 2>`"
+    );
+    assert_eq!(
+        checked.findings[2].message,
+        "this is `list<i64>`, and the parameter `x` is `list<i64, 2>`"
+    );
+    assert_eq!(
+        checked.findings[3].message,
+        "this is `list<i64>`, and the parameter `b` is `list<i64, 2>`"
     );
 
     let non_int = module(concat!(
@@ -418,5 +433,41 @@ fn in_scope_unbounded_constant_supplies_n_while_list_sentinel_stays_unsized() {
         ["m.hgl:4:26 type/list.size TYPE-10"],
         "{}",
         non_int.report
+    );
+}
+
+/// TYPE-10, EXPR-5, GEN-2, GEN-8: when another argument or an explicit
+/// generic argument already determines `N`, an unsized list at `list<T, N>`
+/// still rejects during argument fitting with `type.mismatch` citing `TYPE-10`
+/// across value, temporal, and lifted calls, while a fixed-size `3` versus
+/// `2` mismatch still cites `EXPR-5`.
+#[test]
+fn an_unsized_argument_beside_inferred_or_explicit_n_cites_type_10() {
+    let checked = module(concat!(
+        "const fn vpair<T, N>(a: list<T, N>, b: list<T, N>) -> i64 => N\n",
+        "fn tpair<T, N>(a: list<T, N>, b: list<T, N>) -> i64 => N\n",
+        "const fn vinferred(a: list<i64, 2>, b: list<i64>) -> i64 => vpair(a, b)\n",
+        "const fn vinferred_first(b: list<i64>, a: list<i64, 2>) -> i64 => vpair(b, a)\n",
+        "export fn tinferred(a: list<i64, 2>, b: list<i64>) -> i64 => tpair(a, b)\n",
+        "export fn linferred(a: list<i64, 2>, b: list<i64>) -> i64 => vpair(a, b)\n",
+        "const fn vexplicit(a: list<i64, 2>, b: list<i64>) -> i64 => vpair<i64, 2>(a, b)\n",
+        "export fn texplicit(a: list<i64, 2>, b: list<i64>) -> i64 => tpair<i64, 2>(a, b)\n",
+        "export fn lexplicit(a: list<i64, 2>, b: list<i64>) -> i64 => vpair<i64, 2>(a, b)\n",
+        "const fn vfixed_mismatch(a: list<i64, 2>, c: list<i64, 3>) -> i64 => vpair(a, c)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:70 type/type.mismatch TYPE-10",
+            "m.hgl:5:73 type/type.mismatch TYPE-10",
+            "m.hgl:6:71 type/type.mismatch TYPE-10",
+            "m.hgl:7:71 type/type.mismatch TYPE-10",
+            "m.hgl:8:78 type/type.mismatch TYPE-10",
+            "m.hgl:9:79 type/type.mismatch TYPE-10",
+            "m.hgl:10:79 type/type.mismatch TYPE-10",
+            "m.hgl:11:79 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
     );
 }
