@@ -24,9 +24,9 @@
 #undef priced
 #undef read_delta
 #undef relay_book
-#undef relay_floats
 #undef relay_groups
 #undef relay_members
+#undef relay_texts
 #undef step
 #undef sum_members
 #undef total_of_members
@@ -84,8 +84,8 @@ namespace w_
 
 namespace w_
 {
-// relay_floats(values: set<f64>) -> set<f64> (node), module demo.keyed, line 79
-::hgraph::Port<::hgraph::TSS<::hgraph::Float>> relay_floats(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSS<::hgraph::Float>> values);
+// relay_texts(values: set<str>) -> set<str> (node), module demo.keyed, line 79
+::hgraph::Port<::hgraph::TSS<::hgraph::Str>> relay_texts(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSS<::hgraph::Str>> values);
 }  // namespace w_
 
 namespace w_

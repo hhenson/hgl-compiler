@@ -568,15 +568,15 @@ fn a_constant_position_of_a_list_delta_is_within_its_bounds() {
 /// TYPE-16: "A delta that names one member, key or position both as
 /// added or updated and as removed is malformed. A constant one is
 /// rejected (`delta.overlap`)": a constant compared by its value, a
-/// negative integer, an enum's member, and an `i64` widened to an `f64`
-/// key against the `f64` written.
+/// negative integer, an enum's member, and two spellings of a `tenor`
+/// key (`1Y` and `12M`).
 #[test]
 fn an_overlap_is_found_by_the_constants_value() {
     let checked = module(concat!(
         "enum Side { buy, sell }\n",
         "const fn negative() -> delta<set<i64>> => delta<set<i64>>(added: [-1], removed: [-1])\n",
         "const fn member() -> delta<set<Side>> => delta<set<Side>>(added: [.buy], removed: [.buy])\n",
-        "const fn widened() -> delta<dict<f64, i64>> => delta<dict<f64, i64>>(updated: [1: 1], removed: [1.0])\n",
+        "const fn equivalent() -> delta<dict<tenor, i64>> => delta<dict<tenor, i64>>(updated: [1Y: 1], removed: [12M])\n",
         "const fn apart() -> delta<set<Side>> => delta<set<Side>>(added: [.buy], removed: [.sell])\n",
     ));
     assert_eq!(
@@ -584,7 +584,7 @@ fn an_overlap_is_found_by_the_constants_value() {
         [
             "m.hgl:3:82 type/delta.overlap TYPE-16",
             "m.hgl:4:84 type/delta.overlap TYPE-16",
-            "m.hgl:5:97 type/delta.overlap TYPE-16",
+            "m.hgl:5:105 type/delta.overlap TYPE-16",
         ]
     );
 }
@@ -657,19 +657,19 @@ fn grouping_never_changes_an_endpoint_argument() {
 }
 
 /// TIME-1: a child named by a constant key is the one its value names:
-/// an `i64` widened to an `f64` key is the `f64` of the same number
-/// (EXPR-5, NUM-1), so `book[1]` and `book[1.0]` are one child, and an
-/// unguarded `book[1]` is named when compiled.
+/// two spellings of the same `i64` (`1` and `0x1`) name one
+/// child, so `book[1]` and `book[0x1]` are one child, and an unguarded
+/// `book[1]` is named when compiled.
 #[test]
 fn a_widened_key_names_the_child_its_value_does() {
     let checked = module(concat!(
-        "fn guarded(book: dict<f64, i64>) -> i64 {\n",
+        "fn guarded(book: dict<i64, i64>) -> i64 {\n",
         "    when {\n",
-        "        if valid(book[1]) { return book[1.0] }\n",
+        "        if valid(book[1]) { return book[0x1] }\n",
         "        return 0\n",
         "    }\n",
         "}\n",
-        "fn unguarded(book: dict<f64, i64>) -> i64 {\n",
+        "fn unguarded(book: dict<i64, i64>) -> i64 {\n",
         "    when { return book[1] }\n",
         "}\n",
     ));
