@@ -3968,3 +3968,64 @@ test views { assert eval quote(px: [7], bid: ["bid"]) == [1] }"#,
     }
     assert!(!call.contains("checked_value"), "{call}");
 }
+
+/// EXPR-7, GEN-21, TIME-10: a constant index below zero on a growing
+/// list connection counts from the list's current end, and the child it
+/// names is followed as a connection is, a node of its own whose result
+/// designates it; a nonnegative constant stays a direct child selection,
+/// `element_port` of the position, as a fixed list's index stays.
+#[test]
+fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn last(values: list<i64>) -> i64 => values[-1]\n",
+                "fn second(values: list<i64>) -> i64 => values[1]\n",
+                "fn by_constant(values: list<i64>) -> i64 => values[offset]\n",
+                "const offset: i64 = -1\n",
+                "fn by_parameter(values: list<i64>, const n: i64) -> i64 => values[n]\n",
+                "fn fixed_last(values: list<i64, 3>) -> i64 => values[-1]\n",
+            ),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        // The selection: a node of its own whose result designates the
+        // child the index counts from the current end, the list an input
+        // it observes and the index a constant connection (FN-3).
+        "::hgraph::In<\"list\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> list",
+        "::hgraph::In<\"index\", ::hgraph::TS<::hgraph::Int>> index",
+        "::hglrt::select_element(list, index, out_);",
+        "::hgraph::wire<selected_00_>(wiring_, values, ::hglrt::constant<::hgraph::Int>(wiring_, ::hglrt::neg__i64(1))).as<::hgraph::TS<::hgraph::Int>>()",
+        // A `const` parameter's value is not known where the graph is
+        // written, so its read is the selection too, the value wired as
+        // a constant connection (FN-3).
+        "::hglrt::constant<::hgraph::Int>(wiring_, n)).as<::hgraph::TS<::hgraph::Int>>()",
+        // A nonnegative constant is a direct child selection, no node
+        // (Core #209's control).
+        "::hglrt::element_port(values, 1)",
+        // A fixed list's index is unchanged: its positions are all known
+        // when the graph is wired.
+        "::hglrt::element_port(values, ::hglrt::neg__i64(1))",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+    // The literal, the module constant and the `const` parameter each
+    // make one selection.
+    assert_eq!(
+        unit.matches("::hglrt::select_element(").count(),
+        3,
+        "{unit}"
+    );
+}
