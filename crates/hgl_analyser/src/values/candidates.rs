@@ -1144,6 +1144,7 @@ impl<'a> Typer<'a> {
         for &index in unread.iter() {
             match self.pack_literal_types(search, type_packs, (index, unread), found) {
                 LiteralTypes::Free => free.push(index),
+                LiteralTypes::Known(types) if types.is_empty() => return,
                 LiteralTypes::Known(types) => {
                     known.get_or_insert((index, types));
                 }
@@ -1309,14 +1310,10 @@ impl<'a> Typer<'a> {
                 Some(&pack.types[entry])
             })
             .filter(|ty| fitting.contains(ty));
-        let empty = crate::syntax::is_empty_collection_literal(&argument.node);
-        let direct_any =
-            direct.is_some_and(|ty| matches!(not_null(Some(ty)), Some(Type::Scalar(Scalar::Any))));
-        if empty || direct_any {
+        if crate::syntax::is_empty_collection_literal(&argument.node) {
             // MAP-2, EXPR-9: an empty collection takes its parameter's type
             // in the callback its pack is for, not a same-named parameter of
-            // another callback. A direct any reading likewise precedes a
-            // split dictionary. With no direct reading, an empty sequence
+            // another callback. With no direct reading, an empty sequence
             // loses only its dictionary readings, not list or set readings.
             if let Some(parameter) = direct {
                 fitting.retain(|ty| *ty == *parameter);
