@@ -246,6 +246,7 @@ so their nodes use unique wiring.
 | [1884](https://github.com/hhenson/hgraph/issues/1884) | In the evaluation a wake brings about, that wake is no longer pending | `libhglrt`'s scheduler is hgraph's, with no adaptation (CAP-4) |
 | [1885](https://github.com/hhenson/hgraph/issues/1885) | A switch's output is withdrawn when the selected branch has published nothing | Nothing here adapted it |
 | [1911](https://github.com/hhenson/hgraph/issues/1911) | A switch's window history starts fresh when its selected branch changes | Temporal `if` and `switch` use the SDK's window result directly (CTRL-2) |
+| [1922](https://github.com/hhenson/hgraph/issues/1922) | A dictionary key erased and restored in one evaluation stays in `modified_items` | No scalar-only last-write filter remains in `KeyedWrites`; `KeyedEvaluation` still stages net per-key deltas because direct replay ticks an empty delta on net cancellation and retains nested child slots (TIME-7) |
 
 Nothing is asked on references: a `REF` output holds the reference it
 was given, which is the specification's rule for a returned `ref`

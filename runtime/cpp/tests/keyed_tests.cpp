@@ -827,6 +827,288 @@ TEST_CASE("KeyedEvaluation commit matches staged_delta() after invalidate(out) w
           });
 }
 
+// ---- Direct replay vs KeyedEvaluation on hgraph 0.9.33 (TIME-7, END-3) -----
+
+using IntBook = hglrt::dict<i64, i64>;
+using IntBookDelta = hglrt::dict_delta<i64, i64>;
+using IntBookSchema = hgraph::TSD<i64, hgraph::TS<i64>>;
+
+enum class ScalarReplayCase {
+    NewKeyRestore,
+    HeldKeyDoubleRestore,
+    HeldKeySingleAndEqualRestore,
+    DisjointAndSiblingCancel,
+    UpdateThenRemoveHeld,
+    InvalidateThenRestore,
+    CancelValid,
+    CancelUnsetThenValid,
+    WholeEmptyAfterDelta,
+};
+
+template <class Out>
+void emit_scalar_replay_case(ScalarReplayCase scenario, i64 step, Out& out) {
+    switch (scenario) {
+    case ScalarReplayCase::NewKeyRestore:
+        if (step == 1) {
+            hglrt::keyed_publish(out, IntBook{{1, 10}});
+        } else if (step == 2) {
+            hglrt::keyed_publish(out, IntBookDelta{{{7, 1}}, {}});
+            hglrt::keyed_publish(out, IntBookDelta{{}, {7}});
+            hglrt::keyed_publish(out, IntBookDelta{{{7, 2}}, {}});
+        }
+        break;
+    case ScalarReplayCase::HeldKeyDoubleRestore:
+        if (step == 1) {
+            hglrt::keyed_publish(out, IntBook{{1, 10}});
+        } else if (step == 2) {
+            hglrt::keyed_publish(out, IntBookDelta{{}, {1}});
+            hglrt::keyed_publish(out, IntBookDelta{{{1, 11}}, {}});
+            hglrt::keyed_publish(out, IntBookDelta{{}, {1}});
+            hglrt::keyed_publish(out, IntBookDelta{{{1, 12}}, {}});
+        }
+        break;
+    case ScalarReplayCase::HeldKeySingleAndEqualRestore:
+        if (step == 1) {
+            hglrt::keyed_publish(out, IntBook{{1, 10}, {2, 20}});
+        } else if (step == 2) {
+            hglrt::keyed_publish(out, IntBookDelta{{}, {2}});
+            hglrt::keyed_publish(out, IntBookDelta{{{2, 21}}, {}});
+        } else if (step == 3) {
+            hglrt::keyed_publish(out, IntBookDelta{{}, {2}});
+            hglrt::keyed_publish(out, IntBookDelta{{{2, 21}}, {}});
+        }
+        break;
+    case ScalarReplayCase::DisjointAndSiblingCancel:
+        if (step == 1) {
+            hglrt::keyed_publish(out, IntBook{{1, 10}, {2, 20}});
+        } else if (step == 2) {
+            hglrt::keyed_publish(out, IntBookDelta{{{8, 3}}, {}});
+            hglrt::keyed_publish(out, IntBookDelta{{{9, 4}}, {}});
+        } else if (step == 3) {
+            hglrt::keyed_publish(out, IntBookDelta{{{1, 10}, {7, 1}}, {}});
+            hglrt::keyed_publish(out, IntBookDelta{{}, {7}});
+        }
+        break;
+    case ScalarReplayCase::UpdateThenRemoveHeld:
+        if (step == 1) {
+            hglrt::keyed_publish(out, IntBook{{1, 10}});
+        } else if (step == 2) {
+            hglrt::keyed_publish(out, IntBookDelta{{{1, 11}}, {}});
+            hglrt::keyed_publish(out, IntBookDelta{{}, {1}});
+        }
+        break;
+    case ScalarReplayCase::InvalidateThenRestore:
+        if (step == 1) {
+            hglrt::keyed_publish(out, IntBook{{1, 10}});
+        } else if (step == 2) {
+            hglrt::fn_invalidate(out);
+            hglrt::keyed_publish(out, IntBookDelta{{{3, 30}}, {}});
+            hglrt::keyed_publish(out, IntBookDelta{{}, {3}});
+            hglrt::keyed_publish(out, IntBookDelta{{{3, 31}}, {}});
+        }
+        break;
+    case ScalarReplayCase::CancelValid:
+        if (step == 1) {
+            hglrt::keyed_publish(out, IntBook{{5, 1}});
+        } else if (step == 2) {
+            hglrt::keyed_publish(out, IntBookDelta{{{8, 1}}, {}});
+            hglrt::keyed_publish(out, IntBookDelta{{}, {8}});
+        }
+        break;
+    case ScalarReplayCase::CancelUnsetThenValid:
+        if (step == 1 || step == 2) {
+            hglrt::keyed_publish(out, IntBookDelta{{{8, 1}}, {}});
+            hglrt::keyed_publish(out, IntBookDelta{{}, {8}});
+        }
+        break;
+    case ScalarReplayCase::WholeEmptyAfterDelta:
+        if (step == 1) {
+            hglrt::keyed_publish(out, IntBook{});
+        } else if (step == 2) {
+            hglrt::keyed_publish(out, IntBookDelta{{{8, 2}}, {}});
+            hglrt::keyed_publish(out, IntBook{});
+        }
+        break;
+    }
+}
+
+ScalarReplayCase active_scalar_replay_case = ScalarReplayCase::NewKeyRestore;
+std::vector<Seen<IntBook, IntBookDelta>> scalar_direct_seen;
+std::vector<Seen<IntBook, IntBookDelta>> scalar_relay_seen;
+
+struct DirectScalarReplayWriter {
+    static constexpr auto name = "test::direct_scalar_replay_writer";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<IntBookSchema> out) {
+        emit_scalar_replay_case(active_scalar_replay_case, step.value(), out);
+    }
+};
+
+struct StagedScalarReplayWriter {
+    static constexpr auto name = "test::staged_scalar_replay_writer";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<IntBookSchema> out) {
+        hglrt::KeyedEvaluation<decltype(out)> staged{out};
+        staged.run([&](auto& out_) { emit_scalar_replay_case(active_scalar_replay_case, step.value(), out_); });
+    }
+};
+
+struct ScalarReplayDirectWatcher {
+    static constexpr auto name = "test::scalar_replay_direct_watcher";
+
+    static void eval(hgraph::In<"book", IntBookSchema, hgraph::InputValidity::Unchecked> book,
+                     hgraph::DateTime now) {
+        scalar_direct_seen.push_back(seen_of(now, book));
+    }
+};
+
+struct ScalarReplayDeltaRelay {
+    static constexpr auto name = "test::scalar_replay_delta_relay";
+
+    static void eval(hgraph::In<"book", IntBookSchema> book, hgraph::Out<IntBookSchema> out) {
+        hglrt::keyed_publish(out, hglrt::fn_delta_value(book));
+    }
+};
+
+struct ScalarReplayRelayWatcher {
+    static constexpr auto name = "test::scalar_replay_relay_watcher";
+
+    static void eval(hgraph::In<"book", IntBookSchema, hgraph::InputValidity::Unchecked> book,
+                     hgraph::DateTime now) {
+        scalar_relay_seen.push_back(seen_of(now, book));
+    }
+};
+
+struct ScalarReplayObservations {
+    std::vector<Seen<IntBook, IntBookDelta>> direct;
+    std::vector<Seen<IntBook, IntBookDelta>> relay;
+
+    friend bool operator==(const ScalarReplayObservations&, const ScalarReplayObservations&) = default;
+};
+
+template <class Writer>
+ScalarReplayObservations run_scalar_replay(ScalarReplayCase scenario, const Dense<i64>& steps) {
+    active_scalar_replay_case = scenario;
+    scalar_direct_seen.clear();
+    scalar_relay_seen.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        const auto produced = hgraph::wire<Writer>(wiring, replayed(wiring, steps));
+        hgraph::wire<ScalarReplayDirectWatcher>(wiring, produced);
+        hgraph::wire<ScalarReplayRelayWatcher>(wiring, hgraph::wire<ScalarReplayDeltaRelay>(wiring, produced));
+    });
+    return {scalar_direct_seen, scalar_relay_seen};
+}
+
+TEST_CASE("Direct scalar dictionary replay matches KeyedEvaluation on restored keys and disjoint updates "
+          "(TIME-7, END-3, END-4)") {
+    // hgraph 0.9.33 (hgraph#1953) keeps keys erased and restored in one cycle
+    // in modified_items(), so direct replay and KeyedEvaluation agree on both
+    // the direct output and a downstream delta_value relay.
+    const auto expect_identical = [](ScalarReplayCase scenario, const Dense<i64>& steps,
+                                     const std::vector<Seen<IntBook, IntBookDelta>>& expected) {
+        const auto direct = run_scalar_replay<DirectScalarReplayWriter>(scenario, steps);
+        const auto staged = run_scalar_replay<StagedScalarReplayWriter>(scenario, steps);
+        CHECK(direct.direct == expected);
+        CHECK(direct.relay == expected);
+        CHECK(staged == direct);
+    };
+
+    expect_identical(ScalarReplayCase::NewKeyRestore, Dense<i64>{1, 2},
+                     {
+                         {start, true, true, IntBook{{1, 10}}, IntBookDelta{{{1, 10}}, {}}},
+                         {start + 1us, true, true, IntBook{{1, 10}, {7, 2}}, IntBookDelta{{{7, 2}}, {}}},
+                     });
+    expect_identical(ScalarReplayCase::HeldKeyDoubleRestore, Dense<i64>{1, 2},
+                     {
+                         {start, true, true, IntBook{{1, 10}}, IntBookDelta{{{1, 10}}, {}}},
+                         {start + 1us, true, true, IntBook{{1, 12}}, IntBookDelta{{{1, 12}}, {}}},
+                     });
+    expect_identical(ScalarReplayCase::HeldKeySingleAndEqualRestore, Dense<i64>{1, 2, 3},
+                     {
+                         {start, true, true, IntBook{{1, 10}, {2, 20}},
+                          IntBookDelta{{{1, 10}, {2, 20}}, {}}},
+                         {start + 1us, true, true, IntBook{{1, 10}, {2, 21}}, IntBookDelta{{{2, 21}}, {}}},
+                         {start + 2us, true, true, IntBook{{1, 10}, {2, 21}}, IntBookDelta{{{2, 21}}, {}}},
+                     });
+    expect_identical(ScalarReplayCase::DisjointAndSiblingCancel, Dense<i64>{1, 2, 3},
+                     {
+                         {start, true, true, IntBook{{1, 10}, {2, 20}},
+                          IntBookDelta{{{1, 10}, {2, 20}}, {}}},
+                         {start + 1us, true, true, IntBook{{1, 10}, {2, 20}, {8, 3}, {9, 4}},
+                          IntBookDelta{{{8, 3}, {9, 4}}, {}}},
+                         {start + 2us, true, true, IntBook{{1, 10}, {2, 20}, {8, 3}, {9, 4}},
+                          IntBookDelta{{{1, 10}}, {}}},
+                     });
+    expect_identical(ScalarReplayCase::UpdateThenRemoveHeld, Dense<i64>{1, 2},
+                     {
+                         {start, true, true, IntBook{{1, 10}}, IntBookDelta{{{1, 10}}, {}}},
+                         {start + 1us, true, true, IntBook{}, IntBookDelta{{}, {1}}},
+                     });
+    expect_identical(ScalarReplayCase::InvalidateThenRestore, Dense<i64>{1, 2},
+                     {
+                         {start, true, true, IntBook{{1, 10}}, IntBookDelta{{{1, 10}}, {}}},
+                         {start + 1us, true, true, IntBook{{3, 31}}, IntBookDelta{{{3, 31}}, {1}}},
+                     });
+}
+
+TEST_CASE("KeyedEvaluation stays silent on scalar dictionary cancellation where direct replay ticks an empty "
+          "delta (TIME-7)") {
+    // Remaining SDK difference on hgraph 0.9.33: direct replay still marks the
+    // dictionary modified and wakes direct subscribers with an empty delta when
+    // same-cycle writes cancel, so KeyedEvaluation net staging stays required.
+    {
+        const auto direct = run_scalar_replay<DirectScalarReplayWriter>(ScalarReplayCase::CancelValid,
+                                                                        Dense<i64>{1, 2});
+        const auto staged = run_scalar_replay<StagedScalarReplayWriter>(ScalarReplayCase::CancelValid,
+                                                                        Dense<i64>{1, 2});
+        const std::vector<Seen<IntBook, IntBookDelta>> silent{
+            {start, true, true, IntBook{{5, 1}}, IntBookDelta{{{5, 1}}, {}}},
+        };
+        CHECK(staged.direct == silent);
+        CHECK(staged.relay == silent);
+        CHECK(direct.direct ==
+              std::vector<Seen<IntBook, IntBookDelta>>{
+                  {start, true, true, IntBook{{5, 1}}, IntBookDelta{{{5, 1}}, {}}},
+                  {start + 1us, true, true, IntBook{{5, 1}}, IntBookDelta{}},
+              });
+        CHECK(direct.relay == silent);
+    }
+    {
+        const auto direct = run_scalar_replay<DirectScalarReplayWriter>(
+            ScalarReplayCase::CancelUnsetThenValid, Dense<i64>{1, 2});
+        const auto staged = run_scalar_replay<StagedScalarReplayWriter>(
+            ScalarReplayCase::CancelUnsetThenValid, Dense<i64>{1, 2});
+        const std::vector<Seen<IntBook, IntBookDelta>> valid_empty_once{
+            {start, true, true, IntBook{}, IntBookDelta{}},
+        };
+        CHECK(staged.direct == valid_empty_once);
+        CHECK(staged.relay == valid_empty_once);
+        CHECK(direct.direct ==
+              std::vector<Seen<IntBook, IntBookDelta>>{
+                  {start, true, true, IntBook{}, IntBookDelta{}},
+                  {start + 1us, true, true, IntBook{}, IntBookDelta{}},
+              });
+        CHECK(direct.relay == valid_empty_once);
+    }
+    {
+        const auto direct = run_scalar_replay<DirectScalarReplayWriter>(
+            ScalarReplayCase::WholeEmptyAfterDelta, Dense<i64>{1, 2});
+        const auto staged = run_scalar_replay<StagedScalarReplayWriter>(
+            ScalarReplayCase::WholeEmptyAfterDelta, Dense<i64>{1, 2});
+        const std::vector<Seen<IntBook, IntBookDelta>> valid_empty_once{
+            {start, true, true, IntBook{}, IntBookDelta{}},
+        };
+        CHECK(staged.direct == valid_empty_once);
+        CHECK(staged.relay == valid_empty_once);
+        CHECK(direct.direct ==
+              std::vector<Seen<IntBook, IntBookDelta>>{
+                  {start, true, true, IntBook{}, IntBookDelta{}},
+                  {start + 1us, true, true, IntBook{}, IntBookDelta{}},
+              });
+        CHECK(direct.relay == valid_empty_once);
+    }
+}
+
 // The generated code sets the HGL file and line at each read.
 void read_whole_book_at_hgl_source(const TupleBookInput& book) {
 #line 12 "demo/dictionary_reads.hgl"

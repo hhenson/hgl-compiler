@@ -57,8 +57,42 @@ fn dictionary_controls(step: i64) -> dict<i64, i64> {
             out = delta<dict<i64, i64>>(removed: [2])
             out = delta<dict<i64, i64>>(updated: [2: 21])
         }
+        if step == 5 {
+            out = delta<dict<i64, i64>>(removed: [2])
+            out = delta<dict<i64, i64>>(updated: [2: 21])
+        }
+        if step == 6 {
+            out = delta<dict<i64, i64>>(updated: [11: 1])
+            out = delta<dict<i64, i64>>(removed: [11])
+        }
     }
 }
+
+fn scalar_valid_empty_and_cancel(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 1 || step == 2 {
+            out = delta<dict<i64, i64>>(updated: [8: step])
+            out = delta<dict<i64, i64>>(removed: [8])
+        }
+        if step == 3 {
+            out = delta<dict<i64, i64>>(updated: [9: 3])
+            let empty: dict<i64, i64> = []
+            out = empty
+        }
+    }
+}
+
+fn wake_scalar_dict(book: dict<i64, i64>) -> bool {
+    when valid([]) { return valid(book) }
+}
+
+fn relay_dictionary_controls(step: i64) -> dict<i64, i64> => relay(dictionary_controls(step))
+fn wake_dictionary_controls(step: i64) -> bool => wake_scalar_dict(dictionary_controls(step))
+fn relay_valid_empty_and_cancel(step: i64) -> dict<i64, i64> =>
+    relay(scalar_valid_empty_and_cancel(step))
+fn wake_valid_empty_and_cancel(step: i64) -> bool =>
+    wake_scalar_dict(scalar_valid_empty_and_cancel(step))
 
 fn set_control(step: i64) -> set<i64> {
     inject out
@@ -72,14 +106,36 @@ fn set_control(step: i64) -> set<i64> {
     }
 }
 
-# TIME-7: publish distinct dictionary updates and the final value of a restored key.
+# TIME-7: publish distinct dictionary updates, single and equal restores,
+# and stay silent on net cancellation for both direct and downstream delta readers.
 test dictionary_controls_publish_their_changes {
-    assert eval dictionary_controls(step: [1, 2, 3, 4]) == [
+    assert eval dictionary_controls(step: [1, 2, 3, 4, 5, 6]) == [
         [1: 10, 2: 20],
         delta<dict<i64, i64>>(updated: [7: 2]),
         delta<dict<i64, i64>>(updated: [8: 3, 9: 4]),
         delta<dict<i64, i64>>(updated: [2: 21]),
+        delta<dict<i64, i64>>(updated: [2: 21]),
+        _,
     ]
+    assert eval relay_dictionary_controls(step: [1, 2, 3, 4, 5, 6]) == [
+        [1: 10, 2: 20],
+        delta<dict<i64, i64>>(updated: [7: 2]),
+        delta<dict<i64, i64>>(updated: [8: 3, 9: 4]),
+        delta<dict<i64, i64>>(updated: [2: 21]),
+        delta<dict<i64, i64>>(updated: [2: 21]),
+        _,
+    ]
+    assert eval wake_dictionary_controls(step: [1, 2, 3, 4, 5, 6]) == [
+        true, true, true, true, true, _,
+    ]
+}
+
+# TIME-7: net cancellation on an unset dictionary publishes valid-empty once;
+# later cancelling deltas or whole empty writes stay silent downstream.
+test scalar_valid_empty_publishes_once_and_cancels_silently {
+    assert eval scalar_valid_empty_and_cancel(step: [1, 2, 3]) == [[], _, _]
+    assert eval relay_valid_empty_and_cancel(step: [1, 2, 3]) == [[], _, _]
+    assert eval wake_valid_empty_and_cancel(step: [1, 2, 3]) == [true, _, _]
 }
 
 # TIME-7: a set member added again after removal appears in the final delta.
