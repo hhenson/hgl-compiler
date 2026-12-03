@@ -175,6 +175,43 @@ fn unsized(const v: list<i64>) -> i64 => sized(v)",
     );
 }
 
+/// GEN-5, GEN-12, FN-1, TYPE-10: fixed-list admission at a temporal
+/// candidate is limited to a `const` parameter. A non-`const` `list<T>`
+/// candidate neither admits the value nor outranks a generic value or
+/// temporal `const` alternative.
+#[test]
+fn a_non_const_temporal_list_candidate_does_not_take_a_fixed_value() {
+    let checked = module(
+        "operator reject<X>(v: X) -> i64
+impl fn reject<T>(v: list<T>) -> i64 { when { return 1 } }
+fn rejected(const v: list<i64, 2>) -> i64 => reject(v)
+operator value<X>(v: X) -> i64
+impl fn value<T>(v: list<T>) -> i64 { when { return 1 } }
+impl const fn value<T>(v: T) -> i64 => 2
+fn value_control(const v: list<i64, 2>) -> i64 => value(v)
+operator constant<X>(v: X) -> i64
+impl fn constant<T>(v: list<T>) -> i64 { when { return 1 } }
+impl fn constant<T>(const v: T) -> i64 { yield 0us: 2 }
+fn constant_control(const v: list<i64, 2>) -> i64 => constant(v)",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:46 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(selected(&checked, "value_control"), ["value(T)"]);
+    assert_eq!(
+        resolved_generics(&checked, "value_control", "value"),
+        ["list<i64, 2>"]
+    );
+    assert_eq!(selected(&checked, "constant_control"), ["constant(T)"]);
+    assert_eq!(
+        resolved_generics(&checked, "constant_control", "constant"),
+        ["list<i64, 2>"]
+    );
+}
+
 /// GEN-5, GEN-12, TYPE-10: where a candidate over `list<T, N>` and one
 /// over `list<T>` both admit a fixed-size list, the sized one is more
 /// specific and is selected, with no tie, in either declaration order. A

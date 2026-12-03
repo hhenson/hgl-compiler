@@ -177,9 +177,10 @@ analyser: partial
 - A size is read by the one reader (`constant`) as an `i64`: a constant of a module, and a constant expression of those, is its value (UNIT-13); a list constant of another length than its place's size is of another type
 - A size a generic value parameter gives is held where the parameter is given (`values::sizes`): by a struct application written in any type, a construction's and a parent's included, its argument written, defaulted, or worked out from a size expression, through the fields of the structs it applies; and by a call of a generic function, in its parameters and result. A negative count, or no count, is `list.size` there
 - Ordinary and generic value functions, an operator's value candidates, and a
-  temporal candidate given a construction-time value accept a fixed-size list
-  at an unsized `list<T>` parameter when the element type agrees. A value
-  candidate does in a lifted call too, as Core's `join` of a `map` result.
+  temporal candidate's `const` parameter given a construction-time value accept
+  a fixed-size list at an unsized `list<T>` parameter when the element type
+  agrees. A value candidate does in a lifted call too, as Core's `join` of a
+  `map` result.
 - Left: A fixed-size connection is rejected at an unsized input of a node, a
   graph or a lifted value function (#1045, #1047). An unsized pattern does not
   reach an element's type (`list<list<i64>>` given `list<list<i64, 2>, 3>`)

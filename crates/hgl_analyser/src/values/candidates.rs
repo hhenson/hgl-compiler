@@ -1709,12 +1709,13 @@ impl<'a> Typer<'a> {
                 }
                 let value = if matches!(input.kind, ExprKind::StaticCallable(_)) {
                     input
-                } else if (value_candidate || self.category(&input) == hir::ValueCategory::Value)
+                } else if (value_candidate
+                    || parameter.constant && self.category(&input) == hir::ValueCategory::Value)
                     && fixed_list_for_unsized(ty, &input.ty)
                 {
-                    // TYPE-10: a value candidate, or a temporal candidate
-                    // given a construction-time value, keeps the argument's
-                    // fixed-list type; lowering takes its entries.
+                    // TYPE-10: a value candidate, or a temporal candidate's
+                    // `const` parameter given a construction-time value, keeps
+                    // the argument's fixed-list type; lowering takes its entries.
                     input
                 } else {
                     self.fit(input, ty, &place)
@@ -1907,6 +1908,9 @@ impl<'a> Typer<'a> {
                 ty,
                 (widening, converting),
                 value_candidate,
+                place
+                    .parameter()
+                    .is_some_and(|index| signature.parameters[index].constant),
             ) {
                 return Admits::Misfit;
             }
@@ -2192,6 +2196,7 @@ impl<'a> Typer<'a> {
         ty: &Type,
         (widening, converting): (bool, bool),
         value_candidate: bool,
+        constant: bool,
     ) -> bool {
         match (ty, given.ty()) {
             (Type::Function(template), Type::Function(actual)) => {
@@ -2218,11 +2223,13 @@ impl<'a> Typer<'a> {
             }
             _ => {
                 // TYPE-10: an unsized `list<T>` parameter accepts a fixed-size
-                // list of the same element type in a value candidate, or in a
-                // temporal candidate given a construction-time value. Generic
-                // value parameters (`Place::Generic`) keep exact size identity.
+                // list of the same element type in a value candidate, or at a
+                // temporal candidate's `const` parameter given a construction-
+                // time value. Generic value parameters (`Place::Generic`) keep
+                // exact size identity.
                 self.admits(ty, given.ty())
-                    || (value_candidate || self.category(&given.value) == hir::ValueCategory::Value)
+                    || (value_candidate
+                        || constant && self.category(&given.value) == hir::ValueCategory::Value)
                         && place.parameter().is_some()
                         && fixed_list_for_unsized(ty, given.ty())
                     || converting
@@ -2450,6 +2457,8 @@ impl<'a> Typer<'a> {
                                     ty,
                                     (true, true),
                                     value_candidate,
+                                    slot.parameter()
+                                        .is_some_and(|index| partial.parameters[index].constant),
                                 )
                             })
                     })
