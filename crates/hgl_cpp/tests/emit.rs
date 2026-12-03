@@ -2007,9 +2007,9 @@ fn keyed_temporal_code_is_written() {
     );
 }
 
-/// An unsupported dictionary key and a direct nested entry read block
-/// what reaches them. A constant set and a graph connection to a
-/// dictionary child are written (FN-3, EXPR-7).
+/// An unsupported dictionary key blocks what reaches it. A guarded direct
+/// nested entry read, a constant set and a graph connection to a dictionary
+/// child are written (TIME-1, FN-3, EXPR-7).
 #[test]
 fn a_keyed_form_not_written_yet_is_reported() {
     let emitted = emit_with(
@@ -2056,11 +2056,50 @@ fn a_keyed_form_not_written_yet_is_reported() {
         Some("m.hgl:18:31 the cpp target does not write a temporal value of `dict<Side, i64>` yet")
     );
     assert_eq!(emitted.blocked("a_constant_set"), None);
-    assert_eq!(
-        emitted.blocked("an_entry_of_an_entry").as_deref(),
-        Some("m.hgl:12:46 the cpp target does not write an entry of a dictionary's entry yet")
+    assert_eq!(emitted.blocked("an_entry_of_an_entry"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hglrt::checked_whole(::hglrt::keyed_child(::hglrt::keyed_child(book,"),
+        "{unit}"
     );
     assert_eq!(emitted.blocked("a_child_in_a_graph"), None);
+}
+
+/// Nested output reads are not input children: both a named key and a key
+/// selected at runtime retain the unsupported output-read report (ERR-6).
+#[test]
+fn nested_dictionary_reads_of_out_are_reported() {
+    for read in ["out[\"A\"][\"B\"]", "out[\"A\"][key]"] {
+        let source = format!(
+            concat!(
+                "module m\n",
+                "fn output(key: str) -> dict<str, dict<str, i64>> {{\n",
+                "    inject out\n",
+                "    when valid(key) {{\n",
+                "        if valid(out) && {read} == 1 {{ return [\"A\": [\"B\": 2]] }}\n",
+                "        return [\"A\": [\"B\": 1]]\n",
+                "    }}\n",
+                "}}\n",
+                "test output_read {{\n",
+                "    assert eval output(key: [\"B\"]) == [[\"A\": [\"B\": 1]]]\n",
+                "}}\n",
+            ),
+            read = read,
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_cpp::runtime::provides);
+        assert_eq!(emitted.reported.len(), 1, "{read}: {:?}", emitted.reported);
+        assert!(
+            emitted.reported[0].ends_with("the cpp target does not write a read of `out` yet"),
+            "{read}: {:?}",
+            emitted.reported
+        );
+    }
 }
 
 /// An instance that only a piece left out asks for is not written: an

@@ -1128,7 +1128,7 @@ fn endpoint_read_forms_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 10 passed, 3 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 10 passed, 5 failed, 0 not run\n"),
         "{stdout}"
     );
     let line = fixture
@@ -1154,6 +1154,33 @@ fn endpoint_read_forms_run_on_the_sdk() {
             )),
         "{stdout}"
     );
+    for (case, marker) in [
+        (
+            "bound_nested_child_failure_points_to_the_read",
+            "# nested bound-child read",
+        ),
+        (
+            "bound_single_child_failure_points_to_the_read",
+            "# single bound-child read",
+        ),
+    ] {
+        let line = fixture
+            .lines()
+            .position(|line| line.contains(marker))
+            .expect("the bound-child read to which the error points")
+            + 1;
+        let failure = stdout
+            .split_once(&format!(
+                "FAILED   executable  demo.endpoint_read_forms::{case}\n"
+            ))
+            .and_then(|(_, tail)| tail.lines().next());
+        assert!(
+            failure.is_some_and(|report| report.contains(&format!(
+                "value.unset_read: the child read has no complete value, raised at {file}:{line}"
+            ))),
+            "{case}: {stdout}"
+        );
+    }
     assert!(
         stdout
             .split_once(
@@ -4650,6 +4677,34 @@ export fn selected(step: i64) -> set<i64> {
     let cpp = fs::read_to_string(out.join("modules/mod-demo-single_keyed_write.cpp")).unwrap();
     assert!(cpp.contains("::hglrt::keyed_publish(out_"), "{cpp}");
     assert!(!cpp.contains("KeyedEvaluation"), "{cpp}");
+}
+
+/// A guard on the selected nested entry admits its payload without reading
+/// its parent dictionary whole (TIME-1, EXPR-7).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn guarded_nested_dictionary_entry_read_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("guarded-nested-dictionary-read");
+    let file = write(
+        &root,
+        "src/demo.nested_dictionary_read.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.nested_dictionary_read.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
 }
 
 /// Nested dictionary entry observations retain the final child's validity,
