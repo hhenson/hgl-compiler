@@ -1714,7 +1714,7 @@ impl<'a> Typer<'a> {
         let reported = self.diagnostics.len();
         let braces_only = dependent_slot(&program.modules[module], signature).is_some();
         let mut values = self.named_generics(list, signature, &mut found, braces_only);
-        values.extend(self.dependent_written_values(given, signature, callee));
+        values.extend(self.dependent_written_values(given, signature));
 
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.

@@ -419,17 +419,17 @@ impl<'a> Typer<'a> {
 
     /// GEN-8/13: keep the source of a dependent written constant until
     /// the call supplies its parameter type. A field name is read in the
-    /// current pass; an operator reference also checks its public options.
+    /// current pass; an operator reference checks its public options
+    /// here, and an ordinary written constant is held to its parameter's
+    /// type once the call resolves it (EXPR-5).
     pub(super) fn dependent_written_values(
         &self,
         written: Option<&CallArguments>,
         signature: &Signature,
-        declared: &Declaration,
     ) -> Vec<(usize, SyntaxNode)> {
         let Some(written) = written else {
             return Vec::new();
         };
-        let operator = declared.kind == DeclarationKind::Operator;
         signature
             .generics
             .iter()
@@ -440,10 +440,7 @@ impl<'a> Typer<'a> {
                 else {
                     return None;
                 };
-                if (!operator && !self.module.field_name_arguments.contains(at))
-                    || !names_parameter(ty)
-                    || matches!(value.value, ConstantValue::Unknown)
-                {
+                if !names_parameter(ty) || matches!(value.value, ConstantValue::Unknown) {
                     return None;
                 }
                 self.node_at(*at).map(|node| (index, node))
