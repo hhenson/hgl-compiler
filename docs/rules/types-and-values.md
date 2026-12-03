@@ -180,6 +180,12 @@ analyser: partial
   accept a fixed-size list at an unsized `list<T>` parameter when the element
   type agrees. A candidate does in a lifted call too, as Core's `join` of a
   `map` result.
+- A sized pattern `list<T, N>` never binds `unbounded`: passing `list<T>` or
+  `list<T, unbounded>` to a sized plain-function parameter reports
+  `type.mismatch` at the argument (value, temporal and lifted calls), and an
+  operator candidate over `list<T, N>` is not admitted for an unsized list.
+  Outside a written list size, a generic argument spelled `unbounded` uses
+  ordinary name lookup.
 - Left: A fixed-size connection is rejected at an unsized input of a node, a
   graph or a lifted value function (#1045, #1047). An unsized pattern does not
   reach an element's type (`list<list<i64>>` given `list<list<i64, 2>, 3>`)

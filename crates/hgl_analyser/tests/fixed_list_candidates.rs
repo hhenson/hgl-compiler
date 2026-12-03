@@ -298,3 +298,125 @@ const fn wrong_growing(a: list<i64>) -> i64 => apply_first(fn(x) => x + \"s\", a
         selected(&checked, "anonymous")
     );
 }
+
+/// TYPE-10, GEN-5, GEN-8, GEN-14, LEX-10, UNIT-10: a size variable `N` stands
+/// for a fixed size, never for `unbounded`.
+///
+/// - An unsized list (`list<i64>` or `list<i64, unbounded>`) at a plain
+///   function's sized pattern (`list<T, N>`), value, temporal or lifted,
+///   rejects with `type.mismatch` at the argument citing `TYPE-10`.
+/// - At an operator candidate with no unsized fallback, it rejects with
+///   `operator.no_candidate`.
+/// - `f<i64, unbounded>(...)` without an in-scope `unbounded` binding rejects
+///   with `name.unknown` (`UNIT-10`); the sentinel never supplies `N`.
+/// - `list<i64, 2>` at `list<T, N>` is accepted with `N = 2`.
+#[test]
+fn a_sized_pattern_rejects_an_unsized_list_and_sentinel() {
+    let checked = module(concat!(
+        "const fn vsz<T, N>(x: list<T, N>) -> i64 => N\n",
+        "fn tsz<T, N>(x: list<T, N>) -> i64 => N\n",
+        "const fn nested<T, N>(xs: list<list<T, N>>) -> i64 => N\n",
+        "const fn opt<T, N>(xs: list<T, N>?) -> i64 => N\n",
+        "operator osz<T>(xs: T) -> i64\n",
+        "impl const fn osz<T, N>(xs: list<T, N>) -> i64 => N\n",
+        "operator tosz<T>(xs: T) -> i64\n",
+        "impl fn tosz<T, N>(xs: list<T, N>) -> i64 => N\n",
+        "const fn vun(x: list<i64>) -> i64 => vsz(x)\n",
+        "const fn vub(x: list<i64, unbounded>) -> i64 => vsz(x)\n",
+        "export fn tun(x: list<i64>) -> i64 => tsz(x)\n",
+        "export fn tub(x: list<i64, unbounded>) -> i64 => tsz(x)\n",
+        "export fn lun(x: list<i64>) -> i64 => vsz(x)\n",
+        "const fn vnested(xs: list<list<i64>>) -> i64 => nested(xs)\n",
+        "const fn vopt(xs: list<i64>?) -> i64 => opt(xs)\n",
+        "const fn oun(x: list<i64>) -> i64 => osz(x)\n",
+        "const fn oub(x: list<i64, unbounded>) -> i64 => osz(x)\n",
+        "export fn toun(x: list<i64>) -> i64 => tosz(x)\n",
+        "const fn exu() -> i64 => vsz<i64, unbounded>([1, 2])\n",
+        "export fn texu(x: list<i64, 2>) -> i64 => tsz<i64, unbounded>(x)\n",
+        "const fn vok(x: list<i64, 2>) -> i64 => vsz(x)\n",
+        "export fn tok(x: list<i64, 2>) -> i64 => tsz(x)\n",
+        "const fn ook(x: list<i64, 2>) -> i64 => osz(x)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:42 type/type.mismatch TYPE-10",
+            "m.hgl:11:53 type/type.mismatch TYPE-10",
+            "m.hgl:12:43 type/type.mismatch TYPE-10",
+            "m.hgl:13:54 type/type.mismatch TYPE-10",
+            "m.hgl:14:43 type/type.mismatch TYPE-10",
+            "m.hgl:15:56 type/type.mismatch TYPE-10",
+            "m.hgl:16:45 type/type.mismatch TYPE-10",
+            "m.hgl:17:38 operator/operator.no_candidate GEN-5",
+            "m.hgl:18:49 operator/operator.no_candidate GEN-5",
+            "m.hgl:19:40 operator/operator.no_candidate GEN-5",
+            "m.hgl:20:35 name/name.unknown UNIT-10",
+            "m.hgl:21:52 name/name.unknown UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(selected(&checked, "ook"), ["osz(list<T, N>)"]);
+    let function_generics = |function: &str| -> Vec<String> {
+        let mut found = Vec::new();
+        walk_statement_nodes(&body(&checked, function).statements, &mut |node| {
+            if let Node::Expression(Expr {
+                kind:
+                    ExprKind::Call {
+                        callee: Callee::Function { generics, .. },
+                        ..
+                    },
+                ..
+            }) = node
+            {
+                found.extend(generics.iter().map(ToString::to_string));
+            }
+        });
+        found
+    };
+    assert_eq!(function_generics("vok"), ["i64", "2"]);
+    assert_eq!(function_generics("tok"), ["i64", "2"]);
+}
+
+/// TYPE-10, LEX-10, GEN-14, UNIT-10, UNIT-13: `unbounded` is contextual.
+/// In a written list type (`list<T, unbounded>`), it remains the size sentinel
+/// even when a constant named `unbounded` is in scope, so passing it to
+/// `list<T, N>` still rejects with `type.mismatch`. As a generic value
+/// argument (`f<i64, unbounded>(...)`), it uses ordinary name lookup and
+/// resolves to an in-scope integer constant named `unbounded`.
+#[test]
+fn in_scope_unbounded_constant_supplies_n_while_list_sentinel_stays_unsized() {
+    let checked = module(concat!(
+        "const unbounded: i64 = 2\n",
+        "const fn vsz<T, N>(x: list<T, N>) -> i64 => N\n",
+        "fn tsz<T, N>(x: list<T, N>) -> i64 => N\n",
+        "const fn ok_named(x: list<i64, 2>) -> i64 => vsz<i64, unbounded>(x)\n",
+        "const fn ok_lit() -> i64 => vsz<i64, unbounded>([1, 2])\n",
+        "export fn tok_named(x: list<i64, 2>) -> i64 => tsz<i64, unbounded>(x)\n",
+        "const fn sentinel_still_unsized(x: list<i64, unbounded>) -> i64 => vsz(x)\n",
+        "const fn mismatch_named(x: list<i64, 3>) -> i64 => vsz<i64, unbounded>(x)\n",
+        "const fn unsized_named(x: list<i64>) -> i64 => vsz<i64, unbounded>(x)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:72 type/type.mismatch TYPE-10",
+            "m.hgl:9:72 type/type.mismatch EXPR-5",
+            "m.hgl:10:68 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+
+    let non_int = module(concat!(
+        "const unbounded: str = \"two\"\n",
+        "const fn vsz<T, N>(x: list<T, N>) -> i64 => N\n",
+        "const fn bad() -> i64 => vsz<i64, unbounded>([1, 2])\n",
+    ));
+    assert_eq!(
+        non_int.summary(),
+        ["m.hgl:4:26 type/list.size TYPE-10"],
+        "{}",
+        non_int.report
+    );
+}

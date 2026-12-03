@@ -1860,6 +1860,42 @@ impl<'a> Typer<'a> {
         );
         self.generic_values(name, callee, generics, (&values, &defaulted), &mut found);
 
+        if !faulty && self.diagnostics.len() == reported && !unknown {
+            let resolved_map: Vec<(Location, &Argument)> = generics
+                .iter()
+                .zip(&found)
+                .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
+                .collect();
+            for argument in &arguments {
+                let Some(index) = argument.parameter else {
+                    continue;
+                };
+                if open(&argument.value.ty) {
+                    continue;
+                }
+                let pattern = &patterns[index];
+                let actual = self.inferred_from(listed, &argument.value, Takes::Parameters);
+                let actual =
+                    self.inference_input(pattern, &actual, generics, &found, result_fallback);
+                if unsized_at_sized_pattern(pattern, actual) {
+                    let expected = crate::declared::substitute_within(pattern, &resolved_map);
+                    self.diagnostics.emit(
+                        error(
+                            Category::Type,
+                            codes::TYPE_MISMATCH,
+                            argument.value.at,
+                            format!(
+                                "this is `{actual}`, and the parameter `{}` is `{expected}`",
+                                signature.parameters[index].name
+                            ),
+                            "TYPE-10",
+                        )
+                        .with_note("a sized list pattern does not admit an unsized list"),
+                    );
+                }
+            }
+        }
+
         // GEN-8: "A call rejects when it leaves a generic parameter
         // unresolved." Not where something else was reported, or an
         // argument is not known: what would have said what the
@@ -2540,6 +2576,110 @@ fn function_pair(
         }
     }
     (value, temporal)
+}
+
+/// TYPE-10: true when `actual` supplies an unsized list at a position
+/// where `pattern` requires a sized list (`list<T, N>`).
+fn unsized_at_sized_pattern(pattern: &Type, actual: &Type) -> bool {
+    match (pattern, actual) {
+        (
+            Type::List {
+                element: expected_element,
+                size: Some(expected_size),
+            },
+            Type::List {
+                element: actual_element,
+                size: actual_size,
+            },
+        ) if !matches!(expected_size.value, ConstantValue::Unbounded) => {
+            actual_size
+                .as_ref()
+                .is_none_or(|size| matches!(size.value, ConstantValue::Unbounded))
+                || unsized_at_sized_pattern(expected_element, actual_element)
+        }
+        (
+            Type::List {
+                element: expected_element,
+                size: None,
+            },
+            Type::List {
+                element: actual_element,
+                ..
+            },
+        ) => unsized_at_sized_pattern(expected_element, actual_element),
+        (Type::Nullable(expected), Type::Nullable(actual)) => {
+            unsized_at_sized_pattern(expected, actual)
+        }
+        (Type::Nullable(expected), actual) => unsized_at_sized_pattern(expected, actual),
+        (Type::Tuple(expected), Type::Tuple(actual)) if expected.len() == actual.len() => expected
+            .iter()
+            .zip(actual)
+            .any(|(expected, actual)| unsized_at_sized_pattern(expected, actual)),
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            },
+            Type::Named {
+                module: actual_module,
+                declaration: actual_declaration,
+                arguments: actual_arguments,
+                ..
+            },
+        ) if (module, declaration) == (actual_module, actual_declaration) => arguments
+            .iter()
+            .zip(actual_arguments)
+            .any(|pair| match pair {
+                (Argument::Type(expected), Argument::Type(actual)) => {
+                    unsized_at_sized_pattern(expected, actual)
+                }
+                _ => false,
+            }),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: actual_key,
+                value: actual_value,
+            },
+        ) => {
+            unsized_at_sized_pattern(key, actual_key)
+                || unsized_at_sized_pattern(value, actual_value)
+        }
+        (Type::Set(expected), Type::Set(actual))
+        | (Type::Endpoint(expected), Type::Endpoint(actual))
+        | (Type::Atomic(expected), Type::Atomic(actual))
+        | (Type::Delta(expected), Type::Delta(actual))
+        | (
+            Type::RollingWindow {
+                value: expected, ..
+            },
+            Type::RollingWindow { value: actual, .. },
+        ) => unsized_at_sized_pattern(expected, actual),
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: actual_value,
+                error: actual_error,
+            },
+        ) => {
+            unsized_at_sized_pattern(value, actual_value)
+                || unsized_at_sized_pattern(error, actual_error)
+        }
+        (Type::Trace { cell: expected, .. }, Type::Trace { cell: actual, .. }) => match &**actual {
+            Type::Delta(of) if !matches!(&**expected, Type::Delta(_)) => {
+                unsized_at_sized_pattern(expected, of)
+            }
+            _ => unsized_at_sized_pattern(expected, actual),
+        },
+        (Type::Atomic(expected), actual)
+            if !matches!(Type::atomic(actual.clone()), Type::Atomic(_)) =>
+        {
+            unsized_at_sized_pattern(expected, actual)
+        }
+        _ => false,
+    }
 }
 
 /// The callable expression, as it is written before the arguments.
