@@ -33,11 +33,25 @@ struct Pending {
 
 const DIAGNOSTICS: &str = "hgl_core/spec/diagnostics.md";
 
-const PENDING: &[Pending] = &[Pending {
-    file: DIAGNOSTICS,
-    opening: "export operator debug_print<...As, ...Ks>(",
-    reason: "FN-19 pack spreading (#434)",
-}];
+const COMPOUND: &str = "hgl_core/spec/compound-assignment.md";
+
+const PENDING: &[Pending] = &[
+    Pending {
+        file: DIAGNOSTICS,
+        opening: "export operator debug_print<...As, ...Ks>(",
+        reason: "FN-19 pack spreading (#434)",
+    },
+    Pending {
+        file: COMPOUND,
+        opening: "export operator iadd_<L, R>(var lhs: L, rhs: R)",
+        reason: "ASG-1, ASG-5: `var` in a requirement's argument (#1051)",
+    },
+    Pending {
+        file: COMPOUND,
+        opening: "struct Money { pence: i64 }",
+        reason: "ASG-1, ASG-2: a configured compound operator, `//={zero: .fail}` (#1051)",
+    },
+];
 
 #[test]
 fn the_specification_corpus_parses_cleanly() {
