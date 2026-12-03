@@ -5,8 +5,8 @@ mod common;
 
 use common::{check, check_broken};
 
-/// MAP-9 gives the callback its key as a connection, which a `const`
-/// parameter cannot take (FN-1).
+/// MAP-9 gives the callback its key, or a growing list's position, as a
+/// connection, which a `const` parameter cannot take (FN-1).
 #[test]
 fn keyed_maps_cannot_supply_the_key_to_a_constant_parameter() {
     let checked = check(&[(
@@ -24,6 +24,10 @@ fn with_constant(items: dict<i64, i64>) -> dict<i64, i64> =>
     map(connection_key, items, offset: 2)
 fn fixed(items: list<i64, 2>) -> list<i64, 2> =>
     map(const_key, items)
+fn growing(items: list<i64>) -> list<i64> =>
+    map(const_key, items)
+fn growing_renamed(items: list<i64>) -> list<i64> =>
+    map{key: "position"}(const_position, items)
 "#,
     )]);
     assert_eq!(
@@ -31,6 +35,8 @@ fn fixed(items: list<i64, 2>) -> list<i64, 2> =>
         [
             "m.hgl:7:9 phase/connection.as_constant MAP-9",
             "m.hgl:9:26 phase/connection.as_constant MAP-9",
+            "m.hgl:15:9 phase/connection.as_constant MAP-9",
+            "m.hgl:17:26 phase/connection.as_constant MAP-9",
         ],
         "{}",
         checked.report

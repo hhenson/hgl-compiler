@@ -104,7 +104,10 @@ impl<'a> Typer<'a> {
                 DeclarationKind::NativeCandidate(Role::Temporal, _)
             )
             || Some(module) != self.program.core()
-            || !matches!(signature.result, Some(Type::Dict { .. }))
+            || !matches!(
+                signature.result,
+                Some(Type::Dict { .. } | Type::List { size: None, .. })
+            )
         {
             return;
         }

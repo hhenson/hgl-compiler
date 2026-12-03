@@ -2842,7 +2842,8 @@ export fn keyed_map(values: dict<str, i64>, selected: set<str>) -> dict<str, i64
     map{keys: selected}(twice_for_map, values)
 export fn joined_map(left: dict<str, i64>, right: dict<str, i64>) -> dict<str, i64> =>
     map(sum_for_map, left, right)
-export fn growing_map(values: list<i64>) -> list<i64> => map(twice_for_map, values)
+export fn joined_lists(left: list<i64>, right: list<i64>) -> list<i64> =>
+    map(sum_for_map, left, right)
 export fn growing_tree(values: list<i64>) -> i64 => reduce(add_, values, 0)
 export fn ordered_growing(values: list<i64>) -> i64 => reduce(fold_digit, values, 0)
 export fn ordered_captured(values: list<i64>, bias: i64) -> i64 =>
@@ -2871,8 +2872,10 @@ export fn dictionary_tree(values: dict<str, i64>) -> i64 => reduce(add_, values,
         "{stderr}"
     );
     assert!(!stderr.contains("map{keys: selected}"), "{stderr}");
-    assert!(
-        !stderr.contains("map(sum_for_map, left, right)"),
+    // MAP-6: only the call over two split growing lists declines.
+    assert_eq!(
+        stderr.matches("map(sum_for_map, left, right)").count(),
+        1,
         "{stderr}"
     );
     assert_eq!(
@@ -2953,6 +2956,63 @@ fn keyed_map_membership_changes_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// MAP-1, MAP-6: the map over one split growing list is written with no key
+/// set and no dictionary publisher.
+#[test]
+fn growing_list_map_emits_without_a_key_set() {
+    let root = scratch("growing-list-map-emit");
+    let file = write(
+        &root,
+        "demo.growing_map.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.growing_map.hgl"),
+    );
+    let out = root.join("out");
+    let emitted = hgl_in(
+        &["emit", &file, "--target", "cpp", "--out", &argument(&out)],
+        &[],
+        &[],
+    );
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    let cpp = fs::read_to_string(out.join("modules/mod-demo-growing_map.cpp")).unwrap();
+    assert!(cpp.contains("::hgraph::compiled::map_("), "{cpp}");
+    assert!(
+        cpp.contains("::hgraph::MapKeyArg::None, ::std::nullopt)"),
+        "{cpp}"
+    );
+    assert!(!cpp.contains("published_map_entries"), "{cpp}");
+}
+
+/// MAP-1, MAP-6, MAP-7, MAP-9, MAP-10: the map over one split growing list
+/// gives each position a child, and its result's validity, ticks and values
+/// follow the list through an unpublished input, empty publications, growth,
+/// shrinkage and a child that gives a growing list. Run plain and under the
+/// sanitizers by the C++ jobs.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn growing_list_map_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("growing-list-map");
+    let file = write(
+        &root,
+        "demo.growing_map.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.growing_map.hgl"),
+    );
+    let tested = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&tested.stdout);
+    assert_eq!(
+        tested.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&tested.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
