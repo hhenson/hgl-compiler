@@ -14,6 +14,7 @@
 //! | `values[i]`, a child named in a hook (TIME-1, END-8) | `::hglrt::child(view, i)`: an endpoint whether or not it is valid, given to `valid`, `modified`, `delta_value`, `last_modified`, `all_valid` |
 //! | `values[i]` read where it is checked when it runs (ERR-14) | `::hglrt::checked_whole(child)`, or `checked_whole_result` where its place takes a `result` |
 //! | `pair[0]`, a child of a connection of a graph (TIME-9) | `::hglrt::element_port(port, 0)` |
+//! | `values[i]` of a growing list connection, `i` a constant below zero, counted from the list's current end (EXPR-7, GEN-21, TIME-10) | a node of its own whose `REF` result designates the child, `::hglrt::select_element`, given as a connection of the element |
 //! | A fixed list made of connections (EXPR-9, EXPR-17) | A structural port whose children are the entries in order |
 //! | An ordinary fixed list wired as a constant (FN-3) | `::hglrt::constant<T, S>` publishes the positions in one cycle |
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Cell<T>`, of a `Whole<T>` or of a delta |
@@ -25,7 +26,7 @@
 //! reported. FN-11 gives a lifted helper a fixed list only where it
 //! is `all_valid`, which the lifted call's node asks first (`lifting`).
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, UnaryOperator, Value};
 use hgl_analyser::{ConstantValue, NamedKind, Type};
 use hgl_lower::types::fixed_list_size;
 
@@ -33,8 +34,9 @@ use super::Emitter;
 use super::forms::Family;
 use super::graphs::WIRING;
 use super::names;
-use super::nodes::{Kind, Role};
+use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
+use super::values::INDENT;
 use crate::runtime;
 
 /// The lists' family.
@@ -320,6 +322,108 @@ impl Emitter<'_> {
             scope.before.push(body);
         }
         self.connection(scope, entry, element)
+    }
+
+    /// The `i64` constant `value` is, where it is one: a literal, the
+    /// negation of one, or a constant of a module (EXPR-7 reads a list's
+    /// index by the one reader, `constant`). `None` for a value that is
+    /// not constant.
+    fn constant_index(&self, value: &Expr) -> Option<i64> {
+        match &value.kind {
+            ExprKind::Literal(Value::Int(number)) => Some(*number),
+            ExprKind::Constant {
+                module,
+                declaration,
+            } => {
+                let constant = self.program.modules[*module]
+                    .constants
+                    .get(*declaration)?
+                    .as_ref()?;
+                self.constant_index(&constant.value)
+            }
+            _ => match value.kind.unary() {
+                Some((UnaryOperator::Negate, operand)) => Some(-self.constant_index(operand)?),
+                _ => None,
+            },
+        }
+    }
+
+    /// `value`, `base[index]` of a growing list connection `base` of
+    /// hgraph's `TSL` schema in a graph, the index a constant below zero
+    /// counted from the list's current end (GEN-21): a node of its own, a
+    /// struct `selected_00_` written in the graph's (as a lifted call's
+    /// is), whose result designates the child the index names
+    /// (`hglrt::select_element`), wired with the list, which it observes,
+    /// and the index, a constant connection (FN-3), and given as a
+    /// connection of the element (FN-16: "a `ref` result is a connection
+    /// of T to whoever reads it").
+    fn selected_element(
+        &mut self,
+        scope: &mut Scope,
+        value: &Expr,
+        base: &Expr,
+        index: &Expr,
+    ) -> Option<String> {
+        let namespace = runtime::NAMESPACE;
+        let Some(Shape::Growing(element)) = shape(&base.ty) else {
+            return None;
+        };
+        let list = self.temporal_schema_of(&base.ty)?;
+        let element = self.temporal_schema(element, value.at)?;
+        let keyed = self.temporal_schema(&index.ty, index.at)?;
+        // A node of an eval's entry is written ahead of the test, at the
+        // scope of the test's namespace, and named by where it is, as a
+        // lifted call's is (`lifting`).
+        let name = if self.kind() == Some(Kind::Entry) {
+            format!(
+                "selected_0{}_{}_",
+                value.at.file.index(),
+                value.at.span.start
+            )
+        } else {
+            names::temporary("selected", self.temporary())
+        };
+        let line = self.line_of(value.at);
+        let graph = &self.program.modules[self.module].path;
+        let text = format!(
+            "// The child of a growing list its index counts from the current end, on line {line}: a\n\
+             // designation of it (EXPR-7, GEN-21, TIME-10).\n\
+             struct {name}\n\
+             {{\n\
+             {INDENT}static constexpr auto name = {};\n\
+             {INDENT}static void eval(::hgraph::In<\"list\", {list}, ::hgraph::InputValidity::Unchecked> list, ::hgraph::In<\"index\", {keyed}> index, ::hgraph::Out<::hgraph::REF<{element}>> {OUT})\n\
+             {INDENT}{{\n\
+             {INDENT}{INDENT}::{namespace}::select_element(list, index, {OUT});\n\
+             {INDENT}}}\n\
+             }};\n",
+            names::string(&format!("{graph}:element"))
+        );
+        if let Some(context) = self.temporal.as_mut() {
+            context.lifted.push(text);
+        }
+        // EXPR-2: the list is wired before its index is evaluated: where
+        // either runs statements, or both may fail
+        // (`expressions::held_read`), the port is held first, as C++
+        // evaluates a call's arguments in no order it promises.
+        let held = self.held_read(base, index);
+        let port = self.wiring_form(scope, base);
+        let (steps, port) = if held {
+            let kept = names::temporary("list", self.temporary());
+            (format!("const auto {kept} = {port}; "), kept)
+        } else {
+            (String::new(), port)
+        };
+        let written = self.expression(scope, index);
+        let key = self.temporal_constant(&index.ty, &written, index.at);
+        let wired = format!(
+            "::hgraph::wire<{name}>({}, {port}, {key}).as<{element}>()",
+            super::graphs::WIRING
+        );
+        Some(if steps.is_empty() {
+            wired
+        } else {
+            format!("[&]() {{ {steps}return {wired}; }}()")
+        })
     }
 
     /// The endpoint of `child`, a child of a temporal input that is a
@@ -639,6 +743,18 @@ impl Family for Lists {
         }
         if index.is_connection() {
             return Some(emitter.missing(index.at, "a child of a connection at a connection"));
+        }
+        // A constant index below zero counts from the list's current end
+        // (EXPR-7, GEN-21): on a list that grows, the child it names is
+        // followed as a connection is, a node of its own whose result
+        // designates it (TIME-10). A nonnegative constant stays a direct
+        // child selection, `element_port` of the position.
+        if matches!(shape(&base.ty)?, Shape::Growing(_))
+            && emitter
+                .constant_index(index)
+                .is_some_and(|position| position < 0)
+        {
+            return emitter.selected_element(scope, value, base, index);
         }
         let port = emitter.wiring_form(scope, base);
         // EXPR-2: the connection is wired before its index is evaluated:

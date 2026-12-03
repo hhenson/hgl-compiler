@@ -6,6 +6,7 @@
 // a reference is carried between them.
 #include "core_nodes.h"
 
+#include <hglrt/list_endpoints.h>
 #include <hglrt/references.h>
 
 #include <doctest/doctest.h>
@@ -242,6 +243,66 @@ TEST_CASE("an entry selected by key is what its reader observes (EXPR-7, TIME-10
     // key names C, which the book lacks; C: 30 added, read.
     CHECK(hglrt::testing::same(
         recorded, Dense<i64>{7, std::nullopt, 20, std::nullopt, std::nullopt, 22, std::nullopt, 30}));
+}
+
+/// A growing list driven by `step`: 1 publishes [1, 2] whole, 2 shrinks it
+/// to [1], 3 publishes a delta that names no change, 4 grows it to [1, 5],
+/// 5 publishes [] whole, and any other step publishes [7] whole.
+struct WriteLast {
+    static constexpr auto name = "test::write_last";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step,
+                     hgraph::Out<hgraph::TSL<hgraph::TS<i64>>> out) {
+        switch (step.value()) {
+        case 1:
+            hglrt::publish(out, hglrt::list<i64>{1, 2});
+            break;
+        case 2:
+            hglrt::publish(out, hglrt::list<i64>{1});
+            break;
+        case 3:
+            hglrt::publish(out, hglrt::list_delta<hglrt::list<i64>>{});
+            break;
+        case 4:
+            hglrt::publish(out, hglrt::list_delta<hglrt::list<i64>>{.updated = {{1, 5}}});
+            break;
+        case 5:
+            hglrt::publish(out, hglrt::list<i64>{});
+            break;
+        default:
+            hglrt::publish(out, hglrt::list<i64>{7});
+            break;
+        }
+    }
+};
+
+/// `values[index]` of a growing list in a graph, as the compiler writes
+/// it (GEN-21): the node whose result designates the child the index
+/// names, counted from the list's current end where it is below zero.
+struct LastOf {
+    static constexpr auto name = "test::last_of";
+
+    static void eval(hgraph::In<"list", hgraph::TSL<hgraph::TS<i64>>, hgraph::InputValidity::Unchecked>
+                         list,
+                     hgraph::In<"index", hgraph::TS<i64>> index,
+                     hgraph::Out<hgraph::REF<hgraph::TS<i64>>> out) {
+        hglrt::select_element(list, index, out);
+    }
+};
+
+TEST_CASE("a child of a growing list selected by an index from the current end is what its reader "
+          "observes (EXPR-7, GEN-21, TIME-10, TIME-1)") {
+    const hglrt::testing::Recording<i64> recorded =
+        hglrt::testing::evaluate<i64>([](hgraph::Wiring& wiring, datetime) {
+            auto list = hgraph::wire<WriteLast>(wiring, replayed(wiring, Dense<i64>{1, 2, 3, 4, 5, 6}));
+            auto last = hgraph::wire<LastOf>(wiring, list, replayed(wiring, Dense<i64>{-1}));
+            hgraph::wire<hglrt_test::Record>(wiring, last.as<hgraph::TS<i64>>(),
+                                             hglrt::str{hglrt::testing::run_output});
+        });
+    // [1, 2]: 2; [1]: 1; the delta that names no change is silent; [1, 5]:
+    // 5; []: the reader is not valid; [7]: 7.
+    CHECK(hglrt::testing::same(
+        recorded, Dense<i64>{2, 1, std::nullopt, 5, std::nullopt, 7}));
 }
 
 } // namespace
