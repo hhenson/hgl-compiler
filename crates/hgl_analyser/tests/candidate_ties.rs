@@ -704,3 +704,40 @@ fn unbound_boolean_category_negated_and_intersected_requires_witness_ties() {
     ));
     assert_ambiguous(&checked);
 }
+
+/// GEN-6 and GEN-5: non-binding set members preserve the unconstrained
+/// alternative across intersections, and explicit choices survive disjunctions.
+#[test]
+fn nonbinding_set_alternatives_and_disjoined_explicit_choices_witness_ties() {
+    for (generics, clause, call_args) in [
+        ("<T>", "i64 in {T, i64} && T == str", "<str>"),
+        ("<T>", "T == str && i64 in {T, i64}", "<str>"),
+        ("<T>", "T == list<i64> || i64 == str", "<list<i64>>"),
+        ("<T>", "i64 == str || T == list<i64>", "<list<i64>>"),
+        ("<T, U>", "T == list<i64> || U == str", "<list<i64>, i64>"),
+        ("<const N: i64>", "!(N in {0, 1, 2})", "<3>"),
+        (
+            "<U, T>",
+            "T in {U, list<i64>} && T != U",
+            "<str, list<i64>>",
+        ),
+    ] {
+        let definitions = format!(
+            "operator pick{generics}(x: i64) -> i64 requires {clause}\n\
+             impl const fn pick(x: i64) -> i64 => 0\n\
+             impl const fn pick(x: i64) -> i64 => 1\n"
+        );
+        let checked = module(&definitions);
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+        let checked = module(&format!(
+            "{definitions}const fn call_it() -> i64 => pick{call_args}(1)\n"
+        ));
+        assert_ambiguous(&checked);
+    }
+}
