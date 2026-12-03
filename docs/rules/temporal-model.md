@@ -140,15 +140,19 @@ transpiler: partial
   The first read of retained data after each write copies the samples in time
   and space proportional to their count. A later read reuses that copy until
   another write or withdrawal.
-- A multiply written set or dictionary result stages whole and delta assignments
-  and a final return. Cancellation leaves an already valid result silent, including
+- A multiply written set or dictionary result stages whole and delta assignments,
+  `invalidate(out)`, and a final return. Cancellation leaves an already valid result silent, including
   when the change cancels inside a nested keyed entry. Deltas visit only the keys they name.
-  A whole assignment replaces earlier writes; later observations or deltas
-  compare its entries with the previously published collection. A scalar dictionary entry that is withdrawn and
-  restored during the evaluation publishes its final value. Output validity,
+  A whole assignment replaces earlier writes and commits its net change against the previously
+  published collection; direct whole publications of already-valid nested keyed dictionaries do
+  the same so unchanged nested set or empty-dictionary entries stay silent. A single-write
+  removal-only delta on an unset nested dictionary entry establishes a valid empty inner dictionary.
+  Withdrawing and restoring a scalar, set, or nested dictionary entry during an evaluation drops
+  withdrawn inner entries, publishes the net change, and stays silent when a restored nested set
+  or empty dictionary leaves the collection unchanged. Output validity,
   `all_valid`, modification, delta, and modification time are visible to the
-  handlers as they write. Single-write nodes keep direct publication.
-- Left: Invalidation, other output observations or
+  handlers as they write or invalidate. Single-write nodes keep direct publication.
+- Left: Other output observations or
   tuple-valued dictionary entries keep their existing keyed publication path.
   Unsupported reads and writes of `out` and its children are reported.
   Other publication forms are under TYPE-9 and window observation limits are under END-9.
