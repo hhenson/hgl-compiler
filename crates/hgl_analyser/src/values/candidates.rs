@@ -67,9 +67,6 @@ enum ArgumentForms {
     /// Also infer an open parameter from a payload when whole matching
     /// did not admit a candidate.
     Payload,
-    /// Let only candidates with concrete declared input types read a
-    /// result or nullable while proving a named requirement (GEN-16).
-    RequirementPayload,
 }
 
 /// How an unresolved generic can bind from a result operand.
@@ -158,9 +155,9 @@ impl<'a> Typer<'a> {
             .0
     }
 
-    /// Test a named requirement without using candidate conditions to infer
-    /// generic payload operands. Concrete candidates keep ordinary contextual
-    /// result and nullable conversions (GEN-16, ERR-15).
+    /// Test a named requirement with every supplied result or nullable
+    /// operand whole. Required calls cannot materialize implicit reads
+    /// (GEN-16, ERR-15).
     pub(super) fn admitted_for_requirement(
         &mut self,
         operator: OperatorRef,
@@ -269,10 +266,9 @@ impl<'a> Typer<'a> {
             )
         });
         let forms = if options.requirement_probe {
-            // GEN-16 does not use a candidate's condition or another argument
-            // to infer a generic payload. Concrete candidates still take the
-            // ordinary conversion of a result or nullable (ERR-12, ERR-15).
-            &[ArgumentForms::Whole, ArgumentForms::RequirementPayload][..]
+            // GEN-16 tests the supplied whole types. Required calls cannot
+            // materialize a candidate's implicit result or nullable reads.
+            &[ArgumentForms::Whole][..]
         } else if has_forms {
             &[
                 ArgumentForms::Whole,
@@ -583,14 +579,6 @@ impl<'a> Typer<'a> {
         let mut admitted = Admissions::default();
         let converting = forms != ArgumentForms::Whole;
         for &(module, declaration, signature) in group.candidates {
-            if forms == ArgumentForms::RequirementPayload
-                && signature
-                    .parameters
-                    .iter()
-                    .any(|parameter| names_parameter(&parameter.ty))
-            {
-                continue;
-            }
             let declared_in = &program.modules[module];
             let candidate = &declared_in.declarations[declaration];
             let Some(bound) = bound(

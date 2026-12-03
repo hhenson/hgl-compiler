@@ -9,7 +9,9 @@ mod common;
 
 use common::{Checked, body, check, locals, module};
 use hgl_analyser::Detail;
-use hgl_analyser::hir::{Answer, Body, Callee, Expr, ExprKind, Stmt, ValueCategory};
+use hgl_analyser::hir::{
+    Answer, BinaryOperator, Body, Callee, Expr, ExprKind, Stmt, ValueCategory,
+};
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -2509,6 +2511,30 @@ fn an_unarrowed_requirement_does_not_supply_an_arbitrary_result() {
             "const fn bad_show<T>(x: T) -> str requires convert(T) => show(x)\n",
             "const fn boom_show(x: OnlyInt) -> str => bad_show(x)\n",
         ),
+        concat!(
+            "abstract struct Shape { id: i64 }\n",
+            "struct Circle : Shape { r: i64 }\n",
+            "struct Square : Shape { s: i64 }\n",
+            "operator join_shape<T>(a: T, b: T) -> T\n",
+            "impl const fn join_shape(a: Shape, b: Shape) -> Shape => a\n",
+            "const fn needs_circle<A, B>(a: A, b: B) -> A requires join_shape(A, B) -> A => join_shape(a, b)\n",
+            "const fn caller<A, B>(a: A, b: B) -> A requires join_shape(A, B) => needs_circle(a, b)\n",
+            "const fn boom(c: Circle, s: Square) -> Circle => caller(c, s)\n",
+        ),
+        concat!(
+            "operator join_val<T>(a: T, b: T) -> T\n",
+            "impl const fn join_val(a: i64?, b: i64?) -> i64? => null\n",
+            "const fn needs_A<A, B>(a: A, b: B) -> list<A> requires join_val(A, B) -> A => [join_val(a, b)]\n",
+            "const fn caller<A, B>(a: A, b: B) -> list<A> requires join_val(A, B) => needs_A(a, b)\n",
+            "const fn boom(a: i64, b: i64?) -> list<i64> => caller(a, b)\n",
+        ),
+        concat!(
+            "operator box_unwrap<T>(x: T?) -> list<T>\n",
+            "impl const fn box_unwrap(x: i64?) -> list<i64> => [0]\n",
+            "const fn needs_list<T>(x: T) -> list<T> requires box_unwrap(T) -> list<T> => box_unwrap(x)\n",
+            "const fn bad<T>(x: T) -> list<T> requires box_unwrap(T) => needs_list(x)\n",
+            "const fn boom(x: i64?) -> list<i64?> => bad(x)\n",
+        ),
     ];
     for (index, source) in cases.into_iter().enumerate() {
         let checked = module(source);
@@ -2529,19 +2555,126 @@ fn an_unarrowed_requirement_does_not_supply_an_arbitrary_result() {
     }
 }
 
-/// ERR-12, ERR-15 and GEN-16: a requirement never uses a candidate's
-/// condition to infer a generic payload, but a concrete candidate keeps its
-/// ordinary contextual result and nullable conversions.
+/// ERR-12, ERR-15 and GEN-16: a required call cannot materialize implicit
+/// reads, so concrete and generic candidates alike take requirement operands
+/// whole. A custom error type also keeps ERR-5's propagation check.
 #[test]
-fn concrete_candidates_keep_contextual_requirement_conversions() {
+fn concrete_requirement_probes_do_not_read_operands() {
     let checked = module(concat!(
         "struct OnlyInt { v: i64 }\n",
         "impl const fn convert(value: OnlyInt) -> str => \"int\"\n",
         "const fn stringify<T>(x: T) -> str requires convert(T) -> str => convert<str>(x)\n",
         "const fn nullable(x: OnlyInt?) -> str => stringify(x)\n",
         "const fn fallible(x: result<OnlyInt, error>) -> str => stringify(x)\n",
+        "const fn custom_error(x: result<OnlyInt, str>) -> str => stringify(x)\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "constraint/requires.unmet",
+            "constraint/requires.unmet",
+            "constraint/requires.unmet",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// OPS-12 and GEN-16: concrete and generic `compare_` candidates alike do
+/// not read requirement operands. Whole nullable/result equality still uses
+/// the native structural fallback, including mixed numbers and custom errors.
+#[test]
+fn concrete_comparison_requirements_keep_operands_whole() {
+    let checked = module(concat!(
+        "struct Grade { score: i64 }\n",
+        "impl const fn compare_(lhs: Grade, rhs: Grade) -> CmpResult => CmpResult.equivalent\n",
+        "const fn no_cmp<T>(a: T, b: T) -> bool requires !compare_(T, T) => true\n",
+        "const fn no_cmp_pair<L, R>(a: L, b: R) -> bool requires !compare_(L, R) => true\n",
+        "const fn bytes_whole(a: bytes?, b: bytes?) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn bytes_result_whole(a: result<bytes, error>, b: result<bytes, error>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn tenor_result_whole(a: result<tenor, error>, b: result<tenor, error>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn grade_whole(a: Grade?, b: Grade?) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn grade_result_whole(a: result<Grade, error>, b: result<Grade, error>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn custom_whole(a: result<Grade, str>, b: result<Grade, str>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn numeric_whole(a: i64?, b: f64?) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn numeric_result_whole(a: result<i64, error>, b: result<f64, error>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn no_concrete_compare(\n",
+        "    bytes_result: result<bytes, error>, grade_result: result<Grade, error>,\n",
+        "    octets: bytes?, grade: Grade?, integer: i64?, float: f64?,\n",
+        ") -> bool => no_cmp(octets, octets) && no_cmp(bytes_result, bytes_result)\n",
+        "    && no_cmp(grade, grade) && no_cmp(grade_result, grade_result)\n",
+        "    && no_cmp_pair(integer, float)\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let names = [
+        "bytes_whole",
+        "bytes_result_whole",
+        "tenor_result_whole",
+        "grade_whole",
+        "grade_result_whole",
+        "custom_whole",
+        "numeric_whole",
+        "numeric_result_whole",
+    ];
+    for name in names {
+        let mut equality = 0;
+        hgl_analyser::hir::walk_statements(&body(&checked, name).statements, &mut |value| {
+            match &value.kind {
+                ExprKind::Binary {
+                    operator: BinaryOperator::Equal,
+                    ..
+                } => equality += 1,
+                ExprKind::Call {
+                    callee:
+                        Callee::Candidate {
+                            operator,
+                            module,
+                            declaration,
+                            ..
+                        },
+                    ..
+                } if checked.program.modules[operator.0].declarations[operator.1].name == "eq_" => {
+                    let selected = &checked.program.modules[*module].declarations[*declaration];
+                    assert!(
+                        selected
+                            .syntax
+                            .text()
+                            .to_string()
+                            .starts_with("native impl"),
+                        "whole equality must select the native fallback: {}",
+                        selected.syntax.text()
+                    );
+                    equality += 1;
+                }
+                _ => {}
+            }
+        });
+        assert_eq!(equality, 1, "{name}");
+    }
+}
+
+/// ERR-5: ordering a result with a custom error still reports the required
+/// propagation type, even where a concrete comparison candidate exists.
+#[test]
+fn concrete_comparisons_keep_custom_result_error_checks() {
+    for ty in ["bytes", "i64"] {
+        let checked = module(&format!(
+            "const fn bad(a: result<{ty}, str>, b: result<{ty}, str>) -> bool => a < b\n"
+        ));
+        assert!(checked.rejected);
+        assert!(
+            checked
+                .findings
+                .iter()
+                .all(|finding| finding.code == "type/result.propagation_type"),
+            "{}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-7: "A generic body is checked under its stated requirements".
