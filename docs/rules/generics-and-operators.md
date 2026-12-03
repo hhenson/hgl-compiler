@@ -281,6 +281,7 @@ analyser: partial
 - A contextual `Type` argument supplies the descriptor in a known type slot and uses ordinary value lookup in a value slot. Callable signatures and constraints settle their declared slots before call arguments are read, including operator and pack slots. Where the call supplies the kind, module/imported constants and local value bindings take precedence over the descriptor fallback. Value-only lookup diagnostics are retained only on the value path; GEN-8 still requires a constant.
 - With no value named `Type`, a known value slot rejects the descriptor as the wrong argument kind, including struct annotations and constructors.
 - Function pairs defer the contextual spelling until the existing FN-4/6 role selection supplies the receiving signature. Declaration order cannot choose a type or value interpretation.
+- After a pack argument whose length is a range, the places the next argument may land on are a range too: where every permitted length puts it in a slot of the other kind, the argument is rejected (a value in only type slots, a type in only value slots), and a lone name that names a value given to only type slots is read as a type, as a known type slot reads it; where some length fits it, the application is left for the pass that resolves the pack (GEN-10).
 - Left: check the generic arguments of an `instantiate` request (#1018).
 
 ## GEN-15
