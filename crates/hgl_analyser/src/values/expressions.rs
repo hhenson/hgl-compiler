@@ -185,6 +185,7 @@ impl<'a> Typer<'a> {
                     Type::List { element, .. } => {
                         let set = Type::Set(element);
                         self.check_collection_constants(node.children(), &set);
+                        self.check_inferred_key(&set, at);
                         set
                     }
                     other => other,
@@ -998,7 +999,17 @@ impl<'a> Typer<'a> {
             key: Box::new(key.unwrap_or(Type::Unknown)),
             value: Box::new(value.unwrap_or(Type::Unknown)),
         };
+        let at = self.at(node);
+        self.check_inferred_key(&ty, at);
         self.pairs(&items, Some(&ty), fit)
+    }
+
+    fn check_inferred_key(&mut self, ty: &Type, at: Location) {
+        if crate::key_types::check_inferred_key(self.program, ty, at, self.diagnostics)
+            && let Some(target) = self.inferred_key_exprs
+        {
+            target.borrow_mut().push(at);
+        }
     }
 
     /// Read a literal component with the fit of the enclosing operand.

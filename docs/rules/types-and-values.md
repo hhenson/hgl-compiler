@@ -7,8 +7,8 @@
 analyser: partial
 
 - Scalar type identities
-- Left: Key, equality and ordering capabilities. Source checking does not reject
-  `f64` keys or keys containing an `f64` (#956).
+- Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956).
+- Left: Key, equality and ordering capabilities, and runtime `key.unstable` checks for boxed `any` (#367).
 
 optimiser: done
 

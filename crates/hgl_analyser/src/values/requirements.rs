@@ -3786,6 +3786,7 @@ pub(super) fn instances_hold(
         .chain(program.generic_field_loops.iter().copied())
         .chain(program.generic_store_bodies.iter().copied())
         .chain(crate::type_values::instance_declarations(program))
+        .chain(crate::key_types::instance_declarations(program))
         .collect();
     loop {
         let more: Vec<(usize, usize)> = passed
@@ -3991,6 +3992,29 @@ pub(super) fn instances_hold(
                 let paths = chain.paths(program, &root_calls);
                 for report in delta_reports.as_slice() {
                     emit_instance_report(report.clone(), &paths, diagnostics);
+                }
+                continue;
+            }
+            let mut key_reports = Diagnostics::new();
+            crate::key_types::instance_key_types(
+                program,
+                made.callee,
+                |ty| enclosing_packs.project(ty, &map).ok(),
+                made.via.is_some(),
+                &mut key_reports,
+            );
+            if key_reports.has_errors() {
+                let paths = chain.paths(program, &root_calls);
+                for report in key_reports.as_slice() {
+                    if !diagnostics.as_slice().iter().any(|existing| {
+                        existing.code == report.code
+                            && paths
+                                .iter()
+                                .flatten()
+                                .any(|call| existing.primary == call.at)
+                    }) {
+                        emit_instance_report(report.clone(), &paths, diagnostics);
+                    }
                 }
                 continue;
             }

@@ -441,51 +441,6 @@ test nested_withdraw_and_restore_resets_child_members {
     ]
 }
 
-fn nan_dictionary(step: i64) -> dict<f64, i64> {
-    inject out
-    when {
-        if step == 1 { return [5.0: 1] }
-        let key = 0.0 / 0.0
-        out = delta<dict<f64, i64>>(updated: [key: 1])
-        if all_valid(out) {
-            let current: delta<dict<f64, i64>>? = delta_value(out)
-            if current != null {
-                out = delta<dict<f64, i64>>(removed: [key])
-            }
-        }
-    }
-}
-
-fn nan_set(step: i64) -> set<f64> {
-    inject out
-    when {
-        if step == 1 { return [5.0] }
-        let key = 0.0 / 0.0
-        out = delta<set<f64>>(added: [key])
-        let current: delta<set<f64>>? = delta_value(out)
-        if current != null {
-            out = delta<set<f64>>(removed: [key])
-        }
-    }
-}
-
-fn nan_dictionary_wake(book: dict<f64, i64>) -> bool {
-    when valid([]) { return valid(book) }
-}
-
-fn nan_set_wake(members: set<f64>) -> bool {
-    when valid([]) { return valid(members) }
-}
-
-fn observe_nan_dictionary(step: i64) -> bool => nan_dictionary_wake(nan_dictionary(step))
-fn observe_nan_set(step: i64) -> bool => nan_set_wake(nan_set(step))
-
-# NUM-5: a NaN key is found by no lookup. The first write remains a tick.
-test unequal_keys_keep_the_existing_publication {
-    assert eval observe_nan_dictionary(step: [1, 2]) == [true, true]
-    assert eval observe_nan_set(step: [1, 2]) == [true, true]
-}
-
 # TIME-7: a whole assignment replaces the provisional delta. Only its net
 # result reaches readers, and a later write sees the replacement in order.
 fn whole_dictionary_assignment(step: i64) -> dict<i64, i64> {
