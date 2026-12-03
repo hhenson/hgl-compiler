@@ -33,7 +33,10 @@ use hgl_source::{FileId, Span};
 use crate::constant::Constants;
 use crate::program::{Binding, DependentPack, Module, OperatorRef, Program};
 use crate::syntax::{test_statements, tokens};
-use crate::types::{CallArguments, DeltaInput, Detail, Field, GenericParameter, Type, WrittenType};
+use crate::types::{
+    CallArguments, DeltaInput, Detail, Field, GenericParameter, InstantiationCheck, KeyTypeInput,
+    Type, WrittenType,
+};
 
 use self::declarations::{Evidence, Kinds, declaration_kinds};
 
@@ -92,6 +95,9 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
         let field_name_arguments = std::mem::take(&mut reader.field_name_arguments);
         let dependent_packs = std::mem::take(&mut reader.dependent_packs);
         let delta_inputs = std::mem::take(&mut reader.delta_inputs);
+        let key_type_inputs = std::mem::take(&mut reader.key_type_inputs);
+        let struct_applications = std::mem::take(&mut reader.struct_applications);
+        let instantiation_checks = std::mem::take(&mut reader.instantiation_checks);
         let mut written = reader.written;
 
         // File order, then source order.
@@ -107,6 +113,9 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
         module.dependent_packs = dependent_packs;
         module.written = written;
         module.delta_inputs = delta_inputs;
+        module.key_type_inputs = key_type_inputs;
+        module.struct_applications = struct_applications;
+        module.instantiation_checks = instantiation_checks;
         module.call_arguments = calls;
         module.field_name_arguments = field_name_arguments;
         module.paired_default_names = paired_default_names;
@@ -254,6 +263,12 @@ struct Reader<'a> {
     written: Vec<WrittenType>,
     /// Original operands of explicit delta applications (TYPE-16/18).
     delta_inputs: Vec<DeltaInput>,
+    /// Written `set<E>` and `dict<K, V>` key positions (TYPE-1).
+    key_type_inputs: Vec<KeyTypeInput>,
+    /// Written generic struct applications checked for unstable keys (TYPE-1).
+    struct_applications: Vec<WrittenType>,
+    /// `instantiate` requests checked for unstable keys (TYPE-1).
+    instantiation_checks: Vec<InstantiationCheck>,
     /// Which function and exclusions each dependent pack names (FN-8).
     dependent_packs: HashMap<Location, DependentPack>,
     /// The generic arguments of every call read in the module so far
@@ -309,6 +324,9 @@ impl<'a> Reader<'a> {
             read: HashMap::new(),
             written: Vec::new(),
             delta_inputs: Vec::new(),
+            key_type_inputs: Vec::new(),
+            struct_applications: Vec::new(),
+            instantiation_checks: Vec::new(),
             dependent_packs: HashMap::new(),
             calls: Vec::new(),
             field_name_arguments: HashSet::new(),

@@ -132,7 +132,7 @@ fn every_form_of_type_is_read() {
         "    n: zoned_time) {}\n",
         "native fn shapes<T>(a: tuple<i64, str>, b: list<f64>, c: set<str>, d: dict<str, f64>,\n",
         "    e: rolling_window<f64, 5m>, ref f: f64, g: signal, h: atomic<Quote>,\n",
-        "    i: result<f64, error>, j: error, k: delta<set<f64>>, l: T, m: f64?)\n",
+        "    i: result<f64, error>, j: error, k: delta<set<i64>>, l: T, m: f64?)\n",
         "    -> list<dict<str, Box<Quote>>>\n",
         "fn named(a: Quote, b: Box<i64>, c: Side, d: Handle) {}\n",
     ));
@@ -146,7 +146,7 @@ fn every_form_of_type_is_read() {
         signature(&checked, "shapes"),
         "<T>(a: tuple<i64, str>, b: list<f64>, c: set<str>, d: dict<str, f64>, \
          e: rolling_window<f64, 5m>, ref f: f64, g: signal, h: atomic<Quote>, i: result<f64, error>, \
-         j: error, k: delta<set<f64>>, l: T, m: f64?) -> list<dict<str, Box<Quote>>>"
+         j: error, k: delta<set<i64>>, l: T, m: f64?) -> list<dict<str, Box<Quote>>>"
     );
     assert_eq!(
         signature(&checked, "named"),
@@ -243,7 +243,7 @@ fn types_are_read_wherever_they_are_written() {
         "    when {\n",
         "        let boxed: Box<i64> = Box<i64>(value: 1)\n",
         "        var total: i64\n",
-        "        let change = delta<set<f64>>(added: [])\n",
+        "        let change = delta<set<i64>>(added: [])\n",
         "        let adder = fn(x: i64) -> i64 => x + 1\n",
         "        return 0\n",
         "    }\n",
@@ -265,7 +265,7 @@ fn types_are_read_wherever_they_are_written() {
             "Box<i64>",
             "Box<i64>",
             "i64",
-            "delta<set<f64>>",
+            "delta<set<i64>>",
             "i64",
             "i64",
             "tuple<i64, str>",
@@ -1411,5 +1411,240 @@ fn an_unknown_type_is_reported_once_and_its_surroundings_are_checked() {
     assert_eq!(
         signature(&checked, "f"),
         "(a: set<_>, b: rolling_window<_, 5m, 3>, c: list<_, -1>)"
+    );
+}
+
+/// TYPE-1: "An `f64` is no set element and no dictionary key, and nor is a
+/// type that holds one at any depth: a `T?`, a tuple, a list, a set or a
+/// dictionary with an element, a position, a key or a value of such a
+/// type, or a struct with a field of such a type, the fields it has from
+/// its parents included, a generic one with its arguments in place ...
+/// reject (`key.unstable`)."
+#[test]
+fn unstable_float_keys_and_set_elements_are_rejected() {
+    let plain = module(concat!(
+        "const items: set<f64> = [1.0]\n",
+        "const numbers: dict<f64, i64> = [1.0: 7]\n",
+        "const ok_items: set<i64> = [1]\n",
+        "const ok_numbers: dict<i64, i64> = [1: 7]\n",
+        "const ok_values: dict<str, f64> = [\"x\": 1.0]\n",
+    ));
+    assert_eq!(
+        plain.summary(),
+        [
+            "m.hgl:2:18 type/key.unstable TYPE-1",
+            "m.hgl:3:21 type/key.unstable TYPE-1",
+        ]
+    );
+
+    let key_types = module(concat!(
+        "struct Quote { price: f64 }\n",
+        "const direct: set<f64> = [1.0]\n",
+        "const nested: dict<tuple<str, f64>, i64> = [(\"x\", 1.0): 3]\n",
+        "const structured: set<Quote> = [Quote(price: 1.0)]\n",
+        "const signed_zero: dict<f64, i64> = [0.0: 1]\n",
+        "const fn read_signed_zero() -> i64 => signed_zero[0.0]\n",
+        "const fn read_ok_int(d: dict<i64, i64>) -> i64 => d[0]\n",
+        "const fn read_ok_str(d: dict<str, i64>) -> i64 => d[\"a\"]\n",
+    ));
+    assert_eq!(
+        key_types.summary(),
+        [
+            "m.hgl:3:19 type/key.unstable TYPE-1",
+            "m.hgl:4:20 type/key.unstable TYPE-1",
+            "m.hgl:5:23 type/key.unstable TYPE-1",
+            "m.hgl:6:25 type/key.unstable TYPE-1",
+        ]
+    );
+
+    let deep_and_inherited = module(concat!(
+        "abstract struct Base { price: f64 }\n",
+        "struct Sub : Base { id: i64 }\n",
+        "struct SafeCyclic { next: SafeCyclic? = null\n id: i64 }\n",
+        "struct FloatCyclic { next: FloatCyclic? = null\n price: f64 }\n",
+        "struct Inner { cost: f64 }\n",
+        "struct Outer { inner: Inner }\n",
+        "struct Box<T> { value: T }\n",
+        "fn bad(\n",
+        "    a: set<list<f64>>,\n",
+        "    b: dict<list<tuple<str, f64?>>, i64>,\n",
+        "    c: set<dict<str, f64>>,\n",
+        "    d: dict<result<f64, error>, i64>,\n",
+        "    e: set<delta<Inner>>,\n",
+        "    f: set<set<f64>>,\n",
+        "    g: set<Sub>,\n",
+        "    h: dict<Outer, i64>,\n",
+        "    i: set<FloatCyclic>,\n",
+        "    j: set<Box<f64>>,\n",
+        "    k: set<f64?>,\n",
+        ") {}\n",
+        "fn good(\n",
+        "    a: dict<str, f64>,\n",
+        "    b: dict<i64, tuple<str, Inner>>,\n",
+        "    c: set<SafeCyclic>,\n",
+        "    d: set<Box<i64>>,\n",
+        "    e: set<delta<set<i64>>>,\n",
+        "    f: set<any>,\n",
+        "    g: dict<any, i64>,\n",
+        ") {}\n",
+    ));
+    assert_eq!(
+        deep_and_inherited.summary(),
+        [
+            "m.hgl:12:12 type/key.unstable TYPE-1",
+            "m.hgl:13:13 type/key.unstable TYPE-1",
+            "m.hgl:14:12 type/key.unstable TYPE-1",
+            "m.hgl:15:13 type/key.unstable TYPE-1",
+            "m.hgl:16:12 type/key.unstable TYPE-1",
+            "m.hgl:17:16 type/key.unstable TYPE-1",
+            "m.hgl:18:12 type/key.unstable TYPE-1",
+            "m.hgl:19:13 type/key.unstable TYPE-1",
+            "m.hgl:20:12 type/key.unstable TYPE-1",
+            "m.hgl:21:12 type/key.unstable TYPE-1",
+            "m.hgl:22:12 type/nullable.key TYPE-14",
+            "m.hgl:22:12 type/key.unstable TYPE-1",
+        ]
+    );
+}
+
+/// TYPE-1: generic structs, generic calls, operators, `instantiate`,
+/// generic bodies, and inferred braced sets/dictionaries reject unstable
+/// `f64`-containing keys and elements while accepting integer keys.
+#[test]
+fn generic_and_inferred_unstable_float_keys_are_rejected() {
+    let checked = module(concat!(
+        "struct Quote { price: f64 }\n",
+        "struct Keyed<K> { keys: set<K> }\n",
+        "struct BoxedKey<K> { v: K\n keys: set<K> }\n",
+        "struct Wrapper<T> { inner: Keyed<T> }\n",
+        "const fn make_set<T>(x: T) -> set<T> => [x]\n",
+        "const fn hold<T>(x: T) -> i64 {\n",
+        "    let s: set<T> = [x]\n",
+        "    return 1\n",
+        "}\n",
+        "const fn outer<U>(y: U) -> set<U> => make_set(y)\n",
+        "const fn make_inferred<T>(x: T) -> i64 {\n",
+        "    let d = {x: 1}\n",
+        "    return 1\n",
+        "}\n",
+        "operator wrap_set<T>(x: T) -> set<T>\n",
+        "impl const fn wrap_set<T>(x: T) -> set<T> => [x]\n",
+        "fn use_types(\n",
+        "    bad_struct: Keyed<f64>,\n",
+        "    bad_wrap: Wrapper<Quote>,\n",
+        "    ok_struct: Keyed<i64>,\n",
+        "    ok_wrap: Wrapper<str>,\n",
+        ") {}\n",
+        "const fn calls() -> i64 {\n",
+        "    let a = make_set(1.0)\n",
+        "    let b = hold(1.0)\n",
+        "    let c = outer(1.0)\n",
+        "    let d = make_inferred(1.0)\n",
+        "    let e = wrap_set(1.0)\n",
+        "    let f = BoxedKey(v: 1.0, keys: [])\n",
+        "    let g = {1.0,}\n",
+        "    let h = {1.0: 7}\n",
+        "    let ok_a = make_set(1)\n",
+        "    let ok_b = hold(1)\n",
+        "    let ok_c = outer(1)\n",
+        "    let ok_d = make_inferred(1)\n",
+        "    let ok_e = wrap_set(1)\n",
+        "    let ok_f = BoxedKey(v: 1, keys: [])\n",
+        "    let ok_g = {1,}\n",
+        "    let ok_h = {1: 7}\n",
+        "    return 0\n",
+        "}\n",
+        "instantiate make_set<f64>\n",
+        "instantiate make_set<i64>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:20:17 type/key.unstable TYPE-1",
+            "m.hgl:21:15 type/key.unstable TYPE-1",
+            "m.hgl:26:13 type/key.unstable TYPE-1",
+            "m.hgl:27:13 type/key.unstable TYPE-1",
+            "m.hgl:28:13 type/key.unstable TYPE-1",
+            "m.hgl:29:13 type/key.unstable TYPE-1",
+            "m.hgl:30:13 type/key.unstable TYPE-1",
+            "m.hgl:31:13 type/key.unstable TYPE-1",
+            "m.hgl:32:13 type/key.unstable TYPE-1",
+            "m.hgl:33:13 type/key.unstable TYPE-1",
+            "m.hgl:44:13 type/key.unstable TYPE-1",
+        ]
+    );
+}
+
+/// TYPE-1: indexed pack members (`Ts[key]`), explicit `instantiate`
+/// bodies (struct applications, inferred constructors, inferred literals),
+/// and pack projections inside `instantiate` check unstable float keys
+/// while leaving non-float indexed pack members clean.
+#[test]
+fn indexed_pack_member_keys_and_instantiate_specializations_are_checked() {
+    let checked = module(concat!(
+        "struct Keyed<K> { keys: set<K> }\n",
+        "struct BoxedKey<K> { v: K\n keys: set<K> }\n",
+        "struct Pick<const key: i64, ...Ts> { keys: set<Ts[key]> }\n",
+        "struct PickDict<const key: i64, ...Ts> { entries: dict<Ts[key], i64> }\n",
+        "fn bad_pick(x: Pick<0, f64, i64>) {}\n",
+        "fn bad_pick_dict(x: PickDict<0, f64, i64>) {}\n",
+        "fn ok_pick(x: Pick<1, f64, i64>) {}\n",
+        "const fn ctor_pick() -> i64 {\n",
+        "    let bad = Pick<0, f64, i64>(keys: [1.0])\n",
+        "    let good = Pick<1, f64, i64>(keys: [1])\n",
+        "    return 0\n",
+        "}\n",
+        "const fn body_app<T>() -> i64 {\n",
+        "    let k: Keyed<T> = Keyed(keys: [])\n",
+        "    return 1\n",
+        "}\n",
+        "const fn body_ctor<T>(x: T) -> i64 {\n",
+        "    let k = BoxedKey(v: x, keys: [])\n",
+        "    return 1\n",
+        "}\n",
+        "const fn body_inferred<T>(x: T) -> i64 {\n",
+        "    let d = {x: 1}\n",
+        "    return 1\n",
+        "}\n",
+        "const fn hold_pack<...Ts>(x: ...Ts) -> i64 {\n",
+        "    let s: set<tuple<Ts>> = []\n",
+        "    return 1\n",
+        "}\n",
+        "instantiate body_app<f64>\n",
+        "instantiate body_ctor<f64>\n",
+        "instantiate body_inferred<f64>\n",
+        "instantiate hold_pack<i64, f64>\n",
+        "instantiate hold_pack<f64, i64>\n",
+        "instantiate body_app<i64>\n",
+        "instantiate body_ctor<i64>\n",
+        "instantiate body_inferred<i64>\n",
+        "instantiate hold_pack<i64, str>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:16 type/key.unstable TYPE-1",
+            "m.hgl:8:21 type/key.unstable TYPE-1",
+            "m.hgl:11:15 type/key.unstable TYPE-1",
+            "m.hgl:31:13 type/key.unstable TYPE-1",
+            "m.hgl:32:13 type/key.unstable TYPE-1",
+            "m.hgl:33:13 type/key.unstable TYPE-1",
+            "m.hgl:34:13 type/key.unstable TYPE-1",
+            "m.hgl:35:13 type/key.unstable TYPE-1",
+        ]
+    );
+    let messages: Vec<&str> = checked
+        .findings
+        .as_slice()
+        .iter()
+        .map(|d| d.message.as_str())
+        .collect();
+    assert!(
+        messages.iter().any(|msg| msg.contains("tuple<i64, f64>")),
+        "expected `tuple<i64, f64>` in diagnostics: {messages:?}"
+    );
+    assert!(
+        messages.iter().any(|msg| msg.contains("tuple<f64, i64>")),
+        "expected `tuple<f64, i64>` in diagnostics: {messages:?}"
     );
 }

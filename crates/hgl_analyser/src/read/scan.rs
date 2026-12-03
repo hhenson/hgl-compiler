@@ -6,7 +6,7 @@ use hgl_source::Span;
 
 use crate::program::{Binding, DeclarationKind, LocalKind, Role};
 use crate::syntax::{child, name_token, tokens};
-use crate::types::{CallArguments, DeltaInput, Type};
+use crate::types::{CallArguments, DeltaInput, InstantiationCheck, Type};
 use crate::{codes, error};
 
 use super::declarations::{Form, Kind, generic_forms, is_configuration_parameter};
@@ -155,7 +155,14 @@ impl Reader<'_> {
                 );
             }
         }
-        self.arguments(&list, Position::OPEN, target, None, false);
+        let arguments = self.arguments(&list, Position::OPEN, target, None, false);
+        if let Some(callee) = target {
+            self.instantiation_checks.push(InstantiationCheck {
+                at: self.at(node.span()),
+                callee,
+                arguments,
+            });
+        }
     }
 
     /// TIME-8 admits a capability type listed directly in the type set

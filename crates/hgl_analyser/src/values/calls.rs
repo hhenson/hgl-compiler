@@ -1985,6 +1985,13 @@ impl<'a> Typer<'a> {
             self.diagnostics,
         );
         let type_packs: Vec<_> = type_packs.into_iter().flatten().collect();
+        crate::key_types::call_keys(
+            program,
+            (at, name.text()),
+            signature,
+            (&own, &resolved, &type_packs),
+            self.diagnostics,
+        );
         let pack_types = PackTypes::new(generics, &type_packs);
         let ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
             placed(
@@ -2389,6 +2396,13 @@ impl<'a> Typer<'a> {
             (call.at, &declared.name),
             signature,
             (&own, &resolved),
+            self.diagnostics,
+        );
+        crate::key_types::call_keys(
+            self.program,
+            (call.at, &declared.name),
+            signature,
+            (&own, &resolved, &packs),
             self.diagnostics,
         );
         let callee = (*module, *declaration);
