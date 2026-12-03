@@ -49,7 +49,7 @@ use crate::program::{Binding, Declaration, LocalKind, OperatorRef, Role};
 use crate::syntax::{child, name_token, tokens, ungrouped};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter,
-    NamedKind, Pack, Scalar, Signature, Type,
+    NamedKind, Pack, Parameter, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -4156,24 +4156,49 @@ impl Place {
 /// GEN-5: whether two admitted candidates take the same parameter
 /// types, the condition under which a call's phase prefers one. Each
 /// generic candidate declares its own variables, so two candidates
-/// written `...As` differ as declared; they are the same where they take
-/// the call's arguments as the same types.
+/// written `...As` differ as declared; they are the same where each
+/// ordinary parameter, supplied or omitted, takes the same type and each
+/// pack takes the same element types, an empty pack included.
+/// Configuration is by name (FN-18): a name both declare takes the same
+/// type, and one only a candidate declares is its own option (GEN-6).
 fn same_parameter_types(left: &Chosen, right: &Chosen) -> bool {
-    let declared = |chosen: &Chosen| -> Vec<Type> {
+    /// What one parameter takes at this call: its pack kind and its
+    /// types, those of a heterogeneous pack as the call gave them
+    /// (GEN-10). A pack the call did not instantiate keeps its declared
+    /// type, which another candidate's variable never equals.
+    fn taken(chosen: &Chosen, parameter: &Parameter) -> (Option<Pack>, Vec<Type>) {
+        let instantiated = type_pack(parameter, &chosen.taken.generics)
+            .and_then(|generic| chosen.type_packs.iter().find(|pack| pack.parameter == generic));
+        let types = match instantiated {
+            Some(pack) => pack.types.clone(),
+            None => vec![parameter.ty.clone()],
+        };
+        (parameter.pack, types)
+    }
+    let ordinary = |chosen: &Chosen| -> Vec<_> {
         chosen
             .taken
             .parameters
             .iter()
-            .map(|parameter| parameter.ty.clone())
+            .filter(|parameter| !parameter.configuration)
+            .map(|parameter| taken(chosen, parameter))
             .collect()
     };
-    if declared(left) == declared(right) {
-        return true;
-    }
-    left.bound.len() == right.bound.len()
-        && left.bound.iter().zip(&right.bound).all(|(&l, &r)| {
-            parameter_type(&left.taken, &left.type_packs, l)
-                == parameter_type(&right.taken, &right.type_packs, r)
+    let options = |chosen: &Chosen| -> Vec<_> {
+        chosen
+            .taken
+            .parameters
+            .iter()
+            .filter(|parameter| parameter.configuration)
+            .map(|parameter| (parameter.name.clone(), taken(chosen, parameter)))
+            .collect()
+    };
+    let right_options = options(right);
+    ordinary(left) == ordinary(right)
+        && options(left).iter().all(|(name, left)| {
+            right_options
+                .iter()
+                .all(|(other, right)| other != name || right == left)
         })
 }
 

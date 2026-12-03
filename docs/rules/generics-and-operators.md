@@ -107,7 +107,7 @@ analyser: partial
 - In a graph a call selects among temporal and value candidates. With the same parameter types, a temporal candidate is preferred for a call with a connection and a value candidate is preferred for an all-scalar call (FN-4, FN-6).
 - In value code, a test's outside an `eval` or a `run` and an application's statements, a call selects among both too, a value candidate outranking a temporal one of the same parameter types; a temporal candidate it selects is `call.role`, the code proposed (TST-3, UNIT-14)
 - A packed candidate matches each captured argument and checks the pack's bounds. Equally specific candidates stay tied when their admitted cardinalities overlap.
-- Candidates that each declare their own generic pack take "the same parameter types" where they take the call's arguments as the same types, so the phase preference above applies to them (#434).
+- Candidates that each declare their own generic pack take "the same parameter types" where each ordinary parameter, supplied or omitted, and each pack's element types, an empty pack included, are the same, so the phase preference above applies to them. A configuration name only one declares is its own option (#434).
 - Left: an argument that is itself a call only its requested output selects
 
 transpiler: done

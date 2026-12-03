@@ -300,6 +300,55 @@ fn candidates_with_their_own_packs_are_ranked_by_phase() {
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+/// GEN-5: the phase decides only between candidates of the same
+/// parameter types, those the call omits and an empty pack's element
+/// type included. Candidates unlike in either stay ambiguous, in value
+/// code and in composition, whichever phase the call's arguments have.
+#[test]
+fn unlike_omitted_parameters_and_empty_packs_are_not_ranked_by_phase() {
+    let value = "impl const fn pick";
+    let node = "impl fn pick";
+    let block = "{\n    when valid([]) { return 1 }\n}\n";
+    let cases = [
+        // Unlike omitted defaults.
+        (
+            format!("{value}(value: i64, extra: i64 = 0) -> i64 => 0\n"),
+            format!("{node}(value: i64, extra: str = \"\") -> i64 {block}"),
+        ),
+        // Unlike omitted defaults, then independent packs.
+        (
+            format!("{value}<...As>(value: i64, extra: i64 = 0, rest: ...As) -> i64 => 0\n"),
+            format!("{node}<...As>(value: i64, extra: str = \"\", rest: ...As) -> i64 {block}"),
+        ),
+        // Empty packs of unlike element types.
+        (
+            format!("{value}(value: i64, rest: ...i64) -> i64 => 0\n"),
+            format!("{node}(value: i64, rest: ...str) -> i64 {block}"),
+        ),
+    ];
+    for (const_candidate, node_candidate) in cases {
+        for call in [
+            "test t {\n    let v = pick(1)\n}\n",
+            "fn constant() -> i64 => pick(1)\n",
+            // A temporal first argument.
+            "fn wired(a: i64) -> i64 => pick(a)\n",
+        ] {
+            let source = format!(
+                "export operator pick(value: i64) -> i64\n{const_candidate}{node_candidate}{call}"
+            );
+            let checked = module(&source);
+            assert!(
+                checked
+                    .findings
+                    .iter()
+                    .any(|finding| finding.code == "operator/operator.ambiguous"),
+                "{source}\n{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// UNIT-14: "Those statements, and the arguments of the run statement's
 /// call and its configuration, are value code; the call itself, of the
 /// entry, is composition (RUN-1). Value code calls `const fn`s only ...
