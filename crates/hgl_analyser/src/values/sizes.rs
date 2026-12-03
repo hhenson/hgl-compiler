@@ -195,7 +195,10 @@ impl Typer<'_> {
             let resolved = resolved?;
             let ty = resolved.ty();
             if let Some(wrong) = resolved_size_mismatch(ty, &[Scalar::I64, Scalar::Duration]) {
-                if matches!(resolved, ResolvedSize::Evaluated(_)) {
+                // The constant reader has already reported a size it could
+                // value. One this pass resolved, as a constant expression
+                // or a live connection, says something new here.
+                if !matches!(resolved, ResolvedSize::Constant(_)) {
                     this.diagnostics.emit(error(
                         Category::Type,
                         codes::ROLLING_WINDOW_SIZE_KIND,
