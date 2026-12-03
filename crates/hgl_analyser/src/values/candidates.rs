@@ -1977,25 +1977,26 @@ impl<'a> Typer<'a> {
                 .is_some_and(|(view, _)| view.text() == "arg_keys"),
             _ => false,
         };
-        if !type_packs.is_empty() && condition.descendants().any(pack_operand) {
-            return match self
-                .requires_told_with_laws((module, declaration), generics, type_packs, None, &laws)
-                .and_then(|(_, held, _)| held)
-            {
-                Some(true) => Admits::Yes,
-                Some(false) => Admits::No,
-                None => Admits::Unknown,
-            };
-        }
+        // GEN-10: the `field_types(S)` view is read of the candidate's
+        // generic arguments, a pack or none.
+        let quantified = (!type_packs.is_empty() && condition.descendants().any(pack_operand))
+            || condition
+                .descendants()
+                .any(|node| super::requirements::over_fields(&node));
         // GEN-16: "a named operator requirement tests callability with
         // the supplied types." Each one the condition states is tested
-        // here, before the rest of the condition is read.
-        let callable = self.requirements_hold(
-            candidate,
-            &signature.generics,
-            (module, generics),
-            &condition,
-        );
+        // here, before the rest of the condition is read. A quantified
+        // condition tests them where it is read in whole, below.
+        let callable = if quantified {
+            Vec::new()
+        } else {
+            self.requirements_hold(
+                candidate,
+                &signature.generics,
+                (module, generics),
+                &condition,
+            )
+        };
         let callable = |node: &SyntaxNode| -> Option<bool> {
             let start = node.span().start;
             if let Some((_, answer)) = laws.iter().find(|(at, _)| *at == start) {
@@ -2071,6 +2072,42 @@ impl<'a> Typer<'a> {
             let ty = option_type(name)?;
             this.read_in(candidate.at.file, node, Some(&ty)).ok()
         };
+        if quantified {
+            // GEN-6: the options the condition names keep the values
+            // this call gives them, a default included.
+            let mut options: Vec<super::requirements::CandidateOption> = Vec::new();
+            for name in condition
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| token.kind() == SyntaxKind::Ident)
+                .map(|token| token.text().to_string())
+            {
+                if options.iter().any(|(known, _, _)| *known == name)
+                    || !signature
+                        .parameters
+                        .iter()
+                        .any(|parameter| parameter.name == name)
+                {
+                    continue;
+                }
+                if let (Some(ty), Some(value)) = (option_type(&name), value_of(&name)) {
+                    options.push((name, ty, value));
+                }
+            }
+            return match self
+                .requires_told_with_options(
+                    (module, declaration),
+                    (generics, type_packs),
+                    &laws,
+                    &options,
+                )
+                .and_then(|(_, held, _)| held)
+            {
+                Some(true) => Admits::Yes,
+                Some(false) => Admits::No,
+                None => Admits::Unknown,
+            };
+        }
         // GEN-3: "`requires` may use type/category membership,
         // equalities ...". What a generic parameter of the candidate
         // stands for at this call, and what a type written in the

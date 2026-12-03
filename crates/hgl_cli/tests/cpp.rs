@@ -1128,7 +1128,7 @@ fn endpoint_read_forms_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 10 passed, 3 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 10 passed, 5 failed, 0 not run\n"),
         "{stdout}"
     );
     let line = fixture
@@ -1154,6 +1154,33 @@ fn endpoint_read_forms_run_on_the_sdk() {
             )),
         "{stdout}"
     );
+    for (case, marker) in [
+        (
+            "bound_nested_child_failure_points_to_the_read",
+            "# nested bound-child read",
+        ),
+        (
+            "bound_single_child_failure_points_to_the_read",
+            "# single bound-child read",
+        ),
+    ] {
+        let line = fixture
+            .lines()
+            .position(|line| line.contains(marker))
+            .expect("the bound-child read to which the error points")
+            + 1;
+        let failure = stdout
+            .split_once(&format!(
+                "FAILED   executable  demo.endpoint_read_forms::{case}\n"
+            ))
+            .and_then(|(_, tail)| tail.lines().next());
+        assert!(
+            failure.is_some_and(|report| report.contains(&format!(
+                "value.unset_read: the child read has no complete value, raised at {file}:{line}"
+            ))),
+            "{case}: {stdout}"
+        );
+    }
     assert!(
         stdout
             .split_once(
@@ -4577,7 +4604,7 @@ fn keyed_temporal_code_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 30 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 38 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -4623,6 +4650,81 @@ export fn observes_delta(step: i64) -> dict<i64, i64> {
     assert!(cpp.contains("::hglrt::fn_delta_value(out_)"), "{cpp}");
 }
 
+/// TIME-7, END-4: keyed paths that combine `invalidate(out)` with a write or
+/// multiple writes stay on the staged path while mutually exclusive single
+/// actions remain direct.
+#[test]
+fn keyed_invalidation_keeps_staging_for_multiple_writes() {
+    let root = scratch("keyed-invalidation-staging");
+    let source = write(
+        &root,
+        "src/demo.keyed_invalidation_staging.hgl",
+        r#"module demo.keyed_invalidation_staging
+export fn staged_with_invalidation(step: i64) -> dict<i64, set<i64>> {
+    inject out
+    when {
+        if step == 1 { return [1: [10]] }
+        if step == 2 {
+            out = delta<dict<i64, set<i64>>>(removed: [1])
+            out = delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [12])])
+        }
+        if step == 99 { invalidate(out) }
+    }
+}
+
+export fn staged_invalidate_then_return(step: i64) -> dict<str, set<i64>> {
+    inject out
+    when {
+        if step == 0 { return ["a": [1, 2], "z": [8]] }
+        invalidate(out)
+        return ["a": [1, 2], "z": [9]]
+    }
+}
+
+export fn staged_invalidate_inside_return_literal(step: i64) -> dict<str, set<i64>> {
+    inject out
+    when {
+        return ["a": [1, 2], "z": [if step > 0 {
+            invalidate(out)
+            9
+        } else { 8 }]]
+    }
+}
+
+export fn direct_with_invalidation(step: i64) -> dict<i64, set<i64>> {
+    inject out
+    when {
+        if step == 1 { return [1: [10]] }
+        if step == 99 { invalidate(out) }
+    }
+}
+
+export fn direct_if_else_invalidation(step: i64) -> dict<i64, set<i64>> {
+    inject out
+    when {
+        if step == 1 { out = [1: [10]] }
+        else { invalidate(out) }
+    }
+}
+"#,
+    );
+    let out = root.join("out");
+    let result = hgl_in(
+        &["emit", &source, "--target", "cpp", "--out", &argument(&out)],
+        &[],
+        &[],
+    );
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let cpp =
+        fs::read_to_string(out.join("modules/mod-demo-keyed_invalidation_staging.cpp")).unwrap();
+    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 3, "{cpp}");
+    assert_eq!(
+        cpp.matches("::hglrt::fn_invalidate(out_)").count(),
+        5,
+        "{cpp}"
+    );
+}
+
 /// TIME-7: mutually exclusive writes still use the single-write path.
 #[test]
 fn single_keyed_write_needs_no_staging() {
@@ -4650,6 +4752,34 @@ export fn selected(step: i64) -> set<i64> {
     let cpp = fs::read_to_string(out.join("modules/mod-demo-single_keyed_write.cpp")).unwrap();
     assert!(cpp.contains("::hglrt::keyed_publish(out_"), "{cpp}");
     assert!(!cpp.contains("KeyedEvaluation"), "{cpp}");
+}
+
+/// A guard on the selected nested entry admits its payload without reading
+/// its parent dictionary whole (TIME-1, EXPR-7).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn guarded_nested_dictionary_entry_read_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("guarded-nested-dictionary-read");
+    let file = write(
+        &root,
+        "src/demo.nested_dictionary_read.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.nested_dictionary_read.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
 }
 
 /// Nested dictionary entry observations retain the final child's validity,

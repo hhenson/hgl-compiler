@@ -1019,6 +1019,9 @@ struct Typer<'a> {
     /// in this reading. A call whose candidates cannot be told for it
     /// reports the bound (GEN-13) and is not left unjudged.
     past_requiring: u32,
+    /// The named operator requirements being tested, the outermost
+    /// first (GEN-10).
+    requirements_testing: Vec<requirements::Testing>,
     /// The operator of core's module each symbol met so far stands for,
     /// by the operator's name; `None` for one the program has not.
     identities: HashMap<&'static str, Option<OperatorRef>>,
@@ -1066,6 +1069,10 @@ struct Typer<'a> {
     pack_passes: Vec<(String, hir::PackKey)>,
     /// CTRL-16 field names in the currently expanded struct loop passes.
     field_passes: Vec<(Location, Argument)>,
+    /// The loops being read over a value of a generic struct parameter
+    /// (CTRL-12, GEN-10): where each binds its field value, with the
+    /// type it loops over.
+    field_items: Vec<(Location, String, Type)>,
     /// Packs bound by `let`. Only their individual entries reach lowering.
     bound_packs: HashMap<LocalId, forwarded_packs::BoundPack>,
     /// The generic value parameters of the declaration being read that
@@ -1249,6 +1256,7 @@ impl<'a> Typer<'a> {
             naming: None,
             under_test: Vec::new(),
             past_requiring: 0,
+            requirements_testing: Vec::new(),
             identities: HashMap::new(),
             candidates: HashMap::new(),
             test_candidates: declaration
@@ -1270,6 +1278,7 @@ impl<'a> Typer<'a> {
             pack_functions: Vec::new(),
             pack_passes: Vec::new(),
             field_passes: Vec::new(),
+            field_items: Vec::new(),
             bound_packs: HashMap::new(),
             bound: Vec::new(),
             diagnostics,

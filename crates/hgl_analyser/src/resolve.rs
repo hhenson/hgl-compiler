@@ -31,8 +31,9 @@ use crate::program::{
     Program, RUN_CONFIG,
 };
 use crate::syntax::{
-    child, has_token, is_arg_keys_call, leads_its_test, name_before_less_than, name_token,
-    pack_for_names, parent_outside_grouping, suppresses_warning, tokens, ungrouped,
+    FIELD_TYPES, child, has_token, is_arg_keys_call, is_field_types_view, leads_its_test,
+    name_before_less_than, name_token, pack_for_names, parent_outside_grouping, suppresses_warning,
+    tokens, ungrouped,
 };
 use crate::{Detail, INJECTABLES, RESULT_FORMS, Type, codes, error, warning};
 
@@ -918,6 +919,7 @@ impl Resolver<'_> {
                 kind = LocalKind::PackKey;
             }
             self.walk(&operand);
+            self.field_view_form(&operand);
         }
         self.frames.push(Frame::default());
         if let Some(name) = name {
@@ -927,6 +929,84 @@ impl Resolver<'_> {
             self.walk(&part);
         }
         self.frames.pop();
+    }
+
+    /// GEN-10: `field_types(S)` takes one type, written as its name.
+    /// Anything else rejects where the view is written: no argument,
+    /// more than one, or one that is no name (local
+    /// `field_types.form`); a name that binds no type
+    /// (`type.not_a_type`).
+    fn field_view_form(&mut self, call: &SyntaxNode) {
+        let call = ungrouped(call.clone());
+        if call.kind() != SyntaxKind::CallExpr {
+            return;
+        }
+        let Some(callee) = child(&call, SyntaxKind::NameExpr) else {
+            return;
+        };
+        let Some(view) = identifiers(&callee).next() else {
+            return;
+        };
+        if view.text() != FIELD_TYPES || child(&callee, SyntaxKind::QualifiedName).is_some() {
+            return;
+        }
+        let arguments: Vec<SyntaxNode> = child(&call, SyntaxKind::ArgList)
+            .into_iter()
+            .flat_map(|list| list.children())
+            .collect();
+        let subject = match arguments.as_slice() {
+            [argument] if argument.kind() == SyntaxKind::Arg => argument
+                .children()
+                .next()
+                .map(ungrouped)
+                .filter(|subject| subject.kind() == SyntaxKind::NameExpr),
+            _ => None,
+        };
+        let Some(subject) = subject else {
+            self.diagnostics.emit(crate::local_error(
+                Category::Type,
+                codes::local::FIELD_TYPES_FORM,
+                self.at(&view),
+                "`field_types` takes one type, written as its name: `field_types(S)`".to_string(),
+                "GEN-10",
+            ));
+            return;
+        };
+        let name = match child(&subject, SyntaxKind::QualifiedName) {
+            Some(qualified) => identifiers(&qualified).last(),
+            None => identifiers(&subject).next(),
+        };
+        let Some(name) = name else {
+            return;
+        };
+        let at = self.at(&name);
+        // A name nothing binds has been reported.
+        let Some(used) = self.uses.iter().rev().find(|used| used.at == at) else {
+            return;
+        };
+        let a_type = match &used.binding {
+            Binding::Local { at: declared, kind } => {
+                *kind == LocalKind::GenericParameter && !value_or_pack(&call, *declared)
+            }
+            Binding::Declarations {
+                module,
+                declarations,
+            } => declarations.iter().any(|&declaration| {
+                matches!(
+                    self.program.modules[*module].declarations[declaration].kind,
+                    DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
+                )
+            }),
+        };
+        if !a_type {
+            self.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_NOT_A_TYPE,
+                at,
+                format!("`{}` is no type, and `field_types` takes one", name.text()),
+                "GEN-10",
+            ));
+        }
     }
 
     // ---- Binding ----
@@ -1117,6 +1197,16 @@ impl Resolver<'_> {
             && node
                 .ancestors()
                 .any(|part| part.kind() == SyntaxKind::RequiresClause)
+        {
+            return None;
+        }
+        // GEN-10: `field_types(S)` after the `in` of an `each` or an
+        // `any` in a requirement is a language form. Its argument still
+        // uses normal name resolution.
+        if name.text() == FIELD_TYPES
+            && node.kind() == SyntaxKind::NameExpr
+            && is_callee(node)
+            && is_field_types_view(node)
         {
             return None;
         }
@@ -1571,4 +1661,25 @@ impl Resolver<'_> {
             )),
         );
     }
+}
+
+/// GEN-10, GEN-13: whether the generic parameter declared at `declared`,
+/// of the declaration `within` stands in, is declared a value, `const
+/// N: i64`, or a type pack, `...Ts`: no one type `field_types` takes.
+fn value_or_pack(within: &SyntaxNode, declared: Location) -> bool {
+    within
+        .ancestors()
+        .filter_map(|ancestor| child(&ancestor, SyntaxKind::GenericParams))
+        .flat_map(|generics| generics.children())
+        .filter(|parameter| parameter.kind() == SyntaxKind::GenericParam)
+        .find(|parameter| {
+            tokens(parameter)
+                .take_while(|token| token.kind() != SyntaxKind::Colon)
+                .filter(|token| token.kind() == SyntaxKind::Ident)
+                .last()
+                .is_some_and(|name| name.span() == declared.span)
+        })
+        .is_some_and(|parameter| {
+            has_token(&parameter, SyntaxKind::Ellipsis) || has_token(&parameter, SyntaxKind::Colon)
+        })
 }

@@ -3,8 +3,10 @@
 //! body may call because its requirements name them (GEN-3, GEN-7,
 //! GEN-15, GEN-16). Part of the typing pass ([`super`]).
 
+mod fields;
 mod finite;
 
+pub(super) use fields::{field_types, field_view, over_fields};
 use finite::FiniteDomains;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -461,7 +463,7 @@ impl<'a> Typer<'a> {
         for (call, read) in calls.iter().zip(read) {
             let verdict = match read {
                 Some((operator, operands, result)) => {
-                    self.callable(operator, (file, operands), result.as_ref())
+                    self.callable(operator, (file, operands), result.as_ref(), call)
                 }
                 None => None,
             };
@@ -875,7 +877,7 @@ impl<'a> Typer<'a> {
                         callee,
                         (&placed_generics, &placed_packs),
                         None,
-                        &[],
+                        (&[], &[]),
                         members
                             .iter()
                             .any(|(_, ty)| matches!(ty, Type::Parameter { .. })),
@@ -1765,7 +1767,25 @@ impl<'a> Typer<'a> {
             (module, declaration),
             (generics, type_packs),
             member_fault,
-            laws,
+            (laws, &[]),
+            false,
+        )
+    }
+
+    /// The same requirement at a call of a candidate, with the values
+    /// the call gives its options, a default included (GEN-6).
+    pub(super) fn requires_told_with_options(
+        &mut self,
+        (module, declaration): (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        laws: &[(u32, Option<bool>)],
+        options: &[CandidateOption],
+    ) -> Option<(SyntaxNode, Option<bool>, bool)> {
+        self.requires_for_trial(
+            (module, declaration),
+            (generics, type_packs),
+            None,
+            (laws, options),
             false,
         )
     }
@@ -1777,7 +1797,7 @@ impl<'a> Typer<'a> {
         (module, declaration): (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         member_fault: Option<&RefCell<Option<super::dependent_packs::MemberFault>>>,
-        laws: &[(u32, Option<bool>)],
+        (laws, options): (&[(u32, Option<bool>)], &[CandidateOption]),
         symbolic_member: bool,
     ) -> Option<(SyntaxNode, Option<bool>, bool)> {
         let program = self.program;
@@ -1813,7 +1833,7 @@ impl<'a> Typer<'a> {
                 read_requirement(program, &program.modules[module], file, call, written)?;
             typer
                 .borrow_mut()
-                .callable(operator, (file, operands), result.as_ref())
+                .callable(operator, (file, operands), result.as_ref(), call)
         };
         let unvalued = std::cell::Cell::new(false);
         let held = requires_holds(
@@ -1823,6 +1843,7 @@ impl<'a> Typer<'a> {
             &condition,
             &Told {
                 symbolic_member,
+                options,
                 constant: &constant,
                 callable: &callable,
                 quantified: &quantified,
@@ -1999,14 +2020,48 @@ impl<'a> Typer<'a> {
     /// when one most-specific value candidate admits them (GEN-5). So a
     /// candidate that takes any one type, core's `eq_<T>`, answers for
     /// a generic parameter with nothing stated.
+    ///
+    /// GEN-10: "Where testing a named operator requirement comes,
+    /// through this view and with no negation on the way, to the same
+    /// requirement of the same types, it holds there". `site` is the
+    /// constraint call that states the requirement.
     fn callable(
         &mut self,
         operator: OperatorRef,
         supplied: (FileId, Vec<(SyntaxNode, Type)>),
         result: Option<&Type>,
+        site: &SyntaxNode,
     ) -> Option<bool> {
-        self.answered(operator, supplied, result, true)
-            .map(|answered| !matches!(answered, Answered::Unmet))
+        let testing = Testing {
+            operator,
+            operands: supplied.1.iter().map(|(_, ty)| ty.clone()).collect(),
+            result: result.cloned(),
+            through_fields: site.ancestors().any(|node| over_fields(&node)),
+            negated: site
+                .ancestors()
+                .take_while(|node| node.kind() != SyntaxKind::RequiresClause)
+                .any(|node| node.kind() == SyntaxKind::ConstraintNot),
+        };
+        if let Some(earlier) = self
+            .requirements_testing
+            .iter()
+            .rposition(|earlier| earlier.same_requirement(&testing))
+        {
+            // The steps from the earlier test to this one, this one's
+            // included, are the cycle.
+            let cycle = || {
+                self.requirements_testing[earlier + 1..]
+                    .iter()
+                    .chain([&testing])
+            };
+            if cycle().any(|step| step.through_fields) && !cycle().any(|step| step.negated) {
+                return Some(true);
+            }
+        }
+        self.requirements_testing.push(testing);
+        let answered = self.answered(operator, supplied, result, true);
+        self.requirements_testing.pop();
+        answered.map(|answered| !matches!(answered, Answered::Unmet))
     }
 
     /// The report of a call at `at` that is left unjudged because a
@@ -2136,12 +2191,7 @@ impl<'a> Typer<'a> {
         result: Option<&Type>,
         testing_requirement: bool,
     ) -> Option<Answered> {
-        let own: Vec<Location> = self
-            .signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect();
+        let own = self.stated_for();
         let generic = operands.iter().any(|(_, ty)| mentions(ty, &own))
             || result.is_some_and(|result| mentions(result, &own));
         let program = self.program;
@@ -2352,6 +2402,18 @@ impl<'a> Typer<'a> {
         Some(place.or_else(|| arrow.cloned()))
     }
 
+    /// What the enclosing declaration's requirements may speak for:
+    /// its generic parameters, and the field value of each loop being
+    /// read over a value of one (GEN-7, GEN-10).
+    fn stated_for(&self) -> Vec<Location> {
+        self.signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .chain(self.field_items.iter().map(|(item, _, _)| *item))
+            .collect()
+    }
+
     /// The named operator requirements the enclosing declaration
     /// states: those that stand alone in its `requires`, or are joined
     /// to the rest by `&&`. One under a negation or a disjunction says
@@ -2362,54 +2424,204 @@ impl<'a> Typer<'a> {
     /// type". The name is an operator when it is bound to one; a
     /// requirement supplied with what is no type is not read here.
     fn requirements(&self) -> Vec<Requirement> {
-        let Some(clause) = child(&self.declaration.syntax, SyntaxKind::RequiresClause) else {
+        let Some(condition) = child(&self.declaration.syntax, SyntaxKind::RequiresClause)
+            .and_then(|clause| clause.children().next())
+        else {
             return Vec::new();
         };
         let mut calls = Vec::new();
-        if let Some(condition) = clause.children().next() {
-            required_calls(&condition, &mut calls);
-        }
-        let program = self.program;
-        // What the `read` pass said a type written here means.
-        let type_at = |node: &SyntaxNode| -> Option<Type> {
-            self.written
-                .get(&(self.file, node.span().start))
-                .map(|ty| (*ty).clone())
-        };
-        calls
+        required_calls(&condition, &mut calls);
+        let mut found: Vec<Requirement> = calls
             .iter()
             .enumerate()
             .filter_map(|(index, call)| {
-                let name = name_token(call)?;
-                let (module, declarations) = self.declarations(&name)?;
-                let declaration = declarations.iter().copied().find(|&declaration| {
-                    program.modules[module].declarations[declaration].kind
-                        == DeclarationKind::Operator
-                })?;
-                let mut operands = Vec::new();
-                let mut result = None;
-                for part in call.children() {
-                    match part.kind() {
-                        // `alias::name`: the callee.
-                        SyntaxKind::QualifiedName => {}
-                        SyntaxKind::ReturnType => {
-                            result = Some(type_at(&part.children().next()?)?);
-                        }
-                        kind if is_type(kind) => operands.push(type_at(&part)?),
-                        _ => return None,
-                    }
-                }
+                let (operator, operands, result) = self.requirement_of(call, &[])?;
                 Some(Requirement {
                     index,
-                    operator: OperatorRef {
-                        module,
-                        declaration,
-                    },
+                    operator,
                     operands,
                     result,
                 })
             })
-            .collect()
+            .collect();
+        // GEN-10: the requirements the whole condition cannot hold
+        // without, of the field value of each loop over a value of `S`
+        // being read. They follow the others, which `answers` gives in
+        // order.
+        let mut index = calls.len();
+        for (item, name, over) in &self.field_items {
+            let Type::Parameter { at: subject, .. } = over else {
+                continue;
+            };
+            let field = Type::Parameter {
+                name: name.clone(),
+                at: *item,
+            };
+            for (operator, operands, result) in self.field_guarantees(&condition, *subject, &field)
+            {
+                found.push(Requirement {
+                    index,
+                    operator,
+                    operands,
+                    result,
+                });
+                index += 1;
+            }
+        }
+        found
+    }
+
+    /// The operator a constraint call written in the enclosing
+    /// declaration's `requires` names, the types it is supplied with and
+    /// the type its arrow states, with `binding` in place of a
+    /// quantifier's name. `None` for one that names no operator, or is
+    /// supplied with what is no type.
+    fn requirement_of(
+        &self,
+        call: &SyntaxNode,
+        binding: &[(Location, Argument)],
+    ) -> Option<(OperatorRef, Vec<Type>, Option<Type>)> {
+        let program = self.program;
+        // What the `read` pass said a type written here means, with a
+        // quantifier's name in place.
+        let type_at = |node: &SyntaxNode| -> Option<Type> {
+            let ty = self.written.get(&(self.file, node.span().start))?;
+            let map: Vec<(Location, &Argument)> = binding
+                .iter()
+                .map(|(at, argument)| (*at, argument))
+                .collect();
+            Some(substitute_within(ty, &map))
+        };
+        let name = name_token(call)?;
+        let (module, declarations) = self.declarations(&name)?;
+        let declaration = declarations.iter().copied().find(|&declaration| {
+            program.modules[module].declarations[declaration].kind == DeclarationKind::Operator
+        })?;
+        let mut operands = Vec::new();
+        let mut result = None;
+        for part in call.children() {
+            match part.kind() {
+                // `alias::name`: the callee.
+                SyntaxKind::QualifiedName => {}
+                SyntaxKind::ReturnType => {
+                    result = Some(type_at(&part.children().next()?)?);
+                }
+                kind if is_type(kind) => operands.push(type_at(&part)?),
+                _ => return None,
+            }
+        }
+        Some((
+            OperatorRef {
+                module,
+                declaration,
+            },
+            operands,
+            result,
+        ))
+    }
+
+    /// GEN-10: the named operator requirements `node` cannot hold
+    /// without, of `field`, a field of a value of the generic parameter
+    /// declared at `subject`: those of an `each` over
+    /// `field_types(S)`, `S` bound to that parameter, with its name in
+    /// place of `field`. A conjunction has both sides', and a
+    /// disjunction those both alternatives have, compared as resolved
+    /// operations: the quantifier's name and how each is written do
+    /// not matter.
+    fn field_guarantees(
+        &self,
+        node: &SyntaxNode,
+        subject: Location,
+        field: &Type,
+    ) -> Vec<(OperatorRef, Vec<Type>, Option<Type>)> {
+        match node.kind() {
+            SyntaxKind::ConstraintParen => node
+                .children()
+                .next()
+                .map(|inner| self.field_guarantees(&inner, subject, field))
+                .unwrap_or_default(),
+            SyntaxKind::ConstraintBinary => {
+                let mut sides = node.children();
+                let (Some(left), Some(right)) = (sides.next(), sides.next()) else {
+                    return Vec::new();
+                };
+                let mut left = self.field_guarantees(&left, subject, field);
+                let right = self.field_guarantees(&right, subject, field);
+                if has_token(node, SyntaxKind::AmpAmp) {
+                    left.extend(right);
+                } else {
+                    left.retain(|guarantee| right.contains(guarantee));
+                }
+                left
+            }
+            SyntaxKind::ConstraintEach => {
+                let mut parts = node.children();
+                let (Some((_, name)), Some(body)) =
+                    (parts.next().and_then(field_view), parts.next())
+                else {
+                    return Vec::new();
+                };
+                // The parameter the name is bound to, however it is
+                // spelled: `s::Row` names no generic parameter `Row`.
+                let at = Location::new(self.file, name.span());
+                let bound_to = self.module.uses.iter().find_map(|used| match used.binding {
+                    Binding::Local {
+                        at: declared,
+                        kind: LocalKind::GenericParameter,
+                    } if used.at == at => Some(declared),
+                    _ => None,
+                });
+                let Some(bound) = tokens(node)
+                    .filter(|token| token.kind() == SyntaxKind::Ident)
+                    .nth(1)
+                else {
+                    return Vec::new();
+                };
+                if bound_to != Some(subject) {
+                    return Vec::new();
+                }
+                let binding = [(
+                    Location::new(self.file, bound.span()),
+                    Argument::Type(field.clone()),
+                )];
+                self.stated_guarantees(&body, &binding)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// GEN-10: the named operator requirements the body of a quantifier
+    /// cannot hold without, its name bound by `binding`. A conjunction
+    /// has both sides', and a disjunction those both alternatives
+    /// resolve to alike.
+    fn stated_guarantees(
+        &self,
+        node: &SyntaxNode,
+        binding: &[(Location, Argument)],
+    ) -> Vec<(OperatorRef, Vec<Type>, Option<Type>)> {
+        match node.kind() {
+            SyntaxKind::ConstraintCall => self.requirement_of(node, binding).into_iter().collect(),
+            SyntaxKind::ConstraintParen => node
+                .children()
+                .next()
+                .map(|inner| self.stated_guarantees(&inner, binding))
+                .unwrap_or_default(),
+            SyntaxKind::ConstraintBinary => {
+                let mut sides = node.children();
+                let (Some(left), Some(right)) = (sides.next(), sides.next()) else {
+                    return Vec::new();
+                };
+                let mut left = self.stated_guarantees(&left, binding);
+                let right = self.stated_guarantees(&right, binding);
+                if has_token(node, SyntaxKind::AmpAmp) {
+                    left.extend(right);
+                } else {
+                    left.retain(|guarantee| right.contains(guarantee));
+                }
+                left
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// What the enclosing declaration's requirements say of a call of
@@ -2443,12 +2655,7 @@ impl<'a> Typer<'a> {
         (requested, expected): (Option<&Type>, Option<&Type>),
         written: Option<&[Option<Argument>]>,
     ) -> Option<Required> {
-        let own: Vec<Location> = self
-            .signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect();
+        let own = self.stated_for();
         if own.is_empty() {
             return None;
         }
@@ -2847,6 +3054,31 @@ const RED_ZONE: usize = 256 * 1024;
 /// How much more stack a thread is given where it runs low: room for
 /// some dozens of levels.
 const STACK_GROWTH: usize = 4 * 1024 * 1024;
+
+/// A named operator requirement being tested (GEN-16), one step of the
+/// requirements a test has come through.
+pub(super) struct Testing {
+    /// The operator it names.
+    operator: OperatorRef,
+    /// The types it is supplied with.
+    operands: Vec<Type>,
+    /// The type its arrow states.
+    result: Option<Type>,
+    /// Whether it is stated in the body of an `each` or an `any` over
+    /// `field_types(S)` (GEN-10).
+    through_fields: bool,
+    /// Whether it is stated under a `!`.
+    negated: bool,
+}
+
+impl Testing {
+    /// GEN-10: "the same requirement of the same types".
+    fn same_requirement(&self, other: &Testing) -> bool {
+        self.operator == other.operator
+            && self.operands == other.operands
+            && self.result == other.result
+    }
+}
 
 /// A named operator requirement of a declaration (GEN-16): `add_(T, T)
 /// -> T` requires that `add_` is callable with two values of `T`, and
@@ -5589,6 +5821,22 @@ fn category_facts(
             let (Some(view), Some(body)) = (children.next(), children.next()) else {
                 return Vec::new();
             };
+            let names_subject = |name: &SyntaxToken| {
+                module.uses.iter().any(|used| {
+                    used.at == Location::new(file, name.span())
+                        && matches!(&used.binding, Binding::Local { at: declared, .. } if *declared == at)
+                })
+            };
+            // GEN-10: over a type that is no struct an `each` over
+            // `field_types(S)` does not hold, so where it must hold `S`
+            // is a struct.
+            if let Some((_, name)) = field_view(view.clone()) {
+                return if names_subject(&name) {
+                    vec![(SyntaxKind::KwStruct, true)]
+                } else {
+                    Vec::new()
+                };
+            }
             let Some((view, name)) = pack_view(view) else {
                 return Vec::new();
             };
@@ -5772,6 +6020,10 @@ fn required(
     Some((parameters, clause.children().next()?))
 }
 
+/// An option of a candidate, by its name, with its type and the value a
+/// call gives it, a default included (GEN-6).
+pub(super) type CandidateOption = (String, Type, ConstantValue);
+
 type QuantifiedCall<'a> = dyn Fn(&SyntaxNode, &RequirementType<'_>) -> Option<bool> + 'a;
 
 /// What the place a `requires` is tested at says of it, beyond the
@@ -5779,6 +6031,9 @@ type QuantifiedCall<'a> = dyn Fn(&SyntaxNode, &RequirementType<'_>) -> Option<bo
 struct Told<'t> {
     /// Whether this trial has established an outer type parameter's identity.
     symbolic_member: bool,
+    /// The options of a candidate that are no generic parameters of it,
+    /// each with its type and the value the call gives it (GEN-6).
+    options: &'t [CandidateOption],
     /// What a constant written in the condition comes to as a value of
     /// the type given (`crate::constant`), read where the declaration
     /// is written. `None` where it is no constant read so.
@@ -5812,6 +6067,7 @@ pub(super) fn declared_requirement(
         &condition,
         &Told {
             symbolic_member: false,
+            options: &[],
             constant: &|node, ty| crate::constant::read(node, ty, scope).ok(),
             callable: &|_| None,
             quantified: &|_, _| None,
@@ -5846,7 +6102,11 @@ fn requires_holds(
     };
     // GEN-3: the value it has is the constant the generic arguments give
     // it, a default included.
+    let given = |name: &str| place.options.iter().find(|(option, _, _)| option == name);
     let value_of = |name: &str| -> Option<ConstantValue> {
+        if let Some((_, _, value)) = given(name) {
+            return Some(value.clone());
+        }
         match generics.get(option(name)?)? {
             Argument::Constant(constant) => Some(constant.value.clone()),
             Argument::Type(_) | Argument::NoResult => None,
@@ -5919,6 +6179,56 @@ fn requires_holds(
         }
     };
     let written = |node: &SyntaxNode| keyed_type(node, &[]);
+    // GEN-10: `field_types(Row)` names a type where the declaration is
+    // written: a struct, an enum or a native type, over which neither
+    // quantifier holds. A struct that takes generic arguments names no
+    // one type.
+    let named = |name: &SyntaxToken| -> Option<Type> {
+        let used = declared_in
+            .uses
+            .iter()
+            .find(|used| used.at == Location::new(file, name.span()))?;
+        let Binding::Declarations {
+            module,
+            declarations,
+        } = &used.binding
+        else {
+            return None;
+        };
+        declarations.iter().find_map(|&declaration| {
+            let declared = &program.modules[*module].declarations[declaration];
+            let kind = match declared.kind {
+                DeclarationKind::Struct => {
+                    match program.modules[*module].details.get(declaration) {
+                        // GEN-10: "one whose only parameter is a pack that
+                        // admits none may be named bare", with the empty pack.
+                        Some(Detail::Struct(read))
+                            if matches!(
+                                read.generics.as_slice(),
+                                [] | [GenericParameter {
+                                    kind: GenericKind::Pack { minimum: 0, .. },
+                                    ..
+                                }]
+                            ) =>
+                        {
+                            NamedKind::Struct
+                        }
+                        _ => return None,
+                    }
+                }
+                DeclarationKind::Enum => NamedKind::Enum,
+                DeclarationKind::NativeType => NamedKind::Native,
+                _ => return None,
+            };
+            Some(Type::Named {
+                name: declared.name.clone(),
+                module: *module,
+                declaration,
+                arguments: Vec::new(),
+                kind,
+            })
+        })
+    };
     let callable = |call: &SyntaxNode, keys: &[ConstraintKey<'_>]| {
         let written = |operand: &SyntaxNode| {
             let ty = placed(keyed_type(operand, keys)?, &own);
@@ -5929,6 +6239,9 @@ fn requires_holds(
     // A constant the condition compares an option with is a value of
     // the option's type (EXPR-5), its generic parameters in place.
     let constant = |node: &SyntaxNode, name: &str| -> Option<ConstantValue> {
+        if let Some((_, ty, _)) = given(name) {
+            return (place.constant)(node, Some(ty));
+        }
         let ty = match &parameters[option(name)?].kind {
             GenericKind::Value(ty) => placed(substitute_within(ty, &map), &own),
             _ => return None,
@@ -5976,6 +6289,7 @@ fn requires_holds(
             written: &keyed_type,
             callable: &callable,
             constant: place.constant,
+            named: &named,
         }),
         &[],
     )
@@ -6158,6 +6472,9 @@ struct PackScope<'a> {
     written: &'a KeyedType<'a>,
     callable: &'a KeyedCall<'a>,
     constant: &'a ScopedConstant<'a>,
+    /// The type a name written in the condition declares, a struct
+    /// that takes no generic argument (GEN-10's `field_types(Row)`).
+    named: &'a dyn Fn(&SyntaxToken) -> Option<Type>,
 }
 
 /// The verdict for a condition with any resolved type packs in scope.
@@ -6397,8 +6714,41 @@ fn each_holds(
         .filter(|token| token.kind() == SyntaxKind::Ident)
         .nth(usize::from(!existential))?;
     let mut parts = node.children();
-    let (view, pack) = pack_view(parts.next()?)?;
+    let iterable = parts.next()?;
     let body = parts.next()?;
+    if let Some((_, subject)) = field_view(iterable.clone()) {
+        // GEN-10: the type the view is of: a name an enclosing
+        // quantifier binds, or a generic parameter of the declaration.
+        // `alias::Row` is only a declaration of the module aliased.
+        let qualified = subject
+            .parent()
+            .is_some_and(|parent| parent.kind() == SyntaxKind::QualifiedName);
+        let ty = keys
+            .iter()
+            .rev()
+            .filter(|_| !qualified)
+            .find(|key| key.name == subject.text())
+            .and_then(|key| match &key.argument {
+                Argument::Type(ty) => Some(ty.clone()),
+                Argument::Constant(_) | Argument::NoResult => None,
+            })
+            .or_else(|| (!qualified).then(|| (of.type_of)(subject.text())).flatten())
+            .or_else(|| (scope.named)(&subject))?;
+        // "Over a type that is no struct neither quantifier holds."
+        let Some(types) = field_types(of.program, &ty)? else {
+            return Some(false);
+        };
+        let mut held = Some(!existential);
+        for ty in &types {
+            match type_pass(&body, of, scope, keys, &bound, ty) {
+                Some(value) if value == existential => return Some(value),
+                Some(_) => {}
+                None => held = None,
+            }
+        }
+        return held;
+    }
+    let (view, pack) = pack_view(iterable)?;
     let pack = (scope.pack)(&view, pack.text())?;
     let mut held = Some(!existential);
     if view.text() == "arg_keys" {
@@ -6453,32 +6803,7 @@ fn each_holds(
         if bounds.is_some_and(|(_, maximum)| maximum == Some(0)) {
             continue;
         }
-        let mut nested = keys.to_vec();
-        nested.push(ConstraintKey {
-            name: bound.text(),
-            at: Location::new(scope.file, bound.span()),
-            argument: Argument::Type(ty.clone()),
-        });
-        let type_of = |name: &str| {
-            if name == bound.text() {
-                (whole(ty) && !names_parameter(ty)).then(|| ty.clone())
-            } else {
-                (of.type_of)(name)
-            }
-        };
-        let written = |operand: &SyntaxNode| {
-            if operand.kind() == SyntaxKind::NamedType && operand.text() == bound.text() {
-                type_of(bound.text())
-            } else {
-                (scope.written)(operand, &nested).or_else(|| (of.written)(operand))
-            }
-        };
-        let here = Condition {
-            type_of: &type_of,
-            written: &written,
-            ..*of
-        };
-        match holds_with_packs(&body, &here, Some(scope), &nested) {
+        match type_pass(&body, of, scope, keys, &bound, ty) {
             Some(value) if value == existential => {
                 // A decisive any-true or each-false answer needs an
                 // actual element. A symbolic pack may still be empty.
@@ -6493,6 +6818,43 @@ fn each_holds(
         }
     }
     held
+}
+
+/// GEN-10: the body of a quantifier with its name bound to `ty`.
+fn type_pass(
+    body: &SyntaxNode,
+    of: &Condition,
+    scope: &PackScope<'_>,
+    keys: &[ConstraintKey<'_>],
+    bound: &SyntaxToken,
+    ty: &Type,
+) -> Option<bool> {
+    let mut nested = keys.to_vec();
+    nested.push(ConstraintKey {
+        name: bound.text(),
+        at: Location::new(scope.file, bound.span()),
+        argument: Argument::Type(ty.clone()),
+    });
+    let type_of = |name: &str| {
+        if name == bound.text() {
+            (whole(ty) && !names_parameter(ty)).then(|| ty.clone())
+        } else {
+            (of.type_of)(name)
+        }
+    };
+    let written = |operand: &SyntaxNode| {
+        if operand.kind() == SyntaxKind::NamedType && operand.text() == bound.text() {
+            type_of(bound.text())
+        } else {
+            (scope.written)(operand, &nested).or_else(|| (of.written)(operand))
+        }
+    };
+    let here = Condition {
+        type_of: &type_of,
+        written: &written,
+        ..*of
+    };
+    holds_with_packs(body, &here, Some(scope), &nested)
 }
 
 /// GEN-10: explicit bounds and exact tuple<Us> occurrences anywhere in

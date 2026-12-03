@@ -65,36 +65,39 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"step", ::hgraph::TS<::hgraph::Int>> step, [[maybe_unused]] ::hgraph::Out<::hgraph::TSS<::hgraph::Int>> out_)
     {
-        // when, line 14 (TIME-3)
-        {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step), 0, 0.0, 0.0))
+        ::hglrt::KeyedEvaluation<decltype(out_)> keyed_evaluation_{out_};
+        keyed_evaluation_.run([&](auto& out_) {
+            // when, line 14 (TIME-3)
             {
-                ::hglrt::keyed_publish(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{}});
-                return;
+                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step), 0, 0.0, 0.0))
+                {
+                    ::hglrt::keyed_publish(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{}});
+                    return;
+                }
+                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step), 1, 0.0, 0.0))
+                {
+                    ::hglrt::keyed_publish(out_, ::hglrt::set<::hgraph::Int>{1});
+                    return;
+                }
+                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step), 2, 0.0, 0.0))
+                {
+                    ::hglrt::keyed_publish(out_, ::hglrt::set<::hgraph::Int>{1, 2});
+                    return;
+                }
+                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step), 3, 0.0, 0.0))
+                {
+                    ::hglrt::keyed_publish(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{9}});
+                    return;
+                }
+                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step), 5, 0.0, 0.0))
+                {
+                    ::hglrt::keyed_publish(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{2, 3}, ::hglrt::set<::hgraph::Int>{}});
+                    ::hglrt::keyed_publish(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{1, 2}});
+                    return;
+                }
+                ::hglrt::fn_invalidate(out_);
             }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step), 1, 0.0, 0.0))
-            {
-                ::hglrt::keyed_publish(out_, ::hglrt::set<::hgraph::Int>{1});
-                return;
-            }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step), 2, 0.0, 0.0))
-            {
-                ::hglrt::keyed_publish(out_, ::hglrt::set<::hgraph::Int>{1, 2});
-                return;
-            }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step), 3, 0.0, 0.0))
-            {
-                ::hglrt::keyed_publish(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{9}});
-                return;
-            }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step), 5, 0.0, 0.0))
-            {
-                ::hglrt::keyed_publish(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{2, 3}, ::hglrt::set<::hgraph::Int>{}});
-                ::hglrt::keyed_publish(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{1, 2}});
-                return;
-            }
-            ::hglrt::fn_invalidate(out_);
-        }
+        });
     }
 };
 }  // namespace n_::write_members
