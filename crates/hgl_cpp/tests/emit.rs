@@ -3986,6 +3986,7 @@ fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
                 "fn second(values: list<i64>) -> i64 => values[1]\n",
                 "fn by_constant(values: list<i64>) -> i64 => values[offset]\n",
                 "const offset: i64 = -1\n",
+                "fn by_parameter(values: list<i64>, const n: i64) -> i64 => values[n]\n",
                 "fn fixed_last(values: list<i64, 3>) -> i64 => values[-1]\n",
             ),
         )],
@@ -4007,6 +4008,10 @@ fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
         "::hgraph::In<\"index\", ::hgraph::TS<::hgraph::Int>> index",
         "::hglrt::select_element(list, index, out_);",
         "::hgraph::wire<selected_00_>(wiring_, values, ::hglrt::constant<::hgraph::Int>(wiring_, ::hglrt::neg__i64(1))).as<::hgraph::TS<::hgraph::Int>>()",
+        // A `const` parameter's value is not known where the graph is
+        // written, so its read is the selection too, the value wired as
+        // a constant connection (FN-3).
+        "::hglrt::constant<::hgraph::Int>(wiring_, n)).as<::hgraph::TS<::hgraph::Int>>()",
         // A nonnegative constant is a direct child selection, no node
         // (Core #209's control).
         "::hglrt::element_port(values, 1)",
@@ -4016,10 +4021,11 @@ fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
-    // The literal and the module constant each make one selection.
+    // The literal, the module constant and the `const` parameter each
+    // make one selection.
     assert_eq!(
         unit.matches("::hglrt::select_element(").count(),
-        2,
+        3,
         "{unit}"
     );
 }

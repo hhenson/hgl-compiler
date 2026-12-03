@@ -14,7 +14,7 @@
 //! | `values[i]`, a child named in a hook (TIME-1, END-8) | `::hglrt::child(view, i)`: an endpoint whether or not it is valid, given to `valid`, `modified`, `delta_value`, `last_modified`, `all_valid` |
 //! | `values[i]` read where it is checked when it runs (ERR-14) | `::hglrt::checked_whole(child)`, or `checked_whole_result` where its place takes a `result` |
 //! | `pair[0]`, a child of a connection of a graph (TIME-9) | `::hglrt::element_port(port, 0)` |
-//! | `values[i]` of a growing list connection, `i` a constant below zero, counted from the list's current end (EXPR-7, GEN-21, TIME-10) | a node of its own whose `REF` result designates the child, `::hglrt::select_element`, given as a connection of the element |
+//! | `values[i]` of a growing list connection, `i` a constant below zero, or no constant the emitter can read, a `const` parameter among them, counted from the list's current end (EXPR-7, GEN-21, TIME-10) | a node of its own whose `REF` result designates the child, `::hglrt::select_element`, given as a connection of the element |
 //! | A fixed list made of connections (EXPR-9, EXPR-17) | A structural port whose children are the entries in order |
 //! | An ordinary fixed list wired as a constant (FN-3) | `::hglrt::constant<T, S>` publishes the positions in one cycle |
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Cell<T>`, of a `Whole<T>` or of a delta |
@@ -349,8 +349,9 @@ impl Emitter<'_> {
     }
 
     /// `value`, `base[index]` of a growing list connection `base` of
-    /// hgraph's `TSL` schema in a graph, the index a constant below zero
-    /// counted from the list's current end (GEN-21): a node of its own, a
+    /// hgraph's `TSL` schema in a graph, the index a constant below zero,
+    /// or no constant the emitter can read, counted from the list's
+    /// current end where it is below zero (GEN-21): a node of its own, a
     /// struct `selected_00_` written in the graph's (as a lifted call's
     /// is), whose result designates the child the index names
     /// (`hglrt::select_element`), wired with the list, which it observes,
@@ -748,11 +749,14 @@ impl Family for Lists {
         // (EXPR-7, GEN-21): on a list that grows, the child it names is
         // followed as a connection is, a node of its own whose result
         // designates it (TIME-10). A nonnegative constant stays a direct
-        // child selection, `element_port` of the position.
+        // child selection, `element_port` of the position. An index
+        // whose value is no constant the emitter can read, a `const`
+        // parameter among them, is the selection too: its sign is not
+        // known where the graph is written, and the node counts from the
+        // end where it is below zero, as it is wired a constant
+        // connection (FN-3).
         if matches!(shape(&base.ty)?, Shape::Growing(_))
-            && emitter
-                .constant_index(index)
-                .is_some_and(|position| position < 0)
+            && !matches!(emitter.constant_index(index), Some(position) if position >= 0)
         {
             return emitter.selected_element(scope, value, base, index);
         }
