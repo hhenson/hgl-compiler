@@ -2085,7 +2085,11 @@ impl<'a> Typer<'a> {
         let testing = Testing {
             operator,
             operands: operands.iter().map(|(_, ty)| ty.clone()).collect(),
-            result: result.cloned(),
+            // GEN-8: the output the call asks for, with the operator's
+            // defaults in place, as `answered` tells a return by: `spin(Row)`
+            // and `spin(Row) -> str` are one requirement where the default
+            // gives `str`.
+            result: self.requested_result(operator, operands, result),
             through_fields: site.ancestors().any(|node| over_fields(&node)),
             negated: site
                 .ancestors()
@@ -2107,6 +2111,30 @@ impl<'a> Typer<'a> {
                 cycle().any(|step| step.through_fields) && !cycle().any(|step| step.negated)
             });
         (testing, holds)
+    }
+
+    /// What a requirement asks of its operator's result, as the call it
+    /// names would (GEN-8): the operator's result with its defaults and
+    /// the types supplied in place, or the arrow where those say nothing.
+    /// [`Typer::answered`] tests it so.
+    fn requested_result(
+        &self,
+        operator: OperatorRef,
+        operands: &[(SyntaxNode, Type)],
+        result: Option<&Type>,
+    ) -> Option<Type> {
+        let Some(Detail::Callable(public)) = self.program.modules[operator.module]
+            .details
+            .get(operator.declaration)
+        else {
+            return result.cloned();
+        };
+        let mut found: Vec<Option<Argument>> = vec![None; public.generics.len()];
+        from_place(public, result, &mut found);
+        let supplied = requirement_inputs(public, operands.iter().map(|(_, ty)| ty));
+        self.output_requested(operator, public, found, &supplied, false)
+            .place
+            .or_else(|| result.cloned())
     }
 
     /// The report of a call at `at` that is left unjudged because a
