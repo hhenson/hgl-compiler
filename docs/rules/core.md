@@ -874,7 +874,7 @@ transpiler: partial
 
 analyser: partial
 
-- A keyed map rejects a callback whose selected key parameter is `const`, because the child's key is a connection (`connection.as_constant`, FN-1).
+- A keyed map, or a native map over a growing list, rejects a callback whose selected key parameter is `const`, because the child's key or position is a connection (`connection.as_constant`, FN-1).
 
 transpiler: partial
 
@@ -890,7 +890,7 @@ transpiler: partial
 - The C++ target's existing [size-zero temporal list limit](https://github.com/hhenson/hgl-compiler/issues/829) applies to both fixed-size forms (TYPE-10).
 - The native keyed map holds published entries, including a child's first empty dictionary, and publishes a valid empty dictionary once if no child publishes. Lifecycle changes of an unpublished child leave an already valid result silent (TIME-7). A child failure propagates, and an entry is removed when its child stops.
 - Proposed. Invalidating a child result removes its entry until that child publishes again. Under explicit keys, a pass-through result withdraws when its split entry leaves, while the child remains alive (MAP-8).
-- The positional map over one split growing list gives a list entry for each child. The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element (hgraph 0.9.33). The tick, validity and value rules are checked plain and sanitized on `demo.growing_map`.
+- The positional map over one split growing list gives a list entry for each child. A child that gives its input is forwarded by a node, as hgraph's list map takes no pass-through result. The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element (hgraph 0.9.33). The tick, validity and value rules are checked plain and sanitized on `demo.growing_map`.
 - Left: other native result shapes (#370).
 
 ## RED-1

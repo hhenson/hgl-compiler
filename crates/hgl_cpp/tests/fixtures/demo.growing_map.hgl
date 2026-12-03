@@ -139,3 +139,25 @@ test a_child_result_is_a_growing_list {
         (false, false), (true, true), (true, true), (true, true),
     ]
 }
+
+# MAP-10: a child that gives its input is forwarded, as hgraph's list map
+# takes no pass-through result.
+fn echo(x: i64) -> i64 => x
+
+fn echoed(values: list<i64>) -> list<i64> => map(echo, values)
+
+fn watch_echoed(step: i64, values: list<i64>) -> tuple<bool, bool> =>
+    watch(step, echoed(values))
+
+test an_identity_child_follows_the_input {
+    assert eval echoed(values: [[], [1, 2, 3], [4, 5], [], []]) == [
+        [],
+        [1, 2, 3],
+        delta<list<i64>>(updated: [0: 4, 1: 5], removed: [2], size_modified: 2),
+        delta<list<i64>>(removed: [0, 1], size_modified: 0),
+        _,
+    ]
+    assert eval watch_echoed(step: [0, 1, 2, 3, 4], values: [_, [], [1], [], []]) == [
+        (false, false), (true, true), (true, true), (true, true), (true, false),
+    ]
+}

@@ -191,7 +191,9 @@ impl Emitter<'_> {
             return "0".to_string();
         };
         // MAP-8: a lifecycle key can outlive one of its split inputs.
-        let call = if map.keys.is_some() || split.len() > 1 {
+        // MAP-10: hgraph's list map takes no pass-through child result, so a
+        // positional child that gives its input is forwarded by a node.
+        let call = if map.keys.is_some() || split.len() > 1 || map.positional {
             format!("::hglrt::keyed_map_child_result({WIRING}, {call})")
         } else {
             call
