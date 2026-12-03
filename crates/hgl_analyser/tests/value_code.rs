@@ -300,6 +300,47 @@ fn candidates_with_their_own_packs_are_ranked_by_phase() {
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+/// GEN-5: a homogeneous pack and a heterogeneous one are of the same
+/// parameter types where the call binds them to the same types, one
+/// entry or two, so the phase decides between them in value code and in
+/// composition. A pack the call leaves empty keeps its element type
+/// (hgl_spec#301).
+#[test]
+fn mixed_packs_bound_alike_are_ranked_by_phase() {
+    let body = "{\n    when valid([]) { return 1 }\n}\n";
+    // The heterogeneous pack is the value candidate's, then the temporal's.
+    let declarations = [
+        format!(
+            "impl const fn gather<...As>(items: ...As) -> i64 => 0\nimpl fn gather<T>(items: ...T) -> i64 {body}"
+        ),
+        format!(
+            "impl const fn gather<T>(items: ...T) -> i64 => 0\nimpl fn gather<...As>(items: ...As) -> i64 {body}"
+        ),
+    ];
+    for declared in declarations {
+        for call in [
+            // One entry, then two, in value code and in composition.
+            "test t {\n    let v = gather(1)\n}\n",
+            "test t {\n    let v = gather(1, 2)\n}\n",
+            "fn constant() -> i64 => gather(1, 2)\n",
+            "fn wired(a: i64, b: i64) -> i64 => gather(a, b)\n",
+            "fn wired_one(a: i64) -> i64 => gather(a)\n",
+        ] {
+            let source =
+                format!("export operator gather<...Bs>(items: ...Bs) -> i64\n{declared}{call}");
+            let checked = module(&source);
+            assert!(
+                checked
+                    .findings
+                    .iter()
+                    .all(|finding| finding.code != "operator/operator.ambiguous"),
+                "{source}\n{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// GEN-5: the phase decides only between candidates of the same
 /// parameter types of the operator's own parameters, those the call
 /// omits and an empty pack's element type included. Candidates unlike in

@@ -49,7 +49,7 @@ use crate::program::{Binding, Declaration, LocalKind, OperatorRef, Role};
 use crate::syntax::{child, name_token, tokens, ungrouped};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter,
-    NamedKind, Pack, Parameter, Scalar, Signature, Type,
+    NamedKind, Pack, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -4162,20 +4162,32 @@ impl Place {
 /// included. An option only a candidate declares, even one two candidates
 /// share by name, is its own (GEN-6) and is not compared.
 fn same_parameter_types(public: &Signature, left: &Chosen, right: &Chosen) -> bool {
-    /// What one parameter takes at this call: its pack kind and its
-    /// types, those of a heterogeneous pack as the call gave them
-    /// (GEN-10). A pack the call did not instantiate keeps its declared
-    /// type, which another candidate's variable never equals.
-    fn taken(chosen: &Chosen, parameter: &Parameter) -> (Option<Pack>, Vec<Type>) {
+    /// What one parameter takes at this call: its pack kind and one type
+    /// for each argument it takes, those of a heterogeneous pack as the
+    /// call gave them (GEN-10) and those of a homogeneous one its element
+    /// type at the bound cardinality, so the two compare equal where they
+    /// take the same types. A pack the call leaves empty keeps its
+    /// declared element type, which another candidate's variable never
+    /// equals.
+    fn taken(chosen: &Chosen, slot: usize) -> (Option<Pack>, Vec<Type>) {
+        let parameter = &chosen.taken.parameters[slot];
         let instantiated = type_pack(parameter, &chosen.taken.generics).and_then(|generic| {
             chosen
                 .type_packs
                 .iter()
                 .find(|pack| pack.parameter == generic)
         });
-        let types = match instantiated {
-            Some(pack) => pack.types.clone(),
-            None => vec![parameter.ty.clone()],
+        let types = match (instantiated, parameter.pack) {
+            (Some(pack), _) => pack.types.clone(),
+            (None, Some(_)) => {
+                let count = chosen
+                    .bound
+                    .iter()
+                    .filter(|place| matches!(place, Place::Pack(at, _) if *at == slot))
+                    .count();
+                vec![parameter.ty.clone(); count.max(1)]
+            }
+            (None, None) => vec![parameter.ty.clone()],
         };
         (parameter.pack, types)
     }
@@ -4185,9 +4197,7 @@ fn same_parameter_types(public: &Signature, left: &Chosen, right: &Chosen) -> bo
         .candidate_parameters(&left.taken)
         .zip(public.candidate_parameters(&right.taken))
         .all(|slots| match slots {
-            (Some(l), Some(r)) => {
-                taken(left, &left.taken.parameters[l]) == taken(right, &right.taken.parameters[r])
-            }
+            (Some(l), Some(r)) => taken(left, l) == taken(right, r),
             _ => true,
         })
 }
