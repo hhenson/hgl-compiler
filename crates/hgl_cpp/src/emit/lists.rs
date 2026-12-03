@@ -14,6 +14,7 @@
 //! | `values[i]`, a child named in a hook (TIME-1, END-8) | `::hglrt::child(view, i)`: an endpoint whether or not it is valid, given to `valid`, `modified`, `delta_value`, `last_modified`, `all_valid` |
 //! | `values[i]` read where it is checked when it runs (ERR-14) | `::hglrt::checked_whole(child)`, or `checked_whole_result` where its place takes a `result` |
 //! | `pair[0]`, a child of a connection of a graph (TIME-9) | `::hglrt::element_port(port, 0)` |
+//! | `items[idx]`, a child of a fixed list at a live index (EXPR-7) | `::hglrt::element_port(port, idx)`, a node of its own |
 //! | A fixed list made of connections (EXPR-9, EXPR-17) | A structural port whose children are the entries in order |
 //! | An ordinary fixed list wired as a constant (FN-3) | `::hglrt::constant<T, S>` publishes the positions in one cycle |
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Cell<T>`, of a `Whole<T>` or of a delta |
@@ -638,7 +639,32 @@ impl Family for Lists {
             return None;
         }
         if index.is_connection() {
-            return Some(emitter.missing(index.at, "a child of a connection at a connection"));
+            // EXPR-7: a child of a fixed list selected by a live index,
+            // `items[idx]`: a node of its own (`element_port` of a port)
+            // designates the child, which a reader follows as the index
+            // ticks (TIME-10). A growing list's stays reported: following
+            // an index of one is the #1096 lane's.
+            let Shape::Fixed(..) = shape(&base.ty)? else {
+                return Some(emitter.missing(index.at, "a child of a connection at a connection"));
+            };
+            // EXPR-2: the list is wired before its index is wired: where
+            // either runs statements, or both may fail
+            // (`expressions::held_read`), the port is held first, as C++
+            // evaluates a call's arguments in no order it promises.
+            let held = emitter.held_read(base, index);
+            let port = emitter.wiring_form(scope, base);
+            let (steps, port) = if held {
+                let kept = names::temporary("list", emitter.temporary());
+                (format!("const auto {kept} = {port}; "), kept)
+            } else {
+                (String::new(), port)
+            };
+            let index = emitter.wiring_form(scope, index);
+            let wired = format!("::{}::element_port({port}, {index})", runtime::NAMESPACE);
+            if steps.is_empty() {
+                return Some(wired);
+            }
+            return Some(format!("[&]() {{ {steps}return {wired}; }}()"));
         }
         let port = emitter.wiring_form(scope, base);
         // EXPR-2: the connection is wired before its index is evaluated:

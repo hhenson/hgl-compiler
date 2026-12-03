@@ -419,6 +419,92 @@ TEST_CASE("a child of a fixed list is wired as a connection of its own (TIME-9, 
           }) == "value.index_out_of_range");
 }
 
+/// `fn write_pair(...)`: the pair `[4, 8]`, then `[5, 12]`, the values of
+/// the issue's case, published whole in each cycle (TIME-7).
+struct WritePair {
+    static constexpr auto name = "test::write_pair";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Pair> out_) {
+        switch (step.value()) {
+        case 0:
+            hglrt::publish(out_, std::array<i64, 2>{4, 8});
+            break;
+        default:
+            hglrt::publish(out_, std::array<i64, 2>{5, 12});
+            break;
+        }
+    }
+};
+
+/// The recorded result of `item(values: list<i64, 2>, index: i64) =>
+/// values[index]` of the issue's case, with the values `values` and the
+/// live index `index` named by their replays.
+hglrt::testing::Recording<i64> record_element(const Dense<i64>& values_step,
+                                              const Dense<i64>& index) {
+    return hglrt::testing::evaluate<i64>([&](hgraph::Wiring& wiring, datetime) {
+        const hgraph::Port<Pair> values =
+            hgraph::wire<WritePair>(wiring, replayed(wiring, values_step));
+        hgraph::wire<hglrt_test::Record>(wiring, hglrt::element_port(values, replayed(wiring, index)),
+                                         hglrt::str{hglrt::testing::run_output});
+    });
+}
+
+TEST_CASE("a child of a fixed list follows a live index (EXPR-7, TIME-10)") {
+    // The index names position 0, then position 1: the reader sees 4,
+    // then 12, as the issue's `[4, 12]` case has it.
+    CHECK(hglrt::testing::same(record_element(Dense<i64>{0, 1}, Dense<i64>{0, 1}),
+                               Dense<i64>{4, 12}));
+}
+
+TEST_CASE("a live index outside a fixed list fails the read (EXPR-3, EXPR-7)") {
+    // Below zero, and at its size, the read fails in the cycle the index
+    // comes to name it.
+    for (const Dense<i64>& index : {Dense<i64>{0, -1}, Dense<i64>{0, 2}}) {
+        CHECK(code_raised([&] {
+                  (void)hglrt::testing::evaluate<i64>([&](hgraph::Wiring& wiring, datetime) {
+                      const hgraph::Port<Pair> values =
+                          hgraph::wire<WritePair>(wiring, replayed(wiring, Dense<i64>{0, 1}));
+                      hgraph::wire<hglrt_test::Record>(
+                          wiring, hglrt::element_port(values, replayed(wiring, index)),
+                          hglrt::str{hglrt::testing::run_output});
+                  });
+              }) == "value.index_out_of_range");
+    }
+}
+
+/// `fn maybe_index(...)`: the index 0 at steps 0 and 2, and not valid at
+/// step 1, which publishes nothing.
+struct MaybeIndex {
+    static constexpr auto name = "test::maybe_index";
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<hgraph::TS<i64>> out_) {
+        switch (step.value()) {
+        case 0:
+            out_.set(i64{0});
+            break;
+        case 2:
+            out_.set(i64{0});
+            break;
+        default:
+            hglrt::fn_invalidate(out_);
+            break;
+        }
+    }
+};
+
+TEST_CASE("a child of a fixed list at a live index is not valid where the index is not (TIME-10, TIME-1)") {
+    // The index not valid in the middle cycle: the result is not valid
+    // there, and names position 0 again where the index comes back.
+    const hglrt::testing::Recording<i64> recorded =
+        hglrt::testing::evaluate<i64>([](hgraph::Wiring& wiring, datetime) {
+            const hgraph::Port<Pair> values =
+                hgraph::wire<WritePair>(wiring, replayed(wiring, Dense<i64>{0, 2}));
+            const auto index = hgraph::wire<MaybeIndex>(wiring, replayed(wiring, Dense<i64>{0, 1, 2}));
+            hgraph::wire<hglrt_test::Record>(wiring, hglrt::element_port(values, index),
+                                             hglrt::str{hglrt::testing::run_output});
+        });
+    CHECK(hglrt::testing::same(recorded, Dense<i64>{4, std::nullopt, 5}));
+}
+
 /// What a reader of a growing list's position saw: each publication of it.
 std::vector<std::pair<datetime, i64>> positions_seen;
 

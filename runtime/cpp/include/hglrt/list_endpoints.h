@@ -435,6 +435,40 @@ struct GrowingElement {
     }
 };
 
+/// The node that designates the element of a fixed list that a live index
+/// selects, for a connection of it in a graph (`element_port` of a port):
+/// its result is a reference to the position the index names, published
+/// again only where that changes, so that a reader of it moves to another
+/// child as the index ticks, and is not valid where the index is not
+/// (TIME-10, TIME-1: "A child of a collection ... is an endpoint whether
+/// or not it is valid"). A fixed list has every position it will have: an
+/// index outside it, below zero or at or past its size, fails the read in
+/// that cycle with `value.index_out_of_range` (EXPR-3, EXPR-7). The
+/// index's input validity is unchecked and read as the evaluation itself
+/// has it, so that a tick to an index that is not valid publishes the
+/// empty designation, which hgraph's own scheduling of a checked input
+/// would not.
+template <class C, auto N>
+struct FixedElement {
+    static constexpr auto name = "hgl.list_element";
+
+    static void eval(hgraph::In<"values", hgraph::TSL<C, N>, hgraph::InputValidity::Unchecked> values,
+                     hgraph::In<"index", hgraph::TS<i64>, hgraph::InputValidity::Unchecked> index,
+                     hgraph::Out<hgraph::REF<C>> out) {
+        hgraph::TimeSeriesReference reference = hgraph::TimeSeriesReference::empty();
+        if (index.valid()) {
+            const i64 position = index.value();
+            detail::check_index(position, static_cast<std::size_t>(N), std::source_location::current());
+            const hgraph::TSLInputView& list = values;
+            reference = list.at(static_cast<std::size_t>(position)).reference();
+        }
+        if (out.valid() && out.value().template checked_as<hgraph::TimeSeriesReference>() == reference) {
+            return;
+        }
+        out.set(reference);
+    }
+};
+
 /// The connection of the element `index` of the temporal list `values`, a
 /// connection of a graph: `pair[0]` (TIME-9: "a child of one, `parts[1]`").
 /// Of a fixed list, and of a list made of connections, it is the projection
@@ -471,6 +505,20 @@ hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values, i64 
     return hgraph::Port<C>{
         values.wiring(),
         detail::projected_child(list, position, schema, "a child of a connection that is not bound")};
+}
+
+/// The connection of the element of a fixed temporal list `values` that the
+/// live `index` selects, `items[idx]` (EXPR-7: "Structural projection
+/// selects a child connection", "Brackets read an element of a list ... by
+/// an `i64` index"): a node of its own (`FixedElement`) designates it,
+/// whatever the list's source, as a reader bound to a fixed position cannot
+/// follow an index that moves. Its result is the child's connection, which
+/// a reader observes and follows as the index ticks (TIME-10).
+template <class C, auto N>
+    requires(!detail::list_schema<hgraph::TSL<C, N>>::growing)
+hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values,
+                             const hgraph::Port<hgraph::TS<i64>>& index) {
+    return hgraph::wire<FixedElement<C, N>>(values.checked_wiring(), values, index).template as<C>();
 }
 
 } // namespace hglrt
