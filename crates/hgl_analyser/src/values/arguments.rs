@@ -291,8 +291,16 @@ impl<'a> Typer<'a> {
             } else {
                 Location::new(self.file, Span::new(name.span().start, list.span().end))
             };
-            if inferring {
-                crate::key_types::check_struct_application(self.program, &ty, at, self.diagnostics);
+            if inferring
+                && crate::key_types::check_struct_application(
+                    self.program,
+                    &ty,
+                    at,
+                    self.diagnostics,
+                )
+                && let Some(target) = self.inferred_key_exprs
+            {
+                target.borrow_mut().push(at);
             }
             self.requires_met(at, (module, declaration), applied);
         }

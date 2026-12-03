@@ -747,6 +747,7 @@ fn analyse_with_test_candidates(
     documentation::check(&program, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics);
+    key_types::check_instantiations(&program, diagnostics);
     resolve::warn_hidden_callables(&program, diagnostics);
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.

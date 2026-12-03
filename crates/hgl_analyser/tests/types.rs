@@ -1574,3 +1574,77 @@ fn generic_and_inferred_unstable_float_keys_are_rejected() {
         ]
     );
 }
+
+/// TYPE-1: indexed pack members (`Ts[key]`), explicit `instantiate`
+/// bodies (struct applications, inferred constructors, inferred literals),
+/// and pack projections inside `instantiate` check unstable float keys
+/// while leaving non-float indexed pack members clean.
+#[test]
+fn indexed_pack_member_keys_and_instantiate_specializations_are_checked() {
+    let checked = module(concat!(
+        "struct Keyed<K> { keys: set<K> }\n",
+        "struct BoxedKey<K> { v: K\n keys: set<K> }\n",
+        "struct Pick<const key: i64, ...Ts> { keys: set<Ts[key]> }\n",
+        "struct PickDict<const key: i64, ...Ts> { entries: dict<Ts[key], i64> }\n",
+        "fn bad_pick(x: Pick<0, f64, i64>) {}\n",
+        "fn bad_pick_dict(x: PickDict<0, f64, i64>) {}\n",
+        "fn ok_pick(x: Pick<1, f64, i64>) {}\n",
+        "const fn ctor_pick() -> i64 {\n",
+        "    let bad = Pick<0, f64, i64>(keys: [1.0])\n",
+        "    let good = Pick<1, f64, i64>(keys: [1])\n",
+        "    return 0\n",
+        "}\n",
+        "const fn body_app<T>() -> i64 {\n",
+        "    let k: Keyed<T> = Keyed(keys: [])\n",
+        "    return 1\n",
+        "}\n",
+        "const fn body_ctor<T>(x: T) -> i64 {\n",
+        "    let k = BoxedKey(v: x, keys: [])\n",
+        "    return 1\n",
+        "}\n",
+        "const fn body_inferred<T>(x: T) -> i64 {\n",
+        "    let d = {x: 1}\n",
+        "    return 1\n",
+        "}\n",
+        "const fn hold_pack<...Ts>(x: ...Ts) -> i64 {\n",
+        "    let s: set<tuple<Ts>> = []\n",
+        "    return 1\n",
+        "}\n",
+        "instantiate body_app<f64>\n",
+        "instantiate body_ctor<f64>\n",
+        "instantiate body_inferred<f64>\n",
+        "instantiate hold_pack<i64, f64>\n",
+        "instantiate hold_pack<f64, i64>\n",
+        "instantiate body_app<i64>\n",
+        "instantiate body_ctor<i64>\n",
+        "instantiate body_inferred<i64>\n",
+        "instantiate hold_pack<i64, str>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:16 type/key.unstable TYPE-1",
+            "m.hgl:8:21 type/key.unstable TYPE-1",
+            "m.hgl:11:15 type/key.unstable TYPE-1",
+            "m.hgl:31:13 type/key.unstable TYPE-1",
+            "m.hgl:32:13 type/key.unstable TYPE-1",
+            "m.hgl:33:13 type/key.unstable TYPE-1",
+            "m.hgl:34:13 type/key.unstable TYPE-1",
+            "m.hgl:35:13 type/key.unstable TYPE-1",
+        ]
+    );
+    let messages: Vec<&str> = checked
+        .findings
+        .as_slice()
+        .iter()
+        .map(|d| d.message.as_str())
+        .collect();
+    assert!(
+        messages.iter().any(|msg| msg.contains("tuple<i64, f64>")),
+        "expected `tuple<i64, f64>` in diagnostics: {messages:?}"
+    );
+    assert!(
+        messages.iter().any(|msg| msg.contains("tuple<f64, i64>")),
+        "expected `tuple<f64, i64>` in diagnostics: {messages:?}"
+    );
+}

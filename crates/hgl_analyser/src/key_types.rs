@@ -419,55 +419,6 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
                 pending.push(fault.report(written.at, &format!("`{}`", written.ty), None));
             }
         }
-        for check in &module.instantiation_checks {
-            if rejected.iter().any(|at| {
-                at.file == check.at.file
-                    && check.at.span.start <= at.span.start
-                    && at.span.end <= check.at.span.end
-            }) {
-                continue;
-            }
-            if let Some(Detail::Callable(signature)) = program
-                .modules
-                .get(check.callee.0)
-                .and_then(|unit| unit.details.get(check.callee.1))
-            {
-                let own: Vec<Location> = signature.generics.iter().map(|g| g.at).collect();
-                let callee = &program.modules[check.callee.0].declarations[check.callee.1];
-                let mut report = Diagnostics::new();
-                call_keys(
-                    program,
-                    (check.at, &callee.name),
-                    signature,
-                    (&own, &check.arguments, &[]),
-                    &mut report,
-                );
-                if let Some(first) = report.as_slice().first() {
-                    pending.push(first.clone());
-                    continue;
-                }
-                let map: Vec<(Location, &Argument)> =
-                    own.iter().copied().zip(&check.arguments).collect();
-                for input in declaration_key_inputs(program, check.callee) {
-                    let projected = substitute_within(&input.ty, &map);
-                    if holds_or_report(program, &projected, check.at, diagnostics) {
-                        pending.push(error(
-                            Category::Type,
-                            codes::KEY_UNSTABLE,
-                            check.at,
-                            format!(
-                                "`instantiate {}` makes `{}` unstable: {}",
-                                callee.name,
-                                if input.dict { "dict" } else { "set" },
-                                key_message(&projected, input.dict)
-                            ),
-                            "TYPE-1",
-                        ));
-                        break;
-                    }
-                }
-            }
-        }
         pending.sort_by_key(|report| {
             (
                 files.get(&report.primary.file).copied(),
@@ -481,17 +432,99 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
     }
 }
 
+/// Checks explicit `instantiate` requests once `values` has populated function
+/// bodies and inferred key expressions (TYPE-1).
+pub(crate) fn check_instantiations(program: &Program, diagnostics: &mut Diagnostics) {
+    for module in &program.modules {
+        for check in &module.instantiation_checks {
+            if diagnostics.as_slice().iter().any(|existing| {
+                existing.code == hgl_diagnostics::Code::Catalogued(codes::KEY_UNSTABLE)
+                    && existing.primary.file == check.at.file
+                    && check.at.span.start <= existing.primary.span.start
+                    && existing.primary.span.end <= check.at.span.end
+            }) {
+                continue;
+            }
+            let Some(Detail::Callable(signature)) = program
+                .modules
+                .get(check.callee.0)
+                .and_then(|unit| unit.details.get(check.callee.1))
+            else {
+                continue;
+            };
+            let callee = &program.modules[check.callee.0].declarations[check.callee.1];
+            let fixed_count = signature
+                .generics
+                .iter()
+                .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+                .unwrap_or(signature.generics.len());
+            let fixed_own: Vec<Location> = signature.generics[..fixed_count]
+                .iter()
+                .map(|generic| generic.at)
+                .collect();
+            let fixed_args = &check.arguments[..fixed_count.min(check.arguments.len())];
+            let (map, type_packs) = split_generic_arguments(&signature.generics, &check.arguments);
+            let mut report = Diagnostics::new();
+            call_keys(
+                program,
+                (check.at, &callee.name),
+                signature,
+                (&fixed_own, fixed_args, &type_packs),
+                &mut report,
+            );
+            if let Some(first) = report.as_slice().first() {
+                if !diagnostics.as_slice().contains(first) {
+                    diagnostics.emit(first.clone());
+                }
+                continue;
+            }
+            let packs = PackTypes::new(&signature.generics, &type_packs);
+            let mut body_reports = Diagnostics::new();
+            instance_key_types(
+                program,
+                check.callee,
+                |ty| packs.project(ty, &map).ok(),
+                true,
+                &mut body_reports,
+            );
+            for mut body_report in body_reports.as_slice().iter().cloned() {
+                if body_report.primary != check.at {
+                    let body_at = body_report.primary;
+                    body_report.primary = check.at;
+                    if !body_report
+                        .related
+                        .iter()
+                        .any(|label| label.location == body_at)
+                    {
+                        body_report =
+                            body_report.with_related(body_at, "the instance's body rejects here");
+                    }
+                }
+                if !diagnostics.as_slice().iter().any(|existing| {
+                    existing.code == body_report.code && existing.primary == check.at
+                }) {
+                    diagnostics.emit(body_report);
+                }
+            }
+        }
+    }
+}
+
 /// Checks a generic struct construction whose type arguments were inferred
-/// (such as `Keyed(keys: [1.0])`).
+/// (such as `Keyed(keys: [1.0])`). Returns `true` when the constructed type
+/// still mentions a generic parameter or pack member and must be rechecked per
+/// instance.
 pub(crate) fn check_struct_application(
     program: &Program,
     ty: &Type,
     at: Location,
     diagnostics: &mut Diagnostics,
-) {
+) -> bool {
     if let Some(fault) = struct_key_fault(program, ty, &[], 0, &mut Vec::new()) {
         diagnostics.emit(fault.report(at, &format!("`{ty}`"), None));
+        return false;
     }
+    names_a_parameter(ty)
 }
 
 /// Checks an unannotated `{...}` set or `{k: v}` dictionary expression whose
@@ -572,18 +605,10 @@ pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
             if program
                 .inferred_key_exprs
                 .contains_key(&(module, declaration))
-                || declaration_key_inputs(program, (module, declaration)).any(|input| {
-                    input.ty.any_part(
-                        &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
-                        &|_| false,
-                    )
-                })
-                || declaration_struct_applications(program, (module, declaration)).any(|written| {
-                    written.ty.any_part(
-                        &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
-                        &|_| false,
-                    )
-                })
+                || declaration_key_inputs(program, (module, declaration))
+                    .any(|input| names_a_parameter(&input.ty))
+                || declaration_struct_applications(program, (module, declaration))
+                    .any(|written| names_a_parameter(&written.ty))
             {
                 declarations.push((module, declaration));
             }
@@ -649,7 +674,7 @@ pub(crate) fn instance_key_types(
         if !check_signature && !in_body(written.at) {
             continue;
         }
-        if rejected.contains(&written.at) {
+        if rejected.contains(&written.at) || !names_a_parameter(&written.ty) {
             continue;
         }
         if let Some(projected) = project(&written.ty)
@@ -669,14 +694,35 @@ pub(crate) fn instance_key_types(
                 return;
             }
             if let Some(projected) = project(&expression.ty) {
-                let (key, dict) = match &projected {
-                    Type::Set(element) => (element.as_ref(), false),
-                    Type::Dict { key, .. } => (key.as_ref(), true),
-                    _ => return,
-                };
-                if holds_or_report(program, key, expression.at, diagnostics) {
-                    rejected.push(expression.at);
-                    diagnostics.emit(key_diagnostic(expression.at, key, dict));
+                match &projected {
+                    Type::Set(element) => {
+                        if holds_or_report(program, element, expression.at, diagnostics) {
+                            rejected.push(expression.at);
+                            diagnostics.emit(key_diagnostic(expression.at, element, false));
+                        }
+                    }
+                    Type::Dict { key, .. } => {
+                        if holds_or_report(program, key, expression.at, diagnostics) {
+                            rejected.push(expression.at);
+                            diagnostics.emit(key_diagnostic(expression.at, key, true));
+                        }
+                    }
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    } => {
+                        if let Some(fault) =
+                            struct_key_fault(program, &projected, &[], 0, &mut Vec::new())
+                        {
+                            rejected.push(expression.at);
+                            diagnostics.emit(fault.report(
+                                expression.at,
+                                &format!("`{projected}`"),
+                                None,
+                            ));
+                        }
+                    }
+                    _ => {}
                 }
             }
         });
@@ -825,6 +871,39 @@ fn depends_on_own(ty: &Type, own: &[Location]) -> bool {
         || ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
 }
 
+fn split_generic_arguments<'a>(
+    generics: &'a [crate::types::GenericParameter],
+    arguments: &'a [Argument],
+) -> (
+    Vec<(Location, &'a Argument)>,
+    Vec<crate::hir::TypePackArgument>,
+) {
+    let fixed_count = generics
+        .iter()
+        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        .unwrap_or(generics.len());
+    let map: Vec<(Location, &Argument)> = generics[..fixed_count]
+        .iter()
+        .map(|generic| generic.at)
+        .zip(arguments)
+        .collect();
+    let type_packs = if fixed_count < generics.len() && arguments.len() >= fixed_count {
+        let types: Option<Vec<Type>> = arguments[fixed_count..]
+            .iter()
+            .map(|arg| match arg {
+                Argument::Type(ty) => Some(ty.clone()),
+                _ => None,
+            })
+            .collect();
+        types
+            .map(|types| vec![crate::hir::TypePackArgument::positional(fixed_count, types)])
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    (map, type_packs)
+}
+
 fn struct_key_fault(
     program: &Program,
     application: &Type,
@@ -853,46 +932,7 @@ fn struct_key_fault(
         return None;
     };
     let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
-    let map: Vec<(Location, &Argument)> = own
-        .iter()
-        .copied()
-        .take_while(|at| {
-            read.generics
-                .iter()
-                .find(|g| g.at == *at)
-                .is_some_and(|g| !matches!(g.kind, GenericKind::Pack { .. }))
-        })
-        .zip(arguments)
-        .collect();
-    let pack_slot = read
-        .generics
-        .iter()
-        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
-    let packs_vec = match (pack_slot, read.generics.last()) {
-        (Some(slot), Some(_)) if arguments.len() >= slot => {
-            let types: Option<Vec<Type>> = arguments[slot..]
-                .iter()
-                .map(|arg| match arg {
-                    Argument::Type(ty) => Some(ty.clone()),
-                    _ => None,
-                })
-                .collect();
-            types
-                .map(|types| {
-                    vec![crate::hir::TypePackArgument {
-                        parameter: slot,
-                        types,
-                        keys: Vec::new(),
-                        infer_from_arguments: false,
-                        forwarded_from: None,
-                        tuple_sources: Vec::new(),
-                        reflected: None,
-                    }]
-                })
-                .unwrap_or_default()
-        }
-        _ => Vec::new(),
-    };
+    let (map, packs_vec) = split_generic_arguments(&read.generics, arguments);
     let packs = PackTypes::new(&read.generics, &packs_vec);
     read.members.iter().find_map(|member| {
         let mut path = path.to_vec();
