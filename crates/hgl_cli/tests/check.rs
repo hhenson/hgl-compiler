@@ -573,6 +573,71 @@ fn json_rejects_a_runtime_local_as_a_duration_windows_minimum() {
     );
 }
 
+/// TYPE-11: "Its maximum and minimum have one constant kind: tick count
+/// or duration." A local annotation's size read as a live `str`
+/// connection is neither, so the check rejects it
+/// (`rolling_window.size_kind`) at that operand, as the maximum and as
+/// the minimum. The pinned issue's tick-count and duration constant
+/// controls still check cleanly.
+#[test]
+fn json_rejects_a_live_str_connection_as_a_window_size() {
+    let root = scratch("json-window-live-str");
+    let file = write(
+        &root,
+        "live_str.hgl",
+        concat!(
+            "module audit.window_kind\n",
+            "fn live_max(width: str) -> i64 {\n",
+            "    let local = width\n",
+            "    var w: rolling_window<i64, local>\n",
+            "    return 0\n",
+            "}\n",
+            "fn live_min(width: str) -> i64 {\n",
+            "    let local = width\n",
+            "    var w: rolling_window<i64, 3, local>\n",
+            "    return 0\n",
+            "}\n",
+        ),
+    );
+    let (status, report) = json_check(&[&file]);
+    assert_eq!(status, Some(1));
+    let items = report["diagnostics"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{report}");
+    for (item, primary) in items.iter().zip([
+        place(&file, (3, 31), (3, 36)),
+        place(&file, (8, 34), (8, 39)),
+    ]) {
+        assert_eq!(item["severity"], "error");
+        assert_eq!(item["category"], "type");
+        assert_eq!(item["code"], "rolling_window.size_kind");
+        assert_eq!(item["rule"], "TYPE-11");
+        assert_eq!(item["primary"], primary);
+        assert_eq!(
+            item["message"],
+            "a window's size is a tick count or a duration, and this is a string"
+        );
+    }
+
+    let control = write(
+        &root,
+        "control.hgl",
+        concat!(
+            "module audit.window_kind_control\n",
+            "fn tick_control(width: i64) -> i64 {\n",
+            "    var w: rolling_window<i64, 3, 1>\n",
+            "    return 0\n",
+            "}\n",
+            "fn duration_control(width: i64) -> i64 {\n",
+            "    var w: rolling_window<i64, 3us, 1us>\n",
+            "    return 0\n",
+            "}\n",
+        ),
+    );
+    let (status, report) = json_check(&[&control]);
+    assert_eq!(status, Some(0), "{report}");
+    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 0);
+}
+
 /// Runs `hgl check --json` on `roots`, and gives its exit status and
 /// the report it wrote. It writes nothing else: standard error is empty.
 fn json_check(roots: &[&str]) -> (Option<i32>, serde_json::Value) {
