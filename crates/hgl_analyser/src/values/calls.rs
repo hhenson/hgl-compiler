@@ -18,7 +18,7 @@ use super::constants::generic_default;
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::evals::{trace_input_type, trace_pack_type};
 use super::expressions::{ExpressionFit, has_ordered_block};
-use super::fit::{not_null, open, whole};
+use super::fit::{display_sized_type, not_null, open, unsized_at_sized_pattern, whole};
 use super::forwarded_packs::spread_operands;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, bare_parameter, infer, infer_from_place, mentions,
@@ -1859,6 +1859,44 @@ impl<'a> Typer<'a> {
             },
         );
         self.generic_values(name, callee, generics, (&values, &defaulted), &mut found);
+
+        if !faulty && self.diagnostics.len() == reported && !unknown {
+            let resolved_map: Vec<(Location, &Argument)> = generics
+                .iter()
+                .zip(&found)
+                .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
+                .collect();
+            for argument in &arguments {
+                let Some(index) = argument.parameter else {
+                    continue;
+                };
+                if open(&argument.value.ty) {
+                    continue;
+                }
+                let pattern = &patterns[index];
+                let actual = self.inferred_from(listed, &argument.value, Takes::Parameters);
+                let actual =
+                    self.inference_input(pattern, &actual, generics, &found, result_fallback);
+                if unsized_at_sized_pattern(pattern, actual) {
+                    let shown_actual = display_sized_type(actual);
+                    let expected = crate::declared::substitute_within(pattern, &resolved_map);
+                    let shown_expected = display_sized_type(&expected);
+                    self.diagnostics.emit(
+                        error(
+                            Category::Type,
+                            codes::TYPE_MISMATCH,
+                            argument.value.at,
+                            format!(
+                                "this is `{shown_actual}`, and the parameter `{}` is `{shown_expected}`",
+                                signature.parameters[index].name
+                            ),
+                            "TYPE-10",
+                        )
+                        .with_note("a sized list pattern does not admit an unsized list"),
+                    );
+                }
+            }
+        }
 
         // GEN-8: "A call rejects when it leaves a generic parameter
         // unresolved." Not where something else was reported, or an
