@@ -368,16 +368,18 @@ impl fn duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
 fn mutual_widened() -> i64 => duo(id_f, a: ["x": 3], b: ["y": 4])
 "#;
     assert_eq!(codes(mutual), Vec::<String>::new(), "{mutual}");
+    // EXPR-9 makes each `["x": 1]` a dictionary and a list of pairs, so the
+    // exact search branches and the last conjunct rules out every branch.
+    // That condition failure is no type misfit: the candidate's exact
+    // reading must still keep the literals from widening into candidate 2.
     let declarations = r#"module m
-const anchor: str = "a"
 fn id_i(a: i64, b: i64) -> i64 => a
 operator branch_gen5<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
 impl fn branch_gen5<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
-    requires each k in arg_keys(As) { As[k] in {list<i64>, dict<str, i64>} }
-          && each k in arg_keys(As) { As[k] in {As[anchor]} }
-          && any k in arg_keys(As) { As[k] == list<i64> } => 1
+    requires each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>>} }
+          && any k in arg_keys(As) { As[k] == list<f64> } => 1
 impl fn branch_gen5<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
-    requires each k in arg_keys(As) { As[k] in {list<f64>, dict<str, f64>} } => 2
+    requires each k in arg_keys(As) { As[k] in {dict<str, f64>} } => 2
 "#;
     for call in [
         "fn cross_branch() -> i64 => branch_gen5(id_i, a: [\"x\": 1], b: [\"y\": 2])\n",
@@ -393,11 +395,15 @@ impl fn branch_gen5<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -
 
     // A known empty choice is already a misfit. Do not let an earlier
     // literal's failed partial condition hide it in one argument order.
+    // EXPR-9 makes `["x": 1]` a dictionary and a list of pairs, so `a` has
+    // two readings. Without the known-empty return the search branches on
+    // `a` first, and a failed partial condition hides that `b` fits no
+    // admitted type.
     let declarations = r#"module m
 fn id_i(a: i64, b: i64) -> i64 => a
 operator known_empty<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
 impl fn known_empty<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
-    requires each k in arg_keys(As) { As[k] in {list<i64>, dict<str, i64>} }
+    requires each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>>} }
           && any k in arg_keys(Ps) { Ps[k] == str } => 1
 impl fn known_empty<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
     requires each k in arg_keys(As) { As[k] in {dict<str, f64>, f64} } => 2
