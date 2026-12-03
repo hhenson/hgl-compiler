@@ -820,6 +820,7 @@ impl<'a> Typer<'a> {
             written: result_written,
             callback: None,
         };
+        let past_requiring = self.past_requiring;
         let ((mut selected, untold), function_errors) = self.admitted_with_function_errors(
             operator,
             &candidates,
@@ -851,6 +852,11 @@ impl<'a> Typer<'a> {
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
             Settled::Elsewhere if untold => {
+                // GEN-13: a requirement tested past [`REQUIRING`] is why.
+                if self.report_past_requiring(past_requiring, Location::new(self.file, name.span()))
+                {
+                    return (self.unselected(given, Form::Named), Type::Unknown);
+                }
                 // GEN-18: a formal function's unknown law is not a
                 // guarantee, even in a body with no type parameters.
                 let formal_law = given.iter().any(|argument| matches!(&argument.value.kind,
