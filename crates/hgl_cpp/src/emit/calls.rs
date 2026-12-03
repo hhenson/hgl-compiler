@@ -29,7 +29,7 @@
 //! The declared result type preserves ordinary checked-division data
 //! and IEEE values (NUM-10, ERR-11). The conversion's result and
 //! template arguments keep its selected policy (OPS-7, OPS-8).
-//! Duration arithmetic (OPS-10) and tenor arithmetic, comparison,
+//! Duration arithmetic (OPS-10, OPS-13) and tenor arithmetic, comparison,
 //! movement primitives and text (TEN-1, TEN-2, TEN-3, TEN-4, TEN-9)
 //! use the selected binding in the same way.
 //! Core's `write` uses the ordinary native function binding, with its

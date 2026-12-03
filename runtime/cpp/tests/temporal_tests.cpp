@@ -152,6 +152,23 @@ TEST_CASE("two durations divided (OPS-1, NUM-12)") {
           "numeric.division_by_zero");
     CHECK(code_raised([] { (void)hglrt::floordiv__duration_duration(duration{least}, -1us); }) ==
           "numeric.out_of_range");
+    // OPS-13: `%` is the floor remainder, with the divisor's sign.
+    CHECK(hglrt::mod__duration_duration(7min, 3min) == 1min);
+    CHECK(hglrt::mod__duration_duration(-7min, 3min) == 2min);
+    CHECK(hglrt::mod__duration_duration(7min, -3min) == -2min);
+    CHECK(hglrt::mod__duration_duration(-7min, -3min) == -1min);
+    CHECK(hglrt::mod__duration_duration(6min, -3min) == 0s);
+    CHECK(hglrt::mod__duration_duration(0s, 3min) == 0s);
+    CHECK(hglrt::mod__duration_duration(90s, 1min) == 30s);
+    CHECK(hglrt::mod__duration_duration(duration{least}, -1us) == 0us);
+    CHECK(hglrt::mod__duration_duration(duration{least}, 1us) == 0us);
+    CHECK(hglrt::mod__duration_duration(duration{least}, 3us) == 1us);
+    CHECK(hglrt::mod__duration_duration(duration{least}, -3us) == -2us);
+    CHECK(code_raised([] { (void)hglrt::mod__duration_duration(5min, 0s); }) ==
+          "numeric.division_by_zero");
+    CHECK(hglrt::mod__duration_duration<ZeroPolicy::error>(-7min, 3min).value() == 2min);
+    CHECK(hglrt::mod__duration_duration<ZeroPolicy::error>(5min, 0s).error().code ==
+          "numeric.division_by_zero");
 }
 
 TEST_CASE("an instant moved by a duration stays in the years 1 to 9999 (OPS-10)") {
