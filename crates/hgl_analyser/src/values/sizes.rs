@@ -46,7 +46,7 @@ impl Typer<'_> {
                 }
             }
             SyntaxKind::InstantiateDecl => {
-                self.check_type_size_expressions(&syntax, true);
+                self.check_size_expressions(&syntax, true, true);
             }
             SyntaxKind::StructDecl => {
                 for part in syntax.children() {
@@ -89,6 +89,11 @@ impl Typer<'_> {
                         SyntaxKind::ReturnType | SyntaxKind::RequiresClause => {
                             self.check_type_size_expressions(&part, true);
                         }
+                        SyntaxKind::OperatorProperties => {
+                            for domain in part.children().filter(is_header_type) {
+                                self.check_type_size_expressions(&domain, true);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -113,9 +118,18 @@ impl Typer<'_> {
     /// Walks `root` for `rolling_window` and `list` size expressions that need
     /// expression/operator checking and feeds resolved types into TYPE-10/TYPE-11.
     pub(super) fn check_type_size_expressions(&mut self, root: &SyntaxNode, in_header: bool) {
+        self.check_size_expressions(root, in_header, false);
+    }
+
+    fn check_size_expressions(
+        &mut self,
+        root: &SyntaxNode,
+        in_header: bool,
+        visit_type_queries: bool,
+    ) {
         let mut nodes = vec![root.clone()];
         while let Some(node) = nodes.pop() {
-            if node.kind() == SyntaxKind::TypeOfExpr {
+            if !visit_type_queries && node.kind() == SyntaxKind::TypeOfExpr {
                 continue;
             }
             match node.kind() {

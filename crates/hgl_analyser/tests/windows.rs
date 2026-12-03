@@ -333,12 +333,17 @@ fn resolved_size_operator_results_and_callback_and_local_calls_are_checked() {
     );
 
     // User-defined `add_(date, tenor) -> i64` resolves `@2026-01-31 + 1M`
-    // in the expected count context for expressions and `list` sizes, while
+    // in the expected count context for expressions and `list` sizes, including
+    // standalone `type(...)` queries and operator property domains, while
     // unoverloaded subtraction retains Core's `date` result (`list.size`).
     let date_to_count = module(concat!(
         "impl const fn add_(lhs: date, rhs: tenor) -> i64 => 3\n",
-        "const fn pick<T>() -> i64 => 0\n",
+        "const fn pick<T>() -> i64 => 3\n",
+        "const fn tagged<const K: Type>() -> i64 => 3\n",
         "instantiate pick<list<i64, @2026-01-31 + 1M>>\n",
+        "instantiate tagged<type(pick<list<i64, @2026-01-31 + 1M>>())>\n",
+        "operator picker<T>(lhs: T, rhs: T) -> T\n",
+        "    properties<list<i64, @2026-01-31 + 1M>> { associative }\n",
         "fn count_expr() -> i64 => @2026-01-31 + 1M\n",
         "fn count_param(xs: list<i64, @2026-01-31 + 1M>) -> i64 => 0\n",
         "fn count_local() -> i64 {\n",
@@ -349,32 +354,52 @@ fn resolved_size_operator_results_and_callback_and_local_calls_are_checked() {
     ));
     assert_eq!(
         date_to_count.summary(),
-        ["m.hgl:11:29 type/list.size TYPE-10"],
+        ["m.hgl:15:29 type/list.size TYPE-10"],
         "{}",
         date_to_count.report
     );
 }
 
-/// GEN-8, TYPE-11, and OPS-1: standalone `instantiate` declarations check
-/// size expressions inside their written type arguments just like calls do.
+/// GEN-8, GEN-9, TYPE-10, TYPE-11, and OPS-1: standalone `instantiate`
+/// declarations (including `type(...)` query operands without executing them)
+/// and operator property domains check size expressions just like calls and
+/// direct parameter annotations do.
 #[test]
-fn standalone_instantiate_checks_window_and_list_size_expressions() {
+fn standalone_instantiate_and_property_domains_check_size_expressions() {
     let checked = module(concat!(
-        "const fn pick<T>() -> i64 => 0\n",
+        "const fn pick<T>() -> i64 => 3\n",
+        "const fn tagged<const K: Type>() -> i64 => 3\n",
         "operator op<T>(x: T) -> i64\n",
         "struct Wrap<T> { value: T }\n",
         "instantiate pick<rolling_window<i64, 3us, 6us // 2>>\n",
         "instantiate pick<list<i64, 6us // 2>>\n",
         "instantiate op<Wrap<rolling_window<i64, 3us, 6us // 2>>>\n",
         "fn via_call() -> i64 => pick<rolling_window<i64, 3us, 6us // 2>>()\n",
+        "instantiate tagged<type(pick<list<i64, @2026-01-31 + 1M>>())>\n",
+        "instantiate tagged<type(pick<list<i64, 6us // 2>>())>\n",
+        "instantiate tagged<type(pick<list<i64, 3>>())>\n",
+        "operator prop_date<T>(lhs: T, rhs: T) -> T\n",
+        "    properties<list<i64, @2026-01-31 + 1M>> { associative }\n",
+        "operator prop_div<T>(lhs: T, rhs: T) -> T\n",
+        "    properties<list<i64, 6us // 2>> { associative }\n",
+        "operator prop_win<T>(lhs: T, rhs: T) -> T\n",
+        "    properties<rolling_window<i64, 3us, 6us // 2>> { associative }\n",
+        "operator prop_lit<T>(lhs: T, rhs: T) -> T\n",
+        "    properties<list<i64, 3>> { associative }\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:5:47 operator/operator.no_candidate OPS-1",
-            "m.hgl:6:32 operator/operator.no_candidate OPS-1",
-            "m.hgl:7:50 operator/operator.no_candidate OPS-1",
-            "m.hgl:8:59 operator/operator.no_candidate OPS-1",
+            "m.hgl:6:47 operator/operator.no_candidate OPS-1",
+            "m.hgl:7:32 operator/operator.no_candidate OPS-1",
+            "m.hgl:8:50 operator/operator.no_candidate OPS-1",
+            "m.hgl:9:59 operator/operator.no_candidate OPS-1",
+            "m.hgl:10:40 type/list.size TYPE-10",
+            "m.hgl:11:44 operator/operator.no_candidate OPS-1",
+            "m.hgl:14:26 type/list.size TYPE-10",
+            "m.hgl:16:30 operator/operator.no_candidate OPS-1",
+            "m.hgl:18:16 type/type.not_ordinary GEN-9",
+            "m.hgl:18:45 operator/operator.no_candidate OPS-1",
         ],
         "{}",
         checked.report
