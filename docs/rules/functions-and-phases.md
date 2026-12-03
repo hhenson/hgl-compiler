@@ -233,6 +233,7 @@ transpiler: partial
   tuple position path. Nodes with a scheduler or an alarm can make these designations.
   An assignment to the whole `out` designates as a return does. An assignment to a part of
   `out` rejects during analysis.
+- Left: C++ declines a child below a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, with `target.unsupported`.
 
 ## FN-17
 
