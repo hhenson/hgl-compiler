@@ -9,7 +9,9 @@ mod common;
 
 use common::{Checked, body, check, locals, module};
 use hgl_analyser::Detail;
-use hgl_analyser::hir::{Answer, Body, Callee, Expr, ExprKind, Stmt, ValueCategory};
+use hgl_analyser::hir::{
+    Answer, BinaryOperator, Body, Callee, Expr, ExprKind, Stmt, ValueCategory,
+};
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -1660,6 +1662,30 @@ fn callees(checked: &Checked, name: &str) -> Vec<String> {
     found
 }
 
+/// The source of each candidate of this module selected in `name`.
+fn selected_sources(checked: &Checked, name: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    hgl_analyser::hir::walk_statements(&body(checked, name).statements, &mut |value| {
+        let ExprKind::Call {
+            callee:
+                Callee::Candidate {
+                    module,
+                    declaration,
+                    ..
+                },
+            ..
+        } = &value.kind
+        else {
+            return;
+        };
+        let declared = &checked.program.modules[*module].declarations[*declaration];
+        if checked.sources.file(declared.at.file).name() == "m.hgl" {
+            found.push(declared.syntax.text().to_string());
+        }
+    });
+    found
+}
+
 /// GEN-7: "A generic body is checked under its stated requirements".
 /// GEN-16: "a named operator requirement tests callability with the
 /// supplied types. A result arrow constrains that operator's result
@@ -1791,9 +1817,10 @@ fn a_requirement_is_the_call_it_names_and_no_other() {
         "const fn plus<T>(a: T, b: T) -> T => a + b\n",
         "const fn less<T>(a: T, b: T) -> bool => a < b\n",
         "const fn minus<T>(a: T) -> T => -a\n",
-        // OPS-2: \"`==` and `!=` compare two values of one type\": core's
-        // candidate takes any, and so a generic parameter.
-        "const fn same<T>(a: T, b: T) -> bool => a == b\n",
+        // OPS-2 gives equality two values of one type. Under OPS-12 its
+        // guarded native fallback and `compare_` default do not each take
+        // every `T`, so GEN-7 admits this body only with `eq_` stated.
+        "const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -2081,11 +2108,12 @@ fn a_requirement_is_met_by_the_callers_own() {
         "impl const fn total<T>(a: T, b: T) -> T requires add_(T, T) -> T => add_(a, b)\n",
         "const fn stated<T>(a: T) -> T requires add_(T, T) -> T => total(a, a)\n",
         "const fn unstated<T>(a: T) -> T => total(a, a)\n",
-        // A requirement nothing states is still met by a candidate that
-        // takes any one type: core's `eq_<T>`.
+        // OPS-12 splits equality between complementary `compare_`
+        // conditions, so the caller states `eq_` itself (GEN-7).
         "operator alike<T>(a: T, b: T) -> bool\n",
         "impl const fn alike<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
-        "const fn compared<T>(a: T, b: T) -> bool => alike(a, b)\n",
+        "const fn compared<T>(a: T, b: T) -> bool\n",
+        "    requires eq_(T, T) -> bool => alike(a, b)\n",
         // Two candidates told apart by a requirement and its negation.
         "operator describe<T>(a: T) -> str\n",
         "impl const fn describe<T>(a: T) -> str requires add_(T, T) -> T => \"added\"\n",
@@ -2297,6 +2325,356 @@ fn a_call_records_what_answers_each_requirement() {
     );
     assert_eq!(answers(&checked, "uses"), ["neg_(i64), fuse(i64, i64)"]);
     assert_eq!(answers(&checked, "calls"), [""]);
+}
+
+/// GEN-16 and ERR-15: named requirements test the supplied whole types.
+/// A result or nullable payload is not read to prove `compare_`, whether
+/// the type is direct, in a container, or projected by `field_types`.
+#[test]
+fn named_requirements_keep_result_and_nullable_operands_whole() {
+    let checked = module(concat!(
+        "struct Box<T> { value: T }\n",
+        "struct WithRes { value: result<i64, error> }\n",
+        "struct WithNull { value: i64? }\n",
+        "struct WithInt { value: i64 }\n",
+        "operator direct_cmp<T>(a: T, b: T) -> str\n",
+        "impl const fn direct_cmp<T>(a: T, b: T) -> str\n",
+        "    requires compare_(T, T) -> CmpResult => \"positive\"\n",
+        "impl const fn direct_cmp<T>(a: T, b: T) -> str\n",
+        "    requires !compare_(T, T) => \"negative\"\n",
+        "operator box_cmp<T>(a: Box<T>, b: Box<T>) -> str\n",
+        "impl const fn box_cmp<T>(a: Box<T>, b: Box<T>) -> str\n",
+        "    requires compare_(T, T) -> CmpResult => \"positive\"\n",
+        "impl const fn box_cmp<T>(a: Box<T>, b: Box<T>) -> str\n",
+        "    requires !compare_(T, T) => \"negative\"\n",
+        "operator fields_cmp<S>(a: S, b: S) -> str\n",
+        "impl const fn fields_cmp<S>(a: S, b: S) -> str\n",
+        "    requires S in struct && each F in field_types(S) {\n",
+        "        compare_(F, F) -> CmpResult\n",
+        "    } => \"positive\"\n",
+        "impl const fn fields_cmp<S>(a: S, b: S) -> str\n",
+        "    requires S in struct && each F in field_types(S) {\n",
+        "        !compare_(F, F) -> CmpResult\n",
+        "    } => \"negative\"\n",
+        "const fn no_compare<T>(a: T, b: T) -> bool requires !compare_(T, T) => true\n",
+        "const fn whole_result(a: result<i64, error>, b: result<i64, error>) {\n",
+        "    let equal = a == b\n",
+        "    let unequal = a != b\n",
+        "}\n",
+        "const fn whole_nullable(a: i64?, b: i64?) {\n",
+        "    let equal = a == b\n",
+        "    let unequal = a != b\n",
+        "}\n",
+        "const fn direct_result(a: result<i64, error>, b: result<i64, error>) -> str => direct_cmp(a, b)\n",
+        "const fn direct_nullable(a: i64?, b: i64?) -> str => direct_cmp(a, b)\n",
+        "const fn direct_integer(a: i64, b: i64) -> str => direct_cmp(a, b)\n",
+        "const fn box_result(a: result<i64, error>, b: result<i64, error>) -> str =>\n",
+        "    box_cmp(Box(value: a), Box(value: b))\n",
+        "const fn box_nullable(a: i64?, b: i64?) -> str =>\n",
+        "    box_cmp(Box(value: a), Box(value: b))\n",
+        "const fn box_integer(a: i64, b: i64) -> str =>\n",
+        "    box_cmp(Box(value: a), Box(value: b))\n",
+        "const fn fields_result(a: result<i64, error>, b: result<i64, error>) -> str =>\n",
+        "    fields_cmp(WithRes(value: a), WithRes(value: b))\n",
+        "const fn fields_nullable(a: i64?, b: i64?) -> str =>\n",
+        "    fields_cmp(WithNull(value: a), WithNull(value: b))\n",
+        "const fn fields_integer(a: i64, b: i64) -> str =>\n",
+        "    fields_cmp(WithInt(value: a), WithInt(value: b))\n",
+        "const fn function_result(a: result<i64, error>, b: result<i64, error>) -> bool =>\n",
+        "    no_compare(a, b)\n",
+        "const fn function_nullable(a: i64?, b: i64?) -> bool => no_compare(a, b)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for name in [
+        "direct_result",
+        "direct_nullable",
+        "box_result",
+        "box_nullable",
+        "fields_result",
+        "fields_nullable",
+    ] {
+        let selected = selected_sources(&checked, name);
+        assert_eq!(selected.len(), 1, "{name}");
+        assert!(selected[0].contains("\"negative\""), "{name}");
+    }
+    for name in ["direct_integer", "box_integer", "fields_integer"] {
+        let selected = selected_sources(&checked, name);
+        assert_eq!(selected.len(), 1, "{name}");
+        assert!(selected[0].contains("\"positive\""), "{name}");
+    }
+}
+
+/// A positive requirement of a generic function is unanswered for whole
+/// result and nullable operands; its answer must not select a payload call.
+#[test]
+fn a_function_comparison_requirement_does_not_read_operands() {
+    let checked = module(concat!(
+        "const fn has_compare<T>(a: T, b: T) -> bool\n",
+        "    requires compare_(T, T) -> CmpResult => true\n",
+        "const fn bad_result(a: result<i64, error>, b: result<i64, error>) -> bool =>\n",
+        "    has_compare(a, b)\n",
+        "const fn bad_nullable(a: i64?, b: i64?) -> bool => has_compare(a, b)\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        ["constraint/requires.unmet", "constraint/requires.unmet"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(answers(&checked, "bad_result"), ["unread"]);
+    assert_eq!(answers(&checked, "bad_nullable"), ["unread"]);
+}
+
+/// OPS-12 and GEN-7: a stated `compare_` supplies the Boolean comparison
+/// defaults. Its result arrow also answers an unarrowed callability query,
+/// including under the negation of the guarded native fallback (GEN-16).
+#[test]
+fn a_stated_comparison_requirement_admits_boolean_comparisons() {
+    let checked = module(concat!(
+        "const fn core_eq<T>(a: T, b: T) -> bool\n",
+        "    requires compare_(T, T) -> CmpResult => a == b\n",
+        "const fn core_ne<T>(a: T, b: T) -> bool\n",
+        "    requires compare_(T, T) -> CmpResult => a != b\n",
+        "const fn core_eq_no_arrow<T>(a: T, b: T) -> bool\n",
+        "    requires compare_(T, T) => a == b\n",
+        "operator my_cmp<L, R>(left: L, right: R) -> CmpResult\n",
+        "operator my_eq<T>(a: T, b: T) -> str\n",
+        "impl const fn my_eq<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => \"positive\"\n",
+        "impl const fn my_eq<T>(a: T, b: T) -> str\n",
+        "    requires !my_cmp(T, T) => \"negative\"\n",
+        "operator my_ne<T>(a: T, b: T) -> str\n",
+        "impl const fn my_ne<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => \"positive\"\n",
+        "operator my_lt<T>(a: T, b: T) -> str\n",
+        "impl const fn my_lt<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => \"positive\"\n",
+        "operator my_le<T>(a: T, b: T) -> str\n",
+        "impl const fn my_le<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => \"positive\"\n",
+        "operator my_gt<T>(a: T, b: T) -> str\n",
+        "impl const fn my_gt<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => \"positive\"\n",
+        "operator my_ge<T>(a: T, b: T) -> str\n",
+        "impl const fn my_ge<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => \"positive\"\n",
+        "const fn use_my_eq<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => my_eq(a, b)\n",
+        "const fn use_my_ne<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => my_ne(a, b)\n",
+        "const fn use_my_lt<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => my_lt(a, b)\n",
+        "const fn use_my_le<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => my_le(a, b)\n",
+        "const fn use_my_gt<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => my_gt(a, b)\n",
+        "const fn use_my_ge<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => my_ge(a, b)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-7 and GEN-16: an unarrowed stated requirement does not supply an
+/// arbitrary result. A fixed public result such as `compare_`'s is safe;
+/// open-result `convert`, `measure` and a bogus `compare_` arrow reject.
+#[test]
+fn an_unarrowed_requirement_does_not_supply_an_arbitrary_result() {
+    let cases = [
+        concat!(
+            "struct OnlyInt { v: i64 }\n",
+            "impl const fn convert(value: OnlyInt) -> i64 => value.v\n",
+            "const fn to_str<T>(x: T) -> str requires convert(T) -> str => convert<str>(x)\n",
+            "const fn bad_convert<T>(x: T) -> str requires convert(T) => to_str(x)\n",
+            "const fn boom_convert(x: OnlyInt) -> str => bad_convert(x)\n",
+        ),
+        concat!(
+            "operator measure<T, R>(x: T) -> R\n",
+            "impl const fn measure(x: i64) -> str => \"ok\"\n",
+            "const fn needs_i64<T>(x: T) -> i64 requires measure(T) -> i64 => measure(x)\n",
+            "const fn bad_caller<T>(x: T) -> i64 requires measure(T) => needs_i64(x)\n",
+            "const fn boom() -> i64 => bad_caller(1)\n",
+        ),
+        concat!(
+            "const fn wants_str_cmp<T>(a: T, b: T) -> bool requires compare_(T, T) -> str => true\n",
+            "const fn calls_bogus<T>(a: T, b: T) -> bool requires compare_(T, T) => wants_str_cmp(a, b)\n",
+            "const fn boom_cmp() -> bool => calls_bogus(1, 2)\n",
+        ),
+        concat!(
+            "struct OnlyInt { v: i64 }\n",
+            "impl const fn convert(value: OnlyInt) -> i64 => value.v\n",
+            "operator show<T>(x: T) -> str\n",
+            "impl const fn show<T>(x: T) -> str requires convert(T) -> str => convert<str>(x)\n",
+            "const fn bad_show<T>(x: T) -> str requires convert(T) => show(x)\n",
+            "const fn boom_show(x: OnlyInt) -> str => bad_show(x)\n",
+        ),
+        concat!(
+            "abstract struct Shape { id: i64 }\n",
+            "struct Circle : Shape { r: i64 }\n",
+            "struct Square : Shape { s: i64 }\n",
+            "operator join_shape<T>(a: T, b: T) -> T\n",
+            "impl const fn join_shape(a: Shape, b: Shape) -> Shape => a\n",
+            "const fn needs_circle<A, B>(a: A, b: B) -> A requires join_shape(A, B) -> A => join_shape(a, b)\n",
+            "const fn caller<A, B>(a: A, b: B) -> A requires join_shape(A, B) => needs_circle(a, b)\n",
+            "const fn boom(c: Circle, s: Square) -> Circle => caller(c, s)\n",
+        ),
+        concat!(
+            "operator join_val<T>(a: T, b: T) -> T\n",
+            "impl const fn join_val(a: i64?, b: i64?) -> i64? => null\n",
+            "const fn needs_A<A, B>(a: A, b: B) -> list<A> requires join_val(A, B) -> A => [join_val(a, b)]\n",
+            "const fn caller<A, B>(a: A, b: B) -> list<A> requires join_val(A, B) => needs_A(a, b)\n",
+            "const fn boom(a: i64, b: i64?) -> list<i64> => caller(a, b)\n",
+        ),
+        concat!(
+            "operator box_unwrap<T>(x: T?) -> list<T>\n",
+            "impl const fn box_unwrap(x: i64?) -> list<i64> => [0]\n",
+            "const fn needs_list<T>(x: T) -> list<T> requires box_unwrap(T) -> list<T> => box_unwrap(x)\n",
+            "const fn bad<T>(x: T) -> list<T> requires box_unwrap(T) => needs_list(x)\n",
+            "const fn boom(x: i64?) -> list<i64?> => bad(x)\n",
+        ),
+    ];
+    for (index, source) in cases.into_iter().enumerate() {
+        let checked = module(source);
+        assert!(checked.rejected, "accepted an arbitrary result:\n{source}");
+        let expected = if index == 3 {
+            "operator/operator.no_candidate"
+        } else {
+            "constraint/requires.unmet"
+        };
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|finding| finding.code == expected),
+            "expected {expected}:\n{}\n{source}",
+            checked.report
+        );
+    }
+}
+
+/// ERR-12, ERR-15 and GEN-16: a required call cannot materialize implicit
+/// reads, so concrete and generic candidates alike take requirement operands
+/// whole. A custom error type also keeps ERR-5's propagation check.
+#[test]
+fn concrete_requirement_probes_do_not_read_operands() {
+    let checked = module(concat!(
+        "struct OnlyInt { v: i64 }\n",
+        "impl const fn convert(value: OnlyInt) -> str => \"int\"\n",
+        "const fn stringify<T>(x: T) -> str requires convert(T) -> str => convert<str>(x)\n",
+        "const fn nullable(x: OnlyInt?) -> str => stringify(x)\n",
+        "const fn fallible(x: result<OnlyInt, error>) -> str => stringify(x)\n",
+        "const fn custom_error(x: result<OnlyInt, str>) -> str => stringify(x)\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "constraint/requires.unmet",
+            "constraint/requires.unmet",
+            "constraint/requires.unmet",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// OPS-12 and GEN-16: concrete and generic `compare_` candidates alike do
+/// not read requirement operands. Whole nullable/result equality still uses
+/// the native structural fallback, including mixed numbers and custom errors.
+#[test]
+fn concrete_comparison_requirements_keep_operands_whole() {
+    let checked = module(concat!(
+        "struct Grade { score: i64 }\n",
+        "impl const fn compare_(lhs: Grade, rhs: Grade) -> CmpResult => CmpResult.equivalent\n",
+        "const fn no_cmp<T>(a: T, b: T) -> bool requires !compare_(T, T) => true\n",
+        "const fn no_cmp_pair<L, R>(a: L, b: R) -> bool requires !compare_(L, R) => true\n",
+        "const fn bytes_whole(a: bytes?, b: bytes?) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn bytes_result_whole(a: result<bytes, error>, b: result<bytes, error>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn tenor_result_whole(a: result<tenor, error>, b: result<tenor, error>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn grade_whole(a: Grade?, b: Grade?) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn grade_result_whole(a: result<Grade, error>, b: result<Grade, error>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn custom_whole(a: result<Grade, str>, b: result<Grade, str>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn numeric_whole(a: i64?, b: f64?) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn numeric_result_whole(a: result<i64, error>, b: result<f64, error>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn no_concrete_compare(\n",
+        "    bytes_result: result<bytes, error>, grade_result: result<Grade, error>,\n",
+        "    octets: bytes?, grade: Grade?, integer: i64?, float: f64?,\n",
+        ") -> bool => no_cmp(octets, octets) && no_cmp(bytes_result, bytes_result)\n",
+        "    && no_cmp(grade, grade) && no_cmp(grade_result, grade_result)\n",
+        "    && no_cmp_pair(integer, float)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let names = [
+        "bytes_whole",
+        "bytes_result_whole",
+        "tenor_result_whole",
+        "grade_whole",
+        "grade_result_whole",
+        "custom_whole",
+        "numeric_whole",
+        "numeric_result_whole",
+    ];
+    for name in names {
+        let mut equality = 0;
+        hgl_analyser::hir::walk_statements(&body(&checked, name).statements, &mut |value| {
+            match &value.kind {
+                ExprKind::Binary {
+                    operator: BinaryOperator::Equal,
+                    ..
+                } => equality += 1,
+                ExprKind::Call {
+                    callee:
+                        Callee::Candidate {
+                            operator,
+                            module,
+                            declaration,
+                            ..
+                        },
+                    ..
+                } if checked.program.modules[operator.0].declarations[operator.1].name == "eq_" => {
+                    let selected = &checked.program.modules[*module].declarations[*declaration];
+                    assert!(
+                        selected
+                            .syntax
+                            .text()
+                            .to_string()
+                            .starts_with("native impl"),
+                        "whole equality must select the native fallback: {}",
+                        selected.syntax.text()
+                    );
+                    equality += 1;
+                }
+                _ => {}
+            }
+        });
+        assert_eq!(equality, 1, "{name}");
+    }
+}
+
+/// ERR-5: ordering a result with a custom error still reports the required
+/// propagation type, even where a concrete comparison candidate exists.
+#[test]
+fn concrete_comparisons_keep_custom_result_error_checks() {
+    for ty in ["bytes", "i64"] {
+        let checked = module(&format!(
+            "const fn bad(a: result<{ty}, str>, b: result<{ty}, str>) -> bool => a < b\n"
+        ));
+        assert!(checked.rejected);
+        assert!(
+            checked
+                .findings
+                .iter()
+                .all(|finding| finding.code == "type/result.propagation_type"),
+            "{}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-7: "A generic body is checked under its stated requirements".
@@ -3033,6 +3411,9 @@ fn a_requirement_that_comes_back_to_itself_does_not_hold() {
         "operator a<T>(value: T) -> str\n",
         "operator b<T>(value: T) -> str\n",
         "impl const fn a(value: i64) -> str => \"a\"\n",
+        // This direct whole-nullable candidate is another way that holds
+        // without generic payload inference in the recursive requirement.
+        "impl const fn a(value: i64?) -> str => \"a nullable\"\n",
         "impl const fn a<T>(value: T?) -> str requires b(T) -> str => \"a?\"\n",
         "impl const fn b<T>(value: T) -> str requires a(T?) -> str => \"b\"\n",
         // Line 13.
@@ -3047,8 +3428,8 @@ fn a_requirement_that_comes_back_to_itself_does_not_hold() {
         checked.summary(),
         [
             "m.hgl:5:44 operator/operator.no_candidate GEN-5",
-            "m.hgl:13:41 operator/operator.no_candidate GEN-5",
-            "m.hgl:17:47 constraint/requires.unmet GEN-3",
+            "m.hgl:14:41 operator/operator.no_candidate GEN-5",
+            "m.hgl:18:47 constraint/requires.unmet GEN-3",
         ],
         "{}",
         checked.report

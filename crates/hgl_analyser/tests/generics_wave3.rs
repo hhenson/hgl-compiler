@@ -627,8 +627,9 @@ fn a_membership_authorises_what_each_member_has_a_candidate_for() {
 /// candidate (GEN-5)." Of the fragment: "the instances that `less(1, 2)`
 /// and `less(1.5, 2.0)` make each select their own"; "`wrap(7)` is 1,
 /// its instance selecting the first candidate of `kind_of`, and
-/// `wrap(true)` is 2, selecting the second"; and "`==`", whose candidate
-/// takes every `T`, needs nothing stated.
+/// `wrap(true)` is 2, selecting the second". Under OPS-12, `==` needs
+/// its operation stated: Core's guarded native fallback and its `compare_`
+/// default do not each take every `T` (GEN-7).
 #[test]
 fn the_fragments_judged_where_they_are_declared_are_accepted() {
     let checked = module(concat!(
@@ -637,7 +638,7 @@ fn the_fragments_judged_where_they_are_declared_are_accepted() {
         "impl const fn kind_of(value: i64) -> i64 => 1\n",
         "impl const fn kind_of<T>(value: T) -> i64 requires !(T == i64) => 2\n",
         "const fn wrap<U>(value: U) -> i64 requires kind_of(U) -> i64 => kind_of(value)\n",
-        "const fn same<T>(a: T, b: T) -> bool => a == b\n",
+        "const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
         "const fn ints() -> bool => less(1, 2)\n",
         "const fn floats() -> bool => less(1.5, 2.0)\n",
         "const fn seven() -> i64 => wrap(7)\n",
@@ -650,8 +651,8 @@ fn the_fragments_judged_where_they_are_declared_are_accepted() {
     assert_eq!(called(&checked, &instance("floats")), ["lt_(T, T) <f64>"]);
     assert_eq!(called(&checked, &instance("seven")), ["kind_of(i64)"]);
     assert_eq!(called(&checked, &instance("yes")), ["kind_of(T) <bool>"]);
-    // The candidate for every T admits the body. GEN-7 selects in the instance.
-    assert_eq!(called(&checked, body(&checked, "same")), ["none"]);
+    // The stated operation admits the body. GEN-7 selects in the instance.
+    assert_eq!(called(&checked, body(&checked, "same")), ["required"]);
     assert_eq!(
         called(&checked, &instance("same_ints")),
         ["eq_(f64, f64, i64, i64)"]
