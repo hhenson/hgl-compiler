@@ -25,7 +25,7 @@ use crate::hir::{
     AnonymousFunction, AnonymousSpecialization, Callee, Expr, ExprKind, Form, LocalId, Node, Stmt,
     TypePackArgument, ValueCategory, walk_statement_nodes,
 };
-use crate::program::{Declaration, OperatorRef, Role};
+use crate::program::{Declaration, OperatorRef, Phase, Role};
 use crate::syntax::{child, name_token, ungrouped};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
@@ -1096,6 +1096,17 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// The phase of the declaration being read, `None` where a
+    /// stand-in body is read instead (a test's, an application's).
+    fn declaration_phase(&self) -> Option<Phase> {
+        let position = self
+            .module
+            .declarations
+            .iter()
+            .position(|declaration| std::ptr::eq(declaration, self.declaration))?;
+        self.module.phases[position]
+    }
+
     /// FN-9: "A value function injects none", and FN-17 gives an
     /// anonymous function its kind from the function type it is given
     /// to: where a `const fn` is expected its body is value code. A
@@ -1129,8 +1140,12 @@ impl<'a> Typer<'a> {
         // FN-9, FN-17: where a `const fn` is expected the anonymous
         // function is a value function, and a value function injects
         // none. The phase pass judges the callbacks a node or a value
-        // function holds; this one, written in a graph, is judged here.
-        if template.value && self.graph {
+        // function holds; one written in a graph, at any nesting, is
+        // judged here. The declaration's phase, not `self.graph`, says
+        // where it is written: reading a value callback clears the
+        // composition flag, so a callback nested in another callback
+        // would escape a check that read it.
+        if template.value && self.declaration_phase() == Some(Phase::Graph) {
             self.value_callback_injections(node);
         }
         #[cfg(test)]

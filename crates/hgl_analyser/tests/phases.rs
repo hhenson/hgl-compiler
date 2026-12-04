@@ -437,6 +437,42 @@ fn a_value_callback_in_a_graph_injects_no_capability() {
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+/// FN-9, FN-17: where a callback is written is its declaration's
+/// phase, not the phase of the body that reads it. Reading a value
+/// callback's body is not composition, so a value callback nested in
+/// another value callback still stands in the graph, and its `inject`
+/// rejects too.
+#[test]
+fn a_nested_value_callback_in_a_graph_injects_no_capability() {
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn run_now(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+            "fn call(x: i64) -> i64 => run_now(fn(v) { run_now(fn(u) { inject logger\nreturn u }, v) }, x)\n",
+            "test selected { assert eval call([3]) == [3] }\n",
+        ),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:59 phase/node.in_value_function FN-9"],
+        "{}",
+        checked.report
+    );
+    // The control: the nested callback without the injection checks
+    // clean.
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn run_now(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+            "fn call(x: i64) -> i64 => run_now(fn(v) { run_now(fn(u) { return u }, v) }, x)\n",
+            "test selected { assert eval call([3]) == [3] }\n",
+        ),
+    )]);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
 /// SOURCE-1, FN-1 and FN-2. An anonymous body cannot yield even where
 /// its enclosing function is a source. A named value function cannot
 /// yield either. A source's own yields are valid.
