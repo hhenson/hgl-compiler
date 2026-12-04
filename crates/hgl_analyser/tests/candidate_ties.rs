@@ -905,3 +905,240 @@ fn full_minus_one_can_witness_a_tie_with_three_optionals() {
         );
     }
 }
+
+const FOUR_OPTIONALS_MIDDLE_ONLY: &str = concat!(
+    "operator pick_mid_four<A,B>{gate:bool? = null}(x:A,y:B)->i64\n",
+    "impl const fn pick_mid_four<B>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0, d:i64 = 0}(x:i64,y:B)->i64 => 11\n",
+    "impl const fn pick_mid_four<A>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0, d:i64 = 0}(x:A,y:i64)->i64 => 22\n",
+    "impl const fn pick_mid_four{gate:bool, a:i64, b:i64 = 0, c:i64 = 0, d:i64 = 0}(x:i64,y:i64)->i64 => 31\n",
+    "impl const fn pick_mid_four{gate:bool, b:i64, c:i64 = 0, d:i64 = 0}(x:i64,y:i64)->i64 => 32\n",
+    "impl const fn pick_mid_four{gate:bool, d:i64 = 0}(x:i64,y:i64)->i64 => 33\n",
+    "impl const fn pick_mid_four{gate:bool, c:i64}(x:i64,y:i64)->i64 => 34\n",
+);
+
+const SIX_OPTIONALS_MIDDLE_ONLY: &str = concat!(
+    "operator pick_mid_six<A,B>{gate:bool? = null}(x:A,y:B)->i64\n",
+    "impl const fn pick_mid_six<B>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0, d:i64 = 0, e:i64 = 0, f:i64 = 0}(x:i64,y:B)->i64 => 11\n",
+    "impl const fn pick_mid_six<A>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0, d:i64 = 0, e:i64 = 0, f:i64 = 0}(x:A,y:i64)->i64 => 22\n",
+    "impl const fn pick_mid_six{gate:bool, b:i64 = 0, c:i64 = 0, d:i64 = 0, e:i64 = 0, f:i64 = 0}(x:i64,y:i64)->i64 => 31\n",
+    "impl const fn pick_mid_six{gate:bool, a:i64, c:i64 = 0, d:i64 = 0, e:i64 = 0, f:i64 = 0}(x:i64,y:i64)->i64 => 32\n",
+    "impl const fn pick_mid_six{gate:bool, a:i64, b:i64, d:i64 = 0, e:i64 = 0, f:i64 = 0}(x:i64,y:i64)->i64 => 33\n",
+    "impl const fn pick_mid_six{gate:bool, a:i64, b:i64, c:i64, d:i64, e:i64 = 0, f:i64 = 0}(x:i64,y:i64)->i64 => 34\n",
+    "impl const fn pick_mid_six{gate:bool, a:i64, b:i64, c:i64, e:i64, f:i64 = 0}(x:i64,y:i64)->i64 => 35\n",
+    "impl const fn pick_mid_six{gate:bool, a:i64, b:i64, c:i64, f:i64}(x:i64,y:i64)->i64 => 36\n",
+);
+
+/// GEN-6: with four shared optional names, a tie only at `{gate, c, d}`
+/// (distance 2 from both required-only and full) still warns, and adding a
+/// concrete winner for `{gate, c, d}` clears all warnings.
+#[test]
+fn subset_two_from_both_endpoints_can_witness_a_tie() {
+    let checked = module(FOUR_OPTIONALS_MIDDLE_ONLY);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+
+    let checked = module(&format!(
+        "{FOUR_OPTIONALS_MIDDLE_ONLY}test tied {{ assert pick_mid_four{{gate:true,c:3,d:4}}(1,2) == 11 }}"
+    ));
+    assert_ambiguous(&checked);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+
+    for (call, expected) in [
+        ("gate:true", 33),
+        ("gate:true,a:1", 31),
+        ("gate:true,b:2", 32),
+        ("gate:true,c:3", 34),
+        ("gate:true,d:4", 33),
+        ("gate:true,a:1,b:2,c:3,d:4", 31),
+    ] {
+        let checked = module(&format!(
+            "{FOUR_OPTIONALS_MIDDLE_ONLY}test clear {{ assert pick_mid_four{{{call}}}(1,2) == {expected} }}"
+        ));
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+    }
+
+    let covered = format!(
+        "{FOUR_OPTIONALS_MIDDLE_ONLY}impl const fn pick_mid_four{{gate:bool, c:i64, d:i64}}(x:i64,y:i64)->i64 => 56\n\
+         test clear {{ assert pick_mid_four{{gate:true,c:3,d:4}}(1,2) == 56 }}\n"
+    );
+    let checked = module(&covered);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-6: with six shared optional names partitioned by six concrete winners,
+/// a tie only at `{gate, a, b, c}` (distance 3 from both endpoints) warns at
+/// both tied declarations while preserving all call-site winners.
+#[test]
+fn subset_three_from_both_endpoints_can_witness_a_tie() {
+    let checked = module(SIX_OPTIONALS_MIDDLE_ONLY);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+
+    let checked = module(&format!(
+        "{SIX_OPTIONALS_MIDDLE_ONLY}test tied {{ assert pick_mid_six{{gate:true,a:1,b:2,c:3}}(1,2) == 11 }}"
+    ));
+    assert_ambiguous(&checked);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+
+    for (call, expected) in [
+        ("gate:true", 31),
+        ("gate:true,a:1", 32),
+        ("gate:true,a:1,b:2", 33),
+        ("gate:true,a:1,b:2,c:3,d:4", 34),
+        ("gate:true,a:1,b:2,c:3,e:5", 35),
+        ("gate:true,a:1,b:2,c:3,f:6", 36),
+        ("gate:true,a:1,b:2,c:3,d:4,e:5,f:6", 34),
+    ] {
+        let checked = module(&format!(
+            "{SIX_OPTIONALS_MIDDLE_ONLY}test clear {{ assert pick_mid_six{{{call}}}(1,2) == {expected} }}"
+        ));
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+    }
+
+    let covered = format!(
+        "{SIX_OPTIONALS_MIDDLE_ONLY}impl const fn pick_mid_six{{gate:bool, a:i64, b:i64, c:i64}}(x:i64,y:i64)->i64 => 37\n\
+         test clear {{ assert pick_mid_six{{gate:true,a:1,b:2,c:3}}(1,2) == 37 }}\n"
+    );
+    let checked = module(&covered);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-6: two blockers tying at the required-only subset must not stop the
+/// search from finding a deeper optional subset where another pair ties.
+#[test]
+fn tied_blockers_do_not_hide_a_deeper_configuration_tie() {
+    let definitions = format!(
+        "{FOUR_OPTIONALS_MIDDLE_ONLY}impl const fn pick_mid_four{{gate:bool, d:i64 = 0}}(x:i64,y:i64)->i64 => 35\n"
+    );
+    let checked = module(&definitions);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4", "m.hgl:7", "m.hgl:9"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+const TEN_GENERIC_SLOTS: &str = concat!(
+    "operator pick<A,B>(x:A,y:B)->i64\n",
+    "impl const fn pick<T>{p00:T = 0, p01:T, p02:T, p03:T, p04:T, p05:T, p06:T, p07:T, p08:T, p09:T}(x:i64,y:T)->i64 => 1\n",
+    "impl const fn pick<T>{p00:T = 0, p01:T, p02:T, p03:T, p04:T, p05:T, p06:T, p07:T, p08:T, p09:T}(x:T,y:i64)->i64 => 2\n",
+    "impl const fn pick{p00:i64, p01:i64, p02:i64, p03:i64, p04:i64, p05:i64, p06:i64, p07:i64, p08:i64, p09:i64}(x:i64,y:i64)->i64 => 3\n",
+);
+
+/// GEN-6: ten bare generic configuration slots where only `p00` is defaulted
+/// must warn at both crossed declarations when `T` binds to `i64`, while
+/// supplying all ten selects the concrete blocker without ambiguity.
+#[test]
+fn generic_configuration_slots_preserve_full_minus_one_witness() {
+    let checked = module(TEN_GENERIC_SLOTS);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+
+    let checked = module(&format!(
+        "{TEN_GENERIC_SLOTS}test tied {{ assert pick{{p01:1,p02:1,p03:1,p04:1,p05:1,p06:1,p07:1,p08:1,p09:1}}(1,2) == 1 }}"
+    ));
+    assert_ambiguous(&checked);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+
+    let checked = module(&format!(
+        "{TEN_GENERIC_SLOTS}test clear {{ assert pick{{p00:1,p01:1,p02:1,p03:1,p04:1,p05:1,p06:1,p07:1,p08:1,p09:1}}(1,2) == 3 }}"
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+}
+
+const TEN_DEFAULTED_GENERIC_SLOTS: &str = concat!(
+    "operator pick_all_opt<A,B>(x:A,y:B)->i64\n",
+    "impl const fn pick_all_opt<T>{p00:T = 0, p01:T = 0, p02:T = 0, p03:T = 0, p04:T = 0, p05:T = 0, p06:T = 0, p07:T = 0, p08:T = 0, p09:T = 0}(x:i64,y:T)->i64 => 1\n",
+    "impl const fn pick_all_opt<T>{p00:T = 0, p01:T = 0, p02:T = 0, p03:T = 0, p04:T = 0, p05:T = 0, p06:T = 0, p07:T = 0, p08:T = 0, p09:T = 0}(x:T,y:i64)->i64 => 2\n",
+    "impl const fn pick_all_opt{p00:i64, p01:i64 = 0, p02:i64 = 0, p03:i64 = 0, p04:i64 = 0, p05:i64 = 0, p06:i64 = 0, p07:i64 = 0, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 10\n",
+    "impl const fn pick_all_opt{p02:i64 = 0, p03:i64 = 0, p04:i64 = 0, p05:i64 = 0, p06:i64 = 0, p07:i64 = 0, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 11\n",
+    "impl const fn pick_all_opt{p01:i64, p03:i64 = 0, p04:i64 = 0, p05:i64 = 0, p06:i64 = 0, p07:i64 = 0, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 12\n",
+    "impl const fn pick_all_opt{p01:i64, p02:i64, p04:i64 = 0, p05:i64 = 0, p06:i64 = 0, p07:i64 = 0, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 13\n",
+    "impl const fn pick_all_opt{p01:i64, p02:i64, p03:i64, p05:i64 = 0, p06:i64 = 0, p07:i64 = 0, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 14\n",
+    "impl const fn pick_all_opt{p01:i64, p02:i64, p03:i64, p04:i64, p06:i64 = 0, p07:i64 = 0, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 15\n",
+    "impl const fn pick_all_opt{p01:i64, p02:i64, p03:i64, p04:i64, p05:i64, p07:i64 = 0, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 16\n",
+    "impl const fn pick_all_opt{p01:i64, p02:i64, p03:i64, p04:i64, p05:i64, p06:i64, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 17\n",
+    "impl const fn pick_all_opt{p01:i64, p02:i64, p03:i64, p04:i64, p05:i64, p06:i64, p07:i64, p09:i64 = 0}(x:i64,y:i64)->i64 => 18\n",
+    "impl const fn pick_all_opt{p01:i64, p02:i64, p03:i64, p04:i64, p05:i64, p06:i64, p07:i64, p08:i64}(x:i64,y:i64)->i64 => 19\n",
+);
+
+/// GEN-6: even when all ten bare generic configuration slots are genuinely
+/// optional (defaulted), boundary subset preservation still finds the unique
+/// full-minus-one tie at `{p01..p09}` out of 1024 subsets.
+#[test]
+fn ten_defaulted_generic_configuration_slots_preserve_full_minus_one_boundary() {
+    let checked = module(TEN_DEFAULTED_GENERIC_SLOTS);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+
+    let checked = module(&format!(
+        "{TEN_DEFAULTED_GENERIC_SLOTS}test tied {{ assert pick_all_opt{{p01:1,p02:1,p03:1,p04:1,p05:1,p06:1,p07:1,p08:1,p09:1}}(1,2) == 1 }}"
+    ));
+    assert_ambiguous(&checked);
+
+    let checked = module(&format!(
+        "{TEN_DEFAULTED_GENERIC_SLOTS}test clear {{ assert pick_all_opt{{p00:1,p01:1,p02:1,p03:1,p04:1,p05:1,p06:1,p07:1,p08:1,p09:1}}(1,2) == 10 }}"
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+}
