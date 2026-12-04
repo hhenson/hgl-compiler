@@ -9,7 +9,7 @@ mod common;
 
 use common::{Checked, body, check, locals, module};
 use hgl_analyser::hir::{BinaryOperator, Callee, Expr, ExprKind, Form, Stmt, UnaryOperator};
-use hgl_analyser::{Argument, ConstantValue, Detail, Type};
+use hgl_analyser::{Argument, ConstantValue, Detail, Scalar, Type};
 
 /// No findings.
 const NONE: [&str; 0] = [];
@@ -4698,6 +4698,46 @@ fn function_arguments_select_static_targets() {
         if definition.captures == [2]),
         "the invocation reads its specialized capture"
     );
+}
+
+/// FN-17 with EXPR-10: a braced argument of a named operator takes an
+/// explicit generic function reference, and the candidate whose
+/// parameter that entry names is the one selected.
+#[test]
+fn a_braced_callback_takes_an_explicit_generic_function_reference() {
+    let checked = module(concat!(
+        "const fn same<T>(v: T) -> T => v\n",
+        "operator route<T>(item: T) -> i64\n",
+        "impl const fn route(item: i64, action: const fn(i64) -> i64) -> i64 => action(item)\n",
+        "impl const fn route{action: i64}(item: str) -> i64 => action + 100\n",
+        "const fn written() -> i64 => route{action: same<i64>}(13)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let [
+        Stmt::Return {
+            value: Some(call), ..
+        },
+    ] = body(&checked, "written").statements.as_slice()
+    else {
+        panic!("`written` returns the operator's call");
+    };
+    assert_eq!(
+        call_of(&checked, call),
+        (
+            "route(item: i64, action: const fn(i64) -> i64) -> i64".to_string(),
+            Form::Named,
+        )
+    );
+    let ExprKind::Call { arguments, .. } = &call.kind else {
+        panic!("`written` returns the operator's call");
+    };
+    let ExprKind::StaticCallable(target) = &arguments[0].value.kind else {
+        panic!("the braced argument carries a compile-time target");
+    };
+    let Callee::Function { generics, .. } = target.as_ref() else {
+        panic!("`same<i64>` is a declared function");
+    };
+    assert_eq!(generics, &[Argument::Type(Type::Scalar(Scalar::I64))]);
 }
 
 /// FN-8/17/19: the written callback is checked in its slot; pack bounds
