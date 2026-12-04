@@ -1410,6 +1410,70 @@ operator guarded<const N: i64 = outer>(outer: i64) -> i64"#,
     );
 }
 
+/// UNIT-7: a field a parent declares is the struct's instance field too,
+/// so neither an ordinary nor a generic default reads it through an
+/// outer constant of the same name. A different outer constant remains
+/// readable.
+#[test]
+fn a_default_reads_no_inherited_field() {
+    let checked = module(concat!(
+        "const size: i64 = 2\n",
+        "const other: i64 = 3\n",
+        "abstract struct Base { size: i64 = 7 }\n",
+        "struct Ordinary : Base { copied: i64 = size }\n",
+        "struct Child<const N: i64 = size> : Base {}\n",
+        "struct Independent : Base { copied: i64 = other }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:40 name/default.formal_argument UNIT-7",
+            "m.hgl:6:29 name/default.formal_argument UNIT-7",
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings.iter().all(|finding| finding.message
+            == "a default cannot read `size`, an inherited field of the struct"),
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-7: the exclusion follows a chain of parents, including parents
+/// another file declares and this file imports under an alias or by name.
+#[test]
+fn a_default_reads_no_field_inherited_through_a_parent_chain() {
+    let checked = check(&[
+        (
+            "lib.hgl",
+            "module lib\nexport abstract struct Base { size: i64 = 7 }\n",
+        ),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "use lib as dep\n",
+                "use lib::{Base}\n",
+                "const size: i64 = 2\n",
+                "abstract struct Middle : dep::Base {}\n",
+                "struct Leaf : Middle { copied: i64 = size }\n",
+                "struct Direct : Base { copied: i64 = size }\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:38 name/default.formal_argument UNIT-7",
+            "m.hgl:7:38 name/default.formal_argument UNIT-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// UNIT-7 leaves ordinary names in signature types, earlier generic
 /// bindings, a default's local bindings, and GEN-18's callback visible.
 #[test]
