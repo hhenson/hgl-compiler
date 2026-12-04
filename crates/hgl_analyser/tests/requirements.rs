@@ -2779,6 +2779,135 @@ fn a_graph_answers_a_temporal_candidates_requirement() {
     }
 }
 
+/// GEN-2 and GEN-3: a positive conjunctive equality supplies an otherwise
+/// unresolved generic value at a call. Conjuncts are revisited so a known
+/// value can pass through another generic. Explicit arguments still decide
+/// first, a default remains a fallback, and negation or disjunction only tests
+/// an already-resolved value.
+#[test]
+fn a_positive_value_equality_binds_a_calls_generic() {
+    let checked = module(concat!(
+        "const fn pinned<const N: i64 = 4>() -> i64 requires N == 3 => N\n",
+        "const fn chained<const N: i64, const M: i64>() -> bool requires N == M && M == 3 => true\n",
+        "const fn negated<const N: i64>() -> bool requires !(N == 3) => true\n",
+        "const fn either<const N: i64>() -> bool requires N == 3 || N == 4 => true\n",
+        "test inferred {\n",
+        "    assert pinned() == 3\n",
+        "    assert chained()\n",
+        "}\n",
+        "test explicit { assert pinned<3>() == 3 }\n",
+        "test rejected { assert pinned<4>() == 3 }\n",
+        "test not_negated { assert negated() }\n",
+        "test not_either { assert either() }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:24 constraint/requires.unmet GEN-3",
+            "m.hgl:12:27 type/generic.unresolved GEN-8",
+            "m.hgl:13:26 type/generic.unresolved GEN-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3 and GEN-7: a singleton positive type equality also checks the
+/// declaration's body and the inferred result of its call.
+#[test]
+fn a_positive_type_equality_checks_the_declaration_body() {
+    let checked = module(concat!(
+        "const fn fixed<T>() -> T requires T == i64 => 7\n",
+        "test bound {\n",
+        "    let inferred = fixed()\n",
+        "    assert type(inferred) == type(0)\n",
+        "    assert inferred == 7\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2: positive equalities propagate fallback values and decide a generic
+/// before a contextual argument is checked against its default.
+#[test]
+fn positive_value_equalities_resolve_default_interactions() {
+    let checked = module(concat!(
+        "const fn linked<const N: i64, const M: i64 = 3>() -> i64 requires N == M => N\n",
+        "const fn sized<const N: i64 = 2>(items: list<i64, N>) -> i64 requires N == 3 => N\n",
+        "test linked { assert linked() == 3 }\n",
+        "test sized { assert sized([1, 2, 3]) == 3 }\n",
+        "test rejected { assert sized([1, 2]) == 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:30 type/type.mismatch TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2: equality-resolved values are propagated through dependent defaults
+/// before contextual arguments take their types.
+#[test]
+fn positive_value_equalities_recompute_dependent_defaults() {
+    let checked = module(concat!(
+        "const fn dependent<const N: i64, const M: i64 = N>() -> i64 requires N == 3 => M\n",
+        "const fn sized_dependent<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M\n",
+        "test dependent { assert dependent() == 3 }\n",
+        "test sized { assert sized_dependent([1, 2, 3]) == 3 }\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2 and TYPE-10: a dependent default uses the equality-resolved size
+/// when the argument is checked.
+#[test]
+fn equality_resolved_dependent_list_rejects_a_short_input() {
+    let checked = module(concat!(
+        "const fn sized<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M\n",
+        "test rejected { assert sized([1, 2]) == 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:30 type/type.mismatch TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2 and TYPE-10: a dependent default follows an equality chain before
+/// the argument is checked.
+#[test]
+fn equality_chained_dependent_list_checks_the_final_size() {
+    let checked = module(concat!(
+        "const fn chained<const N: i64 = 2, const K: i64, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == K && K == 3 => M\n",
+        "test accepted { assert chained([1, 2, 3]) == 3 }\n",
+        "test rejected { assert chained([1, 2]) == 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:32 type/type.mismatch TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2 and TYPE-10: an argument already checked against N does not allow a
+/// sibling argument to retain the provisional dependent default for M.
+#[test]
+fn equality_resolved_dependent_pair_rejects_a_short_second_input() {
+    let checked = module(concat!(
+        "const fn pair<const N: i64 = 2, const M: i64 = N>(a: list<i64, N>, b: list<i64, M>) -> i64 requires N == 3 => M\n",
+        "test rejected { assert pair([1, 2, 3], [1, 2]) == 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:40 type/type.mismatch TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-3: "A call of a function whose `requires` does not hold with
 /// the generic arguments the call resolves is rejected". The condition
 /// is a membership of a type, a comparison of a generic value
@@ -2805,7 +2934,7 @@ fn a_call_that_does_not_meet_its_callees_requires_is_rejected() {
         "const fn text() -> str => numeric(\"x\")\n",
         "const fn inexact() -> f64 => exact(1.5)\n",
         "const fn slow() -> i64 => pick(1, mode: .slow)\n",
-        // The default is the value where the call gives none.
+        // The equality decides before the conflicting fallback default.
         "const fn defaulted() -> i64 => eager(1)\n",
     ));
     assert_eq!(
@@ -2815,7 +2944,6 @@ fn a_call_that_does_not_meet_its_callees_requires_is_rejected() {
             "m.hgl:14:27 constraint/requires.unmet GEN-3",
             "m.hgl:15:30 constraint/requires.unmet GEN-3",
             "m.hgl:16:27 constraint/requires.unmet GEN-3",
-            "m.hgl:17:32 constraint/requires.unmet GEN-3",
         ]
     );
     assert_eq!(answers(&checked, "neither"), ["unread"]);
@@ -3098,10 +3226,10 @@ fn a_structs_operator_requirement_is_told_where_its_type_is_written() {
 }
 
 /// GEN-2: "a generic value parameter that nothing says anything of
-/// takes its default". GEN-3: a `requires` is held to a default too,
-/// where the default names a constant (UNIT-13) or is an expression of
-/// constants: for a call, a construction and a written type, each of
-/// which leaves the parameter out.
+/// takes its default". A positive equality supplies a named call's value
+/// first. Otherwise GEN-3 holds a `requires` to a default, where it names a
+/// constant (UNIT-13) or is an expression of constants: for a construction
+/// and a written type, each of which leaves the parameter out.
 #[test]
 fn a_requires_is_held_to_a_default_that_names_a_constant() {
     let checked = module(concat!(
@@ -3121,10 +3249,11 @@ fn a_requires_is_held_to_a_default_that_names_a_constant() {
         "struct Lit<const on: bool = ON> requires on == true { value: i64 }\n",
         "struct Wide<const size: i64 = TWO + 1> requires size == 2 { value: i64 }\n",
         "struct Exact<const size: i64> requires size == 2 { value: i64 }\n",
-        // Line 18: each of these does not hold.
+        // Line 18: these equalities decide before the call defaults.
         "const fn a() -> i64 => pick(1)\n",
         "const fn b() -> i64 => moded(1)\n",
         "const fn c() -> i64 => plus(1)\n",
+        // These supplied arguments and struct defaults do not hold.
         "const fn d() -> i64 => plus<TWO + 2>(1)\n",
         "const fn e() -> i64 => plus(1, size: TWO * 2)\n",
         "const fn f() -> i64 => Flag(value: 1).value\n",
@@ -3142,9 +3271,6 @@ fn a_requires_is_held_to_a_default_that_names_a_constant() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:18:24 constraint/requires.unmet GEN-3",
-            "m.hgl:19:24 constraint/requires.unmet GEN-3",
-            "m.hgl:20:24 constraint/requires.unmet GEN-3",
             "m.hgl:21:24 constraint/requires.unmet GEN-3",
             "m.hgl:22:24 constraint/requires.unmet GEN-3",
             "m.hgl:23:24 constraint/requires.unmet GEN-3",
@@ -3802,4 +3928,94 @@ fn a_list_nested_deep_has_a_text() {
     // `join` waits; a panic in the thread carries on here.
     deep.join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+/// GEN-16: "a named operator requirement tests callability with the
+/// supplied types", and "a requirement supplies types, and no place". A
+/// literal supplies a value, not a type, and rejects where the
+/// requirement is written.
+#[test]
+fn a_named_requirement_operand_supplies_a_type_not_a_value() {
+    let checked = module(concat!(
+        "operator answer<T>(value: T) -> i64\n",
+        "impl const fn answer(value: i64) -> i64 => 7\n",
+        "const fn check() -> i64 requires answer(7) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:41 local:constraint/requirement.operand GEN-16"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings[0]
+            .message
+            .contains("supplies types, and this is a value"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a set is no type where a named operator requirement supplies
+/// types, and rejects where the requirement is written.
+#[test]
+fn a_named_requirement_operand_supplies_a_type_not_a_set() {
+    let checked = module(concat!(
+        "operator answer<T>(value: T) -> i64\n",
+        "impl const fn answer(value: i64) -> i64 => 7\n",
+        "const fn check() -> i64 requires answer({i64, str}) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:41 local:constraint/requirement.operand GEN-16"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings[0]
+            .message
+            .contains("supplies types, and this is a set"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a named operator requirement supplies types, so a concrete
+/// type, a generic type parameter, a membership over one, and a pack
+/// member all stand. The set of a membership is not an operand of the
+/// call, and a call that names no operator is a predicate (GEN-18).
+#[test]
+fn a_named_requirement_operand_of_a_type_is_accepted() {
+    let checked = module(concat!(
+        "operator answer<T>(value: T) -> i64\n",
+        "impl const fn answer(value: i64) -> i64 => 7\n",
+        "const fn check() -> i64 requires answer(i64) -> i64 => 1\n",
+        "const fn generic<T>(value: T) -> i64 requires answer(T) -> i64 => 1\n",
+        "const fn within<T>(value: T) -> i64 requires T in {i64, str} => 1\n",
+        "operator describe<T>(value: T) -> str\n",
+        "impl const fn describe(value: i64) -> str => \"i\"\n",
+        "const fn keyed<...Ts, const key: str = \"item\">(value: tuple<Ts>) -> str\n",
+        "    requires describe(Ts[key]) -> str => \"k\"\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3 and GEN-16: a well-formed requirement for a concrete type with
+/// no candidate that answers it still holds only at the call of the
+/// declaration that states it. The declaration is accepted, and the
+/// call is `requires.unmet`.
+#[test]
+fn an_unsatisfied_named_requirement_is_reported_at_the_call() {
+    let checked = module(concat!(
+        "operator answer<T>(value: T) -> i64\n",
+        "impl const fn answer(value: i64) -> i64 => 7\n",
+        "const fn check() -> i64 requires answer(str) -> i64 => 1\n",
+        "const fn caller() -> i64 => check()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:29 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
 }

@@ -253,6 +253,107 @@ fn an_unsupported_duration_floor_division_in_a_window_minimum_is_diagnosed() {
     );
 }
 
+/// TYPE-11: "Its maximum and minimum have one constant kind: tick count
+/// or duration ... A size that is a generic value parameter has its
+/// declared type's kind: `i64` a tick count, `duration` a duration." A
+/// graph local's size read as a live connection has its resolved type's
+/// kind too, so a runtime `i64` minimum under a duration maximum is
+/// rejected with the literal `1`'s report. The duration constant is the
+/// control that checks cleanly.
+#[test]
+fn a_runtime_local_minimum_of_a_duration_window_is_rejected() {
+    let local = module(concat!(
+        "fn local_min(width: i64) -> i64 {\n",
+        "    let local = width\n",
+        "    var w: rolling_window<i64, 3us, local>\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    assert_eq!(
+        local.summary(),
+        ["m.hgl:4:37 type/rolling_window.size_kind TYPE-11"],
+        "{}",
+        local.report
+    );
+    assert_eq!(
+        local.findings[0].message,
+        "a window's sizes are of one kind: the maximum is a duration and the minimum is a tick \
+         count"
+    );
+
+    let literal = module(concat!(
+        "fn literal_min(width: i64) -> i64 {\n",
+        "    var w: rolling_window<i64, 3us, 1>\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    let duration = module(concat!(
+        "fn duration_min(width: i64) -> i64 {\n",
+        "    var w: rolling_window<i64, 3us, 1us>\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    assert_eq!(
+        literal.summary(),
+        ["m.hgl:3:37 type/rolling_window.size_kind TYPE-11"]
+    );
+    assert_eq!(literal.findings[0].message, local.findings[0].message);
+    assert_eq!(duration.summary(), [""; 0], "{}", duration.report);
+}
+
+/// TYPE-11: "Its maximum and minimum have one constant kind: tick count or
+/// duration." A graph local annotation's size read as a live `str`
+/// connection is neither, so it is rejected (`rolling_window.size_kind`)
+/// at that operand, as the maximum and as the minimum. The tick-count and
+/// duration constant controls check cleanly.
+#[test]
+fn a_live_str_connection_window_size_is_rejected_in_either_position() {
+    let invalid = module(concat!(
+        "fn live_max(width: str) -> i64 {\n",
+        "    let local = width\n",
+        "    var w: rolling_window<i64, local>\n",
+        "    return 0\n",
+        "}\n",
+        "fn live_min(width: str) -> i64 {\n",
+        "    let local = width\n",
+        "    var w: rolling_window<i64, 3, local>\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    assert_eq!(
+        invalid.summary(),
+        [
+            "m.hgl:4:32 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:9:35 type/rolling_window.size_kind TYPE-11",
+        ],
+        "{}",
+        invalid.report
+    );
+    assert_eq!(
+        invalid
+            .findings
+            .iter()
+            .map(|finding| finding.message.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "a window's size is a tick count or a duration, and this is a string",
+            "a window's size is a tick count or a duration, and this is a string",
+        ]
+    );
+
+    let control = module(concat!(
+        "fn tick_control(width: i64) -> i64 {\n",
+        "    var w: rolling_window<i64, 3, 1>\n",
+        "    return 0\n",
+        "}\n",
+        "fn duration_control(width: i64) -> i64 {\n",
+        "    var w: rolling_window<i64, 3us, 1us>\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    assert_eq!(control.summary(), [""; 0], "{}", control.report);
+}
+
 /// TYPE-10, TYPE-11, EXPR-5, and OPS-1: date-tenor arithmetic preserves its
 /// `date` type, local const-call sizes and callback parameter types are
 /// checked, and a resolved operator's result type feeds TYPE-10/TYPE-11 size

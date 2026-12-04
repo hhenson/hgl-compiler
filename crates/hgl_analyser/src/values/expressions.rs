@@ -185,6 +185,7 @@ impl<'a> Typer<'a> {
                     Type::List { element, .. } => {
                         let set = Type::Set(element);
                         self.check_collection_constants(node.children(), &set);
+                        self.check_inferred_key(&set, at);
                         set
                     }
                     other => other,
@@ -796,6 +797,14 @@ impl<'a> Typer<'a> {
             Type::Nullable(inner) if present => inner.as_ref().clone(),
             ty => ty.clone(),
         };
+        // GEN-3, GEN-7: while one member of a stated membership is tried,
+        // a read sees the member where its type names a generic parameter.
+        let ty = if self.trying_member {
+            let map: Vec<_> = self.instance.iter().map(|(at, arg)| (*at, arg)).collect();
+            crate::declared::substitute_within(&ty, &map)
+        } else {
+            ty
+        };
         if let Some((_, Argument::Constant(value))) = self
             .field_passes
             .iter()
@@ -998,7 +1007,17 @@ impl<'a> Typer<'a> {
             key: Box::new(key.unwrap_or(Type::Unknown)),
             value: Box::new(value.unwrap_or(Type::Unknown)),
         };
+        let at = self.at(node);
+        self.check_inferred_key(&ty, at);
         self.pairs(&items, Some(&ty), fit)
+    }
+
+    fn check_inferred_key(&mut self, ty: &Type, at: Location) {
+        if crate::key_types::check_inferred_key(self.program, ty, at, self.diagnostics)
+            && let Some(target) = self.inferred_key_exprs
+        {
+            target.borrow_mut().push(at);
+        }
     }
 
     /// Read a literal component with the fit of the enclosing operand.

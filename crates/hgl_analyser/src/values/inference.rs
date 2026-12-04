@@ -419,17 +419,17 @@ impl<'a> Typer<'a> {
 
     /// GEN-8/13: keep the source of a dependent written constant until
     /// the call supplies its parameter type. A field name is read in the
-    /// current pass; an operator reference also checks its public options.
+    /// current pass; an operator reference checks its public options
+    /// here, and an ordinary written constant is held to its parameter's
+    /// type once the call resolves it (EXPR-5).
     pub(super) fn dependent_written_values(
         &self,
         written: Option<&CallArguments>,
         signature: &Signature,
-        declared: &Declaration,
     ) -> Vec<(usize, SyntaxNode)> {
         let Some(written) = written else {
             return Vec::new();
         };
-        let operator = declared.kind == DeclarationKind::Operator;
         signature
             .generics
             .iter()
@@ -440,10 +440,7 @@ impl<'a> Typer<'a> {
                 else {
                     return None;
                 };
-                if (!operator && !self.module.field_name_arguments.contains(at))
-                    || !names_parameter(ty)
-                    || matches!(value.value, ConstantValue::Unknown)
-                {
+                if !names_parameter(ty) || matches!(value.value, ConstantValue::Unknown) {
                     return None;
                 }
                 self.node_at(*at).map(|node| (index, node))
@@ -1490,14 +1487,49 @@ impl<'a> Typer<'a> {
         // place: `sized([1, 2, 3])` for `sized<const N: i64 = 2>(items:
         // list<i64, N>)` gives three entries to a list of two.
         let mut defaulted = Vec::new();
+        let mut defaultable = Vec::new();
         for (index, default) in defaults.iter().enumerate() {
             if found[index].is_none()
                 && let Some(default) = default
-                && let Some(argument) =
-                    defaulted_argument(self.program, default.clone(), index, &own, &found)
             {
-                found[index] = Some(argument);
-                defaulted.push(index);
+                defaultable.push(index);
+                if let Some(argument) =
+                    defaulted_argument(self.program, default.clone(), index, &own, &found)
+                {
+                    found[index] = Some(argument);
+                    defaulted.push(index);
+                }
+            }
+        }
+        // GEN-2 and GEN-3: solve positive value equalities before the
+        // arguments take their final contextual types. Recompute dependent
+        // fallbacks after each equality pass so `M = N` follows the value
+        // settled for N, including when M could not initially be evaluated.
+        let mut fallback: Vec<bool> = (0..generics.len())
+            .map(|index| defaultable.contains(&index))
+            .collect();
+        if let Some((module, declaration, _)) = callable {
+            for _ in 0..=generics.len() {
+                let before = (found.to_vec(), fallback.to_vec());
+                self.generic_value_equalities(
+                    &self.program.modules[*module].declarations[*declaration],
+                    generics,
+                    &mut found,
+                    &mut fallback,
+                );
+                for &index in &defaultable {
+                    if fallback[index]
+                        && let Some(default) = &defaults[index]
+                        && let Some(argument) =
+                            defaulted_argument(self.program, default.clone(), index, &own, &found)
+                    {
+                        found[index] = Some(argument);
+                        fallback[index] = true;
+                    }
+                }
+                if found == before.0 && fallback == before.1 {
+                    break;
+                }
             }
         }
         // A resolved callback determines its reflected types before
@@ -1815,6 +1847,8 @@ impl<'a> Typer<'a> {
             found,
             unknown,
             defaulted,
+            defaultable,
+            fallback,
             contextual,
             missing_pack_context,
             type_packs,
@@ -1970,6 +2004,11 @@ pub(super) struct Inferred {
     /// The generic value parameters that took their defaults, by their
     /// positions among the generic parameters.
     pub(super) defaulted: Vec<usize>,
+    /// Every omitted parameter with a default, including one whose value was
+    /// initially unavailable because it named another unresolved parameter.
+    pub(super) defaultable: Vec<usize>,
+    /// Which arguments are still derived only from fallback defaults.
+    pub(super) fallback: Vec<bool>,
     /// The context-dependent arguments still waiting on graph types.
     pub(super) contextual: Vec<hir::ContextualArgument>,
     /// Generic packs with an element that has no type of its own

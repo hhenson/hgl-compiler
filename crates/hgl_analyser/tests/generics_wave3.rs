@@ -4343,3 +4343,47 @@ test constant { assert eval select_side(input:"x") == [.buy] }
     );
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
+
+/// GEN-3: a membership "authorizes in the body (GEN-7) an operation that
+/// each listed type has a candidate for". A one-entry list written in the
+/// argument, `score([value])`, is that operation as much as the same list
+/// held in a typed local, `list<T, 1>`: each alternative reads it as the
+/// fixed list its candidate takes, and each instance selects its own
+/// candidate (GEN-5). An alternative with no candidate rejects the
+/// declaration, naming it (#1015).
+#[test]
+fn a_membership_authorises_a_dependent_inline_list_argument() {
+    let checked = module(concat!(
+        "operator score<T>(value: T) -> i64\n",
+        "impl const fn score(value: list<i64, 1>) -> i64 => 1\n",
+        "impl const fn score(value: list<f64, 1>) -> i64 => 2\n",
+        "const fn inline<T>(value: T) -> i64 requires T in {i64, f64} => score([value])\n",
+        "const fn typed<T>(value: T) -> i64 requires T in {i64, f64} {\n",
+        "    let items: list<T, 1> = [value]\n",
+        "    return score(items)\n",
+        "}\n",
+        "const fn bound<T>(value: T) -> i64 requires T in {i64, f64} {\n",
+        "    let held = value\n",
+        "    return score([held])\n",
+        "}\n",
+        "const fn lacking<T>(value: T) -> i64 requires T in {i64, f64, str} => score([value])\n",
+        "const fn c1() -> i64 => inline(7)\n",
+        "const fn c2() -> i64 => inline(8.0)\n",
+        "const fn c3() -> i64 => bound(8.0)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:14:71 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("for `T` = `str`"),
+        "{}",
+        checked.report
+    );
+    let instance = |caller: &str| instance_called_by(&checked, body(&checked, caller));
+    assert_eq!(called(&checked, &instance("c1")), ["score(list<i64, 1>)"]);
+    assert_eq!(called(&checked, &instance("c2")), ["score(list<f64, 1>)"]);
+    assert_eq!(called(&checked, &instance("c3")), ["score(list<f64, 1>)"]);
+}

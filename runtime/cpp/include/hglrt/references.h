@@ -158,6 +158,18 @@ void publish_element(const hgraph::TSLInputView& list, i64 position, const Out& 
     }
 }
 
+/// Make `out` designate the child of the growing list `list` that the
+/// index `index` names: one below zero is counted from the list's current
+/// end, `list[-1]` its last position (EXPR-7, GEN-21). `publish_element`
+/// gives the reference of the child there, or the empty reference where
+/// the list does not reach the position, published only where it changes
+/// (TIME-10).
+template <class Out>
+void select_element(const hgraph::TSLInputView& list, i64 index, const Out& out) {
+    const auto size = static_cast<i64>(list.size());
+    publish_element(list, index < 0 ? size + index : index, out);
+}
+
 } // namespace detail
 
 /// Refresh the designation of the position `held` of the growing list `list`
@@ -183,6 +195,21 @@ void designate_element(const List& list, i64 index, i64& held, const Out& out,
     }
     held = index;
     refresh_element_designation(list, held, out);
+}
+
+/// `values[index]` of a growing list in a graph, by a node of its own
+/// that the list and the index wake: its result `out` is made to
+/// designate the child `index` names, an index below zero counted from
+/// the list's current end (EXPR-7, GEN-21), and an ordinary reader of it
+/// observes that child, moving with the position as the list changes.
+/// Where the list does not reach the position the result designates
+/// nothing, and its reader is not valid, until the list comes to have it
+/// (TIME-1). A result given the designation it holds is not published
+/// again (TIME-10).
+template <class List, class Index, class Out>
+void select_element(const List& list, const Index& index, const Out& out) {
+    const hgraph::TSLInputView& view = list;
+    detail::select_element(view, index.value(), out);
 }
 
 /// A call made as the scope it is held in ends, unless that is by a failure

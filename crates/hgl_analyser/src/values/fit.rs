@@ -129,6 +129,10 @@ impl<'a> Typer<'a> {
         what: &str,
         context: Option<&ConfigurationRead>,
     ) -> Expr {
+        let bound = (!self.admits(expected, &value.ty))
+            .then(|| self.singleton_type_bound(expected))
+            .flatten();
+        let expected = bound.as_ref().unwrap_or(expected);
         if context.is_none() && matches!(expected, Type::Nullable(_)) {
             self.record_result_read(&value, Some((expected, what)));
         }

@@ -896,10 +896,10 @@ transpiler: partial
 
 ## MAP-2
 
-analyser: partial
+analyser: done
 
 - A bare operator or generic function prefers the collection member when its type fits the call. A known type can require a less specific whole-collection reading. The candidate's declared membership supplies both possibilities, and the call still splits an input (GEN-3, FN-17, MAP-3).
-- A non-empty inline list or dictionary argument takes the one type its candidate's `each` membership admits that it is a value of: whole where it is its parameter's type, split where it is a `dict<K, P>` or `list<P>` (EXPR-9, GEN-17). Left: an empty `[]` or `{:}` argument and an integer literal widened to an `f64` member (#1055).
+- An inline list or dictionary argument takes the one type its candidate's `each` membership admits that it is a value of: whole where it is its parameter's type, split where it is a `dict<K, P>` or `list<P>`. An empty literal takes its callback parameter's type, and an integer literal can widen to an `f64` member (EXPR-5, EXPR-9, GEN-17).
 
 transpiler: partial
 

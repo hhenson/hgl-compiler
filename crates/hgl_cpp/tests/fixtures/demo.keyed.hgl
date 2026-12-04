@@ -76,12 +76,12 @@ test a_set_relayed_whole_publishes_its_change {
         [[1, 2], [1, 2, 3], [3]]
 }
 
-fn relay_floats(values: set<f64>) -> set<f64> {
+fn relay_texts(values: set<str>) -> set<str> {
     when { return values }
 }
 
-test a_set_of_floats {
-    assert eval relay_floats(values: [[1.0, 2.0], [2.0]]) == [[1.0, 2.0], [2.0]]
+test a_set_of_texts {
+    assert eval relay_texts(values: [["a", "b"], ["b"]]) == [["a", "b"], ["b"]]
 }
 
 # 0 a delta that names no change, 1 A updated to 7, 2 A to 9, 3 the removal

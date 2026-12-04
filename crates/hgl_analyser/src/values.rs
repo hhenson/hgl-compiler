@@ -125,7 +125,7 @@ mod operators;
 mod provisional_types;
 mod quantifiers;
 mod requirements;
-pub(crate) use requirements::bounded_instance_key;
+pub(crate) use requirements::{bounded_instance_key, check_requirement_operands};
 // The result forms, the parts of a result and of an error, and `capture` (ERR-2 to ERR-7).
 mod results;
 // The sizes a struct application or a call gives a list or a window (TYPE-10, TYPE-11).
@@ -218,6 +218,7 @@ pub(crate) fn check(
         let mut callback_phase_bodies = Vec::new();
         let mut generic_field_loops = Vec::new();
         let mut deferred_list_sizes = Vec::new();
+        let mut inferred_key_exprs: HashMap<(usize, usize), Vec<Location>> = HashMap::new();
         for (position, declaration) in module.declarations.iter().enumerate() {
             {
                 let of_struct;
@@ -243,6 +244,7 @@ pub(crate) fn check(
             let mut check_return = None;
             let deferred_fit = Cell::new(false);
             let generic_field_loop = Cell::new(false);
+            let body_inferred_keys = RefCell::new(Vec::new());
             let body = match (&declaration.kind, module.details.get(position)) {
                 // FN-1: a `const fn`. GEN-4: "an `impl const fn` a value
                 // candidate", whose body is a value function's.
@@ -257,6 +259,8 @@ pub(crate) fn check(
                     typer.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
+                    } else {
+                        typer.inferred_key_exprs = Some(&body_inferred_keys);
                     }
                     typer.body()
                 }
@@ -276,6 +280,8 @@ pub(crate) fn check(
                     typer.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
+                    } else {
+                        typer.inferred_key_exprs = Some(&body_inferred_keys);
                     }
                     if crate::phases::is_source(declaration) {
                         typer.source()
@@ -295,6 +301,8 @@ pub(crate) fn check(
                     typer.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
+                    } else {
+                        typer.inferred_key_exprs = Some(&body_inferred_keys);
                     }
                     let reported = typer.diagnostics.len();
                     let (body, pending) = typer.graph();
@@ -337,6 +345,10 @@ pub(crate) fn check(
             }
             if deferred_fit.get() {
                 deferred_type_fits.push((index, position));
+            }
+            let body_keys = body_inferred_keys.into_inner();
+            if !body_keys.is_empty() {
+                inferred_key_exprs.insert((index, position), body_keys);
             }
             let mut calls = selecting.take();
             if let Some(body) = &body {
@@ -480,6 +492,7 @@ pub(crate) fn check(
         program.deferred_type_fits.extend(deferred_type_fits);
         program.callback_phase_bodies.extend(callback_phase_bodies);
         program.deferred_list_sizes.extend(deferred_list_sizes);
+        program.inferred_key_exprs.extend(inferred_key_exprs);
     }
     // GEN-3: a `requires` not told where a call passes on a generic
     // parameter of its own is told where each call gives that one.
@@ -1078,6 +1091,9 @@ struct Typer<'a> {
     /// Non-generic written types whose deferred `type(...)` arguments resolved
     /// during body typing, written back to `Module::written` afterwards.
     resolved_written: Option<&'a RefCell<ResolvedWritten>>,
+    /// Unannotated `{...}` / `{k: v}` expressions in generic bodies whose
+    /// key/element type still names a generic parameter or pack member.
+    inferred_key_exprs: Option<&'a RefCell<Vec<Location>>>,
     /// See [`Tables::selecting`].
     selecting: &'a RefCell<Vec<Selecting>>,
     /// What each generic parameter of the declaration being read stands
@@ -1085,6 +1101,9 @@ struct Typer<'a> {
     /// ([`candidates::Selecting`]): where each is declared, with its
     /// argument. Empty otherwise.
     instance: Vec<(Location, crate::types::Argument)>,
+    /// True while one member of a stated membership is tried in a generic
+    /// body, so a read of a parameter or local sees the member (GEN-3, GEN-7).
+    trying_member: bool,
     /// Known const parameter values in this reread, by lexical binding.
     const_inputs: Vec<(Location, Expr)>,
     /// Concrete value and type pack entries of the enclosing instance.
@@ -1301,8 +1320,10 @@ impl<'a> Typer<'a> {
             generic_field_loop: None,
             deferred_type_fit: None,
             resolved_written: None,
+            inferred_key_exprs: None,
             selecting: tables.selecting,
             instance: Vec::new(),
+            trying_member: false,
             const_inputs: Vec::new(),
             pack_inputs: None,
             lexical_default_dependencies: false,
@@ -1494,6 +1515,9 @@ impl<'a> Typer<'a> {
             resolved_written: self
                 .resolved_written
                 .map_or(0, |target| target.borrow().len()),
+            inferred_key_exprs: self
+                .inferred_key_exprs
+                .map_or(0, |target| target.borrow().len()),
             default_name_visits: self.default_name_visits.as_ref().map_or(0, Vec::len),
             capture_key_reads: self.capture_key_reads.as_ref().map_or(0, Vec::len),
             probe_saw_temporal: self.probe_saw_temporal,
@@ -1546,6 +1570,9 @@ impl<'a> Typer<'a> {
         self.restore_type_queries(mark.type_queries);
         if let Some(target) = self.resolved_written {
             target.borrow_mut().truncate(mark.resolved_written);
+        }
+        if let Some(target) = self.inferred_key_exprs {
+            target.borrow_mut().truncate(mark.inferred_key_exprs);
         }
         self.restore_read(mark, keep_flow);
         clean
@@ -1734,6 +1761,7 @@ struct Mark {
     selected_pack_branches: usize,
     /// How many body-level resolved written types have been recorded.
     resolved_written: usize,
+    inferred_key_exprs: usize,
     default_name_visits: usize,
     capture_key_reads: usize,
     /// Whether the active role probe already observed a temporal pair call.

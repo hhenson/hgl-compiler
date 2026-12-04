@@ -1714,7 +1714,7 @@ impl<'a> Typer<'a> {
         let reported = self.diagnostics.len();
         let braces_only = dependent_slot(&program.modules[module], signature).is_some();
         let mut values = self.named_generics(list, signature, &mut found, braces_only);
-        values.extend(self.dependent_written_values(given, signature, callee));
+        values.extend(self.dependent_written_values(given, signature));
 
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
@@ -1772,6 +1772,8 @@ impl<'a> Typer<'a> {
             mut found,
             unknown,
             defaulted,
+            defaultable,
+            mut fallback,
             contextual,
             missing_pack_context,
             type_packs: reflected,
@@ -1858,7 +1860,19 @@ impl<'a> Typer<'a> {
                     .and_then(|argument| typer.law_value(law, &argument.value))
             },
         );
-        self.generic_values(name, callee, generics, (&values, &defaulted), &mut found);
+        self.generic_values(name, callee, generics, (&values, &[]), &mut found);
+        self.generic_value_equalities(callee, generics, &mut found, &mut fallback);
+        let unresolved_defaults: Vec<usize> = defaultable
+            .into_iter()
+            .filter(|&index| fallback[index])
+            .collect();
+        self.generic_values(
+            name,
+            callee,
+            generics,
+            (&[], &unresolved_defaults),
+            &mut found,
+        );
 
         if !faulty && self.diagnostics.len() == reported && !unknown {
             let resolved_map: Vec<(Location, &Argument)> = generics
@@ -1985,6 +1999,13 @@ impl<'a> Typer<'a> {
             self.diagnostics,
         );
         let type_packs: Vec<_> = type_packs.into_iter().flatten().collect();
+        crate::key_types::call_keys(
+            program,
+            (at, name.text()),
+            signature,
+            (&own, &resolved, &type_packs),
+            self.diagnostics,
+        );
         let pack_types = PackTypes::new(generics, &type_packs);
         let ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
             placed(
@@ -2389,6 +2410,13 @@ impl<'a> Typer<'a> {
             (call.at, &declared.name),
             signature,
             (&own, &resolved),
+            self.diagnostics,
+        );
+        crate::key_types::call_keys(
+            self.program,
+            (call.at, &declared.name),
+            signature,
+            (&own, &resolved, &packs),
             self.diagnostics,
         );
         let callee = (*module, *declaration);

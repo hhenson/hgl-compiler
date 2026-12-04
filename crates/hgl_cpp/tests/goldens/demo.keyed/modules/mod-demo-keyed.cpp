@@ -8,7 +8,7 @@
 #undef a_dictionary_ticks_only_where_it_changes
 #undef a_lifted_call_reads_the_dictionary_whole
 #undef a_lifted_call_reads_the_set_whole
-#undef a_set_of_floats
+#undef a_set_of_texts
 #undef a_set_relayed_whole_publishes_its_change
 #undef a_set_ticks_only_where_it_changes
 #undef an_entry_of_a_dictionary_is_read_checked
@@ -40,9 +40,9 @@
 #undef read_delta
 #undef record
 #undef relay_book
-#undef relay_floats
 #undef relay_groups
 #undef relay_members
+#undef relay_texts
 #undef replay
 #undef step
 #undef sum_members
@@ -270,14 +270,14 @@ namespace w_
 }
 }  // namespace w_
 
-namespace n_::relay_floats
+namespace n_::relay_texts
 {
-// relay_floats(values: set<f64>) -> set<f64> (node), module demo.keyed, line 79
+// relay_texts(values: set<str>) -> set<str> (node), module demo.keyed, line 79
 struct impl_
 {
-    static constexpr auto name = "demo.keyed::relay_floats";
+    static constexpr auto name = "demo.keyed::relay_texts";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"values", ::hgraph::TSS<::hgraph::Float>> values, [[maybe_unused]] ::hgraph::Out<::hgraph::TSS<::hgraph::Float>> out_)
+    static void eval([[maybe_unused]] ::hgraph::In<"values", ::hgraph::TSS<::hgraph::Str>> values, [[maybe_unused]] ::hgraph::Out<::hgraph::TSS<::hgraph::Str>> out_)
     {
         // when, line 80 (TIME-3)
         {
@@ -286,13 +286,13 @@ struct impl_
         }
     }
 };
-}  // namespace n_::relay_floats
+}  // namespace n_::relay_texts
 namespace w_
 {
-// relay_floats(values: set<f64>) -> set<f64> (node), module demo.keyed, line 79
-::hgraph::Port<::hgraph::TSS<::hgraph::Float>> relay_floats(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSS<::hgraph::Float>> values)
+// relay_texts(values: set<str>) -> set<str> (node), module demo.keyed, line 79
+::hgraph::Port<::hgraph::TSS<::hgraph::Str>> relay_texts(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSS<::hgraph::Str>> values)
 {
-    return ::hgraph::wire<::hgl::demo::keyed::m_::n_::relay_floats::impl_>(wiring_, values);
+    return ::hgraph::wire<::hgl::demo::keyed::m_::n_::relay_texts::impl_>(wiring_, values);
 }
 }  // namespace w_
 
@@ -779,21 +779,21 @@ void a_set_relayed_whole_publishes_its_change()
     }();
 }
 
-void a_set_of_floats()
+void a_set_of_texts()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_03_ = ::hglrt::testing::evaluate<::hglrt::set<::hgraph::Float>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TSS<::hgraph::Float>> input_00_ = ::hgl::core::m_::w_::i_::replay::of_1set_1f64_1_(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hglrt::set<::hgraph::Float>>{::hglrt::testing::Whole<::hglrt::set<::hgraph::Float>>{::hglrt::set<::hgraph::Float>{1.0, 2.0}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Float>>{::hglrt::set<::hgraph::Float>{2.0}}}, start_));
+        const auto left_03_ = ::hglrt::testing::evaluate<::hglrt::set<::hgraph::Str>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TSS<::hgraph::Str>> input_00_ = ::hgl::core::m_::w_::i_::replay::of_1set_1str_1_(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hglrt::set<::hgraph::Str>>{::hglrt::testing::Whole<::hglrt::set<::hgraph::Str>>{::hglrt::set<::hgraph::Str>{::hgraph::Str{"a"}, ::hgraph::Str{"b"}}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Str>>{::hglrt::set<::hgraph::Str>{::hgraph::Str{"b"}}}}, start_));
         struct held_01_
         {
-            static void eval(::hgraph::In<"result", ::hgraph::TSS<::hgraph::Float>> result_, ::hgraph::DateTime now_)
+            static void eval(::hgraph::In<"result", ::hgraph::TSS<::hgraph::Str>> result_, ::hgraph::DateTime now_)
             {
                 if (!::hglrt::fn_modified(result_))
                 {
                     return;
                 }
-                ::std::optional<::hglrt::set<::hgraph::Float>> whole_;
+                ::std::optional<::hglrt::set<::hgraph::Str>> whole_;
                 try
                 {
                     whole_.emplace(::hglrt::keyed_value(result_));
@@ -801,14 +801,14 @@ void a_set_of_floats()
                 catch (const ::hglrt::Failure&)
                 {
                 }
-                ::hglrt::testing::hold<::hglrt::set<::hgraph::Float>>(now_, ::std::move(whole_));
+                ::hglrt::testing::hold<::hglrt::set<::hgraph::Str>>(now_, ::std::move(whole_));
             }
         };
-        const auto result_02_ = ::hgl::demo::keyed::m_::w_::relay_floats(wiring_, input_00_);
+        const auto result_02_ = ::hgl::demo::keyed::m_::w_::relay_texts(wiring_, input_00_);
         ::hgraph::wire<held_01_>(wiring_, result_02_);
-        ::hgl::core::m_::w_::i_::record::of_1set_1f64_1_(wiring_, result_02_, ::hgraph::Str{::hglrt::testing::run_output});
+        ::hgl::core::m_::w_::i_::record::of_1set_1str_1_(wiring_, result_02_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_04_ = ::hglrt::testing::Dense<::hglrt::set<::hgraph::Float>>{::hglrt::testing::Whole<::hglrt::set<::hgraph::Float>>{::hglrt::set<::hgraph::Float>{1.0, 2.0}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Float>>{::hglrt::set<::hgraph::Float>{2.0}}};
+        const auto right_04_ = ::hglrt::testing::Dense<::hglrt::set<::hgraph::Str>>{::hglrt::testing::Whole<::hglrt::set<::hgraph::Str>>{::hglrt::set<::hgraph::Str>{::hgraph::Str{"a"}, ::hgraph::Str{"b"}}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Str>>{::hglrt::set<::hgraph::Str>{::hgraph::Str{"b"}}}};
         ::hglrt::testing::expect_same(left_03_, right_04_);
     }();
 }

@@ -555,3 +555,61 @@ fn a_symbol_rejects_an_unresolved_bare_result_in_a_nullable_place() {
         checked.report
     );
 }
+
+/// GEN-2, GEN-5, FN-17: a call of a callback parameter whose result is a
+/// generic is no nested operator call; it stays as an operator's argument.
+#[test]
+fn a_callback_call_is_not_read_as_a_nested_operator_result() {
+    let checked = module(concat!(
+        "const fn shown<R, ...Ps, ...As>(\n",
+        "    f: const fn(...{Ps}) -> R, args: ...{As for f},\n",
+        ") -> str => format(\"{}\", f(...args))\n",
+        "const fn plain(x: i64) -> i64 => x\n",
+        "const fn uses() -> str => shown(plain, 1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2 and GEN-5: a call's result is read from the type its place
+/// expects before its arguments; a fixed input of a candidate is such a
+/// place for a nested call.
+#[test]
+fn a_fixed_candidate_input_reaches_a_nested_operator_result() {
+    let checked = module(concat!(
+        "operator chosen<R>() -> R\n",
+        "impl const fn chosen() -> i64 => 7\n",
+        "impl const fn chosen() -> f64 => 8.0\n",
+        "operator receive<T>(x: T) -> i64\n",
+        "impl const fn receive(x: i64) -> i64 => x + 2\n",
+        "const fn wrapper() -> i64 => receive(chosen())\n",
+        // The public operator declares the input itself.
+        "operator direct(x: i64) -> i64\n",
+        "impl const fn direct(x: i64) -> i64 => x + 2\n",
+        "const fn declared() -> i64 => direct(direct(chosen()))\n",
+        // Two inputs, or none the result fits: GEN-5 rejects.
+        "operator either<T>(x: T) -> i64\n",
+        "impl const fn either(x: i64) -> i64 => x\n",
+        "impl const fn either(x: f64) -> i64 => 1\n",
+        "operator text<T>(x: T) -> i64\n",
+        "impl const fn text(x: str) -> i64 => 1\n",
+        "const fn tied() -> i64 => either(chosen())\n",
+        "const fn unfit() -> i64 => text(chosen())\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:16:27 operator/operator.ambiguous GEN-5",
+            "m.hgl:17:28 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        called(&checked, body(&checked, "wrapper")),
+        ["receive<>: i64", "chosen<>: i64"]
+    );
+    assert_eq!(
+        called(&checked, body(&checked, "declared")),
+        ["direct<>: i64", "direct<>: i64", "chosen<>: i64"]
+    );
+}

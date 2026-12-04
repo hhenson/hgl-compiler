@@ -18,8 +18,8 @@ use crate::program::{
 };
 use crate::syntax::{child, has_token, tokens};
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Scalar,
-    Signature, Type,
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Parameter,
+    Scalar, Signature, Type,
 };
 use crate::values::candidates::{Chosen, Given, Key, Wanted};
 use crate::values::constants::default_at;
@@ -222,11 +222,49 @@ fn declarations_used(
 
 type Ties = BTreeMap<(usize, usize), BTreeSet<(usize, usize)>>;
 
+/// Maximum number of configuration subsets tested per candidate pair, arity and fallback.
+const MAX_CONFIG_TRIALS: usize = 256;
+/// Maximum number of DPLL branching steps per subset search query.
+const MAX_DPLL_STEPS: usize = 4096;
+
 #[derive(PartialEq)]
 struct Witness<'a> {
     positional: Vec<Type>,
     configuration: Vec<(&'a str, Type)>,
     output: Option<&'a Type>,
+}
+
+/// Shared configuration parameters between two candidates, split into slots
+/// that must be supplied and slots that may be either supplied or omitted.
+#[derive(PartialEq)]
+struct SharedConfiguration<'a> {
+    required: Vec<(&'a str, Type)>,
+    optional: Vec<(&'a str, Type)>,
+}
+
+/// Cached outcome of evaluating one concrete [`Witness`] through the real matcher.
+enum CachedOutcome {
+    MissingPublicConfiguration,
+    PublicUnfit,
+    Unknown,
+    Evaluated {
+        /// Candidates selected by `typer.admitted` before public `requires` filtering.
+        admitted: Vec<(usize, usize)>,
+        /// Candidates surviving public `requires` (recorded in `ties` when at least two).
+        valid: Vec<(usize, usize)>,
+    },
+}
+
+/// A Boolean literal over an index in [`SharedConfiguration::optional`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Lit {
+    var: usize,
+    value: bool,
+}
+
+fn pair_tied(ties: &Ties, left: (usize, usize), right: (usize, usize)) -> bool {
+    ties.get(&left)
+        .is_some_and(|others| others.contains(&right))
 }
 
 /// Check typed witnesses in an ordinary value function and in composition.
@@ -290,13 +328,18 @@ fn witness_ties<'a>(
                     && witness_shape(candidate.2)
             })
             .collect();
-        let mut tried = Vec::new();
+        let mut tried: Vec<(Witness<'a>, CachedOutcome)> = Vec::new();
         for (index, left) in witnesses.iter().enumerate() {
             for right in &witnesses[index + 1..] {
                 if typer.graph
                     && declared_role(*left) == Some(Role::Value)
                     && declared_role(*right) == Some(Role::Value)
                 {
+                    continue;
+                }
+                let left_id = (left.0, left.1);
+                let right_id = (right.0, right.1);
+                if pair_tied(ties, left_id, right_id) {
                     continue;
                 }
                 let Some(expected) = common_output(left.2, right.2) else {
@@ -311,7 +354,11 @@ fn witness_ties<'a>(
                     .collect();
                 // Admission checks whether omitted slots can take
                 // defaults declared on either the candidate or its operator.
+                let mut seen_inputs: Vec<(Vec<Type>, SharedConfiguration<'_>)> = Vec::new();
                 for fallback in [Scalar::I64, Scalar::F64, Scalar::Bool, Scalar::Str] {
+                    if pair_tied(ties, left_id, right_id) {
+                        break;
+                    }
                     let positional: Vec<_> = left
                         .2
                         .positional_parameters()
@@ -320,29 +367,42 @@ fn witness_ties<'a>(
                             witness_type(&left.ty, &right.ty, fallback, &generics)
                         })
                         .collect();
-                    let configurations = configuration_witnesses(
-                        public,
-                        &declaration.syntax,
-                        left.2,
-                        right.2,
-                        fallback,
-                        &generics,
-                    );
                     for arity in 0..=positional.len() {
-                        for configuration in &configurations {
-                            let witness = Witness {
-                                positional: positional[..arity].to_vec(),
-                                configuration: configuration.clone(),
-                                output: expected,
-                            };
-                            if tried.contains(&witness) {
-                                continue;
-                            }
-                            record_tied_call(
-                                &mut typer, operator, public, &matching, &witness, ties,
-                            );
-                            tried.push(witness);
+                        if pair_tied(ties, left_id, right_id) {
+                            break;
                         }
+                        let prefix = &positional[..arity];
+                        let shared = shared_configuration(
+                            public,
+                            &declaration.syntax,
+                            left.2,
+                            right.2,
+                            prefix,
+                            expected,
+                            fallback,
+                            &generics,
+                        );
+                        if seen_inputs
+                            .iter()
+                            .any(|(pos, cfg)| pos.as_slice() == prefix && *cfg == shared)
+                        {
+                            continue;
+                        }
+                        search_configuration_ties(
+                            &mut typer,
+                            operator,
+                            public,
+                            &declaration.syntax,
+                            &matching,
+                            *left,
+                            *right,
+                            prefix,
+                            &shared,
+                            expected,
+                            &mut tried,
+                            ties,
+                        );
+                        seen_inputs.push((prefix.to_vec(), shared));
                     }
                 }
             }
@@ -414,78 +474,668 @@ fn witness_type(
     }
 }
 
+/// True when `parameter` may be omitted at a call (FN-18, GEN-6, UNIT-8).
+/// `nullable` states whether the parameter's instantiated type is nullable.
+fn parameter_allows_omission(
+    parameter: &Parameter,
+    nullable: bool,
+    public_option: Option<&Parameter>,
+    syntax: &SyntaxNode,
+) -> bool {
+    // FN-18: a non-nullable public configuration parameter without a default
+    // is always required by the operator itself (`missing_configuration`).
+    if let Some(public) = public_option
+        && !public.has_default
+        && !matches!(public.ty, Type::Nullable(_))
+    {
+        return false;
+    }
+    parameter.has_default
+        || nullable
+        || public_option.is_some_and(|public| {
+            public.has_default
+                // GEN-6: a written public null cannot fill a narrowed required slot.
+                && (!matches!(public.ty, Type::Nullable(_))
+                    || default_at(syntax, public)
+                        .is_none_or(|default| !written_null(&default)))
+        })
+}
+
+/// Infer generic bindings for `signature` from the witness's positional types,
+/// expected output, and shared configuration witness types so bare generic
+/// configuration slots know whether they instantiate to a nullable type (GEN-6).
+fn infer_candidate_generics(
+    signature: &Signature,
+    positional: &[Type],
+    output: Option<&Type>,
+    shared_types: &[(&Parameter, &Type)],
+) -> Vec<Option<Argument>> {
+    let mut found = vec![None; signature.generics.len()];
+    if let (Some(result), Some(expected)) = (&signature.result, output) {
+        infer(result, expected, &signature.generics, &mut found);
+    }
+    for ((_, param), arg_ty) in signature.positional_parameters().zip(positional) {
+        infer(&param.ty, arg_ty, &signature.generics, &mut found);
+    }
+    for &(param, witness_ty) in shared_types {
+        infer(&param.ty, witness_ty, &signature.generics, &mut found);
+    }
+    found
+}
+
+/// True when `parameter`'s instantiated type under `found` is nullable.
+fn parameter_is_nullable(
+    signature: &Signature,
+    found: &[Option<Argument>],
+    parameter: &Parameter,
+) -> bool {
+    match &parameter.ty {
+        Type::Nullable(_) => true,
+        Type::Parameter { at, .. } => {
+            signature
+                .generics
+                .iter()
+                .zip(found)
+                .any(|(generic, bound)| {
+                    generic.at == *at && matches!(bound, Some(Argument::Type(Type::Nullable(_))))
+                })
+        }
+        _ => false,
+    }
+}
+
 /// Configuration uses names, even where a candidate's declaration changes
-/// their order. Try omission, required shared slots and all compatible shared
-/// slots, keeping the number of trials independent of the number of subsets.
-fn configuration_witnesses<'a>(
+/// their order. Partition compatible shared configuration names into required
+/// slots and optional slots that a tie witness may supply in any subset (GEN-6).
+#[allow(clippy::too_many_arguments)]
+fn shared_configuration<'a>(
     public: &Signature,
     syntax: &SyntaxNode,
     left: &'a Signature,
     right: &Signature,
+    positional: &[Type],
+    output: Option<&Type>,
     fallback: Scalar,
     generics: &[Location],
-) -> Vec<Vec<(&'a str, Type)>> {
-    let mut required = Vec::new();
-    let mut shared = Vec::new();
-    for left in left
+) -> SharedConfiguration<'a> {
+    let mut entries = Vec::new();
+    for left_param in left
         .parameters
         .iter()
         .filter(|parameter| parameter.configuration)
     {
-        let Some(right) = right
+        let Some(right_param) = right
             .parameters
             .iter()
-            .find(|parameter| parameter.configuration && parameter.name == left.name)
+            .find(|parameter| parameter.configuration && parameter.name == left_param.name)
         else {
             continue;
         };
-        let Some(ty) = witness_type(&left.ty, &right.ty, fallback, generics) else {
+        let Some(ty) = witness_type(&left_param.ty, &right_param.ty, fallback, generics) else {
             continue;
         };
+        entries.push((left_param, right_param, ty));
+    }
+    let left_types: Vec<_> = entries.iter().map(|(l, _, ty)| (*l, ty)).collect();
+    let right_types: Vec<_> = entries.iter().map(|(_, r, ty)| (*r, ty)).collect();
+    let left_found = infer_candidate_generics(left, positional, output, &left_types);
+    let right_found = infer_candidate_generics(right, positional, output, &right_types);
+
+    let mut required = Vec::new();
+    let mut optional = Vec::new();
+    for (left_param, right_param, ty) in entries {
         let public_option = public
             .parameters
             .iter()
-            .find(|parameter| parameter.configuration && parameter.name == left.name);
-        // FN-18: both candidates may default a slot the operator still requires.
-        // GEN-6: a written public null cannot fill a narrowed required slot.
-        let needs_argument = match public_option {
-            Some(parameter) if !matches!(parameter.ty, Type::Nullable(_)) => !parameter.has_default,
-            Some(parameter)
-                if parameter.has_default
-                    && default_at(syntax, parameter)
-                        .is_none_or(|default| !written_null(&default)) =>
-            {
-                false
-            }
-            _ => !left.has_default || !right.has_default,
-        };
-        let name = left.name.as_str();
+            .find(|parameter| parameter.configuration && parameter.name == left_param.name);
+        let left_nullable = parameter_is_nullable(left, &left_found, left_param);
+        let right_nullable = parameter_is_nullable(right, &right_found, right_param);
+        let needs_argument =
+            !parameter_allows_omission(left_param, left_nullable, public_option, syntax)
+                || !parameter_allows_omission(right_param, right_nullable, public_option, syntax);
+        let name = left_param.name.as_str();
         if needs_argument {
-            required.push((name, ty.clone()));
+            required.push((name, ty));
+        } else {
+            optional.push((name, ty));
         }
-        shared.push((name, ty));
     }
     required.sort_unstable_by_key(|&(name, _)| name);
-    shared.sort_unstable_by_key(|&(name, _)| name);
-    let mut witnesses = vec![Vec::new()];
-    if !required.is_empty() && required != shared {
-        witnesses.push(required);
+    optional.sort_unstable_by_key(|&(name, _)| name);
+    SharedConfiguration { required, optional }
+}
+
+/// Result of testing one optional-configuration assignment during tie search.
+enum SearchStep {
+    /// Pair tied or proven unreachable across all remaining subsets.
+    Done,
+    /// Assignment was blocked; add the learned clause and continue.
+    Learn(Vec<Lit>),
+}
+
+fn satisfies_clauses(assignment: &[bool], clauses: &[Vec<Lit>]) -> bool {
+    clauses
+        .iter()
+        .all(|clause| clause.iter().any(|&lit| assignment[lit.var] == lit.value))
+}
+
+/// Evaluate one optional-configuration `assignment` and derive the blocking
+/// clause if `(left, right)` did not both survive (GEN-6).
+#[allow(clippy::too_many_arguments)]
+fn test_configuration_assignment<'a, 't>(
+    typer: &mut Typer<'t>,
+    operator: OperatorRef,
+    public: &Signature,
+    syntax: &SyntaxNode,
+    matching: &[Candidate<'t>],
+    left: Candidate<'a>,
+    right: Candidate<'a>,
+    positional: &[Type],
+    shared: &SharedConfiguration<'a>,
+    output: Option<&'a Type>,
+    assignment: &[bool],
+    tried: &mut Vec<(Witness<'a>, CachedOutcome)>,
+    ties: &mut Ties,
+) -> SearchStep {
+    let left_id = (left.0, left.1);
+    let right_id = (right.0, right.1);
+    let option_count = shared.optional.len();
+    let mut configuration = shared.required.clone();
+    for (index, &supplied) in assignment.iter().enumerate() {
+        if supplied {
+            configuration.push(shared.optional[index].clone());
+        }
     }
-    if !shared.is_empty() {
-        witnesses.push(shared);
+    configuration.sort_unstable_by_key(|&(name, _)| name);
+    let witness = Witness {
+        positional: positional.to_vec(),
+        configuration,
+        output,
+    };
+    let outcome = evaluate_witness(typer, operator, public, matching, witness, tried, ties);
+    match outcome {
+        CachedOutcome::MissingPublicConfiguration => SearchStep::Done,
+        CachedOutcome::PublicUnfit => {
+            // Only non-inert public configuration parameters can change
+            // `argument_output_requested`.
+            let clause: Vec<Lit> = shared
+                .optional
+                .iter()
+                .enumerate()
+                .filter(|(_, (name, ty))| !option_inert_for_public(public, name, ty))
+                .map(|(var, _)| Lit {
+                    var,
+                    value: !assignment[var],
+                })
+                .collect();
+            if clause.is_empty() {
+                SearchStep::Done
+            } else {
+                SearchStep::Learn(clause)
+            }
+        }
+        CachedOutcome::Unknown => {
+            // Conservatively exclude only this exact assignment.
+            SearchStep::Learn(
+                (0..option_count)
+                    .map(|var| Lit {
+                        var,
+                        value: !assignment[var],
+                    })
+                    .collect(),
+            )
+        }
+        CachedOutcome::Evaluated { admitted, valid } => {
+            if valid.len() >= 2 && valid.contains(&left_id) && valid.contains(&right_id) {
+                return SearchStep::Done;
+            }
+            // GEN-5: in composition with zero positional and zero required
+            // configuration arguments, the empty subset is all-scalar while any
+            // non-empty subset carries a connection, changing role preference.
+            if typer.graph
+                && positional.is_empty()
+                && shared.required.is_empty()
+                && assignment.iter().all(|&supplied| !supplied)
+            {
+                return SearchStep::Learn(
+                    (0..option_count)
+                        .map(|var| Lit { var, value: true })
+                        .collect(),
+                );
+            }
+            let blockers: Vec<&Signature> = admitted
+                .iter()
+                .filter(|&&id| id != left_id && id != right_id)
+                .filter_map(|&(module, decl)| {
+                    matching
+                        .iter()
+                        .find(|&&(m, d, _)| m == module && d == decl)
+                        .map(|&(_, _, sig)| sig)
+                })
+                .collect();
+            let clause = blocking_clause(
+                public,
+                syntax,
+                left.2,
+                right.2,
+                &blockers,
+                positional,
+                &shared.required,
+                output,
+                &shared.optional,
+                assignment,
+            );
+            if clause.is_empty() {
+                SearchStep::Done
+            } else {
+                SearchStep::Learn(clause)
+            }
+        }
     }
-    witnesses
+}
+
+/// Search optional configuration subsets between `shared.required` and all
+/// shared names using counterexample-guided clause learning (GEN-6).
+///
+/// First tests the boundary subsets (required-only, full, required-plus-one,
+/// and full-minus-one) so none can be dropped by the search budget even when
+/// generic options prevent blocker clause generalization, then continues with
+/// a bounded DPLL search seeded by the clauses learned from blocked trials.
+#[allow(clippy::too_many_arguments)]
+fn search_configuration_ties<'a, 't>(
+    typer: &mut Typer<'t>,
+    operator: OperatorRef,
+    public: &Signature,
+    syntax: &SyntaxNode,
+    matching: &[Candidate<'t>],
+    left: Candidate<'a>,
+    right: Candidate<'a>,
+    positional: &[Type],
+    shared: &SharedConfiguration<'a>,
+    output: Option<&'a Type>,
+    tried: &mut Vec<(Witness<'a>, CachedOutcome)>,
+    ties: &mut Ties,
+) {
+    let option_count = shared.optional.len();
+    if option_count == 0 {
+        let witness = Witness {
+            positional: positional.to_vec(),
+            configuration: shared.required.clone(),
+            output,
+        };
+        let _ = evaluate_witness(typer, operator, public, matching, witness, tried, ties);
+        return;
+    }
+
+    let mut clauses: Vec<Vec<Lit>> = Vec::new();
+    let mut boundary = Vec::with_capacity(option_count.saturating_mul(2).saturating_add(2));
+    boundary.push(vec![false; option_count]);
+    boundary.push(vec![true; option_count]);
+    for index in 0..option_count {
+        let mut plus_one = vec![false; option_count];
+        plus_one[index] = true;
+        boundary.push(plus_one);
+        let mut minus_one = vec![true; option_count];
+        minus_one[index] = false;
+        boundary.push(minus_one);
+    }
+    for assignment in boundary {
+        if !satisfies_clauses(&assignment, &clauses) {
+            continue;
+        }
+        match test_configuration_assignment(
+            typer,
+            operator,
+            public,
+            syntax,
+            matching,
+            left,
+            right,
+            positional,
+            shared,
+            output,
+            &assignment,
+            tried,
+            ties,
+        ) {
+            SearchStep::Done => return,
+            SearchStep::Learn(clause) => clauses.push(clause),
+        }
+    }
+
+    let mut trial_budget = MAX_CONFIG_TRIALS;
+    while trial_budget > 0 {
+        trial_budget -= 1;
+        let mut dpll_budget = MAX_DPLL_STEPS;
+        let Some(assignment) = solve_cnf(option_count, &clauses, &mut dpll_budget) else {
+            break;
+        };
+        match test_configuration_assignment(
+            typer,
+            operator,
+            public,
+            syntax,
+            matching,
+            left,
+            right,
+            positional,
+            shared,
+            output,
+            &assignment,
+            tried,
+            ties,
+        ) {
+            SearchStep::Done => break,
+            SearchStep::Learn(clause) => clauses.push(clause),
+        }
+    }
+}
+
+/// True when flipping `name` with `witness_ty` cannot affect public request
+/// inference or public requirement checking.
+fn option_inert_for_public(public: &Signature, name: &str, witness_ty: &Type) -> bool {
+    let Some(param) = public
+        .parameters
+        .iter()
+        .find(|parameter| parameter.configuration && parameter.name == name)
+    else {
+        return true;
+    };
+    !param.constant
+        && (param.ty == *witness_ty
+            || matches!(&param.ty, Type::Nullable(inner) if **inner == *witness_ty))
+}
+
+/// True when flipping `name` from `supplied` to `!supplied` cannot change
+/// whether `signature` is admitted, how its generics/requirements resolve,
+/// or how it ranks relative to other candidates.
+fn option_inert_for_candidate(
+    signature: &Signature,
+    public: &Signature,
+    syntax: &SyntaxNode,
+    name: &str,
+    witness_ty: &Type,
+    supplied: bool,
+) -> bool {
+    // Nullable or Result witness arguments can toggle `has_forms` / `has_results`
+    // in `admit_reading`, which affects admission across the whole call.
+    if matches!(witness_ty, Type::Nullable(_) | Type::Result { .. }) {
+        return false;
+    }
+    let Some(param) = signature
+        .parameters
+        .iter()
+        .find(|parameter| parameter.configuration && parameter.name == name)
+    else {
+        // `signature` declares no configuration parameter of this name: supplying
+        // it rejects `signature` (or falls back to an ordinary parameter).
+        return false;
+    };
+    if param.constant
+        || param.var
+        || param.reference
+        || param.pack.is_some()
+        || param.ty != *witness_ty
+        || names_parameter(&param.ty)
+    {
+        return false;
+    }
+    if supplied {
+        // Currently supplied: omitting it is inert only if `signature` still
+        // admits the call when `name` is omitted.
+        let public_option = public
+            .parameters
+            .iter()
+            .find(|parameter| parameter.configuration && parameter.name == name);
+        parameter_allows_omission(
+            param,
+            matches!(param.ty, Type::Nullable(_)),
+            public_option,
+            syntax,
+        )
+    } else {
+        // Currently omitted: supplying it is inert because `param` is a
+        // concrete matching configuration parameter of `signature`.
+        true
+    }
+}
+
+/// Infer generic bindings for `signature` from inputs that stay fixed across
+/// every optional-configuration subset (`positional`, `required`, and `output`).
+fn infer_fixed_generics(
+    signature: &Signature,
+    positional: &[Type],
+    required: &[(&str, Type)],
+    output: Option<&Type>,
+) -> Vec<Option<Argument>> {
+    let mut found = vec![None; signature.generics.len()];
+    if let (Some(result), Some(expected)) = (&signature.result, output) {
+        infer(result, expected, &signature.generics, &mut found);
+    }
+    for ((_, param), arg_ty) in signature.positional_parameters().zip(positional) {
+        infer(&param.ty, arg_ty, &signature.generics, &mut found);
+    }
+    for (name, witness_ty) in required {
+        if let Some(param) = signature
+            .parameters
+            .iter()
+            .find(|parameter| parameter.configuration && parameter.name == *name)
+        {
+            infer(&param.ty, witness_ty, &signature.generics, &mut found);
+        }
+    }
+    found
+}
+
+/// True when omitting an already-supplied optional parameter of `left` or
+/// `right` cannot help it become admitted or improve its ranking, because its
+/// bare generic parameter is already fixed to `witness_ty` by fixed inputs.
+fn fixed_generic_omission_inert(
+    signature: &Signature,
+    fixed: &[Option<Argument>],
+    name: &str,
+    witness_ty: &Type,
+    supplied: bool,
+) -> bool {
+    if !supplied || matches!(witness_ty, Type::Nullable(_) | Type::Result { .. }) {
+        return false;
+    }
+    let Some(param) = signature
+        .parameters
+        .iter()
+        .find(|parameter| parameter.configuration && parameter.name == name)
+    else {
+        return false;
+    };
+    if param.constant || param.var || param.reference || param.pack.is_some() {
+        return false;
+    }
+    let Type::Parameter { at, .. } = &param.ty else {
+        return false;
+    };
+    signature
+        .generics
+        .iter()
+        .zip(fixed)
+        .any(|(generic, bound)| {
+            generic.at == *at && matches!(bound, Some(Argument::Type(ty)) if ty == witness_ty)
+        })
+}
+
+/// Build a clause that any subset tying `(left, right)` must satisfy after
+/// `assignment` was blocked by `blockers`.
+#[allow(clippy::too_many_arguments)]
+fn blocking_clause(
+    public: &Signature,
+    syntax: &SyntaxNode,
+    left: &Signature,
+    right: &Signature,
+    blockers: &[&Signature],
+    positional: &[Type],
+    required: &[(&str, Type)],
+    output: Option<&Type>,
+    optional: &[(&str, Type)],
+    assignment: &[bool],
+) -> Vec<Lit> {
+    let left_fixed = infer_fixed_generics(left, positional, required, output);
+    let right_fixed = infer_fixed_generics(right, positional, required, output);
+    let mut clause = Vec::new();
+    for (var, (&(name, ref ty), &supplied)) in optional.iter().zip(assignment).enumerate() {
+        let left_inert = option_inert_for_candidate(left, public, syntax, name, ty, supplied)
+            || fixed_generic_omission_inert(left, &left_fixed, name, ty, supplied);
+        let right_inert = option_inert_for_candidate(right, public, syntax, name, ty, supplied)
+            || fixed_generic_omission_inert(right, &right_fixed, name, ty, supplied);
+        let inert = option_inert_for_public(public, name, ty)
+            && left_inert
+            && right_inert
+            && blockers.iter().all(|blocker| {
+                option_inert_for_candidate(blocker, public, syntax, name, ty, supplied)
+            });
+        if !inert {
+            clause.push(Lit {
+                var,
+                value: !supplied,
+            });
+        }
+    }
+    clause
+}
+
+/// Find a Boolean assignment satisfying every clause in `clauses`, or `None` if
+/// unsatisfiable or if the step budget is exhausted.
+fn solve_cnf(vars: usize, clauses: &[Vec<Lit>], budget: &mut usize) -> Option<Vec<bool>> {
+    let mut values = vec![None; vars];
+    dpll(clauses, &mut values, budget)
+        .then(|| values.into_iter().map(|v| v.unwrap_or(false)).collect())
+}
+
+fn dpll(clauses: &[Vec<Lit>], values: &mut [Option<bool>], budget: &mut usize) -> bool {
+    let mut trail = Vec::new();
+    // Unit propagation: repeatedly force any clause with one unassigned literal left.
+    loop {
+        let mut propagated = false;
+        for clause in clauses {
+            let mut satisfied = false;
+            let mut unassigned = None;
+            let mut unassigned_count = 0usize;
+            for &lit in clause {
+                match values[lit.var] {
+                    Some(current) if current == lit.value => {
+                        satisfied = true;
+                        break;
+                    }
+                    Some(_) => {}
+                    None => {
+                        unassigned = Some(lit);
+                        unassigned_count += 1;
+                    }
+                }
+            }
+            if satisfied {
+                continue;
+            }
+            if unassigned_count == 0 {
+                for var in trail {
+                    values[var] = None;
+                }
+                return false;
+            }
+            if unassigned_count == 1
+                && let Some(lit) = unassigned
+            {
+                values[lit.var] = Some(lit.value);
+                trail.push(lit.var);
+                propagated = true;
+            }
+        }
+        if !propagated {
+            break;
+        }
+    }
+
+    // Pick an unassigned literal from the shortest remaining unsatisfied clause.
+    let mut best: Option<(usize, Lit)> = None;
+    for clause in clauses {
+        let mut satisfied = false;
+        let mut first_unassigned = None;
+        let mut unassigned_count = 0usize;
+        for &lit in clause {
+            match values[lit.var] {
+                Some(current) if current == lit.value => {
+                    satisfied = true;
+                    break;
+                }
+                Some(_) => {}
+                None => {
+                    if first_unassigned.is_none() {
+                        first_unassigned = Some(lit);
+                    }
+                    unassigned_count += 1;
+                }
+            }
+        }
+        if satisfied {
+            continue;
+        }
+        if let Some(lit) = first_unassigned
+            && best.is_none_or(|(len, _)| unassigned_count < len)
+        {
+            best = Some((unassigned_count, lit));
+        }
+    }
+
+    let Some((_, pivot)) = best else {
+        return true;
+    };
+    if *budget == 0 {
+        for var in trail {
+            values[var] = None;
+        }
+        return false;
+    }
+    *budget -= 1;
+
+    for choice in [pivot.value, !pivot.value] {
+        values[pivot.var] = Some(choice);
+        if dpll(clauses, values, budget) {
+            return true;
+        }
+        values[pivot.var] = None;
+    }
+    for var in trail {
+        values[var] = None;
+    }
+    false
+}
+
+/// Evaluate `witness` through the real call matcher, caching the outcome so
+/// later candidate pairs can reuse blocker information without re-running admission.
+fn evaluate_witness<'a, 'b, 't>(
+    typer: &mut Typer<'t>,
+    operator: OperatorRef,
+    public: &Signature,
+    candidates: &[Candidate<'t>],
+    witness: Witness<'a>,
+    tried: &'b mut Vec<(Witness<'a>, CachedOutcome)>,
+    ties: &mut Ties,
+) -> &'b CachedOutcome {
+    if let Some(position) = tried.iter().position(|(existing, _)| *existing == witness) {
+        return &tried[position].1;
+    }
+    let outcome = record_tied_call(typer, operator, public, candidates, &witness, ties);
+    tried.push((witness, outcome));
+    &tried.last().expect("witness outcome just pushed").1
 }
 
 /// Ask the same request, admission and ranking used by a named operator call.
-fn record_tied_call<'a>(
-    typer: &mut Typer<'a>,
+fn record_tied_call<'t>(
+    typer: &mut Typer<'t>,
     operator: OperatorRef,
     public: &Signature,
-    candidates: &[Candidate<'a>],
+    candidates: &[Candidate<'t>],
     witness: &Witness<'_>,
     ties: &mut Ties,
-) {
+) -> CachedOutcome {
     let declaration = typer.declaration;
     let category = if typer.graph {
         ValueCategory::Connection
@@ -531,14 +1181,14 @@ fn record_tied_call<'a>(
     let mark = typer.mark();
     if typer.missing_configuration(public, &given, &declaration.name, declaration.at) {
         typer.take_back(mark, false);
-        return;
+        return CachedOutcome::MissingPublicConfiguration;
     }
     let mut found = vec![None; public.generics.len()];
     from_place(public, witness.output, &mut found);
     let request = typer.argument_output_requested(operator, public, found, &given, false);
     if request.unfit.is_some() {
         typer.take_back(mark, false);
-        return;
+        return CachedOutcome::PublicUnfit;
     }
     let wanted = Wanted {
         place: request.place.as_ref().or(witness.output),
@@ -547,8 +1197,18 @@ fn record_tied_call<'a>(
         callback: None,
     };
     let (mut selected, unknown) = typer.admitted(operator, candidates, &given, &wanted);
-    if !typer.take_back(mark, false) || unknown || selected.len() < 2 {
-        return;
+    if !typer.take_back(mark, false) || unknown {
+        return CachedOutcome::Unknown;
+    }
+    let admitted: Vec<(usize, usize)> = selected
+        .iter()
+        .map(|chosen| (chosen.module, chosen.declaration))
+        .collect();
+    if selected.len() < 2 {
+        return CachedOutcome::Evaluated {
+            admitted,
+            valid: Vec::new(),
+        };
     }
     if child(&declaration.syntax, SyntaxKind::RequiresClause).is_some() {
         let supplied = public_inputs(public, &given);
@@ -563,18 +1223,22 @@ fn record_tied_call<'a>(
             )
         });
         if selected.len() < 2 {
-            return;
+            return CachedOutcome::Evaluated {
+                admitted,
+                valid: Vec::new(),
+            };
         }
     }
-    for candidate in &selected {
-        let at = (candidate.module, candidate.declaration);
-        ties.entry(at).or_default().extend(
-            selected
-                .iter()
-                .map(|other| (other.module, other.declaration))
-                .filter(|&other| other != at),
-        );
+    let valid: Vec<(usize, usize)> = selected
+        .iter()
+        .map(|candidate| (candidate.module, candidate.declaration))
+        .collect();
+    for &at in &valid {
+        ties.entry(at)
+            .or_default()
+            .extend(valid.iter().copied().filter(|&other| other != at));
     }
+    CachedOutcome::Evaluated { admitted, valid }
 }
 
 /// An omitted argument takes the instantiated type of the admitted
