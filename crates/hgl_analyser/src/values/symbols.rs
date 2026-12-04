@@ -1301,16 +1301,29 @@ impl<'a> Typer<'a> {
         let past_requiring = self.past_requiring;
         // GEN-16: the symbol's call begins the whole test of the
         // requirements its candidates' `requires` state, so a cycle
-        // found under them reports `requires.cycle` at the symbol.
+        // found under them reports `requires.cycle` at the symbol. Its
+        // own test is a step of the tests underway, so a requirement
+        // can come back to it.
         let test_root = self.test_root.replace(symbol.at);
-        let cycle_before = self.cycle;
+        let cycles_before = self.cycles;
+        let operands: Vec<(SyntaxNode, Type)> = given
+            .iter()
+            .map(|given| (given.node.clone(), given.ty().clone()))
+            .collect();
+        let step = self
+            .call_step(operator, &operands, symbol.at)
+            .map(|step| self.requirements_testing.push(step))
+            .is_some();
         let (mut selected, untold) = self.admitted(operator, &candidates, &given, &wanted);
+        if step {
+            self.requirements_testing.pop();
+        }
         self.test_root = test_root;
         // GEN-16: a cycle found under this symbol's test is its
         // rejection, already reported at the symbol (`requires.cycle`):
         // it is not judged further, and no candidate is said to be
         // missing.
-        if self.cycle && !cycle_before {
+        if self.cycles > cycles_before {
             return (self.unselected(given, symbol.form), symbol.unjudged);
         }
         // GEN-7: "A generic body is checked under its stated

@@ -1077,11 +1077,12 @@ struct Typer<'a> {
     /// back to a requirement still being tested reports `requires.cycle`
     /// there.
     test_root: Option<Location>,
-    /// Whether a test of a requirement has come, with a negation on the
-    /// way, back to a requirement still being tested in this reading
-    /// (GEN-16). A test that began the whole test found so is not told,
-    /// and its call or requirement reports `requires.cycle`.
-    cycle: bool,
+    /// How many times a test of a requirement has come, with a
+    /// negation on the way, back to a requirement still being tested
+    /// in this reading (GEN-16). Each check that found one is not told,
+    /// and its call or requirement reports `requires.cycle`; the count
+    /// lets one reading hold several independent checks apart.
+    cycles: u32,
     /// The operator of core's module each symbol met so far stands for,
     /// by the operator's name; `None` for one the program has not.
     identities: HashMap<&'static str, Option<OperatorRef>>,
@@ -1324,7 +1325,7 @@ impl<'a> Typer<'a> {
             past_requiring: 0,
             requirements_testing: Vec::new(),
             test_root: None,
-            cycle: false,
+            cycles: 0,
             identities: HashMap::new(),
             candidates: HashMap::new(),
             test_candidates: declaration
@@ -1537,7 +1538,7 @@ impl<'a> Typer<'a> {
             default_name_visits: self.default_name_visits.as_ref().map_or(0, Vec::len),
             capture_key_reads: self.capture_key_reads.as_ref().map_or(0, Vec::len),
             probe_saw_temporal: self.probe_saw_temporal,
-            cycle: self.cycle,
+            cycles: self.cycles,
         }
     }
 
@@ -1655,8 +1656,10 @@ impl<'a> Typer<'a> {
             self.returned = mark.returned;
             self.unsure = mark.unsure;
             self.probe_saw_temporal = mark.probe_saw_temporal;
-            self.cycle = mark.cycle;
         }
+        // A cycle a taken-back reading found is no cycle of the reading
+        // that stands, whatever the reading keeps of its flow.
+        self.cycles = mark.cycles;
     }
 
     /// True when one more expression of the construct being read may be
@@ -1784,9 +1787,9 @@ struct Mark {
     capture_key_reads: usize,
     /// Whether the active role probe already observed a temporal pair call.
     probe_saw_temporal: bool,
-    /// Whether a requirement's test has come back to itself under a
-    /// negation ([`Typer::cycle`]).
-    cycle: bool,
+    /// How many requirement tests have come back to themselves under
+    /// a negation ([`Typer::cycles`]).
+    cycles: u32,
 }
 
 /// A value candidate of an operator: the positions of its module and of

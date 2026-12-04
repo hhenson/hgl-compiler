@@ -823,11 +823,19 @@ impl<'a> Typer<'a> {
         let past_requiring = self.past_requiring;
         // GEN-16: this call begins the whole test of the requirements
         // its candidates' `requires` state, so a cycle found under them
-        // reports `requires.cycle` at the call.
-        let test_root = self
-            .test_root
-            .replace(Location::new(self.file, name.span()));
-        let cycle_before = self.cycle;
+        // reports `requires.cycle` at the call. Its own test is a step
+        // of the tests underway, so a requirement can come back to it.
+        let at = Location::new(self.file, name.span());
+        let test_root = self.test_root.replace(at);
+        let cycles_before = self.cycles;
+        let operands: Vec<(SyntaxNode, Type)> = given
+            .iter()
+            .map(|given| (given.node.clone(), given.ty().clone()))
+            .collect();
+        let step = self
+            .call_step(operator, &operands, at)
+            .map(|step| self.requirements_testing.push(step))
+            .is_some();
         let ((mut selected, untold), function_errors) = self.admitted_with_function_errors(
             operator,
             &candidates,
@@ -835,8 +843,11 @@ impl<'a> Typer<'a> {
             &wanted,
             pending_default,
         );
+        if step {
+            self.requirements_testing.pop();
+        }
         self.test_root = test_root;
-        let cycled = self.cycle && !cycle_before;
+        let cycled = self.cycles > cycles_before;
         // EXPR-12: "Resolve configuration that selects an expression's
         // source result type during source checking." An option a
         // candidate's condition reads is given here as no constant this

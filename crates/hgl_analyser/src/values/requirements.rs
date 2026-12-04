@@ -542,54 +542,6 @@ impl<'a> Typer<'a> {
         among
     }
 
-    /// Whether each named operator requirement in the condition of
-    /// `candidate` holds at a call that takes it with `generics` for
-    /// its generic parameters: where the requirement starts, and the
-    /// verdict, `None` when it cannot be told.
-    ///
-    /// GEN-16: "Resolve their meaning from the referenced declaration
-    /// or intrinsic ... a named operator requirement tests callability
-    /// with the supplied types. A result arrow constrains that
-    /// operator's result type". A constraint call that names no
-    /// operator is a predicate, which is not read here. Every supplied result
-    /// or nullable operand stays whole because required calls cannot
-    /// materialize implicit reads (ERR-15).
-    pub(super) fn requirements_hold(
-        &mut self,
-        candidate: &Declaration,
-        parameters: &[GenericParameter],
-        (module, generics): (usize, &[Argument]),
-        condition: &SyntaxNode,
-    ) -> Vec<(u32, Option<bool>)> {
-        let calls: Vec<SyntaxNode> = condition
-            .descendants()
-            .filter(|node| {
-                node.kind() == SyntaxKind::ConstraintCall
-                    // GEN-10: the pack evaluator checks a quantified
-                    // call with each iteration's bound operands.
-                    && !node
-                        .ancestors()
-                        .any(|parent| matches!(parent.kind(), SyntaxKind::ConstraintEach | SyntaxKind::ConstraintAny))
-            })
-            .collect();
-        if calls.is_empty() {
-            return Vec::new();
-        }
-        let file = self.program.modules[module].files[candidate.file].file;
-        let read = self.requirements_read(candidate, parameters, (module, generics), &calls);
-        let mut verdicts = Vec::new();
-        for (call, read) in calls.iter().zip(read) {
-            let verdict = match read {
-                Some((operator, operands, result)) => {
-                    self.callable(operator, (file, operands), result.as_ref(), call)
-                }
-                None => None,
-            };
-            verdicts.push((call.span().start, verdict));
-        }
-        verdicts
-    }
-
     /// Reports a `requires` that does not hold where a function is
     /// called, or a struct applied, with `generics` for its generic
     /// parameters. `at` is the call or the type, and `given` what it
@@ -610,6 +562,7 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
     ) -> bool {
         let past_requiring = self.past_requiring;
+        let cycles_before = self.cycles;
         let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
             return true;
         };
@@ -617,6 +570,12 @@ impl<'a> Typer<'a> {
         // `Sized<str>(value: "x")`, writes a type, of which the same
         // has been reported ([`applications`]).
         if unmet_reported(self.diagnostics, at) {
+            return true;
+        }
+        // GEN-16: a cycle found under the test of this `requires` is
+        // its rejection, already reported where the test began: the
+        // call is reported no `requires.unmet` beside it.
+        if self.cycles > cycles_before {
             return true;
         }
         let program = self.program;
@@ -686,6 +645,7 @@ impl<'a> Typer<'a> {
         }
         let member_fault = std::cell::RefCell::new(None);
         let past_requiring = self.past_requiring;
+        let cycles_before = self.cycles;
         let Some((condition, held, unvalued)) =
             self.requires_told_with_packs(callee, generics, type_packs, Some(&member_fault))
         else {
@@ -696,6 +656,11 @@ impl<'a> Typer<'a> {
             return true;
         }
         if unmet_reported(self.diagnostics, at) {
+            return true;
+        }
+        // GEN-16: a cycle found under the test of this `requires` is
+        // its rejection, already reported where the test began.
+        if self.cycles > cycles_before {
             return true;
         }
         let program = self.program;
@@ -768,11 +733,17 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|argument| argument.clone().unwrap_or(Argument::Type(Type::Unknown)))
             .collect();
+        let cycles_before = self.cycles;
         let Some((condition, Some(false), _)) =
             self.requires_told_with_packs(callee, &generics, type_packs, None)
         else {
             return false;
         };
+        // GEN-16: a cycle found under the test is its rejection,
+        // already reported where the test began.
+        if self.cycles > cycles_before {
+            return false;
+        }
         if !unmet_reported(self.diagnostics, at) {
             self.diagnostics
                 .emit(unmet(self.program, callee, at, &condition));
@@ -951,6 +922,7 @@ impl<'a> Typer<'a> {
                 return !reflected;
             };
             remaining = rest;
+            let cycles_before = self.cycles;
             let failed = member_trials.iter().find_map(|members| {
                 let member_type = |pack, _: &str, key: &Constant| {
                     members.iter().find_map(|((at, stated), ty)| {
@@ -1006,6 +978,11 @@ impl<'a> Typer<'a> {
             let Some((held, before)) = failed else {
                 continue;
             };
+            // GEN-16: a cycle found under a member's trial is its
+            // rejection, already reported where the test began.
+            if self.cycles > cycles_before {
+                return !reflected;
+            }
             // GEN-13: where the member's trial is not told for a
             // requirement tested past [`REQUIRING`], that is the reason,
             // as it is at a call that gives the member itself.
@@ -1728,10 +1705,16 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
     ) {
         let past_requiring = self.past_requiring;
+        let cycles_before = self.cycles;
         let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
             return;
         };
         if unmet_reported(self.diagnostics, at) {
+            return;
+        }
+        // GEN-16: a cycle found under the test of this `requires` is
+        // its rejection, already reported where the test began.
+        if self.cycles > cycles_before {
             return;
         }
         let program = self.program;
@@ -1789,12 +1772,18 @@ impl<'a> Typer<'a> {
         if laws.is_empty() {
             return false;
         }
+        let cycles_before = self.cycles;
         let Some((condition, held, _)) =
             self.requires_told_with_laws(callee, generics, packs, None, &laws)
         else {
             return true;
         };
         if unmet_reported(self.diagnostics, at) {
+            return true;
+        }
+        // GEN-16: a cycle found under the test of this `requires` is
+        // its rejection, already reported where the test began.
+        if self.cycles > cycles_before {
             return true;
         }
         if held == Some(false) {
@@ -1921,19 +1910,9 @@ impl<'a> Typer<'a> {
         let program = self.program;
         let (parameters, condition) = required(program, (module, declaration))?;
         let declared = &program.modules[module].declarations[declaration];
-        // GEN-16: "a named operator requirement tests callability with
-        // the supplied types."
-        let verdicts = self.requirements_hold(declared, parameters, (module, generics), &condition);
-        let callable = |node: &SyntaxNode| -> Option<bool> {
-            let start = node.span().start;
-            if let Some((_, answer)) = laws.iter().find(|(at, _)| *at == start) {
-                return *answer;
-            }
-            verdicts
-                .iter()
-                .find(|(at, _)| *at == start)
-                .and_then(|(_, verdict)| *verdict)
-        };
+        let file = declared.at.file;
+        let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
+        let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
         // What a constant the condition compares with comes to, read
         // where the declaration is written (`crate::constant`). The
         // values the call gives are `generics`, each read as a value of
@@ -1942,6 +1921,45 @@ impl<'a> Typer<'a> {
         // Each projection reads constants and then tests the resulting
         // types with the same typer. Those borrows do not overlap.
         let typer = RefCell::new(self);
+        // GEN-16: "a named operator requirement tests callability with
+        // the supplied types." Each one is tested where the reading of
+        // the condition comes to it, so a side the Boolean connectives
+        // never reach, or an option's relation that settles the
+        // condition first, tests nothing (GEN-15, GEN-6).
+        let callable = |node: &SyntaxNode| -> Option<bool> {
+            let start = node.span().start;
+            if let Some((_, answer)) = laws.iter().find(|(at, _)| *at == start) {
+                return *answer;
+            }
+            // GEN-10: a call in the body of an `each` or an `any` over
+            // `field_types` is tested by the pack evaluator with each
+            // iteration's bound operands, not here.
+            if node.ancestors().any(|parent| {
+                matches!(
+                    parent.kind(),
+                    SyntaxKind::ConstraintEach | SyntaxKind::ConstraintAny
+                )
+            }) {
+                return None;
+            }
+            let read = {
+                let typer = typer.borrow();
+                let declared_in = &typer.program.modules[module];
+                let written = |operand: &SyntaxNode| -> Option<Type> {
+                    let start = operand.span().start;
+                    let read = declared_in.written.iter().find(|written| {
+                        written.at.file == file && written.at.span.start == start
+                    })?;
+                    let ty = placed(substitute_within(&read.ty, &map), &own);
+                    whole(&ty).then_some(ty)
+                };
+                read_requirement(typer.program, declared_in, file, node, &written)
+            }?;
+            let (operator, operands, result) = read;
+            typer
+                .borrow_mut()
+                .callable(operator, (file, operands), result.as_ref(), node)
+        };
         let constant = |node: &SyntaxNode, ty: Option<&Type>| -> Option<ConstantValue> {
             typer.borrow().read_in(declared.at.file, node, ty).ok()
         };
@@ -2126,7 +2144,15 @@ impl<'a> Typer<'a> {
         (report_unmet, uses, condition): (bool, &[(usize, Location)], &SyntaxNode),
     ) -> hir::Answer {
         let program = self.program;
-        match self.answered(operator, (file, operands), result, true) {
+        let cycles_before = self.cycles;
+        let answered = self.answered(operator, (file, operands), result, true);
+        // GEN-16: a cycle found under this test is its rejection,
+        // already reported where the test began: nothing answers a
+        // requirement the test gives no verdict for.
+        if self.cycles > cycles_before {
+            return hir::Answer::Unread;
+        }
+        match answered {
             Some(Answered::Stated(index)) => hir::Answer::Stated(index),
             Some(Answered::Selected {
                 module,
@@ -2189,7 +2215,7 @@ impl<'a> Typer<'a> {
     /// through this view and with no negation on the way, to the same
     /// requirement of the same types, it holds there". `site` is the
     /// constraint call that states the requirement.
-    fn callable(
+    pub(super) fn callable(
         &mut self,
         operator: OperatorRef,
         supplied: (FileId, Vec<(SyntaxNode, Type)>),
@@ -2205,6 +2231,7 @@ impl<'a> Typer<'a> {
         if rooted {
             self.test_root = Some(Location::new(supplied.0, site.span()));
         }
+        let cycles_before = self.cycles;
         let (testing, holds) =
             self.requirement_step(operator, &supplied.1, result, site, supplied.0);
         if holds {
@@ -2213,19 +2240,19 @@ impl<'a> Typer<'a> {
             }
             return Some(true);
         }
-        let cycle_before = self.cycle;
         self.requirements_testing.push(testing);
         let answered = self.answered(operator, supplied, result, true);
         self.requirements_testing.pop();
         if rooted {
             self.test_root = None;
-            // A cycle found under this test leaves it untold: the
-            // requirements would hold or not by which was tested first
-            // (GEN-16), and `requires.cycle` already reports it where
-            // this test began.
-            if self.cycle && !cycle_before {
-                return None;
-            }
+        }
+        // GEN-16: a cycle found under this test, its own repeat
+        // included, leaves it untold: the requirements give no one
+        // answer, and `requires.cycle` already reports it where the
+        // whole test began. A repeat with no `!` on the way keeps the
+        // #1073 verdict.
+        if self.cycles > cycles_before {
+            return None;
         }
         answered.map(|answered| !matches!(answered, Answered::Unmet))
     }
@@ -2239,10 +2266,9 @@ impl<'a> Typer<'a> {
     ///
     /// GEN-16: where the test comes back with a `!` on the way, a `!`
     /// that the repeat or any requirement between the two tests stands
-    /// under, the requirements hold or not by which is tested first,
-    /// and the program rejects with `requires.cycle` at the call or the
-    /// requirement that began the whole test, not at one tested on the
-    /// way.
+    /// under, the requirements give no one answer, and the program
+    /// rejects with `requires.cycle` at the call or the requirement
+    /// that began the whole test, not at one tested on the way.
     fn requirement_step(
         &mut self,
         operator: OperatorRef,
@@ -2299,13 +2325,39 @@ impl<'a> Typer<'a> {
         // whole test began. The test that began it is not told, so it
         // reports the cycle and no verdict of its own.
         if negated {
-            self.cycle = true;
+            self.cycles += 1;
             let at = self.test_root.unwrap_or(self.requirements_testing[0].site);
             if !cycle_reported(self.diagnostics, at) {
-                self.diagnostics.emit(cycle(self.program, &testing, at));
+                self.diagnostics
+                    .emit(cycle(self.program, operator, at, Some(testing.site)));
             }
         }
         (testing, holds)
+    }
+
+    /// The step a call adds to the tests underway: its own test of its
+    /// operator with the types it supplies (GEN-16: a repeat may come
+    /// back to a candidate whose `requires` is already being tested,
+    /// "for a call or for a requirement"). The result is read as an
+    /// arrow-less requirement's is (GEN-8), so a repeat of the
+    /// requirement the call tests matches whatever the types say of the
+    /// operator's result. `None` where the call meets no candidate at
+    /// all, which no requirement repeats (GEN-5).
+    pub(super) fn call_step(
+        &self,
+        operator: OperatorRef,
+        operands: &[(SyntaxNode, Type)],
+        site: Location,
+    ) -> Option<Testing> {
+        let result = self.requested_result(operator, operands, None)?;
+        Some(Testing {
+            operator,
+            operands: operands.iter().map(|(_, ty)| ty.clone()).collect(),
+            result,
+            site,
+            through_fields: false,
+            negated: false,
+        })
     }
 
     /// What a requirement asks of its operator's result, as the call it
@@ -2613,6 +2665,15 @@ impl<'a> Typer<'a> {
                 return None;
             }
         }
+        // FMT-5's conversion is a call, as a named one is: its own
+        // test is a step of the tests underway, so a requirement can
+        // come back to it (GEN-16).
+        let step = if testing_requirement {
+            None
+        } else {
+            self.test_root
+                .and_then(|site| self.call_step(operator, &operands, site))
+        };
         // Each operand as an argument in its place, of the type
         // supplied: there is no expression to read.
         let given: Vec<Given> = operands
@@ -2637,6 +2698,9 @@ impl<'a> Typer<'a> {
             callback: None,
         };
         let pushed = key.clone().map(|key| self.under_test.push(key)).is_some();
+        let step = step
+            .map(|step| self.requirements_testing.push(step))
+            .is_some();
         // Each requirement under test is a level of the typer calling
         // itself; `stacker` gives the thread more stack where it runs low.
         let (mut selected, untold) = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
@@ -2644,6 +2708,9 @@ impl<'a> Typer<'a> {
         });
         if pushed {
             self.under_test.pop();
+        }
+        if step {
+            self.requirements_testing.pop();
         }
         if untold {
             return None;
@@ -3292,7 +3359,7 @@ fn named_operator(
 }
 
 /// Read a GEN-16 requirement using the types in scope at this occurrence.
-fn read_requirement(
+pub(super) fn read_requirement(
     program: &Program,
     declared_in: &crate::Module,
     file: FileId,
@@ -5126,24 +5193,32 @@ fn cycle_reported(diagnostics: &Diagnostics, at: Location) -> bool {
 }
 
 /// The rejection of a test of a requirement that comes, with a negation
-/// on the way, back to a requirement it is already testing (GEN-16), at
-/// the call or the requirement that began the whole test, `at`; `repeat`
-/// is the requirement the test comes back to. The catalogue's row for
-/// `requires.cycle` is proposed.
-fn cycle(program: &Program, repeat: &Testing, at: Location) -> Diagnostic {
-    let name =
-        &program.modules[repeat.operator.module].declarations[repeat.operator.declaration].name;
-    error(
+/// on the way, back to a candidate whose `requires` it is already
+/// testing with the same types (GEN-16), at the call or the requirement
+/// that began the whole test, `at`; `repeat` is where the requirement
+/// the test comes back to is written, where it is known. The
+/// catalogue's row for `requires.cycle` is proposed.
+pub(super) fn cycle(
+    program: &Program,
+    operator: OperatorRef,
+    at: Location,
+    repeat: Option<Location>,
+) -> Diagnostic {
+    let name = &program.modules[operator.module].declarations[operator.declaration].name;
+    let report = error(
         Category::Constraint,
         codes::REQUIRES_CYCLE,
         at,
         format!(
-            "testing the requirement `{name}` comes back to itself with a negation on the \
-             way, so the requirements hold or not by which is tested first"
+            "a test of the requirement `{name}` comes, with a negation on the way, back to a \
+             candidate whose `requires` it is already testing with the same types"
         ),
         "GEN-16",
-    )
-    .with_related(repeat.site, "the requirement the test comes back to")
+    );
+    match repeat {
+        Some(site) => report.with_related(site, "the requirement the test comes back to"),
+        None => report,
+    }
 }
 
 /// What an instance is, written out: its declaration, its generic
