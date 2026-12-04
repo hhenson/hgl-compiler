@@ -2838,6 +2838,140 @@ fn a_lifted_calls_omitted_defaults_are_configuration() {
     assert!(bounds < b, "{tests}");
 }
 
+/// FN-6: "scalar arguments and omitted defaults bind as configuration": a
+/// lifted call that leaves out a `T?` whose default may fail, a result
+/// read as its `T?`, an ordinary nullable-returning value function, or a
+/// statement block whose value is nullable, evaluates the default where
+/// the graph is built (EXPR-14) and holds the nullable it gives as the
+/// node's configuration, an `hgraph::Scalar` of the `std::optional`
+/// (FN-1, ERR-6), which the call in the node reads; a failure's null is
+/// the held value. An eval of a value function (TST-8) holds the default
+/// before its run's configuration and gives it to the node. A `T?` with
+/// no default is still null in the node's call (UNIT-8).
+#[test]
+fn a_lifted_calls_omitted_nullable_default_that_may_fail_is_configuration() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "const fn attempt() -> result<i64, error> => ok(7)\n",
+                "\n",
+                "const fn pick(x: i64, y: i64? = attempt()) -> i64 {\n",
+                "    if y == null { return x } else { return y }\n",
+                "}\n",
+                "\n",
+                "fn lifted(value: i64) -> i64 => pick(value)\n",
+                "\n",
+                "const fn maybe_seven() -> i64? => 7\n",
+                "\n",
+                "const fn chosen(x: i64, y: i64? = maybe_seven()) -> i64 {\n",
+                "    if y == null { return x } else { return y }\n",
+                "}\n",
+                "\n",
+                "fn lifted_nullable(value: i64) -> i64 => chosen(value)\n",
+                "\n",
+                "const fn blocky(a: i64, b: i64? = {\n",
+                "    let z: i64? = 7\n",
+                "    z\n",
+                "}) -> i64 {\n",
+                "    if b == null { return a } else { return b }\n",
+                "}\n",
+                "\n",
+                "fn lifted_block(value: i64) -> i64 => blocky(value)\n",
+                "\n",
+                "test lifted {\n",
+                "    assert eval lifted(value: [3]) == [7]\n",
+                "}\n",
+                "\n",
+                "test lifted_nullable {\n",
+                "    assert eval lifted_nullable(value: [3]) == [7]\n",
+                "}\n",
+                "\n",
+                "test lifted_block {\n",
+                "    assert eval lifted_block(value: [3]) == [7]\n",
+                "}\n",
+                "\n",
+                "test evaluated {\n",
+                "    assert eval{length: 5us} pick(x: [3, 4]) == [7, 7]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("lifted"), None);
+    assert_eq!(emitted.blocked("lifted_nullable"), None);
+    assert_eq!(emitted.blocked("lifted_block"), None);
+    assert_eq!(emitted.blocked("evaluated"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    // The node takes the omitted `y` as configuration, held as the
+    // `std::optional` the default gives, and the call in it reads its
+    // value.
+    assert!(
+        unit.contains("::hgraph::Scalar<\"y\", ::std::optional<::hgraph::Int>> y"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("::hgl::m::m_::pick(::hglrt::checked_value(x), y.value())"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("::hgl::m::m_::chosen(::hglrt::checked_value(x), y.value())"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("::hgl::m::m_::blocky(::hglrt::checked_value(a), b.value())"),
+        "{unit}"
+    );
+    // The default is evaluated where the graph is built: a result read as
+    // its `T?` (`result_or_null`), and an ordinary nullable helper called,
+    // each given as the node's configuration.
+    assert!(
+        unit.contains(
+            "::hgraph::wire<lifted_00_>(wiring_, value, static_cast<::std::optional<::hgraph::Int>>(::hglrt::result_or_null(::hgl::m::m_::attempt())))"
+        ),
+        "{unit}"
+    );
+    assert!(
+        unit.contains(
+            "::hgraph::wire<lifted_00_>(wiring_, value, static_cast<::std::optional<::hgraph::Int>>(::hgl::m::m_::maybe_seven()))"
+        ),
+        "{unit}"
+    );
+    assert!(
+        unit.contains(
+            "static_cast<::std::optional<::hgraph::Int>>([&]() -> ::std::optional<::hgraph::Int> {"
+        ),
+        "{unit}"
+    );
+    // The eval holds the default, before its run's configuration, and the
+    // node ahead of the test is given it.
+    let tests = unit
+        .split("void evaluated()")
+        .nth(1)
+        .expect("the test `evaluated`");
+    let held = tests
+        .find("const ::std::optional<::hgraph::Int> argument_03_ = ::hglrt::result_or_null(::hgl::m::m_::attempt());")
+        .expect("the default held");
+    let evaluate = tests
+        .find("::hglrt::testing::evaluate<::hgraph::Int>")
+        .expect("the run");
+    assert!(held < evaluate, "{tests}");
+    assert!(
+        tests.contains("::hgraph::wire<lifted_00_")
+            && tests
+                .contains("input_02_, static_cast<::std::optional<::hgraph::Int>>(argument_03_)"),
+        "{tests}"
+    );
+}
+
 /// TST-1 and FN-4: value and temporal helpers may share a name inside a
 /// test, and a different test can have its own functions of those names.
 #[test]

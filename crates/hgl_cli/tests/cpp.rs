@@ -21,6 +21,8 @@ mod debug_tests;
 mod executable;
 #[path = "cpp/formatting.rs"]
 mod formatting;
+#[path = "cpp/nullable_default.rs"]
+mod nullable_default;
 #[path = "cpp/result_only.rs"]
 mod result_only;
 #[path = "cpp/string_append.rs"]
