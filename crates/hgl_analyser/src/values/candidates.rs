@@ -16,6 +16,7 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::FileId;
 
+use super::arguments::Takes;
 use super::callback_evidence::{CallbackEvidence, ResultRequirement};
 use super::constants::{constant_text, default_at, generic_default};
 use super::control::value_of_branch;
@@ -1778,6 +1779,12 @@ impl<'a> Typer<'a> {
                     // `const` parameter given a construction-time value, keeps
                     // the argument's fixed-list type; lowering takes its entries.
                     input
+                } else if value_candidate && self.lifted_window(ty, true, &input, Takes::Parameters)
+                {
+                    // TYPE-11, FN-12: a value candidate is lifted over the
+                    // window; the argument stays the window's connection,
+                    // read whole as the `list<V>` it holds once all_valid.
+                    input
                 } else {
                     self.fit(input, ty, &place)
                 };
@@ -2310,6 +2317,13 @@ impl<'a> Typer<'a> {
                         || constant && self.category(&given.value) == hir::ValueCategory::Value)
                         && place.parameter().is_some()
                         && fixed_list_for_unsized(ty, given.ty())
+                    // TYPE-11, FN-12: an unsized `list<T>` parameter of a
+                    // value candidate accepts a window's connection in
+                    // composition as the list it holds; the candidate is
+                    // lifted over it.
+                    || value_candidate
+                        && place.parameter().is_some()
+                        && self.lifted_window(ty, true, &given.value, Takes::Parameters)
                     || converting
                         && place.parameter().is_some()
                         && given.explicit.is_none()
@@ -4687,6 +4701,7 @@ fn candidate_bindings(
     choose: &mut dyn FnMut([Option<ResultBinding>; 3]) -> ResultBinding,
 ) -> Option<(Vec<Option<Argument>>, Vec<hir::TypePackArgument>, bool)> {
     let generics = &signature.generics;
+    let value_candidate = declaration.kind.role() == Some(Role::Value);
     let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
     if let Some(callback) = &wanted.callback {
         for (index, generic) in generics.iter().enumerate() {
@@ -4834,6 +4849,7 @@ fn candidate_bindings(
             // GEN-2, TYPE-10: a fixed-list candidate can infer its extent
             // from the number of entries in the written sequence.
             let fixed;
+            let held;
             let input = if given.by_place
                 && matches!(parameter.ty, Type::List { size: Some(_), .. })
                 && let ExprKind::Sequence(entries) = &given.value.kind
@@ -4851,6 +4867,14 @@ fn candidate_bindings(
                     }),
                 );
                 &fixed
+            } else if value_candidate && matches!(actual, Type::RollingWindow { .. }) {
+                // TYPE-11, FN-12: a value candidate's parameter binds a
+                // window's connection in composition as the list it holds:
+                // the `T` of `list<T>` is V, and a bare `T` is `list<V>`
+                // (fit::inferred_from). A temporal candidate's parameter
+                // takes no window.
+                held = typer.inferred_from(true, &given.value, Takes::Parameters);
+                &held
             } else {
                 actual
             };

@@ -327,8 +327,11 @@ fn written_operator_inputs_keep_extents_inside_comprehensions() {
     );
 }
 
-/// TYPE-11 and FN-12: a matching window can be read as a list. Writing
-/// a generic type argument leaves that admission to candidate selection.
+/// TYPE-11 and FN-12: a matching window can be read as a list, and a
+/// value candidate takes it (#997). Writing a generic type argument
+/// leaves that admission to candidate selection; a written element
+/// type the window's V is not is reported at the argument by the
+/// written-input check.
 #[test]
 fn written_operator_inputs_keep_window_lifting_available() {
     let checked = module(concat!(
@@ -344,11 +347,7 @@ fn written_operator_inputs_keep_window_lifting_available() {
             .iter()
             .map(|finding| finding.code.as_str())
             .collect::<Vec<_>>(),
-        [
-            "operator/operator.no_candidate",
-            "operator/operator.no_candidate",
-            "type/type.mismatch",
-        ],
+        ["type/type.mismatch",],
         "{}",
         checked.report,
     );
