@@ -162,8 +162,8 @@ transpiler: partial
 
 analyser: partial
 
-- A window's connection is given to a value function's parameter in composition as the `list<V>` it holds, which binds its generic parameters: the `T` of `list<T>` is V, and a bare `T` is `list<V>` (TYPE-11, FN-1); a `list<V>?` takes it too, "whatever its default or null contract" (FN-11)
-- Left: A lifted helper taking an ordinary struct rejects its atomic input (#962). A list parameter of an operator candidate can reject a rolling-window input that an ordinary value function accepts (#997).
+- A window's connection is given to a value function's parameter in composition as the `list<V>` it holds, which binds its generic parameters: the `T` of `list<T>` is V, and a bare `T` is `list<V>` (TYPE-11, FN-1); a `list<V>?` takes it too, "whatever its default or null contract" (FN-11). An operator's value candidate takes the window as its `list<V>` in the same way, and the candidate is lifted over it; a temporal candidate's `list<T>` takes no window, and a window whose V is not the list's element admits no candidate (#997)
+- Left: A lifted helper taking an ordinary struct rejects its atomic input (#962).
 
 transpiler: partial
 
