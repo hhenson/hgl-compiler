@@ -6724,6 +6724,19 @@ fn holds_with_packs(
                 } else {
                     SyntaxKind::KwEnum
                 };
+                // GEN-13: `type(e)` is a `Type`: the category is held by
+                // the type it describes, and told only where that is
+                // resolved. An unevaluated query is not told.
+                if left.kind() == SyntaxKind::TypeOfExpr {
+                    let ty = queried_option(left)
+                        .and_then(|name| (of.value_of)(&name))
+                        .and_then(|value| crate::constant::ordinary_type(of.program, &value))
+                        .or_else(|| match (scope?.constant)(left, None)? {
+                            ConstantValue::Type(ty) => Some(*ty),
+                            _ => None,
+                        });
+                    return category_holds(of.program, &ty?, category);
+                }
                 if option(left).and_then(|name| (of.value_of)(&name)).is_some()
                     || (left.kind() != SyntaxKind::NamedType
                         && !is_type(left.kind())
@@ -6795,8 +6808,17 @@ fn holds_with_packs(
             // Each is told as a constant's equality is, in three answers
             // ([`same_type`]): `FBox<X>` is not known to be `FBox<2.0>`
             // while `X` is not given.
+            // GEN-13: `type(N)` of a value parameter is the ordinary type
+            // of the value the call gives it, and says nothing of what
+            // that value is. With no value given it is not told.
+            let queried = |operand: &SyntaxNode| -> Option<Type> {
+                let name = queried_option(operand)?;
+                let value = (of.value_of)(&name)?;
+                crate::constant::ordinary_type(of.program, &value)
+            };
             if let Some(ty) = option(left)
                 .and_then(|name| (of.type_of)(&name))
+                .or_else(|| queried(left))
                 .or_else(|| (scope?.written)(left, keys))
             {
                 return if has_token(node, SyntaxKind::EqEq) || has_token(node, SyntaxKind::BangEq) {
@@ -6819,6 +6841,7 @@ fn holds_with_packs(
             if (has_token(node, SyntaxKind::EqEq) || has_token(node, SyntaxKind::BangEq))
                 && let Some(ty) = option(right)
                     .and_then(|name| (of.type_of)(&name))
+                    .or_else(|| queried(right))
                     .or_else(|| (scope?.written)(right, keys))
             {
                 return typed_alike(&written(left)?, &ty, of)
@@ -6878,6 +6901,21 @@ fn holds_with_packs(
         }
         _ => None,
     }
+}
+
+/// GEN-13: the name `N` of a requirement operand `type(N)`, the query of
+/// one name, which constrains the ordinary type of a value parameter.
+pub(super) fn queried_option(operand: &SyntaxNode) -> Option<String> {
+    if operand.kind() != SyntaxKind::TypeOfExpr {
+        return None;
+    }
+    let subject = ungrouped(operand.children().next()?);
+    if subject.kind() != SyntaxKind::NameExpr
+        || child(&subject, SyntaxKind::QualifiedName).is_some()
+    {
+        return None;
+    }
+    Some(name_token(&subject)?.text().to_string())
 }
 
 /// GEN-10: test every selected type, with the quantifier's name bound

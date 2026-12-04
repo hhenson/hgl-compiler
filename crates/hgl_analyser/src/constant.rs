@@ -1253,6 +1253,27 @@ pub(crate) fn written_type<'s>(
     }
 }
 
+/// The ordinary type a constant is a value of, where its form says it
+/// (GEN-13: `type(N)` of a value parameter). `None` for a constant whose
+/// type its value does not settle: a list or a tuple holds elements of
+/// no one declared type here, and one not worked out has none yet.
+pub(crate) fn ordinary_type(program: &Program, value: &ConstantValue) -> Option<Type> {
+    Some(match value {
+        ConstantValue::Int(_) => Type::Scalar(Scalar::I64),
+        ConstantValue::Float(_) => Type::Scalar(Scalar::F64),
+        ConstantValue::Bool(_) => Type::Scalar(Scalar::Bool),
+        ConstantValue::Str(_) => Type::Scalar(Scalar::Str),
+        ConstantValue::Duration(_) => Type::Scalar(Scalar::Duration),
+        ConstantValue::Tenor(_) => Type::Scalar(Scalar::Tenor),
+        ConstantValue::Temporal(parts) => Type::Scalar(temporal_type(parts)),
+        ConstantValue::Member(MemberOf {
+            of: Some(EnumOf { declared, .. }),
+            ..
+        }) => return Some(enum_type(program, *declared)),
+        _ => return None,
+    })
+}
+
 /// The enum declared as `declaration` of `module`, as a type.
 fn enum_type(program: &Program, (module, declaration): (usize, usize)) -> Type {
     Type::Named {
