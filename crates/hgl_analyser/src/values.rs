@@ -1101,6 +1101,9 @@ struct Typer<'a> {
     /// ([`candidates::Selecting`]): where each is declared, with its
     /// argument. Empty otherwise.
     instance: Vec<(Location, crate::types::Argument)>,
+    /// True while one member of a stated membership is tried in a generic
+    /// body, so a read of a parameter or local sees the member (GEN-3, GEN-7).
+    trying_member: bool,
     /// Known const parameter values in this reread, by lexical binding.
     const_inputs: Vec<(Location, Expr)>,
     /// Concrete value and type pack entries of the enclosing instance.
@@ -1320,6 +1323,7 @@ impl<'a> Typer<'a> {
             inferred_key_exprs: None,
             selecting: tables.selecting,
             instance: Vec::new(),
+            trying_member: false,
             const_inputs: Vec::new(),
             pack_inputs: None,
             lexical_default_dependencies: false,
