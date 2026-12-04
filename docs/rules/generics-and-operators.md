@@ -299,13 +299,14 @@ parser: done
 analyser: partial
 
 - A constraint call that names an operator is a requirement, and names a value operation
+- An operand written as a value, `answer(7)`, or a set, `answer({i64, str})`, rejects where the requirement is written (GEN-16, local `requirement.operand`); a type, a generic type parameter and a pack member `Ts[key]` stand
 - A candidate that marks a parameter `var` answers none
 - Where a call selects a candidate it is tested with the candidate's generic parameters in place, as the call it names would select: one most-specific value candidate admits the types supplied and gives the arrow's type where one is stated, the operator's defaults taking part (GEN-8)
 - A call of a declaration that states requirements records what answers each (`hir::Answer`): the value candidate selected with the call's types, with its own requirements answered; or, in a generic body, the requirement of that body's declaration that states the same
 - `Program::instance` gives a generic declaration's signature and body for one call: its generic arguments in place, and each operation it requires as the call of the candidate that answers there
 - A function's requirement that does not hold at a call of it, and a struct's where it is constructed, is `requires.unmet` (GEN-3)
 - A test that comes back to a requirement still being tested, the same operator, types and output, does not hold that way: `text(T?)` requiring `text(T)` takes no `bytes` (#1073), directly or through another operator. `format("{}", v)` is the call `convert<str>(v)`, and not a requirement under test, so both select alike
-- Left: a predicate, and the arrow rejected on one; a requirement supplied with a value or a set; a requirement checked where it is declared
+- Left: a predicate, and the arrow rejected on one; a requirement checked where it is declared
 
 transpiler: partial
 
