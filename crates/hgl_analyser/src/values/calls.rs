@@ -1714,7 +1714,7 @@ impl<'a> Typer<'a> {
         let reported = self.diagnostics.len();
         let braces_only = dependent_slot(&program.modules[module], signature).is_some();
         let mut values = self.named_generics(list, signature, &mut found, braces_only);
-        values.extend(self.dependent_written_values(given, signature, callee));
+        values.extend(self.dependent_written_values(given, signature));
 
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
@@ -1985,6 +1985,13 @@ impl<'a> Typer<'a> {
             self.diagnostics,
         );
         let type_packs: Vec<_> = type_packs.into_iter().flatten().collect();
+        crate::key_types::call_keys(
+            program,
+            (at, name.text()),
+            signature,
+            (&own, &resolved, &type_packs),
+            self.diagnostics,
+        );
         let pack_types = PackTypes::new(generics, &type_packs);
         let ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
             placed(
@@ -2389,6 +2396,13 @@ impl<'a> Typer<'a> {
             (call.at, &declared.name),
             signature,
             (&own, &resolved),
+            self.diagnostics,
+        );
+        crate::key_types::call_keys(
+            self.program,
+            (call.at, &declared.name),
+            signature,
+            (&own, &resolved, &packs),
             self.diagnostics,
         );
         let callee = (*module, *declaration);

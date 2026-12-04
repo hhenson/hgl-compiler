@@ -634,3 +634,90 @@ fn an_argument_is_of_its_parameters_kind() {
     );
     assert_eq!(checked.prelude_names("m"), ["Missing", "make", "types"]);
 }
+
+/// GEN-14, GEN-10: "An argument that names a type pack stands for as
+/// many as that pack holds; where that is a range, the application
+/// rejects only when no length in it fits." The argument after a
+/// bounded pack is checked against the parameter kind when every
+/// permitted length puts it in a slot of the other kind; where some
+/// length fits it, the application is left for the pass that
+/// resolves the pack.
+#[test]
+fn a_range_pack_checks_the_argument_after_it() {
+    let checked = module(concat!(
+        "struct Row<T, ...Ts> { first: T }\n",
+        "struct Mixed<T, const N: i64, ...Ts> { first: T }\n",
+        "struct TriV<const A: i64, const B: i64, const C: i64> { width: i64 }\n",
+        // Every length puts 3 in the type pack Ts: rejected (#1044).
+        "fn bad<...Us{1:2}>(row: Row<Us, 3>) -> i64 => 1\n",
+        // Length one puts 3 in the value parameter N: left for the
+        // pass that resolves Us.
+        "fn maybe<...Us{1:2}>(row: Mixed<Us, 3>) -> i64 => 1\n",
+        // A type where every length leaves a type slot.
+        "fn typed<...Us{1:2}>(row: Row<Us, i64>) -> i64 => 1\n",
+        // A type where some length leaves a value slot.
+        "fn type_maybe<...Us{1:2}>(row: Mixed<Us, i64>) -> i64 => 1\n",
+        // Every length puts the type in a value slot.
+        "fn type_in_value<...Us{1:2}>(row: TriV<Us, i64>) -> i64 => 1\n",
+        // An unbounded pack: no length puts 3 in a value slot.
+        "fn any_bad<...Any>(row: Row<Any, 3>) -> i64 => 1\n",
+        // A pack with a minimum and no maximum is no different.
+        "fn min_bad<...Us{1:*}>(row: Row<Us, 3>) -> i64 => 1\n",
+        // No argument after the pack: nothing to check.
+        "fn bare<...Us{1:2}>(row: Row<Us>) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:33 type/generic.argument_kind GEN-14",
+            "m.hgl:9:40 type/generic.argument_kind GEN-14",
+            "m.hgl:9:44 type/generic.argument_kind GEN-14",
+            "m.hgl:10:34 type/generic.argument_kind GEN-14",
+            "m.hgl:11:37 type/generic.argument_kind GEN-14",
+        ]
+    );
+    assert_eq!(
+        messages(&checked),
+        [
+            "`Row` takes a type for `Ts`, and `3` is a value",
+            "`TriV` takes a value for `A`, and `Us` is a type",
+            "`TriV` takes a value for `B`, and `i64` is a type",
+            "`Row` takes a type for `T`, and `3` is a value",
+            "`Row` takes a type for `Ts`, and `3` is a value",
+        ]
+    );
+}
+
+/// GEN-14, GEN-10: a lone name that names a value is a constant; but
+/// given after a pack whose length is a range, it is read as a type
+/// where every permitted length puts it in a type slot, and stays a
+/// value where some length leaves it a value slot (#1044).
+#[test]
+fn a_range_pack_reads_a_named_value_by_its_places() {
+    let checked = module(concat!(
+        "struct Row<T, ...Ts> { first: T }\n",
+        "struct Mixed<T, const N: i64, ...Ts> { first: T }\n",
+        "const THREE: i64 = 3\n",
+        // A module constant where every length leaves a type slot.
+        "fn bad_const<...Us{1:2}>(row: Row<Us, THREE>) -> i64 => 1\n",
+        // A generic value parameter there too.
+        "fn bad_param<const N: i64, ...Us{1:2}>(row: Row<Us, N>) -> i64 => 1\n",
+        // Where a length leaves a value slot, each stays a value.
+        "fn maybe_const<...Us{1:2}>(row: Mixed<Us, THREE>) -> i64 => 1\n",
+        "fn maybe_param<const N: i64, ...Us{1:2}>(row: Mixed<Us, N>) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:39 type/type.not_a_type UNIT-10",
+            "m.hgl:6:53 type/type.not_a_type GEN-13",
+        ]
+    );
+    assert_eq!(
+        messages(&checked),
+        [
+            "`THREE` is a constant, not a type",
+            "`N` is a generic value parameter, not a type",
+        ]
+    );
+}

@@ -885,7 +885,7 @@ impl<'a> Typer<'a> {
         // GEN-13: fit dependent public options once their type arguments
         // are resolved. An option the read pass already rejected needs
         // no further diagnostic (ERR-9).
-        let public_options = self.dependent_written_values(bindings.written, signature, declared);
+        let public_options = self.dependent_written_values(bindings.written, signature);
         let reported = self.diagnostics.len();
         self.generic_values(
             name,

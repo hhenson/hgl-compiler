@@ -468,11 +468,37 @@ fn configuration_witnesses<'a>(
     required.sort_unstable_by_key(|&(name, _)| name);
     shared.sort_unstable_by_key(|&(name, _)| name);
     let mut witnesses = vec![Vec::new()];
+    // GEN-6: a third candidate can take the omitted, required-only and
+    // fully supplied calls while an intermediate set still ties. Add each
+    // single optional name to the required set and drop each from the full
+    // set, so the trials grow with the names rather than their subsets.
+    let mut intermediate = Vec::new();
+    for &(name, ref ty) in &shared {
+        if required.iter().any(|&(needed, _)| needed == name) {
+            continue;
+        }
+        let mut with = required.clone();
+        with.push((name, ty.clone()));
+        with.sort_unstable_by_key(|&(name, _)| name);
+        intermediate.push(with);
+        intermediate.push(
+            shared
+                .iter()
+                .filter(|&&(other, _)| other != name)
+                .cloned()
+                .collect(),
+        );
+    }
     if !required.is_empty() && required != shared {
         witnesses.push(required);
     }
     if !shared.is_empty() {
         witnesses.push(shared);
+    }
+    for witness in intermediate {
+        if !witnesses.contains(&witness) {
+            witnesses.push(witness);
+        }
     }
     witnesses
 }

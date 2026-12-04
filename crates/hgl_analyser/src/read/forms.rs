@@ -7,7 +7,8 @@ use hgl_source::Span;
 use crate::constant::{Fault, Typed};
 use crate::syntax::{has_token, name_token, tokens};
 use crate::types::{
-    Constant, ConstantValue, DeltaInput, Member, NativeType, Scalar, Type, WrittenType,
+    Constant, ConstantValue, DeltaInput, KeyTypeInput, Member, NativeType, Scalar, Type,
+    WrittenType,
 };
 use crate::{codes, error};
 
@@ -166,12 +167,19 @@ impl Reader<'_> {
             SyntaxKind::ListType => self.list(node, position),
             // The grammar: `set_type = "set", "<", value_type, ">"`.
             SyntaxKind::SetType => {
-                if let Some(element) = type_child(node) {
-                    self.key(&element, "a set's element");
+                let element_node = type_child(node);
+                if let Some(element) = &element_node {
+                    self.key(element, "a set's element");
                 }
-                Type::Set(Box::new(
-                    self.inner(node, Position::value("a set's element", "TYPE-9")),
-                ))
+                let element = self.inner(node, Position::value("a set's element", "TYPE-9"));
+                if let Some(element_node) = element_node {
+                    self.key_type_inputs.push(KeyTypeInput {
+                        at: self.at(element_node.span()),
+                        ty: element.clone(),
+                        dict: false,
+                    });
+                }
+                Type::Set(Box::new(element))
             }
             SyntaxKind::DictType => self.dict(node, position),
             SyntaxKind::RollingWindowType => self.rolling_window(node, position),
@@ -513,9 +521,15 @@ impl Reader<'_> {
     /// `dict<K, V>`: `dict_type = "dict", "<", value_type, ",", type, ">"`.
     fn dict(&mut self, node: &SyntaxNode, position: Position) -> Type {
         let mut parts = node.children().filter(|part| is_type(part.kind()));
-        let key = parts.next().map_or(Type::Unknown, |key| {
-            self.key(&key, "a dictionary's key");
-            self.type_(&key, Position::value("a dictionary's key", "TYPE-9"))
+        let key = parts.next().map_or(Type::Unknown, |key_node| {
+            self.key(&key_node, "a dictionary's key");
+            let ty = self.type_(&key_node, Position::value("a dictionary's key", "TYPE-9"));
+            self.key_type_inputs.push(KeyTypeInput {
+                at: self.at(key_node.span()),
+                ty: ty.clone(),
+                dict: true,
+            });
+            ty
         });
         let value = parts
             .next()

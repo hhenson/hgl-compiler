@@ -37,7 +37,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
     Type,
 };
-use crate::{codes, error};
+use crate::{codes, error, local_error};
 
 impl<'a> Typer<'a> {
     /// GEN-3: each type written in the declaration being read is held
@@ -3050,14 +3050,15 @@ type Read = (OperatorRef, Vec<(SyntaxNode, Type)>, Option<Type>);
 
 type RequirementType<'a> = dyn Fn(&SyntaxNode) -> Option<Type> + 'a;
 
-/// Read a GEN-16 requirement using the types in scope at this occurrence.
-fn read_requirement(
+/// The operator a constraint call names (GEN-16), through the binding
+/// `resolve` gave its callee. `None` for a predicate, which names no
+/// operator, and for a callee that binds no declaration.
+fn named_operator(
     program: &Program,
     declared_in: &crate::Module,
     file: FileId,
     call: &SyntaxNode,
-    written: &RequirementType<'_>,
-) -> Option<Read> {
+) -> Option<OperatorRef> {
     let name = name_token(call)?;
     let start = name.span().start;
     let used = declared_in
@@ -3074,6 +3075,21 @@ fn read_requirement(
     let declaration = declarations.iter().copied().find(|&declaration| {
         program.modules[*module].declarations[declaration].kind == DeclarationKind::Operator
     })?;
+    Some(OperatorRef {
+        module: *module,
+        declaration,
+    })
+}
+
+/// Read a GEN-16 requirement using the types in scope at this occurrence.
+fn read_requirement(
+    program: &Program,
+    declared_in: &crate::Module,
+    file: FileId,
+    call: &SyntaxNode,
+    written: &RequirementType<'_>,
+) -> Option<Read> {
+    let operator = named_operator(program, declared_in, file, call)?;
     let mut operands = Vec::new();
     let mut result = None;
     for part in call.children() {
@@ -3089,14 +3105,63 @@ fn read_requirement(
             _ => return None,
         }
     }
-    Some((
-        OperatorRef {
-            module: *module,
-            declaration,
-        },
-        operands,
-        result,
-    ))
+    Some((operator, operands, result))
+}
+
+/// GEN-16: "a named operator requirement tests callability with the
+/// supplied types", and "a requirement supplies types, and no place".
+/// Reject an operand of a named operator requirement that is written as
+/// a value, `answer(7)`, or a set, `answer({i64, str})`, where the
+/// requirement is written.
+///
+/// A call that names no operator is a predicate, which is not a
+/// requirement (GEN-18). A name that stands where a type does and is
+/// none is reported by the pass that reads it (UNIT-10), and a pack
+/// member `Ps[key]` is a type where the read table resolved it (GEN-17).
+pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Diagnostics) {
+    for module in &program.modules {
+        for declaration in &module.declarations {
+            let Some(clause) = child(&declaration.syntax, SyntaxKind::RequiresClause) else {
+                continue;
+            };
+            let file = module.files[declaration.file].file;
+            for call in clause
+                .descendants()
+                .filter(|node| node.kind() == SyntaxKind::ConstraintCall)
+            {
+                if named_operator(program, module, file, &call).is_none() {
+                    continue;
+                }
+                for operand in call.children() {
+                    let a_type = match operand.kind() {
+                        // The callee's name and the arrow the call states.
+                        SyntaxKind::QualifiedName | SyntaxKind::ReturnType => true,
+                        kind if is_type(kind) => true,
+                        // A pack member is a type where the read pass
+                        // recorded one; elsewhere it is a value (GEN-17).
+                        SyntaxKind::IndexExpr => module.written.iter().any(|written| {
+                            written.at.file == file && written.at.span.start == operand.span().start
+                        }),
+                        _ => false,
+                    };
+                    if a_type {
+                        continue;
+                    }
+                    let what = match operand.kind() {
+                        SyntaxKind::ConstraintSet => "a set",
+                        _ => "a value",
+                    };
+                    diagnostics.emit(local_error(
+                        Category::Constraint,
+                        codes::local::REQUIREMENT_OPERAND,
+                        Location::new(file, operand.span()),
+                        format!("a named operator requirement supplies types, and this is {what}"),
+                        "GEN-16",
+                    ));
+                }
+            }
+        }
+    }
 }
 
 /// What answers a requirement: see [`Typer::answered`].
@@ -3786,6 +3851,7 @@ pub(super) fn instances_hold(
         .chain(program.generic_field_loops.iter().copied())
         .chain(program.generic_store_bodies.iter().copied())
         .chain(crate::type_values::instance_declarations(program))
+        .chain(crate::key_types::instance_declarations(program))
         .collect();
     loop {
         let more: Vec<(usize, usize)> = passed
@@ -3991,6 +4057,29 @@ pub(super) fn instances_hold(
                 let paths = chain.paths(program, &root_calls);
                 for report in delta_reports.as_slice() {
                     emit_instance_report(report.clone(), &paths, diagnostics);
+                }
+                continue;
+            }
+            let mut key_reports = Diagnostics::new();
+            crate::key_types::instance_key_types(
+                program,
+                made.callee,
+                |ty| enclosing_packs.project(ty, &map).ok(),
+                made.via.is_some(),
+                &mut key_reports,
+            );
+            if key_reports.has_errors() {
+                let paths = chain.paths(program, &root_calls);
+                for report in key_reports.as_slice() {
+                    if !diagnostics.as_slice().iter().any(|existing| {
+                        existing.code == report.code
+                            && paths
+                                .iter()
+                                .flatten()
+                                .any(|call| existing.primary == call.at)
+                    }) {
+                        emit_instance_report(report.clone(), &paths, diagnostics);
+                    }
                 }
                 continue;
             }
@@ -6635,6 +6724,19 @@ fn holds_with_packs(
                 } else {
                     SyntaxKind::KwEnum
                 };
+                // GEN-13: `type(e)` is a `Type`: the category is held by
+                // the type it describes, and told only where that is
+                // resolved. An unevaluated query is not told.
+                if left.kind() == SyntaxKind::TypeOfExpr {
+                    let ty = queried_option(left)
+                        .and_then(|name| (of.value_of)(&name))
+                        .and_then(|value| crate::constant::ordinary_type(of.program, &value))
+                        .or_else(|| match (scope?.constant)(left, None)? {
+                            ConstantValue::Type(ty) => Some(*ty),
+                            _ => None,
+                        });
+                    return category_holds(of.program, &ty?, category);
+                }
                 if option(left).and_then(|name| (of.value_of)(&name)).is_some()
                     || (left.kind() != SyntaxKind::NamedType
                         && !is_type(left.kind())
@@ -6706,8 +6808,17 @@ fn holds_with_packs(
             // Each is told as a constant's equality is, in three answers
             // ([`same_type`]): `FBox<X>` is not known to be `FBox<2.0>`
             // while `X` is not given.
+            // GEN-13: `type(N)` of a value parameter is the ordinary type
+            // of the value the call gives it, and says nothing of what
+            // that value is. With no value given it is not told.
+            let queried = |operand: &SyntaxNode| -> Option<Type> {
+                let name = queried_option(operand)?;
+                let value = (of.value_of)(&name)?;
+                crate::constant::ordinary_type(of.program, &value)
+            };
             if let Some(ty) = option(left)
                 .and_then(|name| (of.type_of)(&name))
+                .or_else(|| queried(left))
                 .or_else(|| (scope?.written)(left, keys))
             {
                 return if has_token(node, SyntaxKind::EqEq) || has_token(node, SyntaxKind::BangEq) {
@@ -6730,6 +6841,7 @@ fn holds_with_packs(
             if (has_token(node, SyntaxKind::EqEq) || has_token(node, SyntaxKind::BangEq))
                 && let Some(ty) = option(right)
                     .and_then(|name| (of.type_of)(&name))
+                    .or_else(|| queried(right))
                     .or_else(|| (scope?.written)(right, keys))
             {
                 return typed_alike(&written(left)?, &ty, of)
@@ -6789,6 +6901,21 @@ fn holds_with_packs(
         }
         _ => None,
     }
+}
+
+/// GEN-13: the name `N` of a requirement operand `type(N)`, the query of
+/// one name, which constrains the ordinary type of a value parameter.
+pub(super) fn queried_option(operand: &SyntaxNode) -> Option<String> {
+    if operand.kind() != SyntaxKind::TypeOfExpr {
+        return None;
+    }
+    let subject = ungrouped(operand.children().next()?);
+    if subject.kind() != SyntaxKind::NameExpr
+        || child(&subject, SyntaxKind::QualifiedName).is_some()
+    {
+        return None;
+    }
+    Some(name_token(&subject)?.text().to_string())
 }
 
 /// GEN-10: test every selected type, with the quantifier's name bound

@@ -744,13 +744,17 @@ impl<'a> Typer<'a> {
                         type_packs.push(pack);
                     }
                     type_packs.sort_by_key(|pack| pack.parameter);
-                    ambiguous_literal = self.fit_pack_literals(
+                    let fitted = self.fit_pack_literals(
                         (module, declaration, candidate, signature),
                         &generics,
                         &mut type_packs,
                         (given, &bound),
                         widening,
                     );
+                    if fitted.misfit {
+                        continue;
+                    }
+                    ambiguous_literal = fitted.ambiguous;
                     let types = PackTypes::new(&signature.generics, &type_packs);
                     let map: Vec<_> = signature
                         .generics
@@ -776,6 +780,20 @@ impl<'a> Typer<'a> {
                     {
                         resolved.result = Some(project(result));
                     }
+                }
+                // Context may leave a pack entry open during inference, but
+                // only a complete reading can admit the candidate.
+                let incomplete_pack_argument = given.iter().zip(&bound).any(|(given, &place)| {
+                    if !given.by_place {
+                        return false;
+                    }
+                    if !matches!(place, Place::Pack(_, _)) {
+                        return false;
+                    }
+                    parameter_type(signature, &type_packs, place).is_none_or(|ty| !whole(ty))
+                });
+                if incomplete_pack_argument {
+                    continue;
                 }
                 if let Some(result) = success
                     && !candidate.kind.candidate().is_some_and(|(role, _)| {
@@ -961,14 +979,16 @@ impl<'a> Typer<'a> {
         type_packs: &mut [hir::TypePackArgument],
         (given, bound): (&[Given], &[Place]),
         widening: bool,
-    ) -> Option<(Location, Vec<Type>)> {
-        let literal = |argument: &Given| argument.by_place && argument.explicit.is_none();
+    ) -> PackLiteralFit {
+        let literal = |argument: &Given| {
+            argument.explicit.is_none() && (argument.by_place || is_integer_written(&argument.node))
+        };
         if !given.iter().any(literal) {
-            return None;
+            return PackLiteralFit::default();
         }
         let sets = super::requirements::each_member_sets(self.program, module, candidate);
         if sets.is_empty() {
-            return None;
+            return PackLiteralFit::default();
         }
         let mut literals = Vec::new();
         for (position, (argument, &place)) in given.iter().zip(bound).enumerate() {
@@ -981,6 +1001,23 @@ impl<'a> Typer<'a> {
             let Some(generic) = type_pack(&signature.parameters[index], &signature.generics) else {
                 continue;
             };
+            let reflected = self.program.modules[module]
+                .dependent_packs
+                .get(&signature.parameters[index].at)
+                .and_then(|dependent| {
+                    let callback = signature
+                        .parameters
+                        .iter()
+                        .find(|parameter| parameter.at == dependent.function)?;
+                    let Type::Function(template) = &callback.ty else {
+                        return None;
+                    };
+                    let reflected = template.named_pack.as_ref()?;
+                    signature
+                        .generics
+                        .iter()
+                        .position(|generic| generic.at == reflected.at)
+                });
             if let Some(slot) = type_packs
                 .iter()
                 .position(|pack| pack.parameter == generic)
@@ -990,12 +1027,13 @@ impl<'a> Typer<'a> {
                     slot,
                     entry,
                     generic,
+                    reflected,
                     position,
                 });
             }
         }
         if literals.is_empty() {
-            return None;
+            return PackLiteralFit::default();
         }
         let map: Vec<_> = signature
             .generics
@@ -1046,17 +1084,21 @@ impl<'a> Typer<'a> {
         for (literal, ty) in literals.iter().zip(chosen) {
             type_packs[literal.slot].types[literal.entry] = ty.clone();
         }
-        let [first, second] = found.readings.as_slice() else {
-            return None;
+        let ambiguous = match found.readings.as_slice() {
+            [first, second] => (0..literals.len())
+                .find(|&index| first[index] != second[index])
+                .map(|index| {
+                    (
+                        given[literals[index].position].value.at,
+                        vec![first[index].clone(), second[index].clone()],
+                    )
+                }),
+            _ => None,
         };
-        (0..literals.len())
-            .find(|&index| first[index] != second[index])
-            .map(|index| {
-                (
-                    given[literals[index].position].value.at,
-                    vec![first[index].clone(), second[index].clone()],
-                )
-            })
+        PackLiteralFit {
+            ambiguous,
+            misfit: !found.spent && found.readings.is_empty() && !found.condition_failed,
+        }
     }
 
     /// One step of [`Typer::fit_pack_literals`]. A literal no set
@@ -1102,6 +1144,7 @@ impl<'a> Typer<'a> {
         for &index in unread.iter() {
             match self.pack_literal_types(search, type_packs, (index, unread), found) {
                 LiteralTypes::Free => free.push(index),
+                LiteralTypes::Known(types) if types.is_empty() => return,
                 LiteralTypes::Known(types) => {
                     known.get_or_insert((index, types));
                 }
@@ -1178,15 +1221,20 @@ impl<'a> Typer<'a> {
             found.spent = true;
             return false;
         }
-        self.requires_told_with_laws(
-            (search.module, search.declaration),
-            search.generics,
-            type_packs,
-            None,
-            &[],
-        )
-        .and_then(|(_, held, _)| held)
-            != Some(false)
+        let holds = self
+            .requires_told_with_laws(
+                (search.module, search.declaration),
+                search.generics,
+                type_packs,
+                None,
+                &[],
+            )
+            .and_then(|(_, held, _)| held)
+            != Some(false);
+        if !holds {
+            found.condition_failed = true;
+        }
+        holds
     }
 
     /// The types the sets admit for one literal's member that it is a
@@ -1232,6 +1280,7 @@ impl<'a> Typer<'a> {
         let mut fitting: Vec<Type> = Vec::new();
         for choice in stated.iter().flat_map(|(set, _)| set) {
             if tried.contains(&choice)
+                || !form_admits(&argument.node, choice)
                 || !stated
                     .iter()
                     .all(|(set, waits)| *waits || set.contains(choice))
@@ -1249,6 +1298,27 @@ impl<'a> Typer<'a> {
             };
             if fits {
                 fitting.push(choice.clone());
+            }
+        }
+        let literal = &search.literals[index];
+        let key = &type_packs[literal.slot].keys[literal.entry];
+        let direct = literal
+            .reflected
+            .and_then(|generic| type_packs.iter().find(|pack| pack.parameter == generic))
+            .and_then(|pack| {
+                let entry = pack.keys.iter().position(|candidate| candidate == key)?;
+                Some(&pack.types[entry])
+            })
+            .filter(|ty| fitting.contains(ty));
+        if crate::syntax::is_empty_collection_literal(&argument.node) {
+            // MAP-2, EXPR-9: an empty collection takes its parameter's type
+            // in the callback its pack is for, not a same-named parameter of
+            // another callback. With no direct reading, an empty sequence
+            // loses only its dictionary readings, not list or set readings.
+            if let Some(parameter) = direct {
+                fitting.retain(|ty| *ty == *parameter);
+            } else if ungrouped(argument.node.clone()).kind() == SyntaxKind::SequenceExpr {
+                fitting.retain(|ty| !matches!(not_null(Some(ty)), Some(Type::Dict { .. })));
             }
         }
         if stated.iter().any(|(_, waits)| *waits) {
@@ -1763,6 +1833,23 @@ impl<'a> Typer<'a> {
             lifted: false,
         };
         self.finished_call(&mut kind, false);
+        if selecting.is_none()
+            && let Some(Detail::Callable(declared_signature)) =
+                program.modules[module].details.get(declaration)
+            && !declared_signature.generics.is_empty()
+        {
+            let own: Vec<Location> = declared_signature.generics.iter().map(|g| g.at).collect();
+            let callee_name = &program.modules[module].declarations[declaration].name;
+            if let ExprKind::Call { callee, .. } = &kind {
+                crate::key_types::call_keys(
+                    program,
+                    (at, callee_name),
+                    declared_signature,
+                    (&own, callee.generics(), callee.type_packs()),
+                    self.diagnostics,
+                );
+            }
+        }
         let deferred = selecting.is_some();
         let kind = if let Some(selecting) = selecting {
             if self.graph {
@@ -2541,9 +2628,10 @@ impl<'a> Typer<'a> {
     /// rejected here, at the declaration: no candidate is known to admit
     /// it.
     ///
-    /// The membership check does not specialize locals while trying each
-    /// member. An argument read as the type of its place can only settle
-    /// that check where it is a constant.
+    /// While one member is tried, a read of a parameter or local sees the
+    /// member in its type. An argument read as the type of its place settles
+    /// the check where it is a constant or a sequence written out, whose
+    /// entries are read again as the candidate's parameter (#1015).
     pub(super) fn select_per_instance(
         &mut self,
         operator: OperatorRef,
@@ -2688,6 +2776,10 @@ impl<'a> Typer<'a> {
         };
         let constants = given.iter().all(|given| {
             !given.by_place
+                || matches!(
+                    ungrouped(given.node.clone()).kind(),
+                    SyntaxKind::SequenceExpr
+                )
                 || !matches!(
                     self.read_constant(&given.node, None),
                     Err(Fault::NotConstant)
@@ -2705,6 +2797,7 @@ impl<'a> Typer<'a> {
         }
         // Each combination of members, as an instance would have it.
         let before = std::mem::take(&mut self.instance);
+        let was_trying = std::mem::replace(&mut self.trying_member, true);
         let bound = self.bound.clone();
         let no_packs = PackTypes::new(&[], &[]);
         let mut failed = None;
@@ -2777,6 +2870,7 @@ impl<'a> Typer<'a> {
             }
         }
         self.instance = before;
+        self.trying_member = was_trying;
         if let Some((combination, pack_members, report)) = failed {
             let mut members: Vec<String> = combination
                 .iter()
@@ -2941,7 +3035,7 @@ impl<'a> Typer<'a> {
         if unreadable(public, &candidates) {
             return AtInstance::Untold;
         }
-        let built = values.is_some();
+
         let mut values = values.map(Vec::into_iter);
         let instance: Vec<_> = self
             .instance
@@ -3028,16 +3122,16 @@ impl<'a> Typer<'a> {
             if let Some(diagnostic) = self.ambiguous_result_reads(&chosen, selecting.name) {
                 return AtInstance::Rejected(diagnostic);
             }
-            if built {
-                // Keep an already typed expression where it still fits its
-                // place. Its HIR can contain local declarations and nested
-                // calls that the instance walk specializes in turn.
-                for (given, &place) in given.iter_mut().zip(&chosen.bound) {
-                    if !given.by_function {
-                        given.retried = given.by_place
-                            && parameter_type(&chosen.taken, &chosen.type_packs, place)
-                                .is_some_and(|ty| ty != given.ty() || !whole(given.ty()));
-                    }
+            // Keep an already typed expression where it still fits its
+            // place. Its HIR can contain local declarations and nested
+            // calls that the instance walk specializes in turn. A trial of
+            // a stated membership has no such expression: its argument
+            // written out is read again as the parameter (GEN-3, GEN-7).
+            for (given, &place) in given.iter_mut().zip(&chosen.bound) {
+                if !given.by_function {
+                    given.retried = given.by_place
+                        && parameter_type(&chosen.taken, &chosen.type_packs, place)
+                            .is_some_and(|ty| ty != given.ty() || !whole(given.ty()));
                 }
             }
             return AtInstance::Selected(Box::new(chosen), given);
@@ -3577,6 +3671,15 @@ pub(crate) fn select_in_instance(
     changed_results
 }
 
+/// How one candidate's pack literals settled at the current literal precision.
+#[derive(Default)]
+struct PackLiteralFit {
+    /// A literal and two admitted types, where the readings are ambiguous.
+    ambiguous: Option<(Location, Vec<Type>)>,
+    /// A literal fits no admitted type at this precision.
+    misfit: bool,
+}
+
 /// A literal a dependent pack captures, read by its candidate's sets
 /// ([`Typer::fit_pack_literals`]).
 struct PackLiteral {
@@ -3586,6 +3689,8 @@ struct PackLiteral {
     entry: usize,
     /// The generic parameter of its pack.
     generic: usize,
+    /// The generic parameter of its designated callback's reflected pack.
+    reflected: Option<usize>,
     /// Its position among the call's arguments.
     position: usize,
 }
@@ -3603,6 +3708,7 @@ struct PackLiteralSearch<'s> {
     given: &'s [Given],
     /// Each literal's own reading, a list, in the order of `literals`.
     own_readings: &'s [Type],
+    /// Whether this pass admits integer literals where an f64 is expected.
     widening: bool,
 }
 
@@ -3691,7 +3797,8 @@ fn form_admits(node: &SyntaxNode, ty: &Type) -> bool {
                         .children()
                         .any(|entry| entry.kind() == SyntaxKind::SequencePair)
             }
-            Type::Tuple(_) | Type::Scalar(_) => false,
+            Type::Tuple(_) => false,
+            Type::Scalar(scalar) if *scalar != Scalar::Any => false,
             _ => true,
         },
         SyntaxKind::SetExpr => matches!(ty, Type::Set(_)) || !collection,
@@ -3718,6 +3825,8 @@ enum LiteralTypes {
 struct Found {
     readings: Vec<Vec<Type>>,
     spent: bool,
+    /// A possible reading was ruled out by another requirement, not by its type.
+    condition_failed: bool,
     /// Each partial reading followed, written out: which literals are
     /// read, and as what.
     visited: HashSet<String>,
@@ -4660,20 +4769,18 @@ fn candidate_bindings(
             .zip(bound)
             .filter_map(|(given, place)| (place.parameter() == Some(index)).then_some(given));
         if let Some(generic) = type_pack(parameter, generics) {
-            let entries: Vec<_> = arguments
-                .enumerate()
-                .map(|(position, given)| {
-                    let key = given
-                        .key
-                        .name()
-                        .map_or(hir::PackKey::Position(position), |name| {
-                            hir::PackKey::Name(name.to_string())
-                        });
-                    (key, given.ty().clone())
-                })
-                .collect();
-            if !entries.iter().all(|(_, ty)| whole(ty)) {
-                return None;
+            let mut entries = Vec::new();
+            for (position, given) in arguments.enumerate() {
+                if !whole(given.ty()) && !given.by_place {
+                    return None;
+                }
+                let key = given
+                    .key
+                    .name()
+                    .map_or(hir::PackKey::Position(position), |name| {
+                        hir::PackKey::Name(name.to_string())
+                    });
+                entries.push((key, given.ty().clone()));
             }
             found[generic] = Some(Argument::Type(Type::Unknown));
             type_packs.push(hir::TypePackArgument::keyed(generic, entries));

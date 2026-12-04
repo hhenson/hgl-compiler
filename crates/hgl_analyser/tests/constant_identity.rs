@@ -307,7 +307,8 @@ fn case_one_beside_case_hexadecimal_one_is_a_duplicate() {
 /// one where its collection takes them as one, and not by their
 /// sameness as constants (UNIT-13)". As `main` has it, they are compared
 /// by the language's `==`: `0.0` and `-0.0` are one key, and so one
-/// overlap, and two NaNs are none.
+/// overlap, and two NaNs are none. TYPE-1 also rejects `f64` keys and
+/// set elements (`key.unstable`).
 #[test]
 fn a_deltas_keys_are_compared_by_the_languages_equality_as_proposed() {
     expect(
@@ -315,10 +316,17 @@ fn a_deltas_keys_are_compared_by_the_languages_equality_as_proposed() {
             "const fn s() -> delta<set<f64>> => delta<set<f64>>(added: [0.0], removed: [-0.0])\n",
             "const fn d() -> delta<dict<f64, i64>> => delta<dict<f64, i64>>(updated: [-0.0: 1], removed: [0.0])\n",
         ),
-        &["2 delta.overlap", "3 delta.overlap"],
+        &[
+            "2 key.unstable",
+            "2 key.unstable",
+            "2 delta.overlap",
+            "3 key.unstable",
+            "3 key.unstable",
+            "3 delta.overlap",
+        ],
     );
     expect(
         "const fn n() -> delta<set<f64>> => delta<set<f64>>(added: [0.0 / 0.0], removed: [0.0 / 0.0])\n",
-        &[],
+        &["2 key.unstable", "2 key.unstable"],
     );
 }

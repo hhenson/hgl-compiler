@@ -22,6 +22,7 @@
 #undef Side
 #undef Sided
 #undef Stocked
+#undef Tag
 #undef Tagged
 #undef ZeroPolicy
 #undef a_dictionarys_place_comes_before_its_key
@@ -106,6 +107,7 @@
 #undef number
 #undef odd
 #undef on
+#undef one
 #undef opening
 #undef origin
 #undef pair_change
@@ -149,29 +151,30 @@
 #undef written_order
 #undef x
 #undef y
+#undef zero
 
 namespace hgl::demo::composites::m_
 {
 
-// held(holder: Holder<list<i64, 2>>) -> list<i64, 2> (`const fn`), module demo.composites, line 86
+// held(holder: Holder<list<i64, 2>>) -> list<i64, 2> (`const fn`), module demo.composites, line 91
 ::std::array<::hgraph::Int, 2> held([[maybe_unused]] const ::hgl::demo::composites::m_::Holder<::std::array<::hgraph::Int, 2>>& holder)
 {
     return (holder).value();
 }
 
-// look(book: dict<str, delta<i64?>>, key: str) -> delta<i64?>? (`const fn`), module demo.composites, line 122
+// look(book: dict<str, delta<i64?>>, key: str) -> delta<i64?>? (`const fn`), module demo.composites, line 127
 ::std::optional<::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>> look([[maybe_unused]] const ::hglrt::dict<::hgraph::Str, ::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>>& book, [[maybe_unused]] const ::hgraph::Str& key)
 {
     return ::hglrt::result_or_null(::hglrt::get_dict_result<::hgraph::Str, ::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>>(book, key));
 }
 
-// published_null() -> delta<Reading> (`const fn`), module demo.composites, line 124
+// published_null() -> delta<Reading> (`const fn`), module demo.composites, line 129
 ::hgl::demo::composites::m_::d_::Reading published_null()
 {
     return ::hgl::demo::composites::m_::d_::Reading{::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>{}};
 }
 
-// unchanged() -> delta<Reading> (`const fn`), module demo.composites, line 126
+// unchanged() -> delta<Reading> (`const fn`), module demo.composites, line 131
 ::hgl::demo::composites::m_::d_::Reading unchanged()
 {
     return ::hgl::demo::composites::m_::d_::Reading{::std::nullopt};
@@ -179,20 +182,20 @@ namespace hgl::demo::composites::m_
 
 namespace c_
 {
-// add_(lhs: Point, rhs: Point) -> Point (candidate `impl const fn`), module demo.composites, line 129
-::hgl::demo::composites::m_::Point add_1_1Point_1Point_d28_([[maybe_unused]] ::hgl::demo::composites::m_::Point lhs, [[maybe_unused]] ::hgl::demo::composites::m_::Point rhs)
+// add_(lhs: Point, rhs: Point) -> Point (candidate `impl const fn`), module demo.composites, line 134
+::hgl::demo::composites::m_::Point add_1_1Point_1Point_d29_([[maybe_unused]] ::hgl::demo::composites::m_::Point lhs, [[maybe_unused]] ::hgl::demo::composites::m_::Point rhs)
 {
     return [&]() -> ::hgl::demo::composites::m_::Point { const ::hgraph::Float field_00_ = ::hglrt::add__f64_f64((lhs).x, (rhs).x); const ::hgraph::Float field_01_ = ::hglrt::add__f64_f64((lhs).y, (rhs).y); return ::hgl::demo::composites::m_::Point{field_00_, field_01_}; }();
 }
 }  // namespace c_
 
-// origin() -> Point (`const fn`), module demo.composites, line 131
+// origin() -> Point (`const fn`), module demo.composites, line 136
 ::hgl::demo::composites::m_::Point origin()
 {
     return ::hgl::demo::composites::m_::Point{0.0, 0.0};
 }
 
-// moved(point: Point, by: f64) -> Point (`const fn`), module demo.composites, line 134
+// moved(point: Point, by: f64) -> Point (`const fn`), module demo.composites, line 139
 ::hgl::demo::composites::m_::Point moved([[maybe_unused]] ::hgl::demo::composites::m_::Point point, [[maybe_unused]] ::hgraph::Float by)
 {
     [[maybe_unused]] ::hgl::demo::composites::m_::Point next = point;
@@ -201,7 +204,7 @@ namespace c_
     return next;
 }
 
-// stretched(line: Line, by: f64) -> Line (`const fn`), module demo.composites, line 141
+// stretched(line: Line, by: f64) -> Line (`const fn`), module demo.composites, line 146
 ::hgl::demo::composites::m_::Line stretched([[maybe_unused]] const ::hgl::demo::composites::m_::Line& line, [[maybe_unused]] ::hgraph::Float by)
 {
     [[maybe_unused]] ::hgl::demo::composites::m_::Line next = line;
@@ -210,43 +213,43 @@ namespace c_
     return next;
 }
 
-// points() -> list<Point> (`const fn`), module demo.composites, line 148
+// points() -> list<Point> (`const fn`), module demo.composites, line 153
 ::hglrt::list<::hgl::demo::composites::m_::Point> points()
 {
     return ::hglrt::list<::hgl::demo::composites::m_::Point>{::hgl::demo::composites::m_::Point{1.0, 2.0}, ::hgl::demo::composites::m_::Point{3.0, 0.0}};
 }
 
-// first_x() -> f64 (`const fn`), module demo.composites, line 151
+// first_x() -> f64 (`const fn`), module demo.composites, line 156
 ::hgraph::Float first_x()
 {
     return (::hglrt::item(::hgl::demo::composites::m_::points(), 0)).x;
 }
 
-// named(shape: Shape) -> str (`const fn`), module demo.composites, line 153
+// named(shape: Shape) -> str (`const fn`), module demo.composites, line 158
 ::hgraph::Str named([[maybe_unused]] const ::hgl::demo::composites::m_::Shape& shape)
 {
     return (shape).name();
 }
 
-// same(lhs: Shape, rhs: Shape) -> bool (`const fn`), module demo.composites, line 155
+// same(lhs: Shape, rhs: Shape) -> bool (`const fn`), module demo.composites, line 160
 ::hgraph::Bool same([[maybe_unused]] const ::hgl::demo::composites::m_::Shape& lhs, [[maybe_unused]] const ::hgl::demo::composites::m_::Shape& rhs)
 {
     return ::hglrt::eq__T_T<::hgl::demo::composites::m_::Shape>(lhs, rhs);
 }
 
-// as_base(shape: Shape) -> Base (`const fn`), module demo.composites, line 157
+// as_base(shape: Shape) -> Base (`const fn`), module demo.composites, line 162
 ::hgl::demo::composites::m_::Base as_base([[maybe_unused]] const ::hgl::demo::composites::m_::Shape& shape)
 {
     return shape;
 }
 
-// base_id(base: Base) -> i64 (`const fn`), module demo.composites, line 159
+// base_id(base: Base) -> i64 (`const fn`), module demo.composites, line 164
 ::hgraph::Int base_id([[maybe_unused]] const ::hgl::demo::composites::m_::Base& base)
 {
     return (base).id();
 }
 
-// written_order() -> Point (`const fn`), module demo.composites, line 163
+// written_order() -> Point (`const fn`), module demo.composites, line 168
 ::hgl::demo::composites::m_::Point written_order()
 {
     [[maybe_unused]] ::hgraph::Float at = 1.0;
@@ -256,7 +259,7 @@ namespace c_
 }(); const ::hgraph::Float field_01_ = at; return ::hgl::demo::composites::m_::Point{field_01_, field_00_}; }();
 }
 
-// read_before() -> Point (`const fn`), module demo.composites, line 171
+// read_before() -> Point (`const fn`), module demo.composites, line 176
 ::hgl::demo::composites::m_::Point read_before()
 {
     [[maybe_unused]] ::hgraph::Float at = 1.0;
@@ -266,7 +269,7 @@ namespace c_
 }(); return ::hgl::demo::composites::m_::Point{field_00_, field_01_}; }();
 }
 
-// counted(words: list<str>) -> dict<str, i64> (`const fn`), module demo.composites, line 181
+// counted(words: list<str>) -> dict<str, i64> (`const fn`), module demo.composites, line 186
 ::hglrt::dict<::hgraph::Str, ::hgraph::Int> counted([[maybe_unused]] const ::hglrt::list<::hgraph::Str>& words)
 {
     [[maybe_unused]] ::hglrt::dict<::hgraph::Str, ::hgraph::Int> counts = ::hglrt::dict<::hgraph::Str, ::hgraph::Int>{};
@@ -286,7 +289,7 @@ namespace c_
     return counts;
 }
 
-// bumped(book: dict<str, i64>, key: str) -> dict<str, i64> (`const fn`), module demo.composites, line 193
+// bumped(book: dict<str, i64>, key: str) -> dict<str, i64> (`const fn`), module demo.composites, line 198
 ::hglrt::dict<::hgraph::Str, ::hgraph::Int> bumped([[maybe_unused]] const ::hglrt::dict<::hgraph::Str, ::hgraph::Int>& book, [[maybe_unused]] const ::hgraph::Str& key)
 {
     [[maybe_unused]] ::hglrt::dict<::hgraph::Str, ::hgraph::Int> changed = book;
@@ -296,7 +299,7 @@ namespace c_
     return changed;
 }
 
-// total(book: dict<str, i64>) -> i64 (`const fn`), module demo.composites, line 200
+// total(book: dict<str, i64>) -> i64 (`const fn`), module demo.composites, line 205
 ::hgraph::Int total([[maybe_unused]] const ::hglrt::dict<::hgraph::Str, ::hgraph::Int>& book)
 {
     [[maybe_unused]] ::hgraph::Int sum = 0;
@@ -307,18 +310,18 @@ namespace c_
     return sum;
 }
 
-// size(members: set<f64>) -> i64 (`const fn`), module demo.composites, line 208
-::hgraph::Int size([[maybe_unused]] const ::hglrt::set<::hgraph::Float>& members)
+// size(members: set<i64>) -> i64 (`const fn`), module demo.composites, line 213
+::hgraph::Int size([[maybe_unused]] const ::hglrt::set<::hgraph::Int>& members)
 {
     [[maybe_unused]] ::hgraph::Int count = 0;
-    for ([[maybe_unused]] const ::hgraph::Float& member : members)
+    for ([[maybe_unused]] const ::hgraph::Int& member : members)
     {
         count = ::hglrt::add__i64_i64(count, 1);
     }
     return count;
 }
 
-// holds(members: set<str>, wanted: str) -> bool (`const fn`), module demo.composites, line 216
+// holds(members: set<str>, wanted: str) -> bool (`const fn`), module demo.composites, line 221
 ::hgraph::Bool holds([[maybe_unused]] const ::hglrt::set<::hgraph::Str>& members, [[maybe_unused]] const ::hgraph::Str& wanted)
 {
     for ([[maybe_unused]] const ::hgraph::Str& member : members)
@@ -331,13 +334,13 @@ namespace c_
     return false;
 }
 
-// tags() -> set<str> (`const fn`), module demo.composites, line 226
+// tags() -> set<str> (`const fn`), module demo.composites, line 231
 ::hglrt::set<::hgraph::Str> tags()
 {
     return ::hglrt::set<::hgraph::Str>{::hgraph::Str{"a"}, ::hgraph::Str{"b"}};
 }
 
-// tag_count() -> i64 (`const fn`), module demo.composites, line 228
+// tag_count() -> i64 (`const fn`), module demo.composites, line 233
 ::hgraph::Int tag_count()
 {
     [[maybe_unused]] ::hgraph::Int count = 0;
@@ -349,7 +352,7 @@ namespace c_
     return count;
 }
 
-// doubled_all(book: dict<str, i64>) -> dict<str, i64> (`const fn`), module demo.composites, line 238
+// doubled_all(book: dict<str, i64>) -> dict<str, i64> (`const fn`), module demo.composites, line 243
 ::hglrt::dict<::hgraph::Str, ::hgraph::Int> doubled_all([[maybe_unused]] const ::hglrt::dict<::hgraph::Str, ::hgraph::Int>& book)
 {
     [[maybe_unused]] ::hglrt::dict<::hgraph::Str, ::hgraph::Int> changed = book;
@@ -364,19 +367,19 @@ namespace c_
     return changed;
 }
 
-// price_of(book: Book, key: str) -> i64 (`const fn`), module demo.composites, line 248
+// price_of(book: Book, key: str) -> i64 (`const fn`), module demo.composites, line 253
 ::hgraph::Int price_of([[maybe_unused]] const ::hgl::demo::composites::m_::Book& book, [[maybe_unused]] const ::hgraph::Str& key)
 {
     return ::hglrt::entry_at((book).prices, key);
 }
 
-// first_price(books: list<Book>) -> i64 (`const fn`), module demo.composites, line 250
+// first_price(books: list<Book>) -> i64 (`const fn`), module demo.composites, line 255
 ::hgraph::Int first_price([[maybe_unused]] const ::hglrt::list<::hgl::demo::composites::m_::Book>& books)
 {
     return ::hglrt::entry_at((::hglrt::item(books, 0)).prices, ::hgraph::Str{"a"});
 }
 
-// moved_in(book: dict<str, Point>) -> dict<str, Point> (`const fn`), module demo.composites, line 253
+// moved_in(book: dict<str, Point>) -> dict<str, Point> (`const fn`), module demo.composites, line 258
 ::hglrt::dict<::hgraph::Str, ::hgl::demo::composites::m_::Point> moved_in([[maybe_unused]] const ::hglrt::dict<::hgraph::Str, ::hgl::demo::composites::m_::Point>& book)
 {
     [[maybe_unused]] ::hglrt::dict<::hgraph::Str, ::hgl::demo::composites::m_::Point> changed = book;
@@ -384,49 +387,49 @@ namespace c_
     return changed;
 }
 
-// arrived(change: delta<set<str>>) -> set<str> (`const fn`), module demo.composites, line 260
+// arrived(change: delta<set<str>>) -> set<str> (`const fn`), module demo.composites, line 265
 ::hglrt::set<::hgraph::Str> arrived([[maybe_unused]] const ::hglrt::set_delta<::hgraph::Str>& change)
 {
     return (change).added;
 }
 
-// joined(name: str) -> delta<set<str>> (`const fn`), module demo.composites, line 262
+// joined(name: str) -> delta<set<str>> (`const fn`), module demo.composites, line 267
 ::hglrt::set_delta<::hgraph::Str> joined([[maybe_unused]] const ::hgraph::Str& name)
 {
     return ::hglrt::set_delta<::hgraph::Str>{::hglrt::set<::hgraph::Str>{name}, ::hglrt::set<::hgraph::Str>{}};
 }
 
-// cleared() -> delta<f64?> (`const fn`), module demo.composites, line 264
+// cleared() -> delta<f64?> (`const fn`), module demo.composites, line 269
 ::hglrt::nullable_delta<::hgraph::Float, ::hgraph::Float> cleared()
 {
     return ::hglrt::nullable_delta<::hgraph::Float, ::hgraph::Float>{};
 }
 
-// seven() -> delta<i64?> (`const fn`), module demo.composites, line 266
+// seven() -> delta<i64?> (`const fn`), module demo.composites, line 271
 ::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int> seven()
 {
     return ::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>{7};
 }
 
-// booked() -> delta<dict<str, i64>> (`const fn`), module demo.composites, line 268
+// booked() -> delta<dict<str, i64>> (`const fn`), module demo.composites, line 273
 ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int> booked()
 {
     return ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}}), ::hglrt::set<::hgraph::Str>{::hgraph::Str{"b"}}};
 }
 
-// listed() -> delta<list<i64>> (`const fn`), module demo.composites, line 270
+// listed() -> delta<list<i64>> (`const fn`), module demo.composites, line 275
 ::hglrt::list_delta<::hglrt::list<::hgraph::Int>> listed()
 {
     return ::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{0, 4}}), ::hglrt::set<::hgraph::Int>{1}, ::std::nullopt);
 }
 
-// nudged() -> delta<Point> (`const fn`), module demo.composites, line 272
+// nudged() -> delta<Point> (`const fn`), module demo.composites, line 277
 ::hgl::demo::composites::m_::d_::Point nudged()
 {
     return ::hgl::demo::composites::m_::d_::Point{1.0, ::std::nullopt};
 }
 
-// listed_in_order() -> delta<list<i64>> (`const fn`), module demo.composites, line 276
+// listed_in_order() -> delta<list<i64>> (`const fn`), module demo.composites, line 281
 ::hglrt::list_delta<::hglrt::list<::hgraph::Int>> listed_in_order()
 {
     [[maybe_unused]] ::hgraph::Int at = 0;
@@ -436,49 +439,49 @@ namespace c_
 }(), 9}}); const ::std::optional<::hgraph::Int> field_02_ = ::std::nullopt; return ::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(field_01_, field_00_, field_02_); }();
 }
 
-// pair_change() -> tuple<f64?, i64?> (`const fn`), module demo.composites, line 284
+// pair_change() -> tuple<f64?, i64?> (`const fn`), module demo.composites, line 289
 ::std::tuple<::std::optional<::hgraph::Float>, ::std::optional<::hgraph::Int>> pair_change()
 {
     return ::std::tuple<::std::optional<::hgraph::Float>, ::std::optional<::hgraph::Int>>{1.0, ::std::nullopt};
 }
 
-// side_of(number: i64) -> Side (`const fn`), module demo.composites, line 287
+// side_of(number: i64) -> Side (`const fn`), module demo.composites, line 292
 ::hgl::demo::composites::m_::Side side_of([[maybe_unused]] ::hgraph::Int number)
 {
     return ::hglrt::enum_member<::hgl::demo::composites::m_::Side, ::hgraph::Int>(number, {{0, ::hgl::demo::composites::m_::Side::buy}, {5, ::hgl::demo::composites::m_::Side::sell}});
 }
 
-// side_named(name: str) -> Side (`const fn`), module demo.composites, line 289
+// side_named(name: str) -> Side (`const fn`), module demo.composites, line 294
 ::hgl::demo::composites::m_::Side side_named([[maybe_unused]] const ::hgraph::Str& name)
 {
     return ::hglrt::enum_member<::hgl::demo::composites::m_::Side, ::hgraph::Str>(name, {{"buy", ::hgl::demo::composites::m_::Side::buy}, {"sell", ::hgl::demo::composites::m_::Side::sell}});
 }
 
-// london() -> timezone (`const fn`), module demo.composites, line 292
+// london() -> timezone (`const fn`), module demo.composites, line 297
 ::hgraph::ZoneId london()
 {
     return ::hglrt::zone_literal("Europe/London");
 }
 
-// opening() -> zoned_time (`const fn`), module demo.composites, line 294
+// opening() -> zoned_time (`const fn`), module demo.composites, line 299
 ::hgraph::ZonedTime opening()
 {
     return ::hglrt::zoned_time_literal(::hgraph::time_of_day(9, 30, 0, 0), "Europe/London");
 }
 
-// is_one(value: i64?) -> bool (`const fn`), module demo.composites, line 297
+// is_one(value: i64?) -> bool (`const fn`), module demo.composites, line 302
 ::hgraph::Bool is_one([[maybe_unused]] ::std::optional<::hgraph::Int> value)
 {
     return (value == 1);
 }
 
-// bump(count: i64, by: i64) (`const fn`), module demo.composites, line 301
+// bump(count: i64, by: i64) (`const fn`), module demo.composites, line 306
 void bump([[maybe_unused]] ::hgraph::Int& count, [[maybe_unused]] ::hgraph::Int by)
 {
     count = by;
 }
 
-// bump_after_growth() -> list<i64> (`const fn`), module demo.composites, line 305
+// bump_after_growth() -> list<i64> (`const fn`), module demo.composites, line 310
 ::hglrt::list<::hgraph::Int> bump_after_growth()
 {
     [[maybe_unused]] ::hglrt::list<::hgraph::Int> items = ::hglrt::list<::hgraph::Int>{10};
@@ -489,13 +492,13 @@ void bump([[maybe_unused]] ::hgraph::Int& count, [[maybe_unused]] ::hgraph::Int 
     return items;
 }
 
-// as_shapes(rounds: list<Round>) -> list<Shape> (`const fn`), module demo.composites, line 315
+// as_shapes(rounds: list<Round>) -> list<Shape> (`const fn`), module demo.composites, line 320
 ::hglrt::list<::hgl::demo::composites::m_::Shape> as_shapes([[maybe_unused]] const ::hglrt::list<::hgl::demo::composites::m_::Round>& rounds)
 {
     return ::hglrt::parent_list<::hgl::demo::composites::m_::Shape>(rounds);
 }
 
-// failing() -> i64 (`const fn`), module demo.composites, line 414
+// failing() -> i64 (`const fn`), module demo.composites, line 421
 ::hgraph::Int failing()
 {
     return ::hglrt::item(::hglrt::list<::hgraph::Int>{1}, 5);
@@ -519,7 +522,7 @@ void structs_are_values()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::hgl::demo::composites::m_::Point>(point, ::hgl::demo::composites::m_::Point{1.0, 2.0}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check([&] { const ::hgl::demo::composites::m_::Point argument_04_ = ::hgl::demo::composites::m_::c_::add_1_1Point_1Point_d28_(point, ::hgl::demo::composites::m_::Point{3.0, 0.0}); const ::hgl::demo::composites::m_::Point argument_05_ = ::hgl::demo::composites::m_::Point{4.0, 2.0}; return ::hglrt::eq__T_T<::hgl::demo::composites::m_::Point>(argument_04_, argument_05_); }());
+    ::hglrt::testing::check([&] { const ::hgl::demo::composites::m_::Point argument_04_ = ::hgl::demo::composites::m_::c_::add_1_1Point_1Point_d29_(point, ::hgl::demo::composites::m_::Point{3.0, 0.0}); const ::hgl::demo::composites::m_::Point argument_05_ = ::hgl::demo::composites::m_::Point{4.0, 2.0}; return ::hglrt::eq__T_T<::hgl::demo::composites::m_::Point>(argument_04_, argument_05_); }());
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__f64_f64_f64_f64(::hgl::demo::composites::m_::first_x(), 1.0, 0.0, 0.0));
     ::hglrt::testing::statement();
@@ -611,11 +614,15 @@ void sets_have_no_order()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::set<::hgraph::Str>>(empty, ::hglrt::set<::hgraph::Str>{}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo::composites::m_::size(::hglrt::set<::hgraph::Float>{0.0, ::hglrt::neg__f64(0.0), 1.0}), 2, 0.0, 0.0));
+    [[maybe_unused]] ::hgraph::Int one = 1;
     ::hglrt::testing::statement();
-    [[maybe_unused]] const ::hglrt::set<::hgl::demo::composites::m_::Point> books = ::hglrt::set<::hgl::demo::composites::m_::Point>{::hgl::demo::composites::m_::Point{1.0, 0.0}, ::hgl::demo::composites::m_::Point{1.0, 0.0}};
+    ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo::composites::m_::size(::hglrt::set<::hgraph::Int>{1, 2, one}), 2, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::set<::hgl::demo::composites::m_::Point>>(books, ::hglrt::set<::hgl::demo::composites::m_::Point>{::hgl::demo::composites::m_::Point{1.0, 0.0}}));
+    [[maybe_unused]] ::hgraph::Int zero = 0;
+    ::hglrt::testing::statement();
+    [[maybe_unused]] const ::hglrt::set<::hgl::demo::composites::m_::Tag> tags = ::hglrt::set<::hgl::demo::composites::m_::Tag>{::hgl::demo::composites::m_::Tag{::hgraph::Str{"a"}, 0}, ::hgl::demo::composites::m_::Tag{::hgraph::Str{"a"}, zero}};
+    ::hglrt::testing::statement();
+    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::set<::hgl::demo::composites::m_::Tag>>(tags, ::hglrt::set<::hgl::demo::composites::m_::Tag>{::hgl::demo::composites::m_::Tag{::hgraph::Str{"a"}, 0}}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check((::hgl::demo::composites::m_::holds(::hglrt::set<::hgraph::Str>{::hgraph::Str{"a"}, ::hgraph::Str{"b"}}, ::hgraph::Str{"b"}) && (!::hgl::demo::composites::m_::holds(::hglrt::set<::hgraph::Str>{::hgraph::Str{"a"}}, ::hgraph::Str{"b"}))));
     ::hglrt::testing::statement();

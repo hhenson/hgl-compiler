@@ -26,6 +26,7 @@
 #undef Sized
 #undef Slot
 #undef Stocked
+#undef Tag
 #undef Tagged
 #undef book
 #undef buy
@@ -48,6 +49,7 @@
 #undef points
 #undef prices
 #undef radius
+#undef rank
 #undef rhs
 #undef sell
 #undef side
@@ -75,6 +77,7 @@ constexpr ::hglrt::EnumNames<Side, 2> hgl_enum(Side) noexcept
 
 struct Point;
 struct Line;
+struct Tag;
 struct Book;
 template <class T_p_>
 struct Box;
@@ -107,6 +110,7 @@ namespace d_
 {
 struct Point;
 struct Line;
+struct Tag;
 struct Book;
 template <class T_p_>
 struct Box;
@@ -147,6 +151,11 @@ template <>
 struct hglrt::delta_of<::hgl::demo::composites::m_::Line>
 {
     using type = ::hgl::demo::composites::m_::d_::Line;
+};
+template <>
+struct hglrt::delta_of<::hgl::demo::composites::m_::Tag>
+{
+    using type = ::hgl::demo::composites::m_::d_::Tag;
 };
 template <>
 struct hglrt::delta_of<::hgl::demo::composites::m_::Book>
@@ -328,7 +337,28 @@ struct Line
 };
 }  // namespace d_
 
-// struct Book (TYPE-3), module demo.composites, line 22
+// struct Tag (TYPE-3), module demo.composites, line 22
+struct Tag
+{
+    ::hgraph::Str name;
+    ::hgraph::Int rank;
+
+    friend bool operator==(const struct Tag&, const struct Tag&) = default;
+};
+
+namespace d_
+{
+// delta<Tag> (TYPE-16)
+struct Tag
+{
+    ::std::optional<::hgraph::Str> name;
+    ::std::optional<::hgraph::Int> rank;
+
+    friend bool operator==(const struct Tag&, const struct Tag&) = default;
+};
+}  // namespace d_
+
+// struct Book (TYPE-3), module demo.composites, line 27
 struct Book
 {
     ::hgraph::Str owner;
@@ -355,7 +385,7 @@ struct Book
 };
 }  // namespace d_
 
-// struct Box (TYPE-3), module demo.composites, line 30
+// struct Box (TYPE-3), module demo.composites, line 35
 template <class T_p_>
 struct Box
 {
@@ -378,7 +408,7 @@ struct Box
 };
 }  // namespace d_
 
-// struct Empty (TYPE-3), module demo.composites, line 35
+// struct Empty (TYPE-3), module demo.composites, line 40
 struct Empty
 {
     friend bool operator==(const struct Empty&, const struct Empty&) = default;
@@ -393,7 +423,7 @@ struct Empty
 };
 }  // namespace d_
 
-// struct Sided (TYPE-3), module demo.composites, line 38
+// struct Sided (TYPE-3), module demo.composites, line 43
 template <::hgl::demo::composites::m_::Side side_p_>
 struct Sided
 {
@@ -414,7 +444,7 @@ struct Sided
 };
 }  // namespace d_
 
-// struct Outcome (TYPE-3), module demo.composites, line 43
+// struct Outcome (TYPE-3), module demo.composites, line 48
 struct Outcome
 {
     ::std::expected<::hgraph::Int, ::hgraph::Str> kept;
@@ -433,7 +463,7 @@ struct Outcome
 };
 }  // namespace d_
 
-// struct Flags (TYPE-3), module demo.composites, line 47
+// struct Flags (TYPE-3), module demo.composites, line 52
 struct Flags
 {
     ::hglrt::list<::hgraph::Bool> on;
@@ -454,7 +484,7 @@ struct Flags
 };
 }  // namespace d_
 
-// abstract struct Base (TYPE-3), module demo.composites, line 54
+// abstract struct Base (TYPE-3), module demo.composites, line 59
 class Base
 {
   public:
@@ -493,7 +523,7 @@ struct Base
 };
 }  // namespace d_
 
-// abstract struct Shape (TYPE-3), module demo.composites, line 58
+// abstract struct Shape (TYPE-3), module demo.composites, line 63
 class Shape
 {
   public:
@@ -539,7 +569,7 @@ struct Shape
 };
 }  // namespace d_
 
-// struct Round (TYPE-3), module demo.composites, line 62
+// struct Round (TYPE-3), module demo.composites, line 67
 struct Round
 {
     ::hgraph::Int id;
@@ -562,7 +592,7 @@ struct Round
 };
 }  // namespace d_
 
-// struct Tagged (TYPE-3), module demo.composites, line 66
+// struct Tagged (TYPE-3), module demo.composites, line 71
 template <class T_p_>
 struct Tagged
 {
@@ -587,7 +617,7 @@ struct Tagged
 };
 }  // namespace d_
 
-// abstract struct Noted (TYPE-3), module demo.composites, line 71
+// abstract struct Noted (TYPE-3), module demo.composites, line 76
 class Noted
 {
   public:
@@ -626,7 +656,7 @@ struct Noted
 };
 }  // namespace d_
 
-// struct Memo (TYPE-3), module demo.composites, line 75
+// struct Memo (TYPE-3), module demo.composites, line 80
 struct Memo
 {
     ::std::optional<::hgraph::Str> note;
@@ -645,7 +675,7 @@ struct Memo
 };
 }  // namespace d_
 
-// abstract struct Holder (TYPE-3), module demo.composites, line 78
+// abstract struct Holder (TYPE-3), module demo.composites, line 83
 template <class T_p_>
 class Holder
 {
@@ -686,7 +716,7 @@ struct Holder
 };
 }  // namespace d_
 
-// abstract struct Sized (TYPE-3), module demo.composites, line 82
+// abstract struct Sized (TYPE-3), module demo.composites, line 87
 template <::hgraph::Int n_p_>
 class Sized
 {
@@ -730,7 +760,7 @@ struct Sized
 };
 }  // namespace d_
 
-// struct Pair (TYPE-3), module demo.composites, line 84
+// struct Pair (TYPE-3), module demo.composites, line 89
 struct Pair
 {
     ::std::array<::hgraph::Int, 2> value;
@@ -749,7 +779,7 @@ struct Pair
 };
 }  // namespace d_
 
-// struct std (TYPE-3), module demo.composites, line 90
+// struct std (TYPE-3), module demo.composites, line 95
 struct std
 {
     ::hgraph::Int x;
@@ -768,7 +798,7 @@ struct std
 };
 }  // namespace d_
 
-// struct Stocked (TYPE-3), module demo.composites, line 97
+// struct Stocked (TYPE-3), module demo.composites, line 102
 struct Stocked
 {
     ::std::optional<::hglrt::list<::hgraph::Int>> items;
@@ -793,7 +823,7 @@ struct Stocked
 };
 }  // namespace d_
 
-// struct Shelf (TYPE-3), module demo.composites, line 104
+// struct Shelf (TYPE-3), module demo.composites, line 109
 template <class T_p_>
 struct Shelf
 {
@@ -814,7 +844,7 @@ struct Shelf
 };
 }  // namespace d_
 
-// abstract struct Slot (TYPE-3), module demo.composites, line 108
+// abstract struct Slot (TYPE-3), module demo.composites, line 113
 template <class T_p_>
 class Slot
 {
@@ -855,7 +885,7 @@ struct Slot
 };
 }  // namespace d_
 
-// struct Filled (TYPE-3), module demo.composites, line 112
+// struct Filled (TYPE-3), module demo.composites, line 117
 struct Filled
 {
     ::std::optional<::hglrt::list<::hgraph::Int>> held;
@@ -874,7 +904,7 @@ struct Filled
 };
 }  // namespace d_
 
-// struct Reading (TYPE-3), module demo.composites, line 118
+// struct Reading (TYPE-3), module demo.composites, line 123
 struct Reading
 {
     ::std::optional<::hgraph::Int> level;
@@ -975,6 +1005,47 @@ struct hglrt::type_named<::hgl::demo::composites::m_::d_::Line>
 {
     static constexpr ::std::string_view name = "delta<demo.composites::Line>";
     static constexpr ::std::array<::std::string_view, 4> fields{"start", "end", "class", "note"};
+    static constexpr bool delta = true;
+};
+template <>
+struct hglrt::fields<::hgl::demo::composites::m_::Tag>
+{
+    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Tag::name, &::hgl::demo::composites::m_::Tag::rank};
+};
+template <>
+struct hglrt::fields<::hgl::demo::composites::m_::d_::Tag>
+{
+    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Tag::name, &::hgl::demo::composites::m_::d_::Tag::rank};
+};
+template <>
+struct std::hash<::hgl::demo::composites::m_::Tag>
+{
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::Tag& value) const { return ::hglrt::hash_of(value); }
+};
+template <>
+struct std::hash<::hgl::demo::composites::m_::d_::Tag>
+{
+    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Tag& value) const { return ::hglrt::hash_of(value); }
+};
+// TYPE-9: `Tag` as hgraph's nominal bundle, its fields as `fields` names them.
+template <>
+struct hgraph::native_bundle<::hgl::demo::composites::m_::Tag>
+{
+    using schema = ::hgraph::NominalBundle<"demo.composites", "Tag", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"name", ::hgraph::Str>, ::hgraph::Field<"rank", ::hgraph::Int>>;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo::composites::m_::Tag>::members;
+};
+template <>
+struct hglrt::type_named<::hgl::demo::composites::m_::Tag>
+{
+    static constexpr ::std::string_view name = "demo.composites::Tag";
+    static constexpr ::std::array<::std::string_view, 2> fields{"name", "rank"};
+    static constexpr bool delta = false;
+};
+template <>
+struct hglrt::type_named<::hgl::demo::composites::m_::d_::Tag>
+{
+    static constexpr ::std::string_view name = "delta<demo.composites::Tag>";
+    static constexpr ::std::array<::std::string_view, 2> fields{"name", "rank"};
     static constexpr bool delta = true;
 };
 template <>

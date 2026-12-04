@@ -99,6 +99,7 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) {
     }
     structs.recursion(&ids);
     crate::type_values::check_deltas(program, diagnostics);
+    crate::key_types::check_declared(program, diagnostics);
 }
 
 /// Recomputes struct members after a fixed-point pass resolves a

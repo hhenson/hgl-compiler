@@ -181,6 +181,29 @@ fn written_field_arguments_fit_the_final_declared_type() {
     );
 }
 
+/// GEN-1/8 and EXPR-5: the type of a written literal argument is checked
+/// against its parameter's type once the call supplies all its generics,
+/// whatever order they are written in. A `str` literal is no `i64`, and a
+/// matching `str` stays valid in both orders.
+#[test]
+fn written_literal_arguments_fit_the_final_declared_type() {
+    let checked = module(concat!(
+        "const fn later<const Key: T, T>(witness: T) -> T => witness\n",
+        "const fn earlier<T, const Key: T>(witness: T) -> T => witness\n",
+        "test wrong_later { assert later<\"bid\", i64>(4) == 4 }\n",
+        "test wrong_earlier { assert earlier<i64, \"bid\">(4) == 4 }\n",
+        "test right_later { assert later<\"bid\", str>(\"bid\") == \"bid\" }\n",
+        "test right_earlier { assert earlier<str, \"bid\">(\"bid\") == \"bid\" }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:33 type/type.mismatch EXPR-5",
+            "m.hgl:5:42 type/type.mismatch EXPR-5",
+        ]
+    );
+}
+
 /// TST-3: "Outside the argument of an `eval` or a `run`, which is
 /// composition (TST-5, TST-8), its statements are value code, as an
 /// application's are (UNIT-14) ... They call `const fn`s only: a call of
