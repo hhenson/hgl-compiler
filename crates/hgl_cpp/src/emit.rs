@@ -100,6 +100,9 @@ pub(crate) struct Written {
     /// (GEN-2): the declaration's position, the instance's suffix, and
     /// the piece, in the order the instances were asked for.
     pub(crate) instances: Vec<(usize, String, Piece)>,
+    /// Instances explicitly requested by an `instantiate` declaration (GEN-8),
+    /// kept as standalone production roots even without a call.
+    pub(crate) materialized: Vec<(usize, String)>,
 }
 
 /// One top-level part of a module as it is written: a declaration or a
@@ -191,11 +194,23 @@ pub(crate) fn module(
         emitter.application();
         emitter.close()
     });
+    let materialized: Vec<(usize, String)> = emitter
+        .instanced
+        .iter()
+        .filter(|(declaration, suffix, _)| {
+            instances
+                .declared(index, *declaration)
+                .iter()
+                .any(|instance| instance.suffix == *suffix && instance.materialized)
+        })
+        .map(|(declaration, suffix, _)| (*declaration, suffix.clone()))
+        .collect();
     Written {
         declarations,
         tests,
         application,
         instances: emitter.instanced,
+        materialized,
     }
 }
 

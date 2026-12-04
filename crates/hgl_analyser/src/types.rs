@@ -932,6 +932,24 @@ pub(crate) struct InstantiationCheck {
     pub arguments: Vec<Argument>,
 }
 
+/// A concrete callable or operator-candidate instance requested by an
+/// `instantiate` declaration (GEN-8), ready for lowering to materialize when
+/// the target is written by instance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstantiationRequest {
+    /// Where the `instantiate` request is written.
+    pub at: Location,
+    /// The concrete declaration `(module, declaration)` to materialize:
+    /// a generic function or a generic operator candidate.
+    pub target: (usize, usize),
+    /// Concrete generic arguments for `target`'s own generic parameters.
+    pub generics: Vec<Argument>,
+    /// Concrete positional type packs for `target`, when it declares one.
+    pub type_packs: Vec<crate::hir::TypePackArgument>,
+    /// Answers to `target`'s `requires` clauses (GEN-16).
+    pub requirements: Vec<crate::hir::Answer>,
+}
+
 /// The generic arguments a call writes after its callee's name,
 /// `count<i64>(3)` (GEN-8).
 #[derive(Debug, Clone, PartialEq, Eq)]

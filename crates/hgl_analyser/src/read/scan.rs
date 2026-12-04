@@ -6,7 +6,7 @@ use hgl_source::Span;
 
 use crate::program::{Binding, DeclarationKind, LocalKind, Role};
 use crate::syntax::{child, name_token, tokens};
-use crate::types::{CallArguments, DeltaInput, InstantiationCheck, Type};
+use crate::types::{Argument, CallArguments, DeltaInput, InstantiationCheck, Type};
 use crate::{codes, error};
 
 use super::declarations::{Form, Kind, generic_forms, is_configuration_parameter};
@@ -96,8 +96,10 @@ impl Reader<'_> {
         }
     }
 
-    /// GEN-8: an instance request names a callable. Check its written
-    /// slots without selecting a role or filling an open argument.
+    /// GEN-8, GEN-10, GEN-14: an instance request names a callable (or a
+    /// value/temporal pair). Check its target, arity (including bounded
+    /// positional packs and rejecting written named packs), argument kinds,
+    /// and dependent value types without filling open `_` arguments.
     fn instantiation(&mut self, node: &SyntaxNode) {
         let Some(list) = child(node, SyntaxKind::GenericArgs) else {
             return;
@@ -106,63 +108,294 @@ impl Reader<'_> {
             return;
         };
         let at = self.at(name.span());
-        let target = self.callable_named(node);
-        if target.is_none()
-            && matches!(
+        let targets = self.callables_named(node);
+        if targets.is_empty() {
+            if matches!(
                 self.bindings.get(&(self.file, name.span().start)).copied(),
                 Some(Binding::Declarations { .. })
-            )
-        {
-            self.diagnostics.emit(error(
-                Category::Type,
-                codes::GENERIC_INVALID_APPLICATION,
-                at,
-                format!(
-                    "`{}` does not name a callable for this request",
-                    name.text()
-                ),
-                "GEN-8",
-            ));
+            ) {
+                self.diagnostics.emit(error(
+                    Category::Type,
+                    codes::GENERIC_INVALID_APPLICATION,
+                    at,
+                    format!(
+                        "`{}` does not name a callable for this request",
+                        name.text()
+                    ),
+                    "GEN-8",
+                ));
+            }
+            self.arguments(&list, Position::OPEN, None, None, false);
+            return;
         }
 
-        // Each role of a pair may declare a different list of parameters.
-        let target = target.filter(|_| !self.callable_has_pair(node));
-        if let Some((module, index)) = target {
-            let declaration = &self.program.modules[module].declarations[index];
-            let forms = generic_forms(&declaration.syntax);
-            let given = list
-                .children()
-                .filter(|argument| argument.kind() != SyntaxKind::Error)
-                .count();
-            if given > forms.len()
-                && !forms
-                    .iter()
-                    .any(|(_, _, form)| matches!(form, Form::Pack(..)))
-            {
-                self.diagnostics.emit(
-                    error(
-                        Category::Type,
-                        codes::GENERIC_ARGUMENT_COUNT,
-                        at,
-                        format!(
-                            "the generic argument count for `{}` is {given}, above its limit of {}",
-                            declaration.name,
-                            forms.len(),
-                        ),
-                        "GEN-8",
-                    )
-                    .with_related(declaration.at, "declared here"),
-                );
-            }
-        }
-        let arguments = self.arguments(&list, Position::OPEN, target, None, false);
-        if let Some(callee) = target {
+        if targets.len() == 1 {
+            let callee = targets[0];
+            let arguments = self.check_instantiation_target(&list, at, callee);
             self.instantiation_checks.push(InstantiationCheck {
                 at: self.at(node.span()),
                 callee,
                 arguments,
             });
+            return;
         }
+
+        // FN-4, GEN-8: each role of a pair may declare its own generic
+        // parameter list. Probe each role against the written request without
+        // duplicating recorded types or diagnostics.
+        let snapshot = self.snapshot_instantiation();
+        let mut probed = Vec::with_capacity(targets.len());
+        for &callee in &targets {
+            self.restore_instantiation(&snapshot);
+            let diag_before = self.diagnostics.len();
+            let arguments = self.check_instantiation_target(&list, at, callee);
+            let emitted = self.diagnostics.as_slice()[diag_before..].to_vec();
+            let signature_errors = emitted
+                .iter()
+                .filter(|report| is_instantiation_signature_error(report))
+                .count();
+            let only_count_error = !emitted.is_empty()
+                && emitted
+                    .iter()
+                    .all(|report| report.code.as_str() == codes::GENERIC_ARGUMENT_COUNT);
+            let fixed_limit = self.instantiation_fixed_limit(callee);
+            probed.push((
+                callee,
+                arguments,
+                emitted.is_empty(),
+                signature_errors,
+                only_count_error,
+                fixed_limit,
+            ));
+        }
+
+        let admitting: Vec<(Id, Vec<Argument>, bool)> = probed
+            .iter()
+            .filter(|(_, _, _, sig_errors, _, _)| *sig_errors == 0)
+            .map(|(callee, arguments, clean, _, _, _)| (*callee, arguments.clone(), *clean))
+            .collect();
+
+        if !admitting.is_empty() {
+            // Commit once for the first clean (or first admitting) role so
+            // written types and any inner-type diagnostics are recorded once.
+            let chosen = admitting
+                .iter()
+                .find(|(_, _, clean)| *clean)
+                .map(|(callee, _, _)| *callee)
+                .unwrap_or(admitting[0].0);
+            self.restore_instantiation(&snapshot);
+            self.check_instantiation_target(&list, at, chosen);
+            for (callee, arguments, _) in admitting {
+                self.instantiation_checks.push(InstantiationCheck {
+                    at: self.at(node.span()),
+                    callee,
+                    arguments,
+                });
+            }
+            return;
+        }
+
+        // Neither role of the pair admits the request: commit the most
+        // informative failure once. When every role fails solely on excess
+        // fixed count, report against the role with the highest limit.
+        let all_count = probed.iter().all(|(_, _, _, _, count_only, _)| *count_only);
+        let chosen = if all_count {
+            probed
+                .iter()
+                .max_by_key(|(_, _, _, _, _, limit)| limit.unwrap_or(0))
+                .map(|(callee, ..)| *callee)
+                .unwrap_or(targets[0])
+        } else {
+            probed
+                .iter()
+                .min_by_key(|(_, _, _, sig_errors, _, _)| *sig_errors)
+                .map(|(callee, ..)| *callee)
+                .unwrap_or(targets[0])
+        };
+        self.restore_instantiation(&snapshot);
+        self.check_instantiation_target(&list, at, chosen);
+    }
+
+    /// Checks one callable declaration against a written `instantiate`
+    /// argument list: arity, pack cardinality (GEN-8, GEN-10), argument
+    /// kinds (GEN-14), and dependent value types (GEN-8, GEN-13).
+    fn check_instantiation_target(
+        &mut self,
+        list: &SyntaxNode,
+        at: Location,
+        callee: Id,
+    ) -> Vec<Argument> {
+        let (module, index) = callee;
+        let declaration = &self.program.modules[module].declarations[index];
+        let forms = generic_forms(&declaration.syntax);
+        let named_packs = named_pack_names(&declaration.syntax);
+        let fixed_count = forms
+            .iter()
+            .take_while(|(_, _, form)| !matches!(form, Form::Pack(..)))
+            .count();
+        let positional_pack = forms.iter().find_map(|(_, name, form)| match form {
+            Form::Pack(minimum, maximum)
+                if !named_packs.iter().any(|named| named == name.text()) =>
+            {
+                Some((name.text().to_string(), *minimum, *maximum))
+            }
+            _ => None,
+        });
+        let args: Vec<SyntaxNode> = list
+            .children()
+            .filter(|argument| argument.kind() != SyntaxKind::Error)
+            .collect();
+        let given = args.len();
+        match positional_pack {
+            None => {
+                // GEN-8: a fixed parameter list (or one with only a named
+                // pack, whose types are never written) accepts at most
+                // `fixed_count` written arguments.
+                if given > fixed_count {
+                    self.diagnostics.emit(
+                        error(
+                            Category::Type,
+                            codes::GENERIC_ARGUMENT_COUNT,
+                            at,
+                            format!(
+                                "the generic argument count for `{}` is {given}, above its limit of {fixed_count}",
+                                declaration.name,
+                            ),
+                            "GEN-8",
+                        )
+                        .with_related(declaration.at, "declared here"),
+                    );
+                }
+            }
+            Some((pack_name, minimum, maximum)) if given > fixed_count => {
+                // GEN-8, GEN-10: written arguments past the fixed slots
+                // supply the positional pack. A lone `_` retains the pack
+                // open; otherwise enforce the pack's cardinality bounds.
+                let pack_args = &args[fixed_count..];
+                let pack_given = pack_args.len() as u64;
+                let has_hole = pack_args
+                    .iter()
+                    .any(|argument| argument.kind() == SyntaxKind::Hole);
+                let retains_pack = pack_given == 1 && has_hole;
+                if !retains_pack {
+                    if let Some(max) = maximum
+                        && pack_given > max
+                    {
+                        let direction = if maximum == Some(minimum) {
+                            "exactly"
+                        } else {
+                            "at most"
+                        };
+                        let word = if max == 1 { "argument" } else { "arguments" };
+                        self.diagnostics.emit(
+                            error(
+                                Category::Type,
+                                codes::PACK_CARDINALITY,
+                                at,
+                                format!(
+                                    "the pack `{pack_name}` takes {direction} {max} {word} and is given {pack_given}"
+                                ),
+                                "GEN-10",
+                            )
+                            .with_related(declaration.at, "declared here"),
+                        );
+                    } else if !has_hole && pack_given < minimum {
+                        let direction = if maximum == Some(minimum) {
+                            "exactly"
+                        } else {
+                            "at least"
+                        };
+                        let word = if minimum == 1 {
+                            "argument"
+                        } else {
+                            "arguments"
+                        };
+                        self.diagnostics.emit(
+                            error(
+                                Category::Type,
+                                codes::PACK_CARDINALITY,
+                                at,
+                                format!(
+                                    "the pack `{pack_name}` takes {direction} {minimum} {word} and is given {pack_given}"
+                                ),
+                                "GEN-10",
+                            )
+                            .with_related(declaration.at, "declared here"),
+                        );
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+        self.arguments(list, Position::OPEN, Some(callee), None, false)
+    }
+
+    /// Fixed written argument limit for `callee`, when it has no positional
+    /// pack. Used to select the clearest count diagnostic across a pair.
+    fn instantiation_fixed_limit(&self, (module, index): Id) -> Option<usize> {
+        let declaration = &self.program.modules[module].declarations[index];
+        let forms = generic_forms(&declaration.syntax);
+        let named_packs = named_pack_names(&declaration.syntax);
+        let has_positional = forms.iter().any(|(_, name, form)| {
+            matches!(form, Form::Pack(..)) && !named_packs.iter().any(|named| named == name.text())
+        });
+        (!has_positional).then(|| {
+            forms
+                .iter()
+                .take_while(|(_, _, form)| !matches!(form, Form::Pack(..)))
+                .count()
+        })
+    }
+
+    fn snapshot_instantiation(&self) -> InstantiationSnapshot {
+        InstantiationSnapshot {
+            diagnostics: self.diagnostics.len(),
+            written: self.written.len(),
+            delta_inputs: self.delta_inputs.len(),
+            key_type_inputs: self.key_type_inputs.len(),
+            struct_applications: self.struct_applications.len(),
+            calls: self.calls.len(),
+            read: self.read.clone(),
+        }
+    }
+
+    fn restore_instantiation(&mut self, snapshot: &InstantiationSnapshot) {
+        self.diagnostics.truncate(snapshot.diagnostics);
+        self.written.truncate(snapshot.written);
+        self.delta_inputs.truncate(snapshot.delta_inputs);
+        self.key_type_inputs.truncate(snapshot.key_type_inputs);
+        self.struct_applications
+            .truncate(snapshot.struct_applications);
+        self.calls.truncate(snapshot.calls);
+        self.read = snapshot.read.clone();
+    }
+
+    /// Every callable declaration (function, native function, or operator)
+    /// that `node`'s name binds to, in declaration order (FN-4).
+    fn callables_named(&self, node: &SyntaxNode) -> Vec<Id> {
+        let Some(name) = name_token(node) else {
+            return Vec::new();
+        };
+        let Some(Binding::Declarations {
+            module,
+            declarations,
+        }) = self.bindings.get(&(self.file, name.span().start)).copied()
+        else {
+            return Vec::new();
+        };
+        declarations
+            .iter()
+            .copied()
+            .filter(|&index| {
+                matches!(
+                    self.program.modules[*module].declarations[index].kind,
+                    DeclarationKind::Function(_)
+                        | DeclarationKind::NativeFunction(_)
+                        | DeclarationKind::Operator
+                )
+            })
+            .map(|index| (*module, index))
+            .collect()
     }
 
     /// TIME-8 admits a capability type listed directly in the type set
@@ -535,6 +768,68 @@ impl Reader<'_> {
         });
         self.record(span, Type::delta(shape));
     }
+}
+
+/// Snapshot of reader buffers used while probing the two roles of a paired
+/// callable for an `instantiate` request (FN-4, GEN-8).
+struct InstantiationSnapshot {
+    diagnostics: usize,
+    written: usize,
+    delta_inputs: usize,
+    key_type_inputs: usize,
+    struct_applications: usize,
+    calls: usize,
+    read: std::collections::HashMap<u32, Type>,
+}
+
+/// True for diagnostics that reject an `instantiate` request's generic
+/// signature (arity, pack cardinality, argument kind, or value type) rather
+/// than an unrelated error inside a written type argument.
+fn is_instantiation_signature_error(diagnostic: &hgl_diagnostics::Diagnostic) -> bool {
+    matches!(
+        diagnostic.code.as_str(),
+        codes::GENERIC_ARGUMENT_COUNT
+            | codes::PACK_CARDINALITY
+            | codes::GENERIC_ARGUMENT_KIND
+            | codes::TYPE_MISMATCH
+            | codes::GENERIC_ARGUMENT_CONSTANT
+            | codes::MEMBER_UNKNOWN
+            | codes::ENUM_CONTEXT
+            | codes::SET_DUPLICATE_MEMBER
+            | codes::NAME_UNKNOWN
+    )
+}
+
+/// Names of generic type packs used as named packs (`...{Fields}` or
+/// `...{endpoint<Fields>}`) in `declaration`'s parameter list (FN-8, GEN-8).
+pub(super) fn named_pack_names(declaration: &SyntaxNode) -> Vec<String> {
+    let mut names = Vec::new();
+    let Some(param_list) = child(declaration, SyntaxKind::ParamList) else {
+        return names;
+    };
+    for parameter in param_list
+        .children()
+        .filter(|part| part.kind() == SyntaxKind::Param)
+    {
+        let Some(pack_type) = child(&parameter, SyntaxKind::PackType) else {
+            continue;
+        };
+        let inner = pack_type.children().next();
+        let payload = inner.as_ref().and_then(|ty| {
+            (ty.kind() == SyntaxKind::EndpointType)
+                .then(|| ty.children().next())
+                .flatten()
+        });
+        if let Some(name) = payload
+            .as_ref()
+            .or(inner.as_ref())
+            .filter(|ty| ty.kind() == SyntaxKind::NamedType && ty.children().next().is_none())
+            .and_then(|ty| tokens(ty).find(|token| token.kind() == SyntaxKind::Ident))
+        {
+            names.push(name.text().to_string());
+        }
+    }
+    names
 }
 
 /// Where the name of a constructor starts: its alias, when it has one.

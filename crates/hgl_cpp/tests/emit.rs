@@ -4265,3 +4265,78 @@ fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
         "{unit}"
     );
 }
+
+/// GEN-8: a standalone `instantiate` request materializes concrete matching
+/// operator candidates and value/temporal functions on the C++ target without
+/// generating a call or an export, honors public `any` and fixed-list
+/// parameter admissions cleanly, and leaves open `_` parameters uninstantiated.
+#[test]
+fn instantiate_emits_materialized_candidates_without_calls_or_exports() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "operator choose<T>(value: T) -> i64\n",
+                "impl const fn choose<T>(value: T) -> i64 => 7\n",
+                "operator pair<T, U>(first: T, second: U) -> i64\n",
+                "impl const fn pair<T, U>(first: T, second: U) -> i64 => 1\n",
+                "operator choose_member<R>(value: any) -> R\n",
+                "impl const fn choose_member<T>(value: T) -> T => value\n",
+                "operator inspect_any<R>(value: any) -> i64\n",
+                "impl const fn inspect_any<T>(value: T) -> i64 => 7\n",
+                "operator energy<T, const N: i64>(values: list<T, N>) -> i64\n",
+                "impl const fn energy<U>(values: list<U>) -> i64 => 0\n",
+                "abstract struct Base { x: i64 }\n",
+                "struct Child : Base { y: i64 }\n",
+                "operator pick_base<T>(value: T, other: T) -> i64\n",
+                "impl const fn pick_base<U>(value: Base, other: U) -> i64 => 0\n",
+                "const fn direct<T>(value: T) -> T => value\n",
+                "fn direct<T>(value: T) -> T => value\n",
+                "instantiate choose<i64>, pair<i64, _>\n",
+                "instantiate choose_member<i64>, inspect_any<i64>\n",
+                "instantiate energy<i64, 2>\n",
+                "instantiate pick_base<Child>\n",
+                "instantiate direct<i64>\n",
+            ),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let header = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.h")
+        .unwrap()
+        .text;
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for expected in [
+        "namespace c_::i_::choose_",
+        "namespace c_::i_::choose_member_",
+        "namespace c_::i_::energy_",
+        "namespace c_::i_::pick_base_",
+        "of_1m_1_1Child_",
+        "namespace i_::direct",
+        "namespace w_::i_::direct",
+        "namespace n_::i_::direct::of_i64",
+    ] {
+        assert!(
+            unit.contains(expected) || header.contains(expected),
+            "expected `{expected}` in emitted module:\n--- header ---\n{header}\n--- unit ---\n{unit}"
+        );
+    }
+    for omitted in ["pair", "inspect_any"] {
+        assert!(
+            !unit.contains(omitted) && !header.contains(omitted),
+            "open `{omitted}` must not materialize:\n{header}\n{unit}"
+        );
+    }
+}

@@ -5,6 +5,7 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::FileId;
 
 use crate::constant::{Fault, Scope, Typed};
+use crate::declared::substitute_within;
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::syntax::{child, name_token};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
@@ -118,6 +119,72 @@ fn all_value_slots(
         at = at.saturating_add(1);
     }
     Some(named)
+}
+
+/// True when `ty` mentions `target` as either a type parameter or a
+/// value parameter inside a size or generic argument (GEN-8, GEN-13).
+fn type_mentions_location(ty: &Type, target: Location) -> bool {
+    ty.any_part(
+        &|part| matches!(part, Type::Parameter { at, .. } if *at == target),
+        &|constant| constant.value.names_one_of(&[target]),
+    )
+}
+
+/// Substitutes every already-resolved generic argument in `bound` into a
+/// value parameter's declared type `ty` (GEN-8, GEN-13). Holes (`_`) and
+/// unresolved arguments stay unmapped so open parameters remain open.
+fn substitute_expected(ty: &Type, places: &[Location], bound: &[Option<Argument>]) -> Option<Type> {
+    let map: Vec<(Location, &Argument)> = places
+        .iter()
+        .zip(bound)
+        .filter_map(|(&place, given)| {
+            let argument = given.as_ref()?;
+            match argument {
+                Argument::Type(Type::Unknown) | Argument::NoResult => None,
+                Argument::Constant(constant)
+                    if matches!(
+                        constant.value,
+                        ConstantValue::Unknown | ConstantValue::Unevaluated
+                    ) =>
+                {
+                    None
+                }
+                _ => Some((place, argument)),
+            }
+        })
+        .collect();
+    let substituted = if map.is_empty() {
+        ty.clone()
+    } else {
+        substitute_within(ty, &map)
+    };
+    (!matches!(substituted, Type::Parameter { .. })).then_some(substituted)
+}
+
+/// A value argument whose declared type mentions a later generic parameter
+/// in the same `<...>` list, deferred until all arguments in that list have
+/// been read (GEN-8, GEN-13).
+struct DeferredConstant {
+    /// Index in the returned `arguments` vector.
+    argument_index: usize,
+    /// Parameter index in `places`, when the slot is fixed.
+    parameter_index: Option<usize>,
+    /// The written syntax node of the constant argument.
+    node: SyntaxNode,
+    /// The parameter's declared type before substitution.
+    raw_type: Type,
+    /// Human-readable place description for diagnostics.
+    place: Option<String>,
+    /// Present when the argument was a lone name resolved via `value_name`.
+    value_name: Option<String>,
+}
+
+/// How a lone `NamedType` in a value slot resolves as a constant.
+enum ValueNameKind {
+    /// A contextual `Type` lookup error already recorded on the module.
+    ContextualReport,
+    /// A lone name bound to a compile-time value, carrying its written text.
+    Constant(String),
 }
 
 impl Reader<'_> {
@@ -546,14 +613,21 @@ impl Reader<'_> {
         values_of: Option<Id>,
         defer_contextual: bool,
     ) -> Vec<Argument> {
-        // The name and kind of each generic parameter of the target.
+        // The name and kind of each written generic parameter of the target.
+        // GEN-8: a callable's named pack (`...{Fields}`) takes no written
+        // generic arguments, so it is omitted from the positional parameter list.
         let (target_name, parameters): (String, Vec<(String, Kind)>) = match target {
             Some((module, index)) => {
                 let declaration = &self.program.modules[module].declarations[index];
                 let kinds = self.kinds.get(&(module, index));
+                let named_packs = super::scan::named_pack_names(&declaration.syntax);
                 let parameters = generic_forms(&declaration.syntax)
                     .iter()
                     .enumerate()
+                    .filter(|(_, (_, name, form))| {
+                        !(matches!(form, Form::Pack(..))
+                            && named_packs.iter().any(|named| named == name.text()))
+                    })
                     .map(|(position, (_, name, _))| {
                         let kind = kinds
                             .and_then(|kinds| kinds.get(position))
@@ -580,6 +654,11 @@ impl Reader<'_> {
             None => (Vec::new(), Vec::new(), String::new()),
         };
         let mut arguments = Vec::new();
+        // Bound generic arguments indexed by target parameter position, so
+        // dependent value types (`list<T>`, `list<T, N>`, `<const V: T, T>`)
+        // can substitute resolved earlier and later arguments (GEN-8, GEN-13).
+        let mut bound: Vec<Option<Argument>> = vec![None; places.len()];
+        let mut deferred: Vec<DeferredConstant> = Vec::new();
         // The parameter positions the next argument may land on,
         // after the packs before it: the fewest and the most, where
         // `None` most is no limit (GEN-10). A pack argument of an
@@ -655,22 +734,42 @@ impl Reader<'_> {
                 }
             }
             // What a value given to this parameter is a value of
-            // (EXPR-5), with what an earlier argument gave a type
-            // parameter in place: the `T` of `S<T, const v: T>`.
+            // (EXPR-5), with what an earlier argument gave a type or value
+            // parameter in place: the `T` of `S<T, const v: T>` and the
+            // `list<T>` of `width<T, const Factors: list<T>>` (GEN-8, GEN-13).
             let at = if at_least > 0 { known_at } else { None };
             let at = at.and_then(|at| usize::try_from(at).ok());
-            let expected =
-                at.and_then(|at| types.get(at).cloned().flatten())
-                    .and_then(|ty| match ty {
-                        Type::Parameter { at, .. } => places
-                            .iter()
-                            .position(|place| *place == at)
-                            .and_then(|index| match arguments.get(index) {
-                                Some(Argument::Type(given)) => Some(given.clone()),
-                                _ => None,
-                            }),
-                        ty => Some(ty),
-                    });
+            let raw_expected = at.and_then(|at| types.get(at).cloned().flatten());
+            // When `target` is known (a struct application or `instantiate`),
+            // defer a value argument whose declared type depends on a later or
+            // still-deferred parameter in this `<...>` list so `<const V: T, T>`
+            // and `<const Factors: list<T>, T>` check against the final type.
+            let should_defer = |raw: &Option<Type>,
+                                bound: &[Option<Argument>],
+                                deferred: &[DeferredConstant],
+                                current_slot: Option<usize>|
+             -> bool {
+                let Some(ty) = raw else {
+                    return false;
+                };
+                if target.is_none() {
+                    return false;
+                }
+                places.iter().enumerate().any(|(index, &place)| {
+                    let pending = match current_slot {
+                        Some(slot) => index > slot,
+                        None => true,
+                    } || deferred
+                        .iter()
+                        .any(|item| item.parameter_index == Some(index))
+                        || (bound.get(index).is_some_and(Option::is_none)
+                            && current_slot.is_none_or(|slot| index != slot));
+                    pending && type_mentions_location(ty, place)
+                })
+            };
+            let expected = raw_expected
+                .as_ref()
+                .and_then(|ty| substitute_expected(ty, &places, &bound));
             let place = at
                 .and_then(|at| places.get(at))
                 .and_then(|declared| {
@@ -715,6 +814,7 @@ impl Reader<'_> {
                 .zip(at_most)
                 .and_then(|(most, count)| most.checked_add(count));
 
+            let argument_index = arguments.len();
             if defer_contextual
                 && kind == SyntaxKind::NamedType
                 && child(&argument, SyntaxKind::GenericArgs).is_none()
@@ -779,17 +879,66 @@ impl Reader<'_> {
                         )),
                     );
                 }
-                arguments.push(Argument::Constant(self.constant(
-                    &argument,
-                    expected.as_ref(),
-                    place.as_deref(),
-                )));
-            } else if let Some(constant) =
-                self.value_name(&argument, want, expected.as_ref(), place.as_deref())
-            {
+                if type_slot.is_none()
+                    && should_defer(&raw_expected, &bound, &deferred, at)
+                    && let Some(raw_type) = raw_expected
+                {
+                    deferred.push(DeferredConstant {
+                        argument_index,
+                        parameter_index: at,
+                        node: argument.clone(),
+                        raw_type,
+                        place,
+                        value_name: None,
+                    });
+                    arguments.push(Argument::Constant(Constant {
+                        text: text_of(&argument),
+                        value: ConstantValue::Unevaluated,
+                    }));
+                } else {
+                    arguments.push(Argument::Constant(self.constant(
+                        &argument,
+                        expected.as_ref(),
+                        place.as_deref(),
+                    )));
+                }
+            } else if let Some(found_name) = self.resolve_value_name(&argument, want) {
                 // The parser reads a lone name as a type. One that names
                 // a value is a constant.
-                arguments.push(Argument::Constant(constant));
+                match found_name {
+                    ValueNameKind::ContextualReport => {
+                        arguments.push(Argument::Constant(self.held(
+                            &argument,
+                            Err(Fault::Reported),
+                            expected.as_ref(),
+                            place.as_deref(),
+                        )));
+                    }
+                    ValueNameKind::Constant(text) => {
+                        if should_defer(&raw_expected, &bound, &deferred, at)
+                            && let Some(raw_type) = raw_expected
+                        {
+                            deferred.push(DeferredConstant {
+                                argument_index,
+                                parameter_index: at,
+                                node: argument.clone(),
+                                raw_type,
+                                place,
+                                value_name: Some(text.clone()),
+                            });
+                            arguments.push(Argument::Constant(Constant {
+                                text,
+                                value: ConstantValue::Unevaluated,
+                            }));
+                        } else {
+                            let read = self.typed_constant(&argument, expected.as_ref());
+                            let value = self
+                                .held(&argument, read, expected.as_ref(), place.as_deref())
+                                .value;
+                            arguments.push(Argument::Constant(Constant { text, value }));
+                        }
+                    }
+                }
             } else {
                 let position = match want {
                     // Where a type goes, a type pack may be passed on.
@@ -839,8 +988,75 @@ impl Reader<'_> {
                 }
                 arguments.push(Argument::Type(ty));
             }
+            if let Some(slot) = at
+                && slot < bound.len()
+            {
+                bound[slot] = arguments.get(argument_index).cloned();
+            }
+        }
+        // GEN-8, GEN-13: resolve deferred dependent value arguments once
+        // every parameter in the same `<...>` list has been read.
+        if !deferred.is_empty() {
+            let mut pending = deferred;
+            loop {
+                let pending_slots: Vec<usize> = pending
+                    .iter()
+                    .filter_map(|item| item.parameter_index)
+                    .collect();
+                let mut next = Vec::new();
+                let mut progressed = false;
+                for item in pending {
+                    let waits_on_deferred = places.iter().enumerate().any(|(index, &place)| {
+                        item.parameter_index != Some(index)
+                            && pending_slots.contains(&index)
+                            && type_mentions_location(&item.raw_type, place)
+                    });
+                    if waits_on_deferred {
+                        next.push(item);
+                        continue;
+                    }
+                    self.evaluate_deferred_constant(item, &places, &mut bound, &mut arguments);
+                    progressed = true;
+                }
+                if next.is_empty() || !progressed {
+                    for item in next {
+                        self.evaluate_deferred_constant(item, &places, &mut bound, &mut arguments);
+                    }
+                    break;
+                }
+                pending = next;
+            }
         }
         arguments
+    }
+
+    /// Evaluates one deferred dependent value argument using all currently
+    /// resolved arguments in `bound` (GEN-8, GEN-13, EXPR-5).
+    fn evaluate_deferred_constant(
+        &mut self,
+        item: DeferredConstant,
+        places: &[Location],
+        bound: &mut [Option<Argument>],
+        arguments: &mut [Argument],
+    ) {
+        let expected = substitute_expected(&item.raw_type, places, bound);
+        let evaluated = match item.value_name {
+            Some(text) => {
+                let read = self.typed_constant(&item.node, expected.as_ref());
+                let value = self
+                    .held(&item.node, read, expected.as_ref(), item.place.as_deref())
+                    .value;
+                Constant { text, value }
+            }
+            None => self.constant(&item.node, expected.as_ref(), item.place.as_deref()),
+        };
+        let result = Argument::Constant(evaluated);
+        arguments[item.argument_index] = result.clone();
+        if let Some(slot) = item.parameter_index
+            && slot < bound.len()
+        {
+            bound[slot] = Some(result);
+        }
     }
 
     /// True when `ty` is a generic parameter known to stand for types:
@@ -872,22 +1088,12 @@ impl Reader<'_> {
         }
     }
 
-    /// The constant a lone name is, when it names a value: a generic
-    /// parameter declared `const N: V`; a plain one given where a value
-    /// goes, which that use makes a value (GEN-13); or a local, a
-    /// parameter or another binding of a body. Whether such a binding
-    /// may stand in a constant is for the pass that evaluates
-    /// constants.
+    /// Determines whether a lone `NamedType` names a value (constant or
+    /// generic value parameter) rather than a type.
     ///
     /// `want` is the kind of the parameter the name is given to. Where
     /// a type goes, a name is read as a type.
-    fn value_name(
-        &mut self,
-        node: &SyntaxNode,
-        want: Kind,
-        expected: Option<&Type>,
-        place: Option<&str>,
-    ) -> Option<Constant> {
+    fn resolve_value_name(&mut self, node: &SyntaxNode, want: Kind) -> Option<ValueNameKind> {
         if matches!(want, Kind::Type | Kind::Pack)
             || node.kind() != SyntaxKind::NamedType
             || child(node, SyntaxKind::GenericArgs).is_some()
@@ -904,7 +1110,7 @@ impl Reader<'_> {
                 .contextual_type_reports
                 .contains_key(&self.at(name.span()))
         {
-            return Some(self.held(node, Err(Fault::Reported), expected, place));
+            return Some(ValueNameKind::ContextualReport);
         }
         let Some(binding) = binding else {
             if self
@@ -914,7 +1120,7 @@ impl Reader<'_> {
             {
                 // A failed ordinary value lookup is not a second reading as
                 // the descriptor type. held emits the retained lookup report.
-                return Some(self.held(node, Err(Fault::Reported), expected, place));
+                return Some(ValueNameKind::ContextualReport);
             }
             return None;
         };
@@ -962,12 +1168,7 @@ impl Reader<'_> {
                 _ => return None,
             },
         }
-        let read = self.typed_constant(node, expected);
-        let value = self.held(node, read, expected, place).value;
-        Some(Constant {
-            text: name.text().to_string(),
-            value,
-        })
+        Some(ValueNameKind::Constant(name.text().to_string()))
     }
 
     /// The type of the generic value parameter declared at `declared`;

@@ -130,6 +130,7 @@ pub(crate) fn assemble<'a>(
             key_type_inputs: Vec::new(),
             struct_applications: Vec::new(),
             instantiation_checks: Vec::new(),
+            instantiation_requests: Vec::new(),
             call_arguments: Vec::new(),
             scope: Default::default(),
             instantiations: Vec::new(),
