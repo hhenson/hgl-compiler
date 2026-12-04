@@ -28,6 +28,7 @@ analyser: partial
 - A nullable temporal result preserves an unresolved bare call result when checking a publication. A call whose declared result has a delta shape can still take the publication's delta context (TIME-7).
 - A plain result place can resolve the success type of a fallible generic call and let a bare parameter read the success of a result argument (ERR-15).
 - A generic value parameter takes its default where nothing else says what it is: a function's and a candidate's at a call, a struct's where it is named bare or constructed, an operator's in the output requested
+- Defaults of generic value parameters are taken together and last of all: each parameter that what is written, the place, the arguments and the `requires` equalities leave unresolved takes its default, and declared order never changes whether a call is admitted or what it resolves (GEN-2; hgl_spec#309)
 - Discarding a call leaves a generic result unresolved if nothing else supplies it (GEN-1).
 - Left: packs; temporal bodies
 
