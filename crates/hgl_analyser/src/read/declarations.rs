@@ -9,7 +9,7 @@ use hgl_source::FileId;
 
 use crate::declared::names_one_of;
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Program, Role};
-use crate::syntax::{child, has_token, name_token, tokens};
+use crate::syntax::{child, has_token, name_token, tokens, ungrouped};
 use crate::types::{
     Detail, Field, FunctionParameter, FunctionType, GenericKind, GenericParameter, Pack, Parameter,
     Signature, StructType, Type,
@@ -748,7 +748,7 @@ impl Reader<'_> {
             .descendants()
             .filter(|node| node.kind() == SyntaxKind::TypeOfExpr)
         {
-            if let Some(subject) = query.children().next()
+            if let Some(subject) = query.children().next().map(ungrouped)
                 && subject.kind() == SyntaxKind::NameExpr
                 && let Some(name) = name_token(&subject)
                 && let Some(Binding::Local {

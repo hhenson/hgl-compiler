@@ -597,6 +597,60 @@ const fn f<T>(x: T) -> bool requires type(T) in {i64} => true
     );
 }
 
+/// GEN-13: a grouped subject, `type((N))`, is read as the bare one: it
+/// makes a plain `N` a value, holds the call's value to the set, and
+/// conflicts with a type parameter.
+#[test]
+fn a_grouped_type_query_subject_reads_as_the_bare_one() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"
+module m
+const fn grouped<N>() -> bool requires type((N)) in {i64} => true
+const fn bare<T>(x: T) -> bool requires type((T)) in {i64} => true
+test t {
+    assert grouped<7>()
+    assert grouped<7.5>()
+}
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:47 type/generic.kind_conflict GEN-13",
+            "m.hgl:7:12 constraint/requires.unmet GEN-3",
+        ]
+    );
+}
+
+/// GEN-13, GEN-3: `type(N) in enum` is told by the ordinary type of the
+/// value a call gives `N`, and not told where nothing resolves it: an
+/// unevaluated query is no definite non-member. (Whether the membership
+/// is written with a `Type` is for the specification; the declaration is
+/// reported as it was.)
+#[test]
+fn a_category_of_a_type_query_is_told_by_its_resolved_type() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"
+module m
+enum Color { red }
+const fn f<N>() -> bool requires type(N) in enum => true
+test t {
+    assert f<Color.red>()
+    assert f<3>()
+}
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:34 type/type.not_a_type GEN-3",
+            "m.hgl:7:12 constraint/requires.unmet GEN-3",
+        ]
+    );
+}
+
 /// TYPE-18 and FN-3: unevaluated operands keep their enclosing call role.
 #[test]
 fn a_temporal_call_inside_a_value_type_query_rejects_once() {

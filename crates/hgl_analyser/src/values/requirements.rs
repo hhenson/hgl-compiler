@@ -6724,6 +6724,19 @@ fn holds_with_packs(
                 } else {
                     SyntaxKind::KwEnum
                 };
+                // GEN-13: `type(e)` is a `Type`: the category is held by
+                // the type it describes, and told only where that is
+                // resolved. An unevaluated query is not told.
+                if left.kind() == SyntaxKind::TypeOfExpr {
+                    let ty = queried_option(left)
+                        .and_then(|name| (of.value_of)(&name))
+                        .and_then(|value| crate::constant::ordinary_type(of.program, &value))
+                        .or_else(|| match (scope?.constant)(left, None)? {
+                            ConstantValue::Type(ty) => Some(*ty),
+                            _ => None,
+                        });
+                    return category_holds(of.program, &ty?, category);
+                }
                 if option(left).and_then(|name| (of.value_of)(&name)).is_some()
                     || (left.kind() != SyntaxKind::NamedType
                         && !is_type(left.kind())
