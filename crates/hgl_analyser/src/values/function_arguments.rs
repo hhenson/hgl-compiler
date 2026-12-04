@@ -25,7 +25,7 @@ use crate::hir::{
     AnonymousFunction, AnonymousSpecialization, Callee, Expr, ExprKind, Form, LocalId, Node, Stmt,
     TypePackArgument, ValueCategory, walk_statement_nodes,
 };
-use crate::program::{Declaration, OperatorRef, Role};
+use crate::program::{Declaration, DeclarationKind, OperatorRef, Phase, Role};
 use crate::syntax::{child, name_token, ungrouped};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
@@ -1096,12 +1096,71 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// The phase of the declaration being read, `None` where a
+    /// stand-in body is read instead (a test's, an application's).
+    fn declaration_phase(&self) -> Option<Phase> {
+        let position = self
+            .module
+            .declarations
+            .iter()
+            .position(|declaration| std::ptr::eq(declaration, self.declaration))?;
+        self.module.phases[position]
+    }
+
+    /// FN-9: "A value function injects none", and FN-17 gives an
+    /// anonymous function its kind from the function type it is given
+    /// to: where a `const fn` is expected its body is value code. A
+    /// value callback written in a graph therefore injects nothing, as
+    /// an anonymous function written in a node injects none: an
+    /// `inject` of its own body rejects. A nested anonymous function's
+    /// body is its own (FN-14), and is not walked here.
+    fn value_callback_injections(&mut self, function: &SyntaxNode) {
+        for node in crate::phases::own_nodes(function) {
+            if node.kind() != SyntaxKind::InjectDecl {
+                continue;
+            }
+            self.diagnostics.emit(error(
+                Category::Phase,
+                codes::NODE_IN_VALUE_FUNCTION,
+                self.at(&node),
+                "`inject` is a node's, and this anonymous function is given where a `const fn` \
+                 is expected: a value function has no capability"
+                    .to_string(),
+                "FN-9",
+            ));
+        }
+    }
+
     fn anonymous_target(
         &mut self,
         node: &SyntaxNode,
         template: &FunctionType,
         probing_role: bool,
     ) -> Option<(Callee, FunctionType)> {
+        // FN-9, FN-17: where a `const fn` is expected the anonymous
+        // function is a value function, and a value function injects
+        // none. The phase pass judges the callbacks a node or a value
+        // function holds; one written in composition is judged here.
+        // Composition is where the body being read composes — a
+        // graph's, a temporal callback's, the call an eval takes
+        // (TST-5) — or the declaration read is a graph: reading a
+        // value callback's body is no longer composition, so a
+        // callback nested in another callback must still see the
+        // graph's phase. A node's and a value function's callbacks
+        // the phase pass has already judged.
+        if template.value
+            && (self.graph || self.declaration_phase() == Some(Phase::Graph))
+            && self.declaration_phase() != Some(Phase::Node)
+            && !matches!(
+                self.declaration.kind,
+                DeclarationKind::Function(Role::Value)
+                    | DeclarationKind::Implementation(Role::Value, _)
+                    | DeclarationKind::NativeImplementation(Role::Value)
+                    | DeclarationKind::NativeCandidateImplementation(Role::Value)
+            )
+        {
+            self.value_callback_injections(node);
+        }
         #[cfg(test)]
         super::calls::count_anonymous_read();
         let mut parameters = self.anonymous_parameters(node);
