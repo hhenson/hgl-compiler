@@ -551,7 +551,9 @@ impl<'a> Typer<'a> {
     /// or intrinsic ... a named operator requirement tests callability
     /// with the supplied types. A result arrow constrains that
     /// operator's result type". A constraint call that names no
-    /// operator is a predicate, which is not read here.
+    /// operator is a predicate, which is not read here. Every supplied result
+    /// or nullable operand stays whole because required calls cannot
+    /// materialize implicit reads (ERR-15).
     pub(super) fn requirements_hold(
         &mut self,
         candidate: &Declaration,
@@ -2180,8 +2182,8 @@ impl<'a> Typer<'a> {
     /// read are callable where its own requirements state it (GEN-7).
     /// Otherwise, and for any other types, the operator is callable
     /// when one most-specific value candidate admits them (GEN-5). So a
-    /// candidate that takes any one type, core's `eq_<T>`, answers for
-    /// a generic parameter with nothing stated.
+    /// candidate that takes every admitted type answers for a generic
+    /// parameter. Under OPS-12, `eq_` instead needs the operation stated.
     ///
     /// GEN-10: "Where testing a named operator requirement comes,
     /// through this view and with no negation on the way, to the same
@@ -2512,8 +2514,9 @@ impl<'a> Typer<'a> {
         }
         // FMT-5 needs a conversion that gives text directly. This also
         // applies to the named `convert(T) -> str` requirement used by
-        // Core's compound conversions. Ordinary calls can still read a
-        // fallible result's payload when their place expects it (ERR-15).
+        // Core's compound conversions. Requirement probes keep every supplied
+        // result or nullable operand whole because required calls cannot
+        // materialize implicit reads (ERR-15).
         let text = Type::Scalar(crate::Scalar::Str);
         if result == Some(&text)
             && program.core() == Some(operator.module)
@@ -2536,7 +2539,16 @@ impl<'a> Typer<'a> {
             let stated = self.requirements().into_iter().find(|requirement| {
                 requirement.operator == operator
                     && requirement.operands.iter().eq(types.iter().copied())
-                    && self.asked_by(requirement) == Some(asked.clone())
+                    && match self.asked_by(requirement) {
+                        Some(None) => asked.as_ref().is_none_or(|asked| {
+                            determined_public_result(public)
+                                .is_some_and(|declared| self.admits(asked, &declared))
+                        }),
+                        Some(Some(stated)) => asked
+                            .as_ref()
+                            .is_none_or(|asked| self.admits(asked, &stated)),
+                        None => false,
+                    }
             });
             if let Some(stated) = stated {
                 return Some(Answered::Stated(stated.index));
@@ -2628,7 +2640,7 @@ impl<'a> Typer<'a> {
         // Each requirement under test is a level of the typer calling
         // itself; `stacker` gives the thread more stack where it runs low.
         let (mut selected, untold) = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
-            self.admitted(operator, &candidates, &given, &wanted)
+            self.admitted_for_requirement(operator, &candidates, &given, &wanted)
         });
         if pushed {
             self.under_test.pop();
@@ -3210,6 +3222,15 @@ impl<'a> Typer<'a> {
         };
         (kind, result.unwrap_or(Type::Unknown))
     }
+}
+
+/// The public result fixed independently of the operator's generics. An open
+/// or operand-dependent result cannot supply an arbitrary arrowed result
+/// (GEN-7, GEN-16).
+fn determined_public_result(public: &Signature) -> Option<Type> {
+    let result = public.result.as_ref()?;
+    let own: Vec<Location> = fixed(&public.generics).collect();
+    (!mentions(result, &own) && whole(result)).then(|| result.clone())
 }
 
 /// GEN-16 names ordinary operand types. Output inference takes a slot

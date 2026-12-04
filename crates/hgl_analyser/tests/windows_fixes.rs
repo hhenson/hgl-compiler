@@ -13,15 +13,16 @@ const WINDOWS: &str = concat!(
     "    when { return reading }\n",
     "}\n",
     "const fn ident<T>(value: T) -> T => value\n",
-    "const fn same<T>(a: T, b: T) -> bool => a == b\n",
+    "const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
     "const fn one<T>(value: T) -> i64 => 1\n",
     "const fn wrap<T>(value: T) -> list<T> => [value]\n",
 );
 
 /// FN-1: a value function's "parameter and result types are ordinary
 /// value types", and GEN-1: "ordinary positions require value types",
-/// which a window is not (TYPE-12). TYPE-11: a window's value "given to
-/// a lifted helper (FN-12), is a `list<V>` of the values held". So a
+/// which a window is not (TYPE-12). OPS-12 and GEN-7 make `same` state
+/// its `eq_` operation. TYPE-11: a window's value "given to a lifted
+/// helper (FN-12), is a `list<V>` of the values held". So a
 /// value function's `T` given a window binds to that list: `ident` of a
 /// window is a `list<i64>`, and `same` compares two lists.
 #[test]
