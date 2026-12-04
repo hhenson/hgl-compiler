@@ -793,3 +793,115 @@ fn intermediate_optional_subsets_can_witness_a_tie() {
     );
     assert!(!checked.rejected, "{}", checked.report);
 }
+
+const REQUIRED_PLUS_ONE_ONLY: &str = concat!(
+    "operator pick_plus_one<A,B,C>{gate:bool? = null}(x:A,y:B,z:C)->i64 requires C in {i64}\n",
+    "impl const fn pick_plus_one<B,C>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0}(x:i64,y:B,z:C)->i64 => 11\n",
+    "impl const fn pick_plus_one<A,C>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0}(x:A,y:i64,z:C)->i64 => 22\n",
+    "impl const fn pick_plus_one<C>{gate:bool}(x:i64,y:i64,z:C)->i64 => 33\n",
+    "impl const fn pick_plus_one<C>{gate:bool, a:i64, b:i64, c:i64 = 0}(x:i64,y:i64,z:C)->i64 => 44\n",
+    "impl const fn pick_plus_one<C>{gate:bool, a:i64, c:i64, b:i64 = 0}(x:i64,y:i64,z:C)->i64 => 55\n",
+    "impl const fn pick_plus_one<C>{gate:bool, b:i64, c:i64, a:i64 = 0}(x:i64,y:i64,z:C)->i64 => 66\n",
+    "impl const fn pick_plus_one{gate:bool, a:i64, b:i64, c:i64}(x:i64,y:i64,z:i64)->i64 => 77\n",
+);
+
+const FULL_MINUS_ONE_ONLY: &str = concat!(
+    "operator pick_minus_one<A,B>{gate:bool? = null}(x:A,y:B)->i64\n",
+    "impl const fn pick_minus_one<B>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0}(x:i64,y:B)->i64 => 11\n",
+    "impl const fn pick_minus_one<A>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0}(x:A,y:i64)->i64 => 22\n",
+    "impl const fn pick_minus_one{gate:bool}(x:i64,y:i64)->i64 => 33\n",
+    "impl const fn pick_minus_one{gate:bool, a:i64}(x:i64,y:i64)->i64 => 44\n",
+    "impl const fn pick_minus_one{gate:bool, b:i64}(x:i64,y:i64)->i64 => 55\n",
+    "impl const fn pick_minus_one{gate:bool, c:i64}(x:i64,y:i64)->i64 => 66\n",
+    "impl const fn pick_minus_one{gate:bool, a:i64, b:i64, c:i64}(x:i64,y:i64)->i64 => 77\n",
+);
+
+/// GEN-6: with three shared optional names, required-plus-one witnesses a
+/// tie that neither required-only, full-minus-one, nor full can reach.
+#[test]
+fn required_plus_one_can_witness_a_tie_with_three_optionals() {
+    let checked = module(REQUIRED_PLUS_ONE_ONLY);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    for call in ["gate:true,a:1", "gate:true,b:2", "gate:true,c:3"] {
+        let checked = module(&format!(
+            "{REQUIRED_PLUS_ONE_ONLY}test tied {{ assert pick_plus_one{{{call}}}(1,2,3) == 11 }}"
+        ));
+        assert_ambiguous(&checked);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+    }
+    for (call, expected) in [
+        ("gate:true", 33),
+        ("gate:true,a:1,b:2", 44),
+        ("gate:true,a:1,c:3", 55),
+        ("gate:true,b:2,c:3", 66),
+        ("gate:true,a:1,b:2,c:3", 77),
+    ] {
+        let checked = module(&format!(
+            "{REQUIRED_PLUS_ONE_ONLY}test clear {{ assert pick_plus_one{{{call}}}(1,2,3) == {expected} }}"
+        ));
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-6: with three shared optional names, full-minus-one witnesses a tie
+/// that neither required-only, required-plus-one, nor full can reach.
+#[test]
+fn full_minus_one_can_witness_a_tie_with_three_optionals() {
+    let checked = module(FULL_MINUS_ONE_ONLY);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    for call in [
+        "gate:true,a:1,b:2",
+        "gate:true,a:1,c:3",
+        "gate:true,b:2,c:3",
+    ] {
+        let checked = module(&format!(
+            "{FULL_MINUS_ONE_ONLY}test tied {{ assert pick_minus_one{{{call}}}(1,2) == 11 }}"
+        ));
+        assert_ambiguous(&checked);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+    }
+    for (call, expected) in [
+        ("gate:true", 33),
+        ("gate:true,a:1", 44),
+        ("gate:true,b:2", 55),
+        ("gate:true,c:3", 66),
+        ("gate:true,a:1,b:2,c:3", 77),
+    ] {
+        let checked = module(&format!(
+            "{FULL_MINUS_ONE_ONLY}test clear {{ assert pick_minus_one{{{call}}}(1,2) == {expected} }}"
+        ));
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+    }
+}
