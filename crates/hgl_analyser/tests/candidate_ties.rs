@@ -526,3 +526,382 @@ fn an_inherited_public_default_is_a_tie_witness() {
     ));
     assert_ambiguous(&checked);
 }
+
+/// GEN-6 and GEN-5: unused tied concrete `convert` candidates warn at both
+/// declarations for core and program enums, and matching calls remain
+/// ambiguous, matching the user-defined operator control.
+#[test]
+fn tied_concrete_convert_candidates_warn_for_core_and_program_enums() {
+    let core_enum = concat!(
+        "impl const fn convert(value: CmpResult) -> i64 => 0\n",
+        "impl const fn convert(value: CmpResult) -> i64 => 1\n",
+    );
+    let checked = module(core_enum);
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:2", "m.hgl:3"],
+        "{}",
+        checked.report
+    );
+    let checked = module(&format!(
+        "{core_enum}const fn use_cmp() -> i64 => convert<i64>(CmpResult.less)\n"
+    ));
+    assert_ambiguous(&checked);
+
+    let single = "impl const fn convert(value: CmpResult) -> i64 => 0\n\
+                  const fn use_cmp() -> i64 => convert<i64>(CmpResult.less)\n";
+    let checked = module(single);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+
+    let program_enum = concat!(
+        "enum Side { buy, sell }\n",
+        "impl const fn convert(value: Side) -> i64 => 0\n",
+        "impl const fn convert(value: Side) -> i64 => 1\n",
+    );
+    let checked = module(program_enum);
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    let checked = module(&format!(
+        "{program_enum}const fn use_side() -> i64 => convert<i64>(Side.buy)\n"
+    ));
+    assert_ambiguous(&checked);
+
+    let control = concat!(
+        "operator pick(x: i64) -> i64\n",
+        "impl const fn pick(x: i64) -> i64 => 0\n",
+        "impl const fn pick(x: i64) -> i64 => 1\n",
+    );
+    let checked = module(control);
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    let checked = module(&format!("{control}const fn use_pick() -> i64 => pick(1)\n"));
+    assert_ambiguous(&checked);
+}
+
+/// GEN-6: solving an unbound public type parameter against `requires`
+/// witnesses valid result-wrapped ties and still rejects impossible bounds.
+#[test]
+fn result_constrained_public_requires_solves_or_rejects_unbound_generics() {
+    let checked = module(concat!(
+        "impl const fn convert(value: CmpResult) -> result<i64, error> => ok(0)\n",
+        "impl const fn convert(value: CmpResult) -> result<i64, error> => ok(1)\n",
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:2", "m.hgl:3"],
+        "{}",
+        checked.report
+    );
+
+    let operator = "operator cast_num<T, V, O>(value: V) -> O \
+                    requires O in {T, result<T, error>} && T in {i64, f64}\n";
+    let impossible = format!(
+        "{operator}impl const fn cast_num(value: CmpResult) -> str => \"a\"\n\
+         impl const fn cast_num(value: CmpResult) -> str => \"b\"\n"
+    );
+    let checked = module(&impossible);
+    assert!(warnings(&checked).is_empty(), "{}", checked.report);
+
+    let admitted = format!(
+        "{operator}impl const fn cast_num(value: CmpResult) -> i64 => 0\n\
+         impl const fn cast_num(value: CmpResult) -> i64 => 1\n"
+    );
+    let checked = module(&admitted);
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-6 and GEN-5: disjoint concrete convert declarations for the core enum
+/// and a program enum do not warn and calls select each without ambiguity.
+#[test]
+fn disjoint_concrete_convert_candidates_do_not_warn() {
+    let checked = module(concat!(
+        "enum Side { buy, sell }\n",
+        "impl const fn convert(value: CmpResult) -> i64 => 3\n",
+        "impl const fn convert(value: Side) -> i64 => 7\n",
+        "const fn read_cmp() -> i64 => convert<i64>(CmpResult.less)\n",
+        "const fn read_side() -> i64 => convert<i64>(Side.buy)\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-6 and GEN-5: unbound Boolean, category, negated equality and large
+/// finite intersections witness declaration ties regardless of member order.
+#[test]
+fn unbound_boolean_category_negated_and_intersected_requires_witness_ties() {
+    for (clause, call_arg) in [("!B", "false"), ("B", "true"), ("!(B == true)", "false")] {
+        let definitions = format!(
+            "operator pick<const B: bool>(x: i64) -> i64 requires {clause}\n\
+             impl const fn pick(x: i64) -> i64 => 0\n\
+             impl const fn pick(x: i64) -> i64 => 1\n"
+        );
+        let checked = module(&definitions);
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+        let checked = module(&format!(
+            "{definitions}const fn call_it() -> i64 => pick<{call_arg}>(1)\n"
+        ));
+        assert_ambiguous(&checked);
+    }
+
+    for (prelude, clause, call_arg) in [
+        ("enum Side { buy, sell }\n", "T in enum", "Side"),
+        ("struct Box { value: i64 }\n", "T in struct", "Box"),
+        ("", "!(T == str)", "i64"),
+        ("", "T != str", "i64"),
+    ] {
+        let definitions = format!(
+            "{prelude}\
+             operator pick<T>(x: i64) -> i64 requires {clause}\n\
+             impl const fn pick(x: i64) -> i64 => 0\n\
+             impl const fn pick(x: i64) -> i64 => 1\n"
+        );
+        let checked = module(&definitions);
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(warnings(&checked).len(), 2, "{}", checked.report);
+        let checked = module(&format!(
+            "{definitions}const fn call_it() -> i64 => pick<{call_arg}>(1)\n"
+        ));
+        assert_ambiguous(&checked);
+    }
+
+    let enums: String = (0..33).map(|i| format!("enum E{i} {{ a }}\n")).collect();
+    let names: Vec<String> = (0..33).map(|i| format!("E{i}")).collect();
+    let set = names.join(", ");
+    let definitions = format!(
+        "{enums}\
+         operator pick<T>(x: i64) -> i64 requires T in {{{set}}} && T == E32\n\
+         impl const fn pick(x: i64) -> i64 => 0\n\
+         impl const fn pick(x: i64) -> i64 => 1\n"
+    );
+    let checked = module(&definitions);
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(warnings(&checked).len(), 2, "{}", checked.report);
+    let checked = module(&format!(
+        "{definitions}const fn call_it() -> i64 => pick<E32>(1)\n"
+    ));
+    assert_ambiguous(&checked);
+}
+
+/// GEN-6 and GEN-5: non-binding set members preserve the unconstrained
+/// alternative across intersections, and explicit choices survive disjunctions.
+#[test]
+fn nonbinding_set_alternatives_and_disjoined_explicit_choices_witness_ties() {
+    for (generics, clause, call_args) in [
+        ("<T>", "i64 in {T, i64} && T == str", "<str>"),
+        ("<T>", "T == str && i64 in {T, i64}", "<str>"),
+        ("<T>", "T == list<i64> || i64 == str", "<list<i64>>"),
+        ("<T>", "i64 == str || T == list<i64>", "<list<i64>>"),
+        ("<T, U>", "T == list<i64> || U == str", "<list<i64>, i64>"),
+        ("<const N: i64>", "!(N in {0, 1, 2})", "<3>"),
+        (
+            "<U, T>",
+            "T in {U, list<i64>} && T != U",
+            "<str, list<i64>>",
+        ),
+    ] {
+        let definitions = format!(
+            "operator pick{generics}(x: i64) -> i64 requires {clause}\n\
+             impl const fn pick(x: i64) -> i64 => 0\n\
+             impl const fn pick(x: i64) -> i64 => 1\n"
+        );
+        let checked = module(&definitions);
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+        let checked = module(&format!(
+            "{definitions}const fn call_it() -> i64 => pick{call_args}(1)\n"
+        ));
+        assert_ambiguous(&checked);
+    }
+}
+
+const WEAVE: &str = concat!(
+    "operator weave_score<A,B>{gate:bool? = null}(x:A,y:B)->i64\n",
+    "impl const fn weave_score<B>{gate:bool, red:i64 = 0, blue:bool = false}(x:i64,y:B)->i64 => 11\n",
+    "impl const fn weave_score<A>{blue:bool = false, red:i64 = 0, gate:bool}(x:A,y:i64)->i64 => 22\n",
+    "impl const fn weave_score{gate:bool}(x:i64,y:i64)->i64 => 33\n",
+    "impl const fn weave_score{red:i64,blue:bool,gate:bool}(x:i64,y:i64)->i64 => 44\n",
+);
+
+/// GEN-6: a tie that needs only some of the optional names still warns.
+#[test]
+fn intermediate_optional_subsets_can_witness_a_tie() {
+    let checked = module(WEAVE);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    for call in ["gate:true,red:4", "gate:true,blue:true"] {
+        let checked = module(&format!(
+            "{WEAVE}test tied {{ assert weave_score{{{call}}}(1,2) == 33 }}"
+        ));
+        assert_ambiguous(&checked);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+    }
+    let checked = module(&format!(
+        "{WEAVE}test price {{ assert weave_score{{gate:true}}(1,2) == 33 }}"
+    ));
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let checked = module(&format!(
+        "{WEAVE}test all {{ assert weave_score{{gate:true,red:4,blue:true}}(1,2) == 44 }}"
+    ));
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+const REQUIRED_PLUS_ONE_ONLY: &str = concat!(
+    "operator pick_plus_one<A,B,C>{gate:bool? = null}(x:A,y:B,z:C)->i64 requires C in {i64}\n",
+    "impl const fn pick_plus_one<B,C>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0}(x:i64,y:B,z:C)->i64 => 11\n",
+    "impl const fn pick_plus_one<A,C>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0}(x:A,y:i64,z:C)->i64 => 22\n",
+    "impl const fn pick_plus_one<C>{gate:bool}(x:i64,y:i64,z:C)->i64 => 33\n",
+    "impl const fn pick_plus_one<C>{gate:bool, a:i64, b:i64, c:i64 = 0}(x:i64,y:i64,z:C)->i64 => 44\n",
+    "impl const fn pick_plus_one<C>{gate:bool, a:i64, c:i64, b:i64 = 0}(x:i64,y:i64,z:C)->i64 => 55\n",
+    "impl const fn pick_plus_one<C>{gate:bool, b:i64, c:i64, a:i64 = 0}(x:i64,y:i64,z:C)->i64 => 66\n",
+    "impl const fn pick_plus_one{gate:bool, a:i64, b:i64, c:i64}(x:i64,y:i64,z:i64)->i64 => 77\n",
+);
+
+const FULL_MINUS_ONE_ONLY: &str = concat!(
+    "operator pick_minus_one<A,B>{gate:bool? = null}(x:A,y:B)->i64\n",
+    "impl const fn pick_minus_one<B>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0}(x:i64,y:B)->i64 => 11\n",
+    "impl const fn pick_minus_one<A>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0}(x:A,y:i64)->i64 => 22\n",
+    "impl const fn pick_minus_one{gate:bool}(x:i64,y:i64)->i64 => 33\n",
+    "impl const fn pick_minus_one{gate:bool, a:i64}(x:i64,y:i64)->i64 => 44\n",
+    "impl const fn pick_minus_one{gate:bool, b:i64}(x:i64,y:i64)->i64 => 55\n",
+    "impl const fn pick_minus_one{gate:bool, c:i64}(x:i64,y:i64)->i64 => 66\n",
+    "impl const fn pick_minus_one{gate:bool, a:i64, b:i64, c:i64}(x:i64,y:i64)->i64 => 77\n",
+);
+
+/// GEN-6: with three shared optional names, required-plus-one witnesses a
+/// tie that neither required-only, full-minus-one, nor full can reach.
+#[test]
+fn required_plus_one_can_witness_a_tie_with_three_optionals() {
+    let checked = module(REQUIRED_PLUS_ONE_ONLY);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    for call in ["gate:true,a:1", "gate:true,b:2", "gate:true,c:3"] {
+        let checked = module(&format!(
+            "{REQUIRED_PLUS_ONE_ONLY}test tied {{ assert pick_plus_one{{{call}}}(1,2,3) == 11 }}"
+        ));
+        assert_ambiguous(&checked);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+    }
+    for (call, expected) in [
+        ("gate:true", 33),
+        ("gate:true,a:1,b:2", 44),
+        ("gate:true,a:1,c:3", 55),
+        ("gate:true,b:2,c:3", 66),
+        ("gate:true,a:1,b:2,c:3", 77),
+    ] {
+        let checked = module(&format!(
+            "{REQUIRED_PLUS_ONE_ONLY}test clear {{ assert pick_plus_one{{{call}}}(1,2,3) == {expected} }}"
+        ));
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-6: with three shared optional names, full-minus-one witnesses a tie
+/// that neither required-only, required-plus-one, nor full can reach.
+#[test]
+fn full_minus_one_can_witness_a_tie_with_three_optionals() {
+    let checked = module(FULL_MINUS_ONE_ONLY);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    for call in [
+        "gate:true,a:1,b:2",
+        "gate:true,a:1,c:3",
+        "gate:true,b:2,c:3",
+    ] {
+        let checked = module(&format!(
+            "{FULL_MINUS_ONE_ONLY}test tied {{ assert pick_minus_one{{{call}}}(1,2) == 11 }}"
+        ));
+        assert_ambiguous(&checked);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+    }
+    for (call, expected) in [
+        ("gate:true", 33),
+        ("gate:true,a:1", 44),
+        ("gate:true,b:2", 55),
+        ("gate:true,c:3", 66),
+        ("gate:true,a:1,b:2,c:3", 77),
+    ] {
+        let checked = module(&format!(
+            "{FULL_MINUS_ONE_ONLY}test clear {{ assert pick_minus_one{{{call}}}(1,2) == {expected} }}"
+        ));
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+    }
+}

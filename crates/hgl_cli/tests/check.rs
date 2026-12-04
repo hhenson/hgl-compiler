@@ -366,7 +366,7 @@ fn the_conformance_cases_are_one_module() {
     assert!(
         stdout.contains(&format!(
             "rejection cases: {} passed, {} failed\n",
-            77 - listed.len(),
+            79 - listed.len(),
             listed.len()
         )),
         "{stdout}"
@@ -531,6 +531,154 @@ fn json_clean_warning_and_invocation_failure() {
     ] {
         assert_eq!(failed.status.code(), Some(2));
         assert!(failed.stdout.is_empty() && !failed.stderr.is_empty());
+    }
+}
+
+/// TYPE-11: "Its maximum and minimum have one constant kind: tick count
+/// or duration." A local annotation's minimum read as a live `i64`
+/// connection is a tick count under the duration maximum, so the check
+/// rejects it (`rolling_window.size_kind`) at that minimum. The pinned
+/// issue's literal and duration controls are window tests in the
+/// analyser.
+#[test]
+fn json_rejects_a_runtime_local_as_a_duration_windows_minimum() {
+    let root = scratch("json-window-runtime-minimum");
+    let file = write(
+        &root,
+        "local.hgl",
+        concat!(
+            "module audit.window_min\n",
+            "fn local_min(width: i64) -> i64 {\n",
+            "    let local = width\n",
+            "    var w: rolling_window<i64, 3us, local>\n",
+            "    return 0\n",
+            "}\n",
+        ),
+    );
+    let (status, report) = json_check(&[&file]);
+    assert_eq!(status, Some(1));
+    let items = report["diagnostics"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{report}");
+    assert_eq!(items[0]["severity"], "error");
+    assert_eq!(items[0]["category"], "type");
+    assert_eq!(items[0]["code"], "rolling_window.size_kind");
+    assert_eq!(items[0]["rule"], "TYPE-11");
+    assert_eq!(items[0]["primary"], place(&file, (3, 36), (3, 41)));
+    assert_eq!(
+        items[0]["related"][0],
+        serde_json::json!({
+            "message": "the maximum",
+            "location": place(&file, (3, 31), (3, 34)),
+        })
+    );
+}
+
+/// TYPE-11: "Its maximum and minimum have one constant kind: tick count
+/// or duration." A local annotation's size read as a live `str`
+/// connection is neither, so the check rejects it
+/// (`rolling_window.size_kind`) at that operand, as the maximum and as
+/// the minimum. The pinned issue's tick-count and duration constant
+/// controls still check cleanly.
+#[test]
+fn json_rejects_a_live_str_connection_as_a_window_size() {
+    let root = scratch("json-window-live-str");
+    let file = write(
+        &root,
+        "live_str.hgl",
+        concat!(
+            "module audit.window_kind\n",
+            "fn live_max(width: str) -> i64 {\n",
+            "    let local = width\n",
+            "    var w: rolling_window<i64, local>\n",
+            "    return 0\n",
+            "}\n",
+            "fn live_min(width: str) -> i64 {\n",
+            "    let local = width\n",
+            "    var w: rolling_window<i64, 3, local>\n",
+            "    return 0\n",
+            "}\n",
+        ),
+    );
+    let (status, report) = json_check(&[&file]);
+    assert_eq!(status, Some(1));
+    let items = report["diagnostics"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{report}");
+    for (item, primary) in items.iter().zip([
+        place(&file, (3, 31), (3, 36)),
+        place(&file, (8, 34), (8, 39)),
+    ]) {
+        assert_eq!(item["severity"], "error");
+        assert_eq!(item["category"], "type");
+        assert_eq!(item["code"], "rolling_window.size_kind");
+        assert_eq!(item["rule"], "TYPE-11");
+        assert_eq!(item["primary"], primary);
+        assert_eq!(
+            item["message"],
+            "a window's size is a tick count or a duration, and this is a string"
+        );
+    }
+
+    let control = write(
+        &root,
+        "control.hgl",
+        concat!(
+            "module audit.window_kind_control\n",
+            "fn tick_control(width: i64) -> i64 {\n",
+            "    var w: rolling_window<i64, 3, 1>\n",
+            "    return 0\n",
+            "}\n",
+            "fn duration_control(width: i64) -> i64 {\n",
+            "    var w: rolling_window<i64, 3us, 1us>\n",
+            "    return 0\n",
+            "}\n",
+        ),
+    );
+    let (status, report) = json_check(&[&control]);
+    assert_eq!(status, Some(0), "{report}");
+    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 0);
+}
+
+/// GEN-1/8 and EXPR-5: an ordinary call holds a written literal to its
+/// parameter's type once the call supplies all its generics, whatever
+/// order they are written in. The pinned issue's reproducer rejects the
+/// `str` at `"bid"` in both orders, and the matching `str` cases check
+/// cleanly.
+#[test]
+fn json_rejects_a_literal_against_a_later_generic_type() {
+    let root = scratch("json-literal-later-type");
+    let file = write(
+        &root,
+        "written_value.hgl",
+        concat!(
+            "module example.written_value\n",
+            "const fn later<const Key: T, T>(weight: T) -> T => weight\n",
+            "const fn earlier<T, const Key: T>(weight: T) -> T => weight\n",
+            "test wrong_later { assert later<\"bid\", i64>(4) == 4 }\n",
+            "test wrong_earlier { assert earlier<i64, \"bid\">(4) == 4 }\n",
+            "test right_later { assert later<\"bid\", str>(\"bid\") == \"bid\" }\n",
+            "test right_earlier { assert earlier<str, \"bid\">(\"bid\") == \"bid\" }\n",
+        ),
+    );
+    let (status, report) = json_check(&[&file]);
+    assert_eq!(status, Some(1));
+    let items = report["diagnostics"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{report}");
+    for (item, (primary, message)) in items.iter().zip([
+        (
+            place(&file, (3, 32), (3, 37)),
+            "this is `str`, and the generic value parameter `Key` is `i64`",
+        ),
+        (
+            place(&file, (4, 41), (4, 46)),
+            "this is a `str`, and `Key` of `earlier` is `i64`",
+        ),
+    ]) {
+        assert_eq!(item["severity"], "error");
+        assert_eq!(item["category"], "type");
+        assert_eq!(item["code"], "type.mismatch");
+        assert_eq!(item["rule"], "EXPR-5");
+        assert_eq!(item["primary"], primary);
+        assert_eq!(item["message"], message);
     }
 }
 

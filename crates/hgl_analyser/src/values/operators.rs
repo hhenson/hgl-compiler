@@ -820,6 +820,7 @@ impl<'a> Typer<'a> {
             written: result_written,
             callback: None,
         };
+        let past_requiring = self.past_requiring;
         let ((mut selected, untold), function_errors) = self.admitted_with_function_errors(
             operator,
             &candidates,
@@ -851,6 +852,11 @@ impl<'a> Typer<'a> {
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
             Settled::Elsewhere if untold => {
+                // GEN-13: a requirement tested past [`REQUIRING`] is why.
+                if self.report_past_requiring(past_requiring, Location::new(self.file, name.span()))
+                {
+                    return (self.unselected(given, Form::Named), Type::Unknown);
+                }
                 // GEN-18: a formal function's unknown law is not a
                 // guarantee, even in a body with no type parameters.
                 let formal_law = given.iter().any(|argument| matches!(&argument.value.kind,
@@ -1910,13 +1916,49 @@ impl<'a> Typer<'a> {
         self.give_in(key, node, None)
     }
 
+    /// True when `node` is a call named for an operator, not for a
+    /// callback parameter or a function, whose result is its own to
+    /// resolve.
+    fn calls_operator(&self, node: &SyntaxNode) -> bool {
+        let node = ungrouped(node.clone());
+        if node.kind() != SyntaxKind::CallExpr {
+            return false;
+        }
+        let Some(callee) = node.children().next() else {
+            return false;
+        };
+        if callee.kind() != SyntaxKind::NameExpr || self.local_of(&callee).is_some() {
+            return false;
+        }
+        name_token(&callee)
+            .and_then(|name| self.declarations(&name))
+            .is_some_and(|(module, declarations)| {
+                declarations.iter().all(|&index| {
+                    self.program.modules[module].declarations[index].kind
+                        == DeclarationKind::Operator
+                })
+            })
+    }
+
     fn give_in(&mut self, key: Key, node: SyntaxNode, schema: Option<&Type>) -> Given {
-        let by_place = typed_by_place(&node);
+        let mut by_place = typed_by_place(&node);
         let mark = self.mark();
         let value = match schema {
             Some(schema) => self.expression_for_input_pattern(&node, schema),
             None => self.expression(&node, Some(&Type::Unknown)),
         };
+        // GEN-2, GEN-5: a nested call whose result nothing but its place
+        // says, and which reported nothing, is read as the type the
+        // candidate's input fixes, as a literal is.
+        if !by_place
+            && schema.is_none()
+            && self.diagnostics.len() == mark.diagnostics
+            && matches!(value.ty, Type::Unknown)
+            && matches!(value.kind, ExprKind::Call { .. })
+            && self.calls_operator(&node)
+        {
+            by_place = true;
+        }
         // An argument read as the type of its place is read again once
         // the candidate is known. Its first reading, when it reports
         // nothing, is taken back but for what it assigned, which a

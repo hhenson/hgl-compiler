@@ -641,7 +641,7 @@ impl<'a> Typer<'a> {
         (kind, boolean)
     }
 
-    fn check_key_pack(&mut self, name: &SyntaxToken) -> bool {
+    pub(super) fn check_key_pack(&mut self, name: &SyntaxToken) -> bool {
         let Some(binding) = self.bindings.get(&(self.file, name.span().start)) else {
             return false;
         };
@@ -669,9 +669,15 @@ impl<'a> Typer<'a> {
 
     /// GEN-7: the pack's keys exist only in the instance that supplies it.
     fn computed_pack(&self, comprehension: &SyntaxNode) -> Option<&'a TypePackArgument> {
+        self.iterable_pack(&ungrouped(comprehension.children().next()?))
+    }
+
+    /// GEN-7, GEN-17: the type pack an `arg_keys(Ps)` iterable names,
+    /// with its keys in order, only where the instance supplies it. A
+    /// comprehension over the same iterable reads the same pack.
+    pub(super) fn iterable_pack(&self, iterable: &SyntaxNode) -> Option<&'a TypePackArgument> {
         let inputs = self.pack_inputs?;
-        let iterable = ungrouped(comprehension.children().next()?);
-        let (_, pack) = pack_view(iterable)?;
+        let (_, pack) = pack_view(iterable.clone())?;
         let Binding::Local { at, .. } = self.binding_at(self.file, pack.span().start)? else {
             return None;
         };
@@ -1047,6 +1053,7 @@ fn needs_pack_inputs(value: &Expr) -> bool {
             callee: Callee::DeferredPackCall,
             ..
         } | ExprKind::DeferredPackRead
+            | ExprKind::DeferredPackKeyLoop
             | ExprKind::DeferredPackCondition
     )
 }

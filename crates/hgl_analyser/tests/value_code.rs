@@ -181,6 +181,29 @@ fn written_field_arguments_fit_the_final_declared_type() {
     );
 }
 
+/// GEN-1/8 and EXPR-5: the type of a written literal argument is checked
+/// against its parameter's type once the call supplies all its generics,
+/// whatever order they are written in. A `str` literal is no `i64`, and a
+/// matching `str` stays valid in both orders.
+#[test]
+fn written_literal_arguments_fit_the_final_declared_type() {
+    let checked = module(concat!(
+        "const fn later<const Key: T, T>(witness: T) -> T => witness\n",
+        "const fn earlier<T, const Key: T>(witness: T) -> T => witness\n",
+        "test wrong_later { assert later<\"bid\", i64>(4) == 4 }\n",
+        "test wrong_earlier { assert earlier<i64, \"bid\">(4) == 4 }\n",
+        "test right_later { assert later<\"bid\", str>(\"bid\") == \"bid\" }\n",
+        "test right_earlier { assert earlier<str, \"bid\">(\"bid\") == \"bid\" }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:33 type/type.mismatch EXPR-5",
+            "m.hgl:5:42 type/type.mismatch EXPR-5",
+        ]
+    );
+}
+
 /// TST-3: "Outside the argument of an `eval` or a `run`, which is
 /// composition (TST-5, TST-8), its statements are value code, as an
 /// application's are (UNIT-14) ... They call `const fn`s only: a call of
@@ -277,6 +300,167 @@ fn an_operator_in_value_code_selects_a_value_candidate() {
             "m.hgl:23:14 function-kind/call.role GEN-5",
         ]
     );
+}
+
+/// GEN-5: the phase decides between a value and a temporal candidate
+/// "of the same parameter types" where each declares its own generic
+/// pack: in value code the value candidate, in composition the temporal
+/// one for a temporal argument and the value one for scalars (FN-6).
+#[test]
+fn candidates_with_their_own_packs_are_ranked_by_phase() {
+    let checked = module(concat!(
+        "export operator joined<...As>(args: ...As) -> i64\n",
+        "impl const fn joined<...As>(args: ...As) -> i64 => 0\n",
+        "impl fn joined<...As>(args: ...As) -> i64 {\n",
+        "    when valid([]) { return 1 }\n",
+        "}\n",
+        "fn wired(a: i64, b: i64) -> i64 => joined(a, b)\n",
+        "fn constant() -> i64 => joined(1, 2)\n",
+        "test t {\n",
+        "    let v = joined(1, 2)\n",
+        "}\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-5: a homogeneous pack and a heterogeneous one are of the same
+/// parameter types where the call binds them to the same types, one
+/// entry or two, so the phase decides between them in value code and in
+/// composition. A pack the call leaves empty keeps its element type
+/// (hgl_spec#301).
+#[test]
+fn mixed_packs_bound_alike_are_ranked_by_phase() {
+    let body = "{\n    when valid([]) { return 1 }\n}\n";
+    // The heterogeneous pack is the value candidate's, then the temporal's.
+    let declarations = [
+        format!(
+            "impl const fn gather<...As>(items: ...As) -> i64 => 0\nimpl fn gather<T>(items: ...T) -> i64 {body}"
+        ),
+        format!(
+            "impl const fn gather<T>(items: ...T) -> i64 => 0\nimpl fn gather<...As>(items: ...As) -> i64 {body}"
+        ),
+    ];
+    for declared in declarations {
+        for call in [
+            // One entry, then two, in value code and in composition.
+            "test t {\n    let v = gather(1)\n}\n",
+            "test t {\n    let v = gather(1, 2)\n}\n",
+            "fn constant() -> i64 => gather(1, 2)\n",
+            "fn wired(a: i64, b: i64) -> i64 => gather(a, b)\n",
+            "fn wired_one(a: i64) -> i64 => gather(a)\n",
+        ] {
+            let source =
+                format!("export operator gather<...Bs>(items: ...Bs) -> i64\n{declared}{call}");
+            let checked = module(&source);
+            assert!(
+                checked
+                    .findings
+                    .iter()
+                    .all(|finding| finding.code != "operator/operator.ambiguous"),
+                "{source}\n{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-5: the phase decides only between candidates of the same
+/// parameter types of the operator's own parameters, those the call
+/// omits and an empty pack's element type included. Candidates unlike in
+/// either stay ambiguous, in value code and in composition, whichever
+/// phase the call's arguments have (the pick and gather examples of
+/// hgl_spec#301), and each pair warns `operator.candidates_tie` (GEN-6).
+#[test]
+fn unlike_omitted_parameters_and_empty_packs_are_not_ranked_by_phase() {
+    let value = "impl const fn";
+    let node = "impl fn";
+    let block = "{\n    when valid([]) { return 1 }\n}\n";
+    // Operator, value candidate, temporal candidate, call written.
+    let cases = [
+        // Unlike omitted defaults.
+        (
+            "export operator pick<T>(value: i64, extra: T) -> i64\n".to_owned(),
+            format!("{value} pick(value: i64, extra: i64 = 0) -> i64 => 0\n"),
+            format!("{node} pick(value: i64, extra: str = \"\") -> i64 {block}"),
+            "pick",
+            true,
+        ),
+        // Unlike omitted defaults, then independent packs.
+        (
+            "export operator pick<T, ...Bs>(value: i64, extra: T, rest: ...Bs) -> i64\n".to_owned(),
+            format!("{value} pick<...As>(value: i64, extra: i64 = 0, rest: ...As) -> i64 => 0\n"),
+            format!(
+                "{node} pick<...As>(value: i64, extra: str = \"\", rest: ...As) -> i64 {block}"
+            ),
+            "pick",
+            false,
+        ),
+        // Empty packs of unlike element types.
+        (
+            "export operator gather<T>(items: ...T) -> i64\n".to_owned(),
+            format!("{value} gather(items: ...i64) -> i64 => 0\n"),
+            format!("{node} gather(items: ...str) -> i64 {block}"),
+            "gather",
+            true,
+        ),
+    ];
+    for (operator, const_candidate, node_candidate, name, warns) in cases {
+        let arguments = if name == "pick" { "1" } else { "" };
+        let wired = if name == "pick" { "a" } else { "" };
+        for call in [
+            format!("test t {{\n    let v = {name}({arguments})\n}}\n"),
+            format!("fn constant() -> i64 => {name}({arguments})\n"),
+            // A temporal first argument.
+            format!("fn wired(a: i64) -> i64 => {name}({wired})\n"),
+        ] {
+            let source = format!("{operator}{const_candidate}{node_candidate}{call}");
+            let checked = module(&source);
+            assert!(
+                checked
+                    .findings
+                    .iter()
+                    .any(|finding| finding.code == "operator/operator.ambiguous"),
+                "{source}\n{}",
+                checked.report
+            );
+            if warns {
+                let ties = checked
+                    .findings
+                    .iter()
+                    .filter(|finding| finding.code == "warning/operator.candidates_tie")
+                    .count();
+                assert_eq!(ties, 2, "{source}\n{}", checked.report);
+            }
+        }
+    }
+}
+
+/// GEN-5: an option only the candidates declare is no parameter of the
+/// operator, so two candidates sharing its name with unlike types are
+/// still of the same parameter types, omitted or given, and the phase
+/// decides (GEN-6, hgl_spec#300).
+#[test]
+fn a_shared_candidate_only_option_does_not_stop_the_phase_deciding() {
+    let declared = concat!(
+        "export operator pick(value: i64) -> i64\n",
+        "impl const fn pick{style: i64 = 0}(value: i64) -> i64 => 0\n",
+        "impl fn pick{style: str = \"x\"}(value: i64) -> i64 {\n",
+        "    when valid([]) { return 1 }\n",
+        "}\n",
+    );
+    for call in [
+        // Omitted, in value code and in composition.
+        "test t {\n    let v = pick(1)\n}\n",
+        "fn constant() -> i64 => pick(1)\n",
+        "fn wired(a: i64) -> i64 => pick(a)\n",
+        // Given as each candidate takes it.
+        "test t {\n    let v = pick{style: 2}(1)\n}\n",
+        "fn wired(a: i64) -> i64 => pick{style: \"y\"}(a)\n",
+    ] {
+        let source = format!("{declared}{call}");
+        let checked = module(&source);
+        assert!(checked.findings.is_empty(), "{source}\n{}", checked.report);
+    }
 }
 
 /// UNIT-14: "Those statements, and the arguments of the run statement's

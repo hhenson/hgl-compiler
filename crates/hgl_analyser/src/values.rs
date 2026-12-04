@@ -125,7 +125,7 @@ mod operators;
 mod provisional_types;
 mod quantifiers;
 mod requirements;
-pub(crate) use requirements::bounded_instance_key;
+pub(crate) use requirements::{bounded_instance_key, check_requirement_operands};
 // The result forms, the parts of a result and of an error, and `capture` (ERR-2 to ERR-7).
 mod results;
 // The sizes a struct application or a call gives a list or a window (TYPE-10, TYPE-11).
@@ -218,10 +218,33 @@ pub(crate) fn check(
         let mut callback_phase_bodies = Vec::new();
         let mut generic_field_loops = Vec::new();
         let mut deferred_list_sizes = Vec::new();
+        let mut inferred_key_exprs: HashMap<(usize, usize), Vec<Location>> = HashMap::new();
         for (position, declaration) in module.declarations.iter().enumerate() {
+            {
+                let of_struct;
+                let header_signature = match module.details.get(position) {
+                    Some(Detail::Callable(signature)) => signature,
+                    Some(Detail::Struct(read)) => {
+                        of_struct = Signature::of_struct(read);
+                        &of_struct
+                    }
+                    _ => &empty,
+                };
+                let mut header = Typer::bare(
+                    program,
+                    module,
+                    declaration,
+                    header_signature,
+                    found,
+                    diagnostics,
+                );
+                header.bound = header.bindings();
+                header.check_declaration_size_expressions();
+            }
             let mut check_return = None;
             let deferred_fit = Cell::new(false);
             let generic_field_loop = Cell::new(false);
+            let body_inferred_keys = RefCell::new(Vec::new());
             let body = match (&declaration.kind, module.details.get(position)) {
                 // FN-1: a `const fn`. GEN-4: "an `impl const fn` a value
                 // candidate", whose body is a value function's.
@@ -236,6 +259,8 @@ pub(crate) fn check(
                     typer.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
+                    } else {
+                        typer.inferred_key_exprs = Some(&body_inferred_keys);
                     }
                     typer.body()
                 }
@@ -255,6 +280,8 @@ pub(crate) fn check(
                     typer.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
+                    } else {
+                        typer.inferred_key_exprs = Some(&body_inferred_keys);
                     }
                     if crate::phases::is_source(declaration) {
                         typer.source()
@@ -274,6 +301,8 @@ pub(crate) fn check(
                     typer.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
+                    } else {
+                        typer.inferred_key_exprs = Some(&body_inferred_keys);
                     }
                     let reported = typer.diagnostics.len();
                     let (body, pending) = typer.graph();
@@ -317,6 +346,10 @@ pub(crate) fn check(
             if deferred_fit.get() {
                 deferred_type_fits.push((index, position));
             }
+            let body_keys = body_inferred_keys.into_inner();
+            if !body_keys.is_empty() {
+                inferred_key_exprs.insert((index, position), body_keys);
+            }
             let mut calls = selecting.take();
             if let Some(body) = &body {
                 candidates::record_tag_tests(body, &mut calls);
@@ -324,6 +357,18 @@ pub(crate) fn check(
             bodies.push(body);
             selected.push(calls);
             graph_return_checks.push(check_return);
+        }
+        for (file_index, node) in &module.instantiations {
+            let file = module.files[*file_index].file;
+            let stand_in = Declaration::stand_in(
+                "instantiate",
+                Location::new(file, node.span()),
+                *file_index,
+                node,
+                false,
+            );
+            let mut header = Typer::bare(program, module, &stand_in, &empty, found, diagnostics);
+            header.check_declaration_size_expressions();
         }
         // TST-3: "A test is a composition-phase block with assertions."
         // It is no declaration: it has a name, and neither a parameter
@@ -447,6 +492,7 @@ pub(crate) fn check(
         program.deferred_type_fits.extend(deferred_type_fits);
         program.callback_phase_bodies.extend(callback_phase_bodies);
         program.deferred_list_sizes.extend(deferred_list_sizes);
+        program.inferred_key_exprs.extend(inferred_key_exprs);
     }
     // GEN-3: a `requires` not told where a call passes on a generic
     // parameter of its own is told where each call gives that one.
@@ -1011,9 +1057,14 @@ struct Typer<'a> {
     /// an endpoint, `parts` in `valid(parts[1])`: the child is given to
     /// the operation and not read (TIME-1, TIME-9).
     naming: Option<Location>,
-    /// How many requirements deep a candidate's condition is being
-    /// tested: see [`REQUIRING`].
-    requiring: u32,
+    /// The requirements being tested, outermost first: each operator
+    /// with the types it is supplied and the output asked of it. A test
+    /// that comes back to one of them does not hold: see [`REQUIRING`].
+    under_test: Vec<requirements::Tested>,
+    /// How many times a requirement's test has gone past [`REQUIRING`]
+    /// in this reading. A call whose candidates cannot be told for it
+    /// reports the bound (GEN-13) and is not left unjudged.
+    past_requiring: u32,
     /// The named operator requirements being tested, the outermost
     /// first (GEN-10).
     requirements_testing: Vec<requirements::Testing>,
@@ -1040,6 +1091,9 @@ struct Typer<'a> {
     /// Non-generic written types whose deferred `type(...)` arguments resolved
     /// during body typing, written back to `Module::written` afterwards.
     resolved_written: Option<&'a RefCell<ResolvedWritten>>,
+    /// Unannotated `{...}` / `{k: v}` expressions in generic bodies whose
+    /// key/element type still names a generic parameter or pack member.
+    inferred_key_exprs: Option<&'a RefCell<Vec<Location>>>,
     /// See [`Tables::selecting`].
     selecting: &'a RefCell<Vec<Selecting>>,
     /// What each generic parameter of the declaration being read stands
@@ -1047,6 +1101,9 @@ struct Typer<'a> {
     /// ([`candidates::Selecting`]): where each is declared, with its
     /// argument. Empty otherwise.
     instance: Vec<(Location, crate::types::Argument)>,
+    /// True while one member of a stated membership is tried in a generic
+    /// body, so a read of a parameter or local sees the member (GEN-3, GEN-7).
+    trying_member: bool,
     /// Known const parameter values in this reread, by lexical binding.
     const_inputs: Vec<(Location, Expr)>,
     /// Concrete value and type pack entries of the enclosing instance.
@@ -1110,12 +1167,20 @@ const REREADS: u32 = 10_000;
 /// length.
 const REREADS_PER_NODE: u32 = 16;
 
-/// How deep a requirement's test may go. Testing `requires add_(T, T)`
-/// tries the candidates of `add_`, one of which may state a requirement
-/// of its own, and so on; candidates that require each other would
-/// never end. Past the bound a requirement is not told to hold or not,
-/// and the call is not judged.
-const REQUIRING: u32 = 8;
+/// How many times one operator's requirement may be under test at once.
+/// Testing `requires add_(T, T)` tries the candidates of `add_`, one of
+/// which may state a requirement of its own, and so on. A test that comes
+/// back to a requirement still being tested does not hold
+/// (`Typer::under_test`), so candidates that require each other end, and
+/// a chain through distinct operators ends with the operators the program
+/// declares. Types that differ at each step need not: a list's text
+/// requires its element's, at any depth (FMT-5, #711), and `text<T>(T)`
+/// requiring `text(list<T>)` never ends. GEN-13 bounds the instances of
+/// one declaration: past this many a requirement is not told to hold or
+/// not, and a call that is left unjudged for it reports the bound
+/// (`generic.instance_limit`). The parser reads no deeper than 100
+/// nested levels, so every list written out is within it.
+pub(super) const REQUIRING: usize = 128;
 
 impl<'a> Typer<'a> {
     fn new(
@@ -1241,7 +1306,8 @@ impl<'a> Typer<'a> {
             initializing: false,
             caching: false,
             naming: None,
-            requiring: 0,
+            under_test: Vec::new(),
+            past_requiring: 0,
             requirements_testing: Vec::new(),
             identities: HashMap::new(),
             candidates: HashMap::new(),
@@ -1254,8 +1320,10 @@ impl<'a> Typer<'a> {
             generic_field_loop: None,
             deferred_type_fit: None,
             resolved_written: None,
+            inferred_key_exprs: None,
             selecting: tables.selecting,
             instance: Vec::new(),
+            trying_member: false,
             const_inputs: Vec::new(),
             pack_inputs: None,
             lexical_default_dependencies: false,
@@ -1282,6 +1350,9 @@ impl<'a> Typer<'a> {
     fn written_type_at(&mut self, start: u32) -> Option<Cow<'a, Type>> {
         let written = self.written.get(&(self.file, start)).copied()?;
         self.check_written_type(start);
+        if self.instance.is_empty() && !self.lexical_default_dependencies {
+            self.check_written_size_expressions_at(start);
+        }
         if !crate::constant::type_has_deferred_query(written) {
             return Some(Cow::Borrowed(written));
         }
@@ -1307,6 +1378,15 @@ impl<'a> Typer<'a> {
     fn call_arguments_at(&mut self, start: u32) -> Option<&'a CallArguments> {
         let call = self.calls.get(&(self.file, start)).copied()?;
         self.check_written_type(start);
+        if self.instance.is_empty() && !self.lexical_default_dependencies {
+            for (location, argument) in &call.arguments {
+                if matches!(argument, Argument::Type(_))
+                    && let Some(node) = self.node_at(*location)
+                {
+                    self.check_type_size_expressions(&node, false);
+                }
+            }
+        }
         Some(call)
     }
 
@@ -1435,6 +1515,9 @@ impl<'a> Typer<'a> {
             resolved_written: self
                 .resolved_written
                 .map_or(0, |target| target.borrow().len()),
+            inferred_key_exprs: self
+                .inferred_key_exprs
+                .map_or(0, |target| target.borrow().len()),
             default_name_visits: self.default_name_visits.as_ref().map_or(0, Vec::len),
             capture_key_reads: self.capture_key_reads.as_ref().map_or(0, Vec::len),
             probe_saw_temporal: self.probe_saw_temporal,
@@ -1487,6 +1570,9 @@ impl<'a> Typer<'a> {
         self.restore_type_queries(mark.type_queries);
         if let Some(target) = self.resolved_written {
             target.borrow_mut().truncate(mark.resolved_written);
+        }
+        if let Some(target) = self.inferred_key_exprs {
+            target.borrow_mut().truncate(mark.inferred_key_exprs);
         }
         self.restore_read(mark, keep_flow);
         clean
@@ -1675,6 +1761,7 @@ struct Mark {
     selected_pack_branches: usize,
     /// How many body-level resolved written types have been recorded.
     resolved_written: usize,
+    inferred_key_exprs: usize,
     default_name_visits: usize,
     capture_key_reads: usize,
     /// Whether the active role probe already observed a temporal pair call.

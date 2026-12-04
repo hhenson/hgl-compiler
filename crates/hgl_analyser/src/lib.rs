@@ -89,6 +89,7 @@ mod forms;
 pub mod hir;
 mod imports;
 mod instance;
+mod key_types;
 pub use const_inputs::{ConstInput, ConstInputFault};
 pub use instance::InstanceInputs;
 mod laws;
@@ -438,6 +439,9 @@ pub mod codes {
     pub const LIST_SIZE: &str = "list.size";
     /// A set's element or a dictionary's key is nullable (TYPE-14).
     pub const NULLABLE_KEY: &str = "nullable.key";
+    /// A set's element or a dictionary's key is `f64` or holds `f64` at any
+    /// depth (TYPE-1).
+    pub const KEY_UNSTABLE: &str = "key.unstable";
     /// A cardinality's upper bound is below its lower (GEN-10).
     pub const PACK_CARDINALITY: &str = "pack.cardinality";
     /// A compile-time pack key names no member (GEN-17).
@@ -638,8 +642,12 @@ pub mod codes {
         /// is no name of a type (GEN-10).
         pub const FIELD_TYPES_FORM: &str = "field_types.form";
 
+        /// A named operator requirement is supplied a value or a set
+        /// where it supplies types (GEN-16).
+        pub const REQUIREMENT_OPERAND: &str = "requirement.operand";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 8] = [
+        pub const ALL: [&str; 9] = [
             READING_LIMIT,
             LOOP_CARRIED,
             FUNCTION_VALUE,
@@ -648,6 +656,7 @@ pub mod codes {
             IMPL_CONFIGURATION,
             PROPERTY_DOMAIN,
             FIELD_TYPES_FORM,
+            REQUIREMENT_OPERAND,
         ];
     }
 }
@@ -743,6 +752,7 @@ fn analyse_with_test_candidates(
     documentation::check(&program, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics);
+    key_types::check_instantiations(&program, diagnostics);
     resolve::warn_hidden_callables(&program, diagnostics);
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.

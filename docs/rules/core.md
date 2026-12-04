@@ -244,6 +244,28 @@ transpiler: done
 
 - Writes Core's HGL loops using the list or fitted pack entries in order.
 
+## OPS-12
+
+transpiler: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## OPS-13
+
+transpiler: done
+
+- `a % b` and `mod_(a, b)` of two durations call the runtime's `mod__duration_duration`. It
+  takes the floor remainder of the exact microsecond counts: a nonzero result has the divisor's
+  sign, and the least duration `% -1us` is `0us`. `.fail`, the default, raises
+  `numeric.division_by_zero`; `.error` returns `result<duration, error>`. `.ieee` and `.nan`
+  stay `operator.no_candidate`.
+
+## OPS-14
+
+transpiler: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
 ## LIST-1
 
 analyser: done
@@ -476,6 +498,54 @@ transpiler: partial
 - A timer can wake a node that designates an ordinary input. A follower-only wake refreshes
   the result without running the node's handlers.
 - Left: Unsupported reference destinations follow FN-16.
+
+## END-11
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## ASG-1
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## ASG-2
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## ASG-3
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## ASG-4
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## ASG-5
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## ASG-6
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+
+## ASG-7
+
+analyser: unscheduled
+
+- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
 
 ## CAP-1
 
@@ -814,20 +884,22 @@ transpiler: partial
 
 - Fixed-size list `map` runs its HGL candidates. C++ wires a result-bearing keyed map over one or more split dictionaries.
 - Core currently declares result-bearing native map candidates. Native calls with resultless callbacks reject during checking.
-- Left: native growing lists (#370).
+- C++ also wires the result-bearing positional map over one split growing list.
+- Left: several split growing lists (#370).
 
 ## MAP-2
 
-analyser: partial
+analyser: done
 
 - A bare operator or generic function prefers the collection member when its type fits the call. A known type can require a less specific whole-collection reading. The candidate's declared membership supplies both possibilities, and the call still splits an input (GEN-3, FN-17, MAP-3).
-- A non-empty inline list or dictionary argument takes the one type its candidate's `each` membership admits that it is a value of: whole where it is its parameter's type, split where it is a `dict<K, P>` or `list<P>` (EXPR-9, GEN-17). Left: an empty `[]` or `{:}` argument and an integer literal widened to an `f64` member (#1055).
+- An inline list or dictionary argument takes the one type its candidate's `each` membership admits that it is a value of: whole where it is its parameter's type, split where it is a `dict<K, P>` or `list<P>`. An empty literal takes its callback parameter's type, and an integer literal can widen to an `f64` member (EXPR-5, EXPR-9, GEN-17).
 
 transpiler: partial
 
 - A fixed-size map binds positional and named inputs, splits the fitted list inputs, and supplies whole inputs to each child. An explicitly specialized operator can supply the callback's member types (FN-17). An omitted callback input uses the callback's default (FN-8, UNIT-8).
 - The native keyed map binds the callback's checked arguments, passes the selected entry from each split dictionary, and gives each whole input to every child.
-- Left: a function supplied to a keyed child and growing lists (#370). Bare operator selection is tracked in #776.
+- The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
+- Left: a function supplied to a keyed child and several split growing lists (#370). Bare operator selection is tracked in #776.
 
 ## MAP-3
 
@@ -852,14 +924,15 @@ transpiler: partial
 
 transpiler: partial
 
-- Fixed-size maps compose positions `0..<N`. The join of lengths for growing lists awaits #370.
+- Fixed-size maps compose positions `0..<N`. One split growing list gives positions `0..<n` for its length n, as hgraph's list map does. The join of lengths for several growing lists awaits #370.
 
 ## MAP-7
 
 transpiler: partial
 
 - A fixed-size map composes a child for each position at build time. In the supported keyed map, hgraph keeps a child as its inputs change and starts a new child when a removed key returns.
-- Left: child lifetimes for the remaining native forms (#370).
+- One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
+- Left: child lifetimes for several split growing lists (#370).
 
 ## MAP-8
 
@@ -872,12 +945,13 @@ transpiler: partial
 
 analyser: partial
 
-- A keyed map rejects a callback whose selected key parameter is `const`, because the child's key is a connection (`connection.as_constant`, FN-1).
+- A keyed map, or a native map over a growing list, rejects a callback whose selected key parameter is `const`, because the child's key or position is a connection (`connection.as_constant`, FN-1).
 
 transpiler: partial
 
 - A fixed-size map supplies each child's position to the default `key` parameter or the renamed parameter. The supported keyed map supplies a key connection when the child starts, regardless of the parameter's position.
-- Left: Key injection in the other native forms remains in #370.
+- The positional map over a growing list supplies the position as an `i64` connection when the child starts.
+- Left: Key injection in the remaining native forms remains in #370.
 
 ## MAP-10
 
@@ -887,6 +961,7 @@ transpiler: partial
 - The C++ target's existing [size-zero temporal list limit](https://github.com/hhenson/hgl-compiler/issues/829) applies to both fixed-size forms (TYPE-10).
 - The native keyed map holds published entries, including a child's first empty dictionary, and publishes a valid empty dictionary once if no child publishes. Lifecycle changes of an unpublished child leave an already valid result silent (TIME-7). A child failure propagates, and an entry is removed when its child stops.
 - Proposed. Invalidating a child result removes its entry until that child publishes again. Under explicit keys, a pass-through result withdraws when its split entry leaves, while the child remains alive (MAP-8).
+- The positional map over one split growing list gives a list entry for each child. A child that gives its input is forwarded by a node, as hgraph's list map takes no pass-through result. The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element (hgraph 0.9.33). The tick, validity and value rules are checked plain and sanitized on `demo.growing_map`.
 - Left: other native result shapes (#370).
 
 ## RED-1
@@ -1032,9 +1107,9 @@ transpiler: partial
 
 transpiler: partial
 
-- A graph call with connections lifts the native value formatter (FN-11), publishing text at every admitted evaluation, including an equal result.
-- In the review prototype, an explicit `require_valid` selects the HGL candidate for scalar positional and named inputs. The candidate observes input validity and tick state each cycle.
-- Left: general graph dispatch, triggers and graph-start publication (#434). The lifted value candidate currently binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
+- A graph call with a temporal `i64`, `f64`, `bool` or `str` positional or named argument selects Core's HGL candidate by default, with `require_valid` true: it ticks in each cycle an argument ticks, once every argument is valid. The candidate observes input validity and tick state each cycle (GEN-5 ranks it above the value candidate where the call has a temporal argument).
+- Any other argument type lifts the native value formatter (FN-11), publishing text at every admitted evaluation, including an equal result.
+- Left: triggers, zero-argument graph-start publication and the other argument types (#434). The lifted value candidate binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
 
 ## FMT-7
 
@@ -1047,8 +1122,8 @@ transpiler: done
 transpiler: partial
 
 - The lifted native value candidate formats a collection whole when it ticks. Explicit `Marked<T>` values retain the value formatter's existing tick-prefix support (FMT-7, FMT-9).
-- The prototype HGL graph candidate forwards positional and named input endpoints to the private renderer with the two text options. A wire-time scalar bound to a temporal input supplies a one-publication endpoint (FN-3).
-- Left: collection deltas, sampling, triggers and graph dispatch with default options (#434).
+- The HGL graph candidate, selected by default for scalar inputs, forwards positional and named input endpoints to the private renderer with the two text options. A wire-time scalar bound to a temporal input supplies a one-publication endpoint (FN-3).
+- Left: collection deltas, sampling and triggers (#434).
 
 ## FMT-9
 

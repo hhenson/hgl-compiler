@@ -7,8 +7,8 @@
 analyser: partial
 
 - Scalar type identities
-- Left: Key, equality and ordering capabilities. Source checking does not reject
-  `f64` keys or keys containing an `f64` (#956).
+- Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956).
+- Left: Key, equality and ordering capabilities, and runtime `key.unstable` checks for boxed `any` (#367).
 
 optimiser: done
 
@@ -176,10 +176,17 @@ analyser: partial
 - `list<T>` and `list<T, unbounded>` share one type, instance identity and API documentation type name. Fixed sizes are nonnegative counts and participate in list identity. Tuples have positional identity.
 - A size is read by the one reader (`constant`) as an `i64`: a constant of a module, and a constant expression of those, is its value (UNIT-13); a list constant of another length than its place's size is of another type
 - A size a generic value parameter gives is held where the parameter is given (`values::sizes`): by a struct application written in any type, a construction's and a parent's included, its argument written, defaulted, or worked out from a size expression, through the fields of the structs it applies; and by a call of a generic function, in its parameters and result. A negative count, or no count, is `list.size` there
-- Ordinary and generic value functions, and an operator's value candidates,
-  accept a fixed-size list at an unsized `list<T>` parameter when the element
-  type agrees. A candidate does in a lifted call too, as Core's `join` of a
+- Ordinary and generic value functions, an operator's value candidates, and a
+  temporal candidate's `const` parameter given a construction-time value accept
+  a fixed-size list at an unsized `list<T>` parameter when the element type
+  agrees. A value candidate does in a lifted call too, as Core's `join` of a
   `map` result.
+- A sized pattern `list<T, N>` never binds `unbounded`: passing `list<T>` or
+  `list<T, unbounded>` to a sized plain-function parameter reports
+  `type.mismatch` at the argument (value, temporal and lifted calls), and an
+  operator candidate over `list<T, N>` is not admitted for an unsized list.
+  Outside a written list size, a generic argument spelled `unbounded` uses
+  ordinary name lookup.
 - Left: A fixed-size connection is rejected at an unsized input of a node, a
   graph or a lifted value function (#1045, #1047). An unsized pattern does not
   reach an element's type (`list<list<i64>>` given `list<list<i64, 2>, 3>`)
@@ -200,7 +207,7 @@ transpiler: partial
 
 analyser: partial
 
-- Size kind and bounds (`rolling_window.size_kind`, `rolling_window.size_bounds`) of sizes read by the one reader (`constant`): literals, generic value parameters, constants of a module and constant expressions of those, a duration and an `i64` multiplied in either order among them; a size of a type other than `i64` or `duration` is of the wrong kind; an omitted minimum is the maximum in identity
+- Size kind and bounds (`rolling_window.size_kind`, `rolling_window.size_bounds`) of sizes read by the one reader (`constant`): literals, generic value parameters, constants of a module and constant expressions of those, a duration and an `i64` multiplied in either order among them; a size of a type other than `i64` or `duration` is of the wrong kind; an omitted minimum is the maximum in identity. A graph local annotation's size read as a live connection has its resolved type's kind, so a runtime `i64` minimum under a duration maximum is rejected (`rolling_window.size_kind`; `values::sizes`), as is a live connection of neither kind, such as a `str` maximum or minimum. Constant size expressions whose operator pairing has no candidate (`duration // i64`, OPS-1) are diagnosed at the declaration (`operator.no_candidate`).
 - `all_valid` takes a window (TIME-9), and a window's value read in a hook, of an input, of `out` or of a child of either, and given to a value function in composition, is a `list<V>` (FN-12, END-9); that list indexed is no child (TIME-9)
 - Read where the place takes a `result<list<V>, error>`, returned, bound or given, it is of that result (`CheckedWindow`, or `CheckedChild` where it is a child known when the program runs), as ERR-14 has it
 - Its delta is the V that arrived (TYPE-16), and of a nullable V the nullable's own delta, `delta<V>`, which its result takes as well (TIME-7). A duration window's delta takes a result or nullable place and rejects a plain place (`payload.unguarded`); a tick-count window's delta can also take a plain place.
@@ -210,6 +217,7 @@ analyser: partial
 - A generic hook applies the duration-window delta restriction when its instance supplies that input shape (GEN-7).
 - Left: A size computed by a call can stay unevaluated (#240). A local window
   annotation can escape the bounds check after its generic size is supplied (#963).
+  A live connection size of the agreed kind is still no constant, and is accepted.
 
 transpiler: partial
 

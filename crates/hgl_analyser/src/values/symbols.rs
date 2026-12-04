@@ -1298,6 +1298,7 @@ impl<'a> Typer<'a> {
             written: false,
             callback: None,
         };
+        let past_requiring = self.past_requiring;
         let (mut selected, untold) = self.admitted(operator, &candidates, &given, &wanted);
         // GEN-7: "A generic body is checked under its stated
         // requirements". Where which candidates admit the symbol cannot be
@@ -1349,6 +1350,10 @@ impl<'a> Typer<'a> {
         // could not be tried once the function's readings were used up
         // (`REREADS`): the symbol is then not judged.
         if untold || self.rereads == 0 && given.iter().any(|given| given.by_place) {
+            // GEN-13: a requirement tested past [`REQUIRING`] is why.
+            if untold {
+                self.report_past_requiring(past_requiring, symbol.at);
+            }
             return (self.unselected(given, symbol.form), symbol.unjudged);
         }
         let nullable_place = match wanted.place {

@@ -37,7 +37,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
     Type,
 };
-use crate::{codes, error};
+use crate::{codes, error, local_error};
 
 impl<'a> Typer<'a> {
     /// GEN-3: each type written in the declaration being read is held
@@ -491,6 +491,7 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         generics: &[Argument],
     ) -> bool {
+        let past_requiring = self.past_requiring;
         let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
             return true;
         };
@@ -521,6 +522,16 @@ impl<'a> Typer<'a> {
             // so is a call in it of another generic function).
             None if function && (passes_on(generics, &own) || reflects(generics, &own)) => {
                 return self.check_stated_requirements(at, callee, (generics, &[]), &condition);
+            }
+            // GEN-13: a requirement tested past [`REQUIRING`] is why it
+            // is not told, and the call is not taken to hold. A struct
+            // applied with the declaration's own parameters, `Only<T>?`
+            // in `Outer<T>`, is told for each instance ([`instances_hold`]).
+            None if self.past_requiring > past_requiring
+                && !passes_on(generics, &own)
+                && !reflects(generics, &own) =>
+            {
+                self.report_past_requiring(past_requiring, at);
             }
             None if unvalued && !passes_on(generics, &own) => self
                 .diagnostics
@@ -556,6 +567,7 @@ impl<'a> Typer<'a> {
             return true;
         }
         let member_fault = std::cell::RefCell::new(None);
+        let past_requiring = self.past_requiring;
         let Some((condition, held, unvalued)) =
             self.requires_told_with_packs(callee, generics, type_packs, Some(&member_fault))
         else {
@@ -588,6 +600,11 @@ impl<'a> Typer<'a> {
                     (generics, type_packs),
                     &condition,
                 );
+            }
+            // GEN-13: a requirement tested past [`REQUIRING`] is why.
+            None if self.past_requiring > past_requiring => {
+                self.report_past_requiring(past_requiring, at);
+                return true;
             }
             None if unvalued => untold(program, callee, at, &condition),
             None => untold_with_reason(
@@ -854,6 +871,7 @@ impl<'a> Typer<'a> {
                         pack
                     })
                     .collect::<Vec<_>>();
+                let before = self.past_requiring;
                 let held = self
                     .requires_for_trial(
                         callee,
@@ -865,9 +883,17 @@ impl<'a> Typer<'a> {
                             .any(|(_, ty)| matches!(ty, Type::Parameter { .. })),
                     )
                     .map(|(_, held, _)| held);
-                (held != Some(Some(true))).then_some(held)
+                (held != Some(Some(true))).then_some((held, before))
             });
-            let Some(held) = failed else { continue };
+            let Some((held, before)) = failed else {
+                continue;
+            };
+            // GEN-13: where the member's trial is not told for a
+            // requirement tested past [`REQUIRING`], that is the reason,
+            // as it is at a call that gives the member itself.
+            if held != Some(Some(false)) && self.report_past_requiring(before, at) {
+                return !reflected;
+            }
             let members = self.members_named(combination);
             let message = match (held, members.is_empty()) {
                 (Some(Some(false)), false) => format!(
@@ -1583,6 +1609,7 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         generics: &[Argument],
     ) {
+        let past_requiring = self.past_requiring;
         let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
             return;
         };
@@ -1592,8 +1619,15 @@ impl<'a> Typer<'a> {
         let program = self.program;
         let report = match held {
             Some(false) => unmet(program, callee, at, &condition),
-            None if unvalued => untold(program, callee, at, &condition),
-            _ => return,
+            // GEN-13: a requirement tested past [`REQUIRING`] is why it
+            // is not told, at the application that makes the instance.
+            None => match self.past_requiring_since(past_requiring, at) {
+                Some(report) if !limit_reported(self.diagnostics, at) => report,
+                Some(_) => return,
+                None if unvalued => untold(program, callee, at, &condition),
+                None => return,
+            },
+            Some(true) => return,
         };
         let name = &program.modules[callee.0].declarations[callee.1].name;
         self.diagnostics.emit(report.with_related(
@@ -1910,9 +1944,6 @@ impl<'a> Typer<'a> {
         if calls.is_empty() {
             return Vec::new();
         }
-        if self.requiring >= REQUIRING {
-            return vec![hir::Answer::Unread; calls.len()];
-        }
         let file = declared_in.files[declared.file].file;
         let read =
             self.requirements_read(declared, &signature.generics, (module, generics), &calls);
@@ -1925,43 +1956,79 @@ impl<'a> Typer<'a> {
                 let Some((operator, operands, result)) = read else {
                     return hir::Answer::Unread;
                 };
-                match self.answered(operator, (file, operands), result.as_ref(), true) {
-                    Some(Answered::Stated(index)) => hir::Answer::Stated(index),
-                    Some(Answered::Selected {
-                        module,
-                        declaration,
-                        generics,
-                        type_packs,
-                    }) => {
-                        self.requiring += 1;
-                        let requirements = self.answers(module, declaration, &generics);
-                        self.requiring -= 1;
-                        hir::Answer::Candidate {
-                            operator: (operator.module, operator.declaration),
-                            module,
-                            declaration,
-                            generics,
-                            type_packs,
-                            requirements,
-                        }
-                    }
-                    Some(Answered::Unmet) if report_unmet => {
-                        for &(_, at) in uses.iter().filter(|(used, _)| *used == index) {
-                            if !unmet_reported(self.diagnostics, at) {
-                                self.diagnostics.emit(unmet(
-                                    program,
-                                    (module, declaration),
-                                    at,
-                                    &condition,
-                                ));
-                            }
-                        }
-                        hir::Answer::Unread
-                    }
-                    Some(Answered::Unmet) | None => hir::Answer::Unread,
+                // GEN-10: answered with the steps it was tested with. One
+                // that holds by coming back through `field_types` has no
+                // answer of its own to give.
+                let (testing, holds) =
+                    self.requirement_step(operator, &operands, result.as_ref(), &calls[index]);
+                if holds {
+                    return hir::Answer::Unread;
                 }
+                self.requirements_testing.push(testing);
+                let answer = self.answer(
+                    (module, declaration),
+                    (index, operator),
+                    (file, operands),
+                    result.as_ref(),
+                    (report_unmet, uses, &condition),
+                );
+                self.requirements_testing.pop();
+                answer
             })
             .collect()
+    }
+
+    /// What answers one requirement of `declared`, at `index` among its
+    /// calls ([`Typer::answers_for_default`]).
+    fn answer(
+        &mut self,
+        (module, declaration): (usize, usize),
+        (index, operator): (usize, OperatorRef),
+        (file, operands): (FileId, Vec<(SyntaxNode, Type)>),
+        result: Option<&Type>,
+        (report_unmet, uses, condition): (bool, &[(usize, Location)], &SyntaxNode),
+    ) -> hir::Answer {
+        let program = self.program;
+        match self.answered(operator, (file, operands), result, true) {
+            Some(Answered::Stated(index)) => hir::Answer::Stated(index),
+            Some(Answered::Selected {
+                module,
+                declaration,
+                generics,
+                type_packs,
+                tested,
+            }) => {
+                // The candidate's own requirements are answered
+                // with this one under test, as they were tested
+                // when it was selected: one that comes back to it,
+                // or goes past [`REQUIRING`], is not answered.
+                let pushed = tested.map(|tested| self.under_test.push(*tested)).is_some();
+                let requirements = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
+                    self.answers(module, declaration, &generics)
+                });
+                if pushed {
+                    self.under_test.pop();
+                }
+                hir::Answer::Candidate {
+                    operator: (operator.module, operator.declaration),
+                    module,
+                    declaration,
+                    generics,
+                    type_packs,
+                    requirements,
+                }
+            }
+            Some(Answered::Unmet) if report_unmet => {
+                for &(_, at) in uses.iter().filter(|(used, _)| *used == index) {
+                    if !unmet_reported(self.diagnostics, at) {
+                        self.diagnostics
+                            .emit(unmet(program, (module, declaration), at, condition));
+                    }
+                }
+                hir::Answer::Unread
+            }
+            Some(Answered::Unmet) | None => hir::Answer::Unread,
+        }
     }
 
     /// Whether `operator` is callable with values of the types
@@ -1992,31 +2059,9 @@ impl<'a> Typer<'a> {
         result: Option<&Type>,
         site: &SyntaxNode,
     ) -> Option<bool> {
-        let testing = Testing {
-            operator,
-            operands: supplied.1.iter().map(|(_, ty)| ty.clone()).collect(),
-            result: result.cloned(),
-            through_fields: site.ancestors().any(|node| over_fields(&node)),
-            negated: site
-                .ancestors()
-                .take_while(|node| node.kind() != SyntaxKind::RequiresClause)
-                .any(|node| node.kind() == SyntaxKind::ConstraintNot),
-        };
-        if let Some(earlier) = self
-            .requirements_testing
-            .iter()
-            .rposition(|earlier| earlier.same_requirement(&testing))
-        {
-            // The steps from the earlier test to this one, this one's
-            // included, are the cycle.
-            let cycle = || {
-                self.requirements_testing[earlier + 1..]
-                    .iter()
-                    .chain([&testing])
-            };
-            if cycle().any(|step| step.through_fields) && !cycle().any(|step| step.negated) {
-                return Some(true);
-            }
+        let (testing, holds) = self.requirement_step(operator, &supplied.1, result, site);
+        if holds {
+            return Some(true);
         }
         self.requirements_testing.push(testing);
         let answered = self.answered(operator, supplied, result, true);
@@ -2024,18 +2069,146 @@ impl<'a> Typer<'a> {
         answered.map(|answered| !matches!(answered, Answered::Unmet))
     }
 
+    /// The step a requirement at `site` adds to those being tested, and
+    /// whether it holds there without a test: GEN-10, one that comes back
+    /// to a requirement still being tested through `field_types`, with
+    /// no `!` on the way. Answering a call's requirements takes the same
+    /// steps as testing them did, so a candidate tested to hold is the
+    /// one answered (#1073).
+    fn requirement_step(
+        &self,
+        operator: OperatorRef,
+        operands: &[(SyntaxNode, Type)],
+        result: Option<&Type>,
+        site: &SyntaxNode,
+    ) -> (Testing, bool) {
+        let requested = self.requested_result(operator, operands, result);
+        let testing = Testing {
+            operator,
+            operands: operands.iter().map(|(_, ty)| ty.clone()).collect(),
+            // GEN-8: the output the call asks for, with the operator's
+            // defaults in place, as `answered` tells a return by: `spin(Row)`
+            // and `spin(Row) -> str` are one requirement where the default
+            // gives `str`.
+            result: requested.clone().flatten(),
+            through_fields: site.ancestors().any(|node| over_fields(&node)),
+            negated: site
+                .ancestors()
+                .take_while(|node| node.kind() != SyntaxKind::RequiresClause)
+                .any(|node| node.kind() == SyntaxKind::ConstraintNot),
+        };
+        // A requirement no call meets, an arrow the call does not give,
+        // holds through no cycle: [`Typer::answered`] tells it unmet.
+        let holds = requested.is_some()
+            && self
+                .requirements_testing
+                .iter()
+                .rposition(|earlier| earlier.same_requirement(&testing))
+                .is_some_and(|earlier| {
+                    // The steps from the earlier test to this one, this
+                    // one's included, are the cycle.
+                    let cycle = || {
+                        self.requirements_testing[earlier + 1..]
+                            .iter()
+                            .chain([&testing])
+                    };
+                    cycle().any(|step| step.through_fields) && !cycle().any(|step| step.negated)
+                });
+        (testing, holds)
+    }
+
+    /// What a requirement asks of its operator's result, as the call it
+    /// names would (GEN-8): the operator's result with its defaults and
+    /// the types supplied in place, or the arrow where those say nothing.
+    /// The outer `None` is for a requirement no call meets: an arrow the
+    /// call does not give, `spin(Row) -> i64` where the default gives
+    /// `str`, or a default that does not fit (GEN-13). [`Typer::answered`]
+    /// tests it so.
+    fn requested_result(
+        &self,
+        operator: OperatorRef,
+        operands: &[(SyntaxNode, Type)],
+        result: Option<&Type>,
+    ) -> Option<Option<Type>> {
+        let Some(Detail::Callable(public)) = self.program.modules[operator.module]
+            .details
+            .get(operator.declaration)
+        else {
+            return Some(result.cloned());
+        };
+        let mut found: Vec<Option<Argument>> = vec![None; public.generics.len()];
+        from_place(public, result, &mut found);
+        let supplied = requirement_inputs(public, operands.iter().map(|(_, ty)| ty));
+        let Requested {
+            place: requested,
+            unfit,
+            ..
+        } = self.output_requested(operator, public, found, &supplied, false);
+        if unfit.is_some() {
+            return None;
+        }
+        if let (Some(requested), Some(arrow)) = (&requested, result)
+            && !self.admits(arrow, requested)
+        {
+            return None;
+        }
+        Some(requested.or_else(|| result.cloned()))
+    }
+
+    /// The report of a call at `at` that is left unjudged because a
+    /// requirement's test went past [`REQUIRING`]: GEN-13, "an
+    /// implementation has a bound on the instances of one declaration,
+    /// and rejects the program where they pass it". `None` when no test
+    /// has gone past it since the count was `before`.
+    pub(super) fn past_requiring_since(&self, before: u32, at: Location) -> Option<Diagnostic> {
+        (self.past_requiring > before).then(|| {
+            error(
+                Category::Type,
+                codes::INSTANCE_LIMIT,
+                at,
+                format!(
+                    "which candidate this call takes is not told: a candidate's `requires` \
+                     names a call whose candidate requires another in turn, one operator's \
+                     more than {REQUIRING} times over, which this compiler does not follow"
+                ),
+                "GEN-13",
+            )
+        })
+    }
+
+    /// Emits [`Typer::past_requiring_since`], once at `at`; true where
+    /// it applies.
+    pub(super) fn report_past_requiring(&mut self, before: u32, at: Location) -> bool {
+        let Some(report) = self.past_requiring_since(before, at) else {
+            return false;
+        };
+        // ERR-9: a construction that writes its type, `Box<i64>(x: 1)`,
+        // is judged as the type and as the call, which start together.
+        if !limit_reported(self.diagnostics, at) {
+            instance_limit(&[at], report.message, self.diagnostics);
+        }
+        true
+    }
+
     /// FMT-5 asks for the normal value conversion to `str` for a type
     /// that the native formatter does not directly format.
-    pub(super) fn text_converter(&mut self, operand: SyntaxNode, ty: &Type) -> Option<Callee> {
+    pub(super) fn text_converter(
+        &mut self,
+        operand: SyntaxNode,
+        ty: &Type,
+    ) -> Result<Callee, Unconverted> {
+        use Unconverted::NoCandidate;
         let program = self.program;
-        let module = program.core()?;
+        let module = program.core().ok_or(NoCandidate)?;
         let core = &program.modules[module];
         let declaration = core
             .scope
-            .get("convert")?
+            .get("convert")
+            .ok_or(NoCandidate)?
             .iter()
             .copied()
-            .find(|&index| core.declarations[index].kind == DeclarationKind::Operator)?;
+            .find(|&index| core.declarations[index].kind == DeclarationKind::Operator)
+            .ok_or(NoCandidate)?;
         let operator = OperatorRef {
             module,
             declaration,
@@ -2046,33 +2219,42 @@ impl<'a> Typer<'a> {
             declaration,
             generics,
             type_packs,
-        } = self.answered(
-            operator,
-            (self.file, vec![(operand, ty.clone())]),
-            Some(&result),
-            false,
-        )?
+            ..
+        } = self
+            .answered(
+                operator,
+                (self.file, vec![(operand, ty.clone())]),
+                Some(&result),
+                false,
+            )
+            .ok_or(Unconverted::Untold)?
         else {
-            return None;
+            return Err(NoCandidate);
         };
         let Detail::Callable(signature) = &program.modules[module].details[declaration] else {
-            return None;
+            return Err(NoCandidate);
         };
         let given: Vec<_> = fixed(&signature.generics).zip(&generics).collect();
         let packs = PackTypes::new(&signature.generics, &type_packs);
         let supplied = signature
             .parameters
             .iter()
-            .find(|parameter| !parameter.configuration)?;
+            .find(|parameter| !parameter.configuration)
+            .ok_or(NoCandidate)?;
         // The formatter holds the whole argument and needs the text
         // itself. Use the selected tuple types when checking that fit.
-        if !self.admits(&packs.project(&supplied.ty, &given).ok()?, ty)
-            || packs.project(signature.result.as_ref()?, &given).ok()? != result
-        {
-            return None;
+        let fits = packs
+            .project(&supplied.ty, &given)
+            .is_ok_and(|taken| self.admits(&taken, ty));
+        let gives = signature
+            .result
+            .as_ref()
+            .and_then(|given_result| packs.project(given_result, &given).ok());
+        if !fits || gives.as_ref() != Some(&result) {
+            return Err(NoCandidate);
         }
         let requirements = self.answers(module, declaration, &generics);
-        Some(Callee::Candidate {
+        Ok(Callee::Candidate {
             operator: (operator.module, operator.declaration),
             operator_generics: vec![
                 Argument::Type(result.clone()),
@@ -2171,9 +2353,6 @@ impl<'a> Typer<'a> {
                 return Some(Answered::Stated(stated.index));
             }
         }
-        if self.requiring >= REQUIRING {
-            return None;
-        }
         // In a graph the candidates of a call are the temporal ones
         // too (GEN-5): a requirement is for the value ones.
         let mut candidates = self.value_candidates(operator);
@@ -2195,6 +2374,43 @@ impl<'a> Typer<'a> {
         });
         if unreadable(public, &candidates) {
             return None;
+        }
+        // GEN-16 and GEN-3: the requirement holds where a candidate takes
+        // the types, and a candidate takes them where its own `requires`
+        // holds. A test that comes back to a requirement still being
+        // tested, `text(T?)` requiring `text(T)` with `bytes` for `T`
+        // (#1073), finds no candidate there that is shown to take them:
+        // that way does not hold. FMT-5's conversion is a call, as a named
+        // one is, and not a requirement under test: the requirements of
+        // its candidates are (`testing_requirement`).
+        let key = testing_requirement.then(|| {
+            (
+                operator,
+                operands
+                    .iter()
+                    .map(|(_, ty)| ty.clone())
+                    .collect::<Vec<_>>(),
+                asked.clone(),
+            )
+        });
+        if let Some(key) = &key {
+            if self.under_test.contains(key) {
+                return Some(Answered::Unmet);
+            }
+            // GEN-13: types that differ at each step, a list in a list,
+            // are not a return. One operator's requirement is under test
+            // no more than [`REQUIRING`] times at once; a chain through
+            // as many distinct operators as the program declares is not
+            // bounded here, and ends.
+            let instances = self
+                .under_test
+                .iter()
+                .filter(|(tested, ..)| *tested == operator)
+                .count();
+            if instances >= REQUIRING {
+                self.past_requiring += 1;
+                return None;
+            }
         }
         // Each operand as an argument in its place, of the type
         // supplied: there is no expression to read.
@@ -2219,12 +2435,15 @@ impl<'a> Typer<'a> {
             written: false,
             callback: None,
         };
-        // FMT-5 selects a regular conversion call. Only the selected
-        // candidates' actual requirements spend requirement depth there.
-        let depth = u32::from(testing_requirement);
-        self.requiring += depth;
-        let (mut selected, untold) = self.admitted(operator, &candidates, &given, &wanted);
-        self.requiring -= depth;
+        let pushed = key.clone().map(|key| self.under_test.push(key)).is_some();
+        // Each requirement under test is a level of the typer calling
+        // itself; `stacker` gives the thread more stack where it runs low.
+        let (mut selected, untold) = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
+            self.admitted(operator, &candidates, &given, &wanted)
+        });
+        if pushed {
+            self.under_test.pop();
+        }
         if untold {
             return None;
         }
@@ -2235,6 +2454,7 @@ impl<'a> Typer<'a> {
                 declaration: chosen.declaration,
                 generics: chosen.generics,
                 type_packs: chosen.type_packs,
+                tested: key.map(Box::new),
             },
             _ => Answered::Unmet,
         })
@@ -2830,14 +3050,15 @@ type Read = (OperatorRef, Vec<(SyntaxNode, Type)>, Option<Type>);
 
 type RequirementType<'a> = dyn Fn(&SyntaxNode) -> Option<Type> + 'a;
 
-/// Read a GEN-16 requirement using the types in scope at this occurrence.
-fn read_requirement(
+/// The operator a constraint call names (GEN-16), through the binding
+/// `resolve` gave its callee. `None` for a predicate, which names no
+/// operator, and for a callee that binds no declaration.
+fn named_operator(
     program: &Program,
     declared_in: &crate::Module,
     file: FileId,
     call: &SyntaxNode,
-    written: &RequirementType<'_>,
-) -> Option<Read> {
+) -> Option<OperatorRef> {
     let name = name_token(call)?;
     let start = name.span().start;
     let used = declared_in
@@ -2854,6 +3075,21 @@ fn read_requirement(
     let declaration = declarations.iter().copied().find(|&declaration| {
         program.modules[*module].declarations[declaration].kind == DeclarationKind::Operator
     })?;
+    Some(OperatorRef {
+        module: *module,
+        declaration,
+    })
+}
+
+/// Read a GEN-16 requirement using the types in scope at this occurrence.
+fn read_requirement(
+    program: &Program,
+    declared_in: &crate::Module,
+    file: FileId,
+    call: &SyntaxNode,
+    written: &RequirementType<'_>,
+) -> Option<Read> {
+    let operator = named_operator(program, declared_in, file, call)?;
     let mut operands = Vec::new();
     let mut result = None;
     for part in call.children() {
@@ -2869,14 +3105,63 @@ fn read_requirement(
             _ => return None,
         }
     }
-    Some((
-        OperatorRef {
-            module: *module,
-            declaration,
-        },
-        operands,
-        result,
-    ))
+    Some((operator, operands, result))
+}
+
+/// GEN-16: "a named operator requirement tests callability with the
+/// supplied types", and "a requirement supplies types, and no place".
+/// Reject an operand of a named operator requirement that is written as
+/// a value, `answer(7)`, or a set, `answer({i64, str})`, where the
+/// requirement is written.
+///
+/// A call that names no operator is a predicate, which is not a
+/// requirement (GEN-18). A name that stands where a type does and is
+/// none is reported by the pass that reads it (UNIT-10), and a pack
+/// member `Ps[key]` is a type where the read table resolved it (GEN-17).
+pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Diagnostics) {
+    for module in &program.modules {
+        for declaration in &module.declarations {
+            let Some(clause) = child(&declaration.syntax, SyntaxKind::RequiresClause) else {
+                continue;
+            };
+            let file = module.files[declaration.file].file;
+            for call in clause
+                .descendants()
+                .filter(|node| node.kind() == SyntaxKind::ConstraintCall)
+            {
+                if named_operator(program, module, file, &call).is_none() {
+                    continue;
+                }
+                for operand in call.children() {
+                    let a_type = match operand.kind() {
+                        // The callee's name and the arrow the call states.
+                        SyntaxKind::QualifiedName | SyntaxKind::ReturnType => true,
+                        kind if is_type(kind) => true,
+                        // A pack member is a type where the read pass
+                        // recorded one; elsewhere it is a value (GEN-17).
+                        SyntaxKind::IndexExpr => module.written.iter().any(|written| {
+                            written.at.file == file && written.at.span.start == operand.span().start
+                        }),
+                        _ => false,
+                    };
+                    if a_type {
+                        continue;
+                    }
+                    let what = match operand.kind() {
+                        SyntaxKind::ConstraintSet => "a set",
+                        _ => "a value",
+                    };
+                    diagnostics.emit(local_error(
+                        Category::Constraint,
+                        codes::local::REQUIREMENT_OPERAND,
+                        Location::new(file, operand.span()),
+                        format!("a named operator requirement supplies types, and this is {what}"),
+                        "GEN-16",
+                    ));
+                }
+            }
+        }
+    }
 }
 
 /// What answers a requirement: see [`Typer::answered`].
@@ -2898,8 +3183,33 @@ enum Answered {
         generics: Vec<Argument>,
         /// The selected types of each heterogeneous pack (GEN-10).
         type_packs: Vec<hir::TypePackArgument>,
+        /// The requirement it answers, as it was under test, while its
+        /// own are answered; `None` for FMT-5's conversion, which is a
+        /// call and not a requirement.
+        tested: Option<Box<Tested>>,
     },
 }
+
+/// Why FMT-5 finds no conversion to text ([`Typer::text_converter`]).
+pub(super) enum Unconverted {
+    /// No one candidate of `convert` gives the text.
+    NoCandidate,
+    /// Which candidate does cannot be told.
+    Untold,
+}
+
+/// A requirement under test: its operator, the types it is supplied
+/// with, and the output asked of it ([`Typer::answered`]).
+pub(super) type Tested = (OperatorRef, Vec<Type>, Option<Type>);
+
+/// How near the end of its stack a thread may be before a requirement's
+/// test is given more ([`Typer::answered`]). A level of the test takes
+/// about 35 KiB in an unoptimised build.
+const RED_ZONE: usize = 256 * 1024;
+
+/// How much more stack a thread is given where it runs low: room for
+/// some dozens of levels.
+const STACK_GROWTH: usize = 4 * 1024 * 1024;
 
 /// A named operator requirement being tested (GEN-16), one step of the
 /// requirements a test has come through.
@@ -3371,6 +3681,11 @@ pub(super) fn instances_hold(
             // A struct a type written in it applies, a field's or a
             // parameter's (GEN-3: "an application of a struct whose
             // `requires` does not hold with its arguments").
+            // TST-1: a test's own declaration sees the test's candidates.
+            let scope = module.declarations[position]
+                .test_only
+                .then(|| crate::TestCandidateScope::of(program, module))
+                .flatten();
             let span = module.declarations[position].syntax.span();
             let file = module.files[module.declarations[position].file].file;
             for written in &module.written {
@@ -3378,7 +3693,7 @@ pub(super) fn instances_hold(
                     && written.at.span.start >= span.start
                     && written.at.span.end <= span.end
                 {
-                    applied_in(&written.ty, written.at, &mut made);
+                    applied_in(&written.ty, written.at, scope, &mut made);
                 }
             }
             if !declared.is_empty()
@@ -3440,6 +3755,9 @@ pub(super) fn instances_hold(
                 if call.required.is_some()
                     || needs_instance
                     || passes_on(&call.generics, &declared)
+                    // GEN-17: `Only<Ps[key]>` is told with the pack an
+                    // instance is given.
+                    || reflects(&call.generics, &declared)
                     || call
                         .type_packs
                         .iter()
@@ -3469,6 +3787,34 @@ pub(super) fn instances_hold(
             .chain(&module.store_body)
         {
             made_in(program, body, &mut given);
+        }
+        // A struct a type written in a test's statements applies, a
+        // local's `Outer<i64>?` among them, as one written in a
+        // declaration is, with the test's candidates in view (TST-1). A
+        // declaration written in the test is the declaration walk's: its
+        // `Outer<T>?` is told for each instance.
+        let scope = crate::TestCandidateScope::of(program, module);
+        for (owner, test) in module.tests.iter().enumerate() {
+            let span = test.syntax.span();
+            let file = module.files[test.file].file;
+            let within = |at: Location, outer: hgl_source::Span| {
+                at.file == file && at.span.start >= outer.start && at.span.end <= outer.end
+            };
+            // The test's own declarations, by owner: a span alone may
+            // be another file's (UNIT-1).
+            let nested: Vec<_> = module
+                .declarations
+                .iter()
+                .filter(|declaration| declaration.test_owner == Some(owner))
+                .map(|declaration| declaration.syntax.span())
+                .collect();
+            for written in &module.written {
+                if within(written.at, span)
+                    && !nested.iter().any(|inner| within(written.at, *inner))
+                {
+                    applied_in(&written.ty, written.at, scope, &mut given);
+                }
+            }
         }
         if let Some(run) = &module.run_body {
             made_by(program, &run.call, &mut given);
@@ -3505,6 +3851,7 @@ pub(super) fn instances_hold(
         .chain(program.generic_field_loops.iter().copied())
         .chain(program.generic_store_bodies.iter().copied())
         .chain(crate::type_values::instance_declarations(program))
+        .chain(crate::key_types::instance_declarations(program))
         .collect();
     loop {
         let more: Vec<(usize, usize)> = passed
@@ -3713,6 +4060,29 @@ pub(super) fn instances_hold(
                 }
                 continue;
             }
+            let mut key_reports = Diagnostics::new();
+            crate::key_types::instance_key_types(
+                program,
+                made.callee,
+                |ty| enclosing_packs.project(ty, &map).ok(),
+                made.via.is_some(),
+                &mut key_reports,
+            );
+            if key_reports.has_errors() {
+                let paths = chain.paths(program, &root_calls);
+                for report in key_reports.as_slice() {
+                    if !diagnostics.as_slice().iter().any(|existing| {
+                        existing.code == report.code
+                            && paths
+                                .iter()
+                                .flatten()
+                                .any(|call| existing.primary == call.at)
+                    }) {
+                        emit_instance_report(report.clone(), &paths, diagnostics);
+                    }
+                }
+                continue;
+            }
             let recheck_endpoints = endpoint_reads.contains(&made.callee)
                 && matches!(
                     unit.details.get(made.callee.1),
@@ -3897,7 +4267,22 @@ pub(super) fn instances_hold(
                         let generics: Vec<Argument> = call
                             .generics
                             .iter()
-                            .map(|argument| given_in(program, argument, &map, &declared))
+                            .map(|argument| match argument {
+                                // GEN-17: `Only<Ps[key]>` with the pack this
+                                // instance is given, `Only<i64>`.
+                                Argument::Type(ty)
+                                    if ty.any_part(
+                                        &|part| matches!(part, Type::PackMember { .. }),
+                                        &|_| false,
+                                    ) =>
+                                {
+                                    enclosing_packs.project(ty, &map).map_or_else(
+                                        |_| given_in(program, argument, &map, &declared),
+                                        |ty| Argument::Type(placed(ty, &declared)),
+                                    )
+                                }
+                                _ => given_in(program, argument, &map, &declared),
+                            })
                             .collect();
                         // ERR-9: "Failure during argument evaluation
                         // precedes later admission checks."
@@ -4157,6 +4542,9 @@ pub(super) fn instances_hold(
                         },
                         diagnostics,
                     );
+                    // TST-1: the struct's `requires` is tested with the
+                    // candidates the making call sees.
+                    typer.test_candidates = test_candidates.or(typer.test_candidates);
                     let before = typer.diagnostics.len();
                     for &root in &from {
                         if forwarded {
@@ -4496,6 +4884,16 @@ fn selected_call_for_connection(
 }
 
 /// True where a `requires.unmet` has been reported at `at` already.
+/// True where the bound on a requirement's test has been reported at a
+/// span that starts where `at` does (GEN-13, ERR-9).
+fn limit_reported(diagnostics: &Diagnostics, at: Location) -> bool {
+    diagnostics.as_slice().iter().any(|earlier| {
+        earlier.code == Code::Catalogued(codes::INSTANCE_LIMIT)
+            && earlier.primary.file == at.file
+            && earlier.primary.span.start == at.span.start
+    })
+}
+
 fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
     diagnostics.as_slice().iter().any(|earlier| {
         earlier.code == Code::Catalogued(codes::REQUIRES_UNMET)
@@ -4862,7 +5260,12 @@ fn instance_limit(from: &[Location], message: String, diagnostics: &mut Diagnost
 
 /// The struct applications `ty`, written at `at`, makes, at any depth,
 /// each that gives generic arguments.
-fn applied_in(ty: &Type, at: Location, made: &mut Vec<Made>) {
+fn applied_in(
+    ty: &Type,
+    at: Location,
+    test_candidates: Option<crate::TestCandidateScope>,
+    made: &mut Vec<Made>,
+) {
     let mut found = Vec::new();
     struct_applications(ty, &mut found);
     for (callee, generics) in found {
@@ -4873,7 +5276,7 @@ fn applied_in(ty: &Type, at: Location, made: &mut Vec<Made>) {
                 type_packs: Vec::new(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
-                test_candidates: None,
+                test_candidates,
                 required: None,
                 at,
                 via: None,
@@ -6321,6 +6724,19 @@ fn holds_with_packs(
                 } else {
                     SyntaxKind::KwEnum
                 };
+                // GEN-13: `type(e)` is a `Type`: the category is held by
+                // the type it describes, and told only where that is
+                // resolved. An unevaluated query is not told.
+                if left.kind() == SyntaxKind::TypeOfExpr {
+                    let ty = queried_option(left)
+                        .and_then(|name| (of.value_of)(&name))
+                        .and_then(|value| crate::constant::ordinary_type(of.program, &value))
+                        .or_else(|| match (scope?.constant)(left, None)? {
+                            ConstantValue::Type(ty) => Some(*ty),
+                            _ => None,
+                        });
+                    return category_holds(of.program, &ty?, category);
+                }
                 if option(left).and_then(|name| (of.value_of)(&name)).is_some()
                     || (left.kind() != SyntaxKind::NamedType
                         && !is_type(left.kind())
@@ -6392,8 +6808,17 @@ fn holds_with_packs(
             // Each is told as a constant's equality is, in three answers
             // ([`same_type`]): `FBox<X>` is not known to be `FBox<2.0>`
             // while `X` is not given.
+            // GEN-13: `type(N)` of a value parameter is the ordinary type
+            // of the value the call gives it, and says nothing of what
+            // that value is. With no value given it is not told.
+            let queried = |operand: &SyntaxNode| -> Option<Type> {
+                let name = queried_option(operand)?;
+                let value = (of.value_of)(&name)?;
+                crate::constant::ordinary_type(of.program, &value)
+            };
             if let Some(ty) = option(left)
                 .and_then(|name| (of.type_of)(&name))
+                .or_else(|| queried(left))
                 .or_else(|| (scope?.written)(left, keys))
             {
                 return if has_token(node, SyntaxKind::EqEq) || has_token(node, SyntaxKind::BangEq) {
@@ -6416,6 +6841,7 @@ fn holds_with_packs(
             if (has_token(node, SyntaxKind::EqEq) || has_token(node, SyntaxKind::BangEq))
                 && let Some(ty) = option(right)
                     .and_then(|name| (of.type_of)(&name))
+                    .or_else(|| queried(right))
                     .or_else(|| (scope?.written)(right, keys))
             {
                 return typed_alike(&written(left)?, &ty, of)
@@ -6475,6 +6901,21 @@ fn holds_with_packs(
         }
         _ => None,
     }
+}
+
+/// GEN-13: the name `N` of a requirement operand `type(N)`, the query of
+/// one name, which constrains the ordinary type of a value parameter.
+pub(super) fn queried_option(operand: &SyntaxNode) -> Option<String> {
+    if operand.kind() != SyntaxKind::TypeOfExpr {
+        return None;
+    }
+    let subject = ungrouped(operand.children().next()?);
+    if subject.kind() != SyntaxKind::NameExpr
+        || child(&subject, SyntaxKind::QualifiedName).is_some()
+    {
+        return None;
+    }
+    Some(name_token(&subject)?.text().to_string())
 }
 
 /// GEN-10: test every selected type, with the quantifier's name bound

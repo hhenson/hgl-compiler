@@ -18,7 +18,7 @@ use super::constants::generic_default;
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::evals::{trace_input_type, trace_pack_type};
 use super::expressions::{ExpressionFit, has_ordered_block};
-use super::fit::{not_null, open, whole};
+use super::fit::{display_sized_type, not_null, open, unsized_at_sized_pattern, whole};
 use super::forwarded_packs::spread_operands;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, bare_parameter, infer, infer_from_place, mentions,
@@ -151,7 +151,7 @@ struct PairEvaluation {
     integration: bool,
     generating: bool,
     valued: u32,
-    requiring: u32,
+    under_test: usize,
 }
 
 impl PairEvaluation {
@@ -164,7 +164,7 @@ impl PairEvaluation {
             integration: typer.integration,
             generating: typer.generating,
             valued: typer.valued,
-            requiring: typer.requiring,
+            under_test: typer.under_test.len(),
         }
     }
 
@@ -175,7 +175,7 @@ impl PairEvaluation {
                 && self.integration == other.integration
                 && self.generating == other.generating
                 && self.valued == other.valued
-                && self.requiring == other.requiring
+                && self.under_test == other.under_test
         } else {
             self == other
         }
@@ -1714,7 +1714,7 @@ impl<'a> Typer<'a> {
         let reported = self.diagnostics.len();
         let braces_only = dependent_slot(&program.modules[module], signature).is_some();
         let mut values = self.named_generics(list, signature, &mut found, braces_only);
-        values.extend(self.dependent_written_values(given, signature, callee));
+        values.extend(self.dependent_written_values(given, signature));
 
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
@@ -1860,6 +1860,44 @@ impl<'a> Typer<'a> {
         );
         self.generic_values(name, callee, generics, (&values, &defaulted), &mut found);
 
+        if !faulty && self.diagnostics.len() == reported && !unknown {
+            let resolved_map: Vec<(Location, &Argument)> = generics
+                .iter()
+                .zip(&found)
+                .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
+                .collect();
+            for argument in &arguments {
+                let Some(index) = argument.parameter else {
+                    continue;
+                };
+                if open(&argument.value.ty) {
+                    continue;
+                }
+                let pattern = &patterns[index];
+                let actual = self.inferred_from(listed, &argument.value, Takes::Parameters);
+                let actual =
+                    self.inference_input(pattern, &actual, generics, &found, result_fallback);
+                if unsized_at_sized_pattern(pattern, actual) {
+                    let shown_actual = display_sized_type(actual);
+                    let expected = crate::declared::substitute_within(pattern, &resolved_map);
+                    let shown_expected = display_sized_type(&expected);
+                    self.diagnostics.emit(
+                        error(
+                            Category::Type,
+                            codes::TYPE_MISMATCH,
+                            argument.value.at,
+                            format!(
+                                "this is `{shown_actual}`, and the parameter `{}` is `{shown_expected}`",
+                                signature.parameters[index].name
+                            ),
+                            "TYPE-10",
+                        )
+                        .with_note("a sized list pattern does not admit an unsized list"),
+                    );
+                }
+            }
+        }
+
         // GEN-8: "A call rejects when it leaves a generic parameter
         // unresolved." Not where something else was reported, or an
         // argument is not known: what would have said what the
@@ -1947,6 +1985,13 @@ impl<'a> Typer<'a> {
             self.diagnostics,
         );
         let type_packs: Vec<_> = type_packs.into_iter().flatten().collect();
+        crate::key_types::call_keys(
+            program,
+            (at, name.text()),
+            signature,
+            (&own, &resolved, &type_packs),
+            self.diagnostics,
+        );
         let pack_types = PackTypes::new(generics, &type_packs);
         let ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
             placed(
@@ -2351,6 +2396,13 @@ impl<'a> Typer<'a> {
             (call.at, &declared.name),
             signature,
             (&own, &resolved),
+            self.diagnostics,
+        );
+        crate::key_types::call_keys(
+            self.program,
+            (call.at, &declared.name),
+            signature,
+            (&own, &resolved, &packs),
             self.diagnostics,
         );
         let callee = (*module, *declaration);

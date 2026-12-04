@@ -2447,7 +2447,7 @@ fn a_constraint_call_has_one_form_with_an_optional_result() {
     assert_eq!(
         declarations("fn f() requires type(N) in {i64, f64} && N == 3 && T is Shape {}"),
         "FnDecl[\"fn\" \"f\" ParamList[\"(\" \")\"] RequiresClause[\"requires\" ConstraintBinary[ConstraintBinary[\
-         ConstraintRelation[CallExpr[NameExpr[\"type\"] ArgList[\"(\" Arg[NameExpr[\"N\"]] \")\"]] \"in\" \
+         ConstraintRelation[TypeOfExpr[\"type\" \"(\" NameExpr[\"N\"] \")\"] \"in\" \
          ConstraintSet[\"{\" ScalarType[\"i64\"] \",\" ScalarType[\"f64\"] \"}\"]] \"&&\" \
          ConstraintRelation[NamedType[\"N\"] \"==\" Literal[\"3\"]]] \"&&\" \
          ConstraintRelation[NamedType[\"T\"] \"is\" NamedType[\"Shape\"]]]] Block[\"{\" \"}\"]]"
@@ -3354,19 +3354,23 @@ fn pack_spreads_are_distinct_from_written_arguments() {
     rejected(Entry::Statements, "f(item: ...kwargs)");
 }
 
-/// TYPE-18, GEN-13: the query is one expression; requires keeps its own form.
+/// TYPE-18, GEN-13: the query is one expression, in a requirement as in a body.
 #[test]
-fn type_queries_keep_the_requires_form_separate() {
+fn type_queries_have_one_form_in_a_requirement_and_a_body() {
     let tree = statements("let kind = type(f(1 + 2))");
     assert!(tree.contains("TypeOfExpr["), "{tree}");
     assert!(tree.contains("CallExpr["), "{tree}");
     let tree = declarations("const fn f<const N: i64>() requires type(N) in {i64, f64} {}");
-    assert!(!tree.contains("TypeOfExpr["), "{tree}");
-    assert!(tree.contains("CallExpr[NameExpr[\"type\"]"), "{tree}");
+    assert!(tree.contains("ConstraintRelation[TypeOfExpr["), "{tree}");
+    assert!(!tree.contains("CallExpr[NameExpr[\"type\"]"), "{tree}");
     let tree = declarations(
         "const fn f<const N: i64>() requires (type(N) in {i64, f64}) && check(type(N)) {}",
     );
-    assert!(!tree.contains("TypeOfExpr["), "{tree}");
+    assert!(tree.contains("ConstraintRelation[TypeOfExpr["), "{tree}");
+    assert!(
+        tree.contains("ConstraintCall[\"check\" \"(\" TypeOfExpr["),
+        "{tree}"
+    );
     rejected(Entry::Statements, "let kind = type()");
     rejected(Entry::Statements, "let kind = type(1, 2)");
 }

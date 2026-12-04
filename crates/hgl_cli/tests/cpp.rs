@@ -2842,7 +2842,8 @@ export fn keyed_map(values: dict<str, i64>, selected: set<str>) -> dict<str, i64
     map{keys: selected}(twice_for_map, values)
 export fn joined_map(left: dict<str, i64>, right: dict<str, i64>) -> dict<str, i64> =>
     map(sum_for_map, left, right)
-export fn growing_map(values: list<i64>) -> list<i64> => map(twice_for_map, values)
+export fn joined_lists(left: list<i64>, right: list<i64>) -> list<i64> =>
+    map(sum_for_map, left, right)
 export fn growing_tree(values: list<i64>) -> i64 => reduce(add_, values, 0)
 export fn ordered_growing(values: list<i64>) -> i64 => reduce(fold_digit, values, 0)
 export fn ordered_captured(values: list<i64>, bias: i64) -> i64 =>
@@ -2871,8 +2872,10 @@ export fn dictionary_tree(values: dict<str, i64>) -> i64 => reduce(add_, values,
         "{stderr}"
     );
     assert!(!stderr.contains("map{keys: selected}"), "{stderr}");
-    assert!(
-        !stderr.contains("map(sum_for_map, left, right)"),
+    // MAP-6: only the call over two split growing lists declines.
+    assert_eq!(
+        stderr.matches("map(sum_for_map, left, right)").count(),
+        1,
         "{stderr}"
     );
     assert_eq!(
@@ -2953,6 +2956,63 @@ fn keyed_map_membership_changes_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// MAP-1, MAP-6: the map over one split growing list is written with no key
+/// set and no dictionary publisher.
+#[test]
+fn growing_list_map_emits_without_a_key_set() {
+    let root = scratch("growing-list-map-emit");
+    let file = write(
+        &root,
+        "demo.growing_map.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.growing_map.hgl"),
+    );
+    let out = root.join("out");
+    let emitted = hgl_in(
+        &["emit", &file, "--target", "cpp", "--out", &argument(&out)],
+        &[],
+        &[],
+    );
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    let cpp = fs::read_to_string(out.join("modules/mod-demo-growing_map.cpp")).unwrap();
+    assert!(cpp.contains("::hgraph::compiled::map_("), "{cpp}");
+    assert!(
+        cpp.contains("::hgraph::MapKeyArg::None, ::std::nullopt)"),
+        "{cpp}"
+    );
+    assert!(!cpp.contains("published_map_entries"), "{cpp}");
+}
+
+/// MAP-1, MAP-6, MAP-7, MAP-9, MAP-10: the map over one split growing list
+/// gives each position a child, and its result's validity, ticks and values
+/// follow the list through an unpublished input, empty publications, growth,
+/// shrinkage and a child that gives a growing list. Run plain and under the
+/// sanitizers by the C++ jobs.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn growing_list_map_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("growing-list-map");
+    let file = write(
+        &root,
+        "demo.growing_map.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.growing_map.hgl"),
+    );
+    let tested = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&tested.stdout);
+    assert_eq!(
+        tested.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&tested.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -3137,7 +3197,9 @@ fn fixed_lists_supply_unsized_value_parameters_on_the_sdk() {
 
 /// TYPE-10, GEN-5, GEN-12: an operator's unsized candidate takes a fixed
 /// list, a sized one outranks it in either order, and Core's `join` runs
-/// on a fixed list and a `map` result.
+/// on a fixed list and a `map` result. Temporal source, graph, node and
+/// configured candidates take one at a `const` parameter, directly and
+/// through a capture boundary.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn fixed_list_operator_candidates_run_on_the_sdk() {
@@ -3159,7 +3221,7 @@ fn fixed_list_operator_candidates_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 10 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -5261,6 +5323,77 @@ fn a_failure_is_reported_at_its_statement() {
         rows[1].starts_with(&format!("    {file}:7:5: "))
             && rows[1].contains("the index 0 is outside a"),
         "{stdout}"
+    );
+}
+
+/// EXPR-7, GEN-21, TIME-10: a constant index below zero on a growing
+/// list connection follows the child counted from the list's current
+/// end: not valid while the list is empty, the last child as it grows
+/// and shrinks, silent while the list does not change, and a nonnegative
+/// constant stays a direct child selection (Core #209's control).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_negative_constant_index_follows_a_growing_lists_end() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("growing-index");
+    let file = write(
+        &root,
+        "src/demo.growing_index.hgl",
+        concat!(
+            "module demo.growing_index\n",
+            "\n",
+            "fn last(values: list<i64>) -> i64 => values[-1]\n",
+            "fn second(values: list<i64>) -> i64 => values[1]\n",
+            "fn by_parameter(values: list<i64>, const n: i64) -> i64 => values[n]\n",
+            "\n",
+            "test last_growing {\n",
+            "    assert eval last(values: [[3], [3, 8], _]) == [3, 8, _]\n",
+            "}\n",
+            "\n",
+            "test last_from_empty {\n",
+            "    assert eval last(values: [[], [3], [3, 8], [3, 8, 21], _]) == [_, 3, 8, 21, _]\n",
+            "}\n",
+            "\n",
+            "test last_silent_hold {\n",
+            "    assert eval last(values: [[3], [3, 8], _, _, _]) == [3, 8, _, _, _]\n",
+            "}\n",
+            "\n",
+            "test last_shrinks {\n",
+            "    assert eval last(values: [[3, 8], [3], [3, 8, 21], _]) == [8, 3, 21, _]\n",
+            "}\n",
+            "\n",
+            "test second_is_a_direct_child {\n",
+            "    assert eval second(values: [[3], [3, 8], _]) == [_, 8, _]\n",
+            "}\n",
+            "\n",
+            "test parameter_negative {\n",
+            "    assert eval by_parameter(values: [[], [3], [3, 8], _], n: -1) == [_, 3, 8, _]\n",
+            "}\n",
+            "\n",
+            "test parameter_nonnegative {\n",
+            "    assert eval by_parameter(values: [[3], [3, 8], _], n: 1) == [_, 8, _]\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        stdout.lines().collect::<Vec<&str>>(),
+        [
+            "passed   executable  demo.growing_index::last_growing",
+            "passed   executable  demo.growing_index::last_from_empty",
+            "passed   executable  demo.growing_index::last_silent_hold",
+            "passed   executable  demo.growing_index::last_shrinks",
+            "passed   executable  demo.growing_index::second_is_a_direct_child",
+            "passed   executable  demo.growing_index::parameter_negative",
+            "passed   executable  demo.growing_index::parameter_nonnegative",
+            "rejection cases: 0 passed, 0 failed",
+            "executable cases: 7 passed, 0 failed, 0 not run",
+        ],
+        "{stdout}{}",
+        text(&output.stderr)
     );
 }
 

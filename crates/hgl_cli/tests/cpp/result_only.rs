@@ -1,6 +1,45 @@
-//! GEN-1, GEN-5, GEN-6, GEN-7, GEN-12 and FN-17 on the C++ SDK.
+//! GEN-1, GEN-2, GEN-5, GEN-6, GEN-7, GEN-12 and FN-17 on the C++ SDK.
 
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
+
+/// GEN-2, GEN-5: a nested operator call takes its result from the fixed
+/// input of its caller's candidate, and the test runs on the SDK.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_fixed_candidate_input_reaches_a_nested_operator_result() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("nested_requested");
+    let source = root.join("src");
+    write(
+        &source,
+        "nested.hgl",
+        concat!(
+            "module audit.nested_requested_decl\n",
+            "operator chosen<R>() -> R\n",
+            "impl const fn chosen() -> i64 => 7\n",
+            "impl const fn chosen() -> f64 => 8.0\n",
+            "operator receive<T>(x: T) -> i64\n",
+            "impl const fn receive(x: i64) -> i64 => x + 2\n",
+            "const fn wrapper() -> i64 => receive(chosen())\n",
+            "test requested { assert wrapper() == 9 }\n",
+        ),
+    );
+    let root = argument(&source);
+    let tests = hgl_in(&["test", &root, "--target", "cpp"], &[], &[]);
+    let stdout = text(&tests.stdout);
+    assert_eq!(
+        tests.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&tests.stderr)
+    );
+    assert!(
+        stdout.contains("passed   executable  audit.nested_requested_decl::requested\n"),
+        "{stdout}"
+    );
+}
 
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]

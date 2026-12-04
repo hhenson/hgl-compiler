@@ -1,0 +1,371 @@
+//! A standalone `for` over `arg_keys(Ps)` in a generic body (GEN-7,
+//! GEN-17). The passes exist only in the instance that supplies the
+//! pack's keys, one per key in the pack's own order; a pass binds its
+//! key as a constant and selects constant branches (CTRL-16).
+
+mod common;
+
+use common::{Checked, body, module};
+use hgl_analyser::hir::{ExprKind, PackKey, Stmt, TypePackArgument, Value, walk_statements};
+use hgl_analyser::{InstanceInputs, Scalar, Type};
+
+/// The declaration `name` of module `m` as a `(module, declaration)`.
+fn declared(checked: &Checked, name: &str) -> (usize, usize) {
+    let module = checked
+        .program
+        .modules
+        .iter()
+        .position(|module| module.path == "m")
+        .expect("module m exists");
+    let declaration = checked.program.modules[module]
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == name)
+        .expect("the declaration exists");
+    (module, declaration)
+}
+
+/// The instance body of `name`, whose reflected pack is the given
+/// `keys` and types, in that order. The function argument slot stays
+/// unbound; the bodies of the tests here never call it.
+fn instance_with_keys(
+    checked: &Checked,
+    name: &str,
+    keys: &[(&str, Type)],
+) -> hgl_analyser::hir::Body {
+    let declaration = declared(checked, name);
+    let pack = TypePackArgument {
+        parameter: 0,
+        types: keys.iter().map(|(_, ty)| ty.clone()).collect(),
+        infer_from_arguments: false,
+        forwarded_from: None,
+        tuple_sources: Vec::new(),
+        reflected: None,
+        keys: keys
+            .iter()
+            .map(|(key, _)| PackKey::Name((*key).to_string()))
+            .collect(),
+    };
+    checked
+        .program
+        .instance_with_inputs(
+            declaration,
+            &[],
+            &[],
+            InstanceInputs {
+                functions: &[],
+                type_packs: &[pack],
+                pack_inputs: Some(&[]),
+                constants: &[],
+                test_candidates: None,
+            },
+        )
+        .expect("the instance checks")
+        .1
+}
+
+/// The `str` constants read in a body, in order (the pass keys among
+/// them).
+fn string_literals(body: &hgl_analyser::hir::Body) -> Vec<String> {
+    let mut seen = Vec::new();
+    walk_statements(&body.statements, &mut |value| {
+        if let ExprKind::Literal(Value::Str(text)) = &value.kind
+            && !text.is_empty()
+        {
+            seen.push(text.clone());
+        }
+    });
+    seen
+}
+
+/// The issue's example: `arg_keys(Ps)` in a standalone loop of a value
+/// function, with the reflected pack's keys in declared order.
+#[test]
+fn the_issue_example_unrolls_one_pass_per_key() {
+    let checked = module(concat!(
+        "fn fields(head: i64, tail: i64) -> i64 { when { return head + tail } }\n",
+        "fn inspect<...Ps>(source: fn(...{Ps}) -> i64, input: i64) -> i64 {\n",
+        "    var count = 0\n",
+        "    for key in arg_keys(Ps) {\n",
+        "        count += 1\n",
+        "    }\n",
+        "    return input + count\n",
+        "}\n",
+        "fn graph(input: i64) -> i64 => inspect(fields, input)\n",
+        "test observed { assert eval graph(input: [7]) == [9] }\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    // GEN-7: the declaration leaves the loop for its instances.
+    let declared_body = body(&checked, "inspect");
+    let mut deferred = 0;
+    walk_statements(&declared_body.statements, &mut |value| {
+        deferred += usize::from(matches!(value.kind, ExprKind::DeferredPackKeyLoop));
+    });
+    assert_eq!(deferred, 1, "the standalone loop defers to the instance");
+    // The instance composes the body twice, once per key (GEN-7).
+    let instance = instance_with_keys(
+        &checked,
+        "inspect",
+        &[
+            ("head", Type::Scalar(Scalar::I64)),
+            ("tail", Type::Scalar(Scalar::I64)),
+        ],
+    );
+    let mut increments = 0;
+    walk_statements(&instance.statements, &mut |value| {
+        increments += usize::from(matches!(value.kind, ExprKind::Literal(Value::Int(1))));
+    });
+    assert_eq!(increments, 2, "one `count += 1` per key");
+}
+
+/// A pass reads its key as the constant it is: a name as a `str`, in
+/// the pack's order, and a comparison or membership of it selects the
+/// constant branch only (CTRL-16, GEN-17).
+#[test]
+fn a_pass_reads_its_key_and_selects_constant_branches() {
+    let checked = module(concat!(
+        "fn mixed(head: i64, tail: str) -> i64 { when { return head } }\n",
+        "fn inspect<...Ps>(source: fn(...{Ps}) -> i64, input: i64) -> i64 {\n",
+        "    var seen = \"\"\n",
+        "    var total = 0\n",
+        "    for key in arg_keys(Ps) {\n",
+        "        seen += key\n",
+        "        if key == \"head\" { total += 1 }\n",
+        "        if key in arg_keys(Ps) { total += 1 }\n",
+        "    }\n",
+        "    return input + total\n",
+        "}\n",
+        "fn graph(input: i64) -> i64 => inspect(mixed, input)\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let instance = instance_with_keys(
+        &checked,
+        "inspect",
+        &[
+            ("head", Type::Scalar(Scalar::I64)),
+            ("tail", Type::Scalar(Scalar::Str)),
+        ],
+    );
+    assert_eq!(
+        string_literals(&instance),
+        ["head", "tail"],
+        "the passes run in the pack's declared order",
+    );
+    // The `key == "head"` branch composes only in the head pass: its
+    // `total += 1` there, and the membership's in both passes.
+    let mut increments = 0;
+    walk_statements(&instance.statements, &mut |value| {
+        increments += usize::from(matches!(value.kind, ExprKind::Literal(Value::Int(1))));
+    });
+    assert_eq!(increments, 3, "only the selected constant branch composes");
+}
+
+/// The written type `Ps[key]` names the key's member type in a pass.
+#[test]
+fn a_pass_reads_the_member_type_under_its_key() {
+    let checked = module(concat!(
+        "fn mixed(head: i64, tail: str) -> i64 { when { return head } }\n",
+        "fn inspect<...Ps>(source: fn(...{Ps}) -> i64, input: i64) -> i64 {\n",
+        "    var total = 0\n",
+        "    for key in arg_keys(Ps) {\n",
+        "        var sample: Ps[key]? = null\n",
+        "        var drop = sample\n",
+        "        total += 1\n",
+        "    }\n",
+        "    return input + total\n",
+        "}\n",
+        "fn graph(input: i64) -> i64 => inspect(mixed, input)\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let instance = instance_with_keys(
+        &checked,
+        "inspect",
+        &[
+            ("head", Type::Scalar(Scalar::I64)),
+            ("tail", Type::Scalar(Scalar::Str)),
+        ],
+    );
+    let mut locals = Vec::new();
+    walk_statements(&instance.statements, &mut |value| {
+        if let ExprKind::Local(local) = value.kind {
+            locals.push(instance.locals[local].ty.to_string());
+        }
+    });
+    assert!(
+        locals.contains(&"i64?".to_string()) && locals.contains(&"str?".to_string()),
+        "each pass reads `Ps[key]` as its member type, found {locals:?}",
+    );
+}
+
+/// GEN-7: a pass that does not check rejects at the call that made the
+/// instance, and names the failing body.
+#[test]
+fn a_failing_pass_reports_at_the_making_call() {
+    let checked = module(concat!(
+        "fn fields(head: i64, tail: i64) -> i64 { when { return head + tail } }\n",
+        "fn wrong<...Ps>(source: fn(...{Ps}) -> i64, input: i64) -> i64 {\n",
+        "    for key in arg_keys(Ps) {\n",
+        "        var x: bool = key\n",
+        "    }\n",
+        "    return input\n",
+        "}\n",
+        "fn graph(input: i64) -> i64 => wrong(fields, input)\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+    assert_eq!(finding.rule, "EXPR-5", "{}", checked.report);
+    assert!(
+        finding.at.starts_with("m.hgl:9:"),
+        "the report points at the making call, not the body: {}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("the instance's body rejects here"),
+        "{}",
+        checked.report
+    );
+}
+
+/// The iterable of a pack-key loop is checked where it is written.
+#[test]
+fn the_iterable_is_checked_where_it_is_written() {
+    let checked = module(concat!(
+        "fn fields(head: i64, tail: i64) -> i64 { when { return head + tail } }\n",
+        "fn two_names<...Ps>(source: fn(...{Ps}) -> i64, input: i64) -> i64 {\n",
+        "    for key, value in arg_keys(Ps) {\n",
+        "        return input\n",
+        "    }\n",
+        "    return input\n",
+        "}\n",
+        "fn not_a_pack<T>(source: fn(T) -> i64, input: i64) -> i64 {\n",
+        "    for key in arg_keys(T) {\n",
+        "        return input\n",
+        "    }\n",
+        "    return input\n",
+        "}\n",
+        "fn not_a_name<...Ps>(source: fn(...{Ps}) -> i64, input: i64) -> i64 {\n",
+        "    for key in arg_keys(3) {\n",
+        "        return input\n",
+        "    }\n",
+        "    return input\n",
+        "}\n",
+    ));
+    assert_eq!(checked.findings.len(), 3, "{}", checked.report);
+    let codes: Vec<&str> = checked.findings.iter().map(|f| f.rule).collect();
+    assert_eq!(codes, ["CTRL-15", "GEN-17", "GEN-17"], "{}", checked.report);
+    assert!(
+        checked.findings[0]
+            .message
+            .contains("one iteration binding"),
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings[1].message.contains("needs a type pack"),
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings[2]
+            .message
+            .contains("single type pack name"),
+        "{}",
+        checked.report
+    );
+}
+
+/// The standalone loop keeps the quantifier and the computed spread
+/// working alongside it, and all three read the same keys in order.
+#[test]
+fn quantifiers_and_spreads_keep_their_behavior() {
+    let checked = module(concat!(
+        "fn fields(head: i64, tail: i64) -> i64 { when { return head + tail } }\n",
+        "fn pass<...Ps>(source: fn(...{Ps}) -> i64, input: i64) -> i64 {\n",
+        "    var count = 0\n",
+        "    for key in arg_keys(Ps) {\n",
+        "        count += 1\n",
+        "    }\n",
+        "    return input + count\n",
+        "}\n",
+        "fn spread<...Ps>(source: fn(...{Ps}) -> i64) -> i64 =>\n",
+        "    source(...{for key in arg_keys(Ps): 1})\n",
+        "fn quantify<...Ps>(source: fn(...{Ps}) -> i64) -> i64\n",
+        "    requires each key in arg_keys(Ps) { Ps[key] == i64 } =>\n",
+        "    pass(source, 0)\n",
+        "fn graph(input: i64) -> i64 => pass(fields, input)\n",
+        "fn graph_spread(input: i64) -> i64 => spread(fields)\n",
+        "fn graph_quantify(input: i64) -> i64 => quantify(fields)\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let instance = instance_with_keys(
+        &checked,
+        "pass",
+        &[
+            ("head", Type::Scalar(Scalar::I64)),
+            ("tail", Type::Scalar(Scalar::I64)),
+        ],
+    );
+    let mut increments = 0;
+    walk_statements(&instance.statements, &mut |value| {
+        increments += usize::from(matches!(value.kind, ExprKind::Literal(Value::Int(1))));
+    });
+    assert_eq!(increments, 2, "the standalone loop still unrolls");
+    // The computed spread still defers to the instance's keys (FN-19),
+    // which `check_instances` verified above by reporting nothing.
+    let spread_body = body(&checked, "spread");
+    let mut spread = 0;
+    walk_statements(&spread_body.statements, &mut |value| {
+        spread += usize::from(matches!(
+            value.kind,
+            ExprKind::Call {
+                callee: hgl_analyser::hir::Callee::DeferredPackCall,
+                ..
+            }
+        ));
+    });
+    assert_eq!(spread, 1, "the computed spread keeps its deferred call");
+}
+
+/// A pass over the pack is a body of its own: an outer `var` carries
+/// across passes, as the reference range loop does.
+#[test]
+fn an_outer_var_carries_across_passes() {
+    let checked = module(concat!(
+        "fn fields(head: i64, tail: i64) -> i64 { when { return head + tail } }\n",
+        "fn inspect<...Ps>(source: fn(...{Ps}) -> i64, input: i64) -> i64 {\n",
+        "    var count = 0\n",
+        "    for key in arg_keys(Ps) {\n",
+        "        count += 1\n",
+        "    }\n",
+        "    return input + count\n",
+        "}\n",
+        "fn graph(input: i64) -> i64 => inspect(fields, input)\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let instance = instance_with_keys(
+        &checked,
+        "inspect",
+        &[
+            ("head", Type::Scalar(Scalar::I64)),
+            ("tail", Type::Scalar(Scalar::I64)),
+        ],
+    );
+    let Some(Stmt::Return {
+        value: Some(sum), ..
+    }) = instance.statements.last()
+    else {
+        panic!("the instance returns the sum");
+    };
+    // `count` is read after the loop, so the passes composed it.
+    let mut reads = Vec::new();
+    walk_statements(&[Stmt::Expr(sum.clone())], &mut |value| {
+        if let ExprKind::Local(local) = value.kind {
+            reads.push(instance.locals[local].name.clone());
+        }
+    });
+    assert!(
+        reads.iter().any(|name| name == "count"),
+        "the return reads the carried var: {reads:?}",
+    );
+}

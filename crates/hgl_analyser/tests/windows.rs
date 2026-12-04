@@ -187,3 +187,322 @@ fn a_window_is_all_valid_and_its_value_a_list() {
         ]
     );
 }
+
+/// TYPE-11 and OPS-1: a window size expression whose operator pairing has no
+/// candidate (`duration // i64`, such as `6us // 2`) is diagnosed at the
+/// declaration itself, rather than accepted with an unevaluated minimum.
+/// Core's `floordiv_(duration, duration) -> i64` gives a tick count (`size_kind`),
+/// while the valid subtraction control `4us - 1us` matches an omitted minimum on
+/// a `3us` window.
+#[test]
+fn an_unsupported_duration_floor_division_in_a_window_minimum_is_diagnosed() {
+    let invalid = module(concat!(
+        "const D: duration = 6us // 2\n",
+        "fn param_min(w: rolling_window<i64, 3us, 6us // 2>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "operator pick<W>(w: W) -> i64\n",
+        "impl fn pick(w: rolling_window<i64, 3us, 6us // 2>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "fn generic_min<const M: duration>(w: rolling_window<i64, 3us, M // 2>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "fn duration_quotient(w: rolling_window<i64, 3us, 6us // 2us>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "fn list_extent(xs: list<i64, 6us // 2>) -> i64 => 0\n",
+        "struct Field { w: rolling_window<i64, 3us, 6us // 2> }\n",
+        "fn local_var(reading: i64) -> i64 {\n",
+        "    var held: rolling_window<i64, 3us, 6us // 2>\n",
+        "    return reading\n",
+        "}\n",
+    ));
+    assert_eq!(
+        invalid.summary(),
+        [
+            "m.hgl:2:25 operator/operator.no_candidate OPS-1",
+            "m.hgl:3:46 operator/operator.no_candidate OPS-1",
+            "m.hgl:7:46 operator/operator.no_candidate OPS-1",
+            "m.hgl:10:65 operator/operator.no_candidate OPS-1",
+            "m.hgl:13:50 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:16:34 operator/operator.no_candidate OPS-1",
+            "m.hgl:17:48 operator/operator.no_candidate OPS-1",
+            "m.hgl:19:44 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        invalid.report
+    );
+
+    let control = module(concat!(
+        "fn collect(reading: i64) -> rolling_window<i64, 3us> {\n",
+        "    when { return reading }\n",
+        "}\n",
+        "fn subtracted(w: rolling_window<i64, 3us, 4us - 1us>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "fn omitted(w: rolling_window<i64, 3us>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "fn caller(reading: i64) -> i64 => subtracted(collect(reading))\n",
+    ));
+    assert_eq!(control.summary(), [""; 0], "{}", control.report);
+    assert_eq!(
+        parameter(&control, "subtracted", "w"),
+        parameter(&control, "omitted", "w")
+    );
+}
+
+/// TYPE-11: "Its maximum and minimum have one constant kind: tick count
+/// or duration ... A size that is a generic value parameter has its
+/// declared type's kind: `i64` a tick count, `duration` a duration." A
+/// graph local's size read as a live connection has its resolved type's
+/// kind too, so a runtime `i64` minimum under a duration maximum is
+/// rejected with the literal `1`'s report. The duration constant is the
+/// control that checks cleanly.
+#[test]
+fn a_runtime_local_minimum_of_a_duration_window_is_rejected() {
+    let local = module(concat!(
+        "fn local_min(width: i64) -> i64 {\n",
+        "    let local = width\n",
+        "    var w: rolling_window<i64, 3us, local>\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    assert_eq!(
+        local.summary(),
+        ["m.hgl:4:37 type/rolling_window.size_kind TYPE-11"],
+        "{}",
+        local.report
+    );
+    assert_eq!(
+        local.findings[0].message,
+        "a window's sizes are of one kind: the maximum is a duration and the minimum is a tick \
+         count"
+    );
+
+    let literal = module(concat!(
+        "fn literal_min(width: i64) -> i64 {\n",
+        "    var w: rolling_window<i64, 3us, 1>\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    let duration = module(concat!(
+        "fn duration_min(width: i64) -> i64 {\n",
+        "    var w: rolling_window<i64, 3us, 1us>\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    assert_eq!(
+        literal.summary(),
+        ["m.hgl:3:37 type/rolling_window.size_kind TYPE-11"]
+    );
+    assert_eq!(literal.findings[0].message, local.findings[0].message);
+    assert_eq!(duration.summary(), [""; 0], "{}", duration.report);
+}
+
+/// TYPE-11: "Its maximum and minimum have one constant kind: tick count or
+/// duration." A graph local annotation's size read as a live `str`
+/// connection is neither, so it is rejected (`rolling_window.size_kind`)
+/// at that operand, as the maximum and as the minimum. The tick-count and
+/// duration constant controls check cleanly.
+#[test]
+fn a_live_str_connection_window_size_is_rejected_in_either_position() {
+    let invalid = module(concat!(
+        "fn live_max(width: str) -> i64 {\n",
+        "    let local = width\n",
+        "    var w: rolling_window<i64, local>\n",
+        "    return 0\n",
+        "}\n",
+        "fn live_min(width: str) -> i64 {\n",
+        "    let local = width\n",
+        "    var w: rolling_window<i64, 3, local>\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    assert_eq!(
+        invalid.summary(),
+        [
+            "m.hgl:4:32 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:9:35 type/rolling_window.size_kind TYPE-11",
+        ],
+        "{}",
+        invalid.report
+    );
+    assert_eq!(
+        invalid
+            .findings
+            .iter()
+            .map(|finding| finding.message.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "a window's size is a tick count or a duration, and this is a string",
+            "a window's size is a tick count or a duration, and this is a string",
+        ]
+    );
+
+    let control = module(concat!(
+        "fn tick_control(width: i64) -> i64 {\n",
+        "    var w: rolling_window<i64, 3, 1>\n",
+        "    return 0\n",
+        "}\n",
+        "fn duration_control(width: i64) -> i64 {\n",
+        "    var w: rolling_window<i64, 3us, 1us>\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    assert_eq!(control.summary(), [""; 0], "{}", control.report);
+}
+
+/// TYPE-10, TYPE-11, EXPR-5, and OPS-1: date-tenor arithmetic preserves its
+/// `date` type, local const-call sizes and callback parameter types are
+/// checked, and a resolved operator's result type feeds TYPE-10/TYPE-11 size
+/// and max/min agreement checks.
+#[test]
+fn resolved_size_operator_results_and_callback_and_local_calls_are_checked() {
+    let checked = module(concat!(
+        "struct Sized<const N: i64> { items: list<i64, N> }\n",
+        "const fn six() -> duration => 6us\n",
+        "const fn ticks() -> i64 => 3\n",
+        "fn date_sizes(a: list<i64, @2026-01-31 + 1M>, b: rolling_window<i64, @2026-01-31 - 1M>,\n",
+        "    c: Sized<@2026-01-31 + 1M>) {}\n",
+        "fn local_calls() -> i64 {\n",
+        "    var items: list<i64, six() // 2>\n",
+        "    var held: rolling_window<i64, 3us, six() // 2>\n",
+        "    var mixed: rolling_window<i64, 3us, ticks()>\n",
+        "    return 0\n",
+        "}\n",
+        "const fn callback(f: const fn(list<i64, 6us // 2>) -> i64) -> i64 => 0\n",
+        "fn callback_window(f: fn(i64) -> rolling_window<i64, 3us, 6us // 2>) -> i64 {\n",
+        "    when { return 0 }\n",
+        "}\n",
+        "const VALID_DATE: date = @2026-01-31 + 1M\n",
+        "const fn valid_extents(a: list<i64, 1 + 2>, b: Sized<3>) -> i64 => 0\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:28 type/list.size TYPE-10",
+            "m.hgl:5:70 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:6:14 type/type.mismatch EXPR-5",
+            "m.hgl:8:32 operator/operator.no_candidate OPS-1",
+            "m.hgl:9:46 operator/operator.no_candidate OPS-1",
+            "m.hgl:10:41 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:13:45 operator/operator.no_candidate OPS-1",
+            "m.hgl:14:63 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
+
+    // User-defined `floordiv_(duration, i64) -> str` feeds TYPE-10 and TYPE-11.
+    let string_floordiv = module(concat!(
+        "impl const fn floordiv_(lhs: duration, rhs: i64) -> str => \"bad\"\n",
+        "fn list_bad(xs: list<i64, 6us // 2>) -> i64 => 0\n",
+        "fn win_bad(w: rolling_window<i64, 3us, 6us // 2>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        string_floordiv.summary(),
+        [
+            "m.hgl:3:27 type/list.size TYPE-10",
+            "m.hgl:4:40 type/rolling_window.size_kind TYPE-11",
+        ],
+        "{}",
+        string_floordiv.report
+    );
+
+    // User-defined `floordiv_(duration, i64) -> i64` triggers max/min kind mismatch.
+    let tick_floordiv = module(concat!(
+        "impl const fn floordiv_(lhs: duration, rhs: i64) -> i64 => 3\n",
+        "fn mismatched_min(w: rolling_window<i64, 3us, 6us // 2>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "fn mismatched_max(w: rolling_window<i64, 6us // 2, 1s>) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        tick_floordiv.summary(),
+        [
+            "m.hgl:3:47 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:6:52 type/rolling_window.size_kind TYPE-11",
+        ],
+        "{}",
+        tick_floordiv.report
+    );
+
+    // User-defined `add_(date, tenor) -> i64` resolves `@2026-01-31 + 1M`
+    // in the expected count context for expressions and `list` sizes, including
+    // standalone `type(...)` queries and operator property domains, while
+    // unoverloaded subtraction retains Core's `date` result (`list.size`).
+    let date_to_count = module(concat!(
+        "impl const fn add_(lhs: date, rhs: tenor) -> i64 => 3\n",
+        "const fn pick<T>() -> i64 => 3\n",
+        "const fn tagged<const K: Type>() -> i64 => 3\n",
+        "instantiate pick<list<i64, @2026-01-31 + 1M>>\n",
+        "instantiate tagged<type(pick<list<i64, @2026-01-31 + 1M>>())>\n",
+        "operator picker<T>(lhs: T, rhs: T) -> T\n",
+        "    properties<list<i64, @2026-01-31 + 1M>> { associative }\n",
+        "fn count_expr() -> i64 => @2026-01-31 + 1M\n",
+        "fn count_param(xs: list<i64, @2026-01-31 + 1M>) -> i64 => 0\n",
+        "fn count_local() -> i64 {\n",
+        "    var xs: list<i64, @2026-01-31 + 1M>\n",
+        "    return 0\n",
+        "}\n",
+        "fn still_date(xs: list<i64, @2026-01-31 - 1M>) -> i64 => 0\n",
+    ));
+    assert_eq!(
+        date_to_count.summary(),
+        ["m.hgl:15:29 type/list.size TYPE-10"],
+        "{}",
+        date_to_count.report
+    );
+}
+
+/// GEN-8, GEN-9, TYPE-10, TYPE-11, and OPS-1: standalone `instantiate`
+/// declarations (including `type(...)` query operands without executing them)
+/// and operator property domains check size expressions just like calls and
+/// direct parameter annotations do.
+#[test]
+fn standalone_instantiate_and_property_domains_check_size_expressions() {
+    let checked = module(concat!(
+        "const fn pick<T>() -> i64 => 3\n",
+        "const fn tagged<const K: Type>() -> i64 => 3\n",
+        "operator op<T>(x: T) -> i64\n",
+        "struct Wrap<T> { value: T }\n",
+        "instantiate pick<rolling_window<i64, 3us, 6us // 2>>\n",
+        "instantiate pick<list<i64, 6us // 2>>\n",
+        "instantiate op<Wrap<rolling_window<i64, 3us, 6us // 2>>>\n",
+        "fn via_call() -> i64 => pick<rolling_window<i64, 3us, 6us // 2>>()\n",
+        "instantiate tagged<type(pick<list<i64, @2026-01-31 + 1M>>())>\n",
+        "instantiate tagged<type(pick<list<i64, 6us // 2>>())>\n",
+        "instantiate tagged<type(pick<list<i64, 3>>())>\n",
+        "operator prop_date<T>(lhs: T, rhs: T) -> T\n",
+        "    properties<list<i64, @2026-01-31 + 1M>> { associative }\n",
+        "operator prop_div<T>(lhs: T, rhs: T) -> T\n",
+        "    properties<list<i64, 6us // 2>> { associative }\n",
+        "operator prop_win<T>(lhs: T, rhs: T) -> T\n",
+        "    properties<rolling_window<i64, 3us, 6us // 2>> { associative }\n",
+        "operator prop_lit<T>(lhs: T, rhs: T) -> T\n",
+        "    properties<list<i64, 3>> { associative }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:47 operator/operator.no_candidate OPS-1",
+            "m.hgl:7:32 operator/operator.no_candidate OPS-1",
+            "m.hgl:8:50 operator/operator.no_candidate OPS-1",
+            "m.hgl:9:59 operator/operator.no_candidate OPS-1",
+            "m.hgl:10:40 type/list.size TYPE-10",
+            "m.hgl:11:44 operator/operator.no_candidate OPS-1",
+            "m.hgl:14:26 type/list.size TYPE-10",
+            "m.hgl:16:30 operator/operator.no_candidate OPS-1",
+            "m.hgl:18:16 type/type.not_ordinary GEN-9",
+            "m.hgl:18:45 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
+}

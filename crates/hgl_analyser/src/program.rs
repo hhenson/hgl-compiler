@@ -13,7 +13,8 @@ use hgl_source::FileId;
 use crate::declared::names_one_of;
 use crate::hir::{Body, DefaultExpr, Run};
 use crate::types::{
-    Argument, CallArguments, DeltaInput, Detail, GenericKind, NamedKind, Type, WrittenType,
+    Argument, CallArguments, DeltaInput, Detail, GenericKind, InstantiationCheck, KeyTypeInput,
+    NamedKind, Type, WrittenType,
 };
 
 /// Every module found in the files analysed, in order of module path.
@@ -34,6 +35,11 @@ pub struct Program {
     /// Storage dependencies after declared struct fields resolve (TYPE-18).
     /// Later passes fill bodies, leaving this immutable summary reusable.
     pub(crate) type_value_storage: std::sync::OnceLock<crate::type_values::TypeStorage>,
+    /// Float-containment summary for structs after fields resolve (TYPE-1).
+    pub(crate) float_key_storage: std::sync::OnceLock<crate::key_types::FloatStorage>,
+    /// Unannotated `{...}` / `{k: v}` expressions in generic bodies whose
+    /// key/element depends on generic parameters or packs (TYPE-1).
+    pub(crate) inferred_key_exprs: HashMap<(usize, usize), Vec<Location>>,
     /// The modules. A module's position here is how other records refer
     /// to it ([`Import::module`], [`OperatorRef::module`]).
     pub modules: Vec<Module>,
@@ -263,6 +269,13 @@ pub struct Module {
     /// Delta operands retained before normalization, so TYPE-16/18 can
     /// check their resolved storage after struct fields have been read.
     pub(crate) delta_inputs: Vec<DeltaInput>,
+    /// Written `set<E>` and `dict<K, V>` key positions checked against TYPE-1
+    /// after struct fields have resolved.
+    pub(crate) key_type_inputs: Vec<KeyTypeInput>,
+    /// Written generic struct applications checked for unstable keys (TYPE-1).
+    pub(crate) struct_applications: Vec<WrittenType>,
+    /// `instantiate` requests checked for unstable keys (TYPE-1).
+    pub(crate) instantiation_checks: Vec<InstantiationCheck>,
     /// The generic arguments each call writes after its callee's name,
     /// `count<i64>(3)` (GEN-8), in the order the calls are read.
     pub call_arguments: Vec<CallArguments>,

@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{Checked, body, locals, module};
+use common::{Checked, body, check, locals, module};
 use hgl_analyser::Detail;
 use hgl_analyser::hir::{Answer, Body, Callee, Expr, ExprKind, Stmt, ValueCategory};
 
@@ -2885,5 +2885,630 @@ fn a_requires_is_held_to_a_constant_however_its_value_is_written() {
             "m.hgl:23:18 constraint/requires.unmet GEN-3",
             "m.hgl:24:18 constraint/requires.unmet GEN-3",
         ]
+    );
+}
+
+/// GEN-16 and GEN-3: a requirement holds where a candidate takes the
+/// types, and a candidate takes them where its `requires` holds. A test
+/// that comes back to a requirement still being tested shows nothing:
+/// `text(T?)` requiring `text(T)` with `bytes` for `T` is no candidate
+/// for `bytes` (#1073), directly or through another operator. Where
+/// another way holds, the call is clean.
+#[test]
+fn a_requirement_that_comes_back_to_itself_does_not_hold() {
+    let checked = module(concat!(
+        "operator text<T>(value: T) -> str\n",
+        "impl const fn text(value: i64) -> str => \"i64\"\n",
+        "impl const fn text<T>(value: T?) -> str requires text(T) -> str => \"nullable\"\n",
+        // Line 5.
+        "const fn raw_bytes(value: bytes) -> str => text(value)\n",
+        "const fn one(value: i64) -> str => text(value)\n",
+        "const fn some(value: i64?) -> str => text(value)\n",
+        "operator a<T>(value: T) -> str\n",
+        "operator b<T>(value: T) -> str\n",
+        "impl const fn a(value: i64) -> str => \"a\"\n",
+        "impl const fn a<T>(value: T?) -> str requires b(T) -> str => \"a?\"\n",
+        "impl const fn b<T>(value: T) -> str requires a(T?) -> str => \"b\"\n",
+        // Line 13.
+        "const fn mutual(value: bytes) -> str => a(value)\n",
+        "const fn mutual_held(value: i64) -> str => b(value)\n",
+        "const fn generic<U>(value: U?) -> str requires text(U) -> str => text(value)\n",
+        "const fn generic_held(value: i64?) -> str => generic(value)\n",
+        // Line 17.
+        "const fn generic_raw(value: bytes?) -> str => generic(value)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:44 operator/operator.no_candidate GEN-5",
+            "m.hgl:13:41 operator/operator.no_candidate GEN-5",
+            "m.hgl:17:47 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FMT-5 and GEN-16: `format("{}", v)` converts `v` as the call
+/// `convert<str>(v)` does, and a requirement comes back to itself the
+/// same way from either. With `derived` requiring `convert(Wrap<T>)`,
+/// which `base` answers there, both select `derived`.
+#[test]
+fn a_conversion_formatted_selects_as_the_named_call() {
+    let checked = module(concat!(
+        "struct Wrap<T> { x: T }\n",
+        "impl const fn convert<T>(x: T) -> str requires T in struct => \"base\"\n",
+        "impl const fn convert<T>(x: Wrap<T>) -> str requires convert(Wrap<T>) -> str\n",
+        "    => \"derived\"\n",
+        "const fn named(v: Wrap<i64>) -> str => convert<str>(v)\n",
+        "const fn formatted(v: Wrap<i64>) -> str => format(\"{}\", v)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked.program.module("m").expect("module m exists");
+    let in_m = checked
+        .program
+        .modules
+        .iter()
+        .position(|each| std::ptr::eq(each, module))
+        .expect("module m is among the program's");
+    let derived = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.syntax.text().to_string().contains("derived"))
+        .expect("the derived candidate is declared");
+    for name in ["named", "formatted"] {
+        let mut selected = Vec::new();
+        hgl_analyser::hir::walk_statements(&body(&checked, name).statements, &mut |value| {
+            if let ExprKind::Call {
+                callee:
+                    Callee::Candidate {
+                        module,
+                        declaration,
+                        ..
+                    },
+                ..
+            } = &value.kind
+                && *module == in_m
+            {
+                selected.push(*declaration);
+            }
+        });
+        assert_eq!(selected, [derived], "{name}");
+    }
+}
+
+/// GEN-10 and GEN-16: a requirement that comes back to itself through
+/// `field_types` holds there, and what answers a generic call's
+/// requirement is the candidate a direct call selects. `spin(Row)`
+/// requires `spin(Row)` under `each F in field_types(Row)`: the call and
+/// `via`'s requirement both take the `Row` candidate, not `base`. A
+/// requirement is the call it names (GEN-8): where the operator's default
+/// gives `str`, `spin(Row)` and `spin(Row) -> str` are one, whichever
+/// side writes the arrow. One that asks another result, `-> i64`, is
+/// another requirement, which no candidate meets: both take `base`.
+#[test]
+fn a_field_cycle_answers_as_the_direct_call_selects() {
+    for (operator, inner, outer, selected) in [
+        ("spin<T>", "spin(Row) -> str", "spin(T) -> str", "\"row\""),
+        (
+            "spin<T, const mode: i64 = 0>",
+            "spin(Row)",
+            "spin(T) -> str",
+            "\"row\"",
+        ),
+        (
+            "spin<T, const mode: i64 = 0>",
+            "spin(Row) -> str",
+            "spin(T)",
+            "\"row\"",
+        ),
+        (
+            "spin<T, const mode: i64 = 0>",
+            "spin(Row) -> i64",
+            "spin(T) -> str",
+            "\"base\"",
+        ),
+    ] {
+        let checked = module(&format!(
+            "struct Row {{ item: i64 }}\n\
+             operator {operator}(x: T) -> str\n\
+             impl const fn spin<T>(x: T) -> str => \"base\"\n\
+             impl const fn spin(x: Row) -> str\n    \
+             requires each F in field_types(Row) {{ {inner} }} => \"row\"\n\
+             const fn via<T>(x: T) -> str requires {outer} => spin(x)\n\
+             const fn directly() -> str => spin(Row(item: 2))\n\
+             const fn forwarded() -> str => via(Row(item: 2))\n"
+        ));
+        let case = format!("{operator}: {inner} / {outer}");
+        assert_eq!(checked.summary(), NONE, "{case}\n{}", checked.report);
+        let module = checked.program.module("m").expect("module m exists");
+        let expected = module
+            .declarations
+            .iter()
+            .position(|declaration| {
+                declaration.kind != hgl_analyser::DeclarationKind::Operator
+                    && declaration.syntax.text().to_string().contains(selected)
+            })
+            .expect("the expected candidate is declared");
+        let mut direct = Vec::new();
+        let mut answered = Vec::new();
+        for (name, found) in [("directly", &mut direct), ("forwarded", &mut answered)] {
+            hgl_analyser::hir::walk_statements(&body(&checked, name).statements, &mut |value| {
+                match &value.kind {
+                    ExprKind::Call {
+                        callee: Callee::Candidate { declaration, .. },
+                        ..
+                    } => found.push(*declaration),
+                    ExprKind::Call {
+                        callee: Callee::Function { requirements, .. },
+                        ..
+                    } => {
+                        for answer in requirements {
+                            if let Answer::Candidate { declaration, .. } = answer {
+                                found.push(*declaration);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        }
+        assert_eq!(
+            (direct, answered),
+            (vec![expected], vec![expected]),
+            "{case}"
+        );
+    }
+    // GEN-3 and GEN-5: without `base`, the `-> i64` the default does not
+    // give leaves no candidate, called directly or through `via`.
+    let checked = module(concat!(
+        "struct Row { item: i64 }\n",
+        "operator spin<T, const mode: i64 = 0>(x: T) -> str\n",
+        "impl const fn spin(x: Row) -> str\n",
+        "    requires each F in field_types(Row) { spin(Row) -> i64 } => \"row\"\n",
+        "const fn via<T>(x: T) -> str requires spin(T) -> str => spin(x)\n",
+        "const fn directly() -> str => spin(Row(item: 2))\n",
+        "const fn forwarded() -> str => via(Row(item: 2))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:31 operator/operator.no_candidate GEN-5",
+            "m.hgl:8:32 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13: a requirement whose types grow at each step, `text(T)`
+/// requiring `text(list<T>)`, is followed to the analyser's bound and
+/// no further. Whatever is left unjudged for it reports the bound, and
+/// is not accepted: a call that selects by it, a function's and a
+/// struct's `requires` that state it, at a call, a construction, a
+/// written type and a generic instance. One another candidate settles
+/// is clean. FMT-5's conversion reports the bound too, and not that no
+/// candidate exists (#711).
+#[test]
+fn a_requirement_that_grows_without_end_reports_the_bound() {
+    let checked = module(concat!(
+        "operator text<T>(value: T) -> str\n",
+        "impl const fn text(value: str) -> str => value\n",
+        "impl const fn text<T>(value: T) -> str requires text(list<T>) -> str => \"grow\"\n",
+        "const fn frame<T>(x: T) -> str requires text(T) -> str => \"accepted\"\n",
+        "struct Box<T> requires text(T) -> str { x: T }\n",
+        "const fn outer<T>(x: T) -> str requires text(T) -> str => frame(x)\n",
+        "struct Wrap<T> { x: T }\n",
+        "impl const fn convert<T>(value: Wrap<T>) -> str\n",
+        "    requires convert(Wrap<list<T>>) -> str => \"w\"\n",
+        // Line 11.
+        "const fn grow(value: i64) -> str => text(value)\n",
+        "const fn exact(value: str) -> str => text(value)\n",
+        "const fn framed() -> str => frame(1)\n",
+        "const fn boxed() -> i64 => Box<i64>(x: 1).x\n",
+        "const fn held(b: Box<i64>) -> i64 => b.x\n",
+        // Line 16.
+        "const fn relayed() -> str => outer(1)\n",
+        "test wrapped { assert format(\"{}\", Wrap<i64>(x: 1)) == \"w\" }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:37 type/generic.instance_limit GEN-13",
+            "m.hgl:13:29 type/generic.instance_limit GEN-13",
+            "m.hgl:14:28 type/generic.instance_limit GEN-13",
+            "m.hgl:15:18 type/generic.instance_limit GEN-13",
+            "m.hgl:16:30 type/generic.instance_limit GEN-13",
+            "m.hgl:17:36 type/generic.instance_limit GEN-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// The growing `text` of the bound's tests: `text(T)` requires
+/// `text(list<T>)`, which never ends.
+const GROWING: &str = concat!(
+    "operator text<T>(value: T) -> str\n",
+    "impl const fn text<T>(value: T) -> str requires text(list<T>) -> str => \"grow\"\n",
+);
+
+/// GEN-3, GEN-7 and GEN-13: the bound is reported where the instance
+/// that passes it is made, and not where it is written with the
+/// declaration's own parameters. `Only<T>?`, a field of `Outer<T>`, is
+/// judged for each instance: `Outer<i64>` reports the bound where
+/// `Only<i64>` needs the growing `text(i64)`, as `Only<i64>?` written
+/// out does, and holds where another candidate answers `text(i64)`.
+#[test]
+fn a_requirement_past_the_bound_is_judged_for_each_instance() {
+    let shape = concat!(
+        "struct Outer<T> {\n",
+        "    x: T\n",
+        "    held: Only<T>?\n",
+        "}\n",
+        "const fn made() -> i64 => Outer<i64>(x: 1, held: null).x\n",
+        "const fn written(held: Only<i64>?) -> i64 => 1\n",
+    );
+    let past = module(&format!(
+        "{GROWING}operator checkit<T>(x: T) -> str\n\
+         impl const fn checkit<T>(x: T) -> str requires T == str => \"s\"\n\
+         impl const fn checkit(x: i64) -> str requires text(i64) -> str => \"i\"\n\
+         struct Only<T> requires checkit(T) -> str {{ v: T }}\n{shape}"
+    ));
+    assert_eq!(
+        past.summary(),
+        [
+            "m.hgl:12:27 type/generic.instance_limit GEN-13",
+            "m.hgl:13:24 type/generic.instance_limit GEN-13",
+        ],
+        "{}",
+        past.report
+    );
+    let held = module(&format!(
+        "{GROWING}impl const fn text(value: i64) -> str => \"i64\"\n\
+         struct Only<T> requires text(T) -> str {{ v: T }}\n{shape}"
+    ));
+    assert_eq!(held.summary(), NONE, "{}", held.report);
+}
+
+/// GEN-3, GEN-13 and GEN-17: the instances a test's written type makes
+/// are judged as a function's are, `let held: Outer<i64>? = null`; and a
+/// struct applied with a reflected pack member, `Only<Ps[key]>?`, is
+/// judged with the pack a call gives, `Only<i64>` for `subject(item:
+/// i64)`. Each reports the bound, and holds where another candidate
+/// answers `text(i64)`.
+#[test]
+fn a_requirement_past_the_bound_is_judged_in_tests_and_packs() {
+    let shape = concat!(
+        "struct Outer<T> {\n",
+        "    x: T\n",
+        "    held: Only<T>?\n",
+        "}\n",
+        "test local {\n",
+        "    let held: Outer<i64>? = null\n",
+        "    assert held == null\n",
+        "}\n",
+        "const key: str = \"item\"\n",
+        "const fn subject(item: i64) -> i64 => item\n",
+        "const fn relay<...Ps>(f: const fn(...{Ps}) -> i64, held: Only<Ps[key]>?) -> i64 => 1\n",
+        "const fn relayed() -> i64 => relay(subject, null)\n",
+    );
+    let past = module(&format!(
+        "{GROWING}struct Only<T> requires text(T) -> str {{ v: T }}\n{shape}"
+    ));
+    assert_eq!(
+        past.summary(),
+        [
+            "m.hgl:10:15 type/generic.instance_limit GEN-13",
+            "m.hgl:16:30 type/generic.instance_limit GEN-13",
+        ],
+        "{}",
+        past.report
+    );
+    let held = module(&format!(
+        "{GROWING}impl const fn text(value: i64) -> str => \"i64\"\n\
+         struct Only<T> requires text(T) -> str {{ v: T }}\n{shape}"
+    ));
+    assert_eq!(held.summary(), NONE, "{}", held.report);
+    // GEN-3: a `requires` that does not hold for the instance is unmet
+    // there too, the bound aside.
+    let unmet = module(&format!(
+        "{GROWING}struct Only<T> requires T == str {{ v: T }}\n{shape}"
+    ));
+    assert_eq!(
+        unmet.summary(),
+        [
+            "m.hgl:10:15 constraint/requires.unmet GEN-3",
+            "m.hgl:16:30 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        unmet.report
+    );
+}
+
+/// TST-1, GEN-7 and GEN-13: a test's own candidates answer the
+/// instances its statements make: `text(i64)` written in the test holds
+/// `Outer<i64>?`, `relay(subject, null)` and `Only<i64>?` there. A
+/// generic function written in a test is judged per instance, as one
+/// written in the module is: its `Outer<T>?` is not, and `helper(1,
+/// null)` holds where `text(i64)` does. Without that candidate each
+/// instance reports the bound.
+#[test]
+fn a_test_judges_its_instances_with_its_own_candidates() {
+    let prefix = concat!(
+        "struct Only<T> requires text(T) -> str { v: T }\n",
+        "struct Outer<T> {\n",
+        "    x: T\n",
+        "    held: Only<T>?\n",
+        "}\n",
+        "const key: str = \"item\"\n",
+        "const fn subject(item: i64) -> i64 => item\n",
+        "const fn relay<...Ps>(f: const fn(...{Ps}) -> i64, held: Only<Ps[key]>?) -> i64 => 1\n",
+    );
+    let unconditional = "impl const fn text(value: i64) -> str => \"i64\"\n";
+    let helper = concat!(
+        "test helped {\n",
+        "    const fn helper<T>(value: T, held: Outer<T>?) -> i64 => 3\n",
+        "    assert helper(1, null) == 3\n",
+        "}\n",
+    );
+    let local = |candidate: &str| {
+        format!(
+            "test local {{\n{candidate}    let held: Outer<i64>? = null\n    \
+             assert held == null\n    assert relay(subject, null) == 1\n    \
+             let direct: Only<i64>? = null\n}}\n"
+        )
+    };
+    let held = module(&format!("{GROWING}{prefix}{unconditional}{helper}"));
+    assert_eq!(held.summary(), NONE, "{}", held.report);
+    let held = module(&format!(
+        "{GROWING}{prefix}{}",
+        local(&format!("    {unconditional}"))
+    ));
+    assert_eq!(held.summary(), NONE, "{}", held.report);
+    let past = module(&format!("{GROWING}{prefix}{helper}"));
+    assert_eq!(
+        past.summary(),
+        ["m.hgl:14:12 type/generic.instance_limit GEN-13"],
+        "{}",
+        past.report
+    );
+    let past = module(&format!("{GROWING}{prefix}{}", local("")));
+    assert_eq!(
+        past.summary(),
+        [
+            "m.hgl:13:15 type/generic.instance_limit GEN-13",
+            "m.hgl:15:12 type/generic.instance_limit GEN-13",
+            "m.hgl:16:17 type/generic.instance_limit GEN-13",
+        ],
+        "{}",
+        past.report
+    );
+}
+
+/// UNIT-1, GEN-3 and GEN-13: a test's annotation is judged whatever
+/// the module's other files hold. A declaration in another part whose
+/// offsets happen to cover the annotation is not the test's own, with or
+/// without a comment that moves it.
+#[test]
+fn a_test_annotation_is_judged_beside_another_part() {
+    let test = concat!(
+        "module m\n",
+        "test sample {\n",
+        "    let held: Outer<i64>? = null\n",
+        "    assert held == null\n",
+        "}\n",
+    );
+    for (requires, code) in [
+        ("T == str", "constraint/requires.unmet GEN-3"),
+        ("text(T) -> str", "type/generic.instance_limit GEN-13"),
+    ] {
+        for comment in ["", "/* Ordinary helper. */\n"] {
+            let defs = format!(
+                "module m part defs\n{comment}{GROWING}\
+                 struct Only<T> requires {requires} {{ v: T }}\n\
+                 struct Outer<T> {{ held: Only<T>? }}\n"
+            );
+            let checked = check(&[("m.hgl", test), ("defs.hgl", &defs)]);
+            assert_eq!(
+                checked.summary(),
+                [format!("m.hgl:3:15 {code}")],
+                "{requires} {comment:?}\n{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-7 and GEN-13: a generic body whose stated membership admits a
+/// member that the bound leaves untold reports the bound, as a call that
+/// gives the member itself does, and not that the `requires` is unmet.
+#[test]
+fn a_member_past_the_bound_reports_the_bound() {
+    let checked = module(&format!(
+        "{GROWING}const fn frame<T>(x: T) -> str requires text(T) -> str => \"f\"\n\
+         const fn relay<T>(x: T) -> str requires T in {{i64}} => frame(x)\n\
+         const fn direct() -> str => frame(1)\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:55 type/generic.instance_limit GEN-13",
+            "m.hgl:6:29 type/generic.instance_limit GEN-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13 bounds the instances of one declaration, and not how long a
+/// chain of distinct ones is: each `opN(i64)` has one candidate, which
+/// requires `opN+1(i64)`, and the last none. Two hundred of them, more
+/// than the bound, hold. The test runs on the test harness's stack: the
+/// analyser takes more where testing a requirement runs low.
+#[test]
+fn a_chain_of_distinct_requirements_is_not_bounded() {
+    let links = 200;
+    let mut text = String::new();
+    for link in 0..=links {
+        text.push_str(&format!("operator op{link}(x: i64) -> bool\n"));
+    }
+    for link in 0..links {
+        let next = link + 1;
+        text.push_str(&format!(
+            "impl const fn op{link}(x: i64) -> bool requires op{next}(i64) -> bool => true\n"
+        ));
+    }
+    text.push_str(&format!(
+        "impl const fn op{links}(x: i64) -> bool => true\n"
+    ));
+    text.push_str("const fn go() -> bool => op0(1)\n");
+    let checked = module(&text);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3 and GEN-13: a condition another conjunct settles is not what
+/// the bound leaves untold. `Wrap<T>`'s only conversion requires `T in
+/// {str}` and a `text(T)` that grows without end: for `Wrap<i64>` the
+/// membership fails, so no candidate takes it, formatted (FMT-5) or
+/// named, in either order of the conjuncts.
+#[test]
+fn a_condition_settled_otherwise_reports_no_candidate() {
+    for condition in [
+        "T in {str} && text(T) -> str",
+        "text(T) -> str && T in {str}",
+    ] {
+        let checked = module(&format!(
+            "operator text<T>(value: T) -> str\n\
+             impl const fn text<T>(value: T) -> str requires text(list<T>) -> str => \"grow\"\n\
+             struct Wrap<T> {{ x: T }}\n\
+             impl const fn convert<T>(x: Wrap<T>) -> str requires {condition} => \"w\"\n\
+             const fn formatted() -> str => format(\"{{}}\", Wrap<i64>(x: 1))\n\
+             const fn named() -> str => convert<str>(Wrap<i64>(x: 1))\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            [
+                "m.hgl:6:45 operator/operator.no_candidate FMT-5",
+                "m.hgl:7:28 operator/operator.no_candidate GEN-5",
+            ],
+            "{condition}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// FMT-5 and GEN-13: a list's text requires its element's, one
+/// requirement of `convert` deeper for each list, and the specification
+/// sets no depth at which a list has none (#711). Seven, eight and nine
+/// deep were the old bound's edge; ninety is near the deepest the
+/// parser reads (`hgl_parser::Limits`), and is read on the stack the
+/// compiler gives the analyser for that (`hgl_analyser::stack_size`).
+#[test]
+fn a_list_nested_deep_has_a_text() {
+    let deep = std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(|| {
+            for depth in [7, 8, 9, 90] {
+                let list = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+                let checked = module(&format!(
+                    "test nested {{ assert format(\"{{}}\", {list}) == \"{list}\" }}\n"
+                ));
+                assert_eq!(checked.summary(), NONE, "{depth}\n{}", checked.report);
+            }
+        })
+        .expect("a thread starts");
+    // `join` waits; a panic in the thread carries on here.
+    deep.join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+/// GEN-16: "a named operator requirement tests callability with the
+/// supplied types", and "a requirement supplies types, and no place". A
+/// literal supplies a value, not a type, and rejects where the
+/// requirement is written.
+#[test]
+fn a_named_requirement_operand_supplies_a_type_not_a_value() {
+    let checked = module(concat!(
+        "operator answer<T>(value: T) -> i64\n",
+        "impl const fn answer(value: i64) -> i64 => 7\n",
+        "const fn check() -> i64 requires answer(7) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:41 local:constraint/requirement.operand GEN-16"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings[0]
+            .message
+            .contains("supplies types, and this is a value"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a set is no type where a named operator requirement supplies
+/// types, and rejects where the requirement is written.
+#[test]
+fn a_named_requirement_operand_supplies_a_type_not_a_set() {
+    let checked = module(concat!(
+        "operator answer<T>(value: T) -> i64\n",
+        "impl const fn answer(value: i64) -> i64 => 7\n",
+        "const fn check() -> i64 requires answer({i64, str}) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:41 local:constraint/requirement.operand GEN-16"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings[0]
+            .message
+            .contains("supplies types, and this is a set"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a named operator requirement supplies types, so a concrete
+/// type, a generic type parameter, a membership over one, and a pack
+/// member all stand. The set of a membership is not an operand of the
+/// call, and a call that names no operator is a predicate (GEN-18).
+#[test]
+fn a_named_requirement_operand_of_a_type_is_accepted() {
+    let checked = module(concat!(
+        "operator answer<T>(value: T) -> i64\n",
+        "impl const fn answer(value: i64) -> i64 => 7\n",
+        "const fn check() -> i64 requires answer(i64) -> i64 => 1\n",
+        "const fn generic<T>(value: T) -> i64 requires answer(T) -> i64 => 1\n",
+        "const fn within<T>(value: T) -> i64 requires T in {i64, str} => 1\n",
+        "operator describe<T>(value: T) -> str\n",
+        "impl const fn describe(value: i64) -> str => \"i\"\n",
+        "const fn keyed<...Ts, const key: str = \"item\">(value: tuple<Ts>) -> str\n",
+        "    requires describe(Ts[key]) -> str => \"k\"\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3 and GEN-16: a well-formed requirement for a concrete type with
+/// no candidate that answers it still holds only at the call of the
+/// declaration that states it. The declaration is accepted, and the
+/// call is `requires.unmet`.
+#[test]
+fn an_unsatisfied_named_requirement_is_reported_at_the_call() {
+    let checked = module(concat!(
+        "operator answer<T>(value: T) -> i64\n",
+        "impl const fn answer(value: i64) -> i64 => 7\n",
+        "const fn check() -> i64 requires answer(str) -> i64 => 1\n",
+        "const fn caller() -> i64 => check()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:29 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
     );
 }

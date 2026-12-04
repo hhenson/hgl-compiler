@@ -808,14 +808,27 @@ impl Resolver<'_> {
         if names.last().is_some_and(|token| token.text() == "in") {
             names.pop();
         }
+        let mut kind = LocalKind::Iteration;
         for part in node.children() {
-            if part.kind() != SyntaxKind::Block {
+            if part.kind() == SyntaxKind::Block {
+                continue;
+            }
+            let source = ungrouped(part.clone());
+            if is_arg_keys_call(&source) {
+                // GEN-17: in a loop `arg_keys(Ps)` is a language form.
+                // The name of the type pack is looked up, rather than
+                // the contextual `arg_keys` form itself.
+                kind = LocalKind::PackIterationKey;
+                if let Some(arguments) = child(&source, SyntaxKind::ArgList) {
+                    self.children(&arguments);
+                }
+            } else {
                 self.walk(&part);
             }
         }
         self.frames.push(Frame::default());
         for name in &names {
-            self.bind(name, LocalKind::Iteration);
+            self.bind(name, kind);
         }
         if let Some(body) = child(node, SyntaxKind::Block) {
             self.walk(&body);
