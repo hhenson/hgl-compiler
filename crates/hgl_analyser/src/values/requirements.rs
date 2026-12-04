@@ -2302,18 +2302,6 @@ impl<'a> Typer<'a> {
                 .take_while(|node| node.kind() != SyntaxKind::RequiresClause)
                 .any(|node| node.kind() == SyntaxKind::ConstraintNot),
         };
-        if std::env::var_os("HGL_CYCLE_DEBUG").is_some() {
-            eprintln!(
-                "REQ {:?} {:?} result={:?} stack={:?}",
-                self.program.modules[operator.module].declarations[operator.declaration].name,
-                testing.operands,
-                testing.result,
-                self.requirements_testing
-                    .iter()
-                    .map(|t| (t.operator.declaration, t.result.clone()))
-                    .collect::<Vec<_>>()
-            );
-        }
         // A requirement no call meets, an arrow the call does not give,
         // holds through no cycle: [`Typer::answered`] tells it unmet.
         let repeated = (requested.is_some()).then(|| {
