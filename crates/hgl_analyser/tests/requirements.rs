@@ -2846,6 +2846,40 @@ fn positive_value_equalities_resolve_default_interactions() {
     );
 }
 
+/// GEN-2 and GEN-3: defaults of generic value parameters are taken together
+/// and last of all, so declared order never changes whether a call is
+/// admitted or what it resolves. Two defaults an equality ties reject in
+/// either declared order, equal defaults resolve a parameter nothing else
+/// gives, and a struct type written bare takes its defaults together too.
+#[test]
+fn generic_value_defaults_are_taken_together_and_last_of_all() {
+    let checked = module(concat!(
+        "const fn both<const N: i64 = 2, const M: i64 = 3>() -> i64 requires N == M => N\n",
+        "const fn swapped<const M: i64 = 3, const N: i64 = 2>() -> i64 requires N == M => N\n",
+        "const fn three<const N: i64, const M: i64 = 3, const K: i64 = 4>() -> i64 requires N == M && N == K => N\n",
+        "const fn agreed<const N: i64, const M: i64 = 3, const K: i64 = 3>() -> i64 requires N == M && N == K => N\n",
+        "struct Pair<const N: i64 = 2, const M: i64 = 3> requires N == M { value: i64 }\n",
+        "const fn takes(pair: Pair) -> i64 => pair.value\n",
+        "test written { assert both<4>() == 4 }\n",
+        "test written_swapped { assert swapped<4>() == 4 }\n",
+        "test rejected_both { assert both() == 2 }\n",
+        "test rejected_swapped { assert swapped() == 3 }\n",
+        "test rejected_three { assert three() == 3 }\n",
+        "test defaults_agree { assert agreed() == 3 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:22 constraint/requires.unmet GEN-3",
+            "m.hgl:10:29 constraint/requires.unmet GEN-3",
+            "m.hgl:11:32 constraint/requires.unmet GEN-3",
+            "m.hgl:12:30 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-2: equality-resolved values are propagated through dependent defaults
 /// before contextual arguments take their types.
 #[test]
