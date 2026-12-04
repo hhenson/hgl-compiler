@@ -42,6 +42,35 @@ fn an_accepted_program_is_written() {
     }
 }
 
+/// GEN-2, GEN-5. A nested operator call takes its result from the fixed
+/// input of the candidate its caller selects, so the program is written
+/// and the nested call names the `i64` candidate.
+#[test]
+fn a_nested_operator_result_is_written_from_a_fixed_input() {
+    let directory = scratch("nested_requested");
+    let source = write(
+        &directory,
+        "nested.hgl",
+        concat!(
+            "module audit.nested_requested_decl\n",
+            "operator chosen<R>() -> R\n",
+            "impl const fn chosen() -> i64 => 7\n",
+            "impl const fn chosen() -> f64 => 8.0\n",
+            "operator receive<T>(x: T) -> i64\n",
+            "impl const fn receive(x: i64) -> i64 => x + 2\n",
+            "const fn wrapper() -> i64 => receive(chosen())\n",
+            "test requested { assert wrapper() == 9 }\n",
+        ),
+    );
+    let out = directory.join("out");
+    let output = hgl(&["emit", &source, "--out", &argument(&out)]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(
+        out.join("modules/mod-audit-nested_requested_decl.cpp")
+            .is_file()
+    );
+}
+
 /// UNIT-1, UNIT-2. The native emitter writes every file of two modules
 /// whose paths differ only in case, on Windows too.
 #[test]

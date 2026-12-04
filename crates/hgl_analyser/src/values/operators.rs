@@ -1917,12 +1917,23 @@ impl<'a> Typer<'a> {
     }
 
     fn give_in(&mut self, key: Key, node: SyntaxNode, schema: Option<&Type>) -> Given {
-        let by_place = typed_by_place(&node);
+        let mut by_place = typed_by_place(&node);
         let mark = self.mark();
         let value = match schema {
             Some(schema) => self.expression_for_input_pattern(&node, schema),
             None => self.expression(&node, Some(&Type::Unknown)),
         };
+        // GEN-2, GEN-5: a nested call whose result nothing but its place
+        // says, and which reported nothing, is read as the type the
+        // candidate's input fixes, as a literal is.
+        if !by_place
+            && schema.is_none()
+            && self.diagnostics.len() == mark.diagnostics
+            && matches!(value.ty, Type::Unknown)
+            && matches!(value.kind, ExprKind::Call { .. })
+        {
+            by_place = true;
+        }
         // An argument read as the type of its place is read again once
         // the candidate is known. Its first reading, when it reports
         // nothing, is taken back but for what it assigned, which a
