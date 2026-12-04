@@ -243,7 +243,7 @@ transpiler: partial
 
 parser: done
 
-- Function types in parameter positions parse fixed inputs and the pack syntax, a result type and the optional `const fn` phase. Explicit generic function references are read as arguments.
+- Function types in parameter positions parse fixed inputs and the pack syntax, a result type and the optional `const fn` phase. Explicit generic function references are read as arguments, including a braced configuration entry (EXPR-10).
 
 analyser: partial
 
