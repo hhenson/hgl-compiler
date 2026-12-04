@@ -15,7 +15,7 @@ use crate::hir::{
     self, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, IfInference, Local, LocalId, Stmt, ValueCategory,
 };
 use crate::program::{LocalKind, Program};
-use crate::syntax::{child, tokens, ungrouped};
+use crate::syntax::{child, has_token, is_arg_keys_call, tokens, ungrouped};
 use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -869,6 +869,18 @@ impl<'a> Typer<'a> {
     /// `in` reject; a nullable list, set, or dictionary there is read".
     pub(super) fn for_loop(&mut self, node: &SyntaxNode) -> Stmt {
         let at = self.at(node);
+        let Some(sequence) = node
+            .children()
+            .find(|part| part.kind() != SyntaxKind::Block)
+        else {
+            return self.unread(node);
+        };
+        // GEN-7, GEN-17: a loop over the keys of a pack has one pass per
+        // key, and only in the instance that supplies the pack.
+        let iterable = ungrouped(sequence.clone());
+        if is_arg_keys_call(&iterable) {
+            return self.pack_key_loop(node, &iterable);
+        }
         // The pattern's names: the identifiers directly inside the
         // statement, but the `in` that ends them (LEX-10).
         let mut names: Vec<SyntaxToken> = tokens(node)
@@ -877,12 +889,6 @@ impl<'a> Typer<'a> {
         if names.last().is_some_and(|token| token.text() == "in") {
             names.pop();
         }
-        let Some(sequence) = node
-            .children()
-            .find(|part| part.kind() != SyntaxKind::Block)
-        else {
-            return self.unread(node);
-        };
         let sequence = self.loop_iterable(&sequence);
         if !self.graph
             && matches!(names.len(), 1 | 2)
@@ -968,6 +974,85 @@ impl<'a> Typer<'a> {
             body,
             at,
         }
+    }
+
+    /// GEN-7, GEN-17: `for key in arg_keys(Ps)` composes its body once
+    /// per key of the type pack, in the order the pack declares them.
+    /// The passes exist only where the pack is known, in an instance;
+    /// elsewhere the loop is left for each instance to unroll. In a
+    /// pass the key reads as its constant, a name as a `str` and a
+    /// position as an `i64`, and a constant branch selects (CTRL-16).
+    fn pack_key_loop(&mut self, node: &SyntaxNode, iterable: &SyntaxNode) -> Stmt {
+        let at = self.at(node);
+        // The pattern's names: the identifiers directly inside the
+        // statement, but the `in` that ends them (LEX-10).
+        let mut names: Vec<SyntaxToken> = tokens(node)
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+            .collect();
+        if names.last().is_some_and(|token| token.text() == "in") {
+            names.pop();
+        }
+        let [name] = names.as_slice() else {
+            self.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                at,
+                "`arg_keys` gives one iteration binding".to_string(),
+                self.loop_rule(),
+            ));
+            return self.unread(node);
+        };
+        // GEN-17: `arg_keys` takes a single type pack name. The resolver
+        // looked the name up rather than the form itself.
+        let Some((_, pack)) =
+            super::requirements::pack_view(iterable.clone()).filter(|(view, _)| {
+                view.text() == "arg_keys"
+                    && iterable.children().count() == 2
+                    && child(iterable, SyntaxKind::ArgList)
+                        .and_then(|list| list.children().next())
+                        .is_some_and(|argument| !has_token(&argument, SyntaxKind::Colon))
+            })
+        else {
+            self.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                self.at(iterable),
+                "`arg_keys` takes a single type pack name".to_string(),
+                "GEN-17",
+            ));
+            return self.unread(node);
+        };
+        if !self.check_key_pack(&pack) {
+            return self.unread(node);
+        }
+        // GEN-7: the passes exist only where the pack is known.
+        let Some(pack) = self.iterable_pack(iterable) else {
+            return Stmt::Expr(Expr {
+                kind: ExprKind::DeferredPackKeyLoop,
+                ty: Type::Unknown,
+                at,
+                category: ValueCategory::Unsettled,
+            });
+        };
+        let name_at = Location::new(self.file, name.span());
+        let mut passes = Vec::new();
+        for key in pack.keys.iter().cloned() {
+            let Some(argument) = super::forwarded_packs::pack_key_argument(&key) else {
+                continue;
+            };
+            // Each pass binds the key as its constant and composes the
+            // body, as a computed spread's pass reads its entry (FN-19).
+            let before = self.bound.len();
+            self.bound.push((name_at, argument));
+            self.pack_passes.push((name.text().to_string(), key));
+            passes.push(pass_block(
+                self.loop_body(child(node, SyntaxKind::Block).as_ref()),
+                at,
+            ));
+            self.pack_passes.pop();
+            self.bound.truncate(before);
+        }
+        pass_block(passes, at)
     }
 
     /// CTRL-12/15: visit the nominal layout, which has the parents'
@@ -1058,10 +1143,10 @@ impl<'a> Typer<'a> {
             // TYPE-18: the next pass reads the same syntax with a
             // different field binding. Keep only the enclosing queries.
             self.restore_type_queries(type_queries);
-            statements.push(field_loop_block(pass, at));
+            statements.push(pass_block(pass, at));
         }
         self.resolved_written = outer_written;
-        field_loop_block(statements, at)
+        pass_block(statements, at)
     }
 
     /// CTRL-16: a constant branch in a struct pass is checked only where
@@ -1548,7 +1633,7 @@ impl<'a> Typer<'a> {
     }
 }
 
-fn field_loop_block(statements: Vec<Stmt>, at: Location) -> Stmt {
+fn pass_block(statements: Vec<Stmt>, at: Location) -> Stmt {
     Stmt::Expr(Expr {
         kind: ExprKind::Block {
             statements,

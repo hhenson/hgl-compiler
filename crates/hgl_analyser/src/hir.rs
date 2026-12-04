@@ -663,6 +663,10 @@ pub enum ExprKind {
     /// An indexed pack read awaiting the concrete entries and key of an
     /// instance. The source expression is read again there (FN-19).
     DeferredPackRead,
+    /// A loop over `arg_keys(Ps)` whose passes exist only in the
+    /// instance that supplies the pack's keys (GEN-7, GEN-17). Each
+    /// instance rereads the body and unrolls one pass per key.
+    DeferredPackKeyLoop,
     /// A membership test or branch awaiting its instance's pack keys (CTRL-16).
     DeferredPackCondition,
     /// An immutable graph binding read where a null test proved its
@@ -1914,6 +1918,7 @@ impl Expr {
             | ExprKind::Local(_)
             | ExprKind::PackEntry { .. }
             | ExprKind::DeferredPackRead
+            | ExprKind::DeferredPackKeyLoop
             | ExprKind::DeferredPackCondition
             | ExprKind::BoundChild(_)
             | ExprKind::DeferredPresent(_)
@@ -2087,6 +2092,7 @@ impl Expr {
             | ExprKind::Local(_)
             | ExprKind::PackEntry { .. }
             | ExprKind::DeferredPackRead
+            | ExprKind::DeferredPackKeyLoop
             | ExprKind::DeferredPackCondition
             | ExprKind::BoundChild(_)
             | ExprKind::DeferredPresent(_)

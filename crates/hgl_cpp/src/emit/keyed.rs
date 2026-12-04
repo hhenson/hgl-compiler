@@ -140,6 +140,7 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
         | ExprKind::Local(_)
         | ExprKind::PackEntry { .. }
         | ExprKind::DeferredPackRead
+        | ExprKind::DeferredPackKeyLoop
         | ExprKind::DeferredPackCondition
         | ExprKind::BoundChild(_)
         | ExprKind::DeferredPresent(_)
