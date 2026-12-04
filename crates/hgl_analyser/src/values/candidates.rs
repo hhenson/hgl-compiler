@@ -299,8 +299,7 @@ impl<'a> Typer<'a> {
                             group.for_candidate(&trial.candidate),
                             &trial.given,
                             reflected.as_ref().unwrap_or(wanted),
-                            widening,
-                            form,
+                            (widening, form, options.requirement_probe),
                         );
                         if let Some(request) = &trial.request {
                             for chosen in next.known.iter_mut().map(|(_, chosen)| chosen) {
@@ -312,7 +311,13 @@ impl<'a> Typer<'a> {
                     }
                     admitted
                 } else {
-                    self.admitted_as(operator, group, given, wanted, widening, form)
+                    self.admitted_as(
+                        operator,
+                        group,
+                        given,
+                        wanted,
+                        (widening, form, options.requirement_probe),
+                    )
                 };
                 fits |= admitted.fits;
                 if has_checked_children || has_results && form != ArgumentForms::Whole {
@@ -526,11 +531,16 @@ impl<'a> Typer<'a> {
         group: CandidateGroup<'_, 'a>,
         given: &[Given],
         wanted: &Wanted,
-        widening: bool,
-        forms: ArgumentForms,
+        (widening, forms, requirement_probe): (bool, ArgumentForms, bool),
     ) -> Admissions<'a> {
-        let mut admitted =
-            self.admitted_result_form(operator, group, given, wanted, (widening, forms), None);
+        let mut admitted = self.admitted_result_form(
+            operator,
+            group,
+            given,
+            wanted,
+            (widening, forms, requirement_probe),
+            None,
+        );
         // GEN-5, GEN-6: a complete fallible place may also receive a candidate
         // that guarantees its success. Infer each reading independently: the
         // same generic implementation may give a whole result in one instance
@@ -550,7 +560,7 @@ impl<'a> Typer<'a> {
                 group,
                 given,
                 &payload,
-                (widening, forms),
+                (widening, forms, requirement_probe),
                 Some(result),
             ));
         }
@@ -559,13 +569,15 @@ impl<'a> Typer<'a> {
 
     /// Try one requested output form. For a guaranteed success, check the
     /// public contract with the candidate's inferred input and result types.
+    /// A requirement probe takes the requested result as written: no
+    /// candidate's implicit result or nullable read admits it (GEN-16).
     fn admitted_result_form(
         &mut self,
         operator: OperatorRef,
         group: CandidateGroup<'_, 'a>,
         given: &[Given],
         wanted: &Wanted,
-        (widening, forms): (bool, ArgumentForms),
+        (widening, forms, requirement_probe): (bool, ArgumentForms, bool),
         success: Option<&Type>,
     ) -> Admissions<'a> {
         let program = self.program;
@@ -906,8 +918,7 @@ impl<'a> Typer<'a> {
                     (operator_declaration, public),
                     ((module, declaration), &generics, &type_packs),
                     (given, &bound, wanted),
-                    widening,
-                    converting,
+                    (widening, converting, requirement_probe),
                 );
                 admitted.fits |= !matches!(admits, Admits::Misfit | Admits::No);
                 if !matches!(admits, Admits::Yes | Admits::Unknown) {
@@ -1982,7 +1993,9 @@ impl<'a> Typer<'a> {
     /// True when the candidate `signature`, of an operator whose public
     /// signature is `public`, admits a call that gives it `given` and of
     /// which `wanted` is expected (GEN-5). With `widening`, an integer
-    /// literal is admitted where an `f64` is taken (EXPR-5).
+    /// literal is admitted where an `f64` is taken (EXPR-5). A
+    /// requirement probe takes the requested result as written, so no
+    /// candidate's implicit result or nullable read admits it (GEN-16).
     fn admits_call(
         &mut self,
         (candidate, signature): (&Declaration, &Signature),
@@ -1993,15 +2006,18 @@ impl<'a> Typer<'a> {
             &[hir::TypePackArgument],
         ),
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
-        widening: bool,
-        converting: bool,
+        (widening, converting, requirement_probe): (bool, bool, bool),
     ) -> Admits {
         if core_dictionary_fallback(self.program, module, candidate, signature)
             && !exact_dictionary_fallback(signature, given, bound)
         {
             return Admits::Misfit;
         }
-        let result_fits = self.candidate_result_admits(wanted.place, signature.result.as_ref());
+        let result_fits = self.candidate_result_admits(
+            wanted.place,
+            signature.result.as_ref(),
+            requirement_probe,
+        );
         // The operator's own requirement of its result.
         let among = match (&wanted.among, &signature.result) {
             (Some(among), Some(result)) => among.contains(result),
@@ -2325,14 +2341,25 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-5: compare the known parts of the requested output. A place
-    /// may take the output's payload (ERR-12, ERR-15).
-    fn candidate_result_admits(&self, expected: Option<&Type>, result: Option<&Type>) -> bool {
+    /// may take the output's payload (ERR-12, ERR-15). A requirement
+    /// probe takes the requested result as written: a candidate that
+    /// gives a `result<R, error>` or an `R?` does not answer an arrow
+    /// of the payload, because a required call cannot materialize the
+    /// implicit read in an instance (GEN-16).
+    fn candidate_result_admits(
+        &self,
+        expected: Option<&Type>,
+        result: Option<&Type>,
+        requirement_probe: bool,
+    ) -> bool {
         match (expected, result) {
             (Some(expected), Some(result)) => {
                 self.admits(expected, result)
-                    || matches!(result, Type::Nullable(_)) && self.taken(expected, result).is_some()
-                    || matches!(result, Type::Result { error, .. } if **error == Type::Error)
-                        && self.taken(expected, result).is_some()
+                    || !requirement_probe
+                        && (matches!(result, Type::Nullable(_))
+                            && self.taken(expected, result).is_some()
+                            || matches!(result, Type::Result { error, .. } if **error == Type::Error)
+                                && self.taken(expected, result).is_some())
             }
             (Some(_), None) => false,
             (None, _) => true,
@@ -2607,7 +2634,7 @@ impl<'a> Typer<'a> {
             if !self.take_back(mark, false) {
                 let partial = in_instance(signature, &map);
                 let value_candidate = candidate.kind.role() == Some(Role::Value);
-                if !self.candidate_result_admits(wanted.place, partial.result.as_ref())
+                if !self.candidate_result_admits(wanted.place, partial.result.as_ref(), false)
                     || !checking.iter().zip(bound).all(|(other, &slot)| {
                         other.by_function
                             || parameter_type(&partial, &type_packs, slot).is_none_or(|ty| {

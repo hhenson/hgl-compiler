@@ -4011,6 +4011,42 @@ fn an_insufficient_reflected_membership_rejects_at_the_declaration() {
     );
 }
 
+/// GEN-16 and ERR-15: a requirement's result arrow is taken as written,
+/// so a call whose requirement a candidate meets only by an implicit
+/// result or nullable read rejects at the call (`requires.unmet`),
+/// instead of emitting an instance with no read (hgl_spec#306).
+#[test]
+fn a_requirement_s_result_arrow_is_taken_as_written() {
+    let root = scratch("requirement-result-arrow");
+    let file = write(
+        &root,
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "operator parse<R, T>(value: T) -> R\n",
+            "impl const fn parse(value: str) -> result<i64, error> => convert<i64>(value)\n",
+            "operator find<R, T>(value: T) -> R\n",
+            "impl const fn find(value: str) -> i64? => null\n",
+            "const fn via_parse<T>(x: T) -> i64 requires parse(T) -> i64 => parse<i64>(x)\n",
+            "const fn via_find<T>(x: T) -> i64 requires find(T) -> i64 => find<i64>(x)\n",
+            "const fn calls() {\n",
+            "    let a = via_parse(\"7\")\n",
+            "    let b = via_find(\"x\")\n",
+            "}\n",
+        ),
+    );
+    let checked = hgl_in(&["check", &file], &[], &[]);
+    let stderr = text(&checked.stderr);
+    assert_eq!(checked.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.matches("error[constraint/requires.unmet]").count() == 2
+            && stderr.contains("the `requires` of `via_parse` does not hold for this call")
+            && stderr.contains("the `requires` of `via_find` does not hold for this call")
+            && stderr.matches("error[").count() == 2,
+        "{stderr}"
+    );
+}
+
 /// FN-19 and GEN-17: a computed spread emits its selected entries.
 /// A function inside an entry can capture its iteration key (FN-14).
 #[test]
