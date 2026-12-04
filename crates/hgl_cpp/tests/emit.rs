@@ -2302,6 +2302,53 @@ test lifted_scalar { assert eval lifted_value(x: [null, 5, 2]) == [true, true, f
     }
 }
 
+/// TYPE-14, TYPE-15 and OPS-2: `==` and `!=` of two connections of one
+/// nullable type, written in a graph, are the lifted `eq_<T>` and `ne_<T>`
+/// (FN-6): `::hglrt::CompareNullable` compares them whole on each
+/// publication of either, and nothing is raised. The test that reaches
+/// them is run.
+#[test]
+fn two_nullable_connections_compare_whole_in_a_graph() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "fn same(a: i64?, b: i64?) -> bool => a == b\n",
+                "fn other(a: i64?, b: i64?) -> bool => a != b\n",
+                "\n",
+                "test nullable_is_whole {\n",
+                "    assert eval same(a: [1, null, null], b: [1, _, null]) == [true, false, true]\n",
+                "    assert eval other(a: [1, null, null], b: [1, _, null]) == [false, true, false]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("nullable_is_whole"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let schema = "::hgraph::TS<::hgraph::Optional<::hgraph::Int>>";
+    assert!(
+        unit.contains(&format!(
+            "::hgraph::wire<::hglrt::CompareNullable<{schema}, true>>(wiring_, a, b)"
+        )),
+        "{unit}"
+    );
+    assert!(
+        unit.contains(&format!(
+            "::hgraph::wire<::hglrt::CompareNullable<{schema}, false>>(wiring_, a, b)"
+        )),
+        "{unit}"
+    );
+}
+
 /// TYPE-14: a connection of T is one of `T?` where one is taken, through
 /// hgraph's own widening of its port (`Port::as`): given to a node's input,
 /// returned as a graph's result, and given to a `ref` parameter of `T?`,

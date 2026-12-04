@@ -1,0 +1,16 @@
+module demo.graph_nullable_equality
+
+# TYPE-14, TYPE-15 and OPS-2: `==` and `!=` of two connections of one
+# nullable type compare them whole, the lifted `eq_<T>` and `ne_<T>`.
+fn same(a: i64?, b: i64?) -> bool => a == b
+fn other(a: i64?, b: i64?) -> bool => a != b
+
+test nullable_is_whole {
+    assert eval same(a: [1, null, null], b: [1, _, null]) == [true, false, true]
+    assert eval other(a: [1, null, null], b: [1, _, null]) == [false, true, false]
+}
+
+test a_silent_cycle_reads_null {
+    assert eval same(a: [_, 1, null], b: [1, _, _]) == [false, true, false]
+    assert eval other(a: [_, 1, null], b: [1, _, _]) == [true, false, true]
+}

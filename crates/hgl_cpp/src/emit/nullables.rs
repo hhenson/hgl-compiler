@@ -10,6 +10,7 @@
 //! | A read of it where a test against null has proved it is not null (ERR-12) | `::hglrt::nullable_payload(view)`, the T |
 //! | `value == null`, `value != null` of it (ERR-12) | whether that read holds nothing, or something |
 //! | A scalar connection compared with null in a graph (TYPE-14, TYPE-15) | `::hglrt::CompareNull` publishes a Boolean on each input publication |
+//! | `==`, `!=` of two connections of one nullable type in a graph (OPS-2, TYPE-14, TYPE-15) | `::hglrt::CompareNullable` compares them whole on each publication of either, the lifted `eq_<T>` and `ne_<T>` (FN-6) |
 //! | A connection refined to its payload in a graph (ERR-12) | `::hglrt::ProjectNullablePayload` reads the optional port and publishes its present value |
 //! | `return value`, `out = value` (TIME-7) | `::hglrt::publish_nullable(view, value);`: "`return null` for an `i64?` result a null, as `return delta<i64?>()` does" |
 //! | `delta_value(view)` (END-3, ERR-14) | `::hglrt::fn_delta_value(view)`, the optional that is `delta<T?>`, or `fn_delta_value_checked` where its place takes a `result` |
@@ -106,18 +107,50 @@ impl Family for Nullables {
                 ));
             }
         }
-        let (tested, equal) = null_test(value)?;
-        let Type::Nullable(inner) = &tested.ty else {
+        if let Some((tested, equal)) = null_test(value) {
+            let Type::Nullable(inner) = &tested.ty else {
+                return None;
+            };
+            if !tested.is_connection() || !matches!(inner.as_ref(), Type::Scalar(_)) {
+                return None;
+            }
+            let schema = self.schema(emitter, &tested.ty)?;
+            let input = emitter.wiring_form(scope, tested);
+            scope.acted = true;
+            return Some(format!(
+                "::hgraph::wire<::{}::CompareNull<{schema}, {equal}>>({WIRING}, {input})",
+                runtime::NAMESPACE,
+            ));
+        }
+        // OPS-2, TYPE-14 and TYPE-15: `==` and `!=` of two connections
+        // of one nullable type compares them whole, the lifted `eq_<T>`
+        // and `ne_<T>` (FN-6): equal where both hold nothing or both
+        // hold equal values.
+        let ExprKind::Binary {
+            operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
+            left,
+            right,
+        } = &value.kind
+        else {
             return None;
         };
-        if !tested.is_connection() || !matches!(inner.as_ref(), Type::Scalar(_)) {
+        let Type::Nullable(inner) = &left.ty else {
+            return None;
+        };
+        if left.ty != right.ty
+            || !left.is_connection()
+            || !right.is_connection()
+            || !matches!(inner.as_ref(), Type::Scalar(_))
+        {
             return None;
         }
-        let schema = self.schema(emitter, &tested.ty)?;
-        let input = emitter.wiring_form(scope, tested);
+        let schema = self.schema(emitter, &left.ty)?;
+        let equal = *operator == BinaryOperator::Equal;
+        let left = emitter.wiring_form(scope, left);
+        let right = emitter.wiring_form(scope, right);
         scope.acted = true;
         Some(format!(
-            "::hgraph::wire<::{}::CompareNull<{schema}, {equal}>>({WIRING}, {input})",
+            "::hgraph::wire<::{}::CompareNullable<{schema}, {equal}>>({WIRING}, {left}, {right})",
             runtime::NAMESPACE,
         ))
     }
