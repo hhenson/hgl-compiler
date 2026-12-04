@@ -51,6 +51,21 @@ const PENDING: &[Pending] = &[
         opening: "struct Money { pence: i64 }",
         reason: "ASG-1, ASG-2: a configured compound operator, `//={zero: .fail}` (#1051)",
     },
+    Pending {
+        file: "hgl_spec/spec/language/expressions-and-bindings.md",
+        opening: "const fn tally(words: list<str>, step: i64) -> str {",
+        reason: "EXPR-18: a configured compound operator, `//={zero: .fail}` (#1051)",
+    },
+    Pending {
+        file: "hgl_spec/spec/language/expressions-and-bindings.md",
+        opening: "enum Mode { fast, exact }",
+        reason: "EXPR-18: a configured compound operator, `+={mode: .fast}` (#1051)",
+    },
+    Pending {
+        file: "hgl_spec/spec/language/generics-and-operators.md",
+        opening: "operator bump<T>(var value: T, by: T)             # every candidate marks `value`",
+        reason: "GEN-16: `var` in a requirement's argument (#1052)",
+    },
 ];
 
 #[test]

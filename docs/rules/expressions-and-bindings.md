@@ -264,3 +264,9 @@ transpiler: partial
 - Temporal conditionals and switches in an entry capture that pass's range binding or list child.
 - Cold constant initializers and field defaults keep their comprehension bindings. The target visits the source's extent and checks the count before constructing a fixed result.
 - The pinned hgraph SDK requires a positive extent for a fixed temporal list.
+
+## EXPR-18
+
+analyser: unscheduled
+
+- Added with the spec pin raised for the GEN-16 negation cycle (#1131); not yet assessed against this stage.
