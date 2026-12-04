@@ -27,6 +27,8 @@ mod result_only;
 mod string_append;
 #[path = "cpp/type_values.rs"]
 mod type_values;
+#[path = "cpp/var_places.rs"]
+mod var_places;
 
 use std::fs;
 use std::path::Path;

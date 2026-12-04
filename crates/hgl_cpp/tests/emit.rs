@@ -3247,10 +3247,11 @@ fn names_a_platform_may_take_are_kept_and_undefined() {
     );
 }
 
-/// TYPE-4: a `list<bool>` is a `std::vector<bool>`, which holds bits: an
-/// element given to a `var` parameter, a `bool&`, is reported.
+/// FN-15, TYPE-4: an element of a `list<bool>` (`std::vector<bool>`, whose
+/// element is a bit proxy) given to a `var` parameter is staged in a local
+/// `bool`, passed by reference, and written back on normal return and failure.
 #[test]
-fn a_bit_given_to_a_var_parameter_is_reported() {
+fn a_bit_given_to_a_var_parameter_copies_in_and_out() {
     let emitted = emit(&[(
         "m.hgl",
         concat!(
@@ -3265,11 +3266,58 @@ fn a_bit_given_to_a_var_parameter_is_reported() {
             "}\n",
         ),
     )]);
-    assert_eq!(
-        emitted.reported,
-        [
-            "m.hgl:7:14 the cpp target does not write an element of a `list<bool>` given to a `var` parameter yet"
-        ]
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("const ::hgraph::Int index_00_ = 1;")
+            && unit.contains("::hgraph::Bool argument_01_ = ::hglrt::item(flags, index_00_);")
+            && unit.contains("::hglrt::item(flags, index_00_) = ::std::move(argument_01_);")
+            && unit.contains("try { ::hgl::m::m_::set_flag(argument_01_); } catch (...)"),
+        "{unit}"
+    );
+}
+
+/// FN-15: two `var` parameters bound to the same place run on distinct local
+/// copies and write each place back in parameter order, even when named
+/// arguments are written in reverse order.
+#[test]
+fn shared_var_places_write_back_in_parameter_order() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn both(var a: i64, var b: i64) {\n",
+            "    b = 22\n",
+            "    a = 11\n",
+            "}\n",
+            "const fn changed() -> i64 {\n",
+            "    var x = 0\n",
+            "    both(b: x, a: x)\n",
+            "    return x\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    // Named arguments evaluate in written order (`b` -> argument_00_, `a` -> argument_01_),
+    // pass in parameter order `(argument_01_, argument_00_)`, and write back in parameter order.
+    assert!(
+        unit.contains("::hgraph::Int argument_00_ = x; ::hgraph::Int argument_01_ = x;")
+            && unit.contains("x = ::std::move(argument_01_); x = ::std::move(argument_00_);")
+            && unit.contains("try { ::hgl::m::m_::both(argument_01_, argument_00_); } catch (...)"),
+        "{unit}"
     );
 }
 

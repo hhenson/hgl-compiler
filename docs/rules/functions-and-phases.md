@@ -206,7 +206,9 @@ transpiler: partial
 
 - Passes `var` places by mutable reference and holds ordinary arguments independently of
   changes a call makes. Holds indexes before resolving a place at the call.
-- Left: C++ declines a call that assigns a place inside an expression (#774), a dictionary-entry argument or an abstract mutable field (#943), and calls that give one place to two `var` parameters or give a boolean list element to one (#1005).
+- Stages shared-root `var` arguments and unsized `list<bool>` elements through mutable
+  local copies, writing each place back in parameter order on normal return and failure.
+- Left: C++ declines a call that assigns a place inside an expression (#774), and a dictionary-entry argument or an abstract mutable field (#943).
 
 ## FN-16
 
