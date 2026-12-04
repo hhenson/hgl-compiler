@@ -1858,7 +1858,9 @@ impl<'a> Typer<'a> {
                     .and_then(|argument| typer.law_value(law, &argument.value))
             },
         );
-        self.generic_values(name, callee, generics, (&values, &defaulted), &mut found);
+        self.generic_values(name, callee, generics, (&values, &[]), &mut found);
+        self.generic_value_equalities(callee, generics, &mut found);
+        self.generic_values(name, callee, generics, (&[], &defaulted), &mut found);
 
         if !faulty && self.diagnostics.len() == reported && !unknown {
             let resolved_map: Vec<(Location, &Argument)> = generics

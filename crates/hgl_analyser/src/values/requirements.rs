@@ -230,6 +230,85 @@ impl<'a> Typer<'a> {
         bound
     }
 
+    /// Bind unresolved generic value arguments from the callee's positive
+    /// conjunctive equalities, revisiting them until no more can be resolved.
+    pub(super) fn generic_value_equalities(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        found: &mut [Option<Argument>],
+    ) {
+        let Some(condition) = child(&declaration.syntax, SyntaxKind::RequiresClause)
+            .and_then(|clause| clause.children().next())
+        else {
+            return;
+        };
+        let mut conjuncts = Vec::new();
+        super::quantifiers::positive(&condition, &mut conjuncts);
+        let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
+        for _ in 0..=generics.len() {
+            let before = found.iter().filter(|argument| argument.is_some()).count();
+            for relation in &conjuncts {
+                if !has_token(relation, SyntaxKind::EqEq) {
+                    continue;
+                }
+                let operands: Vec<_> = relation.children().collect();
+                let [left, right] = operands.as_slice() else {
+                    continue;
+                };
+                let parameter = |operand: &SyntaxNode| {
+                    (operand.kind() == SyntaxKind::NamedType)
+                        .then(|| operand.text().to_string().trim().to_string())
+                        .and_then(|name| {
+                            generics.iter().enumerate().find(|(_, generic)| {
+                                generic.name == name
+                                    && matches!(generic.kind, GenericKind::Value(_))
+                            })
+                        })
+                };
+                let (index, constant) = match (parameter(left), parameter(right)) {
+                    (Some((index, _)), None) if found[index].is_none() => (index, right),
+                    (None, Some((index, _))) if found[index].is_none() => (index, left),
+                    (Some((left_index, _)), Some((right_index, _))) => {
+                        match (found[left_index].is_none(), found[right_index].is_none()) {
+                            (true, false) => (left_index, right),
+                            (false, true) => (right_index, left),
+                            _ => continue,
+                        }
+                    }
+                    _ => continue,
+                };
+                let GenericKind::Value(ty) = &generics[index].kind else {
+                    continue;
+                };
+                let resolved: Vec<Argument> = found
+                    .iter()
+                    .map(|argument| argument.clone().unwrap_or(Argument::Type(Type::Unknown)))
+                    .collect();
+                let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
+                let expected = substitute_within(ty, &map);
+                let Ok(value) = self.read_instance_default(
+                    declaration.at.file,
+                    constant,
+                    &expected,
+                    (generics, &resolved),
+                ) else {
+                    continue;
+                };
+                if !crate::constant::worked_out(&value) || value.names_one_of(&own) {
+                    continue;
+                }
+                found[index] = Some(Argument::Constant(Constant {
+                    text: constant.text().to_string().trim().to_string(),
+                    value,
+                }));
+            }
+            if found.iter().filter(|argument| argument.is_some()).count() == before {
+                break;
+            }
+        }
+    }
+
     /// SOURCE-2 and GEN-7: the known type bound on a yield time's
     /// parameter, where its declaration states a finite set of types.
     pub(super) fn yield_time_types(&self, parameter: Location) -> Option<Vec<Type>> {

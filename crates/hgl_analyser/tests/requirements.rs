@@ -2401,6 +2401,38 @@ fn a_graph_answers_a_temporal_candidates_requirement() {
     }
 }
 
+/// GEN-2 and GEN-3: a positive conjunctive equality supplies an otherwise
+/// unresolved generic value at a call. Conjuncts are revisited so a known
+/// value can pass through another generic. Explicit arguments still decide
+/// first, and negation or disjunction only tests an already-resolved value.
+#[test]
+fn a_positive_value_equality_binds_a_calls_generic() {
+    let checked = module(concat!(
+        "const fn pinned<const N: i64>() -> bool requires N == 3 => true\n",
+        "const fn chained<const N: i64, const M: i64>() -> bool requires N == M && M == 3 => true\n",
+        "const fn negated<const N: i64>() -> bool requires !(N == 3) => true\n",
+        "const fn either<const N: i64>() -> bool requires N == 3 || N == 4 => true\n",
+        "test inferred {\n",
+        "    assert pinned()\n",
+        "    assert chained()\n",
+        "}\n",
+        "test explicit { assert pinned<3>() }\n",
+        "test rejected { assert pinned<4>() }\n",
+        "test not_negated { assert negated() }\n",
+        "test not_either { assert either() }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:24 constraint/requires.unmet GEN-3",
+            "m.hgl:12:27 type/generic.unresolved GEN-8",
+            "m.hgl:13:26 type/generic.unresolved GEN-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-3: "A call of a function whose `requires` does not hold with
 /// the generic arguments the call resolves is rejected". The condition
 /// is a membership of a type, a comparison of a generic value
