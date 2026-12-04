@@ -534,21 +534,8 @@ impl Type {
             // for a nullable V, `delta<atomic<V>>`, the optional of the
             // row for `atomic<W?>` (`delta<V>` for a scalar V, by TYPE-9),
             // so that a null that arrives is told from no change (TYPE-11)".
-            Type::RollingWindow {
-                value,
-                maximum,
-                minimum,
-            } => match *value {
-                nullable @ Type::Nullable(_) => Type::delta(Type::atomic(nullable)),
-                value @ (Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown) => {
-                    Type::Delta(Box::new(Type::RollingWindow {
-                        value: Box::new(value),
-                        maximum,
-                        minimum,
-                    }))
-                }
-                value => value,
-            },
+            // For every V (concrete or generic), that is `delta<atomic<V>>`.
+            Type::RollingWindow { value, .. } => Type::delta(Type::atomic(*value)),
             // "each position's delta, null where it did not change".
             Type::Tuple(elements) => Type::Tuple(
                 elements

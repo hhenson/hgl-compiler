@@ -942,9 +942,10 @@ impl<'a> Typer<'a> {
             let value = self.expression(node, Some(arriving));
             // TIME-7: "One of a nullable V takes its delta as well,
             // `delta<f64?>(value: 1.0)` or `delta<f64?>()`, as the arrival
-            // it holds".
+            // it holds"; a generic `rolling_window<T, ...>` takes its
+            // symbolic `delta<atomic<T>>` as well until `T` is known.
             let delta = Type::delta(result.clone());
-            if matches!(**arriving, Type::Nullable(_))
+            if delta != **arriving
                 && !self.admits(arriving, &value.ty)
                 && self.admits(&delta, &value.ty)
             {
