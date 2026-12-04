@@ -492,22 +492,109 @@ fn graph(value: i64) -> i64 {
     assert_eq!(checked.summary(), Vec::<String>::new());
 }
 
-/// GEN-13 and TYPE-18: requires reflection retains its existing source
-/// diagnostic; the independent body query remains a Type value.
+/// GEN-13: "`type(N) in {i64, f64}` constrains the ordinary type of a value
+/// parameter N", and that is all the signature says of a plain `N`: it is
+/// a value. The same query in the body is a `Type`.
 #[test]
-fn a_requires_type_reflection_keeps_its_existing_diagnostic() {
+fn a_type_query_in_a_requirement_constrains_a_value_parameter() {
     let checked = check(&[(
         "m.hgl",
         r#"
 module m
+const fn only_int<N>() -> bool requires type(N) in {i64} => true
+const fn numeric<N>() -> bool requires type(N) in {i64, f64} => true
+const fn explicit<const N: i64>() -> bool requires type(N) in {i64} => true
+const fn same<N>() -> bool requires type(N) == i64 => true
 const fn reflected<const N: i64>() -> Type
     requires type(N) in {i64, f64} => type(N)
-test query { assert reflected<1>() == type(1) }
+const fn doubled<N>() -> i64 requires type(N) in {i64} => N + N
+struct Tagged<N> requires type(N) in {i64} { x: i64 }
+test good {
+    assert only_int<7>()
+    assert numeric<7>()
+    assert numeric<7.5>()
+    assert explicit<7>()
+    assert same<7>()
+    assert reflected<1>() == type(1)
+    assert doubled<4>() == 8
+    let t = Tagged<3>(x: 1)
+    assert t.x == 1
+}
 "#,
     )]);
-    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
-    assert_eq!(checked.findings[0].code, "name/name.unknown");
-    assert!(checked.findings[0].message.contains("`type`"));
+    assert_eq!(checked.summary(), Vec::<String>::new());
+}
+
+/// GEN-13: the ordinary type of the value a call gives `N` is held to the
+/// set, whichever way the kind was written.
+#[test]
+fn a_value_of_another_type_does_not_meet_a_type_query() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"
+module m
+const fn only_int<N>() -> bool requires type(N) in {i64} => true
+const fn fixed<const N: i64>() -> bool requires type(N) in {f64} => true
+const fn numeric<N>() -> bool requires type(N) in {i64, f64} => true
+test bad {
+    assert only_int<7.5>()
+    assert only_int<"s">()
+    assert fixed<7>()
+    assert numeric<true>()
+}
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:12 constraint/requires.unmet GEN-3",
+            "m.hgl:8:12 constraint/requires.unmet GEN-3",
+            "m.hgl:9:12 constraint/requires.unmet GEN-3",
+            "m.hgl:10:12 constraint/requires.unmet GEN-3",
+        ]
+    );
+}
+
+/// GEN-13: "Constraining N's type does not resolve N's value": a call
+/// that gives `N` no value rejects, however `N`'s kind was written.
+#[test]
+fn a_type_query_does_not_give_the_value_parameter_a_value() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"
+module m
+const fn plain<N>() -> bool requires type(N) in {i64} => true
+const fn explicit<const N: i64>() -> bool requires type(N) in {i64} => true
+test bad {
+    assert plain()
+    assert explicit()
+}
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:12 type/generic.unresolved GEN-8",
+            "m.hgl:7:12 type/generic.unresolved GEN-8",
+        ]
+    );
+}
+
+/// GEN-13: "Reject conflicting kinds": a type parameter has no ordinary
+/// type to constrain.
+#[test]
+fn a_type_query_of_a_type_parameter_conflicts() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"
+module m
+const fn f<T>(x: T) -> bool requires type(T) in {i64} => true
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:43 type/generic.kind_conflict GEN-13"]
+    );
 }
 
 /// TYPE-18 and FN-3: unevaluated operands keep their enclosing call role.

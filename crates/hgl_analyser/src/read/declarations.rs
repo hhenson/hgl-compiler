@@ -741,6 +741,25 @@ impl Reader<'_> {
                 self.outermost(&left);
             }
         }
+        // GEN-13: "`type(N) in {i64, f64}` constrains the ordinary type
+        // of a value parameter N": `N` is a value, whatever else the
+        // signature says of it.
+        for query in clause
+            .descendants()
+            .filter(|node| node.kind() == SyntaxKind::TypeOfExpr)
+        {
+            if let Some(subject) = query.children().next()
+                && subject.kind() == SyntaxKind::NameExpr
+                && let Some(name) = name_token(&subject)
+                && let Some(Binding::Local {
+                    at,
+                    kind: LocalKind::GenericParameter,
+                }) = self.bindings.get(&(self.file, name.span().start)).copied()
+            {
+                let used = self.at(name.span());
+                self.note_value(*at, used);
+            }
+        }
         self.in_signature = before;
         let named: Vec<Location> = self.named_generics(&clause).collect();
         for declared in named {
