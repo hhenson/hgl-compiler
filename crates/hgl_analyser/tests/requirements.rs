@@ -2475,13 +2475,58 @@ fn positive_value_equalities_recompute_dependent_defaults() {
     let checked = module(concat!(
         "const fn dependent<const N: i64, const M: i64 = N>() -> i64 requires N == 3 => M\n",
         "const fn sized_dependent<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M\n",
+        "const fn dependent_chain<const N: i64, const K: i64, const M: i64 = N>() -> i64 requires K == M && N == 3 => K\n",
         "test dependent { assert dependent() == 3 }\n",
         "test sized { assert sized_dependent([1, 2, 3]) == 3 }\n",
-        "test rejected { assert sized_dependent([1, 2]) == 2 }\n",
+        "test chained { assert dependent_chain() == 3 }\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2 and TYPE-10: a dependent default uses the equality-resolved size
+/// when the argument is checked.
+#[test]
+fn equality_resolved_dependent_list_rejects_a_short_input() {
+    let checked = module(concat!(
+        "const fn sized<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M\n",
+        "test rejected { assert sized([1, 2]) == 2 }\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:40 type/type.mismatch TYPE-10"],
+        ["m.hgl:3:30 type/type.mismatch TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2 and TYPE-10: a dependent default follows an equality chain before
+/// the argument is checked.
+#[test]
+fn equality_chained_dependent_list_checks_the_final_size() {
+    let checked = module(concat!(
+        "const fn chained<const N: i64 = 2, const K: i64, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == K && K == 3 => M\n",
+        "test accepted { assert chained([1, 2, 3]) == 3 }\n",
+        "test rejected { assert chained([1, 2]) == 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:32 type/type.mismatch TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2 and TYPE-10: an argument already checked against N does not allow a
+/// sibling argument to retain the provisional dependent default for M.
+#[test]
+fn equality_resolved_dependent_pair_rejects_a_short_second_input() {
+    let checked = module(concat!(
+        "const fn pair<const N: i64 = 2, const M: i64 = N>(a: list<i64, N>, b: list<i64, M>) -> i64 requires N == 3 => M\n",
+        "test rejected { assert pair([1, 2, 3], [1, 2]) == 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:40 type/type.mismatch TYPE-10"],
         "{}",
         checked.report
     );
