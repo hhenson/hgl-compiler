@@ -882,8 +882,15 @@ impl<'a> Typer<'a> {
                 // is that delta. Read another nullable cell as a
                 // publication so its whole type constrains inference
                 // before considering the delta form (TIME-7, GEN-2).
-                let optional = matches!(cell, Type::Delta(of)
-                    if matches!(**of, Type::Nullable(_)));
+                let optional = matches!(
+                    cell,
+                    Type::Delta(of)
+                        if matches!(**of, Type::Nullable(_))
+                            || matches!(
+                                &**of,
+                                Type::Atomic(inner) if matches!(**inner, Type::Nullable(_))
+                            )
+                );
                 if optional && written_null(&value) {
                     Some(Expr {
                         kind: ExprKind::Literal(Value::Null),
@@ -895,6 +902,7 @@ impl<'a> Typer<'a> {
                     && matches!(
                         **of,
                         Type::Nullable(_)
+                            | Type::Atomic(_)
                             | Type::List { .. }
                             | Type::Set(_)
                             | Type::Dict { .. }

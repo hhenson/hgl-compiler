@@ -210,7 +210,7 @@ TEST_CASE("get gives the value of a key, or null (ERR-6)") {
     CHECK(keys.size() == 2);
     CHECK(hglrt::type_name<Published>() == "delta<i64?>");
     CHECK(hglrt::type_name<hglrt::nullable_delta<hglrt::list<i64>, hglrt::list<i64>>>() ==
-          "delta<atomic<list<i64>>?>");
+          "delta<atomic<list<i64>?>>");
 }
 
 TEST_CASE("a struct is a key through its fields") {

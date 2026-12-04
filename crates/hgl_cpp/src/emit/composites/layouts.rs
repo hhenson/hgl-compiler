@@ -159,10 +159,11 @@ fn template_arguments(
 ///   atomic's delta is the whole value (TYPE-16), which the template's
 ///   would not be.
 /// * A field written `T?`, or one that holds `T` under an `atomic<...>`,
-///   whose `T` is given a nullable, `i64?`: HGL keeps one nullable, the
-///   field's `i64?` (TYPE-14: the suffix makes no nullable of a
-///   nullable), and its delta's property, the atomic's whole value
-///   (TYPE-16), where the template's would be an optional of an optional.
+///   whose `T` is given a nullable, `i64?` or `list<i64>?`: HGL keeps one
+///   nullable for `T?` (TYPE-14: the suffix makes no nullable of a
+///   nullable), and for `atomic<W?>` its delta's property is the optional
+///   `delta<atomic<W?>>?` (TYPE-16), where the template's would be an
+///   optional of an optional.
 ///
 /// A field that names another generic struct is checked as that struct's
 /// application, its arguments given ours: `seen` holds the applications
@@ -201,9 +202,10 @@ fn template_keeps(
         }
     }
     /// The generic parameters `ty` writes `T?` of, at any depth, and each
-    /// under an `atomic<...>`, whose delta is its payload whole (TYPE-16):
-    /// a nullable given either is one HGL keeps one nullable, where the
-    /// template would hold an optional of an optional.
+    /// under an `atomic<...>`: a nullable given `T?` keeps one nullable
+    /// (TYPE-14), and one given `atomic<T>` has the atomic's optional
+    /// delta (TYPE-16), where the template would hold an optional of an
+    /// optional.
     fn made_nullable(ty: &Type, found: &mut Vec<Location>) {
         match ty {
             Type::Nullable(inner) => {
