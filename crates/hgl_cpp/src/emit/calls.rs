@@ -50,10 +50,11 @@ use hgl_diagnostics::Location;
 use hgl_lower::calls::{DefaultValue, LeftOut, left_out, runtime_arguments};
 use hgl_lower::copies::place_of;
 use hgl_lower::instances::CallableLimit;
+use hgl_lower::types::fixed_list_size;
 
 use super::Emitter;
 use super::anonymous::{anonymous_arguments, anonymous_signature};
-use super::expressions::integer_literal;
+use super::expressions::{integer_literal, reads_an_element};
 use super::names::{self, identifier};
 use super::statements::Scope;
 use super::types::enum_name;
@@ -341,14 +342,13 @@ impl Emitter<'_> {
             .filter_map(|(_, argument)| place_of(&scope.body.locals, &argument.value))
             .collect();
         // FN-15: "a call with several gives each place its value in the
-        // order of the parameters"; one place given to two of them would
-        // be one C++ object both change.
-        let mut distinct = given_places.clone();
-        distinct.sort_unstable();
-        distinct.dedup();
-        if distinct.len() != given_places.len() {
-            return self.missing(at, "a call that gives one place to two `var` parameters");
-        }
+        // order of the parameters"; where two `var` parameters name places
+        // under the same root local, each runs on a mutable local copy of
+        // its own and writes back in parameter order.
+        let shared_place = |argument: &Argument| {
+            place_of(&scope.body.locals, &argument.value)
+                .is_some_and(|root| given_places.iter().filter(|&&given| given == root).count() > 1)
+        };
         // An argument that runs statements of its own may change what an
         // argument before it reads: then every argument is evaluated in
         // turn, and each that is no place is held as a value of its own,
@@ -402,17 +402,33 @@ impl Emitter<'_> {
                 continue;
             }
             if parameter.var {
-                // A `list<bool>` is a `std::vector<bool>`, which holds its
-                // elements as bits: an element is no `bool` a `bool&`
-                // can refer to.
-                if let ExprKind::Index { base, .. } = &argument.value.kind
-                    && let Type::List { element, .. } = &base.ty
-                    && **element == Type::Scalar(hgl_analyser::Scalar::Bool)
-                {
-                    return self.missing(
-                        argument.value.at,
-                        "an element of a `list<bool>` given to a `var` parameter",
-                    );
+                // FN-15: a shared root place (two `var` parameters under the
+                // same local) and an element of an unsized `list<bool>`
+                // (`std::vector<bool>`, whose element is a bit proxy rather
+                // than a `bool&`) both run on a mutable local copy and write
+                // back to the place in parameter order.
+                if shared_place(argument) || bool_list_element(&argument.value) {
+                    let Some(ty) = self.named_type(&argument.value.ty) else {
+                        return self.missing(
+                            argument.value.at,
+                            &format!("the type `{}`", argument.value.ty),
+                        );
+                    };
+                    let Some((steps, place)) = self.held_place(scope, &argument.value) else {
+                        return self
+                            .missing(argument.value.at, "this place given to a `var` parameter");
+                    };
+                    written.push((
+                        index,
+                        place,
+                        self.may_fail_here(&argument.value),
+                        Held::CopyOut {
+                            steps,
+                            ty,
+                            checked: reads_an_element(&argument.value),
+                        },
+                    ));
+                    continue;
                 }
                 // A place held before an argument that runs statements
                 // could be one that argument replaces or grows, a list's
@@ -607,7 +623,13 @@ impl Emitter<'_> {
         };
         let ordered: Vec<(usize, String, bool, Held)> =
             written.into_iter().chain(defaulted).collect();
-        if !changing && ordered.iter().filter(|(_, _, fails, _)| *fails).count() <= 1 {
+        let has_copy_out = ordered
+            .iter()
+            .any(|(_, _, _, held)| matches!(held, Held::CopyOut { .. }));
+        if !changing
+            && !has_copy_out
+            && ordered.iter().filter(|(_, _, fails, _)| *fails).count() <= 1
+        {
             for (index, value, _, _) in ordered {
                 given[index] = value;
             }
@@ -620,9 +642,34 @@ impl Emitter<'_> {
         // held as its own type, never as `auto` of what was read: an
         // element of a `list<bool>` is read as the vector's reference to
         // its bit, which a later argument could change.
+        //
+        // FN-15: a shared place or a `list<bool>` element is copied into a
+        // mutable local of its own, passed to the callee, and written back
+        // in parameter order on both normal return and failure.
         let mut steps = String::new();
+        let mut deferred_copy_in: Vec<(String, String, String)> = Vec::new();
+        let mut writebacks: Vec<(usize, String, String)> = Vec::new();
         for (index, value, _, held) in ordered {
             let declared = match held {
+                Held::CopyOut {
+                    steps: held,
+                    ty,
+                    checked,
+                } => {
+                    steps.push_str(&held);
+                    let name = names::temporary("argument", self.temporary());
+                    if changing {
+                        if checked {
+                            steps.push_str(&format!("static_cast<void>({value}); "));
+                        }
+                        deferred_copy_in.push((ty, name.clone(), value.clone()));
+                    } else {
+                        steps.push_str(&format!("{ty} {name} = {value}; "));
+                    }
+                    writebacks.push((index, value, name.clone()));
+                    given[index] = name;
+                    continue;
+                }
                 Held::Steps(held) => {
                     // The place's indices, held in turn; the place itself
                     // at the call.
@@ -639,7 +686,33 @@ impl Emitter<'_> {
             steps.push_str(&format!("{declared} {name} = {value}; "));
             given[index] = name;
         }
-        format!("[&] {{ {steps}return {called}({}); }}()", joined(given))
+        for (ty, name, place) in deferred_copy_in {
+            steps.push_str(&format!("{ty} {name} = {place}; "));
+        }
+        let call = format!("{called}({})", joined(given));
+        if writebacks.is_empty() {
+            return format!("[&] {{ {steps}return {call}; }}()");
+        }
+        // FN-15: "a call with several gives each place its value in the
+        // order of the parameters", and a failure leaves each place holding
+        // what its parameter held when it failed.
+        writebacks.sort_by_key(|(index, ..)| *index);
+        let writeback = names::temporary("writeback", self.temporary());
+        let mut commit = String::new();
+        for (_, place, name) in writebacks {
+            commit.push_str(&format!("{place} = ::std::move({name}); "));
+        }
+        if signature.result.is_none() {
+            format!(
+                "[&] {{ {steps}auto {writeback} = [&] {{ {commit}}}; try {{ {call}; }} catch (...) {{ {writeback}(); throw; }} {writeback}(); }}()"
+            )
+        } else {
+            let run = names::temporary("call", self.temporary());
+            let result = names::temporary("result", self.temporary());
+            format!(
+                "[&] {{ {steps}auto {writeback} = [&] {{ {commit}}}; auto {run} = [&] {{ try {{ return {call}; }} catch (...) {{ {writeback}(); throw; }} }}; auto {result} = {run}(); {writeback}(); return {result}; }}()"
+            )
+        }
     }
 
     /// The runtime library's function for the native candidate
@@ -772,11 +845,38 @@ enum Held {
     /// statements: the steps that hold its indices, in order, and the
     /// place taken where the call is made.
     Steps(String),
+    /// A place given to a `var` parameter that runs on a mutable local copy
+    /// and writes back in parameter order (FN-15): a place whose root local
+    /// is given to more than one `var` parameter, or an element of an
+    /// unsized `list<bool>` (`std::vector<bool>`, whose element is a bit
+    /// proxy rather than a `bool&`).
+    CopyOut {
+        steps: String,
+        ty: String,
+        checked: bool,
+    },
     /// What a local, a constant or a part of one holds, which outlives
     /// the call: a `const` reference to it.
     Reference(String),
     /// Any other value: a value of its own.
     Value(String),
+}
+
+/// True where `expr` names an element of an unsized `list<bool>`
+/// (`std::vector<bool>`), whose element is a bit proxy rather than a
+/// `bool&` (FN-15, TYPE-4). Fixed lists `list<bool, N>` use `std::array`
+/// and already yield a `bool&`.
+fn bool_list_element(expr: &Expr) -> bool {
+    matches!(
+        &expr.kind,
+        ExprKind::Index { base, .. }
+            if matches!(
+                &base.ty,
+                Type::List { element, size }
+                    if fixed_list_size(size.as_ref()).is_none()
+                        && **element == Type::Scalar(hgl_analyser::Scalar::Bool)
+            )
+    )
 }
 
 /// A constant, a generic value argument (GEN-8), as a C++ constant
