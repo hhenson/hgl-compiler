@@ -1963,6 +1963,55 @@ fn nested_forms_not_written_yet_are_reported() {
     );
 }
 
+/// TYPE-14: a dictionary's value that is a nullable of a scalar or an
+/// enum is its own form (`nullables`), hgraph's `TS<Optional<T>>` in the
+/// dictionary's `TSD`, as a list's nullable member's is: the dictionary
+/// of nullables is written whole, passed through a node and its eval
+/// compared, and none of its tests is blocked.
+#[test]
+fn a_nullable_dictionary_value_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "enum Side { buy, sell }\n",
+                "\n",
+                "fn pass_dict(a: dict<str, i64?>) -> dict<str, i64?> => a\n",
+                "\n",
+                "fn pass_enums(a: dict<str, Side?>) -> dict<str, Side?> => a\n",
+                "\n",
+                "test dict_of_nullable {\n",
+                "    assert eval pass_dict(a: [[\"x\": 1, \"y\": null]]) == [[\"x\": 1, \"y\": null]]\n",
+                "}\n",
+                "\n",
+                "test enum_of_nullable {\n",
+                "    assert eval pass_enums(a: [[\"x\": Side.buy, \"y\": null]]) == [[\"x\": Side.buy, \"y\": null]]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        "::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>",
+        "::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Optional<::hgl::m::m_::Side>>>",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+}
+
 /// The temporal forms of a list and of a tuple (`lists`): published whole
 /// and by delta, read whole and by child, a child wired, a list replayed
 /// and recorded, and the value an eval's result holds kept for a cell

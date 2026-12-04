@@ -19,7 +19,9 @@
 //! A set's element and a dictionary's key are a scalar, which hgraph
 //! holds as a value of its own; a dictionary's value is a scalar, a set,
 //! a dictionary or a tuple of such positions, whose form the library
-//! converts (TIME-1). This family reports unsupported temporal forms.
+//! converts (TIME-1), and a nullable of a scalar or an enum, whose form
+//! is the `nullables` family's (TYPE-14). This family reports unsupported
+//! temporal forms.
 //! Nested entries (`book["a"]["b"]`) use the `endpoints` family's view of
 //! the complete path for observations (END-8) and checked payload reads.
 //! A key's child as a graph connection (EXPR-7) is the `references`
@@ -59,13 +61,15 @@ fn key(emitter: &Emitter, ty: &Type) -> Option<String> {
 /// True where `ty` is a dictionary's value whose form the library
 /// converts (`keyed_form`): a scalar's, a set's, a dictionary's, and a
 /// tuple's of such positions, whose form is the `structs` family's (the
-/// dispatch point gives it).
+/// dispatch point gives it), and a nullable of a scalar or an enum,
+/// whose form is the `nullables` family's ([`super::nullables::entry`]).
 fn entry_form(ty: &Type) -> bool {
     matches!(
         ty,
         Type::Scalar(scalar) if !matches!(scalar, Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
     ) || matches!(ty, Type::Set(_) | Type::Dict { .. })
         || matches!(ty, Type::Tuple(positions) if !positions.is_empty() && positions.iter().all(entry_form))
+        || super::nullables::entry(ty)
 }
 
 /// hgraph's schema of a temporal value of `ty`, where it is a set or a

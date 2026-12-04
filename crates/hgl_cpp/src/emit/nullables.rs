@@ -22,7 +22,7 @@
 //! out (TYPE-14), and is the type under it (`Type::omission_removed`).
 
 use hgl_analyser::hir::{BinaryOperator, Expr, ExprKind, LocalId, Value};
-use hgl_analyser::{Scalar, Type};
+use hgl_analyser::{NamedKind, Scalar, Type};
 
 use super::Emitter;
 use super::activity::enumeration;
@@ -36,10 +36,30 @@ use crate::runtime;
 /// The nullables' family.
 pub(super) struct Nullables;
 
+/// True where `ty` is a nullable this family writes: of a scalar that
+/// has a temporal form (`scalars`), or of an enum, noted where it is
+/// another module's. TYPE-14: "`T?` denotes an ordinary value that is
+/// either a T or null".
+pub(super) fn entry(ty: &Type) -> bool {
+    let Type::Nullable(inner) = ty else {
+        return false;
+    };
+    matches!(
+        inner.as_ref(),
+        Type::Scalar(scalar)
+            if !matches!(scalar, Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
+    ) || matches!(
+        inner.as_ref(),
+        Type::Named {
+            kind: NamedKind::Enum,
+            ..
+        }
+    )
+}
+
 /// The C++ type of the payload of `ty`, where `ty` is a nullable this
-/// family writes: of a scalar that has a temporal form (`scalars`), or of
-/// an enum, noted where it is another module's. TYPE-14:
-/// "`T?` denotes an ordinary value that is either a T or null".
+/// family writes ([`entry`]): of a scalar that has a temporal form
+/// (`scalars`), or of an enum, noted where it is another module's.
 fn payload(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let Type::Nullable(inner) = ty else {
         return None;
