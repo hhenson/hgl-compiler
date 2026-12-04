@@ -1541,8 +1541,16 @@ impl<'a> Typer<'a> {
         (matches!(expected, Type::Scalar(Scalar::Any))
             || matches!(expected, Type::Nullable(inner)
                 if !matches!(actual, Type::Nullable(_)) && self.admits(inner, actual))
-            || matches!(expected, Type::Delta(of)
-                if matches!(of.as_ref(), Type::Nullable(_)) && self.admits(expected, actual))
+            || matches!(
+                expected,
+                Type::Delta(of)
+                    if (matches!(of.as_ref(), Type::Nullable(_))
+                        || matches!(
+                            of.as_ref(),
+                            Type::Atomic(inner) if matches!(inner.as_ref(), Type::Nullable(_))
+                        ))
+                        && self.admits(expected, actual)
+            )
             || self.widens(actual, expected))
         .then_some(true)
     }

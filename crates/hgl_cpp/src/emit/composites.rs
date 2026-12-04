@@ -104,6 +104,27 @@ fn delta_type(program: &Program, of: &Type, queries: Option<&[ConstantValue]>) -
             cpp_type_in(program, payload, queries)?,
             cpp_type_in(program, &Type::delta((**payload).clone()), queries)?
         ),
+        // TYPE-16: "`atomic<W?>`, W an ordinary value type: a type of its
+        // own, an optional, with the property `value`, a `W?`".
+        Type::Atomic(inner) if matches!(&**inner, Type::Nullable(_)) => {
+            let Type::Nullable(payload) = &**inner else {
+                unreachable!()
+            };
+            let written = cpp_type_in(program, payload, queries)?;
+            format!(
+                "::{}::nullable_delta<{written}, {written}>",
+                runtime::NAMESPACE
+            )
+        }
+        // In a generic struct's delta layout, `atomic<T>`'s template only
+        // instantiates for non-nullable, non-atomic T (`template_keeps`),
+        // whose delta is T whole.
+        Type::Atomic(inner) if queries.is_some() && matches!(&**inner, Type::Parameter { .. }) => {
+            let Type::Parameter { name, .. } = &**inner else {
+                unreachable!()
+            };
+            names::template_parameter(name)
+        }
         Type::Named {
             module,
             declaration,
@@ -144,6 +165,8 @@ fn changes_whole(ty: &Type) -> bool {
         Type::Atomic(_) => true,
         Type::List { element, .. } => changes_whole(element),
         Type::Dict { value, .. } => changes_whole(value),
+        Type::Tuple(positions) => positions.iter().any(changes_whole),
+        Type::Nullable(inner) => changes_whole(inner),
         _ => false,
     }
 }
@@ -251,6 +274,7 @@ pub(super) fn field_refers(base: &Type, member: usize) -> bool {
         Type::Delta(of) => match &**of {
             Type::List { .. } => member == 2,
             Type::Set(_) | Type::Dict { .. } | Type::Nullable(_) => true,
+            Type::Atomic(inner) if matches!(&**inner, Type::Nullable(_)) => true,
             Type::Named {
                 kind: NamedKind::Struct,
                 ..

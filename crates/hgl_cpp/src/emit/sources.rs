@@ -120,8 +120,11 @@ impl Emitter<'_> {
         let delta = Type::delta(result.clone());
         let given = match yielded.as_slice() {
             [only] if *only == delta => &delta,
-            // "A result of `atomic<V>` takes a V", which is its delta.
-            _ if matches!(result, Type::Atomic(_)) => &delta,
+            // "A result of `atomic<V>` takes a V", which is its delta for
+            // non-nullable V.
+            _ if matches!(result, Type::Atomic(inner) if !matches!(**inner, Type::Nullable(_))) => {
+                &delta
+            }
             _ => result,
         };
         let mixed = delta != *result && yielded.contains(&delta) && yielded.len() > 1;

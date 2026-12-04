@@ -968,14 +968,14 @@ impl<'a> Typer<'a> {
         }
         // A delta, read as one whatever was expected of it:
         // `delta_value(input)`, `delta<set<i64>>(added: [1])`.
-        let given_whole = self.admits(result, &value.ty);
+        let given_whole = self.admits(&whole, &value.ty);
         let given_delta = delta != whole && !given_whole && self.admits(&delta, &value.ty);
         if clean {
             if open(&value.ty) || given_whole {
                 // ERR-12 and ERR-15: the publication still supplies a
                 // nullable place when the provisional whole value fits.
-                if matches!(result, Type::Nullable(_)) {
-                    self.record_result_read(&value, Some((result, what)));
+                if matches!(whole, Type::Nullable(_)) {
+                    self.record_result_read(&value, Some((&whole, what)));
                 }
                 return value;
             }

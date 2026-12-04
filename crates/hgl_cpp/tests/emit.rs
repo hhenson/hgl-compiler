@@ -3780,7 +3780,7 @@ fn composite_forms_not_written_yet_are_reported() {
             "abstract struct Mid<T> : Root<T?> {}\n",
             "struct Tip : Mid<i64?> {}\n",
             "const fn unwrapped(box: Wrap<i64?>) -> i64? => box.inner.value\n",
-            "const fn snapped(change: delta<Snapshot<list<i64>?>>) -> list<i64>? => change.value\n",
+            "const fn snapped(change: delta<Snapshot<list<i64>?>>) -> delta<atomic<list<i64>?>>? => change.value\n",
             "const fn updates(change: delta<dict<str, atomic<list<i64>>>>) -> dict<str, list<i64>> => change.updated\n",
             "const fn items(change: delta<list<atomic<list<i64>>>>) -> bool => true\n",
             "struct Pages { lines: list<atomic<list<i64>>> }\n",
@@ -3811,7 +3811,8 @@ fn composite_forms_not_written_yet_are_reported() {
             // application.
             "m.hgl:40:20 the cpp target does not write the type `Wrap<i64?>` yet",
             // A nullable given a parameter an atomic holds: its delta's
-            // property is the nullable whole.
+            // property is the atomic's optional delta, where the template's
+            // would be an optional of an optional (TYPE-16).
             "m.hgl:41:18 the cpp target does not write the type `delta<Snapshot<list<i64>?>>` yet",
             // TYPE-16: the delta of a dictionary's value or a list's
             // element that is an atomic is the whole value, where the library's, given the value the atomic
@@ -4386,4 +4387,81 @@ fn instantiate_emits_materialized_candidates_without_calls_or_exports() {
             "open `{omitted}` must not materialize:\n{header}\n{unit}"
         );
     }
+}
+
+/// TYPE-16: `delta<atomic<W?>>` emits `hglrt::nullable_delta<W, W>`, and
+/// a struct's field or a tuple's position holds `std::optional` of that
+/// optional delta so a published null stays distinct from no change.
+/// List and dictionary deltas of atomic members stay declined for #1137.
+#[test]
+fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Quote { bid: i64 }\n",
+            "struct Page {\n",
+            "    lines: atomic<list<i64>?>\n",
+            "    quote: atomic<Quote?>\n",
+            "    title: str\n",
+            "}\n",
+            "const fn empty_own() -> delta<atomic<list<i64>?>> => delta<atomic<list<i64>?>>()\n",
+            "const fn full_own() -> delta<atomic<list<i64>?>> => delta<atomic<list<i64>?>>(value: [1, 2])\n",
+            "const fn read_own(change: delta<atomic<list<i64>?>>) -> list<i64>? => change.value\n",
+            "const fn page_null() -> delta<Page> => delta<Page>(lines: delta<atomic<list<i64>?>>())\n",
+            "const fn page_bare() -> delta<Page> => delta<Page>(lines: [1, 2], quote: Quote(bid: 7))\n",
+            "const fn tup_delta() -> delta<tuple<atomic<list<i64>?>, str>> => (delta<atomic<list<i64>?>>(), null)\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let types = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-m.h")
+        .unwrap()
+        .text;
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let list_opt =
+        "::hglrt::nullable_delta<::hglrt::list<::hgraph::Int>, ::hglrt::list<::hgraph::Int>>";
+    assert!(
+        types.contains(&format!("::std::optional<{list_opt}> lines;")),
+        "expected optional atomic delta field in d_::Page:\n{types}"
+    );
+    assert!(
+        types.contains("::std::optional<::hglrt::nullable_delta<::hgl::m::m_::Quote, ::hgl::m::m_::Quote>> quote;"),
+        "expected optional atomic struct delta field in d_::Page:\n{types}"
+    );
+    assert!(
+        unit.contains(&format!(
+            "::std::tuple<::std::optional<{list_opt}>, ::std::optional<::hgraph::Str>>"
+        )),
+        "expected tuple delta with optional atomic delta:\n{unit}"
+    );
+
+    // List and dictionary deltas with atomic members (directly or inside a
+    // tuple) stay declined until #1137.
+    let declined = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn list_atomic(change: delta<list<atomic<list<i64>?>>>) -> bool => true\n",
+            "const fn dict_atomic(change: delta<dict<str, atomic<list<i64>?>>>) -> bool => true\n",
+            "const fn list_tuple_atomic(change: delta<list<tuple<atomic<list<i64>?>, i64>>>) -> bool => true\n",
+        ),
+    )]);
+    assert_eq!(
+        declined.reported,
+        [
+            "m.hgl:2:22 the cpp target does not write the type `delta<list<atomic<list<i64>?>>>` yet",
+            "m.hgl:3:22 the cpp target does not write the type `delta<dict<str, atomic<list<i64>?>>>` yet",
+            "m.hgl:4:28 the cpp target does not write the type `delta<list<tuple<atomic<list<i64>?>, i64>>>` yet",
+        ]
+    );
 }

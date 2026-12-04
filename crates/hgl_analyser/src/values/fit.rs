@@ -339,9 +339,15 @@ impl<'a> Typer<'a> {
             Type::Nullable(inner) => self.admits(inner, ty),
             Type::Named { .. } => self.inherits(ty, expected),
             // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
-            // expected, as a T is where a `T?` is".
+            // expected, as a T is where a `T?` is"; "The atomic's twin is
+            // a `delta<atomic<W>>`, which is W, where a `delta<atomic<W?>>`
+            // is expected".
             Type::Delta(of) => match &**of {
                 Type::Nullable(payload) => self.admits(&Type::delta((**payload).clone()), ty),
+                Type::Atomic(inner) => match &**inner {
+                    Type::Nullable(payload) => self.admits(payload, ty),
+                    _ => false,
+                },
                 _ => false,
             },
             _ => false,

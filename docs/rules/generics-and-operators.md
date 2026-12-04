@@ -354,3 +354,21 @@ analyser: done
 - A wrapper is checked at declaration under its own stated positive or negative law (GEN-7). With no guarantee it rejects even if two candidates cover both values. A bool generic explicitly given onward under a membership in `{true, false}` selects its candidate in each instance (GEN-3). The corrected #367 ruling is tested.
 
 - C++ receives the already-resolved bool options and selected candidates; this rule needs no runtime law query or target change.
+
+## GEN-19
+
+analyser: planned
+
+- Index and member syntax binding to `getitem_` and `getattr_`.
+
+## GEN-20
+
+analyser: planned
+
+- Assignment into a place binding to `setitem_` and `setattr_`.
+
+## GEN-21
+
+analyser: planned
+
+- Structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.

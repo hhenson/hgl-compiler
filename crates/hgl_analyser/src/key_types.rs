@@ -108,10 +108,13 @@ impl StoredFloats {
                 }
             }
             Type::Tuple(elements) => elements.iter().for_each(&mut add),
-            Type::List { element, .. }
-            | Type::Set(element)
-            | Type::Nullable(element)
-            | Type::Delta(element) => add(element),
+            Type::List { element, .. } | Type::Set(element) | Type::Nullable(element) => {
+                add(element)
+            }
+            Type::Delta(element) => match element.as_ref() {
+                Type::Atomic(inner) => add(inner),
+                _ => add(element),
+            },
             Type::Dict { key, value }
             | Type::Result {
                 value: key,
@@ -283,10 +286,13 @@ impl FloatStorage {
                     }
                 }
                 Type::Tuple(types) => pending.extend(types),
-                Type::List { element, .. }
-                | Type::Set(element)
-                | Type::Nullable(element)
-                | Type::Delta(element) => pending.push_back(*element),
+                Type::List { element, .. } | Type::Set(element) | Type::Nullable(element) => {
+                    pending.push_back(*element)
+                }
+                Type::Delta(element) => match *element {
+                    Type::Atomic(inner) => pending.push_back(*inner),
+                    other => pending.push_back(other),
+                },
                 Type::Dict { key, value }
                 | Type::Result {
                     value: key,
@@ -794,10 +800,13 @@ fn parts(ty: &Type) -> Vec<&Type> {
             })
             .collect(),
         Type::Tuple(elements) => elements.iter().collect(),
-        Type::List { element, .. }
-        | Type::Set(element)
-        | Type::Nullable(element)
-        | Type::Delta(element) => vec![element],
+        Type::List { element, .. } | Type::Set(element) | Type::Nullable(element) => {
+            vec![element]
+        }
+        Type::Delta(element) => match element.as_ref() {
+            Type::Atomic(inner) => vec![inner],
+            _ => vec![element],
+        },
         Type::Dict { key, value } => vec![key, value],
         Type::Result { value, error } => vec![value, error],
         Type::Function(function) => function.types().collect(),
