@@ -23,6 +23,8 @@ mod executable;
 mod formatting;
 #[path = "cpp/nullable_default.rs"]
 mod nullable_default;
+#[path = "cpp/nullable_equality.rs"]
+mod nullable_equality;
 #[path = "cpp/result_only.rs"]
 mod result_only;
 #[path = "cpp/string_append.rs"]

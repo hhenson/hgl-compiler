@@ -301,6 +301,9 @@ transpiler: partial
   connections. A supported bundle's absent optional field reads as null.
 - A graph's comparison of a nullable scalar connection with null publishes a
   Boolean on each input publication, including a published null.
+- A graph's comparison of two connections of one nullable type publishes a
+  Boolean on each publication of either, two nullables compared whole, as a
+  lifted `eq_<T>` does.
 - Left: Nullable aggregate connections are declined (#965). Unsupported optional
   field forms follow TYPE-9.
 
