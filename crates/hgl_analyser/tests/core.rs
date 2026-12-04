@@ -908,15 +908,18 @@ fn concrete_const_inputs_reach_a_forwarding_body() {
 }
 
 /// FMT-5: use the nullable payload's text conversion where present.
-/// Other fields and collection members still need a conversion to `str`.
+/// Other values, fields and collection members still need a conversion
+/// to `str`; `NoText` is the test's own type with no text (#1136), so the
+/// rejection does not rest on Core's `convert` candidates.
 #[test]
 fn formatting_checks_conversions_of_values_and_nullable_payloads() {
     let checked = with_core(concat!(
         "const fn number(x: i64?) -> str => format(\"{}\", x)\n",
         "const fn optional_list(x: list<i64>?) -> str => format(\"{}\", x)\n",
-        "const fn failed() -> str => format(\"{}\", convert<i64>(\"3\"))\n",
+        "const fn failed() -> str => format(\"{}\", NoText(v: 1))\n",
         "const fn bytes_text(x: bytes) -> str => format(\"{}\", x)\n",
         "const fn byte_parts(x: list<bytes>) -> str => format(\"{}\", x)\n",
+        "struct NoText { v: i64 }\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -992,14 +995,15 @@ fn formatting_checks_late_module_patterns_in_their_original_context() {
         ("{missing}", ", 1.5", "type/format.argument", "FMT-3"),
         (
             "{}",
-            ", convert<i64>(\"3\")",
+            ", NoText(v: 1)",
             "operator/operator.no_candidate",
             "FMT-5",
         ),
         ("{engine_time}", "", "type/format.argument", "FMT-9"),
     ] {
         let checked = with_core(&format!(
-            "const fn pattern(s: str) -> str => s\nconst P: str = pattern(\"{pattern}\")\n\
+            "struct NoText {{ v: i64 }}\n\
+             const fn pattern(s: str) -> str => s\nconst P: str = pattern(\"{pattern}\")\n\
              test t {{ assert format(P{operand}) == \"\" }}\n"
         ));
         assert_eq!(
