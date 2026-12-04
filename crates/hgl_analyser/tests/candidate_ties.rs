@@ -905,3 +905,149 @@ fn full_minus_one_can_witness_a_tie_with_three_optionals() {
         );
     }
 }
+
+const FOUR_OPTIONALS_MIDDLE_ONLY: &str = concat!(
+    "operator pick_mid_four<A,B>{gate:bool? = null}(x:A,y:B)->i64\n",
+    "impl const fn pick_mid_four<B>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0, d:i64 = 0}(x:i64,y:B)->i64 => 11\n",
+    "impl const fn pick_mid_four<A>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0, d:i64 = 0}(x:A,y:i64)->i64 => 22\n",
+    "impl const fn pick_mid_four{gate:bool, a:i64, b:i64 = 0, c:i64 = 0, d:i64 = 0}(x:i64,y:i64)->i64 => 31\n",
+    "impl const fn pick_mid_four{gate:bool, b:i64, c:i64 = 0, d:i64 = 0}(x:i64,y:i64)->i64 => 32\n",
+    "impl const fn pick_mid_four{gate:bool, d:i64 = 0}(x:i64,y:i64)->i64 => 33\n",
+    "impl const fn pick_mid_four{gate:bool, c:i64}(x:i64,y:i64)->i64 => 34\n",
+);
+
+const SIX_OPTIONALS_MIDDLE_ONLY: &str = concat!(
+    "operator pick_mid_six<A,B>{gate:bool? = null}(x:A,y:B)->i64\n",
+    "impl const fn pick_mid_six<B>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0, d:i64 = 0, e:i64 = 0, f:i64 = 0}(x:i64,y:B)->i64 => 11\n",
+    "impl const fn pick_mid_six<A>{gate:bool, a:i64 = 0, b:i64 = 0, c:i64 = 0, d:i64 = 0, e:i64 = 0, f:i64 = 0}(x:A,y:i64)->i64 => 22\n",
+    "impl const fn pick_mid_six{gate:bool, b:i64 = 0, c:i64 = 0, d:i64 = 0, e:i64 = 0, f:i64 = 0}(x:i64,y:i64)->i64 => 31\n",
+    "impl const fn pick_mid_six{gate:bool, a:i64, c:i64 = 0, d:i64 = 0, e:i64 = 0, f:i64 = 0}(x:i64,y:i64)->i64 => 32\n",
+    "impl const fn pick_mid_six{gate:bool, a:i64, b:i64, d:i64 = 0, e:i64 = 0, f:i64 = 0}(x:i64,y:i64)->i64 => 33\n",
+    "impl const fn pick_mid_six{gate:bool, a:i64, b:i64, c:i64, d:i64, e:i64 = 0, f:i64 = 0}(x:i64,y:i64)->i64 => 34\n",
+    "impl const fn pick_mid_six{gate:bool, a:i64, b:i64, c:i64, e:i64, f:i64 = 0}(x:i64,y:i64)->i64 => 35\n",
+    "impl const fn pick_mid_six{gate:bool, a:i64, b:i64, c:i64, f:i64}(x:i64,y:i64)->i64 => 36\n",
+);
+
+/// GEN-6: with four shared optional names, a tie only at `{gate, c, d}`
+/// (distance 2 from both required-only and full) still warns, and adding a
+/// concrete winner for `{gate, c, d}` clears all warnings.
+#[test]
+fn subset_two_from_both_endpoints_can_witness_a_tie() {
+    let checked = module(FOUR_OPTIONALS_MIDDLE_ONLY);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+
+    let checked = module(&format!(
+        "{FOUR_OPTIONALS_MIDDLE_ONLY}test tied {{ assert pick_mid_four{{gate:true,c:3,d:4}}(1,2) == 11 }}"
+    ));
+    assert_ambiguous(&checked);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+
+    for (call, expected) in [
+        ("gate:true", 33),
+        ("gate:true,a:1", 31),
+        ("gate:true,b:2", 32),
+        ("gate:true,c:3", 34),
+        ("gate:true,d:4", 33),
+        ("gate:true,a:1,b:2,c:3,d:4", 31),
+    ] {
+        let checked = module(&format!(
+            "{FOUR_OPTIONALS_MIDDLE_ONLY}test clear {{ assert pick_mid_four{{{call}}}(1,2) == {expected} }}"
+        ));
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+    }
+
+    let covered = format!(
+        "{FOUR_OPTIONALS_MIDDLE_ONLY}impl const fn pick_mid_four{{gate:bool, c:i64, d:i64}}(x:i64,y:i64)->i64 => 56\n\
+         test clear {{ assert pick_mid_four{{gate:true,c:3,d:4}}(1,2) == 56 }}\n"
+    );
+    let checked = module(&covered);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-6: with six shared optional names partitioned by six concrete winners,
+/// a tie only at `{gate, a, b, c}` (distance 3 from both endpoints) warns at
+/// both tied declarations while preserving all call-site winners.
+#[test]
+fn subset_three_from_both_endpoints_can_witness_a_tie() {
+    let checked = module(SIX_OPTIONALS_MIDDLE_ONLY);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+
+    let checked = module(&format!(
+        "{SIX_OPTIONALS_MIDDLE_ONLY}test tied {{ assert pick_mid_six{{gate:true,a:1,b:2,c:3}}(1,2) == 11 }}"
+    ));
+    assert_ambiguous(&checked);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+
+    for (call, expected) in [
+        ("gate:true", 31),
+        ("gate:true,a:1", 32),
+        ("gate:true,a:1,b:2", 33),
+        ("gate:true,a:1,b:2,c:3,d:4", 34),
+        ("gate:true,a:1,b:2,c:3,e:5", 35),
+        ("gate:true,a:1,b:2,c:3,f:6", 36),
+        ("gate:true,a:1,b:2,c:3,d:4,e:5,f:6", 34),
+    ] {
+        let checked = module(&format!(
+            "{SIX_OPTIONALS_MIDDLE_ONLY}test clear {{ assert pick_mid_six{{{call}}}(1,2) == {expected} }}"
+        ));
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+    }
+
+    let covered = format!(
+        "{SIX_OPTIONALS_MIDDLE_ONLY}impl const fn pick_mid_six{{gate:bool, a:i64, b:i64, c:i64}}(x:i64,y:i64)->i64 => 37\n\
+         test clear {{ assert pick_mid_six{{gate:true,a:1,b:2,c:3}}(1,2) == 37 }}\n"
+    );
+    let checked = module(&covered);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-6: two blockers tying at the required-only subset must not stop the
+/// search from finding a deeper optional subset where another pair ties.
+#[test]
+fn tied_blockers_do_not_hide_a_deeper_configuration_tie() {
+    let definitions = format!(
+        "{FOUR_OPTIONALS_MIDDLE_ONLY}impl const fn pick_mid_four{{gate:bool, d:i64 = 0}}(x:i64,y:i64)->i64 => 35\n"
+    );
+    let checked = module(&definitions);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4", "m.hgl:7", "m.hgl:9"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+}
