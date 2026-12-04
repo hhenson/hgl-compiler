@@ -1772,6 +1772,7 @@ impl<'a> Typer<'a> {
             mut found,
             unknown,
             defaulted,
+            mut fallback,
             contextual,
             missing_pack_context,
             type_packs: reflected,
@@ -1859,26 +1860,11 @@ impl<'a> Typer<'a> {
             },
         );
         self.generic_values(name, callee, generics, (&values, &[]), &mut found);
-        // GEN-2: a default preloaded while reading arguments is only a
-        // fallback. Try equalities without it, but restore it where no
-        // equality settles its parameter; a later instance may still need it.
-        let mut solved = found.clone();
-        for &index in &defaulted {
-            solved[index] = None;
-        }
-        self.generic_value_equalities(callee, generics, &mut solved);
-        let mut unresolved_defaults = Vec::new();
-        for index in 0..found.len() {
-            if defaulted.contains(&index) {
-                if solved[index].is_some() {
-                    found[index] = solved[index].clone();
-                } else {
-                    unresolved_defaults.push(index);
-                }
-            } else {
-                found[index] = solved[index].clone();
-            }
-        }
+        self.generic_value_equalities(callee, generics, &mut found, &mut fallback);
+        let unresolved_defaults: Vec<usize> = defaulted
+            .into_iter()
+            .filter(|&index| fallback[index])
+            .collect();
         self.generic_values(
             name,
             callee,

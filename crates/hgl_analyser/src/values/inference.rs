@@ -1497,6 +1497,20 @@ impl<'a> Typer<'a> {
                 defaulted.push(index);
             }
         }
+        // GEN-2 and GEN-3: solve positive value equalities before the
+        // arguments take their final contextual types. Fallback defaults can
+        // supply known data without outranking a non-default binding.
+        let mut fallback: Vec<bool> = (0..generics.len())
+            .map(|index| defaulted.contains(&index))
+            .collect();
+        if let Some((module, declaration, _)) = callable {
+            self.generic_value_equalities(
+                &self.program.modules[*module].declarations[*declaration],
+                generics,
+                &mut found,
+                &mut fallback,
+            );
+        }
         // A resolved callback determines its reflected types before
         // another place can use a keyed member of those types (GEN-17).
         let mut type_packs = callable.map_or_else(Vec::new, |callable| {
@@ -1812,6 +1826,7 @@ impl<'a> Typer<'a> {
             found,
             unknown,
             defaulted,
+            fallback,
             contextual,
             missing_pack_context,
             type_packs,
@@ -1967,6 +1982,8 @@ pub(super) struct Inferred {
     /// The generic value parameters that took their defaults, by their
     /// positions among the generic parameters.
     pub(super) defaulted: Vec<usize>,
+    /// Which arguments are still derived only from fallback defaults.
+    pub(super) fallback: Vec<bool>,
     /// The context-dependent arguments still waiting on graph types.
     pub(super) contextual: Vec<hir::ContextualArgument>,
     /// Generic packs with an element that has no type of its own

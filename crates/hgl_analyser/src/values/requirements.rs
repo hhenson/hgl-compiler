@@ -230,13 +230,16 @@ impl<'a> Typer<'a> {
         bound
     }
 
-    /// Bind unresolved generic value arguments from the callee's positive
-    /// conjunctive equalities, revisiting them until no more can be resolved.
+    /// Bind generic value arguments from the callee's positive conjunctive
+    /// equalities, revisiting them until no more can be resolved. A fallback
+    /// default is known data, but values derived from fallbacks remain
+    /// replaceable by a binding from non-default data.
     pub(super) fn generic_value_equalities(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
         found: &mut [Option<Argument>],
+        fallback: &mut [bool],
     ) {
         let Some(condition) = child(&declaration.syntax, SyntaxKind::RequiresClause)
             .and_then(|clause| clause.children().next())
@@ -247,7 +250,7 @@ impl<'a> Typer<'a> {
         super::quantifiers::positive(&condition, &mut conjuncts);
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
         for _ in 0..=generics.len() {
-            let before = found.iter().filter(|argument| argument.is_some()).count();
+            let before = (found.to_vec(), fallback.to_vec());
             for relation in &conjuncts {
                 if !has_token(relation, SyntaxKind::EqEq) {
                     continue;
@@ -266,13 +269,21 @@ impl<'a> Typer<'a> {
                             })
                         })
                 };
-                let (index, constant) = match (parameter(left), parameter(right)) {
-                    (Some((index, _)), None) if found[index].is_none() => (index, right),
-                    (None, Some((index, _))) if found[index].is_none() => (index, left),
+                let available = |index: usize| found[index].is_none() || fallback[index];
+                let (index, constant, source) = match (parameter(left), parameter(right)) {
+                    (Some((index, _)), None) if available(index) => (index, right, None),
+                    (None, Some((index, _))) if available(index) => (index, left, None),
                     (Some((left_index, _)), Some((right_index, _))) => {
-                        match (found[left_index].is_none(), found[right_index].is_none()) {
-                            (true, false) => (left_index, right),
-                            (false, true) => (right_index, left),
+                        match (
+                            available(left_index),
+                            available(right_index),
+                            found[left_index].is_some(),
+                            found[right_index].is_some(),
+                        ) {
+                            (true, false, _, true) => (left_index, right, Some(right_index)),
+                            (false, true, true, _) => (right_index, left, Some(left_index)),
+                            (true, true, false, true) => (left_index, right, Some(right_index)),
+                            (true, true, true, false) => (right_index, left, Some(left_index)),
                             _ => continue,
                         }
                     }
@@ -302,8 +313,9 @@ impl<'a> Typer<'a> {
                     text: constant.text().to_string().trim().to_string(),
                     value,
                 }));
+                fallback[index] = source.is_some_and(|source| fallback[source]);
             }
-            if found.iter().filter(|argument| argument.is_some()).count() == before {
+            if found == before.0 && fallback == before.1 {
                 break;
             }
         }

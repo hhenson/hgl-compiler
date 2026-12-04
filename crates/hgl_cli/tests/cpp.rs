@@ -597,7 +597,11 @@ fn positive_generic_equalities_run_on_the_sdk() {
             "module demo.equality\n",
             "const fn pinned<const N: i64 = 4>() -> i64 requires N == 3 => N\n",
             "const fn fixed<T>() -> T requires T == i64 => 7\n",
+            "const fn linked<const N: i64, const M: i64 = 3>() -> i64 requires N == M => N\n",
+            "const fn sized<const N: i64 = 2>(items: list<i64, N>) -> i64 requires N == 3 => N\n",
             "test inferred { assert pinned() == 3 }\n",
+            "test linked { assert linked() == 3 }\n",
+            "test sized { assert sized([1, 2, 3]) == 3 }\n",
             "test bound {\n",
             "    let inferred = fixed()\n",
             "    assert type(inferred) == type(0)\n",
@@ -615,7 +619,9 @@ fn positive_generic_equalities_run_on_the_sdk() {
     );
     assert!(
         stdout.contains("passed   executable  demo.equality::inferred")
-            && stdout.contains("passed   executable  demo.equality::bound"),
+            && stdout.contains("passed   executable  demo.equality::bound")
+            && stdout.contains("passed   executable  demo.equality::linked")
+            && stdout.contains("passed   executable  demo.equality::sized"),
         "{stdout}"
     );
 }

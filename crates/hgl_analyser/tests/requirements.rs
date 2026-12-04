@@ -2449,6 +2449,25 @@ fn a_positive_type_equality_checks_the_declaration_body() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-2: positive equalities propagate fallback values and decide a generic
+/// before a contextual argument is checked against its default.
+#[test]
+fn positive_value_equalities_resolve_default_interactions() {
+    let checked = module(concat!(
+        "const fn linked<const N: i64, const M: i64 = 3>() -> i64 requires N == M => N\n",
+        "const fn sized<const N: i64 = 2>(items: list<i64, N>) -> i64 requires N == 3 => N\n",
+        "test linked { assert linked() == 3 }\n",
+        "test sized { assert sized([1, 2, 3]) == 3 }\n",
+        "test rejected { assert sized([1, 2]) == 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:30 type/type.mismatch TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-3: "A call of a function whose `requires` does not hold with
 /// the generic arguments the call resolves is rejected". The condition
 /// is a membership of a type, a comparison of a generic value
