@@ -177,8 +177,14 @@ impl CallbackEvidence {
             else {
                 continue;
             };
-            let type_at =
-                |node: &SyntaxNode| written_at(node).map(|ty| substitute_within(ty, &solved));
+            // GEN-3: a `strip_null(T)` reads the resolved T; where T is
+            // not yet resolved it supplies no type, so the alternatives
+            // that remain resolve the callback (FN-17).
+            let type_at = |node: &SyntaxNode| {
+                written_at(node)
+                    .map(|ty| substitute_within(ty, &solved))
+                    .and_then(super::requirements::strip_null)
+            };
             let mut terms = Vec::new();
             conjoined_terms(
                 &condition,
@@ -882,7 +888,12 @@ impl ArgumentPatterns {
         };
         let mut patterns = Vec::new();
         for alternative in alternatives {
-            let ty = type_at(&alternative)?;
+            let Some(ty) = type_at(&alternative) else {
+                // GEN-3: an alternative that names `strip_null(T)` where
+                // T is not resolved supplies no type; the alternatives
+                // that remain are the set.
+                continue;
+            };
             let pattern = substitute_with_members(
                 &ty,
                 &[],

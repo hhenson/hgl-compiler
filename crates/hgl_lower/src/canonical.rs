@@ -78,6 +78,9 @@ pub fn canonical(program: &Program, ty: &Type) -> Option<String> {
         | Type::PackMember { .. }
         | Type::Trace { .. }
         | Type::Function(_)
+        // GEN-3: resolved before it can reach a transpiler; a surviving
+        // wrapper is not whole as the module is written.
+        | Type::StripNull(_)
         | Type::Unknown => {
             return None;
         }

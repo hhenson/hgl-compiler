@@ -564,6 +564,7 @@ fn parts(ty: &Type) -> Vec<&Type> {
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
+        | Type::StripNull(inner)
         | Type::RollingWindow { value: inner, .. } => vec![inner],
         Type::Dict { key, value } => vec![key, value],
         Type::Result { value, error } => vec![value, error],

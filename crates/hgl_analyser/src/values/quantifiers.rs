@@ -86,7 +86,17 @@ pub(super) fn bind(
                         value,
                     })
                 };
+                // GEN-10: the body of an `any` may be a membership in
+                // a set of types, which binds as an equality does.
                 if equality(
+                    unit,
+                    declaration,
+                    &body,
+                    generics,
+                    &types,
+                    &[(at, &argument)],
+                    found,
+                ) || membership(
                     unit,
                     declaration,
                     &body,
@@ -158,7 +168,9 @@ fn equality(
             .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
             .collect();
         map.extend_from_slice(keys);
-        packs.project(ty, &map).ok()
+        // GEN-3: `strip_null(T)` reads the resolved T; an unresolved T
+        // supplies no type, as it does in a membership.
+        super::requirements::strip_null(packs.project(ty, &map).ok()?)
     };
     let (Some(left), Some(right)) = (written(left, found), written(right, found)) else {
         return false;
@@ -204,4 +216,115 @@ fn equality(
     }
     found.clone_from_slice(&trial);
     true
+}
+
+/// GEN-10: a membership in a set of types, as the body of an `any`,
+/// binds the one unresolved generic as an equality does. The
+/// alternatives are taken in the order written, and the first that can
+/// hold binds. An alternative binds only where every other part of it
+/// is resolved, the T of a `strip_null(T)` it names included, and the
+/// unresolved generic stands inside no `strip_null` (GEN-3).
+fn membership(
+    unit: &Module,
+    declaration: &Declaration,
+    relation: &SyntaxNode,
+    generics: &[GenericParameter],
+    packs: &PackTypes<'_>,
+    keys: &[(Location, &Argument)],
+    found: &mut [Option<Argument>],
+) -> bool {
+    if relation.kind() == SyntaxKind::ConstraintParen {
+        return relation.children().next().is_some_and(|inside| {
+            membership(unit, declaration, &inside, generics, packs, keys, found)
+        });
+    }
+    if relation.kind() != SyntaxKind::ConstraintRelation {
+        return false;
+    }
+    let operands: Vec<_> = relation.children().collect();
+    let [left, right] = operands.as_slice() else {
+        return false;
+    };
+    if right.kind() != SyntaxKind::ConstraintSet
+        || !tokens(relation).any(|token| token.kind() == SyntaxKind::Ident && token.text() == "in")
+    {
+        return false;
+    }
+    let written = |node: &SyntaxNode, values: &[Option<Argument>]| -> Option<Type> {
+        let ty = &unit
+            .written
+            .iter()
+            .find(|written| {
+                written.at.file == declaration.at.file && written.at.span.start == node.span().start
+            })?
+            .ty;
+        let mut map: Vec<_> = generics
+            .iter()
+            .zip(values)
+            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+            .collect();
+        map.extend_from_slice(keys);
+        // GEN-3: a `strip_null(T)` where T is not resolved supplies no
+        // type, and the alternatives that remain are the set.
+        super::requirements::strip_null(packs.project(ty, &map).ok()?)
+    };
+    let Some(left) = written(left, found) else {
+        return false;
+    };
+    for alternative in right.children() {
+        let Some(alternative) = written(&alternative, found) else {
+            continue;
+        };
+        // GEN-3 permits one unresolved generic, with the left known. It
+        // does not solve two simultaneous unknowns or bind a foreign
+        // generic.
+        let unresolved: Vec<_> = generics
+            .iter()
+            .zip(found.iter())
+            .filter(|(_, value)| value.is_none())
+            .map(|(generic, _)| generic.at)
+            .filter(|at| {
+                super::inference::mentions(&alternative, &[*at])
+                    || super::inference::mentions(&left, &[*at])
+            })
+            .collect();
+        // GEN-3: an unresolved const generic inside a type is not known
+        // data either, even though names_parameter only finds type
+        // parameters.
+        let known =
+            |ty: &Type| !names_parameter(ty) && !super::inference::mentions(ty, &unresolved);
+        if !known(&left) {
+            return false;
+        }
+        match unresolved.len() {
+            // The alternative is fully resolved: it tests, and binds
+            // nothing.
+            0 => {
+                if same_type(&left, &alternative) == Some(true) {
+                    return true;
+                }
+            }
+            1 => {
+                let mut trial = found.to_vec();
+                infer(&alternative, &left, generics, &mut trial);
+                let map: Vec<_> = generics
+                    .iter()
+                    .zip(&trial)
+                    .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+                    .collect();
+                let checked_left = crate::declared::substitute_within(&left, &map);
+                let checked = crate::declared::substitute_within(&alternative, &map);
+                if names_parameter(&checked_left)
+                    || names_parameter(&checked)
+                    || same_type(&checked_left, &checked) != Some(true)
+                {
+                    continue;
+                }
+                found.clone_from_slice(&trial);
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }

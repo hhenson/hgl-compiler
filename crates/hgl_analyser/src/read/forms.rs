@@ -148,6 +148,7 @@ impl Reader<'_> {
                 ty
             }
             SyntaxKind::PackMemberType | SyntaxKind::IndexExpr => self.pack_member(node),
+            SyntaxKind::StripNullType => self.strip_null(node),
             SyntaxKind::TupleType => Type::Tuple(
                 node.children()
                     .filter(|element| is_type(element.kind()))
@@ -210,6 +211,30 @@ impl Reader<'_> {
     /// The one type inside `node`, read for `position`.
     pub(super) fn inner(&mut self, node: &SyntaxNode, position: Position) -> Type {
         type_child(node).map_or(Type::Unknown, |inner| self.type_(&inner, position))
+    }
+
+    /// GEN-3: `strip_null(T)` reads a type only where a type is written
+    /// in a `requires`; elsewhere it is no type (`type.not_a_type`).
+    /// The wrapper is recorded whole, and the pass that judges the
+    /// condition applies the strip once T is resolved.
+    fn strip_null(&mut self, node: &SyntaxNode) -> Type {
+        let in_requires = node
+            .ancestors()
+            .any(|ancestor| ancestor.kind() == SyntaxKind::RequiresClause);
+        let inner = self.inner(node, Position::OPEN);
+        if !in_requires {
+            if let Some(name) = tokens(node).next() {
+                self.diagnostics.emit(error(
+                    Category::Type,
+                    codes::TYPE_NOT_A_TYPE,
+                    self.at(name.span()),
+                    format!("`strip_null({})` is a type only in a `requires`", inner),
+                    "GEN-3",
+                ));
+            }
+            return Type::Unknown;
+        }
+        Type::StripNull(Box::new(inner))
     }
 
     /// Reports `node`, which is no ordinary value type, where only one

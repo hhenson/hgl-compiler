@@ -108,9 +108,10 @@ impl StoredFloats {
                 }
             }
             Type::Tuple(elements) => elements.iter().for_each(&mut add),
-            Type::List { element, .. } | Type::Set(element) | Type::Nullable(element) => {
-                add(element)
-            }
+            Type::List { element, .. }
+            | Type::Set(element)
+            | Type::Nullable(element)
+            | Type::StripNull(element) => add(element),
             Type::Delta(element) => match element.as_ref() {
                 Type::Atomic(inner) => add(inner),
                 _ => add(element),
@@ -800,7 +801,10 @@ fn parts(ty: &Type) -> Vec<&Type> {
             })
             .collect(),
         Type::Tuple(elements) => elements.iter().collect(),
-        Type::List { element, .. } | Type::Set(element) | Type::Nullable(element) => {
+        Type::List { element, .. }
+        | Type::Set(element)
+        | Type::Nullable(element)
+        | Type::StripNull(element) => {
             vec![element]
         }
         Type::Delta(element) => match element.as_ref() {

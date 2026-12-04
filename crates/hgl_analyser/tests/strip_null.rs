@@ -1,0 +1,293 @@
+//! GEN-3's `strip_null(T)` in a `requires`, and GEN-10's `any` binding
+//! through a set of alternatives (hgl-compiler#1147, hgl_spec#317).
+//! Each test cites its rule.
+
+mod common;
+
+use common::module;
+
+/// No lines.
+const NONE: [&str; 0] = [];
+
+/// The four functions of hgl_spec#317's accepted fragment, each call of
+/// the keyed candidate standing in an unannotated `let`, so the `any`
+/// alone resolves K. `requires` on the candidate, as map's are.
+const KEYED: &str = concat!(
+    "const fn or_zero(x: i64?) -> i64 {\n",
+    "    if x != null { return x }\n",
+    "    return 0\n",
+    "}\n",
+    "const fn sum_or(a: i64?, b: i64?) -> i64 => or_zero(a) + or_zero(b)\n",
+    "const fn whole_or(name: str, a: i64?) -> i64 => or_zero(a)\n",
+    "const fn str_or(a: i64?, s: str?) -> i64 => or_zero(a)\n",
+    "operator keyed<K, R, ...Ps, ...As>(\n",
+    "    f: fn(...{Ps}) -> R,\n",
+    "    args: ...{As for f},\n",
+    ") -> dict<K, R>\n",
+    "native impl fn keyed<K, R, ...Ps, ...As>(\n",
+    "    f: fn(...{Ps}) -> R,\n",
+    "    args: ...{As for f},\n",
+    ") -> dict<K, R>\n",
+    "    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }\n",
+    "          && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),\n",
+    "                                                   dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }\n",
+    "fn joined(xs: dict<str, i64>, ys: dict<str, i64>) -> dict<str, i64> {\n",
+    "    let out = keyed(sum_or, xs, ys)\n",
+    "    return out\n",
+    "}\n",
+    "fn whole(names: dict<str, str>, k: i64) -> dict<str, i64> {\n",
+    "    let out = keyed(whole_or, names, k)\n",
+    "    return out\n",
+    "}\n",
+    "fn two_types(k: i64, names: dict<str, str>) -> dict<str, i64> {\n",
+    "    let out = keyed(str_or, k, names)\n",
+    "    return out\n",
+    "}\n",
+    "fn own(xn: dict<str, i64?>, k: i64) -> dict<str, i64> {\n",
+    "    let out = keyed(sum_or, xn, k)\n",
+    "    return out\n",
+    "}\n",
+);
+
+/// GEN-3, GEN-10: the keyed candidate of hgl_spec#317's accepted
+/// fragment takes its four calls, the `any` binding K from the first
+/// alternative that can hold: `keyed(sum_or, xs, ys)` binds it through
+/// the second alternative, `dict<K, strip_null(i64?)>`; `keyed(whole_or,
+/// names, k)` through the first, `names` being a `dict<K, str>`;
+/// `keyed(str_or, k, names)` through the second, `names` being no
+/// `dict<K, str?>`; and `keyed(sum_or, xn, k)` through the first, `xn`
+/// being a dictionary of the parameter's own type.
+#[test]
+fn the_keyed_candidate_takes_the_four_fragment_calls() {
+    let checked = module(KEYED);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3, GEN-10: the same keyed rule over lists. The `any` binds N,
+/// the list's size, where the dictionary form binds K.
+#[test]
+fn the_same_keyed_candidate_over_lists() {
+    let checked = module(concat!(
+        "const fn or_zero(x: i64?) -> i64 {\n",
+        "    if x != null { return x }\n",
+        "    return 0\n",
+        "}\n",
+        "const fn sum_or(a: i64?, b: i64?) -> i64 => or_zero(a) + or_zero(b)\n",
+        "const fn whole_or(name: str, a: i64?) -> i64 => or_zero(a)\n",
+        "const fn str_or(a: i64?, s: str?) -> i64 => or_zero(a)\n",
+        "operator keyed_list<N, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> list<R, N>\n",
+        "native impl fn keyed_list<N, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> list<R, N>\n",
+        "    requires any arg in arg_keys(As) { As[arg] in {list<Ps[arg], N>, list<strip_null(Ps[arg]), N>} }\n",
+        "          && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),\n",
+        "                                                   list<Ps[arg], N>, list<strip_null(Ps[arg]), N>} }\n",
+        "fn joined(xs: list<i64, 3>, ys: list<i64, 3>) -> list<i64, 3> {\n",
+        "    let out = keyed_list(sum_or, xs, ys)\n",
+        "    return out\n",
+        "}\n",
+        "fn whole(names: list<str, 3>, k: i64) -> list<i64, 3> {\n",
+        "    let out = keyed_list(whole_or, names, k)\n",
+        "    return out\n",
+        "}\n",
+        "fn two_types(k: i64, names: list<str, 3>) -> list<i64, 3> {\n",
+        "    let out = keyed_list(str_or, k, names)\n",
+        "    return out\n",
+        "}\n",
+        "fn own(xn: list<i64?, 3>, k: i64) -> list<i64, 3> {\n",
+        "    let out = keyed_list(sum_or, xn, k)\n",
+        "    return out\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3: `strip_null(T)` reads a type only where a type is written in
+/// a `requires`; written elsewhere it is no type (`type.not_a_type`).
+#[test]
+fn strip_null_outside_a_requires_is_no_type() {
+    for written in [
+        "const fn bad(x: strip_null(i64?)) -> i64 => 0\n",
+        "const fn bad() -> strip_null(i64) => 0\n",
+        "const fn bad() -> i64 { let x: strip_null(str) = \"s\"\n return 0 }\n",
+    ] {
+        let checked = module(written);
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "type/type.not_a_type");
+        assert_eq!(checked.findings[0].rule, "GEN-3");
+    }
+}
+
+/// GEN-3, GEN-10: the fragment's deliberate rejection. As the spec
+/// writes it, the `requires` stands on the operator declaration; with K
+/// given by the result place, the `any` holds for no argument, and the
+/// call rejects as "does not hold", not as "not known to hold".
+#[test]
+fn a_call_no_alternative_fits_rejects_with_requires_unmet() {
+    let checked = module(concat!(
+        "const fn or_zero(x: i64?) -> i64 => 0\n",
+        "const fn str_or(a: i64?, s: str?) -> i64 => or_zero(a)\n",
+        "operator keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }\n",
+        "          && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),\n",
+        "                                                   dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }\n",
+        "native impl fn keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }\n",
+        "          && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),\n",
+        "                                                   dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }\n",
+        "fn reversed(names: dict<str, str>, k: i64) -> dict<str, i64> =>\n",
+        "    keyed(str_or, names, k)\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+    assert!(
+        checked.report.contains("does not hold"),
+        "{}",
+        checked.report
+    );
+    assert!(
+        !checked.report.contains("not known to hold"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10, GEN-8: where no alternative can hold and none decides
+/// against, the `any` binds nothing, and the call leaves K unresolved
+/// (`generic.unresolved`).
+#[test]
+fn an_any_whose_alternatives_leave_k_unresolved_rejects() {
+    let checked = module(concat!(
+        "const fn sum_or(a: i64?, b: i64?) -> i64 => 1\n",
+        "native const fn keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }\n",
+        "fn joined<T>(xs: dict<T, i64?>, ys: dict<T, i64?>) -> dict<T, i64> {\n",
+        "    let out = keyed(sum_or, xs, ys)\n",
+        "    return out\n",
+        "}\n",
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/generic.unresolved"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10: where two alternatives could bind K to different types, the
+/// first written binds. Reversing them binds the other, and the call
+/// then fails where it did not.
+#[test]
+fn the_first_alternative_that_can_hold_binds_k() {
+    let calls = concat!(
+        "const fn sum_or(a: i64?, b: i64?) -> i64 => 1\n",
+        "operator keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "native impl fn keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "    requires any arg in arg_keys(As) { As[arg] in {",
+    );
+    let tail = concat!(
+        "} }\n",
+        "fn joined(xs: dict<str, i64>, ys: dict<str, i64>) -> dict<str, i64> {\n",
+        "    let out = keyed(sum_or, xs, ys)\n",
+        "    return out\n",
+        "}\n",
+    );
+    // `dict<K, i64>` first: K is `str`, and the call checks.
+    let first = module(&format!("{calls}dict<K, i64>, dict<str, K>{tail}"));
+    assert_eq!(first.summary(), NONE, "{}", first.report);
+    // `dict<str, K>` first: K is `i64`, and the result's place rejects.
+    let second = module(&format!("{calls}dict<str, K>, dict<K, i64>{tail}"));
+    assert_eq!(second.findings.len(), 1, "{}", second.report);
+    assert_eq!(
+        second.findings[0].code, "type/type.mismatch",
+        "{}",
+        second.report
+    );
+}
+
+/// GEN-3: `strip_null` touches only the outer `?`: a `?` within a part
+/// of T is kept, so `strip_null(list<i64?>)` is `list<i64?>`.
+#[test]
+fn strip_null_touches_only_the_outer_question_mark() {
+    let calls = concat!(
+        "const fn whole_list(xs: list<i64?>) -> i64 => 1\n",
+        "operator keyed<R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> i64\n",
+        "native impl fn keyed<R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> i64\n",
+        "    requires each arg in arg_keys(As) { As[arg] == strip_null(",
+    );
+    let tail = concat!(
+        ") }\n",
+        "fn check(xs: list<i64?>) -> i64 {\n",
+        "    let out = keyed(whole_list, xs)\n",
+        "    return out\n",
+        "}\n",
+    );
+    // `list<i64?>`: the inner `?` is kept, and the equality holds.
+    let kept = module(&format!("{calls}list<i64?>{tail}"));
+    assert_eq!(kept.summary(), NONE, "{}", kept.report);
+    // `list<i64>`: the equality names no type the argument has, so the
+    // candidate is not admitted at all.
+    let stripped = module(&format!("{calls}list<i64>{tail}"));
+    assert_eq!(stripped.findings.len(), 1, "{}", stripped.report);
+    assert_eq!(
+        stripped.findings[0].code, "operator/operator.no_candidate",
+        "{}",
+        stripped.report
+    );
+}
+
+/// GEN-3, FN-17: a function given bare resolves as it does today. An
+/// alternative that names `strip_null(Ps[arg])` supplies no type where
+/// `Ps[arg]` is not resolved, and the alternatives that remain select
+/// the operator's candidate.
+#[test]
+fn a_bare_operator_resolves_through_the_alternatives_that_remain() {
+    let checked = module(concat!(
+        "operator total<L, R, O>(lhs: L, rhs: R) -> O\n",
+        "impl const fn total(lhs: f64, rhs: f64) -> f64 => lhs + rhs\n",
+        "impl const fn total(lhs: f64, rhs: dict<str, f64>) -> dict<str, f64> => rhs\n",
+        "operator keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "native impl fn keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }\n",
+        "          && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),\n",
+        "                                                   dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }\n",
+        "fn keyed_total(prices: dict<str, f64>, costs: dict<str, f64>) -> dict<str, f64> {\n",
+        "    let out = keyed(total, prices, costs)\n",
+        "    return out\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

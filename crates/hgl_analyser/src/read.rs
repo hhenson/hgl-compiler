@@ -352,6 +352,7 @@ pub(crate) fn is_type(kind: SyntaxKind) -> bool {
         SyntaxKind::ScalarType
             | SyntaxKind::NamedType
             | SyntaxKind::PackMemberType
+            | SyntaxKind::StripNullType
             | SyntaxKind::TupleType
             | SyntaxKind::ListType
             | SyntaxKind::SetType

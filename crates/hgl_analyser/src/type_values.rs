@@ -306,7 +306,8 @@ impl StoredTypes {
             | Type::Delta(element)
             | Type::Endpoint(element)
             | Type::Trace { cell: element, .. }
-            | Type::RollingWindow { value: element, .. } => add(element),
+            | Type::RollingWindow { value: element, .. }
+            | Type::StripNull(element) => add(element),
             Type::Dict { key, value } => {
                 add(key);
                 add(value);
@@ -717,7 +718,10 @@ impl Type {
                     function.reference
                 )
             }
-            Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => return None,
+            Type::Parameter { .. }
+            | Type::PackMember { .. }
+            | Type::StripNull(_)
+            | Type::Unknown => return None,
         })
     }
 }
