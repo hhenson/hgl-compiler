@@ -118,7 +118,7 @@ analyser: done
 - A construction from a constant that names a member is read as that member: a `switch` label, a `const` argument and a generic value argument take it as they take `Side.buy`
 - Core's `convert` candidates select explicit conversions to a member's name or number and from its number (OPS-4, OPS-7).
 
-transpiler: partial
+transpiler: done
 
 - Emits enum members and constructs members from names or numbers. Supplies enum
   payload, constant and trace forms.
@@ -126,8 +126,8 @@ transpiler: partial
 - Writes scalar and nullable ports for empty enums. In a lifted conversion
   a number gives an Err in a checked result, raises `convert.invalid` with
   `invalid: .fail`, or gives null in a nullable result (OPS-7, proposed).
-- Left: A dynamic enum constructor fails on an unknown number, but its
-  runtime error lacks `enum.no_member` (#961).
+- A dynamic constructor whose number or name is no member's fails with
+  `enum.no_member`.
 
 ## TYPE-8
 

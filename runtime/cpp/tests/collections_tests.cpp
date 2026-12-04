@@ -338,8 +338,21 @@ TEST_CASE("an enum's member is made from its number or its name (TYPE-7)") {
     enum class Side { buy, sell };
     CHECK(hglrt::enum_member<Side>(i64{1}, {{0, Side::buy}, {1, Side::sell}}) == Side::sell);
     CHECK(hglrt::enum_member<Side>(str{"buy"}, {{"buy", Side::buy}, {"sell", Side::sell}}) == Side::buy);
-    CHECK_THROWS_AS(hglrt::enum_member<Side>(i64{2}, {{0, Side::buy}, {1, Side::sell}}), hglrt::Failure);
-    CHECK_THROWS_AS(hglrt::enum_member<Side>(str{"BUY"}, {{"buy", Side::buy}}), hglrt::Failure);
+    // A value that is no member's fails with the catalogue's `enum.no_member`.
+    try {
+        static_cast<void>(hglrt::enum_member<Side>(i64{2}, {{0, Side::buy}, {1, Side::sell}}));
+        FAIL("a number that is no member's was taken");
+    } catch (const hglrt::Failure& failure) {
+        CHECK(failure.error().code == hglrt::codes::enum_no_member);
+        CHECK(failure.error().message == "no member of the enum is numbered 2");
+    }
+    try {
+        static_cast<void>(hglrt::enum_member<Side>(str{"BUY"}, {{"buy", Side::buy}}));
+        FAIL("a name that is no member's was taken");
+    } catch (const hglrt::Failure& failure) {
+        CHECK(failure.error().code == hglrt::codes::enum_no_member);
+        CHECK(failure.error().message == "no member of the enum is named \"BUY\"");
+    }
 }
 
 namespace {

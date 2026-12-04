@@ -381,8 +381,7 @@ list<B> parent_list(const std::vector<A>& values) {
 
 /// `Kind(value)` (TYPE-7): the member of the enum `E` whose number, or whose
 /// name, is `value`, from `members`, each a member with its number or name. A
-/// value that is none fails where it is evaluated; the catalogue has no code
-/// for that failure.
+/// value that is none fails with `enum.no_member` where it is evaluated.
 template <class E, class Value>
 E enum_member(const Value& value, std::initializer_list<std::pair<Value, E>> members,
               std::source_location where = std::source_location::current()) {
@@ -392,9 +391,10 @@ E enum_member(const Value& value, std::initializer_list<std::pair<Value, E>> mem
         }
     }
     if constexpr (std::is_same_v<Value, i64>) {
-        fail_uncoded("no member of the enum is numbered " + std::to_string(value), where);
+        fail(codes::enum_no_member, "no member of the enum is numbered " + std::to_string(value), where);
     } else {
-        fail_uncoded("no member of the enum is named \"" + std::string{value} + "\"", where);
+        fail(codes::enum_no_member, "no member of the enum is named \"" + std::string{value} + "\"",
+             where);
     }
 }
 
