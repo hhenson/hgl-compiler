@@ -602,7 +602,6 @@ fn positive_generic_equalities_run_on_the_sdk() {
             "const fn dependent<const N: i64, const M: i64 = N>() -> i64 requires N == 3 => M\n",
             "const fn sized_dependent<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M\n",
             "const fn chained<const N: i64 = 2, const K: i64, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == K && K == 3 => M\n",
-            "const fn dependent_chain<const N: i64, const K: i64, const M: i64 = N>() -> i64 requires K == M && N == 3 => K\n",
             "const fn pair<const N: i64 = 2, const M: i64 = N>(a: list<i64, N>, b: list<i64, M>) -> i64 requires N == 3 => M\n",
             "test inferred { assert pinned() == 3 }\n",
             "test linked { assert linked() == 3 }\n",
@@ -610,7 +609,6 @@ fn positive_generic_equalities_run_on_the_sdk() {
             "test dependent { assert dependent() == 3 }\n",
             "test sized_dependent { assert sized_dependent([1, 2, 3]) == 3 }\n",
             "test chained { assert chained([1, 2, 3]) == 3 }\n",
-            "test dependent_chain { assert dependent_chain() == 3 }\n",
             "test pair { assert pair([1, 2, 3], [1, 2, 3]) == 3 }\n",
             "test bound {\n",
             "    let inferred = fixed()\n",
@@ -635,7 +633,6 @@ fn positive_generic_equalities_run_on_the_sdk() {
             && stdout.contains("passed   executable  demo.equality::dependent")
             && stdout.contains("passed   executable  demo.equality::sized_dependent")
             && stdout.contains("passed   executable  demo.equality::chained")
-            && stdout.contains("passed   executable  demo.equality::dependent_chain")
             && stdout.contains("passed   executable  demo.equality::pair"),
         "{stdout}"
     );

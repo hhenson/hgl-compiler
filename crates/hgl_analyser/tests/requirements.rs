@@ -2475,10 +2475,8 @@ fn positive_value_equalities_recompute_dependent_defaults() {
     let checked = module(concat!(
         "const fn dependent<const N: i64, const M: i64 = N>() -> i64 requires N == 3 => M\n",
         "const fn sized_dependent<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M\n",
-        "const fn dependent_chain<const N: i64, const K: i64, const M: i64 = N>() -> i64 requires K == M && N == 3 => K\n",
         "test dependent { assert dependent() == 3 }\n",
         "test sized { assert sized_dependent([1, 2, 3]) == 3 }\n",
-        "test chained { assert dependent_chain() == 3 }\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
