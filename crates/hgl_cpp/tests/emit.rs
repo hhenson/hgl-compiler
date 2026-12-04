@@ -4131,3 +4131,48 @@ fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
         "{unit}"
     );
 }
+
+/// GEN-8: a standalone `instantiate` request materializes concrete matching
+/// candidates on the C++ target without generating a call or an export, and
+/// leaves open `_` parameters uninstantiated.
+#[test]
+fn instantiate_emits_materialized_candidates_without_calls_or_exports() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "operator choose<T>(value: T) -> i64\n",
+                "impl const fn choose<T>(value: T) -> i64 => 7\n",
+                "operator pair<T, U>(first: T, second: U) -> i64\n",
+                "impl const fn pair<T, U>(first: T, second: U) -> i64 => 1\n",
+                "instantiate choose<i64>, pair<i64, _>\n",
+            ),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let header = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.h")
+        .unwrap()
+        .text;
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("choose") && unit.contains("of_i64"),
+        "expected materialized choose<i64> in unit:\n{unit}"
+    );
+    assert!(
+        !unit.contains("pair") && !header.contains("pair"),
+        "open pair<i64, _> must not materialize:\n{header}\n{unit}"
+    );
+}

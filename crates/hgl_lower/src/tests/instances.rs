@@ -287,3 +287,122 @@ const fn unused(x: Frame<i64>) -> i64 => 3
         hgl_analyser::ConstantValue::InstanceTypeQuery { .. }
     ));
 }
+
+/// GEN-8: `instantiate` materializes concrete generic functions and matching
+/// operator candidates in lowering without requiring a call, while keeping
+/// open `_` slots uninstantiated and respecting `requires` and test scoping.
+#[test]
+fn instantiate_materializes_concrete_functions_and_operator_candidates() {
+    let program = program(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "operator choose<T>(value: T) -> i64\n",
+            "impl const fn choose<T>(value: T) -> i64 requires T in {i64, f64} => 7\n",
+            "impl const fn choose<U>(value: list<U>) -> i64 => 9\n",
+            "operator pair<T, U>(first: T, second: U) -> i64\n",
+            "impl const fn pair<T, U>(first: T, second: U) -> i64 => 1\n",
+            "impl const fn pair<T>(first: T, second: str) -> i64 => 2\n",
+            "const fn direct<T>(value: T) -> T => value\n",
+            "fn direct<T>(value: T) -> T => value\n",
+            "operator doubled<T>(value: T) -> T\n",
+            "impl const fn doubled<T>(value: T) -> T requires add_(T, T) -> T => value + value\n",
+            "instantiate choose<i64>, choose<str>, choose<list<str>>\n",
+            "instantiate pair<i64, _>\n",
+            "instantiate direct<i64>, direct<_>\n",
+            "instantiate doubled<i64>\n",
+            "test scoped {\n",
+            "    impl const fn choose<T>(value: T) -> i64 requires T == bool => 11\n",
+            "    assert true\n",
+            "}\n",
+        ),
+    )]);
+    let module_index = program.module_index("m").unwrap();
+    let module = &program.modules[module_index];
+    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+
+    // Operator `choose`: first impl matches `i64` (not `str` or `list<str>`),
+    // second impl matches `list<str>` with `U = str`, test-scoped impl is excluded.
+    let choose_impls: Vec<usize> = module
+        .declarations
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.name == "choose" && d.kind.candidate().is_some())
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(choose_impls.len(), 3);
+    assert_eq!(
+        instances
+            .declared(module_index, choose_impls[0])
+            .iter()
+            .map(|instance| instance.suffix.as_str())
+            .collect::<Vec<_>>(),
+        ["i64"]
+    );
+    assert_eq!(
+        instances
+            .declared(module_index, choose_impls[1])
+            .iter()
+            .map(|instance| instance.suffix.as_str())
+            .collect::<Vec<_>>(),
+        ["str"]
+    );
+    assert!(instances.declared(module_index, choose_impls[2]).is_empty());
+
+    // Operator `pair<i64, _>`: generic `<T, U>` stays open, while `<T>` with
+    // fixed `second: str` closes and materializes for `T = i64`.
+    let pair_impls: Vec<usize> = module
+        .declarations
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.name == "pair" && d.kind.candidate().is_some())
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(pair_impls.len(), 2);
+    assert!(instances.declared(module_index, pair_impls[0]).is_empty());
+    assert_eq!(
+        instances
+            .declared(module_index, pair_impls[1])
+            .iter()
+            .map(|instance| instance.suffix.as_str())
+            .collect::<Vec<_>>(),
+        ["i64"]
+    );
+
+    // Paired `direct`: both value and temporal roles materialize for `i64`;
+    // `direct<_>` stays open.
+    let direct_decls: Vec<usize> = module
+        .declarations
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.name == "direct")
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(direct_decls.len(), 2);
+    for decl in direct_decls {
+        assert_eq!(
+            instances
+                .declared(module_index, decl)
+                .iter()
+                .map(|instance| instance.suffix.as_str())
+                .collect::<Vec<_>>(),
+            ["i64"]
+        );
+    }
+
+    // Operator `doubled<i64>` with GEN-16 `requires add_(T, T) -> T` answers
+    // its requirement and materializes cleanly.
+    let doubled_impl = module
+        .declarations
+        .iter()
+        .position(|d| d.name == "doubled" && d.kind.candidate().is_some())
+        .unwrap();
+    assert_eq!(
+        instances
+            .declared(module_index, doubled_impl)
+            .iter()
+            .map(|instance| instance.suffix.as_str())
+            .collect::<Vec<_>>(),
+        ["i64"]
+    );
+}

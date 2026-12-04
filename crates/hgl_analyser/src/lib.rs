@@ -122,9 +122,9 @@ pub use program::{
 };
 pub use types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, EnumMember, EnumOf, EnumType, Field,
-    FieldRef, FunctionParameter, FunctionType, GenericKind, GenericParameter, Member, MemberOf,
-    NamedKind, Pack, Parameter, ReflectedPack, Scalar, Signature, StructType, TraceStyle, Type,
-    WrittenType,
+    FieldRef, FunctionParameter, FunctionType, GenericKind, GenericParameter, InstantiationRequest,
+    Member, MemberOf, NamedKind, Pack, Parameter, ReflectedPack, Scalar, Signature, StructType,
+    TraceStyle, Type, WrittenType,
 };
 
 /// The most instances of one generic declaration that one call is
@@ -753,6 +753,7 @@ fn analyse_with_test_candidates(
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics);
     key_types::check_instantiations(&program, diagnostics);
+    values::materialize_instantiations(&mut program, diagnostics);
     resolve::warn_hidden_callables(&program, diagnostics);
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.

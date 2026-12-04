@@ -180,7 +180,7 @@ parser: done
 analyser: partial
 
 - A call's generic arguments, all or the first of them, for a value function and for the output requested of an operator's candidates; a call that leaves a parameter unresolved rejected
-- An `instantiate` request must name a callable. A single callable's written generic argument kinds are checked and requests over a fixed parameter list reject excess arguments. An underscore remains open.
+- An `instantiate` request must name a callable (or a value/temporal pair, FN-4). Written generic argument kinds, arity (including bounded positional pack cardinalities and rejecting written named packs, GEN-10), and dependent value-parameter types (including nested `list<T>`, `list<T, N>`, `tuple<...>`, `T?`, and later-declared parameters, GEN-13, EXPR-5) are checked; `_` and omitted trailing slots remain open. Valid concrete requests materialize matching generic functions and non-test operator candidates in lowering without emitting calls or exports.
 - When a written generic argument fixes an ordinary public input type, the call checks the argument in that type before trying candidates. A mismatch is reported at the argument (`type.mismatch`, EXPR-5 or FN-17). Candidate-only options and inferred arguments still take part in the normal candidate selection.
 - A checked child used in a result input, directly or as a component of a compound argument, keeps its fixed list extent when the public pattern omits it (ERR-14, TYPE-10).
 - A generic value parameter given by name or after the callee's name, and one a type gives, read as a value of the parameter's type (EXPR-5, `type.mismatch`): a literal, an enum member however it is written (TYPE-7), a constant, a generic value parameter in scope, and a constant expression of those, of numbers, durations, tenors, strings, bools, lists and tuples (`constant`); one that is no compile-time constant, and one whose value this compiler does not work out, is `generic.argument_constant`. Its declared type can come from a later written or inferred type argument (GEN-8, GEN-13).
@@ -189,7 +189,7 @@ analyser: partial
 - A call that writes a positional type pack supplies its whole type sequence. An unwritten positional or named pack infers each type from its own argument or eval trace. A graph instance completes its deferred inferred types in capture order (GEN-7, GEN-10). An unresolved type rejects, or a sequence that requires context gives `sequence.context_type` (EXPR-9).
 - One a generic body works out from its own generic parameters is worked out for each instance, and where its evaluation fails there (NUM-2: an `i64` out of range; a division of two `i64` by zero) or is not worked out, the call that makes the instance is `generic.argument_constant` (ERR-9)
 - Two generic value arguments are one where they are the same constant (`ConstantValue::same`), which for an `f64` is not `==`: `Scaled<-0.0>` is not `Scaled<0.0>`, and any two NaNs are one constant (UNIT-13, GEN-13); hgraph writes each as an instance of its own. A comparison of a NaN constant is the language's: false, but `!=` (NUM-5)
-- Left: an operator's own generic value parameter given by name; materializing `instantiate` candidates and checking the remaining paired or pack requests; unresolved and reflected public input types; temporal bodies; an operation the reader does not work out, a symbol given configuration and a date moved by a tenor
+- Left: an operator's own generic value parameter given by name; unresolved and reflected public input types; temporal bodies; an operation the reader does not work out, a symbol given configuration and a date moved by a tenor
 
 ## GEN-9
 
@@ -279,14 +279,14 @@ parser: done
 
 - `<` after a name read as generic arguments or comparison; marked undecided when both parse
 
-analyser: partial
+analyser: done
 
 - Decides an undecided constructor from what its name resolves to and checks each argument against its parameter's kind. Rejects an invalid application when `<` touches a generic function or operator name. A generic type name used in a comparison also rejects.
 - A contextual `Type` argument supplies the descriptor in a known type slot and uses ordinary value lookup in a value slot. Callable signatures and constraints settle their declared slots before call arguments are read, including operator and pack slots. Where the call supplies the kind, module/imported constants and local value bindings take precedence over the descriptor fallback. Value-only lookup diagnostics are retained only on the value path; GEN-8 still requires a constant.
 - With no value named `Type`, a known value slot rejects the descriptor as the wrong argument kind, including struct annotations and constructors.
 - Function pairs defer the contextual spelling until the existing FN-4/6 role selection supplies the receiving signature. Declaration order cannot choose a type or value interpretation.
 - After a pack argument whose length is a range, the places the next argument may land on are a range too: where every permitted length puts it in a slot of the other kind, the argument is rejected (a value in only type slots, a type in only value slots), and a lone name that names a value given to only type slots is read as a type, as a known type slot reads it; where some length fits it, the application is left for the pass that resolves the pack (GEN-10).
-- Left: check the generic arguments of an `instantiate` request (#1018).
+- Checks the generic arguments of an `instantiate` request against the target callable (or pair) parameter kinds, arity, pack bounds, and dependent value-parameter types (#1018).
 
 ## GEN-15
 

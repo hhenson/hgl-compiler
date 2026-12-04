@@ -106,6 +106,9 @@ mod graph_instance;
 pub(crate) use graph_instance::{GraphDestinations, GraphReturnCheck};
 // What a call's generic parameters stand for (GEN-2, GEN-8, GEN-12).
 mod inference;
+// Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
+mod instantiations;
+pub(crate) use instantiations::materialize as materialize_instantiations;
 // What a value is in a graph: a connection or an ordinary value (FN-3, FN-6).
 mod law_calls;
 mod lifting;

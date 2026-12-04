@@ -13,8 +13,8 @@ use hgl_source::FileId;
 use crate::declared::names_one_of;
 use crate::hir::{Body, DefaultExpr, Run};
 use crate::types::{
-    Argument, CallArguments, DeltaInput, Detail, GenericKind, InstantiationCheck, KeyTypeInput,
-    NamedKind, Type, WrittenType,
+    Argument, CallArguments, DeltaInput, Detail, GenericKind, InstantiationCheck,
+    InstantiationRequest, KeyTypeInput, NamedKind, Type, WrittenType,
 };
 
 /// Every module found in the files analysed, in order of module path.
@@ -276,6 +276,9 @@ pub struct Module {
     pub(crate) struct_applications: Vec<WrittenType>,
     /// `instantiate` requests checked for unstable keys (TYPE-1).
     pub(crate) instantiation_checks: Vec<InstantiationCheck>,
+    /// Concrete callable and operator-candidate instances requested by
+    /// this module's `instantiate` declarations (GEN-8).
+    pub instantiation_requests: Vec<InstantiationRequest>,
     /// The generic arguments each call writes after its callee's name,
     /// `count<i64>(3)` (GEN-8), in the order the calls are read.
     pub call_arguments: Vec<CallArguments>,

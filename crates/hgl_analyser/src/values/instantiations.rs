@@ -1,0 +1,679 @@
+//! Materializes concrete callable and operator-candidate requests from
+//! `instantiate` declarations (GEN-8).
+//!
+//! An `instantiate` request validates its target, arity, pack cardinality,
+//! argument kinds, and dependent value types in `read`, and unstable keys in
+//! `key_types`. Once all bodies, signatures, and `requires` clauses are ready,
+//! this pass resolves each valid request to the concrete generic functions or
+//! matching generic operator candidates that lowering should instantiate
+//! without generating a call or an export. Open `_` slots and omitted trailing
+//! parameters retain their generic parameters and only materialize candidates
+//! whose own generic parameters are completely fixed.
+
+use std::cell::RefCell;
+
+use hgl_diagnostics::{Diagnostics, Location, Severity};
+use hgl_parser::{HasSpan, SyntaxNode};
+
+use crate::constant::QueryType;
+use crate::declared::substitute_within;
+use crate::hir;
+use crate::program::{Declaration, DeclarationKind, Module, OperatorRef, Program};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericKind, InstantiationRequest, Scalar,
+    Signature, Type,
+};
+
+use super::constants::generic_default;
+use super::fit::whole;
+use super::inference::{infer, placed};
+use super::{Typer, tables};
+
+/// Populates [`Module::instantiation_requests`] for every module in `program`
+/// from its valid `instantiate` declarations (GEN-8).
+pub(crate) fn materialize(program: &mut Program, diagnostics: &Diagnostics) {
+    let mut collected: Vec<Vec<InstantiationRequest>> = Vec::with_capacity(program.modules.len());
+    for module_index in 0..program.modules.len() {
+        let requests = materialize_module(program, module_index, diagnostics);
+        collected.push(requests);
+    }
+    for (module, requests) in program.modules.iter_mut().zip(collected) {
+        module.instantiation_requests = requests;
+    }
+}
+
+fn materialize_module(
+    program: &Program,
+    module_index: usize,
+    diagnostics: &Diagnostics,
+) -> Vec<InstantiationRequest> {
+    let module = &program.modules[module_index];
+    if module.instantiation_checks.is_empty() {
+        return Vec::new();
+    }
+    let (bindings, written, calls) = tables(module);
+    let selecting = RefCell::new(Vec::new());
+    let found = super::Tables {
+        bindings: &bindings,
+        written: &written,
+        calls: &calls,
+        selecting: &selecting,
+    };
+    let empty = Signature {
+        generics: Vec::new(),
+        parameters: Vec::new(),
+        result: None,
+        reference: false,
+    };
+    let mut requests = Vec::new();
+
+    for check in &module.instantiation_checks {
+        if has_error_in(diagnostics, check.at) {
+            continue;
+        }
+        let Some((file_index, syntax)) = instantiation_syntax(module, check.at) else {
+            continue;
+        };
+        let stand_in = Declaration::stand_in("instantiate", check.at, file_index, &syntax, false);
+        let mut silent = Diagnostics::new();
+        let mut typer = Typer::bare(program, module, &stand_in, &empty, found, &mut silent);
+        let arguments = resolve_arguments(&mut typer, module, check.at, &check.arguments);
+
+        let callee_module = &program.modules[check.callee.0];
+        let callee_decl = &callee_module.declarations[check.callee.1];
+        let Some(Detail::Callable(signature)) = callee_module.details.get(check.callee.1) else {
+            continue;
+        };
+
+        match callee_decl.kind {
+            DeclarationKind::Function(_) => {
+                if let Some(request) =
+                    materialize_function(&mut typer, check.at, check.callee, signature, &arguments)
+                {
+                    push_unique(&mut requests, request);
+                }
+            }
+            DeclarationKind::Operator => {
+                for request in materialize_operator(
+                    &mut typer,
+                    check.at,
+                    OperatorRef {
+                        module: check.callee.0,
+                        declaration: check.callee.1,
+                    },
+                    signature,
+                    &arguments,
+                ) {
+                    push_unique(&mut requests, request);
+                }
+            }
+            _ => {}
+        }
+    }
+    requests
+}
+
+/// True when `diagnostics` already carries an error inside `at` (ERR-9).
+fn has_error_in(diagnostics: &Diagnostics, at: Location) -> bool {
+    diagnostics.as_slice().iter().any(|report| {
+        report.severity == Severity::Error
+            && report.primary.file == at.file
+            && at.span.start <= report.primary.span.start
+            && report.primary.span.end <= at.span.end
+    })
+}
+
+/// Finds the owning file index and `InstantiateDecl` syntax node for `at`.
+fn instantiation_syntax(module: &Module, at: Location) -> Option<(usize, SyntaxNode)> {
+    module.instantiations.iter().find_map(|(file_index, node)| {
+        let file = module.files.get(*file_index)?.file;
+        (file == at.file && node.span().start <= at.span.start && at.span.end <= node.span().end)
+            .then(|| (*file_index, node.clone()))
+    })
+}
+
+/// Resolves any deferred `type(...)` queries inside written `instantiate`
+/// arguments so materialized instances carry concrete types (TYPE-18).
+fn resolve_arguments(
+    typer: &mut Typer<'_>,
+    module: &Module,
+    at: Location,
+    arguments: &[Argument],
+) -> Vec<Argument> {
+    arguments
+        .iter()
+        .map(|argument| match argument {
+            Argument::Type(ty) => Argument::Type(typer.resolve_deferred_in_type(at, ty)),
+            Argument::Constant(constant) => match &constant.value {
+                ConstantValue::DeferredTypeQuery(query_at) => {
+                    let resolved = find_node_at(module, *query_at)
+                        .and_then(|node| {
+                            match super::query_type(typer.program, query_at.file, &node) {
+                                QueryType::Resolved(ty) => Some(ConstantValue::Type(Box::new(ty))),
+                                _ => None,
+                            }
+                        })
+                        .unwrap_or_else(|| constant.value.clone());
+                    Argument::Constant(Constant {
+                        text: constant.text.clone(),
+                        value: resolved,
+                    })
+                }
+                _ => argument.clone(),
+            },
+            Argument::NoResult => Argument::NoResult,
+        })
+        .collect()
+}
+
+/// Finds a syntax node at `target` inside `module`'s `instantiate` items.
+fn find_node_at(module: &Module, target: Location) -> Option<SyntaxNode> {
+    for (file_index, root) in &module.instantiations {
+        if module.files.get(*file_index)?.file != target.file {
+            continue;
+        }
+        if let Some(found) = root.descendants().find(|node| node.span() == target.span) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// True when `argument` is fully concrete and ready to identify an instance
+/// in lowering (no `_` hole, no unresolved generic parameter, no unevaluated
+/// constant).
+fn is_concrete_argument(argument: &Argument) -> bool {
+    match argument {
+        Argument::Type(ty) => whole(ty),
+        Argument::Constant(constant) => {
+            crate::constant::worked_out(&constant.value)
+                && !matches!(
+                    constant.value,
+                    ConstantValue::Unknown
+                        | ConstantValue::Unevaluated
+                        | ConstantValue::DeferredTypeQuery(_)
+                        | ConstantValue::DeferredDefaultQuery(_)
+                        | ConstantValue::InstanceTypeQuery { .. }
+                )
+        }
+        Argument::NoResult => true,
+    }
+}
+
+/// True when `signature` can be instantiated without runtime call arguments
+/// (no runtime parameter pack and no static function parameter).
+fn supports_standalone_instance(signature: &Signature) -> bool {
+    !signature
+        .parameters
+        .iter()
+        .any(|parameter| parameter.pack.is_some() || matches!(parameter.ty, Type::Function(_)))
+}
+
+/// Materializes a direct generic function request when all of its generic
+/// parameters are concretely bound and its `requires` hold (GEN-8).
+fn materialize_function(
+    typer: &mut Typer<'_>,
+    at: Location,
+    callee: (usize, usize),
+    signature: &Signature,
+    arguments: &[Argument],
+) -> Option<InstantiationRequest> {
+    let program = typer.program;
+    if signature.generics.is_empty()
+        || program.modules[callee.0].bodies.get(callee.1)?.is_none()
+        || !supports_standalone_instance(signature)
+    {
+        return None;
+    }
+
+    let first_pack = signature
+        .generics
+        .iter()
+        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
+    let fixed_count = first_pack.unwrap_or(signature.generics.len());
+    if arguments.len() < fixed_count {
+        return None;
+    }
+    if !arguments[..fixed_count].iter().all(is_concrete_argument) {
+        return None;
+    }
+
+    let mut generics = arguments[..fixed_count].to_vec();
+    let mut type_packs = Vec::new();
+    if let Some(pack_index) = first_pack {
+        // Only a single positional pack (for example `tuple<Ts>`) can be
+        // materialized from written generic arguments alone (GEN-8, GEN-10).
+        if pack_index + 1 != signature.generics.len() {
+            return None;
+        }
+        let GenericKind::Pack { minimum, maximum } = signature.generics[pack_index].kind else {
+            return None;
+        };
+        let pack_args = &arguments[fixed_count..];
+        if pack_args.is_empty() && minimum > 0 {
+            return None;
+        }
+        let pack_count = pack_args.len() as u64;
+        if pack_count < minimum || maximum.is_some_and(|max| pack_count > max) {
+            return None;
+        }
+        let mut pack_types = Vec::with_capacity(pack_args.len());
+        for argument in pack_args {
+            let Argument::Type(ty) = argument else {
+                return None;
+            };
+            if !whole(ty) {
+                return None;
+            }
+            pack_types.push(ty.clone());
+        }
+        generics.push(Argument::Type(Type::Unknown));
+        type_packs.push(hir::TypePackArgument::positional(pack_index, pack_types));
+    } else if arguments.len() > fixed_count {
+        return None;
+    }
+
+    if !requires_satisfied(typer, callee, &generics, &type_packs) {
+        return None;
+    }
+    let requirements = typer.answers(callee.0, callee.1, &generics);
+    Some(InstantiationRequest {
+        at,
+        target: callee,
+        generics,
+        type_packs,
+        requirements,
+    })
+}
+
+/// Materializes every non-test generic candidate of `operator` whose own
+/// generic parameters are completely fixed by `arguments` and whose `requires`
+/// hold (GEN-6, GEN-8).
+fn materialize_operator(
+    typer: &mut Typer<'_>,
+    at: Location,
+    operator: OperatorRef,
+    public: &Signature,
+    arguments: &[Argument],
+) -> Vec<InstantiationRequest> {
+    let program = typer.program;
+    if public
+        .generics
+        .iter()
+        .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+    {
+        return Vec::new();
+    }
+
+    let mut pub_map: Vec<(Location, &Argument)> = Vec::new();
+    let mut open_public: Vec<Location> = Vec::new();
+    let mut op_values: Vec<(&str, &Argument)> = Vec::new();
+    for (index, generic) in public.generics.iter().enumerate() {
+        match arguments.get(index) {
+            Some(argument) if is_concrete_argument(argument) => {
+                pub_map.push((generic.at, argument));
+                if matches!(generic.kind, GenericKind::Value(_)) {
+                    op_values.push((generic.name.as_str(), argument));
+                }
+            }
+            _ => open_public.push(generic.at),
+        }
+    }
+
+    // If every public generic parameter is fixed and the operator's own
+    // `requires` is known to fail, no candidate can satisfy the request.
+    if open_public.is_empty()
+        && arguments.len() == public.generics.len()
+        && let Some((_, Some(false), _)) = typer.requires_told_with_packs(
+            (operator.module, operator.declaration),
+            arguments,
+            &[],
+            None,
+        )
+    {
+        return Vec::new();
+    }
+
+    let requested_params: Vec<Type> = public
+        .parameters
+        .iter()
+        .map(|parameter| substitute_within(&parameter.ty, &pub_map))
+        .collect();
+    let requested_result: Option<Type> = public
+        .result
+        .as_ref()
+        .map(|result| substitute_within(result, &pub_map));
+
+    let mut requests = Vec::new();
+    for (cand_module_index, cand_module) in program.modules.iter().enumerate() {
+        for (cand_decl_index, candidate) in cand_module.declarations.iter().enumerate() {
+            // TST-1: module-level `instantiate` never pulls in test candidates.
+            if candidate.test_owner.is_some() || candidate.test_only {
+                continue;
+            }
+            if !matches!(candidate.kind.candidate(), Some((_, Some(of))) if of == operator) {
+                continue;
+            }
+            if cand_module
+                .bodies
+                .get(cand_decl_index)
+                .is_none_or(Option::is_none)
+            {
+                continue;
+            }
+            let Some(Detail::Callable(cand_sig)) = cand_module.details.get(cand_decl_index) else {
+                continue;
+            };
+            if cand_sig.generics.is_empty()
+                || !supports_standalone_instance(cand_sig)
+                || cand_sig
+                    .generics
+                    .iter()
+                    .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+            {
+                continue;
+            }
+
+            let Some(cand_generics) = bind_candidate_generics(
+                typer,
+                candidate,
+                public,
+                cand_sig,
+                &requested_params,
+                requested_result.as_ref(),
+                &op_values,
+                &open_public,
+            ) else {
+                continue;
+            };
+
+            let target = (cand_module_index, cand_decl_index);
+            if !requires_satisfied(typer, target, &cand_generics, &[]) {
+                continue;
+            }
+            let requirements = typer.answers(cand_module_index, cand_decl_index, &cand_generics);
+            requests.push(InstantiationRequest {
+                at,
+                target,
+                generics: cand_generics,
+                type_packs: Vec::new(),
+                requirements,
+            });
+        }
+    }
+    requests
+}
+
+/// Binds every generic parameter of `cand_sig` from the operator's requested
+/// parameter/result types and named value generics, returning `None` if any
+/// candidate parameter stays open or if the candidate's signature does not
+/// match the request (GEN-6, GEN-8).
+#[allow(clippy::too_many_arguments)]
+fn bind_candidate_generics(
+    typer: &Typer<'_>,
+    candidate: &Declaration,
+    public: &Signature,
+    cand_sig: &Signature,
+    requested_params: &[Type],
+    requested_result: Option<&Type>,
+    op_values: &[(&str, &Argument)],
+    open_public: &[Location],
+) -> Option<Vec<Argument>> {
+    let mut found: Vec<Option<Argument>> = vec![None; cand_sig.generics.len()];
+
+    // 1. Bind matching generic value parameters shared with the operator.
+    for (index, generic) in cand_sig.generics.iter().enumerate() {
+        if matches!(generic.kind, GenericKind::Value(_))
+            && let Some((_, value)) = op_values.iter().find(|(name, _)| *name == generic.name)
+        {
+            found[index] = Some((*value).clone());
+        }
+    }
+
+    // 2. Infer candidate generic parameters from matching public parameters.
+    let pairs: Vec<(usize, usize)> = public
+        .parameters
+        .iter()
+        .enumerate()
+        .filter_map(|(pub_index, pub_param)| {
+            let cand_index = cand_sig
+                .parameters
+                .iter()
+                .position(|cand_param| cand_param.name == pub_param.name)
+                .or_else(|| (pub_index < cand_sig.parameters.len()).then_some(pub_index))?;
+            Some((pub_index, cand_index))
+        })
+        .collect();
+    if pairs.len() != public.parameters.len() {
+        return None;
+    }
+
+    for &(pub_index, cand_index) in &pairs {
+        let req_ty = &requested_params[pub_index];
+        let cand_param_ty = &cand_sig.parameters[cand_index].ty;
+        if !is_open_public_param(req_ty, open_public) {
+            infer(cand_param_ty, req_ty, &cand_sig.generics, &mut found);
+            // GEN-6: a candidate may take a required T for a nullable T?.
+            if let Type::Nullable(inner) = req_ty
+                && !matches!(cand_param_ty, Type::Nullable(_))
+                && !is_open_public_param(inner, open_public)
+            {
+                infer(cand_param_ty, inner, &cand_sig.generics, &mut found);
+            }
+        }
+    }
+
+    // 3. Infer candidate generic parameters from the result type.
+    if let (Some(cand_res), Some(req_res)) = (&cand_sig.result, requested_result)
+        && !is_open_public_param(req_res, open_public)
+    {
+        infer(cand_res, req_res, &cand_sig.generics, &mut found);
+    }
+
+    // 4. Fill any remaining candidate-owned generic value parameters from
+    // their declared defaults (GEN-6, GEN-8).
+    let own: Vec<Location> = cand_sig.generics.iter().map(|generic| generic.at).collect();
+    for (index, generic) in cand_sig.generics.iter().enumerate() {
+        if found[index].is_some() {
+            continue;
+        }
+        let GenericKind::Value(declared) = &generic.kind else {
+            continue;
+        };
+        let Some(default) = generic_default(&candidate.syntax, generic) else {
+            continue;
+        };
+        if crate::laws::predicate(&default).is_some() {
+            continue;
+        }
+        let resolved: Vec<Argument> = found
+            .iter()
+            .map(|slot| slot.clone().unwrap_or(Argument::Type(Type::Unknown)))
+            .collect();
+        let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
+        let expected = placed(substitute_within(declared, &map), &own);
+        if let Some(Ok(value)) = typer.unfit_default(candidate, &default, &expected, declared) {
+            found[index] = Some(Argument::Constant(Constant {
+                text: default.text().to_string().trim().to_string(),
+                value,
+            }));
+        }
+    }
+
+    // Every generic parameter of the candidate must now be concretely bound
+    // and free of open operator parameters.
+    let cand_generics: Vec<Argument> = found.into_iter().collect::<Option<Vec<_>>>()?;
+    if !cand_generics
+        .iter()
+        .all(|argument| is_concrete_argument(argument) && !mentions_any(argument, open_public))
+    {
+        return None;
+    }
+
+    // Verify that the bound candidate signature matches the requested types.
+    let cand_map: Vec<(Location, &Argument)> = own.iter().copied().zip(&cand_generics).collect();
+    for &(pub_index, cand_index) in &pairs {
+        let cand_ty = substitute_within(&cand_sig.parameters[cand_index].ty, &cand_map);
+        if !matches_requested(&cand_ty, &requested_params[pub_index], open_public) {
+            return None;
+        }
+    }
+    if let (Some(cand_res), Some(req_res)) = (&cand_sig.result, requested_result) {
+        let cand_res_ty = substitute_within(cand_res, &cand_map);
+        if !matches_requested(&cand_res_ty, req_res, open_public) {
+            return None;
+        }
+    }
+
+    Some(cand_generics)
+}
+
+fn is_open_public_param(ty: &Type, open_public: &[Location]) -> bool {
+    matches!(ty, Type::Parameter { at, .. } if open_public.contains(at))
+}
+
+fn mentions_any(argument: &Argument, open: &[Location]) -> bool {
+    if open.is_empty() {
+        return false;
+    }
+    match argument {
+        Argument::Type(ty) => ty.any_part(
+            &|part| matches!(part, Type::Parameter { at, .. } if open.contains(at)),
+            &|constant| constant.value.names_one_of(open),
+        ),
+        Argument::Constant(constant) => constant.value.names_one_of(open),
+        Argument::NoResult => false,
+    }
+}
+
+/// True when a concrete candidate type `cand_ty` matches the operator's
+/// requested type `req_ty`, treating any `open_public` parameter as a wildcard
+/// and honoring GEN-6's `any` and nullable-to-required rules.
+fn matches_requested(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) -> bool {
+    if is_open_public_param(req_ty, open_public) {
+        return true;
+    }
+    if *cand_ty == Type::Scalar(Scalar::Any) {
+        return true;
+    }
+    if let Type::Nullable(req_inner) = req_ty {
+        return match cand_ty {
+            Type::Nullable(cand_inner) => matches_requested(cand_inner, req_inner, open_public),
+            other => matches_requested(other, req_inner, open_public),
+        };
+    }
+    match (cand_ty, req_ty) {
+        (
+            Type::List {
+                element: c_elem,
+                size: c_size,
+            },
+            Type::List {
+                element: r_elem,
+                size: r_size,
+            },
+        ) => {
+            let sizes_match = match (c_size, r_size) {
+                (_, Some(r)) if r.value.names_one_of(open_public) => true,
+                (Some(c), Some(r)) => c.value.same(&r.value) == Some(true),
+                (None, None) => true,
+                _ => false,
+            };
+            sizes_match && matches_requested(c_elem, r_elem, open_public)
+        }
+        (Type::Tuple(c_elems), Type::Tuple(r_elems)) => {
+            c_elems.len() == r_elems.len()
+                && c_elems
+                    .iter()
+                    .zip(r_elems)
+                    .all(|(c, r)| matches_requested(c, r, open_public))
+        }
+        (Type::Set(c_inner), Type::Set(r_inner))
+        | (Type::Endpoint(c_inner), Type::Endpoint(r_inner))
+        | (Type::Atomic(c_inner), Type::Atomic(r_inner))
+        | (Type::Delta(c_inner), Type::Delta(r_inner)) => {
+            matches_requested(c_inner, r_inner, open_public)
+        }
+        (
+            Type::Dict {
+                key: c_key,
+                value: c_val,
+            },
+            Type::Dict {
+                key: r_key,
+                value: r_val,
+            },
+        ) => {
+            matches_requested(c_key, r_key, open_public)
+                && matches_requested(c_val, r_val, open_public)
+        }
+        (
+            Type::Result {
+                value: c_val,
+                error: c_err,
+            },
+            Type::Result {
+                value: r_val,
+                error: r_err,
+            },
+        ) => {
+            matches_requested(c_val, r_val, open_public)
+                && matches_requested(c_err, r_err, open_public)
+        }
+        (
+            Type::Named {
+                module: c_mod,
+                declaration: c_decl,
+                arguments: c_args,
+                ..
+            },
+            Type::Named {
+                module: r_mod,
+                declaration: r_decl,
+                arguments: r_args,
+                ..
+            },
+        ) => {
+            c_mod == r_mod
+                && c_decl == r_decl
+                && c_args.len() == r_args.len()
+                && c_args.iter().zip(r_args).all(|(c, r)| match (c, r) {
+                    (Argument::Type(ct), Argument::Type(rt)) => {
+                        matches_requested(ct, rt, open_public)
+                    }
+                    (Argument::Constant(cc), Argument::Constant(rc)) => {
+                        rc.value.names_one_of(open_public) || cc.value.same(&rc.value) == Some(true)
+                    }
+                    (Argument::NoResult, Argument::NoResult) => true,
+                    _ => false,
+                })
+        }
+        _ => cand_ty == req_ty,
+    }
+}
+
+/// True when `target` either has no `requires` clause or its `requires` clause
+/// evaluates to `true` for `(generics, type_packs)` (GEN-3).
+fn requires_satisfied(
+    typer: &mut Typer<'_>,
+    target: (usize, usize),
+    generics: &[Argument],
+    type_packs: &[hir::TypePackArgument],
+) -> bool {
+    match typer.requires_told_with_packs(target, generics, type_packs, None) {
+        None => true,
+        Some((_, Some(true), _)) => true,
+        Some(_) => false,
+    }
+}
+
+fn push_unique(requests: &mut Vec<InstantiationRequest>, request: InstantiationRequest) {
+    if !requests.iter().any(|existing| {
+        existing.target == request.target
+            && existing.generics == request.generics
+            && existing.type_packs == request.type_packs
+            && existing.requirements == request.requirements
+    }) {
+        requests.push(request);
+    }
+}
