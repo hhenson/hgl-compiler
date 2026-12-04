@@ -27,6 +27,7 @@ use super::inference::{
     pack_bounds, placed, unsaid,
 };
 use super::lifting::contextual_type_is_pending;
+use super::requirements::cycle_reported;
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
@@ -871,7 +872,13 @@ impl<'a> Typer<'a> {
         ) {
             Settled::Deferred(ty) => return (self.unselected(given, Form::Named), ty),
             Settled::Rejected(report) => {
-                self.diagnostics.emit(report);
+                // GEN-16: a cycle an earlier pass of the call reported
+                // is not reported again.
+                if report.code.as_str() != crate::codes::REQUIRES_CYCLE
+                    || !cycle_reported(self.diagnostics, report.primary)
+                {
+                    self.diagnostics.emit(report);
+                }
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
             Settled::Elsewhere if untold => {

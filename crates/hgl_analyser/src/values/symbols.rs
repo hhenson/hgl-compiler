@@ -1361,8 +1361,16 @@ impl<'a> Typer<'a> {
                         || report.code.as_str() == codes::REQUIRES_CYCLE
                     {
                         // GEN-16: the cycle is the call's rejection,
-                        // and nothing else is said beside it.
-                        self.diagnostics.emit(report);
+                        // and nothing else is said beside it. One an
+                        // earlier pass reported is not reported again.
+                        if report.code.as_str() != codes::REQUIRES_CYCLE
+                            || !super::requirements::cycle_reported(
+                                self.diagnostics,
+                                report.primary,
+                            )
+                        {
+                            self.diagnostics.emit(report);
+                        }
                         return (self.unselected(given, symbol.form), symbol.unjudged);
                     }
                     unsettled = report.notes;

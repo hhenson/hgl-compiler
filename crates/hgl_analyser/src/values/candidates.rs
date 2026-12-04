@@ -3196,6 +3196,7 @@ impl<'a> Typer<'a> {
         // tests underway, so a requirement can come back to it.
         let test_root = self.test_root.replace(selecting.name);
         let cycles_before = self.cycles;
+        let diagnostics_before = self.diagnostics.len();
         let step = self
             .call_step(operator, &given, &wanted, selecting.name)
             .map(|step| self.requirements_testing.push(step))
@@ -3212,13 +3213,19 @@ impl<'a> Typer<'a> {
         // the trial's caller reports it after its rollback, and a
         // caller with no rollback reports it once.
         if self.cycles > cycles_before {
-            let emitted = self.diagnostics.as_slice().iter().position(|earlier| {
-                earlier.code == hgl_diagnostics::Code::Catalogued(crate::codes::REQUIRES_CYCLE)
-                    && earlier.primary.file == selecting.name.file
-                    && earlier.primary.span.start == selecting.name.span.start
-            });
+            // The report this test emitted at the call, among its own
+            // diagnostics alone: one an earlier pass of the same call
+            // reported is left where it stands, and nothing below a
+            // mark this trial's caller took is disturbed.
+            let emitted = self.diagnostics.as_slice()[diagnostics_before..]
+                .iter()
+                .position(|earlier| {
+                    earlier.code == hgl_diagnostics::Code::Catalogued(crate::codes::REQUIRES_CYCLE)
+                        && earlier.primary.file == selecting.name.file
+                        && earlier.primary.span.start == selecting.name.span.start
+                });
             let report = emitted
-                .map(|position| self.diagnostics.remove(position))
+                .map(|offset| self.diagnostics.remove(diagnostics_before + offset))
                 .unwrap_or_else(|| {
                     super::requirements::cycle(self.program, operator, selecting.name, None)
                 });

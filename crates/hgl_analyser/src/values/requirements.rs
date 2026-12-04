@@ -2090,12 +2090,16 @@ impl<'a> Typer<'a> {
         // condition's reading came to it or not. A cycle met again
         // here was reported by the test that began the whole test, or
         // the condition never came to the requirement at all, so
-        // answering reports nothing of its own.
-        let answering = std::mem::replace(&mut self.answering, true);
+        // answering reports nothing of its own. Where what an inherited
+        // default uses is being checked, that is a test of its own, the
+        // only check of the operator's `requires`, and reports its
+        // cycle; the requirements it does not use are answered alone.
+        let answering = self.answering;
         let answers = read
             .into_iter()
             .enumerate()
             .map(|(index, read)| {
+                self.answering = answering || !uses.iter().any(|(used, _)| *used == index);
                 let Some((operator, operands, result)) = read else {
                     return hir::Answer::Unread;
                 };
@@ -2121,6 +2125,7 @@ impl<'a> Typer<'a> {
                     if rooted {
                         self.test_root = None;
                     }
+                    self.answering = answering;
                     return hir::Answer::Unread;
                 }
                 self.requirements_testing.push(testing);
@@ -2135,6 +2140,7 @@ impl<'a> Typer<'a> {
                 if rooted {
                     self.test_root = None;
                 }
+                self.answering = answering;
                 answer
             })
             .collect();
@@ -2421,7 +2427,9 @@ impl<'a> Typer<'a> {
                 .filter(|(_, parameter)| !parameter.configuration)
                 .filter_map(|(ty, _)| ty.cloned())
                 .collect(),
-            result: requested.or_else(|| wanted.place.cloned()),
+            result: requested
+                .or_else(|| wanted.place.cloned())
+                .or_else(|| fixed_result(self.program, operator)),
             site,
             through_fields: false,
             negated: false,
@@ -5277,7 +5285,7 @@ fn fixed_result(program: &Program, operator: OperatorRef) -> Option<Type> {
 }
 
 /// True where a `requires.cycle` has been reported at `at` already.
-fn cycle_reported(diagnostics: &Diagnostics, at: Location) -> bool {
+pub(super) fn cycle_reported(diagnostics: &Diagnostics, at: Location) -> bool {
     diagnostics.as_slice().iter().any(|earlier| {
         earlier.code == Code::Catalogued(codes::REQUIRES_CYCLE)
             && earlier.primary.file == at.file

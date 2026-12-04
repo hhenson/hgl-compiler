@@ -3452,12 +3452,17 @@ fn a_requirement_that_returns_to_itself_under_a_negation_rejects() {
         // Line 5.
         "const fn one() -> str => first(1)\n",
         "const fn two() -> str => second(1)\n",
+        "const fn unannotated() -> str {\n",
+        "    let x = first(1)\n",
+        "    return x\n",
+        "}\n",
     ));
     assert_eq!(
         checked.summary(),
         [
             "m.hgl:6:26 constraint/requires.cycle GEN-16",
             "m.hgl:7:26 constraint/requires.cycle GEN-16",
+            "m.hgl:9:13 constraint/requires.cycle GEN-16",
         ],
         "{}",
         checked.report
@@ -3465,7 +3470,7 @@ fn a_requirement_that_returns_to_itself_under_a_negation_rejects() {
     // GEN-16: "a candidate whose `requires` it is already testing, for
     // a call or for a requirement": the repeat each call reports is the
     // requirement the call itself tests, not one a step on.
-    for (finding, name) in checked.findings.iter().zip(["first", "second"]) {
+    for (finding, name) in checked.findings.iter().zip(["first", "second", "first"]) {
         assert!(
             finding.message.contains(&format!("`{name}`")),
             "{}",
@@ -3833,6 +3838,63 @@ fn a_cycling_call_in_an_instance_walk_reports_once() {
     );
     assert!(
         checked.findings[0].message.contains("`show`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a cycling call in a generic body read for an instance, in
+/// a field loop over a two-field struct, reports the cycle once at the
+/// call: the second pass takes the first's report, and no trial's
+/// rollback is disturbed.
+#[test]
+fn a_cycling_call_in_a_field_loop_reports_once() {
+    let checked = module(concat!(
+        "struct Pair { a: i64\n    b: i64 }\n",
+        "operator show<T>(value: T) -> str\n",
+        "impl const fn show<T>(value: T) -> str requires !show(T) => \"show\"\n",
+        "const fn wrapper<U>(p: Pair, x: U) -> str requires U in {i64} {\n",
+        "    var out = \"\"\n",
+        "    for k, v in p { out = show(x) }\n",
+        "    return out\n",
+        "}\n",
+        // Line 9.
+        "const fn use_it() -> str => wrapper(Pair(a: 1, b: 2), 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:27 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: an operator's own `requires`, checked for an omitted
+/// inherited configuration default, is a test of its own, and reports
+/// its cycle: `pick(false)` rejects at the requirement.
+#[test]
+fn an_operator_requires_checked_for_an_omitted_default_reports_its_cycle() {
+    let checked = module(concat!(
+        "operator make<T>() -> T\n",
+        "impl const fn make<T>() -> T requires !make() -> T => make<T>()\n",
+        "operator pick<T>{fallback: T = make<T>()}(input: T) -> T requires make() -> T\n",
+        "impl const fn pick<T>{fallback: T}(input: T) -> T => fallback\n",
+        // Line 5.
+        "const fn use_it() -> bool => pick(input: false)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:55 operator/operator.no_candidate GEN-5",
+            "m.hgl:4:67 constraint/requires.cycle GEN-16",
+        ],
+        "{}",
+        checked.report
+    );
+    // The cycle is the requirement's own test: the operator's `requires`
+    // is checked for the omitted inherited default, and reports it.
+    assert!(
+        checked.findings[1].message.contains("`make`"),
         "{}",
         checked.report
     );
