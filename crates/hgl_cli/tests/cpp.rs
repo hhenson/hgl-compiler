@@ -581,6 +581,41 @@ fn the_whole_route_runs_on_the_sdk() {
     );
 }
 
+/// EXPR-7: `values[index]`, a child of a fixed list selected by a live
+/// index, on the SDK: the child follows the index as it ticks, and the
+/// eval's result is `[4, 12]`, as the issue's case has it.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_child_of_a_fixed_list_follows_a_live_index_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("live_index");
+    let file = write(
+        &root,
+        "src/list_dynamic_graph.hgl",
+        concat!(
+            "module audit.list_dynamic_graph\n",
+            "fn item(values: list<i64, 2>, index: i64) -> i64 => values[index]\n",
+            "test observed { assert eval item(values: [[4, 8], [5, 12]], index: [0, 1]) == [4, 12] }\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.list_dynamic_graph::observed\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 1 passed, 0 failed, 0 not run\n"
+    );
+}
+
 /// GEN-2, GEN-3 and GEN-7: equality inference supplies the returned value,
 /// takes precedence over a fallback default, and checks the generic body.
 #[test]

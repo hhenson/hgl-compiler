@@ -120,6 +120,9 @@ transpiler: partial
 - A hook can read a guarded field or tuple position of a fixed-list child, and
   a guarded nested dictionary entry through its selected child's endpoint.
   The emitter reports an unresolved tuple position defensively.
+- A child of a fixed list at a connection-valued index in a graph is a node
+  of its own that designates the child, which its reader follows as the index
+  ticks (TIME-10).
 - A constant index below zero on a growing list connection is counted from the
   list's current end, as the current specification's GEN-21 reads it: a node
   of its own designates the child it names and follows it as the list changes,
@@ -129,8 +132,8 @@ transpiler: partial
   `const` parameter among them, is the selection too: its sign is not known
   where the graph is written, and the node counts from the end where it is
   below zero, wired a constant connection (FN-3).
-- Left: Reports a list child at a connection-valued index in a graph and other
-  unsupported endpoint operations and projection forms.
+- Left: Reports a child of a growing list at a connection-valued index in a
+  graph and other unsupported endpoint operations and projection forms.
 
 ## EXPR-8
 

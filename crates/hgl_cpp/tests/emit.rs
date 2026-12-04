@@ -1237,6 +1237,60 @@ fn child_designations_are_written() {
     }
 }
 
+/// EXPR-7: a child of a fixed list selected by a live index,
+/// `values[index]`, is a node of its own (`element_port` of the index's
+/// port), which a reader follows as the index ticks (TIME-10). Where the
+/// list and the index may both fail, the list is wired first, held as a
+/// port (EXPR-2). A child of a growing list at a live index is the
+/// #1096 lane's, and stays reported.
+#[test]
+fn a_live_index_selects_a_fixed_lists_child() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn item(values: list<i64, 2>, index: i64) -> i64 => values[index]\n",
+                "\n",
+                "fn keep(values: list<i64, 2>) -> list<i64, 2> => values\n",
+                "\n",
+                "fn pick(index: i64) -> i64 => index\n",
+                "\n",
+                "fn held(values: list<i64, 2>, index: i64) -> i64 => keep(values)[pick(index)]\n",
+                "\n",
+                "fn grow(values: list<i64>, index: i64) -> i64 => values[index]\n",
+                "\n",
+                "test observed { assert eval item(values: [[4, 8], [5, 12]], index: [0, 1]) == [4, 12] }\n",
+            ),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(
+        emitted.reported,
+        ["m.hgl:11:57 the cpp target does not write a child of a connection at a connection yet"]
+    );
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        // The child wired as a node of its own at the live index.
+        "return ::hglrt::element_port(values, index);",
+        // The list wired first, held as a port, where either side may
+        // fail (EXPR-2).
+        "[&]() { const auto list_0",
+        "return ::hglrt::element_port(list_0",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+    // The test runs: the target writes the whole program's C++.
+    assert_eq!(emitted.blocked("observed"), None);
+}
+
 /// FN-16, TIME-10: an ordinary struct input's field, nested field, or
 /// multiple fields designated by a `ref` result follow `hglrt::field_port`.
 #[test]
