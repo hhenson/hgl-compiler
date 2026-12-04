@@ -2628,9 +2628,10 @@ impl<'a> Typer<'a> {
     /// rejected here, at the declaration: no candidate is known to admit
     /// it.
     ///
-    /// The membership check does not specialize locals while trying each
-    /// member. An argument read as the type of its place can only settle
-    /// that check where it is a constant.
+    /// While one member is tried, a read of a parameter or local sees the
+    /// member in its type. An argument read as the type of its place settles
+    /// the check where it is a constant or a sequence written out, whose
+    /// entries are read again as the candidate's parameter (#1015).
     pub(super) fn select_per_instance(
         &mut self,
         operator: OperatorRef,
@@ -2775,6 +2776,10 @@ impl<'a> Typer<'a> {
         };
         let constants = given.iter().all(|given| {
             !given.by_place
+                || matches!(
+                    ungrouped(given.node.clone()).kind(),
+                    SyntaxKind::SequenceExpr
+                )
                 || !matches!(
                     self.read_constant(&given.node, None),
                     Err(Fault::NotConstant)
@@ -2792,6 +2797,7 @@ impl<'a> Typer<'a> {
         }
         // Each combination of members, as an instance would have it.
         let before = std::mem::take(&mut self.instance);
+        let was_trying = std::mem::replace(&mut self.trying_member, true);
         let bound = self.bound.clone();
         let no_packs = PackTypes::new(&[], &[]);
         let mut failed = None;
@@ -2864,6 +2870,7 @@ impl<'a> Typer<'a> {
             }
         }
         self.instance = before;
+        self.trying_member = was_trying;
         if let Some((combination, pack_members, report)) = failed {
             let mut members: Vec<String> = combination
                 .iter()
@@ -3028,7 +3035,7 @@ impl<'a> Typer<'a> {
         if unreadable(public, &candidates) {
             return AtInstance::Untold;
         }
-        let built = values.is_some();
+
         let mut values = values.map(Vec::into_iter);
         let instance: Vec<_> = self
             .instance
@@ -3115,16 +3122,16 @@ impl<'a> Typer<'a> {
             if let Some(diagnostic) = self.ambiguous_result_reads(&chosen, selecting.name) {
                 return AtInstance::Rejected(diagnostic);
             }
-            if built {
-                // Keep an already typed expression where it still fits its
-                // place. Its HIR can contain local declarations and nested
-                // calls that the instance walk specializes in turn.
-                for (given, &place) in given.iter_mut().zip(&chosen.bound) {
-                    if !given.by_function {
-                        given.retried = given.by_place
-                            && parameter_type(&chosen.taken, &chosen.type_packs, place)
-                                .is_some_and(|ty| ty != given.ty() || !whole(given.ty()));
-                    }
+            // Keep an already typed expression where it still fits its
+            // place. Its HIR can contain local declarations and nested
+            // calls that the instance walk specializes in turn. A trial of
+            // a stated membership has no such expression: its argument
+            // written out is read again as the parameter (GEN-3, GEN-7).
+            for (given, &place) in given.iter_mut().zip(&chosen.bound) {
+                if !given.by_function {
+                    given.retried = given.by_place
+                        && parameter_type(&chosen.taken, &chosen.type_packs, place)
+                            .is_some_and(|ty| ty != given.ty() || !whole(given.ty()));
                 }
             }
             return AtInstance::Selected(Box::new(chosen), given);
