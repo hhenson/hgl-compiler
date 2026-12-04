@@ -1299,7 +1299,20 @@ impl<'a> Typer<'a> {
             callback: None,
         };
         let past_requiring = self.past_requiring;
+        // GEN-16: the symbol's call begins the whole test of the
+        // requirements its candidates' `requires` state, so a cycle
+        // found under them reports `requires.cycle` at the symbol.
+        let test_root = self.test_root.replace(symbol.at);
+        let cycle_before = self.cycle;
         let (mut selected, untold) = self.admitted(operator, &candidates, &given, &wanted);
+        self.test_root = test_root;
+        // GEN-16: a cycle found under this symbol's test is its
+        // rejection, already reported at the symbol (`requires.cycle`):
+        // it is not judged further, and no candidate is said to be
+        // missing.
+        if self.cycle && !cycle_before {
+            return (self.unselected(given, symbol.form), symbol.unjudged);
+        }
         // GEN-7: "A generic body is checked under its stated
         // requirements". Where which candidates admit the symbol cannot be
         // told for a generic parameter of the declaration being read,

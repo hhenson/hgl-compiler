@@ -2072,12 +2072,28 @@ impl<'a> Typer<'a> {
                 let Some((operator, operands, result)) = read else {
                     return hir::Answer::Unread;
                 };
+                // Where no test is underway, the requirement answered is
+                // the one the whole test began at (GEN-16); a cycle found
+                // under it reports there.
+                let began = self.requirements_testing.is_empty();
+                let rooted = began && self.test_root.is_none();
+                if rooted {
+                    self.test_root = Some(Location::new(file, calls[index].span()));
+                }
                 // GEN-10: answered with the steps it was tested with. One
                 // that holds by coming back through `field_types` has no
                 // answer of its own to give.
-                let (testing, holds) =
-                    self.requirement_step(operator, &operands, result.as_ref(), &calls[index]);
+                let (testing, holds) = self.requirement_step(
+                    operator,
+                    &operands,
+                    result.as_ref(),
+                    &calls[index],
+                    file,
+                );
                 if holds {
+                    if rooted {
+                        self.test_root = None;
+                    }
                     return hir::Answer::Unread;
                 }
                 self.requirements_testing.push(testing);
@@ -2089,6 +2105,9 @@ impl<'a> Typer<'a> {
                     (report_unmet, uses, &condition),
                 );
                 self.requirements_testing.pop();
+                if rooted {
+                    self.test_root = None;
+                }
                 answer
             })
             .collect()
@@ -2175,13 +2194,37 @@ impl<'a> Typer<'a> {
         result: Option<&Type>,
         site: &SyntaxNode,
     ) -> Option<bool> {
-        let (testing, holds) = self.requirement_step(operator, &supplied.1, result, site);
+        // Where no test is underway, this requirement begins the whole
+        // test, and a cycle found under it reports here (GEN-16), not at
+        // a requirement tested on the way. A call that began the test
+        // has set `test_root` to its own site, which then wins.
+        let began = self.requirements_testing.is_empty();
+        let rooted = began && self.test_root.is_none();
+        if rooted {
+            self.test_root = Some(Location::new(supplied.0, site.span()));
+        }
+        let (testing, holds) =
+            self.requirement_step(operator, &supplied.1, result, site, supplied.0);
         if holds {
+            if rooted {
+                self.test_root = None;
+            }
             return Some(true);
         }
+        let cycle_before = self.cycle;
         self.requirements_testing.push(testing);
         let answered = self.answered(operator, supplied, result, true);
         self.requirements_testing.pop();
+        if rooted {
+            self.test_root = None;
+            // A cycle found under this test leaves it untold: the
+            // requirements would hold or not by which was tested first
+            // (GEN-16), and `requires.cycle` already reports it where
+            // this test began.
+            if self.cycle && !cycle_before {
+                return None;
+            }
+        }
         answered.map(|answered| !matches!(answered, Answered::Unmet))
     }
 
@@ -2191,12 +2234,20 @@ impl<'a> Typer<'a> {
     /// no `!` on the way. Answering a call's requirements takes the same
     /// steps as testing them did, so a candidate tested to hold is the
     /// one answered (#1073).
+    ///
+    /// GEN-16: where the test comes back with a `!` on the way, a `!`
+    /// that the repeat or any requirement between the two tests stands
+    /// under, the requirements hold or not by which is tested first,
+    /// and the program rejects with `requires.cycle` at the call or the
+    /// requirement that began the whole test, not at one tested on the
+    /// way.
     fn requirement_step(
-        &self,
+        &mut self,
         operator: OperatorRef,
         operands: &[(SyntaxNode, Type)],
         result: Option<&Type>,
         site: &SyntaxNode,
+        file: FileId,
     ) -> (Testing, bool) {
         let requested = self.requested_result(operator, operands, result);
         let testing = Testing {
@@ -2207,6 +2258,7 @@ impl<'a> Typer<'a> {
             // and `spin(Row) -> str` are one requirement where the default
             // gives `str`.
             result: requested.clone().flatten(),
+            site: Location::new(file, site.span()),
             through_fields: site.ancestors().any(|node| over_fields(&node)),
             negated: site
                 .ancestors()
@@ -2215,21 +2267,42 @@ impl<'a> Typer<'a> {
         };
         // A requirement no call meets, an arrow the call does not give,
         // holds through no cycle: [`Typer::answered`] tells it unmet.
-        let holds = requested.is_some()
-            && self
-                .requirements_testing
+        let repeated = (requested.is_some()).then(|| {
+            self.requirements_testing
                 .iter()
                 .rposition(|earlier| earlier.same_requirement(&testing))
-                .is_some_and(|earlier| {
-                    // The steps from the earlier test to this one, this
-                    // one's included, are the cycle.
-                    let cycle = || {
-                        self.requirements_testing[earlier + 1..]
-                            .iter()
-                            .chain([&testing])
-                    };
-                    cycle().any(|step| step.through_fields) && !cycle().any(|step| step.negated)
-                });
+        });
+        let Some(earlier) = repeated.flatten() else {
+            return (testing, false);
+        };
+        // The steps of the cycle: those tested after the test it comes
+        // back to, and the repeat itself. GEN-16 reads a `!` that any
+        // of them stands under: from the repeated candidate's `requires`
+        // to the repeat. A `!` over the test it comes back to itself is
+        // not on that way: what that test is worth is settled before
+        // the cycle begins.
+        let (negated, through_fields) = {
+            let cycle_steps = self.requirements_testing[earlier + 1..]
+                .iter()
+                .chain([&testing]);
+            (
+                cycle_steps.clone().any(|step| step.negated),
+                cycle_steps.clone().any(|step| step.through_fields),
+            )
+        };
+        // GEN-10: through `field_types` with no `!` on the way, it holds
+        // there.
+        let holds = through_fields && !negated;
+        // GEN-16: with a `!` on the way, the program rejects where the
+        // whole test began. The test that began it is not told, so it
+        // reports the cycle and no verdict of its own.
+        if negated {
+            self.cycle = true;
+            let at = self.test_root.unwrap_or(self.requirements_testing[0].site);
+            if !cycle_reported(self.diagnostics, at) {
+                self.diagnostics.emit(cycle(self.program, &testing, at));
+            }
+        }
         (testing, holds)
     }
 
@@ -3336,6 +3409,10 @@ pub(super) struct Testing {
     operands: Vec<Type>,
     /// The type its arrow states.
     result: Option<Type>,
+    /// Where the requirement is written (GEN-16): a cycle reports at
+    /// the requirement that began the whole test, not at one tested on
+    /// the way.
+    site: Location,
     /// Whether it is stated in the body of an `each` or an `any` over
     /// `field_types(S)` (GEN-10).
     through_fields: bool,
@@ -5016,6 +5093,36 @@ fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
             && earlier.primary.file == at.file
             && earlier.primary.span.start == at.span.start
     })
+}
+
+/// True where a `requires.cycle` has been reported at `at` already.
+fn cycle_reported(diagnostics: &Diagnostics, at: Location) -> bool {
+    diagnostics.as_slice().iter().any(|earlier| {
+        earlier.code == Code::Catalogued(codes::REQUIRES_CYCLE)
+            && earlier.primary.file == at.file
+            && earlier.primary.span.start == at.span.start
+    })
+}
+
+/// The rejection of a test of a requirement that comes, with a negation
+/// on the way, back to a requirement it is already testing (GEN-16), at
+/// the call or the requirement that began the whole test, `at`; `repeat`
+/// is the requirement the test comes back to. The catalogue's row for
+/// `requires.cycle` is proposed.
+fn cycle(program: &Program, repeat: &Testing, at: Location) -> Diagnostic {
+    let name =
+        &program.modules[repeat.operator.module].declarations[repeat.operator.declaration].name;
+    error(
+        Category::Constraint,
+        codes::REQUIRES_CYCLE,
+        at,
+        format!(
+            "testing the requirement `{name}` comes back to itself with a negation on the \
+             way, so the requirements hold or not by which is tested first"
+        ),
+        "GEN-16",
+    )
+    .with_related(repeat.site, "the requirement the test comes back to")
 }
 
 /// What an instance is, written out: its declaration, its generic

@@ -3120,7 +3120,20 @@ impl<'a> Typer<'a> {
             callback: None,
         };
         let past_requiring = self.past_requiring;
+        // GEN-16: the call whose candidate is selected for the instance
+        // begins the whole test of the requirements its candidates'
+        // `requires` state, so a cycle found under them reports
+        // `requires.cycle` at the call.
+        let test_root = self.test_root.replace(selecting.name);
+        let cycle_before = self.cycle;
         let (mut selected, untold) = self.admitted(operator, &candidates, &given, &wanted);
+        self.test_root = test_root;
+        // GEN-16: a cycle found under this call's test is its rejection,
+        // already reported at the call (`requires.cycle`): the call is
+        // not judged further, and no candidate is said to be missing.
+        if self.cycle && !cycle_before {
+            return AtInstance::Untold;
+        }
         if untold || self.rereads == 0 && given.iter().any(|given| given.by_place) {
             // GEN-13: a requirement tested past [`REQUIRING`] is why.
             if untold

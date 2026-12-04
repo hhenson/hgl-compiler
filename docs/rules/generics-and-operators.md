@@ -296,9 +296,10 @@ parser: partial
 
 ## GEN-16
 
-parser: done
+parser: partial
 
 - One form for constraint calls, with an optional result arrow
+- Left: a `var` or `const` modifier before a requirement's argument, which the spec proposes (#1052)
 
 analyser: partial
 
@@ -310,6 +311,7 @@ analyser: partial
 - `Program::instance` gives a generic declaration's signature and body for one call: its generic arguments in place, and each operation it requires as the call of the candidate that answers there
 - A function's requirement that does not hold at a call of it, and a struct's where it is constructed, is `requires.unmet` (GEN-3)
 - A test that comes back to a requirement still being tested, the same operator, types and output, does not hold that way: `text(T?)` requiring `text(T)` takes no `bytes` (#1073), directly or through another operator. `format("{}", v)` is the call `convert<str>(v)`, and not a requirement under test, so both select alike
+- Where the test comes back with a `!` on the way, a `!` that the repeat or any requirement between the two stands under, the requirements hold or not by which is tested first, and the program rejects at the call or the requirement that began the whole test (`requires.cycle`, whose catalogue row is proposed): `first(1)`, whose candidate asks `!second(i64)`, whose candidate asks `!first(i64)`
 - Left: a predicate, and the arrow rejected on one; a requirement checked where it is declared
 
 transpiler: partial
@@ -351,3 +353,21 @@ analyser: done
 - A wrapper is checked at declaration under its own stated positive or negative law (GEN-7). With no guarantee it rejects even if two candidates cover both values. A bool generic explicitly given onward under a membership in `{true, false}` selects its candidate in each instance (GEN-3). The corrected #367 ruling is tested.
 
 - C++ receives the already-resolved bool options and selected candidates; this rule needs no runtime law query or target change.
+
+## GEN-19
+
+analyser: unscheduled
+
+- Added with the spec pin raised for the GEN-16 negation cycle (#1131); not yet assessed against this stage.
+
+## GEN-20
+
+analyser: unscheduled
+
+- Added with the spec pin raised for the GEN-16 negation cycle (#1131); not yet assessed against this stage.
+
+## GEN-21
+
+analyser: unscheduled
+
+- Added with the spec pin raised for the GEN-16 negation cycle (#1131); not yet assessed against this stage.

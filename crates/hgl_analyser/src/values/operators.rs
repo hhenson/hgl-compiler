@@ -821,6 +821,13 @@ impl<'a> Typer<'a> {
             callback: None,
         };
         let past_requiring = self.past_requiring;
+        // GEN-16: this call begins the whole test of the requirements
+        // its candidates' `requires` state, so a cycle found under them
+        // reports `requires.cycle` at the call.
+        let test_root = self
+            .test_root
+            .replace(Location::new(self.file, name.span()));
+        let cycle_before = self.cycle;
         let ((mut selected, untold), function_errors) = self.admitted_with_function_errors(
             operator,
             &candidates,
@@ -828,6 +835,8 @@ impl<'a> Typer<'a> {
             &wanted,
             pending_default,
         );
+        self.test_root = test_root;
+        let cycled = self.cycle && !cycle_before;
         // EXPR-12: "Resolve configuration that selects an expression's
         // source result type during source checking." An option a
         // candidate's condition reads is given here as no constant this
@@ -837,6 +846,12 @@ impl<'a> Typer<'a> {
         // parameter of the declaration being read, what its `requires`
         // states settles it ([`Typer::select_per_instance`]).
         let named = Location::new(self.file, name.span());
+        // GEN-16: a cycle found under this call's test is its rejection,
+        // already reported at the call (`requires.cycle`): the call is
+        // not judged further, and no candidate is said to be missing.
+        if cycled {
+            return (self.unselected(given, Form::Named), Type::Unknown);
+        }
         let written = list.parent().map_or(named, |call| self.at(&call));
         let provisional = (selected.len() == 1).then(|| &mut selected[0]);
         match self.select_per_instance(

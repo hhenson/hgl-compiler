@@ -1071,6 +1071,17 @@ struct Typer<'a> {
     /// The named operator requirements being tested, the outermost
     /// first (GEN-10).
     requirements_testing: Vec<requirements::Testing>,
+    /// Where the whole test of requirements now underway began: the
+    /// call or the requirement that began it (GEN-16). `None` while no
+    /// test is underway. A test that comes, with a negation on the way,
+    /// back to a requirement still being tested reports `requires.cycle`
+    /// there.
+    test_root: Option<Location>,
+    /// Whether a test of a requirement has come, with a negation on the
+    /// way, back to a requirement still being tested in this reading
+    /// (GEN-16). A test that began the whole test found so is not told,
+    /// and its call or requirement reports `requires.cycle`.
+    cycle: bool,
     /// The operator of core's module each symbol met so far stands for,
     /// by the operator's name; `None` for one the program has not.
     identities: HashMap<&'static str, Option<OperatorRef>>,
@@ -1312,6 +1323,8 @@ impl<'a> Typer<'a> {
             under_test: Vec::new(),
             past_requiring: 0,
             requirements_testing: Vec::new(),
+            test_root: None,
+            cycle: false,
             identities: HashMap::new(),
             candidates: HashMap::new(),
             test_candidates: declaration
@@ -1524,6 +1537,7 @@ impl<'a> Typer<'a> {
             default_name_visits: self.default_name_visits.as_ref().map_or(0, Vec::len),
             capture_key_reads: self.capture_key_reads.as_ref().map_or(0, Vec::len),
             probe_saw_temporal: self.probe_saw_temporal,
+            cycle: self.cycle,
         }
     }
 
@@ -1641,6 +1655,7 @@ impl<'a> Typer<'a> {
             self.returned = mark.returned;
             self.unsure = mark.unsure;
             self.probe_saw_temporal = mark.probe_saw_temporal;
+            self.cycle = mark.cycle;
         }
     }
 
@@ -1769,6 +1784,9 @@ struct Mark {
     capture_key_reads: usize,
     /// Whether the active role probe already observed a temporal pair call.
     probe_saw_temporal: bool,
+    /// Whether a requirement's test has come back to itself under a
+    /// negation ([`Typer::cycle`]).
+    cycle: bool,
 }
 
 /// A value candidate of an operator: the positions of its module and of

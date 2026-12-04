@@ -186,11 +186,13 @@ fn a_requirement_met_again_through_the_view_holds_there() {
     );
 }
 
-/// GEN-10: a cycle through a `!` is not taken to hold (hgl_spec#292
-/// settles one). The test is not told, and the negated candidate is
-/// not ruled out.
+/// GEN-16: a cycle through a `!` rejects at the call that began the
+/// whole test (`requires.cycle`): `text(Node?)` under `untext`'s `!`
+/// comes back to itself through `text`'s `each`, and the repeat stands
+/// under the `!` of `!(!text(T) -> str)`, so whether `untext` takes a
+/// `Node` turns on which is tested first.
 #[test]
-fn a_requirement_met_again_through_a_negation_is_not_taken_to_hold() {
+fn a_requirement_met_again_through_a_negation_rejects() {
     let checked = module(&format!(
         "{}{}",
         RECURSIVE.replace(
@@ -199,7 +201,10 @@ fn a_requirement_met_again_through_a_negation_is_not_taken_to_hold() {
         ),
         "const fn node(value: Node) -> str => untext(value)\n",
     ));
-    assert_eq!(checked.summary(), Vec::<String>::new());
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:20:38 constraint/requires.cycle GEN-16"]
+    );
 }
 
 /// GEN-10, GEN-7, CTRL-12: where the `each` is a positive conjunct, a
