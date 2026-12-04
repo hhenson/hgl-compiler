@@ -1051,3 +1051,94 @@ fn tied_blockers_do_not_hide_a_deeper_configuration_tie() {
     );
     assert!(!checked.rejected, "{}", checked.report);
 }
+
+const TEN_GENERIC_SLOTS: &str = concat!(
+    "operator pick<A,B>(x:A,y:B)->i64\n",
+    "impl const fn pick<T>{p00:T = 0, p01:T, p02:T, p03:T, p04:T, p05:T, p06:T, p07:T, p08:T, p09:T}(x:i64,y:T)->i64 => 1\n",
+    "impl const fn pick<T>{p00:T = 0, p01:T, p02:T, p03:T, p04:T, p05:T, p06:T, p07:T, p08:T, p09:T}(x:T,y:i64)->i64 => 2\n",
+    "impl const fn pick{p00:i64, p01:i64, p02:i64, p03:i64, p04:i64, p05:i64, p06:i64, p07:i64, p08:i64, p09:i64}(x:i64,y:i64)->i64 => 3\n",
+);
+
+/// GEN-6: ten bare generic configuration slots where only `p00` is defaulted
+/// must warn at both crossed declarations when `T` binds to `i64`, while
+/// supplying all ten selects the concrete blocker without ambiguity.
+#[test]
+fn generic_configuration_slots_preserve_full_minus_one_witness() {
+    let checked = module(TEN_GENERIC_SLOTS);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+
+    let checked = module(&format!(
+        "{TEN_GENERIC_SLOTS}test tied {{ assert pick{{p01:1,p02:1,p03:1,p04:1,p05:1,p06:1,p07:1,p08:1,p09:1}}(1,2) == 1 }}"
+    ));
+    assert_ambiguous(&checked);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+
+    let checked = module(&format!(
+        "{TEN_GENERIC_SLOTS}test clear {{ assert pick{{p00:1,p01:1,p02:1,p03:1,p04:1,p05:1,p06:1,p07:1,p08:1,p09:1}}(1,2) == 3 }}"
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+}
+
+const TEN_DEFAULTED_GENERIC_SLOTS: &str = concat!(
+    "operator pick_all_opt<A,B>(x:A,y:B)->i64\n",
+    "impl const fn pick_all_opt<T>{p00:T = 0, p01:T = 0, p02:T = 0, p03:T = 0, p04:T = 0, p05:T = 0, p06:T = 0, p07:T = 0, p08:T = 0, p09:T = 0}(x:i64,y:T)->i64 => 1\n",
+    "impl const fn pick_all_opt<T>{p00:T = 0, p01:T = 0, p02:T = 0, p03:T = 0, p04:T = 0, p05:T = 0, p06:T = 0, p07:T = 0, p08:T = 0, p09:T = 0}(x:T,y:i64)->i64 => 2\n",
+    "impl const fn pick_all_opt{p00:i64, p01:i64 = 0, p02:i64 = 0, p03:i64 = 0, p04:i64 = 0, p05:i64 = 0, p06:i64 = 0, p07:i64 = 0, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 10\n",
+    "impl const fn pick_all_opt{p02:i64 = 0, p03:i64 = 0, p04:i64 = 0, p05:i64 = 0, p06:i64 = 0, p07:i64 = 0, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 11\n",
+    "impl const fn pick_all_opt{p01:i64, p03:i64 = 0, p04:i64 = 0, p05:i64 = 0, p06:i64 = 0, p07:i64 = 0, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 12\n",
+    "impl const fn pick_all_opt{p01:i64, p02:i64, p04:i64 = 0, p05:i64 = 0, p06:i64 = 0, p07:i64 = 0, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 13\n",
+    "impl const fn pick_all_opt{p01:i64, p02:i64, p03:i64, p05:i64 = 0, p06:i64 = 0, p07:i64 = 0, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 14\n",
+    "impl const fn pick_all_opt{p01:i64, p02:i64, p03:i64, p04:i64, p06:i64 = 0, p07:i64 = 0, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 15\n",
+    "impl const fn pick_all_opt{p01:i64, p02:i64, p03:i64, p04:i64, p05:i64, p07:i64 = 0, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 16\n",
+    "impl const fn pick_all_opt{p01:i64, p02:i64, p03:i64, p04:i64, p05:i64, p06:i64, p08:i64 = 0, p09:i64 = 0}(x:i64,y:i64)->i64 => 17\n",
+    "impl const fn pick_all_opt{p01:i64, p02:i64, p03:i64, p04:i64, p05:i64, p06:i64, p07:i64, p09:i64 = 0}(x:i64,y:i64)->i64 => 18\n",
+    "impl const fn pick_all_opt{p01:i64, p02:i64, p03:i64, p04:i64, p05:i64, p06:i64, p07:i64, p08:i64}(x:i64,y:i64)->i64 => 19\n",
+);
+
+/// GEN-6: even when all ten bare generic configuration slots are genuinely
+/// optional (defaulted), boundary subset preservation still finds the unique
+/// full-minus-one tie at `{p01..p09}` out of 1024 subsets.
+#[test]
+fn ten_defaulted_generic_configuration_slots_preserve_full_minus_one_boundary() {
+    let checked = module(TEN_DEFAULTED_GENERIC_SLOTS);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+
+    let checked = module(&format!(
+        "{TEN_DEFAULTED_GENERIC_SLOTS}test tied {{ assert pick_all_opt{{p01:1,p02:1,p03:1,p04:1,p05:1,p06:1,p07:1,p08:1,p09:1}}(1,2) == 1 }}"
+    ));
+    assert_ambiguous(&checked);
+
+    let checked = module(&format!(
+        "{TEN_DEFAULTED_GENERIC_SLOTS}test clear {{ assert pick_all_opt{{p00:1,p01:1,p02:1,p03:1,p04:1,p05:1,p06:1,p07:1,p08:1,p09:1}}(1,2) == 10 }}"
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+}
