@@ -400,6 +400,43 @@ fn a_value_function_has_no_state_no_capability_and_no_hooks() {
     );
 }
 
+/// FN-9: "A value function injects none", and FN-17 gives an anonymous
+/// function its kind from the function type it is given to: where a
+/// `const fn` is expected its body is value code. A value callback
+/// written in a graph therefore injects no capability, as an anonymous
+/// function written in a node injects none. The same callback without
+/// the injection is admitted, and the program runs.
+#[test]
+fn a_value_callback_in_a_graph_injects_no_capability() {
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn run_now(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+            "fn call(x: i64) -> i64 => run_now(fn(v) { inject logger\nreturn v }, x)\n",
+            "test selected { assert eval call([3]) == [3] }\n",
+        ),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:43 phase/node.in_value_function FN-9"],
+        "{}",
+        checked.report
+    );
+    // The control: the callback without the injection is an executable
+    // value callback, and the program checks with nothing reported.
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn run_now(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+            "fn call(x: i64) -> i64 => run_now(fn(v) { return v }, x)\n",
+            "test selected { assert eval call([3]) == [3] }\n",
+        ),
+    )]);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
 /// SOURCE-1, FN-1 and FN-2. An anonymous body cannot yield even where
 /// its enclosing function is a source. A named value function cannot
 /// yield either. A source's own yields are valid.

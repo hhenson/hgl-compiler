@@ -83,7 +83,7 @@ fn phase_of(declaration: &Declaration) -> Option<Phase> {
 
 /// Nodes of a function or test's own body. An anonymous function (FN-14)
 /// or a test's named helper (TST-1) has a body of its own.
-fn own_nodes(root: &SyntaxNode) -> Vec<SyntaxNode> {
+pub(crate) fn own_nodes(root: &SyntaxNode) -> Vec<SyntaxNode> {
     fn collect(node: &SyntaxNode, found: &mut Vec<SyntaxNode>) {
         for child in node.children() {
             if matches!(child.kind(), SyntaxKind::FnExpr | SyntaxKind::FnDecl) {
