@@ -1462,9 +1462,14 @@ impl<'a> Typer<'a> {
                     ..
                 }
                 | Type::Delta(_)
-                | Type::Atomic(_)
                 | Type::RollingWindow { .. }
                 | Type::Tuple(_) => true,
+                Type::Atomic(inner) => match inner.as_ref() {
+                    // TYPE-16: `delta<atomic<W?>>` is a type of its own when W
+                    // is composite, and normalizes via TYPE-9 when W is not.
+                    Type::Nullable(payload) => atomic_may_unwrap(payload),
+                    _ => true,
+                },
                 Type::Nullable(inner) => match inner.as_ref() {
                     // TYPE-16: a delta with its own identity is an ordinary
                     // value. Its nullable's delta keeps that identity too.

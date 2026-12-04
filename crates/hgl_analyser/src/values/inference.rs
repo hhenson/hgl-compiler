@@ -2320,6 +2320,31 @@ pub(super) fn infer(
                 infer_constant(size, actual_size, generics, found);
             }
         }
+        // TYPE-9, TYPE-16, GEN-2: `delta<atomic<T>>` (and `delta<rolling_window<T, M>>`,
+        // which forms the same symbolic delta) stays `Type::Delta(Type::Atomic(T))`
+        // until T is known. Solve T against both concrete optional deltas
+        // (`delta<atomic<W?>>`, `delta<S?>` for non-composite S) and concrete
+        // non-nullable values whose atomic delta is themselves.
+        (Type::Delta(pattern_of), actual) if matches!(pattern_of.as_ref(), Type::Atomic(_)) => {
+            let Type::Atomic(inner) = pattern_of.as_ref() else {
+                unreachable!()
+            };
+            match actual {
+                Type::Delta(actual_of)
+                    if matches!(actual_of.as_ref(), Type::Atomic(_))
+                        || !matches!(Type::atomic((**actual_of).clone()), Type::Atomic(_)) =>
+                {
+                    infer(pattern_of, actual_of, generics, found);
+                }
+                actual
+                    if !matches!(actual, Type::Nullable(_))
+                        && Type::delta(Type::atomic(actual.clone())) == *actual =>
+                {
+                    infer(inner, actual, generics, found);
+                }
+                _ => {}
+            }
+        }
         (Type::Set(pattern), Type::Set(actual))
         | (Type::Endpoint(pattern), Type::Endpoint(actual))
         | (Type::Atomic(pattern), Type::Atomic(actual))

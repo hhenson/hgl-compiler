@@ -28,6 +28,7 @@ analyser: partial
 - A nullable temporal result preserves an unresolved bare call result when checking a publication. A call whose declared result has a delta shape can still take the publication's delta context (TIME-7).
 - A plain result place can resolve the success type of a fallible generic call and let a bare parameter read the success of a result argument (ERR-15).
 - A generic value parameter takes its default where nothing else says what it is: a function's and a candidate's at a call, a struct's where it is named bare or constructed, an operator's in the output requested
+- Defaults of generic value parameters are taken together and last of all: each parameter that what is written, the place, the arguments and the `requires` equalities leave unresolved takes its default, and declared order never changes whether a call is admitted or what it resolves (GEN-2; hgl_spec#309)
 - Discarding a call leaves a generic result unresolved if nothing else supplies it (GEN-1).
 - Left: packs; temporal bodies
 
@@ -309,6 +310,7 @@ analyser: partial
 - An operand written as a value, `answer(7)`, or a set, `answer({i64, str})`, rejects where the requirement is written (GEN-16, local `requirement.operand`); a type, a generic type parameter and a pack member `Ts[key]` stand
 - A candidate that marks a parameter `var` answers none
 - Where a call selects a candidate it is tested with the candidate's generic parameters in place, as the call it names would select: one most-specific value candidate admits the types supplied and gives the arrow's type where one is stated, the operator's defaults taking part (GEN-8)
+- A requirement's result arrow is taken as written: a candidate that gives `result<R, error>` or `R?` answers no arrow of the payload, `-> i64` over a `result` or an `R?`, and `-> i64?` over a `result`, reject at the call (`requires.unmet`) because a required call cannot materialize the implicit read (ERR-15, hgl_spec#306). The result asked whole, TYPE-14 widening to `T?` over a candidate that gives `T`, the GEN-5 guaranteed candidate asked for the complete result, and the ordinary direct-call read (ERR-15) are unchanged
 - A call of a declaration that states requirements records what answers each (`hir::Answer`): the value candidate selected with the call's types, with its own requirements answered; or, in a generic body, the requirement of that body's declaration that states the same. An unarrowed query accepts a stated arrow. An unarrowed stated requirement answers an arrowed query only when the operator's public result is fixed independently of every operator generic; an open or operand-dependent result proves no arbitrary arrow. Thus fixed-result `compare_(T, T)` can admit its OPS-12 defaults, while open-result `convert(T)` cannot prove `convert(T) -> str`. Repeated-parameter conflicts and nullable-pattern stripping are not result inference.
 - `Program::instance` gives a generic declaration's signature and body for one call: its generic arguments in place, and each operation it requires as the call of the candidate that answers there
 - A function's requirement that does not hold at a call of it, and a struct's where it is constructed, is `requires.unmet` (GEN-3)
@@ -358,18 +360,18 @@ analyser: done
 
 ## GEN-19
 
-analyser: unscheduled
+analyser: planned
 
-- Added with the spec pin raised for the GEN-16 negation cycle (#1131); not yet assessed against this stage.
+- Index and member syntax binding to `getitem_` and `getattr_`.
 
 ## GEN-20
 
-analyser: unscheduled
+analyser: planned
 
-- Added with the spec pin raised for the GEN-16 negation cycle (#1131); not yet assessed against this stage.
+- Assignment into a place binding to `setitem_` and `setattr_`.
 
 ## GEN-21
 
-analyser: unscheduled
+analyser: planned
 
-- Added with the spec pin raised for the GEN-16 negation cycle (#1131); not yet assessed against this stage.
+- Structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.

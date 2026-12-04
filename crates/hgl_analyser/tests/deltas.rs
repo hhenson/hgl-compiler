@@ -554,3 +554,479 @@ fn braced_delta_arguments_check_constant_entries() {
         ]
     );
 }
+
+/// TYPE-16 and TYPE-9: `delta<atomic<W?>>` for a composite W (a list, a
+/// struct or a tuple) is a type of its own with property `value: W?`,
+/// keeps its spelling, is constructed by name, is its own delta and
+/// atomic, and rejects unknown/duplicate/non-nullable constructors and
+/// unstable key storage.
+#[test]
+fn atomic_nullable_composite_delta_is_an_optional_of_its_own() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "const fn shapes(\n",
+        "    a: delta<atomic<list<i64>?>>,\n",
+        "    b: delta<atomic<Quote?>>,\n",
+        "    c: delta<atomic<tuple<i64, str>?>>,\n",
+        "    d: delta<delta<atomic<list<i64>?>>>,\n",
+        "    f: delta<atomic<list<i64>>>,\n",
+        "    g: delta<atomic<Quote>>,\n",
+        "    h: delta<atomic<tuple<i64, str>>>,\n",
+        ") -> i64 => 1\n",
+        "fn atomic_of_delta(e: atomic<delta<atomic<list<i64>?>>>) -> delta<atomic<list<i64>?>> => e\n",
+        "const fn own_ok(maybe: list<i64>?, maybe_q: Quote?) -> i64 {\n",
+        "    let empty_list: delta<atomic<list<i64>?>> = delta<atomic<list<i64>?>>()\n",
+        "    let full_list: delta<atomic<list<i64>?>> = delta<atomic<list<i64>?>>(value: [1, 2])\n",
+        "    let null_list: delta<atomic<list<i64>?>> = delta<atomic<list<i64>?>>(value: null)\n",
+        "    let opt_list: delta<atomic<list<i64>?>> = delta<atomic<list<i64>?>>(value: maybe)\n",
+        "    let read_list: list<i64>? = full_list.value\n",
+        "    let empty_q: delta<atomic<Quote?>> = delta<atomic<Quote?>>()\n",
+        "    let full_q: delta<atomic<Quote?>> = delta<atomic<Quote?>>(value: Quote(bid: 1.5))\n",
+        "    let opt_q: delta<atomic<Quote?>> = delta<atomic<Quote?>>(value: maybe_q)\n",
+        "    let read_q: Quote? = full_q.value\n",
+        "    let empty_t: delta<atomic<tuple<i64, str>?>> = delta<atomic<tuple<i64, str>?>>()\n",
+        "    let full_t: delta<atomic<tuple<i64, str>?>> = delta<atomic<tuple<i64, str>?>>(value: (1, \"a\"))\n",
+        "    let read_t: tuple<i64, str>? = full_t.value\n",
+        "    return 1\n",
+        "}\n",
+        "const fn own_bad(d: delta<atomic<list<i64>?>>, other_d: delta<list<i64>?>) -> i64 {\n",
+        "    let as_whole: list<i64>? = d\n",
+        "    let as_list_delta: delta<list<i64>?> = d\n",
+        "    let from_list_delta: delta<atomic<list<i64>?>> = other_d\n",
+        "    let missing = d.other\n",
+        "    var held = d\n",
+        "    held.value = [1]\n",
+        "    let bad_arg = delta<atomic<list<i64>?>>(other: [1])\n",
+        "    let dup_arg = delta<atomic<list<i64>?>>(value: [1], value: [2])\n",
+        "    let non_null_list = delta<atomic<list<i64>>>(value: [1, 2])\n",
+        "    let non_null_tuple = delta<atomic<tuple<i64, str>>>(value: (1, \"a\"))\n",
+        "    let non_null_struct = delta<atomic<Quote>>()\n",
+        "    return 1\n",
+        "}\n",
+        "const fn unstable_key(s: set<delta<atomic<list<f64>?>>>) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        locals(&checked, "shapes"),
+        [
+            "a: delta<atomic<list<i64>?>>",
+            "b: delta<atomic<Quote?>>",
+            "c: delta<atomic<tuple<i64, str>?>>",
+            "d: delta<atomic<list<i64>?>>",
+            "f: list<i64>",
+            "g: Quote",
+            "h: tuple<i64, str>",
+        ]
+    );
+    assert_eq!(
+        locals(&checked, "atomic_of_delta"),
+        ["e: delta<atomic<list<i64>?>>"]
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:29:32 type/type.mismatch EXPR-5",
+            "m.hgl:30:44 type/type.mismatch EXPR-5",
+            "m.hgl:31:54 type/type.mismatch EXPR-5",
+            "m.hgl:32:21 name/member.unknown TYPE-16",
+            "m.hgl:34:5 name/binding.immutable TYPE-16",
+            "m.hgl:35:45 name/delta.argument_name TYPE-16",
+            "m.hgl:36:57 name/delta.duplicate_argument TYPE-16",
+            "m.hgl:37:50 name/delta.argument_name TYPE-16",
+            "m.hgl:38:57 name/delta.argument_name TYPE-16",
+            "m.hgl:39:27 name/delta.argument_name TYPE-16",
+            "m.hgl:42:30 type/key.unstable TYPE-1",
+        ]
+    );
+}
+
+/// TYPE-16, TIME-7 and TST-16: `delta<atomic<W?>>` is the delta wherever
+/// the atomic stands: a struct's field, a tuple's position, a list's and
+/// a dictionary's `updated` entry, a generic field given a nullable,
+/// `delta_value` of such a connection, a `return` of it, and a trace of
+/// it — checked for both a list and a struct/tuple under the atomic.
+#[test]
+fn atomic_nullable_composite_delta_everywhere_it_stands() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "struct Page {\n",
+        "    lines: atomic<list<i64>?>\n",
+        "    title: str\n",
+        "}\n",
+        "struct Card {\n",
+        "    quote: atomic<Quote?>\n",
+        "    pair: atomic<tuple<i64, str>?>\n",
+        "}\n",
+        "struct Snapshot<T> { v: atomic<T> }\n",
+        "const fn containers_ok() -> i64 {\n",
+        "    let p_none: delta<Page> = delta<Page>()\n",
+        "    let p_unchanged: delta<Page> = delta<Page>(lines: null)\n",
+        "    let p_null: delta<Page> = delta<Page>(lines: delta<atomic<list<i64>?>>())\n",
+        "    let p_bare: delta<Page> = delta<Page>(lines: [1, 2])\n",
+        "    let p_empty: delta<Page> = delta<Page>(lines: [])\n",
+        "    let p_val: delta<Page> = delta<Page>(lines: delta<atomic<list<i64>?>>(value: [1, 2]))\n",
+        "    let p_prop: delta<atomic<list<i64>?>>? = p_null.lines\n",
+        "    let c_ok: delta<Card> = delta<Card>(quote: delta<atomic<Quote?>>(), pair: (1, \"a\"))\n",
+        "    let c_q: delta<atomic<Quote?>>? = c_ok.quote\n",
+        "    let c_p: delta<atomic<tuple<i64, str>?>>? = c_ok.pair\n",
+        "    let tup_l: delta<tuple<atomic<list<i64>?>, str>> = (delta<atomic<list<i64>?>>(), null)\n",
+        "    let tup_l2: delta<tuple<atomic<list<i64>?>, str>> = ([1, 2], \"x\")\n",
+        "    let tup_q: delta<tuple<atomic<Quote?>, i64>> = (Quote(bid: 1.0), null)\n",
+        "    let list_d: delta<list<atomic<list<i64>?>>> =\n",
+        "        delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>(), 1: [1, 2], 2: []])\n",
+        "    let dict_d: delta<dict<str, atomic<Quote?>>> =\n",
+        "        delta<dict<str, atomic<Quote?>>>(updated: [\"a\": delta<atomic<Quote?>>(), \"b\": Quote(bid: 2.0)])\n",
+        "    let list_t: delta<list<atomic<tuple<i64, str>?>>> =\n",
+        "        delta<list<atomic<tuple<i64, str>?>>>(updated: [0: (1, \"a\"), 1: delta<atomic<tuple<i64, str>?>>()])\n",
+        "    let snap_l: delta<Snapshot<list<i64>?>> = delta<Snapshot<list<i64>?>>(v: delta<atomic<list<i64>?>>())\n",
+        "    let snap_l_prop: delta<atomic<list<i64>?>>? = snap_l.v\n",
+        "    let snap_q: delta<Snapshot<Quote?>> = delta<Snapshot<Quote?>>(v: Quote(bid: 3.0))\n",
+        "    let snap_q_prop: delta<atomic<Quote?>>? = snap_q.v\n",
+        "    let snap_i: delta<Snapshot<i64?>> = delta<Snapshot<i64?>>(v: delta<i64?>())\n",
+        "    let snap_i_prop: delta<i64?>? = snap_i.v\n",
+        "    let snap_plain: delta<Snapshot<list<i64>>> = delta<Snapshot<list<i64>>>(v: [1])\n",
+        "    let snap_plain_prop: list<i64>? = snap_plain.v\n",
+        "    return 1\n",
+        "}\n",
+        "const fn containers_bad(s: delta<Snapshot<list<i64>?>>) -> i64 {\n",
+        "    let field_wrong: delta<Page> = delta<Page>(lines: 3)\n",
+        "    let field_list_delta: delta<Page> =\n",
+        "        delta<Page>(lines: delta<list<i64>?>(value: delta<list<i64>>(updated: [0: 1])))\n",
+        "    let card_wrong: delta<Card> = delta<Card>(quote: delta<Quote>(bid: 1.0))\n",
+        "    let tup_wrong: delta<tuple<atomic<list<i64>?>, str>> = (delta<list<i64>?>(), null)\n",
+        "    let snap_wrong: list<i64>? = s.v\n",
+        "    return 1\n",
+        "}\n",
+        "fn relay_list(x: atomic<list<i64>?>) -> atomic<list<i64>?> {\n",
+        "    when {\n",
+        "        let d: delta<atomic<list<i64>?>> = delta_value(x)\n",
+        "        return d\n",
+        "    }\n",
+        "}\n",
+        "fn emit_list(x: atomic<list<i64>?>) -> atomic<list<i64>?> {\n",
+        "    when {\n",
+        "        if x == null { return delta<atomic<list<i64>?>>() }\n",
+        "        return delta<atomic<list<i64>?>>(value: [1, 2])\n",
+        "    }\n",
+        "}\n",
+        "fn emit_list_whole(x: atomic<list<i64>?>) -> atomic<list<i64>?> {\n",
+        "    when {\n",
+        "        if x == null { return null }\n",
+        "        return [1, 2]\n",
+        "    }\n",
+        "}\n",
+        "fn relay_quote(q: atomic<Quote?>) -> atomic<Quote?> {\n",
+        "    when {\n",
+        "        let d: delta<atomic<Quote?>> = delta_value(q)\n",
+        "        return d\n",
+        "    }\n",
+        "}\n",
+        "fn bad_returns(x: atomic<list<i64>?>) -> atomic<list<i64>?> {\n",
+        "    when {\n",
+        "        let wrong: list<i64>? = delta_value(x)\n",
+        "        return delta<list<i64>?>(value: delta<list<i64>>(updated: [0: 1]))\n",
+        "    }\n",
+        "}\n",
+        "fn bad_quote_return(q: atomic<Quote?>) -> atomic<Quote?> {\n",
+        "    when {\n",
+        "        return delta<Quote>(bid: 1.0)\n",
+        "    }\n",
+        "}\n",
+        "const fn see_list(entries: list<tuple<datetime, delta<atomic<list<i64>?>>>>) -> i64 => 1\n",
+        "const fn see_list_bad(entries: list<tuple<datetime, list<i64>?>>) -> i64 => 1\n",
+        "const fn see_quote(entries: list<tuple<datetime, delta<atomic<Quote?>>>>) -> i64 => 1\n",
+        "test trace_shapes {\n",
+        "    let t = eval relay_list(x: [null, [1, 2], delta<atomic<list<i64>?>>(), delta<atomic<list<i64>?>>(value: [3])])\n",
+        "    assert t == [null, [1, 2], delta<atomic<list<i64>?>>(), [3]]\n",
+        "    let ok_l = see_list(t)\n",
+        "    let bad_l = see_list_bad(t)\n",
+        "    let tq = eval relay_quote(q: [null, Quote(bid: 1.0), delta<atomic<Quote?>>()])\n",
+        "    let ok_q = see_quote(tq)\n",
+        "    let bad_cell = eval relay_list(x: [delta<list<i64>?>()])\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:43:55 type/type.mismatch EXPR-5",
+            "m.hgl:45:28 type/type.mismatch EXPR-5",
+            "m.hgl:46:54 type/type.mismatch EXPR-5",
+            "m.hgl:47:61 type/type.mismatch EXPR-5",
+            "m.hgl:48:34 type/type.mismatch EXPR-5",
+            "m.hgl:77:33 type/type.mismatch EXPR-5",
+            "m.hgl:78:16 type/type.mismatch EXPR-5",
+            "m.hgl:83:16 type/type.mismatch EXPR-5",
+            "m.hgl:93:30 type/type.mismatch EXPR-5",
+            "m.hgl:96:40 type/type.mismatch EXPR-5",
+        ]
+    );
+    assert!(
+        checked
+            .report
+            .contains("the property `lines` is `delta<atomic<list<i64>?>>?`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-16 and TYPE-14: W is admitted where `delta<atomic<W?>>` is
+/// expected, and `null` rejects with a note naming `delta<atomic<W?>>()`.
+#[test]
+fn atomic_nullable_composite_bare_value_and_null_rejection() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "const fn bare_ok() -> i64 {\n",
+        "    let a: delta<atomic<list<i64>?>> = [1, 2]\n",
+        "    let b: delta<atomic<list<i64>?>> = []\n",
+        "    let c: delta<atomic<Quote?>> = Quote(bid: 1.0)\n",
+        "    let d: delta<atomic<tuple<i64, str>?>> = (1, \"a\")\n",
+        "    let e: delta<list<atomic<list<i64>?>>> = delta<list<atomic<list<i64>?>>>(updated: [0: [1, 2]])\n",
+        "    return 1\n",
+        "}\n",
+        "const fn null_rejected() -> i64 {\n",
+        "    let a: delta<atomic<list<i64>?>> = null\n",
+        "    let b: delta<list<atomic<list<i64>?>>> = delta<list<atomic<list<i64>?>>>(updated: [0: null])\n",
+        "    let c: delta<dict<str, atomic<Quote?>>> = delta<dict<str, atomic<Quote?>>>(updated: [\"k\": null])\n",
+        "    let d: delta<list<atomic<tuple<i64, str>?>>> = delta<list<atomic<tuple<i64, str>?>>>(updated: [0: null])\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:12:40 type/type.mismatch TYPE-14",
+            "m.hgl:13:91 type/type.mismatch TYPE-14",
+            "m.hgl:14:95 type/type.mismatch TYPE-14",
+            "m.hgl:15:103 type/type.mismatch TYPE-14",
+        ]
+    );
+    assert!(
+        checked
+            .report
+            .contains("a published null is `delta<atomic<list<i64>?>>()`"),
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains("a published null is `delta<atomic<Quote?>>()`"),
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains("a published null is `delta<atomic<tuple<i64, str>?>>()`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-9, TYPE-11, TYPE-16, TIME-7 and TST-16: `atomic<i64?>` still
+/// normalizes to `i64?`; a window of a nullable composite V has delta
+/// `delta<atomic<V>>`, while a window of `f64?` still has `delta<f64?>`.
+#[test]
+fn atomic_nullable_scalar_and_windows_of_nullable_composites() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "const fn scalar_atomic_unchanged(\n",
+        "    a: delta<atomic<i64?>>,\n",
+        "    b: delta<rolling_window<f64?, 3>>,\n",
+        "    c: delta<rolling_window<list<i64>?, 3>>,\n",
+        "    d: delta<rolling_window<Quote?, 3>>,\n",
+        "    e: delta<rolling_window<tuple<i64, str>?, 3>>,\n",
+        ") -> i64 {\n",
+        "    let ok_scalar: delta<list<atomic<i64?>>> = delta<list<atomic<i64?>>>(updated: [0: 3])\n",
+        "    let ok_win_f64: delta<rolling_window<f64?, 3>> = delta<f64?>(value: 1.0)\n",
+        "    let ok_win_list: delta<rolling_window<list<i64>?, 3>> = delta<atomic<list<i64>?>>(value: [1, 2])\n",
+        "    let ok_win_list_null: delta<rolling_window<list<i64>?, 3>> = delta<atomic<list<i64>?>>()\n",
+        "    let ok_win_list_bare: delta<rolling_window<list<i64>?, 3>> = [1, 2]\n",
+        "    let ok_win_quote: delta<rolling_window<Quote?, 3>> = delta<atomic<Quote?>>(value: Quote(bid: 1.0))\n",
+        "    let ok_win_tuple: delta<rolling_window<tuple<i64, str>?, 3>> = delta<atomic<tuple<i64, str>?>>(value: (1, \"a\"))\n",
+        "    return 1\n",
+        "}\n",
+        "const fn bad_scalar_and_windows() -> i64 {\n",
+        "    let bad_scalar_null: delta<list<atomic<i64?>>> = delta<list<atomic<i64?>>>(updated: [0: null])\n",
+        "    let bad_win_list: delta<rolling_window<list<i64>?, 3>> =\n",
+        "        delta<list<i64>?>(value: delta<list<i64>>(updated: [0: 1]))\n",
+        "    let bad_win_quote: delta<rolling_window<Quote?, 3>> =\n",
+        "        delta<Quote?>(value: delta<Quote>(bid: 1.0))\n",
+        "    let bad_non_null_win = delta<rolling_window<list<i64>, 3>>()\n",
+        "    return 1\n",
+        "}\n",
+        "fn win_relay(w: rolling_window<list<i64>?, 3>) -> rolling_window<list<i64>?, 3> {\n",
+        "    when {\n",
+        "        let d: delta<atomic<list<i64>?>> = delta_value(w)\n",
+        "        return d\n",
+        "    }\n",
+        "}\n",
+        "fn win_emit(w: rolling_window<Quote?, 3>) -> rolling_window<Quote?, 3> {\n",
+        "    when {\n",
+        "        return delta<atomic<Quote?>>()\n",
+        "    }\n",
+        "}\n",
+        "fn win_bad_return(w: rolling_window<list<i64>?, 3>) -> rolling_window<list<i64>?, 3> {\n",
+        "    when {\n",
+        "        return delta<list<i64>?>(value: delta<list<i64>>(updated: [0: 1]))\n",
+        "    }\n",
+        "}\n",
+        "const fn see_win(entries: list<tuple<datetime, delta<atomic<list<i64>?>>>>) -> i64 => 1\n",
+        "test win_trace {\n",
+        "    let t = eval win_relay(w: [null, [1, 2], delta<atomic<list<i64>?>>()])\n",
+        "    let seen = see_win(t)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        locals(&checked, "scalar_atomic_unchanged")[..5],
+        [
+            "a: delta<i64?>",
+            "b: delta<f64?>",
+            "c: delta<atomic<list<i64>?>>",
+            "d: delta<atomic<Quote?>>",
+            "e: delta<atomic<tuple<i64, str>?>>",
+        ]
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:20:93 type/type.mismatch TYPE-14",
+            "m.hgl:22:9 type/type.mismatch EXPR-5",
+            "m.hgl:24:9 type/type.mismatch EXPR-5",
+            "m.hgl:25:28 name/delta.argument_name TYPE-16",
+            "m.hgl:41:16 type/type.mismatch EXPR-5",
+        ]
+    );
+    assert!(
+        checked
+            .report
+            .contains("a published null is `delta<i64?>()`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2, TYPE-9, TYPE-11, TYPE-16 and TIME-7: symbolic `delta<atomic<T>>`
+/// and `delta<rolling_window<T, M>>` resolve `T` from concrete arguments
+/// at a call (both non-nullable values and optional deltas), and a generic
+/// window/atomic hook publishes `delta_value` of its own shape while a
+/// concrete non-nullable window still rejects a delta that is not its V.
+#[test]
+fn generic_atomic_and_window_deltas_infer_and_publish() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "const fn take_atomic<T>(d: delta<atomic<T>>) -> list<T> => []\n",
+        "const fn take_atomic_opt<T>(d: delta<atomic<T?>>) -> list<T> => []\n",
+        "const fn take_window<T>(d: delta<rolling_window<T, 3>>) -> list<T> => []\n",
+        "const fn calls_ok(\n",
+        "    a_list: delta<atomic<list<i64>>>,\n",
+        "    a_i64: delta<atomic<i64>>,\n",
+        "    a_quote: delta<atomic<Quote>>,\n",
+        "    a_opt_list: delta<atomic<list<i64>?>>,\n",
+        "    a_opt_i64: delta<atomic<i64?>>,\n",
+        "    a_opt_quote: delta<atomic<Quote?>>,\n",
+        "    w_i64: delta<rolling_window<i64, 3>>,\n",
+        "    w_list: delta<rolling_window<list<i64>, 3>>,\n",
+        "    w_opt_f64: delta<rolling_window<f64?, 3>>,\n",
+        "    w_opt_list: delta<rolling_window<list<i64>?, 3>>,\n",
+        "    w_opt_quote: delta<rolling_window<Quote?, 3>>,\n",
+        ") -> i64 {\n",
+        "    let c1 = take_atomic(a_list)\n",
+        "    let c2 = take_atomic(a_i64)\n",
+        "    let c3 = take_atomic(a_quote)\n",
+        "    let c4 = take_atomic(a_opt_list)\n",
+        "    let c5 = take_atomic(a_opt_i64)\n",
+        "    let c6 = take_atomic(a_opt_quote)\n",
+        "    let c7 = take_atomic_opt(a_opt_list)\n",
+        "    let c8 = take_atomic_opt(a_opt_i64)\n",
+        "    let c9 = take_atomic_opt([1, 2])\n",
+        "    let c10 = take_atomic_opt(3)\n",
+        "    let c11 = take_window(w_i64)\n",
+        "    let c12 = take_window(w_list)\n",
+        "    let c13 = take_window(w_opt_f64)\n",
+        "    let c14 = take_window(w_opt_list)\n",
+        "    let c15 = take_window(w_opt_quote)\n",
+        "    return 1\n",
+        "}\n",
+        "const fn calls_bad(maybe: list<i64>?) -> i64 {\n",
+        "    let bad1 = take_atomic(maybe)\n",
+        "    let bad2 = take_window(maybe)\n",
+        "    return 1\n",
+        "}\n",
+        "fn relay_window<T>(w: rolling_window<T, 3>) -> rolling_window<T, 3> {\n",
+        "    when {\n",
+        "        let d: delta<rolling_window<T, 3>> = delta_value(w)\n",
+        "        return d\n",
+        "    }\n",
+        "}\n",
+        "fn relay_window_bounds<T>(w: rolling_window<T, 3>) -> rolling_window<T, 5> {\n",
+        "    when { return delta_value(w) }\n",
+        "}\n",
+        "fn relay_atomic<T>(x: atomic<T>) -> atomic<T> {\n",
+        "    when { return delta_value(x) }\n",
+        "}\n",
+        "fn relay_atomic_to_window<T>(x: atomic<T>) -> rolling_window<T, 3> {\n",
+        "    when { return delta_value(x) }\n",
+        "}\n",
+        "fn use_relays(\n",
+        "    wi: rolling_window<i64, 3>,\n",
+        "    wf: rolling_window<f64?, 3>,\n",
+        "    wl: rolling_window<list<i64>, 3>,\n",
+        "    wol: rolling_window<list<i64>?, 3>,\n",
+        "    al: atomic<list<i64>>,\n",
+        "    aol: atomic<list<i64>?>,\n",
+        ") -> rolling_window<list<i64>?, 3> {\n",
+        "    let r1 = relay_window(wi)\n",
+        "    let r2 = relay_window(wf)\n",
+        "    let r3 = relay_window(wl)\n",
+        "    let r4 = relay_window(wol)\n",
+        "    let r5 = relay_window_bounds(wol)\n",
+        "    let r6 = relay_atomic(al)\n",
+        "    let r7 = relay_atomic(aol)\n",
+        "    let r8 = relay_atomic_to_window(aol)\n",
+        "    return r4\n",
+        "}\n",
+        "fn bad_concrete_window_list(w: rolling_window<list<i64>, 3>) -> rolling_window<list<i64>, 3> {\n",
+        "    when { return delta<list<i64>>(updated: [0: 1]) }\n",
+        "}\n",
+        "fn bad_concrete_window_opt(w: rolling_window<list<i64>, 3>) -> rolling_window<list<i64>, 3> {\n",
+        "    when { return delta<atomic<list<i64>?>>() }\n",
+        "}\n",
+        "fn bad_concrete_window_i64(w: rolling_window<i64, 3>) -> rolling_window<i64, 3> {\n",
+        "    when { return delta<i64?>(value: 1) }\n",
+        "}\n",
+        "fn bad_generic_window<T>(w: rolling_window<T, 3>) -> rolling_window<T, 3> {\n",
+        "    when { return delta<list<i64>>(updated: [0: 1]) }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        locals(&checked, "calls_ok")[11..],
+        [
+            "c1: list<list<i64>>",
+            "c2: list<i64>",
+            "c3: list<Quote>",
+            "c4: list<list<i64>?>",
+            "c5: list<i64?>",
+            "c6: list<Quote?>",
+            "c7: list<list<i64>>",
+            "c8: list<i64>",
+            "c9: list<list<i64>>",
+            "c10: list<i64>",
+            "c11: list<i64>",
+            "c12: list<list<i64>>",
+            "c13: list<f64?>",
+            "c14: list<list<i64>?>",
+            "c15: list<Quote?>",
+        ]
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:37:28 type/type.mismatch EXPR-5",
+            "m.hgl:38:28 type/type.mismatch EXPR-5",
+            "m.hgl:75:19 type/type.mismatch EXPR-5",
+            "m.hgl:78:19 type/type.mismatch EXPR-5",
+            "m.hgl:81:19 type/type.mismatch EXPR-5",
+            "m.hgl:84:19 type/type.mismatch EXPR-5",
+        ]
+    );
+}

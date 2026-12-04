@@ -35,6 +35,10 @@ const DIAGNOSTICS: &str = "hgl_core/spec/diagnostics.md";
 
 const COMPOUND: &str = "hgl_core/spec/compound-assignment.md";
 
+const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
+
+const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
+
 const PENDING: &[Pending] = &[
     Pending {
         file: DIAGNOSTICS,
@@ -52,19 +56,24 @@ const PENDING: &[Pending] = &[
         reason: "ASG-1, ASG-2: a configured compound operator, `//={zero: .fail}` (#1051)",
     },
     Pending {
-        file: "hgl_spec/spec/language/expressions-and-bindings.md",
+        file: EXPRESSIONS,
         opening: "const fn tally(words: list<str>, step: i64) -> str {",
         reason: "EXPR-18: a configured compound operator, `//={zero: .fail}` (#1051)",
     },
     Pending {
-        file: "hgl_spec/spec/language/expressions-and-bindings.md",
+        file: EXPRESSIONS,
         opening: "enum Mode { fast, exact }",
         reason: "EXPR-18: a configured compound operator, `+={mode: .fast}` (#1051)",
     },
     Pending {
-        file: "hgl_spec/spec/language/generics-and-operators.md",
+        file: GENERICS,
         opening: "operator bump<T>(var value: T, by: T)             # every candidate marks `value`",
-        reason: "GEN-16: `var` in a requirement's argument (#1052)",
+        reason: "GEN-6, FN-15: `var` in a requirement's argument (#1051)",
+    },
+    Pending {
+        file: GENERICS,
+        opening: "module examples.abstract_category",
+        reason: "GEN-3: `abstract struct` category in requires (#1071)",
     },
 ];
 

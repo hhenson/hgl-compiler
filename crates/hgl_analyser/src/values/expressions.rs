@@ -128,17 +128,25 @@ impl<'a> Typer<'a> {
             return self.endpoint_given(node);
         }
         // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
-        // expected". A form that takes its type from its place is read
-        // as the `delta<V>`: its entries and its elements are held to
-        // that type, a list's delta being a dictionary. The place may
-        // be one that can be left out, a `delta<V?>?`, as a struct's
-        // delta has for a field. A block and an `if` keep the place's
-        // own type, so that a branch may give the whole `delta<V?>`,
-        // and each value in them is read here in its turn. `null` is
-        // no `delta<V>`: it is left to say so, or to leave the place
-        // out.
+        // expected", and its atomic twin is W where a `delta<atomic<W?>>`
+        // is expected. A form that takes its type from its place is read
+        // as that payload: its entries and its elements are held to that
+        // type, a list's delta being a dictionary and an atomic's being
+        // the whole value. The place may be one that can be left out, a
+        // `delta<V?>?` or `delta<atomic<W?>>?`, as a struct's delta has
+        // for a field. A block and an `if` keep the place's own type, so
+        // that a branch may give the whole optional delta, and each value
+        // in them is read here in its turn. `null` is neither: it is left
+        // to say so, or to leave the place out.
         if let Some(Type::Delta(of)) = not_null(expected)
-            && let Type::Nullable(payload) = &**of
+            && let Some(lifted) = match &**of {
+                Type::Nullable(payload) => Some(Type::delta((**payload).clone())),
+                Type::Atomic(inner) => match &**inner {
+                    Type::Nullable(payload) => Some((**payload).clone()),
+                    _ => None,
+                },
+                _ => None,
+            }
             // A literal, a tuple, a sequence and a symbol before an
             // operand; and `.member`, `ok(value)` and `err(value)`,
             // which have no type but their place's (ERR-2).
@@ -153,7 +161,6 @@ impl<'a> Typer<'a> {
             ) || takes_its_type(node))
             && !written_null(node)
         {
-            let lifted = Type::delta((**payload).clone());
             return self.read_literal_part(node, &lifted, fit);
         }
         let at = self.at(node);
@@ -448,8 +455,15 @@ impl<'a> Typer<'a> {
                         // TYPE-16: null in a delta's place is nothing
                         // published, and a published null is the delta
                         // that holds one.
-                        let optional = matches!(expected, Type::Delta(of)
-                            if matches!(**of, Type::Nullable(_)));
+                        let optional = matches!(
+                            expected,
+                            Type::Delta(of)
+                                if matches!(**of, Type::Nullable(_))
+                                    || matches!(
+                                        &**of,
+                                        Type::Atomic(inner) if matches!(**inner, Type::Nullable(_))
+                                    )
+                        );
                         self.diagnostics.emit(if optional {
                             report.with_note(format!("a published null is `{expected}()`"))
                         } else {

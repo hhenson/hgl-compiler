@@ -415,7 +415,9 @@ impl Type {
 
     /// What `atomic<payload>` is. TYPE-9: "`atomic<V>` stops expansion
     /// at a complete ordinary V. For non-composite S, `atomic<S>`
-    /// normalizes to S before matching, recursively."
+    /// normalizes to S before matching, recursively. A nullable is
+    /// composite where its V is: `atomic<i64?>` normalizes to `i64?`,
+    /// and `atomic<list<i64>?>` is kept."
     ///
     /// A composite is what temporalization expands: a tuple, a struct,
     /// a list, a dictionary and a set. Any other type publishes whole as
@@ -432,10 +434,7 @@ impl Type {
                 kind: NamedKind::Enum | NamedKind::Native,
                 ..
             } => true,
-            Type::Delta(of) => !matches!(
-                **of,
-                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
-            ),
+            Type::Delta(of) => is_settled_own_delta(of),
             Type::Nullable(inner) => !matches!(Type::atomic((**inner).clone()), Type::Atomic(_)),
             _ => false,
         };
@@ -501,11 +500,12 @@ impl Type {
     ///
     /// For most T it is another type the language has, and that type is
     /// what this returns: `f64` for `f64`, `tuple<f64?, i64?>` for
-    /// `tuple<f64, i64>`. A nullable's, a list's, a set's, a
-    /// dictionary's and a struct's delta is a type of its own, `Type::Delta`. So is the delta of a type not
-    /// yet known, a generic parameter's: "In a generic declaration it
-    /// stays as written until T is known", and it is formed again, here,
-    /// when the parameter is replaced.
+    /// `tuple<f64, i64>`. A nullable's, an `atomic<W?>`'s, a list's, a
+    /// set's, a dictionary's and a struct's delta is a type of its own,
+    /// `Type::Delta`. So is the delta of a type not yet known, a generic
+    /// parameter's: "In a generic declaration it stays as written until T
+    /// is known", and it is formed again, here, when the parameter is
+    /// replaced.
     pub fn delta(of: Type) -> Type {
         let optional = |ty: Type| match ty {
             Type::Nullable(_) => ty,
@@ -519,24 +519,23 @@ impl Type {
                 kind: NamedKind::Enum | NamedKind::Native,
                 ..
             } => of,
-            Type::Delta(ref inner)
-                if !matches!(
-                    **inner,
-                    Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
-                ) =>
-            {
-                of
-            }
-            // "`atomic<V>`: V: an atomic publishes whole".
-            Type::Atomic(value) => *value,
-            // "`rolling_window<V, Max, Min>`: V: the value that arrived";
-            // TYPE-11: "That of a window of a nullable V ... is the
-            // nullable's own delta, `delta<f64?>`, which holds what
-            // arrived, a null among them".
-            Type::RollingWindow { value, .. } => match *value {
-                nullable @ Type::Nullable(_) => Type::delta(nullable),
-                value => value,
+            Type::Delta(ref inner) if is_settled_own_delta(inner) => of,
+            // "`atomic<V>`, V not nullable: V: an atomic publishes whole";
+            // "`atomic<W?>`, W an ordinary value type: a type of its own,
+            // an optional, with the property `value`, a `W?`".
+            Type::Atomic(value) => match value.as_ref() {
+                Type::Nullable(_)
+                | Type::Parameter { .. }
+                | Type::PackMember { .. }
+                | Type::Unknown => Type::Delta(Box::new(Type::Atomic(value))),
+                _ => *value,
             },
+            // "`rolling_window<V, Max, Min>`: V: the value that arrived;
+            // for a nullable V, `delta<atomic<V>>`, the optional of the
+            // row for `atomic<W?>` (`delta<V>` for a scalar V, by TYPE-9),
+            // so that a null that arrives is told from no change (TYPE-11)".
+            // For every V (concrete or generic), that is `delta<atomic<V>>`.
+            Type::RollingWindow { value, .. } => Type::delta(Type::atomic(*value)),
             // "each position's delta, null where it did not change".
             Type::Tuple(elements) => Type::Tuple(
                 elements
@@ -575,6 +574,18 @@ impl Type {
             | Type::Function(_)
             | Type::Unknown => Type::Delta(Box::new(of)),
         }
+    }
+}
+
+/// True when `Type::Delta(of)` is a settled delta of its own (TYPE-16),
+/// rather than a symbolic delta waiting on a generic parameter to decide
+/// whether it normalizes to another type.
+fn is_settled_own_delta(of: &Type) -> bool {
+    match of {
+        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => false,
+        Type::Atomic(inner) => matches!(**inner, Type::Nullable(_)),
+        Type::RollingWindow { .. } => false,
+        _ => true,
     }
 }
 

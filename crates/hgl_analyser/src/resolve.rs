@@ -19,7 +19,7 @@
 //! are found the same way. Whether the thing found fits where it is used
 //! is for the passes that know types.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_parser::{HasSpan, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
@@ -58,6 +58,7 @@ pub(crate) fn resolve(program: &mut Program, diagnostics: &mut Diagnostics) {
             configures: false,
             frames: Vec::new(),
             hidden: Vec::new(),
+            inherited: HashMap::new(),
             diagnostics,
             uses: Vec::new(),
             contextual_type_reports: HashMap::new(),
@@ -212,6 +213,7 @@ struct Frame {
 
 /// A name a default may not read (UNIT-7): a parameter of the same
 /// declaration, or a field of the same struct.
+#[derive(Clone)]
 struct Hidden {
     name: String,
     at: Location,
@@ -237,6 +239,9 @@ struct Resolver<'a> {
     configures: bool,
     frames: Vec<Frame>,
     hidden: Vec<Hidden>,
+    /// UNIT-7: each struct's fields, those it inherits included, worked
+    /// out once per module and kept (see `inherited_fields`).
+    inherited: HashMap<(usize, usize), Vec<Hidden>>,
     diagnostics: &'a mut Diagnostics,
     uses: Vec<NameUse>,
     /// Value-only reports wait for the GEN-14 argument kind to be known.
@@ -283,6 +288,26 @@ fn declared_name(node: &SyntaxNode) -> Option<SyntaxToken> {
         .take_while(|token| token.kind() != SyntaxKind::Colon)
         .filter(|token| token.kind() == SyntaxKind::Ident)
         .last()
+}
+
+/// The names a declaration's generic parameters bind, in their order.
+fn generic_names(node: &SyntaxNode) -> Vec<String> {
+    child(node, SyntaxKind::GenericParams)
+        .into_iter()
+        .flat_map(|generics| generics.children())
+        .filter(|parameter| parameter.kind() == SyntaxKind::GenericParam)
+        .filter_map(|parameter| declared_name(&parameter))
+        .map(|name| name.text().to_string())
+        .collect()
+}
+
+/// The base types a struct declaration writes, in their order.
+fn struct_bases(node: &SyntaxNode) -> Vec<SyntaxNode> {
+    child(node, SyntaxKind::StructBases)
+        .into_iter()
+        .flat_map(|bases| bases.children())
+        .filter(|base| base.kind() == SyntaxKind::NamedType)
+        .collect()
 }
 
 /// The child nodes of a parameter or struct member, split at its `=`:
@@ -341,10 +366,10 @@ impl Resolver<'_> {
         // `self.module` is a reference that outlives `self`'s borrow,
         // so the loops below may call `&mut self` methods.
         let module = self.module;
-        for declaration in &module.declarations {
+        for (index, declaration) in module.declarations.iter().enumerate() {
             self.enter(declaration.file, declaration.test_only);
             self.test_owner = declaration.test_owner;
-            self.declaration(&declaration.syntax);
+            self.declaration(&declaration.syntax, index);
         }
         for (index, test) in module.tests.iter().enumerate() {
             self.enter(test.file, true);
@@ -393,12 +418,12 @@ impl Resolver<'_> {
         }
     }
 
-    fn declaration(&mut self, node: &SyntaxNode) {
+    fn declaration(&mut self, node: &SyntaxNode, declaration: usize) {
         match node.kind() {
             SyntaxKind::FnDecl | SyntaxKind::OperatorDecl | SyntaxKind::NativeFnDecl => {
                 self.callable(node);
             }
-            SyntaxKind::StructDecl => self.structure(node),
+            SyntaxKind::StructDecl => self.structure(node, declaration),
             // An enum's values and a native type name nothing of their
             // own; what they use is in the module's scope.
             _ => self.children(node),
@@ -514,13 +539,13 @@ impl Resolver<'_> {
         defaults
     }
 
-    fn structure(&mut self, node: &SyntaxNode) {
+    fn structure(&mut self, node: &SyntaxNode, declaration: usize) {
         self.frames.push(Frame::default());
         let mut defaults = self.generic_params(node);
         // UNIT-7: a default is resolved "excluding ... the struct's
         // instance fields". A field's name is the first token of its
         // member; `time` may be one (LEX-9) and is no name to look up.
-        let fields: Vec<Hidden> = node
+        let mut fields: Vec<Hidden> = node
             .children()
             .filter(|member| member.kind() == SyntaxKind::StructMember)
             .filter_map(|member| identifiers(&member).next())
@@ -544,12 +569,220 @@ impl Resolver<'_> {
                 _ => self.walk(&part),
             }
         }
+        if !defaults.is_empty() {
+            // UNIT-7: a field a parent declares is an instance field of
+            // the struct too, even when the struct does not write it
+            // again.
+            let inherited = self.inherited_fields(declaration);
+            for field in inherited {
+                if !fields.iter().any(|own| own.name == field.name) {
+                    fields.push(field);
+                }
+            }
+        }
         self.hidden = fields;
         for default in defaults {
             self.walk(&default);
         }
         self.hidden.clear();
         self.frames.pop();
+    }
+
+    /// UNIT-7: the fields a struct of this module has through its
+    /// parents, which its own members do not write again. A parent is
+    /// followed by the name written in its struct bases, resolved as the
+    /// name pass resolves a written type name in the file that declares
+    /// it, so a chain through other modules is followed too.
+    ///
+    /// Each struct's fields are worked out once and kept: a chain of
+    /// parents costs one walk, however many structs below it name it. The
+    /// parents are reached through a list of structs still to do, and not
+    /// by this function calling itself, since a chain of parents is as
+    /// long as the source makes it (TYPE-6 rejects a cycle).
+    fn inherited_fields(&mut self, declaration: usize) -> Vec<Hidden> {
+        let key = (self.index, declaration);
+        // The structs whose parents are being worked out. A parent
+        // already here is above the struct: an inheritance cycle.
+        let mut waiting: HashSet<(usize, usize)> = HashSet::new();
+        let mut to_do = vec![key];
+        // `last` looks at the struct on top of the list without taking
+        // it off.
+        while let Some(&id) = to_do.last() {
+            if self.inherited.contains_key(&id) {
+                to_do.pop();
+                continue;
+            }
+            waiting.insert(id);
+            let next = self
+                .parent_structs(id)
+                .into_iter()
+                .find(|parent| !self.inherited.contains_key(parent) && !waiting.contains(parent));
+            match next {
+                Some(parent) => to_do.push(parent),
+                None => {
+                    let fields = self.parent_fields(id);
+                    self.inherited.insert(id, fields);
+                    waiting.remove(&id);
+                    to_do.pop();
+                }
+            }
+        }
+        self.inherited.get(&key).cloned().unwrap_or_default()
+    }
+
+    /// The fields of the struct at `id`, its own members first, then
+    /// those of its parents, each name once. A field written by the
+    /// struct itself or a nearer parent hides the same name further up.
+    fn parent_fields(&self, id: (usize, usize)) -> Vec<Hidden> {
+        let (module, declaration) = id;
+        let declared = &self.program.modules[module].declarations[declaration];
+        // A field's name is the first token of its member; `time` may be
+        // one (LEX-9) and is no name to look up.
+        let file = self.program.modules[module].files[declared.file].file;
+        let mut fields = Vec::new();
+        for member in declared
+            .syntax
+            .children()
+            .filter(|member| member.kind() == SyntaxKind::StructMember)
+        {
+            let Some(name) = identifiers(&member).next() else {
+                continue;
+            };
+            fields.push(Hidden {
+                name: name.text().to_string(),
+                at: Location::new(file, name.span()),
+                what: "an inherited field of the struct",
+            });
+        }
+        for parent in self.parent_structs(id) {
+            // A parent waiting above this struct is part of a cycle,
+            // which TYPE-6 reports; its fields are not followed.
+            let Some(inherited) = self.inherited.get(&parent) else {
+                continue;
+            };
+            for field in inherited {
+                if !fields.iter().any(|own| own.name == field.name) {
+                    fields.push(field.clone());
+                }
+            }
+        }
+        fields
+    }
+
+    /// The struct declarations a struct's written bases name.
+    fn parent_structs(&self, id: (usize, usize)) -> Vec<(usize, usize)> {
+        let (module, declaration) = id;
+        let declared = &self.program.modules[module].declarations[declaration];
+        if declared.kind != DeclarationKind::Struct {
+            return Vec::new();
+        }
+        let generics = generic_names(&declared.syntax);
+        struct_bases(&declared.syntax)
+            .iter()
+            .flat_map(|base| {
+                self.base_structs(
+                    module,
+                    declared.file,
+                    declared.test_owner,
+                    declared.test_only,
+                    &generics,
+                    base,
+                )
+            })
+            .collect()
+    }
+
+    /// The struct declarations a written base type names, resolved as
+    /// UNIT-10 resolves an ordinary written type name: a generic
+    /// parameter of the declaring struct first, then the file's import,
+    /// the enclosing test's scope, the module, then the prelude.
+    #[allow(clippy::too_many_arguments)]
+    fn base_structs(
+        &self,
+        module: usize,
+        file: usize,
+        test_owner: Option<usize>,
+        in_test: bool,
+        generics: &[String],
+        base: &SyntaxNode,
+    ) -> Vec<(usize, usize)> {
+        let Some(name) = crate::syntax::name_token(base) else {
+            return Vec::new();
+        };
+        let declared = &self.program.modules[module];
+        let found: Vec<(usize, usize)> =
+            if let Some(qualified) = child(base, SyntaxKind::QualifiedName) {
+                let mut names = identifiers(&qualified);
+                let Some(alias) = names.next() else {
+                    return Vec::new();
+                };
+                // A generic parameter of the struct binds the qualifier.
+                if generics.iter().any(|generic| generic == alias.text()) {
+                    return Vec::new();
+                }
+                let Some(import) = declared.files[file]
+                    .imports
+                    .iter()
+                    .find(|import| import.name == alias.text() && import.kind == ImportKind::Alias)
+                else {
+                    return Vec::new();
+                };
+                let Some(target) = import.module else {
+                    return Vec::new();
+                };
+                self.public(target, name.text())
+                    .into_iter()
+                    .map(|declaration| (target, declaration))
+                    .collect()
+            } else if generics.iter().any(|generic| generic == name.text()) {
+                // The struct's own generic parameter is no parent.
+                Vec::new()
+            } else if let Some(import) = declared.files[file]
+                .imports
+                .iter()
+                .find(|import| import.name == name.text())
+            {
+                if import.kind == ImportKind::Alias {
+                    return Vec::new();
+                }
+                let Some(target) = import.module else {
+                    return Vec::new();
+                };
+                self.public(target, name.text())
+                    .into_iter()
+                    .map(|declaration| (target, declaration))
+                    .collect()
+            } else if let Some(bound) = test_owner
+                .and_then(|test| declared.tests.get(test))
+                .and_then(|test| test.scope.get(name.text()))
+            {
+                bound
+                    .iter()
+                    .map(|&declaration| (module, declaration))
+                    .collect()
+            } else if let Some(bound) = declared.scope.get(name.text()) {
+                bound
+                    .iter()
+                    .copied()
+                    // TST-2: production cannot name a test-only declaration.
+                    .filter(|&declaration| in_test || !declared.declarations[declaration].test_only)
+                    .map(|declaration| (module, declaration))
+                    .collect()
+            } else if let Some(core) = self.program.core().filter(|&core| core != module) {
+                self.public(core, name.text())
+                    .into_iter()
+                    .map(|declaration| (core, declaration))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        found
+            .into_iter()
+            .filter(|&(module, declaration)| {
+                self.program.modules[module].declarations[declaration].kind
+                    == DeclarationKind::Struct
+            })
+            .collect()
     }
 
     // ---- Walking ----

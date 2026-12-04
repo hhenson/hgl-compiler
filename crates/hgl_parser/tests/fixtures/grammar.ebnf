@@ -90,7 +90,7 @@ constraint_and = constraint_term, { "&&", constraint_term } ;
 constraint_term = "!", constraint_term | "(", constraint_expression, ")" | constraint_relation | constraint_call | IDENTIFIER | ( "each" | "any" ), IDENTIFIER, "in", constraint_operand, "{", constraint_expression, "}" ;
 constraint_relation = constraint_operand, ( "==" | "!=" | "in" | "is" ), constraint_operand ;
 constraint_operand = type | additive_expr | constraint_set | type_category ;
-type_category = "struct" | "enum" ;
+type_category = "struct" | "abstract", "struct" | "enum" ;
 constraint_set = "{", constraint_operand, { ",", constraint_operand }, [ "," ], "}" ;
 constraint_call = ( IDENTIFIER | qualified_name ), "(", [ constraint_argument, { ",", constraint_argument } ], ")", [ "->", type ] ;
 constraint_argument = [ "var" | "const" ], constraint_operand ;

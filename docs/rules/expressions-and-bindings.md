@@ -267,6 +267,10 @@ transpiler: partial
 
 ## EXPR-18
 
-analyser: unscheduled
+parser: planned
 
-- Added with the spec pin raised for the GEN-16 negation cycle (#1131); not yet assessed against this stage.
+- Compound assignments with optional operator configuration (`#1051`).
+
+analyser: planned
+
+- Compound assignment operator identity binding, `var` endpoint calls, and evaluation order (`#1051`).

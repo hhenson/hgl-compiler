@@ -280,7 +280,12 @@ impl Parser<'_> {
                 parser.start(ConfigArg);
                 parser.bump();
                 parser.bump();
-                parser.expression();
+                // EXPR-10 gives a braced entry the binding and ordinary
+                // checks of a named argument, which FN-17 admits a
+                // generic function reference to: `route{action: same<i64>}`.
+                if !parser.function_reference(RBrace) {
+                    parser.expression();
+                }
                 parser.finish();
             });
         });
@@ -822,9 +827,10 @@ impl Parser<'_> {
     }
 
     /// FN-17: a name with generic arguments and no call, written as
-    /// an entire argument. The closing delimiter distinguishes it from
-    /// a constructor or a comparison with an operand after the `>`.
-    fn function_reference(&mut self) -> bool {
+    /// an entire argument or configuration entry. The closing delimiter,
+    /// `close` or a comma, distinguishes it from a constructor or a
+    /// comparison with an operand after the `>`.
+    fn function_reference(&mut self, close: SyntaxKind) -> bool {
         if !self.at(Ident) {
             return false;
         }
@@ -837,7 +843,9 @@ impl Parser<'_> {
             let errors = parser.errors;
             parser.name();
             let shape = parser.generic_args_unchecked();
-            if shape.closed && parser.errors == errors && matches!(parser.current(), Comma | RParen)
+            if shape.closed
+                && parser.errors == errors
+                && (parser.current() == close || parser.at(Comma))
             {
                 Verdict::Yes
             } else {
@@ -891,7 +899,7 @@ impl Parser<'_> {
                 } else if mode == ArgMode::Delta {
                     parser.expected("a named argument");
                 }
-                if mode != ArgMode::Call || !parser.function_reference() {
+                if mode != ArgMode::Call || !parser.function_reference(RParen) {
                     parser.expression();
                 }
                 parser.finish();

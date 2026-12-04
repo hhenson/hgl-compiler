@@ -276,9 +276,12 @@ impl Emitter<'_> {
                     (Type::List { .. }, 0) => format!("::{ns}::updated_of({written})"),
                     (Type::List { .. }, 1) => format!("::{ns}::removed_of({written})"),
                     (Type::List { .. }, 2) => format!("({written}).size_modified"),
-                    // "the property `value`, a `delta<V>?`": the optional
-                    // the delta holds.
+                    // "the property `value`, a `delta<V>?`" (or a `W?` for
+                    // `atomic<W?>`): the optional the delta holds.
                     (Type::Nullable(_), 0) => format!("({written}).value"),
+                    (Type::Atomic(inner), 0) if matches!(&**inner, Type::Nullable(_)) => {
+                        format!("({written}).value")
+                    }
                     _ => match field {
                         Some(field) => format!("({written}).{field}"),
                         None => self.missing(value.at, "this property of a delta"),
@@ -355,6 +358,9 @@ impl Emitter<'_> {
                 ]
             }
             Type::Nullable(_) => vec![(ty.clone(), String::new())],
+            Type::Atomic(inner) if matches!(&**inner, Type::Nullable(_)) => {
+                vec![(ty.clone(), String::new())]
+            }
             Type::Named {
                 kind: NamedKind::Struct,
                 ..
@@ -397,8 +403,12 @@ impl Emitter<'_> {
         }
         match &**of {
             // `delta<i64?>(value: 7)` holds 7, and `delta<i64?>()` is a
-            // published null.
+            // published null; likewise `delta<atomic<W?>>`.
             Type::Nullable(_) => {
+                let text = given.pop().map(|value| value.text).unwrap_or_default();
+                format!("{ty}{{{text}}}")
+            }
+            Type::Atomic(inner) if matches!(&**inner, Type::Nullable(_)) => {
                 let text = given.pop().map(|value| value.text).unwrap_or_default();
                 format!("{ty}{{{text}}}")
             }

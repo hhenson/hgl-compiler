@@ -2557,13 +2557,15 @@ fn an_unarrowed_requirement_does_not_supply_an_arbitrary_result() {
 
 /// ERR-12, ERR-15 and GEN-16: a required call cannot materialize implicit
 /// reads, so concrete and generic candidates alike take requirement operands
-/// whole. A custom error type also keeps ERR-5's propagation check.
+/// whole. A custom error type also keeps ERR-5's propagation check. The probe
+/// is the test's own operator, with one candidate for the struct (#1136).
 #[test]
 fn concrete_requirement_probes_do_not_read_operands() {
     let checked = module(concat!(
         "struct OnlyInt { v: i64 }\n",
-        "impl const fn convert(value: OnlyInt) -> str => \"int\"\n",
-        "const fn stringify<T>(x: T) -> str requires convert(T) -> str => convert<str>(x)\n",
+        "operator label<T>(value: T) -> str\n",
+        "impl const fn label(value: OnlyInt) -> str => \"int\"\n",
+        "const fn stringify<T>(x: T) -> str requires label(T) -> str => label(x)\n",
         "const fn nullable(x: OnlyInt?) -> str => stringify(x)\n",
         "const fn fallible(x: result<OnlyInt, error>) -> str => stringify(x)\n",
         "const fn custom_error(x: result<OnlyInt, str>) -> str => stringify(x)\n",
@@ -2841,6 +2843,40 @@ fn positive_value_equalities_resolve_default_interactions() {
     assert_eq!(
         checked.summary(),
         ["m.hgl:6:30 type/type.mismatch TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2 and GEN-3: defaults of generic value parameters are taken together
+/// and last of all, so declared order never changes whether a call is
+/// admitted or what it resolves. Two defaults an equality ties reject in
+/// either declared order, equal defaults resolve a parameter nothing else
+/// gives, and a struct type written bare takes its defaults together too.
+#[test]
+fn generic_value_defaults_are_taken_together_and_last_of_all() {
+    let checked = module(concat!(
+        "const fn both<const N: i64 = 2, const M: i64 = 3>() -> i64 requires N == M => N\n",
+        "const fn swapped<const M: i64 = 3, const N: i64 = 2>() -> i64 requires N == M => N\n",
+        "const fn three<const N: i64, const M: i64 = 3, const K: i64 = 4>() -> i64 requires N == M && N == K => N\n",
+        "const fn agreed<const N: i64, const M: i64 = 3, const K: i64 = 3>() -> i64 requires N == M && N == K => N\n",
+        "struct Pair<const N: i64 = 2, const M: i64 = 3> requires N == M { value: i64 }\n",
+        "const fn takes(pair: Pair) -> i64 => pair.value\n",
+        "test written { assert both<4>() == 4 }\n",
+        "test written_swapped { assert swapped<4>() == 4 }\n",
+        "test rejected_both { assert both() == 2 }\n",
+        "test rejected_swapped { assert swapped() == 3 }\n",
+        "test rejected_three { assert three() == 3 }\n",
+        "test defaults_agree { assert agreed() == 3 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:22 constraint/requires.unmet GEN-3",
+            "m.hgl:10:29 constraint/requires.unmet GEN-3",
+            "m.hgl:11:32 constraint/requires.unmet GEN-3",
+            "m.hgl:12:30 constraint/requires.unmet GEN-3",
+        ],
         "{}",
         checked.report
     );
@@ -4482,4 +4518,88 @@ fn an_unsatisfied_named_requirement_is_reported_at_the_call() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-16 and ERR-15: a requirement's result arrow is taken as written.
+/// A candidate that gives a `result<R, error>` or an `R?` does not
+/// answer an arrow of `R`, and one that gives a `result<R, error>` does
+/// not answer an arrow of `R?` either: a required call cannot
+/// materialize the read (hgl_spec#306, option a). The call that makes
+/// the instance rejects (`requires.unmet`), at the call. Asking for the
+/// result whole, the TYPE-14 widening, and the ordinary direct-call
+/// read still hold.
+#[test]
+fn a_requirement_s_result_arrow_is_taken_as_written() {
+    let checked = module(concat!(
+        "operator parse<R, T>(value: T) -> R\n",
+        "impl const fn parse(value: str) -> result<i64, error> => convert<i64>(value)\n",
+        "operator find<R, T>(value: T) -> R\n",
+        "impl const fn find(value: str) -> i64? => null\n",
+        "operator sure<R, T>(value: T) -> R\n",
+        "impl const fn sure(value: str) -> i64 => 7\n",
+        "const fn via_parse<T>(x: T) -> i64 requires parse(T) -> i64 => parse<i64>(x)\n",
+        "const fn via_find<T>(x: T) -> i64 requires find(T) -> i64 => find<i64>(x)\n",
+        "const fn via_nullable<T>(x: T) -> i64? requires parse(T) -> i64? => parse<i64?>(x)\n",
+        "const fn via_whole<T>(x: T) -> result<i64, error>\n",
+        "    requires parse(T) -> result<i64, error> => parse<result<i64, error>>(x)\n",
+        "const fn via_widen<T>(x: T) -> i64? requires sure(T) -> i64? => sure<i64?>(x)\n",
+        "const fn direct(x: str) -> i64 => parse<i64>(x)\n",
+        "const fn calls() {\n",
+        "    let a = via_parse(\"7\")\n",
+        "    let b = via_find(\"x\")\n",
+        "    let c = via_nullable(\"7\")\n",
+        "    let d = via_whole(\"7\")\n",
+        "    let e = via_widen(\"7\")\n",
+        "    let f = direct(\"7\")\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "constraint/requires.unmet",
+            "constraint/requires.unmet",
+            "constraint/requires.unmet",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        answers(&checked, "calls"),
+        ["unread", "unread", "unread", "parse(str)", "sure(str)", ""],
+        "{}",
+        checked.report
+    );
+    // The ordinary direct call reads the candidate's result (ERR-15):
+    // the same candidate is selected in `direct` as the whole-result
+    // instance of `via_whole` takes.
+    let source = selected_sources(&checked, "direct");
+    assert_eq!(source.len(), 1, "{}", checked.report);
+    assert!(
+        source[0].contains("result<i64, error> => convert<i64>(value)"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-5 and GEN-16: a candidate that guarantees its value under an
+/// operator that declares `result<T, error>` still answers a
+/// requirement that asks for the complete result, and the instance
+/// delivers it whole.
+#[test]
+fn a_guaranteed_candidate_still_answers_a_complete_result_requirement() {
+    let checked = module(concat!(
+        "operator deliver<T>(value: T) -> result<T, error>\n",
+        "impl const fn deliver(value: i64) -> i64 => value\n",
+        "const fn via_deliver<T>(x: T) -> result<i64, error>\n",
+        "    requires deliver(T) -> result<i64, error> => deliver(x)\n",
+        "const fn calls() {\n",
+        "    let d = via_deliver(7)\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(answers(&checked, "calls"), ["deliver(i64)"]);
 }

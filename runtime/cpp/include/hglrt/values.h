@@ -269,7 +269,7 @@ std::size_t list_size_after(std::size_t size, const list_delta<L>& delta) {
 /// Such a delta is no T", and "A nullable's delta is an optional: it holds
 /// what was published, a null among them": `value`, the delta `D` of the
 /// payload `T` that was published, empty where a null was. `D` is
-/// `delta_t<T>` but for an `atomic<T>?`, whose delta is the whole T. It is
+/// `delta_t<T>` but for an `atomic<T?>`, whose delta holds the whole T. It is
 /// no `std::optional`, so that a `delta<T?>?` is an optional of one, as a
 /// nullable of a nullable never is (TYPE-14), and a `delta<T?>` compared
 /// with one is compared as a value. "A `delta<V>` is a value where a
@@ -441,12 +441,12 @@ std::string type_name() {
         return type_name<typename T::value_type>() + "?";
     } else if constexpr (detail::is_nullable_delta<T>::value) {
         // A payload whose delta is the whole of it, where its own is not,
-        // is an atomic's.
+        // is an atomic's (`delta<atomic<W?>>`, TYPE-16).
         using P = typename T::payload_type;
         const std::string payload = type_name<P>();
-        return "delta<" +
-               (std::is_same_v<typename T::delta_type, delta_t<P>> ? payload : "atomic<" + payload + ">") +
-               "?>";
+        return std::is_same_v<typename T::delta_type, delta_t<P>>
+                   ? "delta<" + payload + "?>"
+                   : "delta<atomic<" + payload + "?>>";
     } else if constexpr (detail::is_tuple<T>::value) {
         return []<std::size_t... I>(std::index_sequence<I...>) {
             std::string parts;

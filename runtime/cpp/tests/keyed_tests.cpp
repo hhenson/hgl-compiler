@@ -302,6 +302,85 @@ TEST_CASE("an invalidated dictionary is empty and not valid, and a whole one mak
           });
 }
 
+// ---- A dictionary whose values are nullable ---------------------------------
+
+using OptionalBook = hglrt::dict<str, std::optional<i64>>;
+using OptionalBookDelta = hglrt::dict_delta<str, std::optional<i64>>;
+using OptionalBookSchema = hgraph::TSD<str, hgraph::TS<hgraph::Optional<i64>>>;
+using NullableDelta = hglrt::delta_t<std::optional<i64>>;
+
+std::vector<Seen<OptionalBook, OptionalBookDelta>> optional_book_seen;
+
+/// `fn write_optional_book(command: i64) -> dict<str, i64?>`: 1 `["A": 1]`
+/// whole, 2 `["A": null]` whole, 3 `["A": 1, "B": null]` whole, 4 the
+/// removal of `A`, 5 `A` updated to null (TYPE-14, TYPE-15, TYPE-16).
+struct WriteOptionalBook {
+    static constexpr auto name = "test::write_optional_book";
+
+    static void eval(hgraph::In<"command", hgraph::TS<i64>> command,
+                     hgraph::Out<OptionalBookSchema> out) {
+        switch (command.value()) {
+        case 1:
+            hglrt::keyed_publish(out, OptionalBook{{"A", 1}});
+            break;
+        case 2:
+            hglrt::keyed_publish(out, OptionalBook{{"A", std::nullopt}});
+            break;
+        case 3:
+            hglrt::keyed_publish(out, OptionalBook{{"A", 1}, {"B", std::nullopt}});
+            break;
+        case 4:
+            hglrt::keyed_publish(out, OptionalBookDelta{{}, {"A"}});
+            break;
+        case 5:
+            hglrt::keyed_publish(out, OptionalBookDelta{{{"A", NullableDelta{std::nullopt}}}, {}});
+            break;
+        default:
+            break;
+        }
+    }
+};
+
+struct ReadOptionalBook {
+    static constexpr auto name = "test::read_optional_book";
+
+    static void eval(hgraph::In<"book", OptionalBookSchema, hgraph::InputValidity::Unchecked> book,
+                     hgraph::DateTime now) {
+        optional_book_seen.push_back(seen_of(now, book));
+    }
+};
+
+std::vector<Seen<OptionalBook, OptionalBookDelta>> watch_optional_book(const Dense<i64>& commands) {
+    optional_book_seen.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<ReadOptionalBook>(
+            wiring, hgraph::wire<WriteOptionalBook>(wiring, replayed(wiring, commands)));
+    });
+    return optional_book_seen;
+}
+
+TEST_CASE("a dictionary of nullables given whole publishes each entry, a null among them "
+          "(TYPE-14, TYPE-15, TIME-7)") {
+    CHECK(watch_optional_book(Dense<i64>{1, 2, 3}) ==
+          std::vector<Seen<OptionalBook, OptionalBookDelta>>{
+              {start, true, true, OptionalBook{{"A", 1}}, OptionalBookDelta{{{"A", 1}}, {}}},
+              {start + 1us, true, true, OptionalBook{{"A", std::nullopt}},
+               OptionalBookDelta{{{"A", NullableDelta{std::nullopt}}}, {}}},
+              {start + 2us, true, true, OptionalBook{{"A", 1}, {"B", std::nullopt}},
+               OptionalBookDelta{{{"A", 1}, {"B", NullableDelta{std::nullopt}}}, {}}},
+          });
+}
+
+TEST_CASE("a delta of a dictionary of nullables removes an entry and updates one to null (TYPE-16)") {
+    CHECK(watch_optional_book(Dense<i64>{1, 4, 5}) ==
+          std::vector<Seen<OptionalBook, OptionalBookDelta>>{
+              {start, true, true, OptionalBook{{"A", 1}}, OptionalBookDelta{{{"A", 1}}, {}}},
+              {start + 1us, true, true, OptionalBook{}, OptionalBookDelta{{}, {"A"}}},
+              {start + 2us, true, true, OptionalBook{{"A", std::nullopt}},
+               OptionalBookDelta{{{"A", NullableDelta{std::nullopt}}}, {}}},
+          });
+}
+
 /// What a reader saw of one entry of a dictionary: `valid`, `modified`,
 /// `last_modified`, its delta where it has one, its value read into a
 /// `result`, and the code of the failure of its plain read.
@@ -488,6 +567,23 @@ TEST_CASE("a set's and a dictionary's whole trace cells publish their change fro
     REQUIRE(book_items.size() == 2);
     CHECK(std::get<1>(book_items[0]) == BookDelta{{{"bid", 10}, {"ask", 12}}, {}});
     CHECK(std::get<1>(book_items[1]) == BookDelta{{{"bid", 11}}, {"ask"}});
+
+    // A nullable value's cells are the entry's own: a whole one the
+    // `nullable_delta` that holds what it holds, a null among them, and a
+    // delta cell as it is (TYPE-14, TYPE-16).
+    using OptionalBookCell = hglrt::testing::Cell<OptionalBook>;
+    using WholeOptionalBook = hglrt::testing::Whole<OptionalBook>;
+    const auto optional_items = hglrt::testing::replay_items(
+        Dense<OptionalBook>{OptionalBookCell{WholeOptionalBook{{{"x", 1}, {"y", std::nullopt}}}},
+                            OptionalBookCell{WholeOptionalBook{{{"x", std::nullopt}}}},
+                            OptionalBookCell{OptionalBookDelta{{{"y", 2}}, {"x"}}}},
+        start);
+    REQUIRE(optional_items.size() == 3);
+    CHECK(std::get<1>(optional_items[0]) ==
+          OptionalBookDelta{{{"x", 1}, {"y", NullableDelta{std::nullopt}}}, {}});
+    CHECK(std::get<1>(optional_items[1]) ==
+          OptionalBookDelta{{{"x", NullableDelta{std::nullopt}}}, {"y"}});
+    CHECK(std::get<1>(optional_items[2]) == OptionalBookDelta{{{"y", 2}}, {"x"}});
 }
 
 TEST_CASE("a set, a dictionary and their deltas have their HGL names and text") {

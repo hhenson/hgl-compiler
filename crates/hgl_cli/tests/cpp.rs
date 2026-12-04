@@ -23,6 +23,10 @@ mod executable;
 mod formatting;
 #[path = "cpp/nullable_default.rs"]
 mod nullable_default;
+#[path = "cpp/nullable_dict.rs"]
+mod nullable_dict;
+#[path = "cpp/nullable_equality.rs"]
+mod nullable_equality;
 #[path = "cpp/result_only.rs"]
 mod result_only;
 #[path = "cpp/string_append.rs"]
@@ -4009,6 +4013,42 @@ fn an_insufficient_reflected_membership_rejects_at_the_declaration() {
     );
 }
 
+/// GEN-16 and ERR-15: a requirement's result arrow is taken as written,
+/// so a call whose requirement a candidate meets only by an implicit
+/// result or nullable read rejects at the call (`requires.unmet`),
+/// instead of emitting an instance with no read (hgl_spec#306).
+#[test]
+fn a_requirement_s_result_arrow_is_taken_as_written() {
+    let root = scratch("requirement-result-arrow");
+    let file = write(
+        &root,
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "operator parse<R, T>(value: T) -> R\n",
+            "impl const fn parse(value: str) -> result<i64, error> => convert<i64>(value)\n",
+            "operator find<R, T>(value: T) -> R\n",
+            "impl const fn find(value: str) -> i64? => null\n",
+            "const fn via_parse<T>(x: T) -> i64 requires parse(T) -> i64 => parse<i64>(x)\n",
+            "const fn via_find<T>(x: T) -> i64 requires find(T) -> i64 => find<i64>(x)\n",
+            "const fn calls() {\n",
+            "    let a = via_parse(\"7\")\n",
+            "    let b = via_find(\"x\")\n",
+            "}\n",
+        ),
+    );
+    let checked = hgl_in(&["check", &file], &[], &[]);
+    let stderr = text(&checked.stderr);
+    assert_eq!(checked.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.matches("error[constraint/requires.unmet]").count() == 2
+            && stderr.contains("the `requires` of `via_parse` does not hold for this call")
+            && stderr.contains("the `requires` of `via_find` does not hold for this call")
+            && stderr.matches("error[").count() == 2,
+        "{stderr}"
+    );
+}
+
 /// FN-19 and GEN-17: a computed spread emits its selected entries.
 /// A function inside an entry can capture its iteration key (FN-14).
 #[test]
@@ -5667,6 +5707,83 @@ fn an_unmatched_switch_fails() {
         stdout.contains("passed   executable  demo.unmatched::matched_one")
             && stdout.contains("FAILED   executable  demo.unmatched::unmatched_two")
             && stdout.contains("no case of the `switch` has the selector's value"),
+        "{stdout}"
+    );
+}
+
+/// TYPE-7: a dynamic enum construction, `Side(written)` with a number
+/// known only when it is evaluated, is the member that number is, and
+/// fails with the catalogue's `enum.no_member` where it is no member's.
+/// The two probes are #961's: the failing number and the zero control.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn an_invalid_dynamic_enum_construction_reports_enum_no_member() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("enum-no-member");
+    let failing = write(
+        &root,
+        "audit.enum_dynamic.hgl",
+        concat!(
+            "module audit.enum_dynamic\n",
+            "enum Side { buy, sell }\n",
+            "const fn select(written: i64) -> Side => Side(written)\n",
+            "test native_case { assert select(100) == Side.buy }\n",
+        ),
+    );
+    let control = write(
+        &root,
+        "audit.enum_construction_control.hgl",
+        concat!(
+            "module audit.enum_construction_control\n",
+            "enum Side { buy, sell }\n",
+            "const fn select(written: i64) -> Side => Side(written)\n",
+            "test native_case { assert select(0) == Side.buy }\n",
+        ),
+    );
+    let output = hgl_in(&["test", &failing, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    let rows: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        rows[0], "FAILED   executable  audit.enum_dynamic::native_case",
+        "{stdout}"
+    );
+    assert!(
+        rows[1].starts_with(&format!("    {failing}:4:"))
+            && rows[1].contains("enum.no_member: no member of the enum is numbered 100"),
+        "{stdout}"
+    );
+    assert_eq!(
+        &rows[2..],
+        [
+            "rejection cases: 0 passed, 0 failed",
+            "executable cases: 0 passed, 1 failed, 0 not run"
+        ],
+        "{stdout}"
+    );
+
+    let output = hgl_in(&["test", &control, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        concat!(
+            "passed   executable  audit.enum_construction_control::native_case\n",
+            "rejection cases: 0 passed, 0 failed\n",
+            "executable cases: 1 passed, 0 failed, 0 not run\n",
+        ),
         "{stdout}"
     );
 }
@@ -7388,6 +7505,75 @@ fn generic_bracket_bases_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// TYPE-16: `delta<atomic<W?>>` with composite W (list, struct, tuple)
+/// builds and executes in C++, keeping a published null distinct from
+/// no change in a struct's field and a tuple's position.
+#[test]
+fn atomic_nullable_composite_deltas_run_on_cpp() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("atomic-nullable-composite-deltas");
+    write(
+        &root,
+        "src/demo.atomic-deltas.hgl",
+        concat!(
+            "module demo.atomic_deltas\n",
+            "struct Quote { bid: i64 }\n",
+            "struct Page {\n",
+            "    lines: atomic<list<i64>?>\n",
+            "    quote: atomic<Quote?>\n",
+            "    title: str\n",
+            "}\n",
+            "const fn own_null() -> delta<atomic<list<i64>?>> => delta<atomic<list<i64>?>>()\n",
+            "const fn own_value() -> delta<atomic<list<i64>?>> => delta<atomic<list<i64>?>>(value: [1, 2])\n",
+            "const fn own_bare() -> delta<atomic<list<i64>?>> => [1, 2]\n",
+            "const fn page_unchanged() -> delta<Page> => delta<Page>()\n",
+            "const fn page_null() -> delta<Page> => delta<Page>(lines: delta<atomic<list<i64>?>>())\n",
+            "const fn page_bare() -> delta<Page> => delta<Page>(lines: [1, 2], quote: Quote(bid: 7))\n",
+            "const fn tup_unchanged() -> delta<tuple<atomic<list<i64>?>, str>> => (null, null)\n",
+            "const fn tup_null() -> delta<tuple<atomic<list<i64>?>, str>> => (delta<atomic<list<i64>?>>(), null)\n",
+            "const fn tup_bare() -> delta<tuple<atomic<list<i64>?>, str>> => ([3, 4], \"ok\")\n",
+            "test atomic_nullable_deltas {\n",
+            "    assert own_null().value == null\n",
+            "    assert own_value().value == [1, 2]\n",
+            "    assert own_bare() == own_value()\n",
+            "    assert own_null() != own_value()\n",
+            "    assert delta<atomic<list<i64>?>>(value: null) == own_null()\n",
+            "    assert page_unchanged().lines == null\n",
+            "    assert page_null().lines != null\n",
+            "    assert page_null().lines == own_null()\n",
+            "    assert page_unchanged().lines != own_null()\n",
+            "    let p_null_lines = page_null().lines\n",
+            "    assert p_null_lines != null && p_null_lines.value == null\n",
+            "    let p_bare = page_bare()\n",
+            "    assert p_bare.lines == own_value()\n",
+            "    assert p_bare.quote == delta<atomic<Quote?>>(value: Quote(bid: 7))\n",
+            "    assert tup_unchanged()[0] == null\n",
+            "    assert tup_null()[0] != null\n",
+            "    assert tup_null()[0] == own_null()\n",
+            "    assert tup_bare()[0] == delta<atomic<list<i64>?>>(value: [3, 4])\n",
+            "    assert tup_bare()[1] == \"ok\"\n",
+            "    let pair_d: delta<atomic<tuple<i64, str>?>> = delta<atomic<tuple<i64, str>?>>(value: (5, \"hi\"))\n",
+            "    assert pair_d.value == (5, \"hi\")\n",
+            "    assert delta<atomic<tuple<i64, str>?>>().value == null\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &argument(&root), "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
