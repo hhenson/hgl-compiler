@@ -2404,20 +2404,21 @@ fn a_graph_answers_a_temporal_candidates_requirement() {
 /// GEN-2 and GEN-3: a positive conjunctive equality supplies an otherwise
 /// unresolved generic value at a call. Conjuncts are revisited so a known
 /// value can pass through another generic. Explicit arguments still decide
-/// first, and negation or disjunction only tests an already-resolved value.
+/// first, a default remains a fallback, and negation or disjunction only tests
+/// an already-resolved value.
 #[test]
 fn a_positive_value_equality_binds_a_calls_generic() {
     let checked = module(concat!(
-        "const fn pinned<const N: i64>() -> bool requires N == 3 => true\n",
+        "const fn pinned<const N: i64 = 4>() -> i64 requires N == 3 => N\n",
         "const fn chained<const N: i64, const M: i64>() -> bool requires N == M && M == 3 => true\n",
         "const fn negated<const N: i64>() -> bool requires !(N == 3) => true\n",
         "const fn either<const N: i64>() -> bool requires N == 3 || N == 4 => true\n",
         "test inferred {\n",
-        "    assert pinned()\n",
+        "    assert pinned() == 3\n",
         "    assert chained()\n",
         "}\n",
-        "test explicit { assert pinned<3>() }\n",
-        "test rejected { assert pinned<4>() }\n",
+        "test explicit { assert pinned<3>() == 3 }\n",
+        "test rejected { assert pinned<4>() == 3 }\n",
         "test not_negated { assert negated() }\n",
         "test not_either { assert either() }\n",
     ));
@@ -2431,6 +2432,21 @@ fn a_positive_value_equality_binds_a_calls_generic() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-3 and GEN-7: a singleton positive type equality also checks the
+/// declaration's body and the inferred result of its call.
+#[test]
+fn a_positive_type_equality_checks_the_declaration_body() {
+    let checked = module(concat!(
+        "const fn fixed<T>() -> T requires T == i64 => 7\n",
+        "test bound {\n",
+        "    let inferred = fixed()\n",
+        "    assert type(inferred) == type(0)\n",
+        "    assert inferred == 7\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// GEN-3: "A call of a function whose `requires` does not hold with
@@ -2459,7 +2475,7 @@ fn a_call_that_does_not_meet_its_callees_requires_is_rejected() {
         "const fn text() -> str => numeric(\"x\")\n",
         "const fn inexact() -> f64 => exact(1.5)\n",
         "const fn slow() -> i64 => pick(1, mode: .slow)\n",
-        // The default is the value where the call gives none.
+        // The equality decides before the conflicting fallback default.
         "const fn defaulted() -> i64 => eager(1)\n",
     ));
     assert_eq!(
@@ -2469,7 +2485,6 @@ fn a_call_that_does_not_meet_its_callees_requires_is_rejected() {
             "m.hgl:14:27 constraint/requires.unmet GEN-3",
             "m.hgl:15:30 constraint/requires.unmet GEN-3",
             "m.hgl:16:27 constraint/requires.unmet GEN-3",
-            "m.hgl:17:32 constraint/requires.unmet GEN-3",
         ]
     );
     assert_eq!(answers(&checked, "neither"), ["unread"]);
@@ -2752,10 +2767,10 @@ fn a_structs_operator_requirement_is_told_where_its_type_is_written() {
 }
 
 /// GEN-2: "a generic value parameter that nothing says anything of
-/// takes its default". GEN-3: a `requires` is held to a default too,
-/// where the default names a constant (UNIT-13) or is an expression of
-/// constants: for a call, a construction and a written type, each of
-/// which leaves the parameter out.
+/// takes its default". A positive equality supplies a named call's value
+/// first. Otherwise GEN-3 holds a `requires` to a default, where it names a
+/// constant (UNIT-13) or is an expression of constants: for a construction
+/// and a written type, each of which leaves the parameter out.
 #[test]
 fn a_requires_is_held_to_a_default_that_names_a_constant() {
     let checked = module(concat!(
@@ -2775,10 +2790,11 @@ fn a_requires_is_held_to_a_default_that_names_a_constant() {
         "struct Lit<const on: bool = ON> requires on == true { value: i64 }\n",
         "struct Wide<const size: i64 = TWO + 1> requires size == 2 { value: i64 }\n",
         "struct Exact<const size: i64> requires size == 2 { value: i64 }\n",
-        // Line 18: each of these does not hold.
+        // Line 18: these equalities decide before the call defaults.
         "const fn a() -> i64 => pick(1)\n",
         "const fn b() -> i64 => moded(1)\n",
         "const fn c() -> i64 => plus(1)\n",
+        // These supplied arguments and struct defaults do not hold.
         "const fn d() -> i64 => plus<TWO + 2>(1)\n",
         "const fn e() -> i64 => plus(1, size: TWO * 2)\n",
         "const fn f() -> i64 => Flag(value: 1).value\n",
@@ -2796,9 +2812,6 @@ fn a_requires_is_held_to_a_default_that_names_a_constant() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:18:24 constraint/requires.unmet GEN-3",
-            "m.hgl:19:24 constraint/requires.unmet GEN-3",
-            "m.hgl:20:24 constraint/requires.unmet GEN-3",
             "m.hgl:21:24 constraint/requires.unmet GEN-3",
             "m.hgl:22:24 constraint/requires.unmet GEN-3",
             "m.hgl:23:24 constraint/requires.unmet GEN-3",

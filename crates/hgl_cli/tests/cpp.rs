@@ -581,6 +581,45 @@ fn the_whole_route_runs_on_the_sdk() {
     );
 }
 
+/// GEN-2, GEN-3 and GEN-7: equality inference supplies the returned value,
+/// takes precedence over a fallback default, and checks the generic body.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn positive_generic_equalities_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("positive_generic_equalities");
+    let file = write(
+        &root,
+        "equality.hgl",
+        concat!(
+            "module demo.equality\n",
+            "const fn pinned<const N: i64 = 4>() -> i64 requires N == 3 => N\n",
+            "const fn fixed<T>() -> T requires T == i64 => 7\n",
+            "test inferred { assert pinned() == 3 }\n",
+            "test bound {\n",
+            "    let inferred = fixed()\n",
+            "    assert type(inferred) == type(0)\n",
+            "    assert inferred == 7\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.contains("passed   executable  demo.equality::inferred")
+            && stdout.contains("passed   executable  demo.equality::bound"),
+        "{stdout}"
+    );
+}
+
 /// TYPE-17, TEN-2 and TEN-3 through generated C++ against the released SDK.
 /// The two zero forms are unordered, arithmetic keeps its form, and mixing
 /// forms is an HGL execution failure.

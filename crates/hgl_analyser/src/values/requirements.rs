@@ -323,6 +323,31 @@ impl<'a> Typer<'a> {
         self.type_bound(&condition, parameter, &own)
     }
 
+    /// GEN-3 and GEN-7: the one concrete type a positive requirement allows
+    /// for a generic parameter of this declaration.
+    pub(super) fn singleton_type_bound(&self, ty: &Type) -> Option<Type> {
+        let Type::Parameter { at, .. } = ty else {
+            return None;
+        };
+        let own: Vec<Location> = self
+            .signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .collect();
+        if !own.contains(at) {
+            return None;
+        }
+        let condition = child(&self.declaration.syntax, SyntaxKind::RequiresClause)?
+            .children()
+            .next()?;
+        let bound = self.type_bound(&condition, *at, &own)?;
+        let [only] = bound.as_slice() else {
+            return None;
+        };
+        Some(only.clone())
+    }
+
     /// A positive bound on `parameter` in `condition`. A conjunction
     /// holds only within each known bound. A disjunction has a bound
     /// only if each alternative has one. Unknown comparisons keep a
