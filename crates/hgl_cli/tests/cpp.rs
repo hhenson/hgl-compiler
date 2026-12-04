@@ -5711,6 +5711,83 @@ fn an_unmatched_switch_fails() {
     );
 }
 
+/// TYPE-7: a dynamic enum construction, `Side(written)` with a number
+/// known only when it is evaluated, is the member that number is, and
+/// fails with the catalogue's `enum.no_member` where it is no member's.
+/// The two probes are #961's: the failing number and the zero control.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn an_invalid_dynamic_enum_construction_reports_enum_no_member() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("enum-no-member");
+    let failing = write(
+        &root,
+        "audit.enum_dynamic.hgl",
+        concat!(
+            "module audit.enum_dynamic\n",
+            "enum Side { buy, sell }\n",
+            "const fn select(written: i64) -> Side => Side(written)\n",
+            "test native_case { assert select(100) == Side.buy }\n",
+        ),
+    );
+    let control = write(
+        &root,
+        "audit.enum_construction_control.hgl",
+        concat!(
+            "module audit.enum_construction_control\n",
+            "enum Side { buy, sell }\n",
+            "const fn select(written: i64) -> Side => Side(written)\n",
+            "test native_case { assert select(0) == Side.buy }\n",
+        ),
+    );
+    let output = hgl_in(&["test", &failing, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    let rows: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        rows[0], "FAILED   executable  audit.enum_dynamic::native_case",
+        "{stdout}"
+    );
+    assert!(
+        rows[1].starts_with(&format!("    {failing}:4:"))
+            && rows[1].contains("enum.no_member: no member of the enum is numbered 100"),
+        "{stdout}"
+    );
+    assert_eq!(
+        &rows[2..],
+        [
+            "rejection cases: 0 passed, 0 failed",
+            "executable cases: 0 passed, 1 failed, 0 not run"
+        ],
+        "{stdout}"
+    );
+
+    let output = hgl_in(&["test", &control, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        concat!(
+            "passed   executable  audit.enum_construction_control::native_case\n",
+            "rejection cases: 0 passed, 0 failed\n",
+            "executable cases: 1 passed, 0 failed, 0 not run\n",
+        ),
+        "{stdout}"
+    );
+}
+
 /// Plain names that a platform's compiler or headers take, a GNU keyword
 /// and the macros of glibc's headers among them, are built as they are
 /// written: units are strict C++23, and each file `#undef`s its names.

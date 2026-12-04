@@ -50,6 +50,8 @@ namespace codes {
 inline constexpr std::string_view unset_read = "value.unset_read";
 /// A nullable value held null at a place requiring its payload (ERR-12).
 inline constexpr std::string_view null_read = "value.null";
+/// An enum construction whose number or name is no member's (TYPE-7).
+inline constexpr std::string_view enum_no_member = "enum.no_member";
 /// An index outside an ordinary list, below zero or at or past its size,
 /// where a read or an assignment evaluates it (EXPR-3, EXPR-7).
 inline constexpr std::string_view index_out_of_range = "value.index_out_of_range";
