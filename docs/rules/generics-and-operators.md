@@ -144,7 +144,7 @@ analyser: partial
 analyser: partial
 
 - A structurally admitted fallback can prove a call in a generic body. A condition on an exact candidate can select that candidate when the instance provides the needed type.
-- Inline pack-key passes are checked when an instance supplies its keys. Only the branch a constant condition selects is read. A failing pass reports at the call that made the instance and names the failing body and any nested instances (FN-19, CTRL-16).
+- Inline pack-key passes are checked when an instance supplies its keys. Only the branch a constant condition selects is read. A failing pass reports at the call that made the instance and names the failing body and any nested instances (FN-19, CTRL-16). A standalone `for key in arg_keys(Ps)` composes its body once per key, in the pack's order, only in the instance that supplies the pack; each pass is its own body, an outer `var` carries across passes, and the key reads as its constant there (GEN-17).
 
 - In a body with generic parameters, a call of an operator, by name or by symbol, with an argument whose type names one of them is admitted where a requirement of the declaration names that operator with those types, each given by its position or by the operator's parameter name, and is of the type its arrow states. A candidate that takes every admitted type can also admit the body.
 - The call records the position of the requirement it is (`Callee::Required`), so that a call of the declaration says which candidate it calls
@@ -321,14 +321,14 @@ transpiler: partial
 parser: partial
 
 - Reads a function type's named pack and `arg_keys` and member types in requirements. `Ps[arg]` has a type form, with an index tree in positions that also allow values.
-- Reads `key in arg_keys(Ps)` at comparison precedence in a body.
-- Left: pack-key iteration outside the computed spread slice (#368).
+- Reads `key in arg_keys(Ps)` at comparison precedence in a body, and `arg_keys(Ps)` as the iterable of a standalone `for`.
 
 analyser: partial
 
 - Reflects the selected callback's fixed suffix and its supplied positional and named pack entries. A dependent pack keeps the callback parameter keys and the types written at the call.
 - Evaluates `each` over `arg_keys`, constant key membership, and keyed type projection. At a concrete call, equality and membership inside `each` or `any` use the current key in a written type's value arguments, including `Field<k>` (GEN-3, GEN-10). Candidate requirements can compare bare pack members. A missing member of a known pack reports `pack.name`.
 - In a pack comprehension, `arg_keys` names a declared type pack and the iteration name is a compile-time key. In a concrete inline spread, a membership condition tests that pass's key against the resolved type pack and gives a constant `bool` (GEN-7).
+- A standalone `for key in arg_keys(Ps)` in a body has one pass per key, in the pack's own order, composed only in the instance that supplies the pack; elsewhere the loop is left for each instance (GEN-7, CTRL-16). In a pass the key reads as its constant, a name as a `str` and a position as an `i64`; `key == c`, `key != c` and `key in arg_keys(Ps)` select the constant branch, and `Ps[key]` names the member type where a type is written. The iterable is checked where it is written: one binding name, and `arg_keys` of a single type pack name (`arg_keys` of no name or of a type parameter rejects).
 - A generic call that receives another function parameter checks its pack requirements when the caller supplies the reflected types. The receiver's fixed positions determine which original inputs its pack reflects.
 - An operator callback reflects the public declaration's parameter names and the selected candidate's types (FN-17).
 - An inherited configuration default retains the public operator's reflected pack keys, fixed prefix and forwarding metadata, separately from the selected candidate's packs (GEN-6, TYPE-18).
