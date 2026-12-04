@@ -741,3 +741,55 @@ fn nonbinding_set_alternatives_and_disjoined_explicit_choices_witness_ties() {
         assert_ambiguous(&checked);
     }
 }
+
+const WEAVE: &str = concat!(
+    "operator weave_score<A,B>{gate:bool? = null}(x:A,y:B)->i64\n",
+    "impl const fn weave_score<B>{gate:bool, red:i64 = 0, blue:bool = false}(x:i64,y:B)->i64 => 11\n",
+    "impl const fn weave_score<A>{blue:bool = false, red:i64 = 0, gate:bool}(x:A,y:i64)->i64 => 22\n",
+    "impl const fn weave_score{gate:bool}(x:i64,y:i64)->i64 => 33\n",
+    "impl const fn weave_score{red:i64,blue:bool,gate:bool}(x:i64,y:i64)->i64 => 44\n",
+);
+
+/// GEN-6: a tie that needs only some of the optional names still warns.
+#[test]
+fn intermediate_optional_subsets_can_witness_a_tie() {
+    let checked = module(WEAVE);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    for call in ["gate:true,red:4", "gate:true,blue:true"] {
+        let checked = module(&format!(
+            "{WEAVE}test tied {{ assert weave_score{{{call}}}(1,2) == 33 }}"
+        ));
+        assert_ambiguous(&checked);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+    }
+    let checked = module(&format!(
+        "{WEAVE}test price {{ assert weave_score{{gate:true}}(1,2) == 33 }}"
+    ));
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let checked = module(&format!(
+        "{WEAVE}test all {{ assert weave_score{{gate:true,red:4,blue:true}}(1,2) == 44 }}"
+    ));
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+}
