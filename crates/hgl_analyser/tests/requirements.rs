@@ -2468,6 +2468,25 @@ fn positive_value_equalities_resolve_default_interactions() {
     );
 }
 
+/// GEN-2: equality-resolved values are propagated through dependent defaults
+/// before contextual arguments take their types.
+#[test]
+fn positive_value_equalities_recompute_dependent_defaults() {
+    let checked = module(concat!(
+        "const fn dependent<const N: i64, const M: i64 = N>() -> i64 requires N == 3 => M\n",
+        "const fn sized_dependent<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M\n",
+        "test dependent { assert dependent() == 3 }\n",
+        "test sized { assert sized_dependent([1, 2, 3]) == 3 }\n",
+        "test rejected { assert sized_dependent([1, 2]) == 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:40 type/type.mismatch TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-3: "A call of a function whose `requires` does not hold with
 /// the generic arguments the call resolves is rejected". The condition
 /// is a membership of a type, a comparison of a generic value

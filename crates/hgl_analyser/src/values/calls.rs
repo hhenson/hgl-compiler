@@ -1772,6 +1772,7 @@ impl<'a> Typer<'a> {
             mut found,
             unknown,
             defaulted,
+            defaultable,
             mut fallback,
             contextual,
             missing_pack_context,
@@ -1861,7 +1862,7 @@ impl<'a> Typer<'a> {
         );
         self.generic_values(name, callee, generics, (&values, &[]), &mut found);
         self.generic_value_equalities(callee, generics, &mut found, &mut fallback);
-        let unresolved_defaults: Vec<usize> = defaulted
+        let unresolved_defaults: Vec<usize> = defaultable
             .into_iter()
             .filter(|&index| fallback[index])
             .collect();
