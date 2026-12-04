@@ -406,3 +406,85 @@ fn instantiate_materializes_concrete_functions_and_operator_candidates() {
         ["i64"]
     );
 }
+
+/// GEN-8, GEN-6, TYPE-8, TYPE-10 and TYPE-14: `instantiate` materialization
+/// never binds a candidate generic to `any`, applies parameter vs result
+/// admission in their respective directions (fixed-size list for unsized
+/// parameter, nullable parameter widening, and covariant result checks), and
+/// leaves an omitted zero-minimum trailing pack open.
+#[test]
+fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
+    let program = program(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            // Public `any` contract must not bind candidate `T` to `any`.
+            "operator choose_member<R>(value: any) -> R\n",
+            "impl const fn choose_member<T>(value: T) -> T => value\n",
+            "operator inspect_any<R>(value: any) -> i64\n",
+            "impl const fn inspect_any<T>(value: T) -> i64 => 7\n",
+            "const fn direct_any<T>(value: T) -> i64 => 7\n",
+            // Fixed-size list requested at an unsized list candidate parameter (TYPE-10),
+            // and nested fixed list (which must not match an unsized inner list).
+            "operator energy<T, const N: i64>(values: list<T, N>) -> i64\n",
+            "impl const fn energy<U>(values: list<U>) -> i64 => 0\n",
+            "operator nested_energy<T, const N: i64>(values: list<list<T, N>>) -> i64\n",
+            "impl const fn nested_energy<U>(values: list<list<U>>) -> i64 => 0\n",
+            // Parameter widening (T at U?) and result direction (U fits T?; U? does not fit T).
+            "operator widen_param<T>(fallback: T, value: T) -> T?\n",
+            "impl const fn widen_param<U>(fallback: U, value: U?) -> U => fallback\n",
+            "operator pick_result<T, R>(value: T) -> R\n",
+            "impl const fn pick_result<U>(value: U) -> U? => null\n",
+            "operator list_result<T, R>(value: T) -> R\n",
+            "impl const fn list_result<U>(value: U) -> list<U> => []\n",
+            // Omitted zero-minimum trailing pack stays open; written pack materializes.
+            "const fn omitted_pack<T, ...Ts>(value: tuple<Ts>) -> i64 => 0\n",
+            "const fn written_pack<T, ...Ts>(value: tuple<Ts>) -> i64 => 0\n",
+            "instantiate choose_member<i64>\n",
+            "instantiate inspect_any<i64>\n",
+            "instantiate direct_any<any>\n",
+            "instantiate energy<i64, 2>\n",
+            "instantiate nested_energy<i64, 2>\n",
+            "instantiate widen_param<i64>\n",
+            "instantiate pick_result<i64, i64>, pick_result<str, str?>\n",
+            "instantiate list_result<i64, list<i64, 2>>, list_result<str, list<str>>\n",
+            "instantiate omitted_pack<i64>\n",
+            "instantiate written_pack<i64, str, bool>\n",
+        ),
+    )]);
+    let module_index = program.module_index("m").unwrap();
+    let module = &program.modules[module_index];
+    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let suffixes = |name: &str, candidate: bool| -> Vec<&str> {
+        let index = module
+            .declarations
+            .iter()
+            .position(|d| d.name == name && d.kind.candidate().is_some() == candidate)
+            .unwrap_or_else(|| panic!("missing declaration {name}"));
+        instances
+            .declared(module_index, index)
+            .iter()
+            .map(|instance| instance.suffix.as_str())
+            .collect()
+    };
+
+    // `choose_member<i64>` binds `T = i64` from the result (never `any`);
+    // `inspect_any<i64>` leaves `T` unbound; `direct_any<any>` is not concrete.
+    assert_eq!(suffixes("choose_member", true), ["i64"]);
+    assert!(suffixes("inspect_any", true).is_empty());
+    assert!(suffixes("direct_any", false).is_empty());
+
+    // Top-level fixed-list parameter matches unsized candidate; nested does not.
+    assert_eq!(suffixes("energy", true), ["i64"]);
+    assert!(suffixes("nested_energy", true).is_empty());
+
+    // Nullable parameter widening succeeds; result checks reject `U?` for `i64`
+    // and `list<U>` for `list<i64, 2>`, while admitting `str?` and `list<str>`.
+    assert_eq!(suffixes("widen_param", true), ["i64"]);
+    assert_eq!(suffixes("pick_result", true), ["str"]);
+    assert_eq!(suffixes("list_result", true), ["str"]);
+
+    // Omitted trailing zero-minimum pack stays open; explicit pack materializes.
+    assert!(suffixes("omitted_pack", false).is_empty());
+    assert_eq!(suffixes("written_pack", false).len(), 1);
+}

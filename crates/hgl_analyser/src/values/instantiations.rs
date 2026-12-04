@@ -179,12 +179,22 @@ fn find_node_at(module: &Module, target: Location) -> Option<SyntaxNode> {
     None
 }
 
+/// True when `ty` is fully concrete and can identify a lowered instance:
+/// no `Unknown`, no generic parameter or pack member, and no `any`
+/// (TYPE-8, GEN-8).
+fn is_concrete_type(ty: &Type) -> bool {
+    whole(ty)
+        && !ty.any_part(&|part| matches!(part, Type::Scalar(Scalar::Any)), &|_| {
+            false
+        })
+}
+
 /// True when `argument` is fully concrete and ready to identify an instance
-/// in lowering (no `_` hole, no unresolved generic parameter, no unevaluated
-/// constant).
+/// in lowering (no `_` hole, no unresolved generic parameter, no `any`, and no
+/// unevaluated constant).
 fn is_concrete_argument(argument: &Argument) -> bool {
     match argument {
-        Argument::Type(ty) => whole(ty),
+        Argument::Type(ty) => is_concrete_type(ty),
         Argument::Constant(constant) => {
             crate::constant::worked_out(&constant.value)
                 && !matches!(
@@ -250,7 +260,9 @@ fn materialize_function(
             return None;
         };
         let pack_args = &arguments[fixed_count..];
-        if pack_args.is_empty() && minimum > 0 {
+        if pack_args.is_empty() {
+            // GEN-8: an omitted trailing pack slot stays open rather than
+            // binding to the empty pack, even when its minimum arity is 0.
             return None;
         }
         let pack_count = pack_args.len() as u64;
@@ -262,7 +274,7 @@ fn materialize_function(
             let Argument::Type(ty) = argument else {
                 return None;
             };
-            if !whole(ty) {
+            if !is_concrete_type(ty) {
                 return None;
             }
             pack_types.push(ty.clone());
@@ -451,10 +463,13 @@ fn bind_candidate_generics(
     for &(pub_index, cand_index) in &pairs {
         let req_ty = &requested_params[pub_index];
         let cand_param_ty = &cand_sig.parameters[cand_index].ty;
-        if !is_open_public_param(req_ty, open_public) {
-            infer(cand_param_ty, req_ty, &cand_sig.generics, &mut found);
+        // TYPE-8, GEN-6: a public `any` parameter is a wildcard contract, not
+        // an operand type to bind a candidate's generic parameter to.
+        let infer_ty = wild_any_as_unknown(req_ty);
+        if !is_open_public_param(&infer_ty, open_public) {
+            infer(cand_param_ty, &infer_ty, &cand_sig.generics, &mut found);
             // GEN-6: a candidate may take a required T for a nullable T?.
-            if let Type::Nullable(inner) = req_ty
+            if let Type::Nullable(inner) = &infer_ty
                 && !matches!(cand_param_ty, Type::Nullable(_))
                 && !is_open_public_param(inner, open_public)
             {
@@ -464,10 +479,24 @@ fn bind_candidate_generics(
     }
 
     // 3. Infer candidate generic parameters from the result type.
-    if let (Some(cand_res), Some(req_res)) = (&cand_sig.result, requested_result)
-        && !is_open_public_param(req_res, open_public)
-    {
-        infer(cand_res, req_res, &cand_sig.generics, &mut found);
+    if let (Some(cand_res), Some(req_res)) = (&cand_sig.result, requested_result) {
+        let infer_res = wild_any_as_unknown(req_res);
+        if !is_open_public_param(&infer_res, open_public) {
+            infer(cand_res, &infer_res, &cand_sig.generics, &mut found);
+            // GEN-6: a candidate giving `T` may implement a declared `T?` or
+            // `result<T, error>`.
+            if let Type::Nullable(inner) = &infer_res
+                && !matches!(cand_res, Type::Nullable(_))
+                && !is_open_public_param(inner, open_public)
+            {
+                infer(cand_res, inner, &cand_sig.generics, &mut found);
+            } else if let Type::Result { value, .. } = &infer_res
+                && !matches!(cand_res, Type::Result { .. })
+                && !is_open_public_param(value, open_public)
+            {
+                infer(cand_res, value, &cand_sig.generics, &mut found);
+            }
+        }
     }
 
     // 4. Fill any remaining candidate-owned generic value parameters from
@@ -510,22 +539,70 @@ fn bind_candidate_generics(
         return None;
     }
 
-    // Verify that the bound candidate signature matches the requested types.
+    // Verify that the bound candidate signature matches the requested types,
+    // checking parameters and results in their respective directions.
     let cand_map: Vec<(Location, &Argument)> = own.iter().copied().zip(&cand_generics).collect();
     for &(pub_index, cand_index) in &pairs {
         let cand_ty = substitute_within(&cand_sig.parameters[cand_index].ty, &cand_map);
-        if !matches_requested(&cand_ty, &requested_params[pub_index], open_public) {
+        if !matches_requested_parameter(&cand_ty, &requested_params[pub_index], open_public) {
             return None;
         }
     }
     if let (Some(cand_res), Some(req_res)) = (&cand_sig.result, requested_result) {
         let cand_res_ty = substitute_within(cand_res, &cand_map);
-        if !matches_requested(&cand_res_ty, req_res, open_public) {
+        if !matches_requested_result(&cand_res_ty, req_res, open_public) {
             return None;
         }
     }
 
     Some(cand_generics)
+}
+
+/// Replaces `any` with `Type::Unknown` before candidate inference so a public
+/// `any` contract never binds a candidate's generic parameter to `any`
+/// (TYPE-8, GEN-6).
+fn wild_any_as_unknown(ty: &Type) -> Type {
+    match ty {
+        Type::Scalar(Scalar::Any) => Type::Unknown,
+        Type::Nullable(inner) => Type::Nullable(Box::new(wild_any_as_unknown(inner))),
+        Type::List { element, size } => Type::List {
+            element: Box::new(wild_any_as_unknown(element)),
+            size: size.clone(),
+        },
+        Type::Tuple(elements) => Type::Tuple(elements.iter().map(wild_any_as_unknown).collect()),
+        Type::Set(inner) => Type::Set(Box::new(wild_any_as_unknown(inner))),
+        Type::Dict { key, value } => Type::Dict {
+            key: Box::new(wild_any_as_unknown(key)),
+            value: Box::new(wild_any_as_unknown(value)),
+        },
+        Type::Result { value, error } => Type::Result {
+            value: Box::new(wild_any_as_unknown(value)),
+            error: Box::new(wild_any_as_unknown(error)),
+        },
+        Type::Endpoint(inner) => Type::Endpoint(Box::new(wild_any_as_unknown(inner))),
+        Type::Atomic(inner) => Type::Atomic(Box::new(wild_any_as_unknown(inner))),
+        Type::Delta(inner) => Type::Delta(Box::new(wild_any_as_unknown(inner))),
+        Type::Named {
+            name,
+            module,
+            declaration,
+            arguments,
+            kind,
+        } => Type::Named {
+            name: name.clone(),
+            module: *module,
+            declaration: *declaration,
+            arguments: arguments
+                .iter()
+                .map(|argument| match argument {
+                    Argument::Type(inner) => Argument::Type(wild_any_as_unknown(inner)),
+                    other => other.clone(),
+                })
+                .collect(),
+            kind: *kind,
+        },
+        other => other.clone(),
+    }
 }
 
 fn is_open_public_param(ty: &Type, open_public: &[Location]) -> bool {
@@ -546,23 +623,118 @@ fn mentions_any(argument: &Argument, open: &[Location]) -> bool {
     }
 }
 
-/// True when a concrete candidate type `cand_ty` matches the operator's
-/// requested type `req_ty`, treating any `open_public` parameter as a wildcard
-/// and honoring GEN-6's `any` and nullable-to-required rules.
-fn matches_requested(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) -> bool {
-    if is_open_public_param(req_ty, open_public) {
+/// True when a concrete candidate parameter type `cand_ty` admits an operand
+/// of the operator's requested parameter type `req_ty` (TYPE-10, TYPE-14,
+/// GEN-6): admits top-level fixed-size lists for unsized `list<T>`, nullable
+/// parameter widening (`T` at `T?`), GEN-6 required-for-nullable candidates
+/// (`T` for public `T?`), and `any` parameters.
+fn matches_requested_parameter(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) -> bool {
+    if is_open_public_param(req_ty, open_public) || *req_ty == Type::Scalar(Scalar::Any) {
         return true;
     }
     if *cand_ty == Type::Scalar(Scalar::Any) {
         return true;
     }
-    if let Type::Nullable(req_inner) = req_ty {
-        return match cand_ty {
-            Type::Nullable(cand_inner) => matches_requested(cand_inner, req_inner, open_public),
-            other => matches_requested(other, req_inner, open_public),
+    // TYPE-14: a nullable candidate parameter `T?` accepts a required `T`
+    // operand (or a nullable `T?` operand).
+    if let Type::Nullable(cand_inner) = cand_ty {
+        return match req_ty {
+            Type::Nullable(req_inner) => {
+                matches_requested_parameter(cand_inner, req_inner, open_public)
+            }
+            other => matches_requested_parameter(cand_inner, other, open_public),
         };
     }
+    // GEN-6: a required candidate parameter `T` may implement a nullable
+    // public operator parameter `T?`.
+    if let Type::Nullable(req_inner) = req_ty {
+        return matches_requested_parameter(cand_ty, req_inner, open_public);
+    }
+    // TYPE-10 (`fixed_list_for_unsized`): an unsized candidate parameter
+    // `list<T>` admits a fixed-size `list<T, N>` when element types match
+    // (top-level only, not inside nested element types).
+    if let (
+        Type::List {
+            element: c_elem,
+            size: None,
+        },
+        Type::List {
+            element: r_elem,
+            size: Some(r_size),
+        },
+    ) = (cand_ty, req_ty)
+        && !matches!(r_size.value, ConstantValue::Unbounded)
+    {
+        return types_match_exact(c_elem, r_elem, open_public);
+    }
+    types_match_exact(cand_ty, req_ty, open_public)
+}
+
+/// True when a concrete candidate result type `cand_ty` fits the operator's
+/// requested result type `req_ty` (GEN-6, TYPE-10, TYPE-14): admits a
+/// candidate returning `T` for requested `T?` or `result<T, E>` and a
+/// fixed-size `list<T, N>` for requested unsized `list<T>`, without admitting
+/// the reverse directions.
+fn matches_requested_result(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) -> bool {
+    if is_open_public_param(req_ty, open_public) || *req_ty == Type::Scalar(Scalar::Any) {
+        return true;
+    }
+    // GEN-6, TYPE-14: a candidate returning `T` (or `T?`) fits requested `T?`,
+    // whereas `T?` does not fit requested `T`.
+    if let Type::Nullable(req_inner) = req_ty {
+        return match cand_ty {
+            Type::Nullable(cand_inner) => {
+                matches_requested_result(cand_inner, req_inner, open_public)
+            }
+            other => matches_requested_result(other, req_inner, open_public),
+        };
+    }
+    // GEN-6: a candidate returning `T` may implement requested `result<T, E>`.
+    if let Type::Result {
+        value: req_val,
+        error: req_err,
+    } = req_ty
+    {
+        return match cand_ty {
+            Type::Result {
+                value: c_val,
+                error: c_err,
+            } => {
+                matches_requested_result(c_val, req_val, open_public)
+                    && types_match_exact(c_err, req_err, open_public)
+            }
+            other => matches_requested_result(other, req_val, open_public),
+        };
+    }
+    // TYPE-10: a fixed-size list result fits a requested unsized list, but an
+    // unsized list result does not fit a requested fixed-size list.
+    if let (
+        Type::List {
+            element: c_elem,
+            size: Some(c_size),
+        },
+        Type::List {
+            element: r_elem,
+            size: None,
+        },
+    ) = (cand_ty, req_ty)
+        && !matches!(c_size.value, ConstantValue::Unbounded)
+    {
+        return types_match_exact(c_elem, r_elem, open_public);
+    }
+    types_match_exact(cand_ty, req_ty, open_public)
+}
+
+/// Structural type agreement treating any `open_public` parameter or public
+/// `any` as a wildcard.
+fn types_match_exact(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) -> bool {
+    if is_open_public_param(req_ty, open_public) || *req_ty == Type::Scalar(Scalar::Any) {
+        return true;
+    }
     match (cand_ty, req_ty) {
+        (Type::Nullable(c_inner), Type::Nullable(r_inner)) => {
+            types_match_exact(c_inner, r_inner, open_public)
+        }
         (
             Type::List {
                 element: c_elem,
@@ -579,20 +751,20 @@ fn matches_requested(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) ->
                 (None, None) => true,
                 _ => false,
             };
-            sizes_match && matches_requested(c_elem, r_elem, open_public)
+            sizes_match && types_match_exact(c_elem, r_elem, open_public)
         }
         (Type::Tuple(c_elems), Type::Tuple(r_elems)) => {
             c_elems.len() == r_elems.len()
                 && c_elems
                     .iter()
                     .zip(r_elems)
-                    .all(|(c, r)| matches_requested(c, r, open_public))
+                    .all(|(c, r)| types_match_exact(c, r, open_public))
         }
         (Type::Set(c_inner), Type::Set(r_inner))
         | (Type::Endpoint(c_inner), Type::Endpoint(r_inner))
         | (Type::Atomic(c_inner), Type::Atomic(r_inner))
         | (Type::Delta(c_inner), Type::Delta(r_inner)) => {
-            matches_requested(c_inner, r_inner, open_public)
+            types_match_exact(c_inner, r_inner, open_public)
         }
         (
             Type::Dict {
@@ -604,8 +776,8 @@ fn matches_requested(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) ->
                 value: r_val,
             },
         ) => {
-            matches_requested(c_key, r_key, open_public)
-                && matches_requested(c_val, r_val, open_public)
+            types_match_exact(c_key, r_key, open_public)
+                && types_match_exact(c_val, r_val, open_public)
         }
         (
             Type::Result {
@@ -617,8 +789,8 @@ fn matches_requested(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) ->
                 error: r_err,
             },
         ) => {
-            matches_requested(c_val, r_val, open_public)
-                && matches_requested(c_err, r_err, open_public)
+            types_match_exact(c_val, r_val, open_public)
+                && types_match_exact(c_err, r_err, open_public)
         }
         (
             Type::Named {
@@ -639,7 +811,7 @@ fn matches_requested(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) ->
                 && c_args.len() == r_args.len()
                 && c_args.iter().zip(r_args).all(|(c, r)| match (c, r) {
                     (Argument::Type(ct), Argument::Type(rt)) => {
-                        matches_requested(ct, rt, open_public)
+                        types_match_exact(ct, rt, open_public)
                     }
                     (Argument::Constant(cc), Argument::Constant(rc)) => {
                         rc.value.names_one_of(open_public) || cc.value.same(&rc.value) == Some(true)
