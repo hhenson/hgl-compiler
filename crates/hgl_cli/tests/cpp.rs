@@ -23,6 +23,8 @@ mod executable;
 mod formatting;
 #[path = "cpp/nullable_default.rs"]
 mod nullable_default;
+#[path = "cpp/nullable_dict.rs"]
+mod nullable_dict;
 #[path = "cpp/nullable_equality.rs"]
 mod nullable_equality;
 #[path = "cpp/result_only.rs"]
