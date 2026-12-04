@@ -123,7 +123,7 @@ transpiler: partial
 analyser: partial
 
 - An `inject` in a `const fn`, a value candidate, the contract of a native value function, or an anonymous function written in a node is rejected (`node.in_value_function`); a value function is given a capability by a parameter of its type (TIME-8)
-- An `inject` in an anonymous function written in a graph, given where a `const fn` is expected, is rejected too (`node.in_value_function`), however deep the callback nests: the function type gives the callback its kind (FN-17), and a value function injects none
+- An `inject` in an anonymous function written in composition — a graph, however deep the callback nests, or the call an eval takes (TST-5) — given where a `const fn` is expected, is rejected too (`node.in_value_function`): the function type gives the callback its kind (FN-17), and a value function injects none
 - An application injects `global_state`, for the statements before its run statement (UNIT-14), and `run_config` (RUN-6), and no other
 - A graph injects it alone too, and a call on it there is given no connection (`connection.as_constant`). An instance checks arguments whose categories were unsettled at the declaration (GEN-7).
 - `scheduled()` in a value function or a graph, which has no schedule of its own (TIME-9), is `scheduled.outside_node`; so is one in an anonymous function written there, and `scheduled<T>()`

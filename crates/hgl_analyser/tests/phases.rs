@@ -473,6 +473,40 @@ fn a_nested_value_callback_in_a_graph_injects_no_capability() {
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+/// FN-9, FN-17: the call an eval takes is read as composition is
+/// (TST-5), so a value callback written inline in an eval target
+/// stands in composition: it injects nothing, as one written in a
+/// graph injects none. A test is no declaration, so the test's phase
+/// says nothing of where the callback stands.
+#[test]
+fn a_value_callback_in_an_eval_target_injects_no_capability() {
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn run_now(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+            "test selected { assert eval run_now(fn(v) { inject logger\nreturn v }, [3]) == [3] }\n",
+        ),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:45 phase/node.in_value_function FN-9"],
+        "{}",
+        checked.report
+    );
+    // The control: the same callback without the injection checks
+    // clean.
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn run_now(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+            "test selected { assert eval run_now(fn(v) { return v }, [3]) == [3] }\n",
+        ),
+    )]);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
 /// SOURCE-1, FN-1 and FN-2. An anonymous body cannot yield even where
 /// its enclosing function is a source. A named value function cannot
 /// yield either. A source's own yields are valid.
