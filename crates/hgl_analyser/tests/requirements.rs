@@ -2557,13 +2557,15 @@ fn an_unarrowed_requirement_does_not_supply_an_arbitrary_result() {
 
 /// ERR-12, ERR-15 and GEN-16: a required call cannot materialize implicit
 /// reads, so concrete and generic candidates alike take requirement operands
-/// whole. A custom error type also keeps ERR-5's propagation check.
+/// whole. A custom error type also keeps ERR-5's propagation check. The probe
+/// is the test's own operator, with one candidate for the struct (#1136).
 #[test]
 fn concrete_requirement_probes_do_not_read_operands() {
     let checked = module(concat!(
         "struct OnlyInt { v: i64 }\n",
-        "impl const fn convert(value: OnlyInt) -> str => \"int\"\n",
-        "const fn stringify<T>(x: T) -> str requires convert(T) -> str => convert<str>(x)\n",
+        "operator label<T>(value: T) -> str\n",
+        "impl const fn label(value: OnlyInt) -> str => \"int\"\n",
+        "const fn stringify<T>(x: T) -> str requires label(T) -> str => label(x)\n",
         "const fn nullable(x: OnlyInt?) -> str => stringify(x)\n",
         "const fn fallible(x: result<OnlyInt, error>) -> str => stringify(x)\n",
         "const fn custom_error(x: result<OnlyInt, str>) -> str => stringify(x)\n",
