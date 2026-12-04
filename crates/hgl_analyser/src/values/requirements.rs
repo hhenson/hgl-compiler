@@ -2086,7 +2086,14 @@ impl<'a> Typer<'a> {
         let report_unmet = !uses.is_empty()
             && generics.len() == signature.generics.len()
             && generics.iter().all(resolved_default_argument);
-        read.into_iter()
+        // GEN-16: answering re-tests each requirement, whether the
+        // condition's reading came to it or not. A cycle met again
+        // here was reported by the test that began the whole test, or
+        // the condition never came to the requirement at all, so
+        // answering reports nothing of its own.
+        let answering = std::mem::replace(&mut self.answering, true);
+        let answers = read
+            .into_iter()
             .enumerate()
             .map(|(index, read)| {
                 let Some((operator, operands, result)) = read else {
@@ -2130,7 +2137,9 @@ impl<'a> Typer<'a> {
                 }
                 answer
             })
-            .collect()
+            .collect();
+        self.answering = answering;
+        answers
     }
 
     /// What answers one requirement of `declared`, at `index` among its
@@ -2293,6 +2302,18 @@ impl<'a> Typer<'a> {
                 .take_while(|node| node.kind() != SyntaxKind::RequiresClause)
                 .any(|node| node.kind() == SyntaxKind::ConstraintNot),
         };
+        if std::env::var_os("HGL_CYCLE_DEBUG").is_some() {
+            eprintln!(
+                "REQ {:?} {:?} result={:?} stack={:?}",
+                self.program.modules[operator.module].declarations[operator.declaration].name,
+                testing.operands,
+                testing.result,
+                self.requirements_testing
+                    .iter()
+                    .map(|t| (t.operator.declaration, t.result.clone()))
+                    .collect::<Vec<_>>()
+            );
+        }
         // A requirement no call meets, an arrow the call does not give,
         // holds through no cycle: [`Typer::answered`] tells it unmet.
         let repeated = (requested.is_some()).then(|| {
@@ -2326,34 +2347,93 @@ impl<'a> Typer<'a> {
         // reports the cycle and no verdict of its own.
         if negated {
             self.cycles += 1;
-            let at = self.test_root.unwrap_or(self.requirements_testing[0].site);
-            if !cycle_reported(self.diagnostics, at) {
-                self.diagnostics
-                    .emit(cycle(self.program, operator, at, Some(testing.site)));
+            // GEN-16: answering re-tests requirements the condition's
+            // reading never came to, and reports nothing of its own.
+            if !self.answering {
+                let at = self.test_root.unwrap_or(self.requirements_testing[0].site);
+                if !cycle_reported(self.diagnostics, at) {
+                    self.diagnostics
+                        .emit(cycle(self.program, operator, at, Some(testing.site)));
+                }
             }
         }
         (testing, holds)
     }
 
     /// The step a call adds to the tests underway: its own test of its
-    /// operator with the types it supplies (GEN-16: a repeat may come
-    /// back to a candidate whose `requires` is already being tested,
-    /// "for a call or for a requirement"). The result is read as an
-    /// arrow-less requirement's is (GEN-8), so a repeat of the
-    /// requirement the call tests matches whatever the types say of the
-    /// operator's result. `None` where the call meets no candidate at
+    /// operator (GEN-16: a repeat may come back to a candidate whose
+    /// `requires` is already being tested, "for a call or for a
+    /// requirement"). The types it supplies stand in the operator's
+    /// parameter order, a configuration parameter aside, and the output
+    /// it asks for is read with its written generic values and its
+    /// place taking part (GEN-8), keyed as [`Typer::answered`] keys a
+    /// requirement by. `None` where the call meets no candidate at
     /// all, which no requirement repeats (GEN-5).
     pub(super) fn call_step(
         &self,
         operator: OperatorRef,
-        operands: &[(SyntaxNode, Type)],
+        given: &[Given],
+        wanted: &Wanted,
         site: Location,
     ) -> Option<Testing> {
-        let result = self.requested_result(operator, operands, None)?;
+        let Some(Detail::Callable(public)) = self.program.modules[operator.module]
+            .details
+            .get(operator.declaration)
+        else {
+            return None;
+        };
+        // What the call writes of the operator's generics (GEN-8): a
+        // type, or a constant of the parameter's type.
+        let mut found: Vec<Option<Argument>> = vec![None; public.generics.len()];
+        for argument in given {
+            let Some(index) = argument.key.generic_parameter(public) else {
+                continue;
+            };
+            found[index] = Some(match &public.generics[index].kind {
+                GenericKind::Type => Argument::Type(argument.ty().clone()),
+                GenericKind::Value(ty) => {
+                    let value = self
+                        .given_constant(&argument.node, Some(ty))
+                        .unwrap_or(ConstantValue::Unknown);
+                    Argument::Constant(Constant {
+                        text: super::constants::constant_text(&argument.node),
+                        value,
+                    })
+                }
+                GenericKind::Pack { .. } | GenericKind::Plain => continue,
+            });
+        }
+        let said = found.iter().any(Option::is_some);
+        // GEN-8: the place the call's output is expected at takes part
+        // in the output it asks for, as an arrow does.
+        from_place(public, wanted.place, &mut found);
+        let supplied = super::operators::public_inputs(public, given);
+        let Requested {
+            place: requested,
+            unfit,
+            ..
+        } = self.request_output(
+            operator,
+            public,
+            found,
+            &supplied,
+            said,
+            super::operators::OutputInputs::Inferred,
+        );
+        if unfit.is_some() {
+            return None;
+        }
         Some(Testing {
             operator,
-            operands: operands.iter().map(|(_, ty)| ty.clone()).collect(),
-            result,
+            // A configuration parameter is no operand, as it is not of
+            // a requirement (GEN-16).
+            operands: supplied
+                .into_iter()
+                .zip(&public.parameters)
+                .filter(|(_, parameter)| !parameter.configuration)
+                .filter_map(|(ty, _)| ty.cloned())
+                .collect(),
+            result: requested.or_else(|| wanted.place.cloned()),
             site,
             through_fields: false,
             negated: false,
@@ -2395,7 +2475,11 @@ impl<'a> Typer<'a> {
         {
             return None;
         }
-        Some(requested.or_else(|| result.cloned()))
+        Some(
+            requested
+                .or_else(|| result.cloned())
+                .or_else(|| fixed_result(self.program, operator)),
+        )
     }
 
     /// The report of a call at `at` that is left unjudged because a
@@ -2580,7 +2664,9 @@ impl<'a> Typer<'a> {
         }
         // What the call asks of the result: with the operator's
         // defaults, or as its arrow says.
-        let asked: Option<Type> = requested.or_else(|| result.cloned());
+        let asked: Option<Type> = requested
+            .or_else(|| result.cloned())
+            .or_else(|| fixed_result(self.program, operator));
         if generic {
             // GEN-7: what the declaration being read states is evidence
             // for the same call: this operator, these types, and the
@@ -2665,15 +2751,6 @@ impl<'a> Typer<'a> {
                 return None;
             }
         }
-        // FMT-5's conversion is a call, as a named one is: its own
-        // test is a step of the tests underway, so a requirement can
-        // come back to it (GEN-16).
-        let step = if testing_requirement {
-            None
-        } else {
-            self.test_root
-                .and_then(|site| self.call_step(operator, &operands, site))
-        };
         // Each operand as an argument in its place, of the type
         // supplied: there is no expression to read.
         let given: Vec<Given> = operands
@@ -2696,6 +2773,15 @@ impl<'a> Typer<'a> {
             among,
             written: false,
             callback: None,
+        };
+        // FMT-5's conversion is a call, as a named one is: its own test
+        // is a step of the tests underway, so a requirement can come
+        // back to it (GEN-16).
+        let step = if testing_requirement {
+            None
+        } else {
+            self.test_root
+                .and_then(|site| self.call_step(operator, &given, &wanted, site))
         };
         let pushed = key.clone().map(|key| self.under_test.push(key)).is_some();
         let step = step
@@ -5181,6 +5267,25 @@ fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
             && earlier.primary.file == at.file
             && earlier.primary.span.start == at.span.start
     })
+}
+
+/// The output an arrowless requirement asks of a fixed-result
+/// operator (GEN-8): a result no generic of the operator names,
+/// whatever the call says. `first<T>(value: T) -> str` asks a `str`,
+/// so an arrowless requirement of it and a call of it are one test.
+fn fixed_result(program: &Program, operator: OperatorRef) -> Option<Type> {
+    let Detail::Callable(public) = program.modules[operator.module]
+        .details
+        .get(operator.declaration)?
+    else {
+        return None;
+    };
+    let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
+    public
+        .result
+        .as_ref()
+        .filter(|result| !mentions(result, &own))
+        .cloned()
 }
 
 /// True where a `requires.cycle` has been reported at `at` already.

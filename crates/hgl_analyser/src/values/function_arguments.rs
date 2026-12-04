@@ -574,9 +574,6 @@ impl<'a> Typer<'a> {
             ),
             (explicit.as_ref(), &mut given),
         );
-        if self.cycles > cycles_before {
-            return None;
-        }
         // GEN-3: when the receiver rejects every result, its ordinary
         // requires check still diagnoses the selected callback.
         if !require_receiver_proof
@@ -591,6 +588,9 @@ impl<'a> Typer<'a> {
                 (&result_shapes, &[], false),
                 (explicit.as_ref(), &mut given),
             );
+        }
+        if self.cycles > cycles_before {
+            return None;
         }
         if !unknown
             && matches.len() == 1
@@ -768,12 +768,8 @@ impl<'a> Typer<'a> {
             let at = typer.at(node);
             let test_root = typer.test_root.replace(at);
             let cycles_before = typer.cycles;
-            let operands: Vec<(SyntaxNode, Type)> = given
-                .iter()
-                .map(|given| (given.node.clone(), given.ty().clone()))
-                .collect();
             let step = typer
-                .call_step(operator, &operands, at)
+                .call_step(operator, given, &wanted, at)
                 .map(|step| typer.requirements_testing.push(step))
                 .is_some();
             let (selected, untold) =

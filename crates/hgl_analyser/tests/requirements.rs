@@ -3711,6 +3711,133 @@ fn a_cycling_operator_reference_reports_at_the_reference() {
     );
 }
 
+/// GEN-16: a call's own test asks the output its written generic
+/// values and its place say: `tag<i64, bool>(1)` asks a `bool`, and the
+/// requirement `tag(i64)` asks the unbound `R`, so no repeat, and the
+/// candidate's `!tag(i64)` is what it says.
+#[test]
+fn a_call_that_writes_its_result_is_no_repeat_of_the_unbound_requirement() {
+    let checked = module(concat!(
+        "operator tag<T, R>(value: T) -> R\n",
+        "impl const fn tag(value: i64) -> bool => true\n",
+        "impl const fn tag(value: i64) -> str requires !tag(i64) => \"s\"\n",
+        // Line 4.
+        "const fn use_it() -> bool => tag<i64, bool>(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-16: a call's own test asks the output its written option says:
+/// `window<i64, 1>(1)` asks a `list<i64, 1>`, and the requirement
+/// `window(i64)` asks the default's, so no repeat.
+#[test]
+fn a_call_that_writes_an_option_is_no_repeat_of_the_defaulted_requirement() {
+    let checked = module(concat!(
+        "operator window<T, const size: i64 = 0>(value: T) -> list<T, size>\n",
+        "impl const fn window<T>(value: T) -> list<T, 0> => []\n",
+        "impl const fn window(value: i64) -> list<i64, 1> requires !window(i64) => [0]\n",
+        // Line 4.
+        "const fn use_it() -> list<i64, 1> => window<i64, 1>(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:38 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a call's own test supplies its operands in the operator's
+/// parameter order, as a requirement does: `pair(b: 1, a: "x")` is
+/// the test `pair(str, i64)`, which `!pair(T, U)` comes back to.
+#[test]
+fn a_call_with_out_of_order_named_arguments_is_the_requirement_it_names() {
+    let checked = module(concat!(
+        "operator pair<T, U>(a: T, b: U) -> str\n",
+        "impl const fn pair<T, U>(a: T, b: U) -> str requires !pair(T, U) => \"p\"\n",
+        // Line 3.
+        "const fn use_it() -> str => pair(b: 1, a: \"x\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:29 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings[0].message.contains("`pair`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a call of an operator whose result its place names is the
+/// test the arrowed requirement states: `open_op(1)` asks a `str`, and
+/// `!(open_op(T) -> str)` comes back to it.
+#[test]
+fn an_open_result_call_is_the_arrowed_requirement_it_asks() {
+    let checked = module(concat!(
+        "operator open_op<T, R>(value: T) -> R\n",
+        "impl const fn open_op<T>(value: T) -> str requires !open_op(T) -> str => \"x\"\n",
+        // Line 3.
+        "const fn use_it() -> str => open_op(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:29 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16 and GEN-3: a requirement the condition's reading never came
+/// to is answered without a test of its own: `f("hi")` fails at
+/// `T == i64`, and `first(T)` reports nothing beside the
+/// `requires.unmet`.
+#[test]
+fn a_short_circuited_requirement_is_answered_without_a_cycle() {
+    let checked = module(concat!(
+        "operator first<T>(value: T) -> str\n",
+        "operator second<T>(value: T) -> str\n",
+        "impl const fn first<T>(value: T) -> str requires !second(T) => \"first\"\n",
+        "impl const fn second<T>(value: T) -> str requires !first(T) => \"second\"\n",
+        "const fn f<T>(x: T) -> str requires T == i64 && first(T) => \"f\"\n",
+        // Line 6.
+        "const fn use_it() -> str => f(\"hi\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:29 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a cycling call selected for an instance reports the cycle
+/// once, at the call, naming the requirement it tests: the instance
+/// walk keeps the report the test emitted.
+#[test]
+fn a_cycling_call_in_an_instance_walk_reports_once() {
+    let checked = module(concat!(
+        "operator show<T>(value: T) -> str\n",
+        "impl const fn show<T>(value: T) -> str requires !show(T) => \"show\"\n",
+        "const fn wrapper<U>(x: U) -> str requires U in {i64} => show(x)\n",
+        // Line 4.
+        "const fn use_it() -> str => wrapper(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:57 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings[0].message.contains("`show`"),
+        "{}",
+        checked.report
+    );
+}
+
 /// FMT-5 and GEN-16: `format("{}", v)` converts `v` as the call
 /// `convert<str>(v)` does, and a requirement comes back to itself the
 /// same way from either. With `derived` requiring `convert(Wrap<T>)`,

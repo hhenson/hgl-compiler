@@ -1306,12 +1306,8 @@ impl<'a> Typer<'a> {
         // can come back to it.
         let test_root = self.test_root.replace(symbol.at);
         let cycles_before = self.cycles;
-        let operands: Vec<(SyntaxNode, Type)> = given
-            .iter()
-            .map(|given| (given.node.clone(), given.ty().clone()))
-            .collect();
         let step = self
-            .call_step(operator, &operands, symbol.at)
+            .call_step(operator, &given, &wanted, symbol.at)
             .map(|step| self.requirements_testing.push(step))
             .is_some();
         let (mut selected, untold) = self.admitted(operator, &candidates, &given, &wanted);
@@ -1362,9 +1358,12 @@ impl<'a> Typer<'a> {
                 Settled::Rejected(report) => {
                     if report.code.as_str() == codes::OPERATOR_AMBIGUOUS
                         && report.rule == Some("ERR-15")
+                        || report.code.as_str() == codes::REQUIRES_CYCLE
                     {
+                        // GEN-16: the cycle is the call's rejection,
+                        // and nothing else is said beside it.
                         self.diagnostics.emit(report);
-                        return (self.unselected(given, symbol.form), Type::Unknown);
+                        return (self.unselected(given, symbol.form), symbol.unjudged);
                     }
                     unsettled = report.notes;
                     selected.clear();

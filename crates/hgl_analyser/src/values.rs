@@ -1083,6 +1083,12 @@ struct Typer<'a> {
     /// and its call or requirement reports `requires.cycle`; the count
     /// lets one reading hold several independent checks apart.
     cycles: u32,
+    /// True while a call's requirements are being answered for the
+    /// record ([`requirements::Typer::answers`]). A cycle met again
+    /// there was reported by the test that began the whole test, or
+    /// was never met because the condition never came to it, so
+    /// answering reports nothing of its own (GEN-16).
+    answering: bool,
     /// The operator of core's module each symbol met so far stands for,
     /// by the operator's name; `None` for one the program has not.
     identities: HashMap<&'static str, Option<OperatorRef>>,
@@ -1326,6 +1332,7 @@ impl<'a> Typer<'a> {
             requirements_testing: Vec::new(),
             test_root: None,
             cycles: 0,
+            answering: false,
             identities: HashMap::new(),
             candidates: HashMap::new(),
             test_candidates: declaration

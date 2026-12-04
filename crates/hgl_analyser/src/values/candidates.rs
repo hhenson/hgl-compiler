@@ -3196,12 +3196,8 @@ impl<'a> Typer<'a> {
         // tests underway, so a requirement can come back to it.
         let test_root = self.test_root.replace(selecting.name);
         let cycles_before = self.cycles;
-        let operands: Vec<(SyntaxNode, Type)> = given
-            .iter()
-            .map(|given| (given.node.clone(), given.ty().clone()))
-            .collect();
         let step = self
-            .call_step(operator, &operands, selecting.name)
+            .call_step(operator, &given, &wanted, selecting.name)
             .map(|step| self.requirements_testing.push(step))
             .is_some();
         let (mut selected, untold) = self.admitted(operator, &candidates, &given, &wanted);
@@ -3211,16 +3207,22 @@ impl<'a> Typer<'a> {
         self.test_root = test_root;
         // GEN-16: a cycle found under this call's test is its rejection
         // (`requires.cycle` at the call): the call is not judged
-        // further, and no candidate is said to be missing. The report is
-        // returned, not emitted here, so the trial's caller keeps it
-        // through its rollback.
+        // further, and no candidate is said to be missing. The report
+        // the test emitted at the call is taken out and returned, so
+        // the trial's caller reports it after its rollback, and a
+        // caller with no rollback reports it once.
         if self.cycles > cycles_before {
-            return AtInstance::Rejected(super::requirements::cycle(
-                self.program,
-                operator,
-                selecting.name,
-                None,
-            ));
+            let emitted = self.diagnostics.as_slice().iter().position(|earlier| {
+                earlier.code == hgl_diagnostics::Code::Catalogued(crate::codes::REQUIRES_CYCLE)
+                    && earlier.primary.file == selecting.name.file
+                    && earlier.primary.span.start == selecting.name.span.start
+            });
+            let report = emitted
+                .map(|position| self.diagnostics.remove(position))
+                .unwrap_or_else(|| {
+                    super::requirements::cycle(self.program, operator, selecting.name, None)
+                });
+            return AtInstance::Rejected(report);
         }
         if untold || self.rereads == 0 && given.iter().any(|given| given.by_place) {
             // GEN-13: a requirement tested past [`REQUIRING`] is why.

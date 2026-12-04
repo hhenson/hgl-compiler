@@ -75,7 +75,7 @@ pub(super) struct ReflectedCall {
 }
 
 /// How the output request uses the inferred public bindings.
-enum OutputInputs {
+pub(super) enum OutputInputs {
     Inferred,
     Value(Vec<Option<Argument>>),
     DeclarationWitness,
@@ -190,7 +190,7 @@ impl<'a> Typer<'a> {
         request.unfit.is_none().then_some(request.generics)
     }
 
-    fn request_output(
+    pub(super) fn request_output(
         &self,
         operator: OperatorRef,
         public: &Signature,
@@ -239,6 +239,7 @@ impl<'a> Typer<'a> {
                 defaulted.push((index, default));
             }
         }
+
         // A generic nothing has said anything of is left open: a type
         // as one not known, and a value as a constant not evaluated,
         // which agrees with any. So a `list<list<f64, cols>, rows>` with
@@ -828,12 +829,8 @@ impl<'a> Typer<'a> {
         let at = Location::new(self.file, name.span());
         let test_root = self.test_root.replace(at);
         let cycles_before = self.cycles;
-        let operands: Vec<(SyntaxNode, Type)> = given
-            .iter()
-            .map(|given| (given.node.clone(), given.ty().clone()))
-            .collect();
         let step = self
-            .call_step(operator, &operands, at)
+            .call_step(operator, &given, &wanted, at)
             .map(|step| self.requirements_testing.push(step))
             .is_some();
         let ((mut selected, untold), function_errors) = self.admitted_with_function_errors(

@@ -320,6 +320,14 @@ impl Diagnostics {
         self.items.truncate(len);
     }
 
+    /// Removes and returns the diagnostic at `index`, shifting every
+    /// one after it left. A stage that reports a diagnostic itself,
+    /// and hands its report to a caller that re-reports it after a
+    /// rollback, takes the reported one out this way.
+    pub fn remove(&mut self, index: usize) -> Diagnostic {
+        self.items.remove(index)
+    }
+
     /// The diagnostics in the order they were reported.
     pub fn as_slice(&self) -> &[Diagnostic] {
         &self.items
