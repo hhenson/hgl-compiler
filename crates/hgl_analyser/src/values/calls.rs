@@ -1772,6 +1772,8 @@ impl<'a> Typer<'a> {
             mut found,
             unknown,
             defaulted,
+            defaultable,
+            mut fallback,
             contextual,
             missing_pack_context,
             type_packs: reflected,
@@ -1858,7 +1860,19 @@ impl<'a> Typer<'a> {
                     .and_then(|argument| typer.law_value(law, &argument.value))
             },
         );
-        self.generic_values(name, callee, generics, (&values, &defaulted), &mut found);
+        self.generic_values(name, callee, generics, (&values, &[]), &mut found);
+        self.generic_value_equalities(callee, generics, &mut found, &mut fallback);
+        let unresolved_defaults: Vec<usize> = defaultable
+            .into_iter()
+            .filter(|&index| fallback[index])
+            .collect();
+        self.generic_values(
+            name,
+            callee,
+            generics,
+            (&[], &unresolved_defaults),
+            &mut found,
+        );
 
         if !faulty && self.diagnostics.len() == reported && !unknown {
             let resolved_map: Vec<(Location, &Argument)> = generics

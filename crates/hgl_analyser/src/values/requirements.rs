@@ -230,6 +230,97 @@ impl<'a> Typer<'a> {
         bound
     }
 
+    /// Bind generic value arguments from the callee's positive conjunctive
+    /// equalities, revisiting them until no more can be resolved. A fallback
+    /// default is known data, but values derived from fallbacks remain
+    /// replaceable by a binding from non-default data.
+    pub(super) fn generic_value_equalities(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        found: &mut [Option<Argument>],
+        fallback: &mut [bool],
+    ) {
+        let Some(condition) = child(&declaration.syntax, SyntaxKind::RequiresClause)
+            .and_then(|clause| clause.children().next())
+        else {
+            return;
+        };
+        let mut conjuncts = Vec::new();
+        super::quantifiers::positive(&condition, &mut conjuncts);
+        let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
+        for _ in 0..=generics.len() {
+            let before = (found.to_vec(), fallback.to_vec());
+            for relation in &conjuncts {
+                if !has_token(relation, SyntaxKind::EqEq) {
+                    continue;
+                }
+                let operands: Vec<_> = relation.children().collect();
+                let [left, right] = operands.as_slice() else {
+                    continue;
+                };
+                let parameter = |operand: &SyntaxNode| {
+                    (operand.kind() == SyntaxKind::NamedType)
+                        .then(|| operand.text().to_string().trim().to_string())
+                        .and_then(|name| {
+                            generics.iter().enumerate().find(|(_, generic)| {
+                                generic.name == name
+                                    && matches!(generic.kind, GenericKind::Value(_))
+                            })
+                        })
+                };
+                let available = |index: usize| found[index].is_none() || fallback[index];
+                let (index, constant, source) = match (parameter(left), parameter(right)) {
+                    (Some((index, _)), None) if available(index) => (index, right, None),
+                    (None, Some((index, _))) if available(index) => (index, left, None),
+                    (Some((left_index, _)), Some((right_index, _))) => {
+                        match (
+                            available(left_index),
+                            available(right_index),
+                            found[left_index].is_some(),
+                            found[right_index].is_some(),
+                        ) {
+                            (true, false, _, true) => (left_index, right, Some(right_index)),
+                            (false, true, true, _) => (right_index, left, Some(left_index)),
+                            (true, true, false, true) => (left_index, right, Some(right_index)),
+                            (true, true, true, false) => (right_index, left, Some(left_index)),
+                            _ => continue,
+                        }
+                    }
+                    _ => continue,
+                };
+                let GenericKind::Value(ty) = &generics[index].kind else {
+                    continue;
+                };
+                let resolved: Vec<Argument> = found
+                    .iter()
+                    .map(|argument| argument.clone().unwrap_or(Argument::Type(Type::Unknown)))
+                    .collect();
+                let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
+                let expected = substitute_within(ty, &map);
+                let Ok(value) = self.read_instance_default(
+                    declaration.at.file,
+                    constant,
+                    &expected,
+                    (generics, &resolved),
+                ) else {
+                    continue;
+                };
+                if !crate::constant::worked_out(&value) || value.names_one_of(&own) {
+                    continue;
+                }
+                found[index] = Some(Argument::Constant(Constant {
+                    text: constant.text().to_string().trim().to_string(),
+                    value,
+                }));
+                fallback[index] = source.is_some_and(|source| fallback[source]);
+            }
+            if found == before.0 && fallback == before.1 {
+                break;
+            }
+        }
+    }
+
     /// SOURCE-2 and GEN-7: the known type bound on a yield time's
     /// parameter, where its declaration states a finite set of types.
     pub(super) fn yield_time_types(&self, parameter: Location) -> Option<Vec<Type>> {
@@ -242,6 +333,31 @@ impl<'a> Typer<'a> {
             .map(|generic| generic.at)
             .collect();
         self.type_bound(&condition, parameter, &own)
+    }
+
+    /// GEN-3 and GEN-7: the one concrete type a positive requirement allows
+    /// for a generic parameter of this declaration.
+    pub(super) fn singleton_type_bound(&self, ty: &Type) -> Option<Type> {
+        let Type::Parameter { at, .. } = ty else {
+            return None;
+        };
+        let own: Vec<Location> = self
+            .signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .collect();
+        if !own.contains(at) {
+            return None;
+        }
+        let condition = child(&self.declaration.syntax, SyntaxKind::RequiresClause)?
+            .children()
+            .next()?;
+        let bound = self.type_bound(&condition, *at, &own)?;
+        let [only] = bound.as_slice() else {
+            return None;
+        };
+        Some(only.clone())
     }
 
     /// A positive bound on `parameter` in `condition`. A conjunction
