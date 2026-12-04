@@ -556,6 +556,20 @@ fn a_symbol_rejects_an_unresolved_bare_result_in_a_nullable_place() {
     );
 }
 
+/// GEN-2, GEN-5, FN-17: a call of a callback parameter whose result is a
+/// generic is no nested operator call; it stays as an operator's argument.
+#[test]
+fn a_callback_call_is_not_read_as_a_nested_operator_result() {
+    let checked = module(concat!(
+        "const fn shown<R, ...Ps, ...As>(\n",
+        "    f: const fn(...{Ps}) -> R, args: ...{As for f},\n",
+        ") -> str => format(\"{}\", f(...args))\n",
+        "const fn plain(x: i64) -> i64 => x\n",
+        "const fn uses() -> str => shown(plain, 1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-2 and GEN-5: a call's result is read from the type its place
 /// expects before its arguments; a fixed input of a candidate is such a
 /// place for a nested call.

@@ -1916,6 +1916,30 @@ impl<'a> Typer<'a> {
         self.give_in(key, node, None)
     }
 
+    /// True when `node` is a call named for an operator, not for a
+    /// callback parameter or a function, whose result is its own to
+    /// resolve.
+    fn calls_operator(&self, node: &SyntaxNode) -> bool {
+        let node = ungrouped(node.clone());
+        if node.kind() != SyntaxKind::CallExpr {
+            return false;
+        }
+        let Some(callee) = node.children().next() else {
+            return false;
+        };
+        if callee.kind() != SyntaxKind::NameExpr || self.local_of(&callee).is_some() {
+            return false;
+        }
+        name_token(&callee)
+            .and_then(|name| self.declarations(&name))
+            .is_some_and(|(module, declarations)| {
+                declarations.iter().all(|&index| {
+                    self.program.modules[module].declarations[index].kind
+                        == DeclarationKind::Operator
+                })
+            })
+    }
+
     fn give_in(&mut self, key: Key, node: SyntaxNode, schema: Option<&Type>) -> Given {
         let mut by_place = typed_by_place(&node);
         let mark = self.mark();
@@ -1931,6 +1955,7 @@ impl<'a> Typer<'a> {
             && self.diagnostics.len() == mark.diagnostics
             && matches!(value.ty, Type::Unknown)
             && matches!(value.kind, ExprKind::Call { .. })
+            && self.calls_operator(&node)
         {
             by_place = true;
         }
