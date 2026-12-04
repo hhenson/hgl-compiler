@@ -440,6 +440,16 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
             // Omitted zero-minimum trailing pack stays open; written pack materializes.
             "const fn omitted_pack<T, ...Ts>(value: tuple<Ts>) -> i64 => 0\n",
             "const fn written_pack<T, ...Ts>(value: tuple<Ts>) -> i64 => 0\n",
+            // Inherited-parent struct parameter widening (GEN-5, TYPE-3) in parameter
+            // direction only (not reversed in result direction), and `any` candidate result.
+            "abstract struct Base { x: i64 }\n",
+            "struct Child : Base { y: i64 }\n",
+            "operator pick_base<T>(value: T, other: T) -> i64\n",
+            "impl const fn pick_base<U>(value: Base, other: U) -> i64 => 0\n",
+            "operator pick_child_only<T>(value: T, other: T) -> i64\n",
+            "impl const fn pick_child_only<U>(value: Child, other: U) -> i64 => 0\n",
+            "operator pick_any_result<R>(value: R) -> R\n",
+            "impl const fn pick_any_result<T>(value: T) -> any => 1\n",
             "instantiate choose_member<i64>\n",
             "instantiate inspect_any<i64>\n",
             "instantiate direct_any<any>\n",
@@ -450,6 +460,9 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
             "instantiate list_result<i64, list<i64, 2>>, list_result<str, list<str>>\n",
             "instantiate omitted_pack<i64>\n",
             "instantiate written_pack<i64, str, bool>\n",
+            "instantiate pick_base<Child>\n",
+            "instantiate pick_child_only<Base>\n",
+            "instantiate pick_any_result<i64>\n",
         ),
     )]);
     let module_index = program.module_index("m").unwrap();
@@ -487,4 +500,10 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
     // Omitted trailing zero-minimum pack stays open; explicit pack materializes.
     assert!(suffixes("omitted_pack", false).is_empty());
     assert_eq!(suffixes("written_pack", false).len(), 1);
+
+    // Inherited-parent struct parameter widening admits `Child` at `Base` (not `Base` at `Child`),
+    // and a candidate returning `any` matches `pick_any_result<i64>` just like an ordinary call.
+    assert_eq!(suffixes("pick_base", true), ["m__Child"]);
+    assert!(suffixes("pick_child_only", true).is_empty());
+    assert_eq!(suffixes("pick_any_result", true), ["i64"]);
 }

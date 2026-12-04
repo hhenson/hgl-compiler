@@ -544,7 +544,8 @@ fn bind_candidate_generics(
     let cand_map: Vec<(Location, &Argument)> = own.iter().copied().zip(&cand_generics).collect();
     for &(pub_index, cand_index) in &pairs {
         let cand_ty = substitute_within(&cand_sig.parameters[cand_index].ty, &cand_map);
-        if !matches_requested_parameter(&cand_ty, &requested_params[pub_index], open_public) {
+        if !matches_requested_parameter(typer, &cand_ty, &requested_params[pub_index], open_public)
+        {
             return None;
         }
     }
@@ -609,26 +610,37 @@ fn is_open_public_param(ty: &Type, open_public: &[Location]) -> bool {
     matches!(ty, Type::Parameter { at, .. } if open_public.contains(at))
 }
 
+fn mentions_open_type(ty: &Type, open: &[Location]) -> bool {
+    !open.is_empty()
+        && ty.any_part(
+            &|part| matches!(part, Type::Parameter { at, .. } if open.contains(at)),
+            &|constant| constant.value.names_one_of(open),
+        )
+}
+
 fn mentions_any(argument: &Argument, open: &[Location]) -> bool {
     if open.is_empty() {
         return false;
     }
     match argument {
-        Argument::Type(ty) => ty.any_part(
-            &|part| matches!(part, Type::Parameter { at, .. } if open.contains(at)),
-            &|constant| constant.value.names_one_of(open),
-        ),
+        Argument::Type(ty) => mentions_open_type(ty, open),
         Argument::Constant(constant) => constant.value.names_one_of(open),
         Argument::NoResult => false,
     }
 }
 
 /// True when a concrete candidate parameter type `cand_ty` admits an operand
-/// of the operator's requested parameter type `req_ty` (TYPE-10, TYPE-14,
-/// GEN-6): admits top-level fixed-size lists for unsized `list<T>`, nullable
+/// of the operator's requested parameter type `req_ty` (TYPE-3, TYPE-10,
+/// TYPE-14, GEN-5, GEN-6): admits top-level fixed-size lists for unsized
+/// `list<T>`, inherited-parent struct widening (`Child` at `Base`), nullable
 /// parameter widening (`T` at `T?`), GEN-6 required-for-nullable candidates
 /// (`T` for public `T?`), and `any` parameters.
-fn matches_requested_parameter(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) -> bool {
+fn matches_requested_parameter(
+    typer: &Typer<'_>,
+    cand_ty: &Type,
+    req_ty: &Type,
+    open_public: &[Location],
+) -> bool {
     if is_open_public_param(req_ty, open_public) || *req_ty == Type::Scalar(Scalar::Any) {
         return true;
     }
@@ -640,15 +652,15 @@ fn matches_requested_parameter(cand_ty: &Type, req_ty: &Type, open_public: &[Loc
     if let Type::Nullable(cand_inner) = cand_ty {
         return match req_ty {
             Type::Nullable(req_inner) => {
-                matches_requested_parameter(cand_inner, req_inner, open_public)
+                matches_requested_parameter(typer, cand_inner, req_inner, open_public)
             }
-            other => matches_requested_parameter(cand_inner, other, open_public),
+            other => matches_requested_parameter(typer, cand_inner, other, open_public),
         };
     }
     // GEN-6: a required candidate parameter `T` may implement a nullable
     // public operator parameter `T?`.
     if let Type::Nullable(req_inner) = req_ty {
-        return matches_requested_parameter(cand_ty, req_inner, open_public);
+        return matches_requested_parameter(typer, cand_ty, req_inner, open_public);
     }
     // TYPE-10 (`fixed_list_for_unsized`): an unsized candidate parameter
     // `list<T>` admits a fixed-size `list<T, N>` when element types match
@@ -667,16 +679,28 @@ fn matches_requested_parameter(cand_ty: &Type, req_ty: &Type, open_public: &[Loc
     {
         return types_match_exact(c_elem, r_elem, open_public);
     }
+    // TYPE-3, GEN-5: a concrete struct operand fits an inherited abstract
+    // parent parameter, matching `Typer::admits` / `Typer::inherits`.
+    if matches!(cand_ty, Type::Named { .. })
+        && matches!(req_ty, Type::Named { .. })
+        && !mentions_open_type(req_ty, open_public)
+        && typer.inherits(req_ty, cand_ty)
+    {
+        return true;
+    }
     types_match_exact(cand_ty, req_ty, open_public)
 }
 
 /// True when a concrete candidate result type `cand_ty` fits the operator's
-/// requested result type `req_ty` (GEN-6, TYPE-10, TYPE-14): admits a
-/// candidate returning `T` for requested `T?` or `result<T, E>` and a
+/// requested result type `req_ty` (GEN-6, TYPE-8, TYPE-10, TYPE-14): admits a
+/// candidate returning `any`, `T` for requested `T?` or `result<T, E>`, and a
 /// fixed-size `list<T, N>` for requested unsized `list<T>`, without admitting
 /// the reverse directions.
 fn matches_requested_result(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) -> bool {
     if is_open_public_param(req_ty, open_public) || *req_ty == Type::Scalar(Scalar::Any) {
+        return true;
+    }
+    if *cand_ty == Type::Scalar(Scalar::Any) {
         return true;
     }
     // GEN-6, TYPE-14: a candidate returning `T` (or `T?`) fits requested `T?`,
