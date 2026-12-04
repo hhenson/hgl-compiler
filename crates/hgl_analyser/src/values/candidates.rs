@@ -2255,7 +2255,7 @@ impl<'a> Typer<'a> {
                 .and_then(|(_, held, _)| held)
             {
                 Some(true) => Admits::Yes,
-                Some(false) if option_guard => Admits::Guarded,
+                Some(false) if option_guard || quantified => Admits::Guarded,
                 Some(false) => Admits::No,
                 None => Admits::Unknown,
             };
@@ -2311,7 +2311,7 @@ impl<'a> Typer<'a> {
         };
         match holds(&condition, &condition_of) {
             Some(true) => Admits::Yes,
-            Some(false) if option_guard => Admits::Guarded,
+            Some(false) if option_guard || quantified => Admits::Guarded,
             Some(false) => Admits::No,
             None => Admits::Unknown,
         }
@@ -4107,8 +4107,8 @@ enum Admits {
     /// A type or named-operator condition does not hold. It does not
     /// settle literal precision (EXPR-5, GEN-5).
     No,
-    /// A generic value option's condition does not hold. The parameter
-    /// types still settle literal precision before the option is judged.
+    /// A generic value option's or settled quantified reading's condition
+    /// does not hold. Its types still settle literal precision.
     Guarded,
     /// It does not take the call's arguments or give the result asked
     /// for: the types do not fit, or the call names an option it does
