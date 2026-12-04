@@ -79,7 +79,9 @@ transpiler: partial
 - Wires a helper's temporal inputs and binds ordinary arguments and omitted defaults as
   configuration. Includes the value-function eval path.
 - Ordinary positional packs, statement defaults and constant set or dictionary inputs work on supported schemas.
-- Left: C++ declines a lifted call that omits a nullable parameter when the default calls a value function returning a result or a nullable value (#1003).
+- An omitted `T?` whose default may fail, a result read as its `T?` or an ordinary
+  nullable-returning value function, is evaluated where the graph is built and held as the
+  `std::optional` it gives (EXPR-14, ERR-6).
 
 ## FN-7
 
@@ -154,7 +156,7 @@ transpiler: partial
 
 - Uses default or null when a lifted input is invalid and gates required inputs. Wires
   an omitted optional input with no publication.
-- Left: A growing list used for constant wiring (#818) and an omitted nullable parameter with a fallible default (#1003) remain unsupported.
+- Left: A growing list used for constant wiring (#818) remains unsupported.
 
 ## FN-12
 
@@ -167,7 +169,7 @@ transpiler: partial
 
 - Lifts whole list, dictionary, struct, tuple and window reads using the input's
   eligibility for a whole read.
-- A partially valid tuple waits for the missing position even with a declared default. Nested fixed lists can be supplied whole. The omitted nullable default case is tracked under FN-6 (#1003).
+- A partially valid tuple waits for the missing position even with a declared default. Nested fixed lists can be supplied whole.
 
 ## FN-13
 

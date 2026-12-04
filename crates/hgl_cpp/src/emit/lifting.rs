@@ -537,8 +537,11 @@ impl Emitter<'_> {
         // in the order of the parameters (EXPR-2), as an `hgraph::Scalar`.
         // One written `T?` with no default is given null (UNIT-8), which the
         // call of the function in the node writes itself; so is a default
-        // of a `T?` that cannot fail, which is the same value wherever it
-        // is evaluated: hgraph holds no `std::optional` as configuration.
+        // of a `T?` that cannot fail, a null, which is the same value
+        // wherever it is evaluated. One that may fail is evaluated where
+        // the graph is built too (EXPR-14) and held as the nullable it
+        // gives, an `hgraph::Scalar` of the `std::optional`
+        // (`configuration`), which the call in the node reads.
         let mut omitted_failing = 0;
         for (index, parameter) in signature.parameters.iter().enumerate() {
             if matches!(parameter.ty, Type::Function(_))
@@ -553,13 +556,9 @@ impl Emitter<'_> {
             let declared = original_parameter(index);
             let (configured, ty) = match left_out(program, callee, declared, parameter) {
                 Some(LeftOut::Null) => continue,
-                Some(LeftOut::Default(default)) if matches!(default.ty, Type::Nullable(_)) => {
-                    if may_fail(&default) {
-                        return self.missing(
-                            default.at,
-                            "a lifted call that leaves out a `T?` whose default may fail",
-                        );
-                    }
+                Some(LeftOut::Default(default))
+                    if matches!(default.ty, Type::Nullable(_)) && !may_fail(&default) =>
+                {
                     continue;
                 }
                 Some(LeftOut::Default(default)) => {
