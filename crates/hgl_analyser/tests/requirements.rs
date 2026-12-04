@@ -4053,3 +4053,87 @@ fn an_unsatisfied_named_requirement_is_reported_at_the_call() {
         checked.report
     );
 }
+
+/// GEN-16 and ERR-15: a requirement's result arrow is taken as written.
+/// A candidate that gives a `result<R, error>` or an `R?` does not
+/// answer an arrow of `R`, and one that gives a `result<R, error>` does
+/// not answer an arrow of `R?` either: a required call cannot
+/// materialize the read (hgl_spec#306, option a). The call that makes
+/// the instance rejects (`requires.unmet`), at the call. Asking for the
+/// result whole, the TYPE-14 widening, and the ordinary direct-call
+/// read still hold.
+#[test]
+fn a_requirement_s_result_arrow_is_taken_as_written() {
+    let checked = module(concat!(
+        "operator parse<R, T>(value: T) -> R\n",
+        "impl const fn parse(value: str) -> result<i64, error> => convert<i64>(value)\n",
+        "operator find<R, T>(value: T) -> R\n",
+        "impl const fn find(value: str) -> i64? => null\n",
+        "operator sure<R, T>(value: T) -> R\n",
+        "impl const fn sure(value: str) -> i64 => 7\n",
+        "const fn via_parse<T>(x: T) -> i64 requires parse(T) -> i64 => parse<i64>(x)\n",
+        "const fn via_find<T>(x: T) -> i64 requires find(T) -> i64 => find<i64>(x)\n",
+        "const fn via_nullable<T>(x: T) -> i64? requires parse(T) -> i64? => parse<i64?>(x)\n",
+        "const fn via_whole<T>(x: T) -> result<i64, error>\n",
+        "    requires parse(T) -> result<i64, error> => parse<result<i64, error>>(x)\n",
+        "const fn via_widen<T>(x: T) -> i64? requires sure(T) -> i64? => sure<i64?>(x)\n",
+        "const fn direct(x: str) -> i64 => parse<i64>(x)\n",
+        "const fn calls() {\n",
+        "    let a = via_parse(\"7\")\n",
+        "    let b = via_find(\"x\")\n",
+        "    let c = via_nullable(\"7\")\n",
+        "    let d = via_whole(\"7\")\n",
+        "    let e = via_widen(\"7\")\n",
+        "    let f = direct(\"7\")\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "constraint/requires.unmet",
+            "constraint/requires.unmet",
+            "constraint/requires.unmet",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        answers(&checked, "calls"),
+        ["unread", "unread", "unread", "parse(str)", "sure(str)", ""],
+        "{}",
+        checked.report
+    );
+    // The ordinary direct call reads the candidate's result (ERR-15):
+    // the same candidate is selected in `direct` as the whole-result
+    // instance of `via_whole` takes.
+    let source = selected_sources(&checked, "direct");
+    assert_eq!(source.len(), 1, "{}", checked.report);
+    assert!(
+        source[0].contains("result<i64, error> => convert<i64>(value)"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-5 and GEN-16: a candidate that guarantees its value under an
+/// operator that declares `result<T, error>` still answers a
+/// requirement that asks for the complete result, and the instance
+/// delivers it whole.
+#[test]
+fn a_guaranteed_candidate_still_answers_a_complete_result_requirement() {
+    let checked = module(concat!(
+        "operator deliver<T>(value: T) -> result<T, error>\n",
+        "impl const fn deliver(value: i64) -> i64 => value\n",
+        "const fn via_deliver<T>(x: T) -> result<i64, error>\n",
+        "    requires deliver(T) -> result<i64, error> => deliver(x)\n",
+        "const fn calls() {\n",
+        "    let d = via_deliver(7)\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(answers(&checked, "calls"), ["deliver(i64)"]);
+}
