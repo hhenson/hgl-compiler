@@ -280,7 +280,7 @@ What the pass decides beyond finding a name:
 | Subject | Rule | What is done |
 | --- | --- | --- |
 | A local used before its statement | UNIT-6 | Rejected. A module declaration may be used before it is written |
-| A default | UNIT-7 | Reads no parameter of its declaration and no field of its struct |
+| A default | UNIT-7 | Reads no parameter of its declaration and no field of its struct, written by it or inherited from a parent |
 | An anonymous function | FN-14 | Uses parameters, generic parameters, `let` locals and iteration bindings of what is around it; a `var`, `state`, `cache` or injected capability is rejected |
 | A test helper used outside the tests | TST-2 | Rejected. A test and a helper see the helpers |
 | `alias::name` | UNIT-2 | The alias is one of its file; the name a public declaration of that module |
