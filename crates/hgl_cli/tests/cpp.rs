@@ -31,6 +31,8 @@ mod nullable_dict;
 mod nullable_equality;
 #[path = "cpp/rebind_place.rs"]
 mod rebind_place;
+#[path = "cpp/recursive_nullable.rs"]
+mod recursive_nullable;
 #[path = "cpp/result_only.rs"]
 mod result_only;
 #[path = "cpp/string_append.rs"]
@@ -467,6 +469,42 @@ fn emit_writes_a_unit_a_header_and_an_entry() {
     );
 }
 
+/// TYPE-6: a nullable recursive field with a null default is written
+/// through `hgl emit`: the module's types header holds the field's
+/// payload indirectly (`hglrt::recursive`), and nothing is reported.
+#[test]
+fn emit_writes_a_nullable_recursive_struct_indirectly() {
+    let root = scratch("recursive-emit");
+    let source = write(
+        &root,
+        "src/recursive.hgl",
+        concat!(
+            "module demo.recursive\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn has_end() -> bool => Link().tail == null\n",
+            "test native_case { assert has_end() }\n",
+        ),
+    );
+    let out = root.join("out");
+    let output = hgl_in(
+        &["emit", &source, "--target", "cpp", "--out", &argument(&out)],
+        &[],
+        &[],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        format!("wrote 7 files for cpp to {}\n", argument(&out))
+    );
+    let types = text(&std::fs::read(out.join("modules/type-demo-recursive.h")).unwrap());
+    assert!(
+        types.contains("::hglrt::recursive<::hgl::demo::recursive::m_::Link>"),
+        "{types}"
+    );
+    // TYPE-6: a struct that holds itself has no delta of its own.
+    assert!(!types.contains("(TYPE-16)"), "{types}");
+}
+
 /// `hgl run --target cpp` says what an application needs that the
 /// target does not write, and runs nothing: here a handler selecting on
 /// its own window result (TIME-7).
@@ -742,6 +780,62 @@ fn windows_of_enums_and_structs_run_on_the_sdk() {
          passed   executable  audit.window_struct::delta_case\n\
          rejection cases: 0 passed, 0 failed\n\
          executable cases: 6 passed, 0 failed, 0 not run\n"
+    );
+}
+
+/// TYPE-14, TYPE-15: a nullable of an ordinary struct is one endpoint,
+/// hgraph's `TS<Optional<Quote>>`, that replays and records a present
+/// value, then a published null, then a present value again (#965).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_nullable_struct_replays_and_records_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("nullable_struct");
+    let file = write(
+        &root,
+        "src/audit/nullable_struct.hgl",
+        concat!(
+            "module audit.nullable_struct\n",
+            "struct Quote { amount: i64 }\n",
+            "fn hold(value: Quote?) -> Quote? => value\n",
+            "test native_case { assert eval hold(value: [Quote(amount: 4), null]) == [Quote(amount: 4), null] }\n",
+            "test null_first { assert eval hold(value: [null, Quote(amount: 4), Quote(amount: 6)]) == [null, Quote(amount: 4), Quote(amount: 6)] }\n",
+            "fn present(value: Quote?) -> bool { when { return value != null } }\n",
+            "test null_test { assert eval present(value: [Quote(amount: 4), null, Quote(amount: 1)]) == [true, false, true] }\n",
+            "fn amount(value: Quote?) -> i64 { when value != null { return value.amount } }\n",
+            "test payload { assert eval amount(value: [Quote(amount: 4), null, Quote(amount: 1)]) == [4, _, 1] }\n",
+            "fn changed(value: i64) -> Quote? { when { return delta<Quote>(amount: value) } }\n",
+            "test delta_return { assert eval changed(value: [4, 6]) == [Quote(amount: 4), Quote(amount: 6)] }\n",
+            "fn mixed() -> Quote? {\n",
+            "    yield 0s: Quote(amount: 1)\n",
+            "    yield 1s: delta<Quote>(amount: 2)\n",
+            "}\n",
+            "test yield_mixed { assert eval mixed() == [0s: Quote(amount: 1), 1s: Quote(amount: 2)] }\n",
+            "fn only() -> Quote? { yield 0s: delta<Quote>(amount: 3) }\n",
+            "test yield_delta { assert eval only() == [0s: Quote(amount: 3)] }\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.nullable_struct::native_case\n\
+         passed   executable  audit.nullable_struct::null_first\n\
+         passed   executable  audit.nullable_struct::null_test\n\
+         passed   executable  audit.nullable_struct::payload\n\
+         passed   executable  audit.nullable_struct::delta_return\n\
+         passed   executable  audit.nullable_struct::yield_mixed\n\
+         passed   executable  audit.nullable_struct::yield_delta\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 7 passed, 0 failed, 0 not run\n"
     );
 }
 

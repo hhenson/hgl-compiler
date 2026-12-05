@@ -152,8 +152,10 @@ T require_result(result<T> held, std::source_location where = std::source_locati
 
 /// Take the nullable form of a result with a non-nullable success type
 /// (ERR-15). An already nullable success takes the result's value form.
+/// The form is `nullable_of<T>`: an optional, or the `recursive<T>` of a
+/// struct that holds itself (TYPE-6), which the compiler names.
 template <class T>
-std::optional<T> result_or_null(result<T> held) {
+typename nullable_of<T>::type result_or_null(result<T> held) {
     if (!held) {
         return std::nullopt;
     }
@@ -175,6 +177,26 @@ T require_non_null(std::optional<T> held,
 template <class T>
 T propagate_non_null(std::optional<T> held) {
     if (!held) {
+        throw return_error<error>{make_error("a null value was read", std::string{codes::null_read})};
+    }
+    return *std::move(held);
+}
+
+/// [`require_non_null`], of a recursive nullable (TYPE-6), which the
+/// compiler writes as `recursive<T>` and not as an optional.
+template <class T>
+T require_non_null(recursive<T> held,
+                   std::source_location where = std::source_location::current()) {
+    if (!held.has_value()) {
+        fail(codes::null_read, "a null value was read", where);
+    }
+    return *std::move(held);
+}
+
+/// [`propagate_non_null`], of a recursive nullable (TYPE-6).
+template <class T>
+T propagate_non_null(recursive<T> held) {
+    if (!held.has_value()) {
         throw return_error<error>{make_error("a null value was read", std::string{codes::null_read})};
     }
     return *std::move(held);

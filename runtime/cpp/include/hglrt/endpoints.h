@@ -139,6 +139,16 @@ template <class T>
 struct endpoint_read<hgraph::TS<hgraph::Optional<T>>> {
     using delta_type = delta_t<std::optional<T>>;
 
+    /// The value the endpoint holds: the optional of its payload.
+    template <class E>
+    static std::optional<T> value(const E& endpoint) {
+        const hgraph::OptionalView held = endpoint.value().as_optional();
+        if (!held.has_value()) {
+            return std::nullopt;
+        }
+        return held.value().template checked_as<T>();
+    }
+
     template <class E>
     static delta_type delta(const E& endpoint) {
         const hgraph::OptionalView held = endpoint.value().as_optional();
@@ -216,8 +226,7 @@ struct whole<hgraph::TS<hgraph::Optional<T>>> {
         if (!endpoint.valid()) {
             return std::nullopt;
         }
-        // Its delta (`nullable_delta`) holds the value it holds.
-        return endpoint_read<hgraph::TS<hgraph::Optional<T>>>::delta(endpoint).value;
+        return endpoint_read<hgraph::TS<hgraph::Optional<T>>>::value(endpoint);
     }
 };
 

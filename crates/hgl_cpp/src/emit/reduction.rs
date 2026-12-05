@@ -181,6 +181,9 @@ impl Emitter<'_> {
             let input = match port {
                 // TYPE-14: a held seed also uses the selected accumulator's nullable schema.
                 Some((_, port)) if widened_from(&argument.value.ty, expected).is_some() => {
+                    if self.struct_widening(&argument.value.ty, expected, argument.value.at) {
+                        return "0".to_string();
+                    }
                     format!("({port}).as<{accumulator_schema}>()")
                 }
                 Some((_, port)) => port.clone(),

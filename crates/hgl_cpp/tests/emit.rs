@@ -2029,6 +2029,51 @@ fn nested_forms_not_written_yet_are_reported() {
     );
 }
 
+/// TYPE-14, TYPE-15: a nullable of a struct whose fields are scalars or
+/// enums is held whole, hgraph's `TS<Optional<Quote>>`, a published null
+/// among its publications (#965). One whose struct holds an optional, a
+/// struct or a list field is reported.
+#[test]
+fn a_nullable_struct_is_held_whole_and_one_with_a_compound_field_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Quote {\n",
+            "    amount: i64\n",
+            "}\n",
+            "struct Tagged {\n",
+            "    amount: i64\n",
+            "    tag: i64?\n",
+            "}\n",
+            "fn hold(value: Quote?) -> Quote? => value\n",
+            "fn held(value: Tagged?) -> Tagged? => value\n",
+            "fn make(value: i64) -> Quote {\n",
+            "    when { return Quote(amount: value) }\n",
+            "}\n",
+            "fn widen(value: i64) -> Quote? => hold(make(value))\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:10:9 the cpp target does not write a temporal value of `Tagged?` yet",
+            "m.hgl:14:40 the cpp target does not write a connection of `Quote` where `Quote?` is expected yet",
+        ],
+    );
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hgraph::TS<::hgraph::Optional<::hgl::m::m_::Quote>>"),
+        "{unit}"
+    );
+}
+
 /// TYPE-14: a dictionary's value that is a nullable of a scalar or an
 /// enum is its own form (`nullables`), hgraph's `TS<Optional<T>>` in the
 /// dictionary's `TSD`, as a list's nullable member's is: the dictionary
@@ -4005,6 +4050,139 @@ fn composite_forms_not_written_yet_are_reported() {
         ]
     );
     assert_eq!(emitted.blocked("noded").as_deref(), Some(holds_itself));
+}
+
+/// TYPE-6: "A recursive optional field whose terminating default is
+/// null" is written: the field's payload is held indirectly
+/// (`hglrt::recursive`), which names the struct without needing it
+/// complete, and the struct has no delta or temporal bundle of its own.
+/// The program is the one of issue #960: it constructs one finite
+/// ordinary value, whose tail is null.
+#[test]
+fn a_nullable_recursive_struct_is_written_indirectly() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn has_end() -> bool => Link().tail == null\n",
+            "test native_case { assert has_end() }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("native_case"), None);
+    let types = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.ends_with("type-m.h"))
+        .expect("the module's types header is written");
+    assert!(
+        types.text.contains("::hglrt::recursive<"),
+        "the nullable field's payload is held indirectly:\n{}",
+        types.text
+    );
+    assert!(
+        !types.text.contains("(TYPE-16)"),
+        "a struct that holds itself has no delta of its own:\n{}",
+        types.text
+    );
+    // The library still names it and knows its nullable form (values.h):
+    // `text_of` writes a value of it, and `result_or_null` (ERR-15) takes
+    // a result's success to `recursive<Link>`.
+    assert!(
+        types.text.contains("struct hglrt::type_named<") && types.text.contains("delta = false"),
+        "the struct is named:\n{}",
+        types.text
+    );
+    assert!(
+        types
+            .text
+            .contains("using type = ::hglrt::recursive<::hgl::m::m_::Link>;\n};"),
+        "its nullable form is named:\n{}",
+        types.text
+    );
+}
+
+/// TYPE-6: a generic struct whose field is `T?`, applied to a struct
+/// that holds itself, would write the field as an optional of it, where
+/// every other place writes it indirectly (`hglrt::recursive`); the
+/// application is reported (ERR-15's `nullable_of` is no substitute for
+/// the field's own type).
+#[test]
+fn a_generic_struct_applied_to_a_recursive_struct_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "struct Maybe<T> { value: T? }\n",
+            "const fn same(m: Maybe<Link>) -> bool => m.value == Link().tail\n",
+            "test generic { assert same(Maybe<Link>(value: null)) }\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:4:15 the cpp target does not write the type `Maybe<Link>` yet",
+            "m.hgl:5:28 the cpp target does not write the type `Maybe<Link>` yet",
+            "m.hgl:5:23 the cpp target does not write the type `Maybe<Link>` yet",
+        ]
+    );
+    assert_eq!(
+        emitted.blocked("generic").as_deref(),
+        Some("m.hgl:5:28 the cpp target does not write the type `Maybe<Link>` yet")
+    );
+}
+
+/// ERR-15: a result read as its nullable form (`result_or_null`) is the
+/// payload's nullable: for a struct that holds itself, the struct's
+/// `hglrt::nullable_of` names it as `recursive`, the field's own type.
+#[test]
+fn a_result_of_a_recursive_struct_read_as_its_nullable_is_written() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn made() -> result<Link, error> => ok(Link())\n",
+            "const fn as_nullable() -> Link? => made()\n",
+            "const fn is_end() -> bool => as_nullable() == null\n",
+            "test checked { assert is_end() == false }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("checked"), None);
+    assert!(emitted.output.files.iter().any(|file| {
+        file.text.contains("::hglrt::result_or_null(") && file.text.contains("recursive<")
+    }));
+}
+
+/// TYPE-6: the delta of a struct that holds itself is no type of its
+/// own, and is reported where it is used.
+#[test]
+fn the_delta_of_a_recursive_struct_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn d(change: delta<Link>) -> bool => true\n",
+            "test kept { assert d(delta<Link>()) && Link().tail == null }\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:3:12 the cpp target does not write the type `delta<Link>` yet",
+            "m.hgl:4:22 the cpp target does not write the type `delta<Link>` yet",
+            "m.hgl:4:20 the cpp target does not write the type `delta<Link>` yet",
+        ]
+    );
+    assert_eq!(
+        emitted.blocked("kept").as_deref(),
+        Some("m.hgl:4:22 the cpp target does not write the type `delta<Link>` yet")
+    );
 }
 
 /// A module's struct that holds another module's, a struct with a generic
