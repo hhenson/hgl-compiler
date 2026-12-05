@@ -127,29 +127,31 @@ clone() {
 # string: the library's own version macro, as its releases keep it.
 staged_library_version() {
     local source=$1 library=$2
+    # Each sed quits at its first match, so a later match can never break a
+    # pipe and lose the version under `set -o pipefail`.
     case $library in
         fmt)
             local version
-            version=$(sed -nE 's/^#define FMT_VERSION ([0-9]+).*/\1/p' \
-                "$source/include/fmt/base.h" | head -n 1)
+            version=$(sed -nE '/^#define FMT_VERSION /{s/^#define FMT_VERSION ([0-9]+).*/\1/p;q;}' \
+                "$source/include/fmt/base.h")
             if [[ $version =~ ^[0-9]+$ ]]; then
                 printf '%d.%d.%d\n' "$((version / 10000))" "$((version / 100 % 100))" "$((version % 100))"
             fi
             ;;
         spdlog)
             printf '%s.%s.%s\n' \
-                "$(sed -nE 's/^#define SPDLOG_VER_MAJOR ([0-9]+).*/\1/p' "$source/include/spdlog/version.h" | head -n 1)" \
-                "$(sed -nE 's/^#define SPDLOG_VER_MINOR ([0-9]+).*/\1/p' "$source/include/spdlog/version.h" | head -n 1)" \
-                "$(sed -nE 's/^#define SPDLOG_VER_PATCH ([0-9]+).*/\1/p' "$source/include/spdlog/version.h" | head -n 1)" |
+                "$(sed -nE '/^#define SPDLOG_VER_MAJOR /{s/^#define SPDLOG_VER_MAJOR ([0-9]+).*/\1/p;q;}' "$source/include/spdlog/version.h")" \
+                "$(sed -nE '/^#define SPDLOG_VER_MINOR /{s/^#define SPDLOG_VER_MINOR ([0-9]+).*/\1/p;q;}' "$source/include/spdlog/version.h")" \
+                "$(sed -nE '/^#define SPDLOG_VER_PATCH /{s/^#define SPDLOG_VER_PATCH ([0-9]+).*/\1/p;q;}' "$source/include/spdlog/version.h")" |
                 grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true
             ;;
         simdjson)
-            sed -nE 's/^#define SIMDJSON_VERSION "([0-9.]+)".*/\1/p' \
-                "$source/include/simdjson/simdjson_version.h" | head -n 1
+            sed -nE '/^#define SIMDJSON_VERSION /{s/^#define SIMDJSON_VERSION "([0-9.]+)".*/\1/p;q;}' \
+                "$source/include/simdjson/simdjson_version.h"
             ;;
         date)
-            sed -nE 's/^project\( *date VERSION ([0-9.]+).*/\1/p' \
-                "$source/CMakeLists.txt" | head -n 1
+            sed -nE '/^project\( *date VERSION /{s/^project\( *date VERSION ([0-9.]+).*/\1/p;q;}' \
+                "$source/CMakeLists.txt"
             ;;
         *) fail "staged_library_version: no check for $library" ;;
     esac
