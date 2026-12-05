@@ -222,9 +222,10 @@ analyser: partial
 
 transpiler: partial
 
-- Writes tick-count and duration windows with their analysed maximum and minimum, and
-  emits their arrivals and supported reads.
-- Left: Windows of enums and ordinary structs are declined (#964).
+- Writes tick-count and duration windows of a scalar, an enum or an ordinary struct,
+  with their analysed maximum and minimum, and emits their arrivals, reads and
+  deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
+- Left: Windows of nullables, lists and other compound V are declined.
   Window traces with `timezone` or `zoned_time` also lack the scalar connection
   representation (TYPE-2, #957). Endpoint restrictions are under END-9.
 
@@ -331,8 +332,7 @@ transpiler: partial
   with the supported properties and temporal adapters.
 - Left: List and dictionary deltas of atomic members (#1137) and generic struct
   applications that substitute a nullable into an `atomic<T>` field are declined.
-  Trace and publication support depend on TYPE-9. A compound window's delta
-  is limited by its declined window representation (#964, END-9).
+  Trace and publication support depend on TYPE-9.
 
 ## TYPE-17
 
