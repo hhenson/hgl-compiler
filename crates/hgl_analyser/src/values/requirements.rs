@@ -8041,8 +8041,9 @@ fn type_pass(
     holds_with_packs(body, &here, Some(scope), &nested)
 }
 
-/// GEN-10: explicit bounds and exact tuple<Us> occurrences anywhere in
-/// a non-packed parameter type guarantee lengths. Fixed tuple items do not.
+/// GEN-10: explicit bounds guarantee lengths; fixed tuple items do not.
+/// A `tuple<Us>` parameter admits the empty pack (EXPR-8), so it proves
+/// no lower bound of its own.
 pub(super) fn type_pack_bounds(program: &Program, at: Location) -> Option<(u64, Option<u64>)> {
     for detail in program.modules.iter().flat_map(|module| &module.details) {
         let (generics, parameters) = match detail {
@@ -8066,16 +8067,6 @@ pub(super) fn type_pack_bounds(program: &Program, at: Location) -> Option<(u64, 
             {
                 minimum = minimum.max(parameter.pack_bounds.0);
                 maximum = maximum.into_iter().chain(parameter.pack_bounds.1).min();
-            } else if parameter.pack.is_none()
-                && parameter.ty.any_part(
-                    &|part| {
-                        matches!(part, Type::Tuple(elements) if matches!(elements.as_slice(),
-                        [Type::Parameter { at: declared, .. }] if *declared == at))
-                    },
-                    &|_| false,
-                )
-            {
-                minimum = minimum.max(1);
             }
         }
         return Some((minimum, maximum));

@@ -1,0 +1,55 @@
+module demo.empty_tuples
+
+struct Holder {
+    payload: tuple<>
+}
+
+const fn none() -> tuple<> => ()
+const fn one(x: tuple<>) -> tuple<> => x
+const fn identity<T>(value: T) -> T => value
+const fn echo<...Ts>(value: tuple<Ts>) -> tuple<Ts> => value
+const fn forward<...Us>(value: tuple<Us>) -> tuple<Us> => echo(value)
+const fn count<...Ts>(values: ...Ts) -> i64 => 0
+const fn each_struct<...Ts>(value: tuple<Ts>) -> bool requires each T in types(Ts) { T in struct } => true
+operator shown<T>(value: T) -> str
+impl const fn shown(value: tuple<>) -> str => "empty"
+impl const fn shown<...Ts>(value: tuple<Ts>) -> str => "pack"
+
+test empty_tuple_values {
+    let u = ()
+    assert u == ()
+    assert none() == ()
+    assert one(()) == ()
+    assert identity(()) == ()
+    assert identity<tuple<>>(()) == ()
+    assert echo(()) == ()
+    assert forward(()) == ()
+    assert forward((1, "a")) == (1, "a")
+    assert count() == 0
+    assert count(()) == 0
+    let c = (())
+    assert c == ()
+    let b = (1,)
+    assert b == (1,)
+}
+
+test empty_tuples_in_values {
+    let xs: list<tuple<>> = [(), ()]
+    assert xs[0] == ()
+    let nested: tuple<tuple<>> = ((),)
+    assert nested[0] == ()
+    let by_key: dict<tuple<>, str> = [(): "u"]
+    assert by_key[()] == "u"
+    let holder = Holder(payload: ())
+    assert holder.payload == ()
+    let present: tuple<>? = ()
+    let absent: tuple<>? = null
+    assert present == ()
+    assert absent == null
+}
+
+test empty_tuple_candidates {
+    assert shown(()) == "empty"
+    assert shown((1, 2)) == "pack"
+    assert each_struct(())
+}

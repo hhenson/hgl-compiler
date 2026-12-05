@@ -724,10 +724,17 @@ fn categories_accept_indexed_pack_types() {
 
 #[test]
 fn existential_category_facts_need_a_guaranteed_element() {
-    // GEN-10: a sole tuple pack is nonempty; a value pack can be empty.
+    // EXPR-8, GEN-10: a sole tuple pack may be empty; only a written
+    // bound guarantees the member an existential fact needs.
     let tuple = "module m\nconst fn inner<...Ts>(x: tuple<Ts>) -> bool requires any T in types(Ts) { T in struct } => true\n";
+    rejects(
+        &format!(
+            "{tuple}const fn outer<...Us>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x)"
+        ),
+        "constraint/requires.unmet",
+    );
     accepts(&format!(
-        "{tuple}const fn outer<...Us>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x)"
+        "{tuple}const fn outer<...Us{{1:*}}>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x)"
     ));
 }
 
@@ -781,7 +788,7 @@ fn tuple_indices_select_members_not_pack_markers() {
     );
     rejects(
         "module m\nconst fn first_only<...Ts>(value: tuple<Ts>) -> tuple<Ts> => (value[0],)",
-        "type/type.mismatch",
+        "type/tuple.index",
     );
     accepts(
         "module m\nconst fn second<...Ts{2}>(value: tuple<Ts>) -> bool { let y = value[1]\n return true }\ntest t { assert second((1, \"a\")) }",
@@ -796,11 +803,16 @@ fn tuple_indices_select_members_not_pack_markers() {
 }
 
 #[test]
-fn sole_tuple_pack_nonemptiness_also_proves_cardinality() {
-    // GEN-10: the same effective bounds govern witnesses and pack lengths.
+fn an_unbounded_tuple_pack_admits_no_witness_for_a_bounded_one() {
+    // EXPR-8, GEN-10: outer's Us may be empty, so inner's {1:*} bound
+    // is met only where outer writes one too.
     let inner = "module m\nconst fn inner<...Ts{1:*}>(value: tuple<Ts>) -> bool => true\n";
+    rejects(
+        &format!("{inner}const fn outer<...Us>(value: tuple<Us>) -> bool => inner(value)"),
+        "type/pack.cardinality",
+    );
     accepts(&format!(
-        "{inner}const fn outer<...Us>(value: tuple<Us>) -> bool => inner(value)"
+        "{inner}const fn outer<...Us{{1:*}}>(value: tuple<Us>) -> bool => inner(value)"
     ));
     rejects(
         &format!(
@@ -911,7 +923,7 @@ fn callback_pack_commitments_cover_singletons_and_named_arguments() {
 fn guaranteed_tuple_members_inherit_only_universal_categories() {
     // GEN-7 and GEN-10: indexing keeps each source fact at an existing key.
     let base = "module m\nstruct P { x: i64 }\nconst fn inner<T>(x: T) -> bool requires T in struct => true\n";
-    for (bounds, index) in [("{1:*}", 0), ("{2:*}", 1), ("", 0)] {
+    for (bounds, index) in [("{1:*}", 0), ("{2:*}", 1)] {
         accepts(&format!(
             "{base}const fn outer<...Us{bounds}>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x[{index}])"
         ));
@@ -922,18 +934,26 @@ fn guaranteed_tuple_members_inherit_only_universal_categories() {
             "constraint/requires.unmet",
         );
     }
+    // EXPR-8: an unbounded tuple pack may be empty, so no index selects
+    // a member of it, whatever the call proves of each member.
+    rejects(
+        &format!(
+            "{base}const fn outer<...Us>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x[0])"
+        ),
+        "type/tuple.index",
+    );
     accepts(&format!(
-        "{base}const fn forward<...Us>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x[0])\nconst fn outer<...Vs>(x: tuple<Vs>) -> bool requires each V in types(Vs) {{ V in struct }} => forward(x)\ntest t {{ assert outer((P(x: 1),)) }}"
+        "{base}const fn forward<...Us{{1:*}}>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x[0])\nconst fn outer<...Vs{{1:*}}>(x: tuple<Vs>) -> bool requires each V in types(Vs) {{ V in struct }} => forward(x)\ntest t {{ assert outer((P(x: 1),)) }}"
     ));
     rejects(
         &format!(
-            "{base}const fn outer<...Us>(x: tuple<Us>) -> bool requires any U in types(Us) {{ U in struct }} => inner(x[0])"
+            "{base}const fn outer<...Us{{1:*}}>(x: tuple<Us>) -> bool requires any U in types(Us) {{ U in struct }} => inner(x[0])"
         ),
         "constraint/requires.unmet",
     );
     rejects(
         &format!(
-            "{base}const fn outer<...Us>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct || U in enum }} => inner(x[0])"
+            "{base}const fn outer<...Us{{1:*}}>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct || U in enum }} => inner(x[0])"
         ),
         "constraint/requires.unmet",
     );
@@ -1006,10 +1026,15 @@ fn nested_tuple_evidence_is_revisited_inside_the_named_containers() {
 }
 
 #[test]
-fn nested_exact_tuples_guarantee_their_pack_member_exists() {
-    // GEN-10: denoting tuple<Us> needs a nonempty Us even inside a container.
+fn nested_tuple_packs_need_a_written_bound_to_index() {
+    // EXPR-8, GEN-10: tuple<Us> admits the empty pack even inside a
+    // container; only a written bound proves the member exists.
+    rejects(
+        "module m\nconst fn in_list<...Us>(values: list<tuple<Us>>) -> bool { let selected = values[0][0]\n return true }\nconst fn in_tuple<...Us>(value: tuple<tuple<Us>, i64>) -> bool { let selected = value[0][0]\n return true }",
+        "type/tuple.index",
+    );
     accepts(
-        "module m\nconst fn in_list<...Us>(values: list<tuple<Us>>) -> bool { let selected = values[0][0]\n return true }\nconst fn in_tuple<...Us>(value: tuple<tuple<Us>, i64>) -> bool { let selected = value[0][0]\n return true }\ntest t { assert in_list([(1, \"a\")])\n assert in_tuple(((1, \"a\"), 2)) }",
+        "module m\nconst fn in_list<...Us{1:*}>(values: list<tuple<Us>>) -> bool { let selected = values[0][0]\n return true }\nconst fn in_tuple<...Us{1:*}>(value: tuple<tuple<Us>, i64>) -> bool { let selected = value[0][0]\n return true }\ntest t { assert in_list([(1, \"a\")])\n assert in_tuple(((1, \"a\"), 2)) }",
     );
     rejects(
         "module m\nconst fn no_proof<...Us>(value: tuple<tuple<i64, Us>, str>) -> bool { let selected = value[0][1]\n return true }",

@@ -943,10 +943,14 @@ impl<'a> Typer<'a> {
                 if elements.iter().any(|ty| matches!(ty, Type::Parameter { at, .. }
                     if super::requirements::type_pack_bounds(self.program, *at).is_some())) {
                     "the index must select an element for every admitted tuple-pack length; its element is not determined here".to_string()
+                } else if elements.is_empty() {
+                    // EXPR-8: no index selects an element of the empty
+                    // tuple; the range `0 to 0` would misdescribe it.
+                    "the empty tuple has no elements; no index selects one".to_string()
                 } else {
                     format!(
                         "a tuple's index is a constant, here one of 0 to {}: it selects the element's type",
-                        elements.len().saturating_sub(1)
+                        elements.len() - 1
                     )
                 },
                 "EXPR-7",
