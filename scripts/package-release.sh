@@ -108,12 +108,93 @@ if [[ -n $native_cache && $native_cache != /* ]]; then
     native_cache=$root/$native_cache
 fi
 
+# A builder stages each source as an archive without .git, in a read-only
+# directory the corresponding HGL_RELEASE_SOURCE_* names (docs/releases.md).
+# Each staged tree is copied into the work directory and built there, never in
+# place. A staged tree must hold the version the release pins
+# (scripts/hgraph-dependencies.sh, HGRAPH_TAG); a wrong one fails, naming both
+# versions. The commit of a staged hgraph tree is carried in its directory's
+# name (an archive of a tag carries its commit ID: GitHub names an archive of a
+# commit hgraph-COMMIT), and the SDK stamps are checked against it, as a
+# clone's commit is. Without a variable the library is cloned below, where it
+# is built, as before.
+
 clone() {
     git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$3" "$2" "$work/$1"
 }
 
-# Builds dependency NAME, cloned in $work/NAME, as BUILD (CMake's build type)
-# into PREFIX, with its licence in LICENSES/NAME.
+# The version the files of staged source $1 for library $2 carry, or the empty
+# string: the library's own version macro, as its releases keep it.
+staged_library_version() {
+    local source=$1 library=$2
+    case $library in
+        fmt)
+            local version
+            version=$(sed -nE 's/^#define FMT_VERSION ([0-9]+).*/\1/p' \
+                "$source/include/fmt/base.h" | head -n 1)
+            if [[ $version =~ ^[0-9]+$ ]]; then
+                printf '%d.%d.%d\n' "$((version / 10000))" "$((version / 100 % 100))" "$((version % 100))"
+            fi
+            ;;
+        spdlog)
+            printf '%s.%s.%s\n' \
+                "$(sed -nE 's/^#define SPDLOG_VER_MAJOR ([0-9]+).*/\1/p' "$source/include/spdlog/version.h" | head -n 1)" \
+                "$(sed -nE 's/^#define SPDLOG_VER_MINOR ([0-9]+).*/\1/p' "$source/include/spdlog/version.h" | head -n 1)" \
+                "$(sed -nE 's/^#define SPDLOG_VER_PATCH ([0-9]+).*/\1/p' "$source/include/spdlog/version.h" | head -n 1)" |
+                grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true
+            ;;
+        simdjson)
+            sed -nE 's/^#define SIMDJSON_VERSION "([0-9.]+)".*/\1/p' \
+                "$source/include/simdjson/simdjson_version.h" | head -n 1
+            ;;
+        date)
+            sed -nE 's/^project\( *date VERSION ([0-9.]+).*/\1/p' \
+                "$source/CMakeLists.txt" | head -n 1
+            ;;
+        *) fail "staged_library_version: no check for $library" ;;
+    esac
+    return 0
+}
+
+# Checks that the staged tree STAGED of NAME holds the pinned version PINNED,
+# and copies it into $work/NAME, where the build takes it from. Nothing is
+# built in place: a builder's staged trees are read-only. Where no tree is
+# staged, the library is cloned where it is built.
+stage_source() {
+    local name=$1 pinned=$2 staged=$3 found
+    [[ -n $staged ]] || return 0
+    [[ -d $staged ]] || fail "HGL_RELEASE_SOURCE_$name is not a directory: $staged"
+    found=$(staged_library_version "$staged" "$name")
+    [[ $found == "$pinned" ]] ||
+        fail "HGL_RELEASE_SOURCE_$name holds $name ${found:-without its version files}: the release pins $name $pinned"
+    mkdir -- "$work/$name"
+    cp -a -- "$staged/." "$work/$name/"
+    echo "Using the staged $name $pinned"
+}
+
+stage_source fmt "$FMT_VERSION" "${HGL_RELEASE_SOURCE_FMT:-}"
+stage_source spdlog "$SPDLOG_VERSION" "${HGL_RELEASE_SOURCE_SPDLOG:-}"
+stage_source simdjson "$SIMDJSON_VERSION" "${HGL_RELEASE_SOURCE_SIMDJSON:-}"
+if [[ -n ${HGL_RELEASE_SOURCE_HGRAPH:-} ]]; then
+    [[ -d ${HGL_RELEASE_SOURCE_HGRAPH} ]] ||
+        fail "HGL_RELEASE_SOURCE_HGRAPH is not a directory: ${HGL_RELEASE_SOURCE_HGRAPH}"
+    [[ $(basename -- "${HGL_RELEASE_SOURCE_HGRAPH}") =~ ^(.*-)?([0-9a-f]{40})$ ]] ||
+        fail "HGL_RELEASE_SOURCE_HGRAPH must name hgraph's tree in a directory whose name ends with its commit, hgraph-COMMIT (an archive of a tag carries its commit ID): ${HGL_RELEASE_SOURCE_HGRAPH}"
+    hgraph_commit=${BASH_REMATCH[2]}
+    mkdir -- "$work/hgraph"
+    cp -a -- "${HGL_RELEASE_SOURCE_HGRAPH}/." "$work/hgraph/"
+    echo "Using the staged hgraph $hgraph_tag ($hgraph_commit)"
+else
+    hgraph_commit=
+fi
+date_source=
+if [[ -n ${HGL_RELEASE_SOURCE_DATE:-} ]]; then
+    stage_source date "$DATE_VERSION" "${HGL_RELEASE_SOURCE_DATE}"
+    date_source=$work/date
+fi
+
+# Builds dependency NAME, staged or cloned in $work/NAME, as BUILD (CMake's
+# build type) into PREFIX, with its licence in LICENSES/NAME.
 build_dependency() {
     local name=$1 build=$2 prefix=$3 licenses=$4
     shift 4
@@ -143,7 +224,8 @@ build_libraries() {
     # Keep only headers, shared libraries and CMake packages from the dependencies.
     rm -rf -- "$prefix/lib/pkgconfig" "$prefix/share"
     TMPDIR=$work HGL_HGRAPH_WORK_DIR=$work/hgraph-build HGL_HGRAPH_DEPS=$prefix \
-        HGL_HGRAPH_SOURCE=$work/hgraph HGL_HGRAPH_BUILD_TYPE=$build \
+        HGL_HGRAPH_SOURCE=$work/hgraph HGL_HGRAPH_COMMIT=${hgraph_commit:-} \
+        HGL_HGRAPH_DATE_SOURCE=${date_source:-} HGL_HGRAPH_BUILD_TYPE=$build \
         HGL_HGRAPH_INSTALL_RPATH="$library_origin/../../hgraph-deps/lib" HGL_BUILD_JOBS=$jobs \
         scripts/provision-hgraph-sdk.sh "$hgraph_tag" "$libexec/hgraph-sdk"
     sed 's|^dependencies=.*|dependencies=../hgraph-deps|' "$libexec/hgraph-sdk/hgl-sdk.txt" >"$work/sdk-stamp"
@@ -192,9 +274,10 @@ compress_debug() {
 
 build_native() (
     export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }-ffile-prefix-map=$work=/hgl-release"
-    clone fmt https://github.com/fmtlib/fmt.git "$FMT_VERSION"
-    clone spdlog https://github.com/gabime/spdlog.git "v$SPDLOG_VERSION"
-    clone simdjson https://github.com/simdjson/simdjson.git "v$SIMDJSON_VERSION"
+    # A staged tree was copied into the work directory above; otherwise clone.
+    [[ -d $work/fmt ]] || clone fmt https://github.com/fmtlib/fmt.git "$FMT_VERSION"
+    [[ -d $work/spdlog ]] || clone spdlog https://github.com/gabime/spdlog.git "v$SPDLOG_VERSION"
+    [[ -d $work/simdjson ]] || clone simdjson https://github.com/simdjson/simdjson.git "v$SIMDJSON_VERSION"
     # Build the pinned libraries against the system's C++ runtime: the
     # release's optimised, with debug information that is then split out of
     # them, and hgl-debug's for debugging.
@@ -209,7 +292,10 @@ build_native() (
 )
 
 # The debugger's source tree comes from this checkout, even with cached libraries.
-clone hgraph https://github.com/hhenson/hgraph.git "$hgraph_tag"
+if [[ -z ${HGL_RELEASE_SOURCE_HGRAPH:-} ]]; then
+    clone hgraph https://github.com/hhenson/hgraph.git "$hgraph_tag"
+    hgraph_commit=$(git -C "$work/hgraph" rev-parse HEAD)
+fi
 if [[ -n $native_cache && -d $native_cache/libexec && -d $native_cache/debug/libexec ]]; then
     "${build_tool[@]}" copy-native "$native_cache" "$bundle" --debug "$debug_tree"
     grep -qxF "tag=$hgraph_tag" "$sdk/hgl-sdk.txt" &&
@@ -220,7 +306,6 @@ else
     build_native
 fi
 
-hgraph_commit=$(git -C "$work/hgraph" rev-parse HEAD)
 for stamp in "$sdk/hgl-sdk.txt" "$debug/hgraph-sdk/hgl-sdk.txt"; do
     grep -qxF "commit=$hgraph_commit" "$stamp" ||
         fail "the SDK and bundled source must be from hgraph $hgraph_tag ($hgraph_commit)"
@@ -228,7 +313,12 @@ done
 hgraph_source=$debug/hgraph-source
 rm -rf -- "$hgraph_source"
 mkdir -- "$hgraph_source"
-git -C "$work/hgraph" archive HEAD src include | tar -xf - -C "$hgraph_source"
+if [[ -n ${HGL_RELEASE_SOURCE_HGRAPH:-} ]]; then
+    # A staged tree holds no .git: the bundled source is the tree itself.
+    tar -cf - -C "$work/hgraph" src include | tar -xf - -C "$hgraph_source"
+else
+    git -C "$work/hgraph" archive HEAD src include | tar -xf - -C "$hgraph_source"
+fi
 
 # Runtime panic locations may carry source paths. Remap workspace and
 # registry paths as well as stripping debug symbols from the release.
