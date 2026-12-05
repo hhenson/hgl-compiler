@@ -3669,6 +3669,162 @@ fn a_typed_struct_constructor_reports_the_cycle_once() {
     );
 }
 
+/// GEN-10: a repeat through a `field_types` view counts, and where that
+/// flips a requirement tested on the way — `b(i64, i64)` holds with the
+/// repeat left out and ties and fails with it counted — the program
+/// rejects at each call written (`requires.cycle`), not with the call's
+/// own verdict. The cycle of `second()` comes back to its own
+/// requirement `b(i64, i64)` through `a`'s view; the one of `first()`
+/// comes back to `a(R, R)` through `b`'s candidate.
+#[test]
+fn a_repeat_through_field_types_that_flips_a_way_requirement_rejects() {
+    let checked = module(concat!(
+        "struct R {\n",
+        "    x: i64\n",
+        "}\n",
+        "operator a<A, B>(x: A, y: B) -> str\n",
+        "operator b<A, B>(x: A, y: B) -> str\n",
+        "impl const fn a<A>(x: A, y: R) -> str\n",
+        "    requires each T in field_types(R) { b(T, T) -> str } => \"a2\"\n",
+        "impl const fn b<B>(x: i64, y: B) -> str => \"b1\"\n",
+        "impl const fn b<A>(x: A, y: i64) -> str requires a(R, R) -> str => \"b2\"\n",
+        "const fn second() -> str => b(1, 2)\n",
+        "const fn first() -> str => a(R(x: 1), R(x: 2))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:29 constraint/requires.cycle GEN-10",
+            "m.hgl:12:28 constraint/requires.cycle GEN-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10: with a second, unconditional `a` candidate the calls reject
+/// as a tie today; under the ruling they still reject, and the report
+/// becomes the cycle (`requires.cycle` at the call written).
+#[test]
+fn a_repeat_through_field_types_with_a_second_candidate_rejects() {
+    let checked = module(concat!(
+        "struct R {\n",
+        "    x: i64\n",
+        "}\n",
+        "operator a<A, B>(x: A, y: B) -> str\n",
+        "operator b<A, B>(x: A, y: B) -> str\n",
+        "impl const fn a<B>(x: R, y: B) -> str => \"a1\"\n",
+        "impl const fn a<A>(x: A, y: R) -> str\n",
+        "    requires each T in field_types(R) { b(T, T) -> str } => \"a2\"\n",
+        "impl const fn b<B>(x: i64, y: B) -> str => \"b1\"\n",
+        "impl const fn b<A>(x: A, y: i64) -> str requires a(R, R) -> str => \"b2\"\n",
+        "const fn second() -> str => b(1, 2)\n",
+        "const fn first() -> str => a(R(x: 1), R(x: 2))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:12:29 constraint/requires.cycle GEN-10",
+            "m.hgl:13:28 constraint/requires.cycle GEN-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a repeat through no view is left out, and where that flips a
+/// requirement tested on the way — `a(R, R)` holds with the repeat of
+/// `b` left out (`a1` alone) and ties and fails with it counted — the
+/// program rejects at each call written (`requires.cycle`). The two
+/// calls contradict each other without the rejection: each is accepted
+/// because its test finds the other's requirement tied.
+#[test]
+fn a_repeat_through_no_view_that_flips_a_way_requirement_rejects() {
+    let checked = module(concat!(
+        "struct R {\n",
+        "    x: i64\n",
+        "}\n",
+        "operator a<A, B>(x: A, y: B) -> str\n",
+        "operator b<A, B>(x: A, y: B) -> str\n",
+        "impl const fn a<B>(x: R, y: B) -> str => \"a1\"\n",
+        "impl const fn a<A>(x: A, y: R) -> str requires b(i64, i64) -> str => \"a2\"\n",
+        "impl const fn b<B>(x: i64, y: B) -> str => \"b1\"\n",
+        "impl const fn b<A>(x: A, y: i64) -> str requires a(R, R) -> str => \"b2\"\n",
+        "const fn first() -> str => a(R(x: 1), R(x: 2))\n",
+        "const fn second() -> str => b(1, 2)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:28 constraint/requires.cycle GEN-16",
+            "m.hgl:12:29 constraint/requires.cycle GEN-16",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10: the other direction stays accepted: a repeat through the
+/// view that counts flips nothing on the way. `show(n)` comes back to
+/// itself through `show`'s `each` over the fields, which holds, and the
+/// struct candidate takes the call; the nullable candidate's own repeat
+/// has nothing tested on the way to it.
+#[test]
+fn a_repeat_that_flips_the_other_way_stays() {
+    let checked = module(concat!(
+        "struct Node {\n",
+        "    value: i64\n",
+        "    next: Node?\n",
+        "}\n",
+        "operator show<T>(value: T) -> str\n",
+        "impl const fn show(value: i64) -> str => \"i\"\n",
+        "impl const fn show<T>(value: T?) -> str requires show(T) -> str => \"n\"\n",
+        "impl const fn show<S>(value: S) -> str\n",
+        "    requires S in struct && each T in field_types(S) { show(T) -> str } => \"s\"\n",
+        "const fn shown(n: Node) -> str => show(n)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-16: a repeat left out that fails nothing on the way stays as it
+/// is: `same` and `differ` are each written from the other, and neither
+/// is declared for `P`. `same(P, P)` rejects (`operator.no_candidate`),
+/// a requirement of it rejects (`requires.unmet`), and a generic
+/// function may test `!same(T, T)` and take another candidate, so
+/// `pick(1)` is `"same"`, `differ(1, 2)` holds, and `pick(P(x: 1))` is
+/// `"none"`.
+#[test]
+fn a_repeat_left_out_that_fails_nothing_on_the_way_stays() {
+    let checked = module(concat!(
+        "struct P {\n",
+        "    x: i64\n",
+        "}\n",
+        "operator same<T>(l: T, r: T) -> bool\n",
+        "operator differ<T>(l: T, r: T) -> bool\n",
+        "impl const fn same<T>(l: T, r: T) -> bool requires differ(T, T) -> bool => !differ(l, r)\n",
+        "impl const fn differ<T>(l: T, r: T) -> bool requires same(T, T) -> bool => !same(l, r)\n",
+        "impl const fn same(l: i64, r: i64) -> bool => l == r\n",
+        "operator pick<T>(value: T) -> str\n",
+        "impl const fn pick<T>(value: T) -> str requires same(T, T) -> bool => \"same\"\n",
+        "impl const fn pick<T>(value: T) -> str requires !same(T, T) => \"none\"\n",
+        "const fn has_same<T>(value: T) -> bool requires same(T, T) -> bool => true\n",
+        "const fn one() -> str => pick(1)\n",
+        "const fn differ_one() -> bool => differ(1, 2)\n",
+        "const fn picked() -> str => pick(P(x: 1))\n",
+        "const fn direct() -> bool => same(P(x: 1), P(x: 1))\n",
+        "const fn has_one() -> bool => has_same(P(x: 1))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:17:30 operator/operator.no_candidate GEN-5",
+            "m.hgl:18:31 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-16 and GEN-15: a side the Boolean connectives never reach tests
 /// nothing. `T == i64` settles `flip(1)`, and `T != i64` settles
 /// `flip(i64)` under `flip("hi")`, so neither comes back to itself.

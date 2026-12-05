@@ -2115,23 +2115,41 @@ impl<'a> Typer<'a> {
                 let rooted = began && self.test_root.is_none();
                 if rooted {
                     self.test_root = Some(Location::new(file, calls[index].span()));
+                    if !self.speculating {
+                        self.flip_records.clear();
+                        self.spec_root = None;
+                    }
                 }
                 // GEN-10: answered with the steps it was tested with. One
-                // that holds by coming back through `field_types` has no
-                // answer of its own to give.
-                let (testing, holds) = self.requirement_step(
+                // that holds by coming back through `field_types`, or
+                // does not hold where the candidate is left out (GEN-16),
+                // has no answer of its own to give.
+                let (testing, step) = self.requirement_step(
                     operator,
                     &operands,
                     result.as_ref(),
                     &calls[index],
                     file,
                 );
-                if holds {
-                    if rooted {
-                        self.test_root = None;
+                let at = self.test_root;
+                // The chain this answer stands under, itself included
+                // (GEN-10, GEN-16).
+                let chain: Vec<Tested> = self
+                    .requirements_testing
+                    .iter()
+                    .map(Testing::key)
+                    .chain([testing.key()])
+                    .collect();
+                match step {
+                    Step::Hold | Step::Fail => {
+                        self.flip_record(chain, Some(matches!(step, Step::Hold)));
+                        if rooted {
+                            self.test_root = None;
+                        }
+                        self.answering = answering;
+                        return hir::Answer::Unread;
                     }
-                    self.answering = answering;
-                    return hir::Answer::Unread;
+                    Step::Test => {}
                 }
                 self.requirements_testing.push(testing);
                 let answer = self.answer(
@@ -2144,6 +2162,11 @@ impl<'a> Typer<'a> {
                 self.requirements_testing.pop();
                 if rooted {
                     self.test_root = None;
+                    // GEN-10, GEN-16: a repeat met on the way that flips
+                    // a requirement tested on the way is the rejection
+                    // of the whole test; the check runs where the test
+                    // began.
+                    self.flip_check(at.unwrap_or(Location::new(file, calls[index].span())));
                 }
                 self.answering = answering;
                 answer
@@ -2250,45 +2273,217 @@ impl<'a> Typer<'a> {
         let rooted = began && self.test_root.is_none();
         if rooted {
             self.test_root = Some(Location::new(supplied.0, site.span()));
+            // A whole test begun here starts with nothing kept of an
+            // earlier one (GEN-10, GEN-16).
+            if !self.speculating {
+                self.flip_records.clear();
+                self.spec_root = None;
+            }
         }
         let cycles_before = self.cycles;
-        let (testing, holds) =
+        let (testing, step) =
             self.requirement_step(operator, &supplied.1, result, site, supplied.0);
-        if holds {
-            if rooted {
-                self.test_root = None;
+        // Where a repeat flips a requirement, the whole test reports
+        // here (GEN-10, GEN-16).
+        let at = self
+            .test_root
+            .unwrap_or(Location::new(supplied.0, site.span()));
+        // The chain this test stands under, itself included, which
+        // tells its other way from any other test's (GEN-10, GEN-16).
+        let chain: Vec<Tested> = self
+            .requirements_testing
+            .iter()
+            .map(Testing::key)
+            .chain([testing.key()])
+            .collect();
+        match step {
+            Step::Hold => {
+                self.flip_record(chain, Some(true));
+                if rooted {
+                    self.test_root = None;
+                }
+                return Some(true);
             }
-            return Some(true);
+            Step::Fail => {
+                self.flip_record(chain, Some(false));
+                if rooted {
+                    self.test_root = None;
+                }
+                return Some(false);
+            }
+            Step::Test => {}
         }
         self.requirements_testing.push(testing);
         let answered = self.answered(operator, supplied, result, true);
         self.requirements_testing.pop();
         if rooted {
             self.test_root = None;
+            // GEN-10, GEN-16: a repeat met on the way that flips a
+            // requirement tested on the way is the rejection of the
+            // whole test; the check runs where the test began.
+            self.flip_check(at);
         }
         // GEN-16: a cycle found under this test, its own repeat
         // included, leaves it untold: the requirements give no one
         // answer, and `requires.cycle` already reports it where the
         // whole test began. A repeat with no `!` on the way keeps the
         // #1073 verdict.
-        if self.cycles > cycles_before {
-            return None;
+        let verdict = if self.cycles > cycles_before {
+            None
+        } else {
+            answered.map(|answered| !matches!(answered, Answered::Unmet))
+        };
+        self.flip_record(chain, verdict);
+        verdict
+    }
+
+    /// A speculating run records each requirement test's verdict, with
+    /// the chain of requirements it stands under, for
+    /// [`Typer::flip_check`] to pair the two ways (GEN-10, GEN-16).
+    /// `None` is a test no verdict was told of.
+    fn flip_record(&mut self, chain: Vec<Tested>, verdict: Option<bool>) {
+        if let Some(run) = &mut self.flip_run {
+            run.push((chain, verdict));
         }
-        answered.map(|answered| !matches!(answered, Answered::Unmet))
+    }
+
+    /// GEN-10, GEN-16: where a test of a requirement comes, with no `!`
+    /// on the way, back to a candidate whose `requires` it is already
+    /// testing with the same types, and a requirement was tested on the
+    /// way, the whole test is run again with the repeat left out and
+    /// with it counted. Where a requirement's test holds with the
+    /// repeat left out and does not hold with it counted, the program
+    /// rejects as under a negation, with `requires.cycle` at the call
+    /// or the requirement that began the whole test, `at`; nothing is
+    /// reported where no test flips so, or where the repeat met no
+    /// requirement tested on the way.
+    pub(super) fn flip_check(&mut self, at: Location) {
+        if self.speculating {
+            return;
+        }
+        let Some(root) = self.spec_root.clone() else {
+            return;
+        };
+        let records: Vec<FlipRecord> = std::mem::take(&mut self.flip_records);
+        for record in records {
+            let left_out = self.flip_run(root.clone(), record.key.clone(), false);
+            let counted = self.flip_run(root.clone(), record.key.clone(), true);
+            // A test that holds with the repeat left out and does not
+            // hold with it counted is the flip the program rejects. The
+            // two ways can test different requirements, so each test is
+            // paired with its own other way by the chain it stands
+            // under, and only from the test the repeat came back to
+            // down: a requirement tested above it is not on the way.
+            let flips = left_out.iter().any(|(chain, verdict)| {
+                chain.len() >= record.depth
+                    && *verdict == Some(true)
+                    && counted.iter().any(|(other, in_)| {
+                        other.len() >= record.depth && other == chain && *in_ == Some(false)
+                    })
+            });
+            if !flips {
+                continue;
+            }
+            self.cycles += 1;
+            if !cycle_reported(self.diagnostics, at) {
+                let rule = if record.through_fields {
+                    "GEN-10"
+                } else {
+                    "GEN-16"
+                };
+                self.diagnostics.emit(cycle_flip(
+                    self.program,
+                    record.key.0,
+                    at,
+                    Some(record.site),
+                    rule,
+                ));
+            }
+            // One repeat flipped is the rejection; the others' checks
+            // report nothing more.
+            break;
+        }
+    }
+
+    /// One run of the whole test for [`Typer::flip_check`]: the
+    /// requirement it began at, with the repeat under check forced the
+    /// way `forced` says — true for the counted way, false for the
+    /// left-out way. The run reports and keeps nothing of its own:
+    /// what it read is taken back, and only the recorded verdicts
+    /// ([`Typer::flip_record`]) come out of it.
+    fn flip_run(
+        &mut self,
+        root: SpecRoot,
+        repeat: Tested,
+        forced: bool,
+    ) -> Vec<(Vec<Tested>, Option<bool>)> {
+        let mark = self.mark();
+        let speculating = self.speculating;
+        let answering = self.answering;
+        let rereads = self.rereads;
+        let past_requiring = self.past_requiring;
+        self.speculating = true;
+        self.answering = false;
+        self.flip_verdict = Some((repeat, forced));
+        self.flip_run = Some(Vec::new());
+        let root_testing = Testing {
+            operator: root.operator,
+            operands: root.operands.iter().map(|(_, ty)| ty.clone()).collect(),
+            result: root.result.clone(),
+            site: root.site,
+            through_fields: false,
+            negated: false,
+        };
+        // The run begins where the test began; the repeat under check
+        // comes back to this first test or to one below it, and is
+        // forced where it does ([`Typer::requirement_step`]).
+        let root_key = root_testing.key();
+        self.requirements_testing.push(root_testing);
+        let answered = self.answered(
+            root.operator,
+            (root.file, root.operands),
+            root.result.as_ref(),
+            true,
+        );
+        self.requirements_testing.pop();
+        self.flip_record(
+            [root_key].into(),
+            answered
+                .as_ref()
+                .map(|answered| !matches!(answered, Answered::Unmet)),
+        );
+        let run = self.flip_run.take().unwrap_or_default();
+        self.flip_verdict = None;
+        self.speculating = speculating;
+        self.answering = answering;
+        self.rereads = rereads;
+        self.past_requiring = past_requiring;
+        self.take_back(mark, false);
+        debug_assert!(self.requirements_testing.is_empty());
+        debug_assert!(self.under_test.is_empty());
+        run
     }
 
     /// The step a requirement at `site` adds to those being tested, and
     /// whether it holds there without a test: GEN-10, one that comes back
     /// to a requirement still being tested through `field_types`, with
-    /// no `!` on the way. Answering a call's requirements takes the same
-    /// steps as testing them did, so a candidate tested to hold is the
-    /// one answered (#1073).
+    /// no `!` on the way, holds there; GEN-16, any other repeat with no
+    /// `!` on the way does not hold there, the candidate left out, which
+    /// [`Typer::answered`] tells. Answering a call's requirements takes
+    /// the same steps as testing them did, so a candidate tested to hold
+    /// is the one answered (#1073).
     ///
     /// GEN-16: where the test comes back with a `!` on the way, a `!`
     /// that the repeat or any requirement between the two tests stands
     /// under, the requirements give no one answer, and the program
     /// rejects with `requires.cycle` at the call or the requirement
     /// that began the whole test, not at one tested on the way.
+    ///
+    /// GEN-10, GEN-16: a repeat with a requirement tested on the way is
+    /// kept ([`FlipRecord`]) for [`Typer::flip_check`], which runs the
+    /// whole test again with the repeat forced the other way: a
+    /// speculating run forces each meeting of the repeat under check,
+    /// and reports and keeps nothing of its own.
     fn requirement_step(
         &mut self,
         operator: OperatorRef,
@@ -2296,7 +2491,7 @@ impl<'a> Typer<'a> {
         result: Option<&Type>,
         site: &SyntaxNode,
         file: FileId,
-    ) -> (Testing, bool) {
+    ) -> (Testing, Step) {
         let requested = self.requested_result(operator, operands, result);
         let testing = Testing {
             operator,
@@ -2321,7 +2516,18 @@ impl<'a> Typer<'a> {
                 .rposition(|earlier| earlier.same_requirement(&testing))
         });
         let Some(earlier) = repeated.flatten() else {
-            return (testing, false);
+            if self.spec_root.is_none() && self.requirements_testing.is_empty() {
+                // The requirement the whole test began at: the run of it
+                // again at a repeat starts here (GEN-10, GEN-16).
+                self.spec_root = Some(SpecRoot {
+                    operator,
+                    file,
+                    operands: operands.to_vec(),
+                    result: testing.result.clone(),
+                    site: testing.site,
+                });
+            }
+            return (testing, Step::Test);
         };
         // The steps of the cycle: those tested after the test it comes
         // back to, and the repeat itself. GEN-16 reads a `!` that any
@@ -2338,9 +2544,17 @@ impl<'a> Typer<'a> {
                 cycle_steps.clone().any(|step| step.through_fields),
             )
         };
-        // GEN-10: through `field_types` with no `!` on the way, it holds
-        // there.
-        let holds = through_fields && !negated;
+        // A speculating run forces each repeat under check the other
+        // way: the left-out repeat counts, the counted one is left out
+        // (GEN-10, GEN-16). The repeat can be met again on another way
+        // of the same test; the whole run reads one way, so each
+        // meeting is forced alike.
+        let key = (operator, testing.operands.clone(), testing.result.clone());
+        if let Some((forced_key, forced_holds)) = self.flip_verdict.clone()
+            && forced_key == key
+        {
+            return (testing, if forced_holds { Step::Hold } else { Step::Fail });
+        }
         // GEN-16: with a `!` on the way, the program rejects where the
         // whole test began. The test that began it is not told, so it
         // reports the cycle and no verdict of its own.
@@ -2355,8 +2569,33 @@ impl<'a> Typer<'a> {
                         .emit(cycle(self.program, operator, at, Some(testing.site)));
                 }
             }
+            return (testing, Step::Test);
         }
-        (testing, holds)
+        // GEN-10: through `field_types` with no `!` on the way, it holds
+        // there. GEN-16: any other repeat does not hold there: the
+        // candidate is left out, and [`Typer::answered`] tells the
+        // requirement unmet, or a requirement the declaration states
+        // (GEN-7) answers it. Either way, a repeat with a requirement
+        // tested on the way may flip that requirement's test, which
+        // [`Typer::flip_check`] rejects where it does.
+        let step = if through_fields {
+            Step::Hold
+        } else {
+            Step::Test
+        };
+        if !self.speculating
+            && !self.answering
+            && !self.requirements_testing[earlier + 1..].is_empty()
+            && !self.flip_records.iter().any(|record| record.key == key)
+        {
+            self.flip_records.push(FlipRecord {
+                key,
+                site: testing.site,
+                through_fields,
+                depth: earlier + 1,
+            });
+        }
+        (testing, step)
     }
 
     /// The step a call adds to the tests underway: its own test of its
@@ -2369,7 +2608,7 @@ impl<'a> Typer<'a> {
     /// requirement by. `None` where the call meets no candidate at
     /// all, which no requirement repeats (GEN-5).
     pub(super) fn call_step(
-        &self,
+        &mut self,
         operator: OperatorRef,
         given: &[Given],
         wanted: &Wanted,
@@ -2421,6 +2660,29 @@ impl<'a> Typer<'a> {
         );
         if unfit.is_some() {
             return None;
+        }
+        // GEN-10, GEN-16: the call that began the whole test is kept,
+        // each operand with the node it is written as, to run the test
+        // again both ways where it meets a repeat
+        // ([`Typer::flip_check`]).
+        if self.spec_root.is_none() {
+            let operands = supplied
+                .iter()
+                .zip(&public.parameters)
+                .zip(given)
+                .filter(|((_, parameter), _)| !parameter.configuration)
+                .filter_map(|((ty, _), argument)| ty.cloned().map(|ty| (argument.node.clone(), ty)))
+                .collect();
+            self.spec_root = Some(SpecRoot {
+                operator,
+                file: site.file,
+                operands,
+                result: requested
+                    .clone()
+                    .or_else(|| wanted.place.cloned())
+                    .or_else(|| fixed_result(self.program, operator)),
+                site,
+            });
         }
         Some(Testing {
             operator,
@@ -3602,6 +3864,67 @@ impl Testing {
             && self.operands == other.operands
             && self.result == other.result
     }
+
+    /// The requirement this step stands for, keyed as
+    /// [`Typer::answered`] keys a requirement by (GEN-16).
+    fn key(&self) -> Tested {
+        (self.operator, self.operands.clone(), self.result.clone())
+    }
+}
+
+/// What a repeat gives a requirement's test ([`Typer::requirement_step`]):
+/// the requirement holds or does not hold where it is written, without a
+/// test, or the test goes on (GEN-10, GEN-16).
+pub(super) enum Step {
+    /// The repeat holds there: the test came to it through a
+    /// `field_types` view with no `!` on the way (GEN-10), or a
+    /// speculating run forces the counted way.
+    Hold,
+    /// The repeat does not hold there: the candidate is left out, so a
+    /// candidate does not answer its own requirement (GEN-16), or a
+    /// speculating run forces the left-out way.
+    Fail,
+    /// No repeat: the requirement is tested.
+    Test,
+}
+
+/// The requirement the whole test began at, kept with the nodes its
+/// operands are written as, so [`Typer::flip_check`] can run the test
+/// again each way (GEN-10, GEN-16).
+#[derive(Clone)]
+pub(super) struct SpecRoot {
+    /// The operator it names.
+    pub(super) operator: OperatorRef,
+    /// The file the call or the requirement is written in.
+    pub(super) file: FileId,
+    /// The types it is supplied with, each with the node it is written
+    /// as.
+    pub(super) operands: Vec<(SyntaxNode, Type)>,
+    /// The type its arrow states.
+    pub(super) result: Option<Type>,
+    /// Where the call or the requirement is written.
+    pub(super) site: Location,
+}
+
+/// A repeat a whole test met, kept for [`Typer::flip_check`] (GEN-10,
+/// GEN-16): a test that comes back to a candidate whose `requires` it
+/// is already testing with the same types, with a requirement tested on
+/// the way.
+#[derive(Clone)]
+pub(super) struct FlipRecord {
+    /// The repeated requirement.
+    pub(super) key: Tested,
+    /// Where the repeat is written.
+    pub(super) site: Location,
+    /// Whether the way to the repeat goes through a `field_types`
+    /// view, where the repeat counts (GEN-10); through no view it is
+    /// left out (GEN-16).
+    pub(super) through_fields: bool,
+    /// How deep the test it comes back to stands: the count of
+    /// requirements tested from the whole test's beginning to it, its
+    /// own included. A requirement tested above it is not on the way
+    /// to the repeat, and its flip is no rejection (GEN-10, GEN-16).
+    pub(super) depth: usize,
 }
 
 /// A named operator requirement of a declaration (GEN-16): `add_(T, T)
@@ -5320,6 +5643,39 @@ pub(super) fn cycle(
              candidate whose `requires` it is already testing with the same types"
         ),
         "GEN-16",
+    );
+    match repeat {
+        Some(site) => report.with_related(site, "the requirement the test comes back to"),
+        None => report,
+    }
+}
+
+/// The rejection of a test of a requirement that comes, with no
+/// negation on the way, back to a candidate whose `requires` it is
+/// already testing with the same types, where a requirement tested on
+/// the way holds with that candidate left out and does not hold with
+/// it counted (GEN-10, GEN-16), at the call or the requirement that
+/// began the whole test, `at`; `repeat` is where the requirement the
+/// test comes back to is written. The catalogue's row for
+/// `requires.cycle` is proposed.
+pub(super) fn cycle_flip(
+    program: &Program,
+    operator: OperatorRef,
+    at: Location,
+    repeat: Option<Location>,
+    rule: &'static str,
+) -> Diagnostic {
+    let name = &program.modules[operator.module].declarations[operator.declaration].name;
+    let report = error(
+        Category::Constraint,
+        codes::REQUIRES_CYCLE,
+        at,
+        format!(
+            "a test of the requirement `{name}` comes back to a candidate whose `requires` it \
+             is already testing with the same types, and a requirement tested on the way holds \
+             with that candidate left out and does not hold with it counted"
+        ),
+        rule,
     );
     match repeat {
         Some(site) => report.with_related(site, "the requirement the test comes back to"),

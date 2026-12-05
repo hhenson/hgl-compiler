@@ -1089,6 +1089,34 @@ struct Typer<'a> {
     /// was never met because the condition never came to it, so
     /// answering reports nothing of its own (GEN-16).
     answering: bool,
+    /// The requirement the whole test of requirements underway began
+    /// at, with the nodes each operand is written as, kept to run the
+    /// test again both ways where it meets a repeat (GEN-10, GEN-16).
+    /// `None` where no test began at a call or a requirement, or where
+    /// the repeat came before any requirement was tested, which flips
+    /// nothing on the way.
+    spec_root: Option<requirements::SpecRoot>,
+    /// Each repeat a whole test has met, with a requirement tested on
+    /// the way, kept for [`Typer::flip_check`] (GEN-10, GEN-16).
+    flip_records: Vec<requirements::FlipRecord>,
+    /// True while [`Typer::flip_check`] runs the whole test again each
+    /// way: the runs record verdicts, force the repeat, and report
+    /// nothing of their own.
+    speculating: bool,
+    /// While speculating, the repeat to force the other way, with the
+    /// verdict to force: true for the counted way, false for the
+    /// left-out way (GEN-10, GEN-16). The repeat can be met again on
+    /// another way of the same test; the whole run reads one way, so
+    /// each meeting is forced alike.
+    flip_verdict: Option<(requirements::Tested, bool)>,
+    /// While speculating, each requirement's test's verdict, with the
+    /// chain of requirements it stands under, for [`Typer::flip_check`]
+    /// to pair the two ways (GEN-10, GEN-16). The chain tells a
+    /// requirement met twice in one run from the other: the two ways
+    /// can test different requirements, and a test's worth is compared
+    /// with its own other way, not with whatever ran at the same
+    /// depth.
+    flip_run: Option<Vec<(Vec<requirements::Tested>, Option<bool>)>>,
     /// The operator of core's module each symbol met so far stands for,
     /// by the operator's name; `None` for one the program has not.
     identities: HashMap<&'static str, Option<OperatorRef>>,
@@ -1333,6 +1361,11 @@ impl<'a> Typer<'a> {
             test_root: None,
             cycles: 0,
             answering: false,
+            spec_root: None,
+            flip_records: Vec::new(),
+            speculating: false,
+            flip_verdict: None,
+            flip_run: None,
             identities: HashMap::new(),
             candidates: HashMap::new(),
             test_candidates: declaration

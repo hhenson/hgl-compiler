@@ -3229,6 +3229,13 @@ impl<'a> Typer<'a> {
         // `requires` state, so a cycle found under them reports
         // `requires.cycle` at the call. Its own test is a step of the
         // tests underway, so a requirement can come back to it.
+        // GEN-10, GEN-16: the whole test begins with nothing kept of an
+        // earlier one.
+        let began = self.test_root.is_none();
+        if began {
+            self.flip_records.clear();
+            self.spec_root = None;
+        }
         let test_root = self.test_root.replace(selecting.name);
         let cycles_before = self.cycles;
         let diagnostics_before = self.diagnostics.len();
@@ -3241,6 +3248,13 @@ impl<'a> Typer<'a> {
             self.requirements_testing.pop();
         }
         self.test_root = test_root;
+        // GEN-10, GEN-16: a repeat met on the way that flips a
+        // requirement tested on the way is the rejection of the whole
+        // test (`requires.cycle` at the call), reported before the
+        // test's own verdict; the check runs where the test began.
+        if began {
+            self.flip_check(selecting.name);
+        }
         // GEN-16: a cycle found under this call's test is its rejection
         // (`requires.cycle` at the call): the call is not judged
         // further, and no candidate is said to be missing. The report

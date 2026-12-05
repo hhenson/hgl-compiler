@@ -1305,6 +1305,14 @@ impl<'a> Typer<'a> {
         // own test is a step of the tests underway, so a requirement
         // can come back to it.
         let test_root = self.test_root.replace(symbol.at);
+        // GEN-10, GEN-16: the whole test begins with nothing kept of an
+        // earlier one, and ends with the flip check of the repeats it
+        // met.
+        let began = test_root.is_none();
+        if began {
+            self.flip_records.clear();
+            self.spec_root = None;
+        }
         let cycles_before = self.cycles;
         let step = self
             .call_step(operator, &given, &wanted, symbol.at)
@@ -1315,6 +1323,12 @@ impl<'a> Typer<'a> {
             self.requirements_testing.pop();
         }
         self.test_root = test_root;
+        // GEN-10, GEN-16: a repeat met on the way that flips a
+        // requirement tested on the way is the rejection of the whole
+        // test, reported at the symbol before its own verdict.
+        if began {
+            self.flip_check(symbol.at);
+        }
         // GEN-16: a cycle found under this symbol's test is its
         // rejection, already reported at the symbol (`requires.cycle`):
         // it is not judged further, and no candidate is said to be
