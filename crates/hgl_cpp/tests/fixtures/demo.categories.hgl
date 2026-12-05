@@ -115,10 +115,10 @@ test multiple_tuple_sources {
     assert joined[3] == 4.0
 }
 
-# GEN-10: an exact tuple pack supplies an existential witness.
+# EXPR-8, GEN-10: a written bound supplies an existential witness.
 const fn some_struct<...Ts>(value: tuple<Ts>) -> bool
     requires any T in types(Ts) { T in struct } => true
-const fn nonempty_structs<...Us>(value: tuple<Us>) -> bool
+const fn nonempty_structs<...Us{1:*}>(value: tuple<Us>) -> bool
     requires each U in types(Us) { U in struct } => some_struct(value)
 test nonempty_tuple_witness {
     assert nonempty_structs((Label(text: "a"),))
@@ -177,7 +177,7 @@ test tuple_partition_order {
 # GEN-10: tuple operands and forwarded cardinalities use the captured sequence.
 const fn exact_tuple<...Ts>(value: tuple<Ts>) -> bool requires tuple<Ts> == tuple<i64, str> => true
 const fn nonempty<...Ts{1:*}>(value: tuple<Ts>) -> bool => true
-const fn forwarded_nonempty<...Us>(value: tuple<Us>) -> bool => nonempty(value)
+const fn forwarded_nonempty<...Us{1:*}>(value: tuple<Us>) -> bool => nonempty(value)
 test tuple_requirement_operands {
     assert exact_tuple((1, "a"))
 }
@@ -204,7 +204,7 @@ test explicit_callback_packs {
 # Returned wrong constructions reject where their bodies are declared.
 # expect-error(type, "tuple.index")
 const fn wrong_tail<T, ...Ts>(value: tuple<Ts, T>) -> T => value[1]
-# expect-error(type, "type.mismatch")
+# expect-error(type, "tuple.index")
 const fn wrong_whole_pack<...Ts>(value: tuple<Ts>) -> tuple<Ts> => (value[0],)
 # expect-error(type, "tuple.index")
 const fn out_of_pack<...Ts{2}>(value: tuple<Ts>) -> bool { let selected = value[2]
@@ -225,16 +225,17 @@ const fn wrong_single_callback() -> tuple<i64> => apply_single(echo<f64>, (1,))
 # expect-error(type, "type.mismatch")
 const fn wrong_named_callback() -> bool => check_named_single(echo<f64>, value: (1,))
 
-# GEN-7/GEN-10: every guaranteed tuple member carries universal category facts.
-const fn first_structure<...Us>(value: tuple<Us>) -> bool
+# EXPR-8, GEN-7, GEN-10: every guaranteed tuple member carries universal
+# category facts; a written bound guarantees the member.
+const fn first_structure<...Us{1:*}>(value: tuple<Us>) -> bool
     requires each U in types(Us) { U in struct } => only_struct(value[0])
 const fn second_structure<...Us{2:*}>(value: tuple<Us>) -> bool
     requires each U in types(Us) { U in struct } => only_struct(value[1])
-const fn forwarded_structure<...Us>(value: tuple<Us>) -> bool
+const fn forwarded_structure<...Us{1:*}>(value: tuple<Us>) -> bool
     requires each U in types(Us) { U in struct } => first_structure(value)
-const fn listed_structure<...Us>(values: list<tuple<Us>>) -> bool
+const fn listed_structure<...Us{1:*}>(values: list<tuple<Us>>) -> bool
     requires each U in types(Us) { U in struct } => only_struct(values[0][0])
-const fn nested_structure<...Us>(value: tuple<tuple<Us>, i64>) -> bool
+const fn nested_structure<...Us{1:*}>(value: tuple<tuple<Us>, i64>) -> bool
     requires each U in types(Us) { U in struct } => only_struct(value[0][0])
 test guaranteed_member_categories {
     assert first_structure((Label(text: "a"),))
@@ -274,13 +275,14 @@ test nested_partition_evidence {
     assert nested_partition_op(nested, (4,))
 }
 
-# These facts are not supplied, and these keys are not guaranteed.
+# These facts are not supplied, and these keys are not guaranteed: a
+# written bound supplies the member, the missing fact still rejects.
 # expect-error(constraint, "requires.unmet")
-const fn no_member_category<...Us>(value: tuple<Us>) -> bool => only_struct(value[0])
+const fn no_member_category<...Us{1:*}>(value: tuple<Us>) -> bool => only_struct(value[0])
 # expect-error(constraint, "requires.unmet")
-const fn a_membership_is_not_a_category<...Us>(value: tuple<Us>) -> bool requires each U in types(Us) { U in {i64, str} } => only_struct(value[0])
+const fn a_membership_is_not_a_category<...Us{1:*}>(value: tuple<Us>) -> bool requires each U in types(Us) { U in {i64, str} } => only_struct(value[0])
 # expect-error(constraint, "requires.unmet")
-const fn an_existential_is_not_universal<...Us>(value: tuple<Us>) -> bool requires any U in types(Us) { U in struct } => only_struct(value[0])
+const fn an_existential_is_not_universal<...Us{1:*}>(value: tuple<Us>) -> bool requires any U in types(Us) { U in struct } => only_struct(value[0])
 # expect-error(type, "tuple.index")
 const fn no_second_member<...Us>(value: tuple<Us>) -> bool { let selected = value[1]
     return true }

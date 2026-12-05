@@ -913,16 +913,22 @@ impl Parser<'_> {
 
     /// ```text
     /// "(", expression, ")"
-    /// tuple_literal = "(", expression, ",", [ expression, { ",", expression }, [ "," ] ], ")" ;
+    /// tuple_literal = "(", expression, ",", [ expression, { ",", expression }, [ "," ] ], ")"
+    ///               | "(", ")" ;
     /// ```
     ///
     /// EXPR-1: parentheses group; a tuple has a comma. `(a)` is `a`,
-    /// `(a,)` a tuple of one.
+    /// `(a,)` a tuple of one. EXPR-8: `()` is the empty tuple, and needs
+    /// no expression inside.
     fn paren_expr(&mut self) {
         let mark = self.mark();
         self.bump();
         // LEX-5: line breaks do not count inside parentheses.
         let kind = self.nested(Context::LIST, |parser| {
+            if parser.at(RParen) {
+                parser.close(RParen);
+                return TupleExpr;
+            }
             parser.expression();
             if parser.eat(Comma) {
                 parser.list(RParen, "an expression", true, |parser| {

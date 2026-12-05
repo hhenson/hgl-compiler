@@ -244,9 +244,9 @@ fn form(emitter: &mut Emitter, ty: &Type) -> Option<Form> {
             bundled(program, ty)?;
             Some(Form::Struct(emitter.named_type(ty)?))
         }
-        Type::Tuple(positions) if !positions.is_empty() => {
-            Some(Form::Tuple(emitter.named_type(ty)?))
-        }
+        // EXPR-8: `tuple<>` takes the same form: `std::tuple<>`, hgraph's
+        // `UnNamedTSB` of no fields.
+        Type::Tuple(_) => Some(Form::Tuple(emitter.named_type(ty)?)),
         Type::Atomic(payload) => {
             bundled(program, payload)?;
             Some(Form::Atomic(emitter.named_type(payload)?))

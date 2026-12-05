@@ -263,6 +263,7 @@ fn body(
     i: result<f64, error>,
     j: delta<list<f64>>,
     k: other::Thing,
+    l: tuple<>,
 ) {
     let x = 1
     var y: i64 = (2)
@@ -271,6 +272,7 @@ fn body(
     inject out, clock
     y += -x * 3
     let pair = (x, y)
+    let unit = ()
     let values = [1, _, 3]
     let ticks = [1s: 7]
     let quote = Quote<f64>(bid: 1.0)
