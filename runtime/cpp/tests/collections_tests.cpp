@@ -30,19 +30,25 @@ class Shape {
   public:
     struct of_ : hglrt::held_value {
         [[nodiscard]] virtual const i64& id() const = 0;
+        [[nodiscard]] virtual i64& id_place_() = 0;
     };
     template <class S>
     struct as_ final : hglrt::held_as<of_, S> {
         using hglrt::held_as<of_, S>::held_as;
         [[nodiscard]] const i64& id() const override { return this->held_.id; }
+        [[nodiscard]] i64& id_place_() override { return this->held_.id; }
+        [[nodiscard]] std::shared_ptr<hglrt::held_value> copy_() const override {
+            return std::make_shared<as_>(this->held_);
+        }
     };
 
     Shape() = default;
     template <class S>
         requires hglrt::inherits<S, Shape>
-    Shape(S value) : held_{std::make_shared<const as_<S>>(std::move(value))} {}
+    Shape(S value) : held_{std::make_shared<as_<S>>(std::move(value))} {}
 
     [[nodiscard]] const i64& id() const { return held_->id(); }
+    [[nodiscard]] i64& id_place_() { return hglrt::owned(held_).id_place_(); }
     friend bool operator==(const Shape& lhs, const Shape& rhs) { return lhs.held_->equal_(*rhs.held_); }
 
     std::shared_ptr<const of_> held_;
@@ -332,6 +338,20 @@ TEST_CASE("a value of an abstract struct holds a struct that inherits from it (T
     CHECK(converted.size() == 1);
     CHECK(converted[0].id() == 3);
     static_assert(!std::is_constructible_v<Shape, Point>);
+}
+
+TEST_CASE("a field of an abstract struct assigned changes that value alone (EXPR-3, TYPE-5)") {
+    Shape shape = Round{1, 2.0};
+    const Shape before = shape;
+    shape.id_place_() = 5;
+    CHECK(shape.id() == 5);
+    CHECK(before.id() == 1);
+    CHECK(shape == Shape{Round{5, 2.0}});
+    // Held alone, the value changes what it holds where it is.
+    const auto* held = shape.held_.get();
+    shape.id_place_() += 1;
+    CHECK(shape.held_.get() == held);
+    CHECK(shape.id() == 6);
 }
 
 TEST_CASE("an enum's member is made from its number or its name (TYPE-7)") {

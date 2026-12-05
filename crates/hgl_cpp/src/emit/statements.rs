@@ -641,8 +641,8 @@ impl Emitter<'_> {
 
     /// The C++ place `place` is, which an assignment or a `var`
     /// parameter writes (EXPR-3, FN-15): a local, a list's element, a
-    /// tuple's position, a struct's field, and in an assignment a
-    /// dictionary's entry, at any depth. `None` for any other.
+    /// tuple's position, a struct's field, and a dictionary's entry, at
+    /// any depth. `None` for any other.
     pub(super) fn place(&mut self, scope: &mut Scope, place: &Expr) -> Option<String> {
         self.place_held(scope, place, false)
     }
@@ -702,8 +702,9 @@ impl Emitter<'_> {
                     Some(format!("{item}({listed}, {written})"))
                 }
                 // EXPR-3: "A key the dictionary has not is added"
-                // (`composites`).
-                Type::Dict { .. } if scope.assigning.is_some() => {
+                // (`composites`). FN-15: given to a `var` parameter, the
+                // key must be there, and `adds` is false.
+                Type::Dict { .. } => {
                     let listed = self.place_held(scope, base, holds)?;
                     self.dict_place(scope, (base, listed), index, holds, adds)
                 }

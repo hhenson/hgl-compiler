@@ -491,22 +491,26 @@ class Base
     struct of_ : ::hglrt::held_value
     {
         [[nodiscard]] virtual const ::hgraph::Int& id() const = 0;
+        [[nodiscard]] virtual ::hgraph::Int& id_place_() = 0;
     };
     template <class S>
     struct as_ final : ::hglrt::held_as<of_, S>
     {
         using ::hglrt::held_as<of_, S>::held_as;
         [[nodiscard]] const ::hgraph::Int& id() const override { return this->held_.id; }
+        [[nodiscard]] ::hgraph::Int& id_place_() override { return this->held_.id; }
+        [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
     };
 
     Base() = default;
     template <class S>
         requires ::hglrt::inherits<S, Base>
-    Base(S value) : held_{::std::make_shared<const as_<S>>(::std::move(value))}
+    Base(S value) : held_{::std::make_shared<as_<S>>(::std::move(value))}
     {
     }
 
     [[nodiscard]] const ::hgraph::Int& id() const { return held_->id(); }
+    [[nodiscard]] ::hgraph::Int& id_place_() { return ::hglrt::owned(held_).id_place_(); }
     friend bool operator==(const Base& lhs, const Base& rhs) { return lhs.held_->equal_(*rhs.held_); }
 
     ::std::shared_ptr<const of_> held_;
@@ -530,7 +534,9 @@ class Shape
     struct of_ : ::hglrt::held_value
     {
         [[nodiscard]] virtual const ::hgraph::Int& id() const = 0;
+        [[nodiscard]] virtual ::hgraph::Int& id_place_() = 0;
         [[nodiscard]] virtual const ::hgraph::Str& name() const = 0;
+        [[nodiscard]] virtual ::hgraph::Str& name_place_() = 0;
         [[nodiscard]] virtual ::hgl::demo::composites::m_::Base as_0_() const = 0;
     };
     template <class S>
@@ -538,19 +544,24 @@ class Shape
     {
         using ::hglrt::held_as<of_, S>::held_as;
         [[nodiscard]] const ::hgraph::Int& id() const override { return this->held_.id; }
+        [[nodiscard]] ::hgraph::Int& id_place_() override { return this->held_.id; }
         [[nodiscard]] const ::hgraph::Str& name() const override { return this->held_.name; }
+        [[nodiscard]] ::hgraph::Str& name_place_() override { return this->held_.name; }
+        [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
         [[nodiscard]] ::hgl::demo::composites::m_::Base as_0_() const override { return ::hgl::demo::composites::m_::Base(this->held_); }
     };
 
     Shape() = default;
     template <class S>
         requires ::hglrt::inherits<S, Shape>
-    Shape(S value) : held_{::std::make_shared<const as_<S>>(::std::move(value))}
+    Shape(S value) : held_{::std::make_shared<as_<S>>(::std::move(value))}
     {
     }
 
     [[nodiscard]] const ::hgraph::Int& id() const { return held_->id(); }
+    [[nodiscard]] ::hgraph::Int& id_place_() { return ::hglrt::owned(held_).id_place_(); }
     [[nodiscard]] const ::hgraph::Str& name() const { return held_->name(); }
+    [[nodiscard]] ::hgraph::Str& name_place_() { return ::hglrt::owned(held_).name_place_(); }
     operator ::hgl::demo::composites::m_::Base() const { return held_->as_0_(); }
     friend bool operator==(const Shape& lhs, const Shape& rhs) { return lhs.held_->equal_(*rhs.held_); }
 
@@ -624,22 +635,26 @@ class Noted
     struct of_ : ::hglrt::held_value
     {
         [[nodiscard]] virtual const ::std::optional<::hgraph::Str>& note() const = 0;
+        [[nodiscard]] virtual ::std::optional<::hgraph::Str>& note_place_() = 0;
     };
     template <class S>
     struct as_ final : ::hglrt::held_as<of_, S>
     {
         using ::hglrt::held_as<of_, S>::held_as;
         [[nodiscard]] const ::std::optional<::hgraph::Str>& note() const override { return this->held_.note; }
+        [[nodiscard]] ::std::optional<::hgraph::Str>& note_place_() override { return this->held_.note; }
+        [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
     };
 
     Noted() = default;
     template <class S>
         requires ::hglrt::inherits<S, Noted>
-    Noted(S value) : held_{::std::make_shared<const as_<S>>(::std::move(value))}
+    Noted(S value) : held_{::std::make_shared<as_<S>>(::std::move(value))}
     {
     }
 
     [[nodiscard]] const ::std::optional<::hgraph::Str>& note() const { return held_->note(); }
+    [[nodiscard]] ::std::optional<::hgraph::Str>& note_place_() { return ::hglrt::owned(held_).note_place_(); }
     friend bool operator==(const Noted& lhs, const Noted& rhs) { return lhs.held_->equal_(*rhs.held_); }
 
     ::std::shared_ptr<const of_> held_;
@@ -683,22 +698,26 @@ class Holder
     struct of_ : ::hglrt::held_value
     {
         [[nodiscard]] virtual const T_p_& value() const = 0;
+        [[nodiscard]] virtual T_p_& value_place_() = 0;
     };
     template <class S>
     struct as_ final : ::hglrt::held_as<of_, S>
     {
         using ::hglrt::held_as<of_, S>::held_as;
         [[nodiscard]] const T_p_& value() const override { return this->held_.value; }
+        [[nodiscard]] T_p_& value_place_() override { return this->held_.value; }
+        [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
     };
 
     Holder() = default;
     template <class S>
         requires ::hglrt::inherits<S, Holder>
-    Holder(S value) : held_{::std::make_shared<const as_<S>>(::std::move(value))}
+    Holder(S value) : held_{::std::make_shared<as_<S>>(::std::move(value))}
     {
     }
 
     [[nodiscard]] const T_p_& value() const { return held_->value(); }
+    [[nodiscard]] T_p_& value_place_() { return ::hglrt::owned(held_).value_place_(); }
     friend bool operator==(const Holder& lhs, const Holder& rhs) { return lhs.held_->equal_(*rhs.held_); }
 
     ::std::shared_ptr<const of_> held_;
@@ -724,6 +743,7 @@ class Sized
     struct of_ : ::hglrt::held_value
     {
         [[nodiscard]] virtual const ::std::array<::hgraph::Int, n_p_>& value() const = 0;
+        [[nodiscard]] virtual ::std::array<::hgraph::Int, n_p_>& value_place_() = 0;
         [[nodiscard]] virtual ::hgl::demo::composites::m_::Holder<::std::array<::hgraph::Int, n_p_>> as_0_() const = 0;
     };
     template <class S>
@@ -731,17 +751,20 @@ class Sized
     {
         using ::hglrt::held_as<of_, S>::held_as;
         [[nodiscard]] const ::std::array<::hgraph::Int, n_p_>& value() const override { return this->held_.value; }
+        [[nodiscard]] ::std::array<::hgraph::Int, n_p_>& value_place_() override { return this->held_.value; }
+        [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
         [[nodiscard]] ::hgl::demo::composites::m_::Holder<::std::array<::hgraph::Int, n_p_>> as_0_() const override { return ::hgl::demo::composites::m_::Holder<::std::array<::hgraph::Int, n_p_>>(this->held_); }
     };
 
     Sized() = default;
     template <class S>
         requires ::hglrt::inherits<S, Sized>
-    Sized(S value) : held_{::std::make_shared<const as_<S>>(::std::move(value))}
+    Sized(S value) : held_{::std::make_shared<as_<S>>(::std::move(value))}
     {
     }
 
     [[nodiscard]] const ::std::array<::hgraph::Int, n_p_>& value() const { return held_->value(); }
+    [[nodiscard]] ::std::array<::hgraph::Int, n_p_>& value_place_() { return ::hglrt::owned(held_).value_place_(); }
     operator ::hgl::demo::composites::m_::Holder<::std::array<::hgraph::Int, n_p_>>() const { return held_->as_0_(); }
     friend bool operator==(const Sized& lhs, const Sized& rhs) { return lhs.held_->equal_(*rhs.held_); }
 
@@ -852,22 +875,26 @@ class Slot
     struct of_ : ::hglrt::held_value
     {
         [[nodiscard]] virtual const ::std::optional<T_p_>& held() const = 0;
+        [[nodiscard]] virtual ::std::optional<T_p_>& held_place_() = 0;
     };
     template <class S>
     struct as_ final : ::hglrt::held_as<of_, S>
     {
         using ::hglrt::held_as<of_, S>::held_as;
         [[nodiscard]] const ::std::optional<T_p_>& held() const override { return this->held_.held; }
+        [[nodiscard]] ::std::optional<T_p_>& held_place_() override { return this->held_.held; }
+        [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
     };
 
     Slot() = default;
     template <class S>
         requires ::hglrt::inherits<S, Slot>
-    Slot(S value) : held_{::std::make_shared<const as_<S>>(::std::move(value))}
+    Slot(S value) : held_{::std::make_shared<as_<S>>(::std::move(value))}
     {
     }
 
     [[nodiscard]] const ::std::optional<T_p_>& held() const { return held_->held(); }
+    [[nodiscard]] ::std::optional<T_p_>& held_place_() { return ::hglrt::owned(held_).held_place_(); }
     friend bool operator==(const Slot& lhs, const Slot& rhs) { return lhs.held_->equal_(*rhs.held_); }
 
     ::std::shared_ptr<const of_> held_;

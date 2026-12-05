@@ -43,14 +43,14 @@
 
 use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, Value};
 use hgl_analyser::{
-    Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, OperatorRef, Program,
-    Role, Signature, Type,
+    Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, NamedKind, OperatorRef,
+    Program, Role, Signature, Type,
 };
 use hgl_diagnostics::Location;
 use hgl_lower::calls::{DefaultValue, LeftOut, left_out, runtime_arguments};
 use hgl_lower::copies::place_of;
 use hgl_lower::instances::CallableLimit;
-use hgl_lower::types::fixed_list_size;
+use hgl_lower::types::{fixed_list_size, inherited};
 
 use super::Emitter;
 use super::anonymous::{anonymous_arguments, anonymous_signature};
@@ -349,6 +349,19 @@ impl Emitter<'_> {
             place_of(&scope.body.locals, &argument.value)
                 .is_some_and(|root| given_places.iter().filter(|&&given| given == root).count() > 1)
         };
+        // FN-15, TYPE-5: a field of an abstract struct is a place in what
+        // the value holds alone, a copy it takes where another value shares
+        // it (`hglrt::owned`). C++ may take that place before another
+        // argument copies the same local, which would then share what the
+        // call changes: such a place runs on a mutable local copy too.
+        let shared_abstract = |argument: &Argument| {
+            abstract_field(program, &argument.value)
+                && place_of(&scope.body.locals, &argument.value).is_some_and(|root| {
+                    runtime_arguments(arguments).any(|(_, other)| {
+                        !std::ptr::eq(other, argument) && reads_local(&other.value, root)
+                    })
+                })
+        };
         // An argument that runs statements of its own may change what an
         // argument before it reads: then every argument is evaluated in
         // turn, and each that is no place is held as a value of its own,
@@ -403,11 +416,15 @@ impl Emitter<'_> {
             }
             if parameter.var {
                 // FN-15: a shared root place (two `var` parameters under the
-                // same local) and an element of an unsized `list<bool>`
+                // same local), an element of an unsized `list<bool>`
                 // (`std::vector<bool>`, whose element is a bit proxy rather
-                // than a `bool&`) both run on a mutable local copy and write
-                // back to the place in parameter order.
-                if shared_place(argument) || bool_list_element(&argument.value) {
+                // than a `bool&`), and a field of an abstract struct beside
+                // an argument that reads its local all run on a mutable
+                // local copy and write back to the place in parameter order.
+                if shared_place(argument)
+                    || bool_list_element(&argument.value)
+                    || shared_abstract(argument)
+                {
                     let Some(ty) = self.named_type(&argument.value.ty) else {
                         return self.missing(
                             argument.value.at,
@@ -877,6 +894,29 @@ fn bool_list_element(expr: &Expr) -> bool {
                         && **element == Type::Scalar(hgl_analyser::Scalar::Bool)
             )
     )
+}
+
+/// True where the place `place` is inside a field of an abstract struct,
+/// at any depth (TYPE-3): the C++ class's `_place_` function gives it.
+fn abstract_field(program: &Program, place: &Expr) -> bool {
+    match &place.kind {
+        ExprKind::Field { base, .. } => {
+            matches!(&base.ty, Type::Named { module, declaration, kind: NamedKind::Struct, .. }
+                if inherited(program, *module, *declaration))
+                || abstract_field(program, base)
+        }
+        ExprKind::Index { base, .. } => abstract_field(program, base),
+        _ => false,
+    }
+}
+
+/// True where `value` reads the local `local` anywhere inside it.
+fn reads_local(value: &Expr, local: usize) -> bool {
+    let mut found = false;
+    value.walk(&mut |expression| {
+        found |= matches!(expression.kind, ExprKind::Local(read) if read == local);
+    });
+    found
 }
 
 /// A constant, a generic value argument (GEN-8), as a C++ constant

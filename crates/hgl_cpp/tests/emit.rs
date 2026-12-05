@@ -3899,10 +3899,11 @@ fn generic_field_defaults_write_both_lambda_types() {
 
 /// What the target does not write of the composites yet is reported
 /// where it is written, and nothing is miswritten: a struct that holds
-/// itself (TYPE-6), a field of an abstract struct assigned, a dictionary
-/// written with keys that may be one, which the pinned text does not say
-/// what it holds, a dictionary's entry given to a `var` parameter, and an
-/// application of a generic struct that its C++ template would not be.
+/// itself (TYPE-6), a dictionary written with keys that may be one, which
+/// the pinned text does not say what it holds, and an application of a
+/// generic struct that its C++ template would not be. A field of an
+/// abstract struct assigned and a dictionary's entry given to a `var`
+/// parameter are written (EXPR-3, FN-15).
 #[test]
 fn composite_forms_not_written_yet_are_reported() {
     let emitted = emit(&[(
@@ -3964,9 +3965,7 @@ fn composite_forms_not_written_yet_are_reported() {
         emitted.reported,
         [
             holds_itself,
-            "m.hgl:16:5 the cpp target does not write an assignment to this place yet",
             "m.hgl:22:48 the cpp target does not write a dictionary written with keys that may be one yet",
-            "m.hgl:25:10 the cpp target does not write this place given to a `var` parameter yet",
             // TYPE-14: `T?` of an `i64?` is an `i64?`, where the template's
             // field would be an optional of one.
             "m.hgl:32:15 the cpp target does not write the type `Maybe<i64?>` yet",
@@ -3992,6 +3991,83 @@ fn composite_forms_not_written_yet_are_reported() {
         ]
     );
     assert_eq!(emitted.blocked("noded").as_deref(), Some(holds_itself));
+}
+
+/// EXPR-3: a field of an abstract struct rooted in a `var` is a place,
+/// written through the class's `_place_` function, which gives the value
+/// a copy of its own where another shares it (`hglrt::owned`). FN-15: a
+/// dictionary's entry given to a `var` parameter is
+/// `hglrt::entry_at`, which fails where the key is not there; held
+/// beside an argument that runs statements, its key is held first. A
+/// field of an abstract struct beside an argument that reads its local
+/// runs on a copy written back. The programs are those of issue #943.
+#[test]
+fn abstract_fields_and_dictionary_entries_are_places() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "abstract struct Base { x: i64 }\n",
+            "struct Concrete : Base { y: i64 }\n",
+            "const fn bump(var item: i64) { item += 2 }\n",
+            "const fn set_read(var item: i64, seen: Base) { item = 9 }\n",
+            "const fn set_with(var item: i64, next: i64) { item = next }\n",
+            "const fn updated(input: Base) -> i64 {\n",
+            "    var value: Base = input\n",
+            "    value.x = 6\n",
+            "    set_read(value.x, value)\n",
+            "    return value.x\n",
+            "}\n",
+            "const fn entry() -> i64 {\n",
+            "    var values: dict<str, i64> = [\"k\": 4]\n",
+            "    values[\"new\"] = 8\n",
+            "    bump(values[\"k\"])\n",
+            "    set_with(values[\"k\"], {\n",
+            "        values[\"other\"] = 1\n",
+            "        3\n",
+            "    })\n",
+            "    return values[\"k\"]\n",
+            "}\n",
+            "test observed { assert updated(Concrete(x: 4, y: 5)) == 9 && entry() == 3 }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("observed"), None);
+    let types = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.ends_with("type-m.h"))
+        .expect("the module's types header is written");
+    for expected in [
+        "virtual ::hgraph::Int& x_place_() = 0;",
+        "::hgraph::Int& x_place_() override { return this->held_.x; }",
+        "::hgraph::Int& x_place_() { return ::hglrt::owned(held_).x_place_(); }",
+        "copy_() const override { return ::std::make_shared<as_>(this->held_); }",
+        "held_{::std::make_shared<as_<S>>(::std::move(value))}",
+    ] {
+        assert!(types.text.contains(expected), "{expected}:\n{}", types.text);
+    }
+    let module = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.ends_with("mod-m.cpp"))
+        .expect("the module's source is written");
+    for expected in [
+        "value.x_place_() = 6;",
+        // A copy, written back, beside an argument that reads `value`.
+        "::hgraph::Int argument_00_ = value.x_place_();",
+        "value.x_place_() = ::std::move(argument_00_);",
+        "::hgl::m::m_::bump(::hglrt::entry_at(values, ::hgraph::Str{\"k\"}));",
+        "const ::hgraph::Str key_",
+    ] {
+        assert!(
+            module.text.contains(expected),
+            "{expected}:\n{}",
+            module.text
+        );
+    }
 }
 
 /// TYPE-6: "A recursive optional field whose terminating default is
