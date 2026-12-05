@@ -82,7 +82,8 @@ analyser: partial
 - An `impl fn` is a temporal candidate and an `impl const fn` a value candidate; each binds an operator its module declares, its file imports, or the prelude binds, and one that names no operator is `impl.unknown_operator`; a value candidate's body is read as a value function's
 - An operator declared in a named test has that test in its identity. A test-declared candidate binds its operator in the test’s lexical scope and participates in selection throughout its module's test runs (TST-1).
 - An operator's requirement `O in {...}` on its bare result parameter limits its candidates' results
-- Operator identity in selection and other requirements of an operator are pending.
+- A typed call must satisfy the operator's public requirement: a candidate whose public `requires` demonstrably fails with the call's resolved inputs is no candidate for it, so the call is `operator.no_candidate` where none remains and not ambiguous where the requirement excluded its candidates. A written public generic value and an omitted default supply what the requirement reads (GEN-2, GEN-3, GEN-8, GEN-16): `pair(a, b)` under `requires A == B` rejects `i64` and `bool` and admits the same types; `fee(8, 13)` under `const allowed: bool = false` and `requires allowed` is excluded, and is ambiguous where the default is `true`
+- Operator identity in selection is pending.
 - A private operator is used only in its own module. Importing one rejects with `import.private` (UNIT-3). A candidate in another module needs a binding to an exported operator or reports `impl.unknown_operator`.
 - A symbol call whose core identity is private rejects outside core with `operator.no_candidate`.
 
