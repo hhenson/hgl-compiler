@@ -17,6 +17,7 @@
 //! | A `return` in a branch (CTRL-5, CTRL-14) | each branch is its statements and then the statements after the `if` or the `switch`, where it reaches them, and the graph returns what `switch_` gives |
 //! | A `switch` with no `default` (CTRL-6: "An unmatched selector uses default or fails") | a default branch given the selector, which fails as it starts (`::hglrt::unmatched`) |
 //! | `var x = c`, `x = d`, with `c`, `d` connections (CTRL-14) | `::hgraph::Port<S> x = c;`, `x = d;` |
+//! | `x.bid = d`, a field of a struct or a constant position of a tuple of a `var` that holds a connection, at any depth (EXPR-15) | `x = ::hglrt::replaced_field<0>(x, d);`: a new structural port of `x`'s other children and `d`, so that a `let` that took `x` before keeps what it took |
 //! | `for name, price in prices`, `for item in items` over a connection of `dict<K, V>` or `list<T>` (CTRL-7, CTRL-15) | a struct `each_00_` in the graph's struct, its child graph `child_`, given the key where the body reads it, the member and what it takes, and its `wire_`, which wires it with hgraph's `compiled::map_sink_`: a child for each key or position |
 //! | `for item in items` over a connection of `list<T, N>` (CTRL-15) | the body written `N` times, each in a block where `item` is the list's child at that position |
 //!
@@ -274,6 +275,24 @@ impl Family for Control {
                 text.push_str(&format!("{indent}{name} = {port};\n"));
                 true
             }
+            // EXPR-15: "In a graph, an assignment into a place of a `var`
+            // is copy on write ... `point.x = price` rebinds `point` to a
+            // new connection". The `var` is given that new port; a `let`
+            // that took it before keeps the one it took.
+            Stmt::AssignPlace {
+                place, value, at, ..
+            } if connection_root(emitter, place).is_some() => {
+                let Some(local) = connection_root(emitter, place) else {
+                    return false;
+                };
+                let name = identifier(&scope.body.locals[local].name);
+                let part = emitter.connection(scope, value, &place.ty);
+                match emitter.rebound_place(scope, place, part) {
+                    Some(port) => text.push_str(&format!("{indent}{name} = {port};\n")),
+                    None => emitter.unsupported(*at, "an assignment to this part of a connection"),
+                }
+                true
+            }
             _ => false,
         }
     }
@@ -297,6 +316,15 @@ impl Family for Control {
             return Some(emitter.composed_if(scope, value, condition, then, otherwise.as_deref()));
         }
         Some(emitter.valued_if(scope, value, condition, then, otherwise.as_deref()))
+    }
+}
+
+/// The `var` connection a place of a graph is inside, where its root is
+/// one (EXPR-15).
+fn connection_root(emitter: &Emitter, place: &Expr) -> Option<usize> {
+    match place.place_root().kind {
+        ExprKind::Local(local) if emitter.role(local) == Role::Connection => Some(local),
+        _ => None,
     }
 }
 

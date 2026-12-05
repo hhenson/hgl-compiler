@@ -1299,6 +1299,64 @@ fn a_live_index_selects_a_fixed_lists_child() {
     assert_eq!(emitted.blocked("observed"), None);
 }
 
+/// EXPR-15: "`point.x = price` rebinds `point` to a new connection". A
+/// field or a tuple position of a `var` connection, at any depth, is a new
+/// structural port that the `var` is given; the `let` taken before keeps
+/// the port it took (#944). A fixed list's element is not written yet.
+#[test]
+fn a_field_assignment_rebinds_the_var() {
+    let emitted = emit_with(
+        &[
+            (
+                "demo.rebind_place.hgl",
+                include_str!("fixtures/demo.rebind_place.hgl"),
+            ),
+            (
+                "m.hgl",
+                concat!(
+                    "module m\n",
+                    "\n",
+                    "fn changed(items: list<i64, 2>, second: i64) -> i64 {\n",
+                    "    var held = items\n",
+                    "    held[0] = second\n",
+                    "    return held[0]\n",
+                    "}\n",
+                ),
+            ),
+        ],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(
+        emitted.reported,
+        ["m.hgl:5:5 the cpp target does not write an assignment to this part of a connection yet"]
+    );
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-rebind_place.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        "const ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo::rebind_place::m_::Point>> alias = chosen;",
+        "chosen = ::hglrt::replaced_field<0>(chosen, second);",
+        // The innermost field is replaced first, in the port of its parent.
+        "moved = ::hglrt::replaced_field<0>(moved, ::hglrt::replaced_field<1>(::hglrt::field_port<0>(moved), height));",
+        "held = ::hglrt::replaced_field<1>(held, second);",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+    for test in [
+        "earlier_alias",
+        "nested_field",
+        "tuple_position",
+        "compound_and_constant",
+        "other_field_ticks",
+    ] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
+}
+
 /// FN-16, TIME-10: an ordinary struct input's field, nested field, or
 /// multiple fields designated by a `ref` result follow `hglrt::field_port`.
 #[test]

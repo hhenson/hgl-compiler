@@ -29,6 +29,8 @@ mod nullable_default;
 mod nullable_dict;
 #[path = "cpp/nullable_equality.rs"]
 mod nullable_equality;
+#[path = "cpp/rebind_place.rs"]
+mod rebind_place;
 #[path = "cpp/result_only.rs"]
 mod result_only;
 #[path = "cpp/string_append.rs"]
