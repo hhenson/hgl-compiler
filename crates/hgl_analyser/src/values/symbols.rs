@@ -1315,6 +1315,7 @@ impl<'a> Typer<'a> {
         let began = test_root.is_none();
         if began && !self.speculating {
             self.flip_records.clear();
+            self.left_out.clear();
             self.spec_root = None;
         }
         let cycles_before = self.cycles;

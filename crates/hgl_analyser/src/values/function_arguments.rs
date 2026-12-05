@@ -773,6 +773,7 @@ impl<'a> Typer<'a> {
             let began = test_root.is_none();
             if began && !typer.speculating {
                 typer.flip_records.clear();
+                typer.left_out.clear();
                 typer.spec_root = None;
             }
             let cycles_before = typer.cycles;

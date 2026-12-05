@@ -561,6 +561,13 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         generics: &[Argument],
     ) -> bool {
+        // GEN-16: a `requires` that names no operator requirement begins
+        // no whole test of its own, so a repeat an earlier test met must
+        // not name its cycle here: the records of a whole test belong to
+        // that test's report. A test underway keeps its own.
+        if self.requirements_testing.is_empty() {
+            self.left_out.clear();
+        }
         let past_requiring = self.past_requiring;
         let cycles_before = self.cycles;
         let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
@@ -590,9 +597,16 @@ impl<'a> Typer<'a> {
         let function =
             program.modules[callee.0].declarations[callee.1].kind != DeclarationKind::Struct;
         match held {
-            Some(false) => self
-                .diagnostics
-                .emit(unmet(program, callee, at, &condition)),
+            Some(false) => {
+                let mut report = unmet(program, callee, at, &condition);
+                // GEN-16: the test that began at this call's requirement
+                // left a candidate out as a repeat: the report names the
+                // candidate and the requirement that came back to it.
+                if let Some(note) = self.cycle_note() {
+                    report = report.with_rule("GEN-3, GEN-16").with_note(note);
+                }
+                self.diagnostics.emit(report);
+            }
             // GEN-7: a generic body "is judged once, where it is declared,
             // by what its `requires` states, and never again for the
             // generic arguments a call of it gives" (hhenson/hgl_spec#144:
@@ -2119,6 +2133,7 @@ impl<'a> Typer<'a> {
                     self.test_root = Some(Location::new(file, calls[index].span()));
                     if !self.speculating {
                         self.flip_records.clear();
+                        self.left_out.clear();
                         self.spec_root = None;
                     }
                 }
@@ -2232,8 +2247,15 @@ impl<'a> Typer<'a> {
             Some(Answered::Unmet) if report_unmet => {
                 for &(_, at) in uses.iter().filter(|(used, _)| *used == index) {
                     if !unmet_reported(self.diagnostics, at) {
-                        self.diagnostics
-                            .emit(unmet(program, (module, declaration), at, condition));
+                        let mut report = unmet(program, (module, declaration), at, condition);
+                        // GEN-16: the test that began at this
+                        // requirement left a candidate out as a repeat:
+                        // the report names the candidate and the
+                        // requirement that came back to it.
+                        if let Some(note) = self.cycle_note() {
+                            report = report.with_rule("GEN-3, GEN-16").with_note(note);
+                        }
+                        self.diagnostics.emit(report);
                     }
                 }
                 hir::Answer::Unread
@@ -2282,6 +2304,7 @@ impl<'a> Typer<'a> {
             // earlier one (GEN-10, GEN-16).
             if !self.speculating {
                 self.flip_records.clear();
+                self.left_out.clear();
                 self.spec_root = None;
             }
         }
@@ -2440,6 +2463,7 @@ impl<'a> Typer<'a> {
             site: root.site,
             through_fields: false,
             negated: false,
+            candidate: None,
         };
         // The run begins where the test began; the repeat under check
         // comes back to this first test or to one below it, and is
@@ -2516,6 +2540,7 @@ impl<'a> Typer<'a> {
                 .ancestors()
                 .take_while(|node| node.kind() != SyntaxKind::RequiresClause)
                 .any(|node| node.kind() == SyntaxKind::ConstraintNot),
+            candidate: None,
         };
         // A requirement no call meets, an arrow the call does not give,
         // holds through no cycle: [`Typer::answered`] tells it unmet.
@@ -2592,6 +2617,26 @@ impl<'a> Typer<'a> {
         } else {
             Step::Test
         };
+        // GEN-16: the candidate is left out here, whether or not a
+        // requirement was tested on the way. A rejection the test
+        // reports names the candidate and the requirements from its
+        // `requires` back to it ([`Typer::cycle_note`]); the record is
+        // kept like a flip's, and nothing is reported of its own.
+        if !self.speculating
+            && !self.answering
+            && !through_fields
+            && !self.left_out.iter().any(|record| record.key == key)
+        {
+            self.left_out.push(LeftOut {
+                key: key.clone(),
+                candidate: self.requirements_testing[earlier].candidate,
+                steps: self.requirements_testing[earlier + 1..]
+                    .iter()
+                    .map(Testing::key)
+                    .chain([testing.key()])
+                    .collect(),
+            });
+        }
         if !self.speculating
             && !self.answering
             && !self.requirements_testing[earlier + 1..].is_empty()
@@ -2709,6 +2754,7 @@ impl<'a> Typer<'a> {
             site,
             through_fields: false,
             negated: false,
+            candidate: None,
         })
     }
 
@@ -3900,6 +3946,11 @@ pub(super) struct Testing {
     through_fields: bool,
     /// Whether it is stated under a `!`.
     negated: bool,
+    /// The candidate selected for it, whose `requires` is being tested
+    /// (GEN-16): a repeat that comes back to it names this candidate as
+    /// the one left out there. `None` until the candidate's condition
+    /// is read, and where no candidate is tested for it.
+    pub(super) candidate: Option<(usize, usize)>,
 }
 
 impl Testing {
@@ -3970,6 +4021,23 @@ pub(super) struct FlipRecord {
     /// own included. A requirement tested above it is not on the way
     /// to the repeat, and its flip is no rejection (GEN-10, GEN-16).
     pub(super) depth: usize,
+}
+
+/// A repeat a whole test met and left out (GEN-16): the candidate being
+/// tested for the repeated requirement does not answer its own
+/// requirement, so it is left out there. Kept to name the candidate and
+/// the requirements that came back to it in the rejection the test
+/// reports ([`Typer::cycle_note`]); nothing is reported of its own.
+#[derive(Clone)]
+pub(super) struct LeftOut {
+    /// The repeated requirement.
+    pub(super) key: Tested,
+    /// The candidate being tested for it, which the repeat leaves out.
+    /// `None` where no candidate was tested for it.
+    pub(super) candidate: Option<(usize, usize)>,
+    /// The requirements from that candidate's own `requires` down to
+    /// the repeat, in order, the repeat last.
+    pub(super) steps: Vec<Tested>,
 }
 
 /// A named operator requirement of a declaration (GEN-16): `add_(T, T)
@@ -5665,6 +5733,42 @@ pub(super) fn cycle_reported(diagnostics: &Diagnostics, at: Location) -> bool {
             && earlier.primary.file == at.file
             && earlier.primary.span.start == at.span.start
     })
+}
+
+impl<'a> Typer<'a> {
+    /// GEN-16: the note naming the cycle for a rejection whose whole
+    /// test left a candidate out as a repeat: the candidate, and the
+    /// requirements from its `requires` back to it, in order. `None`
+    /// where the test met no repeat, or met one whose candidate is not
+    /// known. The first repeat met is named: the one that came back to
+    /// the candidate the whole test is testing, which the sketch names
+    /// "the candidate being tested". The note does not say the repeat
+    /// was the only cause of the rejection.
+    pub(super) fn cycle_note(&self) -> Option<String> {
+        let record = self.left_out.first()?;
+        let (module, declaration) = record.candidate?;
+        let Detail::Callable(signature) = self.program.modules[module].details.get(declaration)?
+        else {
+            return None;
+        };
+        let name = &self.program.modules[module].declarations[declaration].name;
+        let step = |(operator, operands, _): &Tested| {
+            let name =
+                &self.program.modules[operator.module].declarations[operator.declaration].name;
+            let operands: Vec<String> = operands.iter().map(Type::to_string).collect();
+            format!("`{name}({})`", operands.join(", "))
+        };
+        let mut steps = record.steps.iter().map(step);
+        let mut note = format!(
+            "requirement cycle: `{name}{signature}` requires {}",
+            steps.next()?
+        );
+        for step in steps {
+            note.push_str(&format!(", whose candidate requires {step}"));
+        }
+        note.push_str(", the candidate being tested; it is left out");
+        Some(note)
+    }
 }
 
 /// The rejection of a test of a requirement that comes, with a negation

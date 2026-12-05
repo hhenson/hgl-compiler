@@ -101,9 +101,12 @@ fn generic_field_text_checks_the_field_at_the_outside_call() {
         "const fn through<T>(row: T) -> str requires T in struct => fields(row)\n",
         "const fn direct(value: Raw) -> str => through(value)\n",
     ));
+    // The conversion's test meets the nullable converter's requirement of
+    // the payload, back to itself: the candidate is left out, and the
+    // report names the cycle (GEN-16).
     assert_eq!(
         checked.summary(),
-        ["m.hgl:9:39 operator/operator.no_candidate FMT-5"]
+        ["m.hgl:9:39 operator/operator.no_candidate FMT-5, GEN-16"]
     );
 }
 
