@@ -27,11 +27,11 @@ use crate::runtime;
 pub(super) struct Scalars;
 
 /// The C++ type of `ty` where it is a scalar this family writes: every
-/// one but `timezone`, `zoned_time` and `any`, which have no C++ type
-/// yet.
+/// one but `any`, which has no C++ type yet (TYPE-2, TYPE-8: `timezone`
+/// and `zoned_time` are hgraph's `ZoneId` and `ZonedTime`).
 fn scalar(emitter: &Emitter, ty: &Type) -> Option<String> {
     match ty {
-        Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any) => None,
+        Type::Scalar(Scalar::Any) => None,
         Type::Scalar(_) => cpp_type(emitter.program, ty),
         _ => None,
     }

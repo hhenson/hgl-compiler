@@ -38,8 +38,9 @@ analyser: partial
 transpiler: partial
 
 - Writes temporal scalar domains as distinct SDK value types, including civil time and
-  zoned values, with provider-backed zone lookup.
-- Left: `timezone` and `zoned_time` connections are declined (#957). Unsupported
+  zoned values, with provider-backed zone lookup. A supplied `timezone` or
+  `zoned_time` connection replays and records as the value it is (#957).
+- Left: Unsupported
   literal forms and types are reported.
 
 ## TYPE-3
@@ -225,10 +226,11 @@ transpiler: partial
 - Writes tick-count and duration windows of a scalar, an enum or an ordinary struct that TYPE-9 holds as a bundle,
   with their analysed maximum and minimum, and emits their arrivals, reads and
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
+  A window of a `timezone` or a `zoned_time` records and replays its arrivals
+  through TYPE-2's scalar connection representation (#957).
 - Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
   bundle is declined (a set or tuple field, say) are declined.
-  Window traces with `timezone` or `zoned_time` also lack the scalar connection
-  representation (TYPE-2, #957). Endpoint restrictions are under END-9.
+  Endpoint restrictions are under END-9.
 
 ## TYPE-12
 

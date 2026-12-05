@@ -83,7 +83,7 @@ fn window(emitter: &Emitter, ty: &Type) -> Option<Window> {
     // type, as a scalar's `TS` holds it. A struct whose TYPE-9 bundle is
     // declined (a set or a tuple field, say) is not written.
     let element = match value.as_ref() {
-        Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any) => return None,
+        Type::Scalar(Scalar::Any) => return None,
         Type::Scalar(_) => cpp_type(emitter.program, value)?,
         Type::Named {
             kind: NamedKind::Enum,
