@@ -1971,6 +1971,51 @@ fn nested_forms_not_written_yet_are_reported() {
     );
 }
 
+/// TYPE-14, TYPE-15: a nullable of a struct whose fields are scalars or
+/// enums is held whole, hgraph's `TS<Optional<Quote>>`, a published null
+/// among its publications (#965). One whose struct holds an optional, a
+/// struct or a list field is reported.
+#[test]
+fn a_nullable_struct_is_held_whole_and_one_with_a_compound_field_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Quote {\n",
+            "    amount: i64\n",
+            "}\n",
+            "struct Tagged {\n",
+            "    amount: i64\n",
+            "    tag: i64?\n",
+            "}\n",
+            "fn hold(value: Quote?) -> Quote? => value\n",
+            "fn held(value: Tagged?) -> Tagged? => value\n",
+            "fn make(value: i64) -> Quote {\n",
+            "    when { return Quote(amount: value) }\n",
+            "}\n",
+            "fn widen(value: i64) -> Quote? => hold(make(value))\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:10:9 the cpp target does not write a temporal value of `Tagged?` yet",
+            "m.hgl:14:40 the cpp target does not write a connection of `Quote` where `Quote?` is expected yet",
+        ],
+    );
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hgraph::TS<::hgraph::Optional<::hgl::m::m_::Quote>>"),
+        "{unit}"
+    );
+}
+
 /// TYPE-14: a dictionary's value that is a nullable of a scalar or an
 /// enum is its own form (`nullables`), hgraph's `TS<Optional<T>>` in the
 /// dictionary's `TSD`, as a list's nullable member's is: the dictionary

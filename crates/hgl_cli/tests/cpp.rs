@@ -743,6 +743,62 @@ fn windows_of_enums_and_structs_run_on_the_sdk() {
     );
 }
 
+/// TYPE-14, TYPE-15: a nullable of an ordinary struct is one endpoint,
+/// hgraph's `TS<Optional<Quote>>`, that replays and records a present
+/// value, then a published null, then a present value again (#965).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_nullable_struct_replays_and_records_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("nullable_struct");
+    let file = write(
+        &root,
+        "src/audit/nullable_struct.hgl",
+        concat!(
+            "module audit.nullable_struct\n",
+            "struct Quote { amount: i64 }\n",
+            "fn hold(value: Quote?) -> Quote? => value\n",
+            "test native_case { assert eval hold(value: [Quote(amount: 4), null]) == [Quote(amount: 4), null] }\n",
+            "test null_first { assert eval hold(value: [null, Quote(amount: 4), Quote(amount: 6)]) == [null, Quote(amount: 4), Quote(amount: 6)] }\n",
+            "fn present(value: Quote?) -> bool { when { return value != null } }\n",
+            "test null_test { assert eval present(value: [Quote(amount: 4), null, Quote(amount: 1)]) == [true, false, true] }\n",
+            "fn amount(value: Quote?) -> i64 { when value != null { return value.amount } }\n",
+            "test payload { assert eval amount(value: [Quote(amount: 4), null, Quote(amount: 1)]) == [4, _, 1] }\n",
+            "fn changed(value: i64) -> Quote? { when { return delta<Quote>(amount: value) } }\n",
+            "test delta_return { assert eval changed(value: [4, 6]) == [Quote(amount: 4), Quote(amount: 6)] }\n",
+            "fn mixed() -> Quote? {\n",
+            "    yield 0s: Quote(amount: 1)\n",
+            "    yield 1s: delta<Quote>(amount: 2)\n",
+            "}\n",
+            "test yield_mixed { assert eval mixed() == [0s: Quote(amount: 1), 1s: Quote(amount: 2)] }\n",
+            "fn only() -> Quote? { yield 0s: delta<Quote>(amount: 3) }\n",
+            "test yield_delta { assert eval only() == [0s: Quote(amount: 3)] }\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.nullable_struct::native_case\n\
+         passed   executable  audit.nullable_struct::null_first\n\
+         passed   executable  audit.nullable_struct::null_test\n\
+         passed   executable  audit.nullable_struct::payload\n\
+         passed   executable  audit.nullable_struct::delta_return\n\
+         passed   executable  audit.nullable_struct::yield_mixed\n\
+         passed   executable  audit.nullable_struct::yield_delta\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 7 passed, 0 failed, 0 not run\n"
+    );
+}
+
 /// UNIT-12 and CTRL-5: a `switch` case has no scope of its own, and a
 /// case binding read after the `switch` is written: declared around the
 /// `switch`, and given its value where the continuing case binds it. The

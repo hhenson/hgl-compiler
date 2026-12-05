@@ -166,7 +166,7 @@ transpiler: partial
   argument kinds (such as `str`, non-finite `f64`, or packs),
   bundles with unsupported field or type argument schemas, list parts that are
   sets, dictionaries, windows or atomic structs, nullable
-  aggregate connections, non-scalar temporal keys, and dictionary values outside
+  aggregate connections but a struct of scalars and enums (TYPE-14, #965), non-scalar temporal keys, and dictionary values outside
   scalars, sets, dictionaries and tuples of supported keyed forms. The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
@@ -284,8 +284,14 @@ transpiler: partial
   compares a nullable value with its T. Writes nullable scalar and enum connections and
   lifts T to a supported `T?` connection. A refined read in a temporal branch
   uses a connection of the payload's type (ERR-12).
-- Left: Nullable struct connections are declined (#965). See TYPE-3 for generic
-  applications that would nest nullability.
+- Writes a nullable of a struct whose fields are all scalars or enums as one
+  endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against null
+  and refines in a hook (#965).
+- Left: a nullable of a struct with an optional, a struct or a list field (#307
+  holds an optional field), a refined read of one in a graph, and a connection
+  of a struct given where its `S?` is expected (hgraph widens only a `TS`
+  source) are declined. Lifting T to `T?` is for a scalar and an enum. See
+  TYPE-3 for generic applications that would nest nullability.
 
 ## TYPE-15
 
@@ -308,8 +314,13 @@ transpiler: partial
 - A graph's comparison of two connections of one nullable type publishes a
   Boolean on each publication of either, two nullables compared whole, as a
   lifted `eq_<T>` does.
-- Left: Nullable aggregate connections are declined (#965). Unsupported optional
-  field forms follow TYPE-9.
+- Keeps a published null of a nullable struct, `Quote?`, apart from silence: it
+  replays and records a present value, a null, and a present value again.
+- Left: a nullable of a struct with an optional, a struct or a list field, a
+  graph's null test of a `Quote?` connection and its comparison of two are
+  declined (#965). A partial delta published to a null or invalid `Quote?`
+  takes C++ zero for the fields it leaves out, and an empty one still ticks
+  it (TIME-7). Unsupported optional field forms follow TYPE-9.
 
 ## TYPE-16
 
