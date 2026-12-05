@@ -202,13 +202,12 @@ impl Program {
     }
 }
 
-/// The checked body of a directly invoked anonymous function, `(fn() => 1)()`.
+/// The checked body of a directly invoked anonymous function, `(fn() => 1)()`,
+/// kept because the typed call has no callee to hold it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DirectAnonymous {
     /// Where the call is written.
     pub(crate) at: Location,
-    /// Whether the call is written in a documentation example (SDOC-6).
-    pub(crate) documentation_example: bool,
     /// The function's statements, with its own calls still selected.
     pub(crate) statements: Vec<crate::hir::Stmt>,
 }
@@ -348,8 +347,8 @@ pub struct Module {
     /// [`Program::instance`] selects the candidate.
     pub(crate) selecting: Vec<Vec<crate::values::Selecting>>,
     /// The checked body of each directly invoked anonymous function the
-    /// declarations, constants and defaults write. The typed call keeps
-    /// no callee, so the cycle check reads its calls from here (UNIT-8).
+    /// declarations, constants and defaults write. The cycle check reads
+    /// a call's body from here, by where the call is written (UNIT-8).
     pub(crate) direct_anonymous: Vec<DirectAnonymous>,
     /// For each declaration, whether source flow can reach the end of a
     /// graph and no known temporal return already required a result on

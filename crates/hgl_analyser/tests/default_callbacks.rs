@@ -220,3 +220,38 @@ const fn pick(value: i64 = (fn() -> i64 => if false { pick(1) } else { 0 })()) -
         checked.report,
     );
 }
+
+/// UNIT-8: a directly invoked anonymous function counts only where it is
+/// reached, so one in a callable the callee never invokes adds nothing.
+#[test]
+fn a_direct_call_in_an_uninvoked_callback_adds_no_dependency() {
+    let checked = check(&[
+        (
+            "field.hgl",
+            r#"module uninvoked_field
+struct Unused { x: i64 = ignore(fn(n) => (fn() -> i64 => Unused().x)()) }
+const fn ignore(f: const fn(i64) -> i64) -> i64 => 17
+"#,
+        ),
+        (
+            "default.hgl",
+            r#"module uninvoked_default
+const fn take(f: const fn(i64) -> i64) -> i64 => 0
+const fn pick(value: i64 = take(fn(n) => (fn() -> i64 => if false { pick() } else { 0 })())) -> i64 => value
+"#,
+        ),
+        (
+            "invoked.hgl",
+            r#"module invoked_default
+const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)
+const fn pick(value: i64 = apply(fn(n) => (fn() -> i64 => if false { pick() } else { 0 })())) -> i64 => value
+"#,
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        ["invoked.hgl:3:28 name/default.cycle UNIT-8"],
+        "{}",
+        checked.report,
+    );
+}

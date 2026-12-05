@@ -275,10 +275,6 @@ impl Typer<'_> {
         {
             let known = DirectAnonymous {
                 at,
-                documentation_example: self
-                    .declaration
-                    .test_owner
-                    .is_some_and(|test| self.module.tests[test].documentation_example),
                 statements: statements.clone(),
             };
             let mut kept = sink.borrow_mut();
