@@ -829,6 +829,14 @@ impl<'a> Typer<'a> {
         // of the tests underway, so a requirement can come back to it.
         let at = Location::new(self.file, name.span());
         let test_root = self.test_root.replace(at);
+        // GEN-10, GEN-16: the whole test begins with nothing kept of an
+        // earlier one, and ends with the flip check of the repeats it
+        // met.
+        let began = test_root.is_none();
+        if began && !self.speculating {
+            self.flip_records.clear();
+            self.spec_root = None;
+        }
         let cycles_before = self.cycles;
         let step = self
             .call_step(operator, &given, &wanted, at)
@@ -845,6 +853,12 @@ impl<'a> Typer<'a> {
             self.requirements_testing.pop();
         }
         self.test_root = test_root;
+        // GEN-10, GEN-16: a repeat met on the way that flips a
+        // requirement tested on the way is the rejection of the whole
+        // test, reported at the call before its own verdict.
+        if began {
+            self.flip_check(at);
+        }
         let cycled = self.cycles > cycles_before;
         // EXPR-12: "Resolve configuration that selects an expression's
         // source result type during source checking." An option a

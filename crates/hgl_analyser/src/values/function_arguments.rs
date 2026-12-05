@@ -767,6 +767,14 @@ impl<'a> Typer<'a> {
             // to it.
             let at = typer.at(node);
             let test_root = typer.test_root.replace(at);
+            // GEN-10, GEN-16: the whole test begins with nothing kept
+            // of an earlier one, and ends with the flip check of the
+            // repeats it met.
+            let began = test_root.is_none();
+            if began && !typer.speculating {
+                typer.flip_records.clear();
+                typer.spec_root = None;
+            }
             let cycles_before = typer.cycles;
             let step = typer
                 .call_step(operator, given, &wanted, at)
@@ -778,6 +786,13 @@ impl<'a> Typer<'a> {
                 typer.requirements_testing.pop();
             }
             typer.test_root = test_root;
+            // GEN-10, GEN-16: a repeat met on the way that flips a
+            // requirement tested on the way is the rejection of the
+            // whole test, reported at the callback before its own
+            // verdict.
+            if began {
+                typer.flip_check(at);
+            }
             // A cycle found under the callback's test leaves it untold,
             // as any call it rejects is (GEN-16).
             (selected, untold || typer.cycles > cycles_before)
