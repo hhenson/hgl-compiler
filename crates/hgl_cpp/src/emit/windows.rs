@@ -6,7 +6,7 @@
 //!
 //! | HGL | C++ |
 //! | --- | --- |
-//! | `rolling_window<i64, 3, 2>`; `rolling_window<i64, 3us, 1us>` | `::hgraph::TSW<::hgraph::Int, 3, 2>`; `::hgraph::TSWDuration<::hgraph::Int, 3, 1>`, its bounds in microseconds |
+//! | `rolling_window<i64, 3, 2>`; `rolling_window<i64, 3us, 1us>`; `rolling_window<Side, 2>` of an enum, `rolling_window<Quote, 2>` of a struct TYPE-9 holds as a bundle | `::hgraph::TSW<::hgraph::Int, 3, 2>`; `::hgraph::TSWDuration<::hgraph::Int, 3, 1>`, its bounds in microseconds |
 //! | `return value`, `out = value` to a window result in a node's `when` (TIME-7, END-5) | `arrival_.hold(value);`: the node's `eval` runs its handlers in `::hglrt::WindowArrival::run`, which holds the last value written in the evaluation and then pushes it, the cycle's one arrival (TYPE-11) |
 //! | A source's `yield` to a window (TIME-7) | `::hglrt::window_push(view, value);`: the V arrives |
 //! | A read of a window's value in a hook or a lifted call's node (TYPE-11) | `::hglrt::window_value(view)`, a `list<V>` oldest first, which fails with `value.unset_read` before the window is all valid; where its place takes a `result` ([`ExprKind::CheckedWindow`]), `::hglrt::window_value_checked(view)` |
@@ -15,25 +15,27 @@
 //! | `delta_value(window)` (END-3, END-9, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked` where its place takes a `result`: the value that arrived |
 //! | `removed_value(window)`, read only where its place takes a `result` (END-9, ERR-14) | `::hglrt::fn_removed_value_checked(view)` |
 //! | A window given to a lifted call (FN-11, FN-12) | the helper given the window's `list<V>` (`read_type`), and not called where the window is valid and not all valid (`lifting`) |
-//! | A trace of a window, a source of one (TST-16, TIME-7) | a trace of its V, each cell the V that arrives; a source's payload a V |
+//! | A trace of a window, a source of one (TST-16, TIME-7) | a trace of its V, each cell the V that arrives; a struct V's trace is of `::hglrt::atomic_trace<V>`, whose delta is the whole struct; a source's payload a V |
 //!
 //! `valid`, `modified`, `delta_value` and `last_modified` read a node's
 //! pending arrival directly. Reads of its window use a detached preview
 //! through `WindowArrival::observe` (TIME-7, END-9).
-//! The target reports windows of structs or lists and windows whose bounds
+//! The target reports windows of nullables, lists, other compound V and unbundled structs, and windows whose bounds
 //! are unknown, handlers that select on their own window result, and a
 //! native call borrowing that window in a `when`.
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Stmt};
-use hgl_analyser::{ConstantValue, DeclarationKind, Scalar, Type};
+use hgl_analyser::{ConstantValue, DeclarationKind, NamedKind, Scalar, Type};
 
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::Handler;
 
 use super::Emitter;
 use super::forms::Family;
+use super::names;
 use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
+use super::structs::{bundled, enumeration};
 use super::types::cpp_type;
 use super::values::INDENT;
 use crate::runtime;
@@ -63,8 +65,9 @@ struct Window {
 }
 
 /// `ty` as a window this family writes, where it is one: a window of a
-/// scalar the scalars' family writes, with bounds known when the program
-/// is compiled. TYPE-11: "Omitted minimum equals maximum".
+/// scalar the scalars' family writes, of an enum, or of a struct TYPE-9
+/// holds as a bundle (`structs::bundled`), with bounds known when the
+/// program is compiled. TYPE-11: "Omitted minimum equals maximum".
 fn window(emitter: &Emitter, ty: &Type) -> Option<Window> {
     let Type::RollingWindow {
         value,
@@ -75,11 +78,21 @@ fn window(emitter: &Emitter, ty: &Type) -> Option<Window> {
         return None;
     };
     // A window of a nullable V publishes and reads its V's delta
-    // (TYPE-11), and one of an enum is not written as a temporal value
-    // yet: only a scalar's is.
+    // (TYPE-11), and is not written yet: a scalar's, an enum's and a
+    // bundled struct's are, each held whole as hgraph's value of its C++
+    // type, as a scalar's `TS` holds it. A struct whose TYPE-9 bundle is
+    // declined (a set or a tuple field, say) is not written.
     let element = match value.as_ref() {
         Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any) => return None,
         Type::Scalar(_) => cpp_type(emitter.program, value)?,
+        Type::Named {
+            kind: NamedKind::Enum,
+            ..
+        } if enumeration(emitter.program, value) => cpp_type(emitter.program, value)?,
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } if bundled(emitter.program, value).is_some() => cpp_type(emitter.program, value)?,
         _ => return None,
     };
     let minimum = minimum.as_ref().unwrap_or(maximum);
@@ -193,6 +206,17 @@ fn selects(handler: &Handler, out: usize) -> bool {
     found
 }
 
+/// True where `ty` is a struct, whose delta is no whole struct (TYPE-16).
+fn is_struct(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        }
+    )
+}
+
 /// The library's function `name`, qualified.
 fn library(name: &str) -> String {
     format!("::{}::{name}", runtime::NAMESPACE)
@@ -204,6 +228,9 @@ impl Family for Windows {
     // microseconds.
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         let Window { element, bounds } = window(emitter, ty)?;
+        if let Type::RollingWindow { value, .. } = ty {
+            emitter.note_types(value);
+        }
         Some(match bounds {
             Bounds::Ticks(most, least) => format!("::hgraph::TSW<{element}, {most}, {least}>"),
             Bounds::Duration(most, least) => {
@@ -316,7 +343,15 @@ impl Family for Windows {
         let Type::RollingWindow { value, .. } = ty else {
             return None;
         };
-        emitter.named_type(value)
+        let written = emitter.named_type(value)?;
+        // A struct's own delta is field by field, and an arrival at a
+        // window is the whole struct (TYPE-11): its trace is one of
+        // `atomic_trace<S>`, as an atomic struct's is.
+        Some(if is_struct(value) {
+            format!("{}<{written}>", library("atomic_trace"))
+        } else {
+            written
+        })
     }
 
     // TYPE-11: "A window's value, read in a hook or given to a lifted
@@ -342,7 +377,21 @@ impl Family for Windows {
         value: &Expr,
     ) -> Option<String> {
         window(emitter, ty)?;
-        Some(emitter.expression(scope, value))
+        let made = emitter.expression(scope, value);
+        let Type::RollingWindow { value: held, .. } = ty else {
+            return None;
+        };
+        // The cell of a struct's trace is the whole struct (`payload`).
+        if is_struct(held) {
+            let written = emitter.named_type(held)?;
+            let testing = names::testing("");
+            return Some(format!(
+                "{}::Cell<{}<{written}>>{{{made}}}",
+                testing.trim_end_matches("::"),
+                library("atomic_trace")
+            ));
+        }
+        Some(made)
     }
 
     fn expression(

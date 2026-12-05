@@ -671,6 +671,76 @@ fn a_rolling_window_payload_reaches_an_operator_value_candidate_on_the_sdk() {
     );
 }
 
+/// TYPE-11: a rolling window of an enum and of an ordinary struct holds
+/// ordinary V values, oldest first, and publishes its arrivals as V
+/// (#964). A window of an enum is hgraph's `TSW` of the enum's C++ type,
+/// and one of a struct of the struct's.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn windows_of_enums_and_structs_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("window_enum_struct");
+    let enumeration = write(
+        &root,
+        "src/audit/window_enum.hgl",
+        concat!(
+            "module audit.window_enum\n",
+            "enum Side { buy, sell }\n",
+            "fn keep(value: Side) -> rolling_window<Side, 2> { when { return value } }\n",
+            "test native_case { assert eval keep(value: [Side.buy, Side.sell]) == [Side.buy, Side.sell] }\n",
+            "const fn last(held: list<Side>) -> Side => held[1]\n",
+            "fn latest(held: rolling_window<Side, 2>) -> Side { when all_valid(held) { return last(held) } }\n",
+            "fn read(value: Side) -> Side => latest(keep(value))\n",
+            "test read_case { assert eval read(value: [Side.buy, Side.sell, Side.buy]) == [_, Side.sell, Side.buy] }\n",
+            "fn arrived(held: rolling_window<Side, 2>) -> Side { when { return delta_value(held) } }\n",
+            "fn arrival(value: Side) -> Side => arrived(keep(value))\n",
+            "test delta_case { assert eval arrival(value: [Side.buy, Side.sell]) == [Side.buy, Side.sell] }\n",
+        ),
+    );
+    let structure = write(
+        &root,
+        "src/audit/window_struct.hgl",
+        concat!(
+            "module audit.window_struct\n",
+            "struct Quote { amount: i64 }\n",
+            "fn keep(value: Quote) -> rolling_window<Quote, 2> { when all_valid(value) { return value } }\n",
+            "test native_case { assert eval keep(value: [Quote(amount: 4), Quote(amount: 6)]) == [Quote(amount: 4), Quote(amount: 6)] }\n",
+            "const fn total(held: list<Quote>) -> i64 => held[0].amount + held[1].amount\n",
+            "fn summed(held: rolling_window<Quote, 2>) -> i64 { when all_valid(held) { return total(held) } }\n",
+            "fn read(value: Quote) -> i64 => summed(keep(value))\n",
+            "test read_case { assert eval read(value: [Quote(amount: 4), Quote(amount: 6), Quote(amount: 1)]) == [_, 10, 7] }\n",
+            "fn arrived(held: rolling_window<Quote, 2>) -> Quote { when { return delta_value(held) } }\n",
+            "fn arrival(value: Quote) -> Quote => arrived(keep(value))\n",
+            "test delta_case { assert eval arrival(value: [Quote(amount: 4), Quote(amount: 6)]) == [Quote(amount: 4), Quote(amount: 6)] }\n",
+        ),
+    );
+    let output = hgl_in(
+        &["test", &enumeration, &structure, "--target", "cpp"],
+        &[],
+        &[],
+    );
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.window_enum::native_case\n\
+         passed   executable  audit.window_enum::read_case\n\
+         passed   executable  audit.window_enum::delta_case\n\
+         passed   executable  audit.window_struct::native_case\n\
+         passed   executable  audit.window_struct::read_case\n\
+         passed   executable  audit.window_struct::delta_case\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 6 passed, 0 failed, 0 not run\n"
+    );
+}
+
 /// UNIT-12 and CTRL-5: a `switch` case has no scope of its own, and a
 /// case binding read after the `switch` is written: declared around the
 /// `switch`, and given its value where the continuing case binds it. The
