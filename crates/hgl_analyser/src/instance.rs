@@ -572,7 +572,7 @@ impl Program {
         // values already, and reported them with the body's other checks.
         let mut label_reports = Diagnostics::new();
         if !reread_body {
-            crate::values::check_instance_switch_labels(&body, &mut label_reports);
+            crate::values::check_instance_switch_labels(self, &body, &mut label_reports);
         }
         Some(CheckedInstance {
             signature: taken,

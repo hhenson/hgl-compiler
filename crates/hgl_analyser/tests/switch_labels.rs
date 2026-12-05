@@ -300,3 +300,48 @@ fn a_forwarded_value_argument_repeating_a_label_rejects() {
         ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
     );
 }
+
+/// CTRL-6, GEN-8 and GEN-13: a label that is a constant expression of
+/// a generic value parameter is judged by the value the instance
+/// gives the parameter (issue 982), and a value that keeps it
+/// distinct accepts.
+#[test]
+fn an_instance_argument_repeating_a_constant_expression_label_rejects() {
+    let checked = module(concat!(
+        "const fn pick<const Key: i64>(choice: i64) -> i64 {\n",
+        "    switch choice {\n",
+        "        case Key + 1: return 10\n",
+        "        case 2: return 20\n",
+        "        default: return 30\n",
+        "    }\n",
+        "}\n",
+        "test made { assert pick<1>(1) == 10 }\n",
+        "test kept { assert pick<0>(1) == 20 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
+    );
+}
+
+/// CTRL-6: one instance made through two paths reports its repeated
+/// labels once (issue 982).
+#[test]
+fn one_instance_made_through_two_paths_reports_once() {
+    let checked = module(concat!(
+        "const fn pick<const Key: i64>(choice: i64) -> i64 {\n",
+        "    switch choice {\n",
+        "        case Key: return 10\n",
+        "        case 1: return 20\n",
+        "        default: return 30\n",
+        "    }\n",
+        "}\n",
+        "const fn relay<const N: i64>(choice: i64) -> i64 => pick<N>(choice)\n",
+        "test made { assert pick<1>(1) == 10 }\n",
+        "test relayed { assert relay<1>(1) == 10 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
+    );
+}

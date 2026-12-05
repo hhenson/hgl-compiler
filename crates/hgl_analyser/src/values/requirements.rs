@@ -4429,9 +4429,10 @@ pub(super) fn instances_hold(
     let mut dependent_indices = std::collections::HashSet::new();
     let mut dependent_patterns = std::collections::HashSet::new();
     // The declarations whose body has a `switch` label that names a
-    // generic value parameter (CTRL-12): what it comes to is only an
-    // instance's (GEN-13), and two labels of one value reject there
-    // (CTRL-6). Each concrete call of one is a root to check.
+    // generic value parameter (CTRL-12), itself or in a constant
+    // expression of it (GEN-8): what it comes to is only an instance's
+    // (GEN-13), and two labels of one value reject there (CTRL-6).
+    // Each concrete call of one is a root to check.
     let mut generic_value_labels = std::collections::HashSet::new();
     for (index, module) in program.modules.iter().enumerate() {
         for position in 0..module.declarations.len() {
@@ -4962,13 +4963,19 @@ pub(super) fn instances_hold(
             // another's value rejects at the repeated label in the
             // source, with the calls that made the instance noted. The
             // generic pass reported a repeat of two labels it could
-            // judge itself, which is not reported again here.
+            // judge itself, which is not reported again here. One
+            // instance made through two paths reports once: a report
+            // already emitted carries the first path's calls as
+            // related, so one is told by what it is, its code and its
+            // place.
             if let Some(instance) = &instance
                 && !instance.label_reports.is_empty()
             {
                 let paths = chain.paths(program, &root_calls);
                 for report in instance.label_reports.as_slice() {
-                    if diagnostics.as_slice().contains(report) {
+                    if diagnostics.as_slice().iter().any(|existing| {
+                        existing.code == report.code && existing.primary == report.primary
+                    }) {
                         continue;
                     }
                     let mut report = report.clone();
@@ -6323,8 +6330,9 @@ fn made_in(program: &Program, body: &hir::Body, made: &mut Vec<Made>) {
 }
 
 /// True where a `switch` of the generic `body` has a label that names a
-/// generic value parameter (CTRL-12): what it comes to is only an
-/// instance's (GEN-13), where two labels of one value reject (CTRL-6).
+/// generic value parameter (CTRL-12), itself or in a constant
+/// expression of it (GEN-8): what it comes to is only an instance's
+/// (GEN-13), where two labels of one value reject (CTRL-6).
 fn has_generic_value_label(body: &hir::Body) -> bool {
     let mut found = false;
     hir::walk_statement_nodes(&body.statements, &mut |node| {
@@ -6334,9 +6342,13 @@ fn has_generic_value_label(body: &hir::Body) -> bool {
         let hir::Node::Statement(hir::Stmt::Switch { cases, .. }) = node else {
             return;
         };
-        found |= cases
-            .iter()
-            .any(|case| matches!(case.label.kind, hir::ExprKind::GenericValue { .. }));
+        found |= cases.iter().any(|case| {
+            let mut in_label = false;
+            case.label.walk(&mut |expression| {
+                in_label |= matches!(expression.kind, hir::ExprKind::GenericValue { .. });
+            });
+            in_label
+        });
     });
     found
 }
