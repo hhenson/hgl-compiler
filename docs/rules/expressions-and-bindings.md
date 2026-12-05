@@ -137,11 +137,16 @@ transpiler: partial
 
 ## EXPR-8
 
-analyser: partial
+analyser: done
 
-- Nonempty tuples and grouping work. The ordinary empty tuple expression `()` and type `tuple<>` remain open in [#992](https://github.com/hhenson/hgl-compiler/issues/992).
+- Parentheses group, a tuple has a comma, and `()` is the empty tuple of type `tuple<>`. A call `f(())` supplies one empty tuple and `f()` none. A value function returning `()` produces one tuple value; a no-result function still produces none. Passing `()` to a `tuple<Ts>` parameter binds `Ts` to the empty pack. A tuple's index is a constant within its length; the empty tuple has none, and its diagnostic says so. Only a written cardinality proves a nonzero lower bound before indexing a tuple pack's position (GEN-10).
 
 - A `_` stands in a trace of a test: in a sequence that is none it is `trace.placeholder`
+
+transpiler: partial
+
+- Writes `()` and `tuple<>` as `std::tuple<>`, an hgraph `UnNamedTSB` of no fields, in values, collections, fields, nullables and call results.
+- Left: a trace or constant connection of `tuple<>` ([#1173](https://github.com/hhenson/hgl-compiler/issues/1173)).
 
 ## EXPR-9
 
