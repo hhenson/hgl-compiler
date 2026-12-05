@@ -346,6 +346,24 @@ class recursive {
     std::unique_ptr<T> value_;
 };
 
+/// The C++ type of `T?` for a payload `T`: an `std::optional`, or the
+/// `recursive<T>` of a struct that holds itself (TYPE-6), which the
+/// compiler writes beside the struct as a `nullable_of<S>`. A payload
+/// that is a nullable already keeps its form (TYPE-14: the suffix makes
+/// no nullable of a nullable).
+template <class T>
+struct nullable_of {
+    using type = std::optional<T>;
+};
+template <class T>
+struct nullable_of<recursive<T>> {
+    using type = recursive<T>;
+};
+template <class T>
+struct nullable_of<std::optional<T>> {
+    using type = std::optional<T>;
+};
+
 /// The hash of `value`, part by part: what `std::hash` gives a list and a
 /// configuration (TYPE-8: equal values hash alike), and what a set or a
 /// dictionary gives a key (OPS-2, NUM-5). Floating-point zeros hash alike,

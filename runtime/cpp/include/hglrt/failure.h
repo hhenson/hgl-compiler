@@ -152,8 +152,10 @@ T require_result(result<T> held, std::source_location where = std::source_locati
 
 /// Take the nullable form of a result with a non-nullable success type
 /// (ERR-15). An already nullable success takes the result's value form.
+/// The form is `nullable_of<T>`: an optional, or the `recursive<T>` of a
+/// struct that holds itself (TYPE-6), which the compiler names.
 template <class T>
-std::optional<T> result_or_null(result<T> held) {
+typename nullable_of<T>::type result_or_null(result<T> held) {
     if (!held) {
         return std::nullopt;
     }

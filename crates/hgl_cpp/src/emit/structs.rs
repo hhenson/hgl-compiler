@@ -790,6 +790,54 @@ impl Emitter<'_> {
              {INDENT}using schema = {schema};\n\
              {INDENT}static constexpr auto members = ::{ns}::fields<{qualified}>::members;\n}};\n"
         );
+        text.push_str(&self.type_named_traits(
+            index,
+            qualified,
+            Some(delta),
+            specialized,
+            parameters,
+        ));
+        text
+    }
+
+    /// `hglrt::type_named` of the struct `index`, and of its delta where
+    /// `delta` names it (values.h): its name, its fields' names and
+    /// whether it is a delta, by which the library writes a value of it
+    /// (`text_of`). A struct that holds itself (TYPE-6) has no delta, so
+    /// no delta entry.
+    pub(super) fn type_named_traits(
+        &self,
+        index: usize,
+        qualified: &str,
+        delta: Option<&str>,
+        specialized: &str,
+        parameters: &[String],
+    ) -> String {
+        let program = self.program;
+        let declared = &program.modules[self.module];
+        let Some(Detail::Struct(read)) = declared.details.get(index) else {
+            return String::new();
+        };
+        if inherited(program, self.module, index)
+            || read.members.is_empty()
+            || read.generics.iter().any(|parameter| {
+                !matches!(
+                    parameter.kind,
+                    GenericKind::Plain | GenericKind::Type | GenericKind::Value(_)
+                )
+            })
+        {
+            return String::new();
+        }
+        let declaration = &declared.declarations[index];
+        let hgl_name =
+            declared.qualified_declaration_name(&declaration.name, declaration.test_owner);
+        let generic = !parameters.is_empty();
+        let has_value_generics = read
+            .generics
+            .iter()
+            .any(|parameter| matches!(parameter.kind, GenericKind::Value(_)));
+        let ns = runtime::NAMESPACE;
         let field_names: Vec<String> = read
             .members
             .iter()
@@ -810,7 +858,12 @@ impl Emitter<'_> {
         } else {
             parameters.to_vec()
         };
-        for (of, is_delta) in [(qualified, false), (delta, true)] {
+        let entries: Vec<(&str, bool)> = [(qualified, false)]
+            .into_iter()
+            .chain(delta.map(|delta| (delta, true)))
+            .collect();
+        let mut text = String::new();
+        for (of, is_delta) in entries {
             let name = if generic {
                 let applied = format!(
                     "::{ns}::applied_struct_name<{}>({})",

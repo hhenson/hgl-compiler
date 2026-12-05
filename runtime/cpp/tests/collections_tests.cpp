@@ -386,7 +386,8 @@ struct Link {
     friend bool operator==(const Link&, const Link&) = default;
 };
 
-/// What the compiler writes beside the struct: its members and its name.
+/// What the compiler writes beside the struct: its members, its name,
+/// and its nullable form (TYPE-6: `recursive`).
 template <>
 struct hglrt::fields<Link> {
     static constexpr auto members = std::tuple{&Link::value, &Link::tail};
@@ -396,6 +397,10 @@ struct hglrt::type_named<Link> {
     static constexpr std::string_view name = "Link";
     static constexpr std::array<std::string_view, 2> fields{"value", "tail"};
     static constexpr bool delta = false;
+};
+template <>
+struct hglrt::nullable_of<Link> {
+    using type = hglrt::recursive<Link>;
 };
 
 TEST_CASE("a recursive nullable is the optional it stands for (TYPE-6)") {
@@ -420,6 +425,13 @@ TEST_CASE("a recursive nullable is the optional it stands for (TYPE-6)") {
     CHECK(hglrt::text_of(end) == "Link(value: 1, tail: null)");
     CHECK(hglrt::text_of(two) == "Link(value: 1, tail: Link(value: 2, tail: null))");
     CHECK(hglrt::require_non_null(two.tail) == Link{2, std::nullopt});
+    // A result's success read as its nullable form (ERR-15), which the
+    // struct's `nullable_of` names as its `recursive` form.
+    CHECK(hglrt::result_or_null(hglrt::result<Link>{Link{2, std::nullopt}}) ==
+          Link{2, std::nullopt});
+    CHECK_FALSE(hglrt::result_or_null(
+                    hglrt::result<Link>{std::unexpected<hglrt::error>{hglrt::make_error("a")}})
+                    .has_value());
 }
 
 TEST_CASE("a user function named hash_of does not shadow hglrt::hash_of via ADL") {

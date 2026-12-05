@@ -155,7 +155,7 @@ fn template_arguments(
 }
 
 /// True where the C++ template of a generic struct, applied to the C++
-/// types of `arguments`, is the struct HGL's application is. Two cases
+/// types of `arguments`, is the struct HGL's application is. Three cases
 /// are not, and such an application is not written yet:
 ///
 /// * An argument that holds an atomic, `atomic<list<i64>>`, which is
@@ -169,6 +169,9 @@ fn template_arguments(
 ///   nullable), and for `atomic<W?>` its delta's property is the optional
 ///   `delta<atomic<W?>>?` (TYPE-16), where the template's would be an
 ///   optional of an optional.
+/// * A field written `T?` whose `T` is given a struct that holds itself
+///   (TYPE-6): the application's field is `hglrt::recursive<S>`, where
+///   the template's is an optional of it.
 ///
 /// A field that names another generic struct is checked as that struct's
 /// application, its arguments given ours: `seen` holds the applications
@@ -275,6 +278,34 @@ fn template_keeps(
     });
     if flattened {
         return false;
+    }
+    // A nullable whose payload is a parameter is written
+    // `std::optional<T>` by the template; where the argument is a struct
+    // that holds itself, the application's field is `hglrt::recursive<S>`
+    // (`types::indirect_payload`), which the template is not (TYPE-6).
+    // Such an application is not written yet.
+    for ty in members.iter().map(|member| &member.ty).chain(&read.parents) {
+        let mut indirect = false;
+        walk_types(ty, &mut |part| {
+            if let Type::Nullable(payload) = part
+                && let Type::Parameter { at, .. } = &**payload
+                && let Some(GenericArgument::Type(Type::Named {
+                    module,
+                    declaration,
+                    kind: NamedKind::Struct,
+                    ..
+                })) = generics
+                    .iter()
+                    .position(|generic| generic.at == *at)
+                    .and_then(|position| arguments.get(position))
+                && holds_itself(program, (*module, *declaration))
+            {
+                indirect = true;
+            }
+        });
+        if indirect {
+            return false;
+        }
     }
     // Each generic struct a field names, applied to what our arguments
     // make of its own.
@@ -775,8 +806,8 @@ impl Emitter<'_> {
         // its delta's field would hold the delta itself, which no C++
         // type can (TYPE-16), and no temporal bundle (`structs`), which
         // its uses report.
-        let has_delta =
-            !holds_itself(program, (self.module, index)) && !stored.into_iter().any(|holds| holds);
+        let self_holding = holds_itself(program, (self.module, index));
+        let has_delta = !self_holding && !stored.into_iter().any(|holds| holds);
         // Each member: its name, its C++ type, and its delta's property's.
         let mut members: Vec<(String, String, String)> = Vec::new();
         let mut holds = BTreeSet::new();
@@ -919,7 +950,10 @@ impl Emitter<'_> {
             traits.push_str(&hash_of(&delta));
         }
         // TYPE-9: what hgraph needs to hold it as a temporal value
-        // (`structs`).
+        // (`structs`). TYPE-6: a struct that holds itself has no bundle,
+        // but is still named (`type_named`), so that the library writes
+        // a value of it, and its nullable form is `recursive`
+        // (`nullable_of`, which `result_or_null` of ERR-15 goes through).
         if has_delta {
             traits.push_str(&self.bundle_traits(
                 index,
@@ -928,6 +962,18 @@ impl Emitter<'_> {
                 &specialized,
                 &parameters[..read.generics.len()],
                 &queries,
+            ));
+        } else if self_holding {
+            traits.push_str(&self.type_named_traits(
+                index,
+                &qualified,
+                None,
+                &specialized,
+                &parameters[..read.generics.len()],
+            ));
+            traits.push_str(&format!(
+                "{specialized}struct {ns}::nullable_of<{qualified}>\n{{\n{INDENT}using type = ::{ns}::recursive<{qualified}>;\n}};\n",
+                ns = runtime::NAMESPACE,
             ));
         }
         layout.traits = traits;

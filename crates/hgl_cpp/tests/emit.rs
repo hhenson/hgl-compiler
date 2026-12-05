@@ -3984,6 +3984,75 @@ fn a_nullable_recursive_struct_is_written_indirectly() {
         "a struct that holds itself has no delta of its own:\n{}",
         types.text
     );
+    // The library still names it and knows its nullable form (values.h):
+    // `text_of` writes a value of it, and `result_or_null` (ERR-15) takes
+    // a result's success to `recursive<Link>`.
+    assert!(
+        types.text.contains("struct hglrt::type_named<") && types.text.contains("delta = false"),
+        "the struct is named:\n{}",
+        types.text
+    );
+    assert!(
+        types
+            .text
+            .contains("using type = ::hglrt::recursive<::hgl::m::m_::Link>;\n};"),
+        "its nullable form is named:\n{}",
+        types.text
+    );
+}
+
+/// TYPE-6: a generic struct whose field is `T?`, applied to a struct
+/// that holds itself, would write the field as an optional of it, where
+/// every other place writes it indirectly (`hglrt::recursive`); the
+/// application is reported (ERR-15's `nullable_of` is no substitute for
+/// the field's own type).
+#[test]
+fn a_generic_struct_applied_to_a_recursive_struct_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "struct Maybe<T> { value: T? }\n",
+            "const fn same(m: Maybe<Link>) -> bool => m.value == Link().tail\n",
+            "test generic { assert same(Maybe<Link>(value: null)) }\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:4:15 the cpp target does not write the type `Maybe<Link>` yet",
+            "m.hgl:5:28 the cpp target does not write the type `Maybe<Link>` yet",
+            "m.hgl:5:23 the cpp target does not write the type `Maybe<Link>` yet",
+        ]
+    );
+    assert_eq!(
+        emitted.blocked("generic").as_deref(),
+        Some("m.hgl:5:28 the cpp target does not write the type `Maybe<Link>` yet")
+    );
+}
+
+/// ERR-15: a result read as its nullable form (`result_or_null`) is the
+/// payload's nullable: for a struct that holds itself, the struct's
+/// `hglrt::nullable_of` names it as `recursive`, the field's own type.
+#[test]
+fn a_result_of_a_recursive_struct_read_as_its_nullable_is_written() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn made() -> result<Link, error> => ok(Link())\n",
+            "const fn as_nullable() -> Link? => made()\n",
+            "const fn is_end() -> bool => as_nullable() == null\n",
+            "test checked { assert is_end() == false }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("checked"), None);
+    assert!(emitted.output.files.iter().any(|file| {
+        file.text.contains("::hglrt::result_or_null(") && file.text.contains("recursive<")
+    }));
 }
 
 /// TYPE-6: the delta of a struct that holds itself is no type of its
