@@ -11,7 +11,8 @@
 // endpoint whose value is the whole struct.
 //
 // What the generated code reads of these and publishes to them is here: a
-// child's view (`child`) and a child's port in a graph (`field_port`), the
+// child's view (`child`) and a child's port in a graph (`field_port`), a
+// connection with one child replaced (`replaced_field`, EXPR-15), the
 // whole value read checked (`whole_value`), a publication of a whole value
 // or of a delta (`publish`), a field of an atomic struct's connection
 // (`atomic_field`), and each form's `endpoint_read` (endpoints.h): its delta
@@ -43,6 +44,7 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace hglrt {
 
@@ -150,6 +152,27 @@ hgraph::Port<typename detail::field_of<I, S>::schema> field_port(const hgraph::P
     return hgraph::Port<Field>{
         port.wiring(),
         detail::projected_child(port.erased(), I, schema, "hglrt::field_port: the connection is not bound")};
+}
+
+/// `whole` with its `I`-th field from `part`, a new connection of a struct
+/// or a tuple (EXPR-15: "`point.x = price` rebinds `point` to a new
+/// connection, which is `point` with its `x` from `price`"): a structural
+/// port whose children are `whole`'s own, each still that child's own
+/// connection (`field_port`), and `part` in place of the `I`-th. No node is
+/// made, and `whole` itself is unchanged: what read it before keeps it.
+template <std::size_t I, class S>
+hgraph::Port<S> replaced_field(const hgraph::Port<S>& whole,
+                               const hgraph::Port<typename detail::field_of<I, S>::schema>& part) {
+    std::vector<hgraph::WiringPortRef> children;
+    children.reserve(detail::field_count<S>);
+    // A fold over the positions: each is `part` at `I`, and `whole`'s
+    // own child at any other.
+    [&]<std::size_t... J>(std::index_sequence<J...>) {
+        ((children.push_back(J == I ? part.erased() : field_port<J>(whole).erased())), ...);
+    }(std::make_index_sequence<detail::field_count<S>>{});
+    return hgraph::Port<S>{whole.wiring(),
+                           hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<S>::ts_meta(),
+                                                                    std::move(children))};
 }
 
 /// The endpoint of a struct, `NativeTSB<T>`: hgraph's nominal bundle whose

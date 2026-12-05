@@ -51,7 +51,7 @@ transpiler: partial
 - Emits immutable and mutable bindings, assignments to supported places, and copy-
   before-write where later mutation would otherwise change a held value.
 - Left: Unsupported assignment places include abstract struct fields and graph
-  connection children (EXPR-15). A connection local must be a `var` for whole
+  connection children other than struct fields and tuple positions (EXPR-15). A connection local must be a `var` for whole
   reassignment. Dictionary entries can be assigned, but cannot be passed as a `var`
   argument (FN-15).
 
@@ -231,10 +231,15 @@ analyser: done
 
 - In a graph an assignment into a place of a `var` is read as one elsewhere is (EXPR-3), and is an assignment to the `var`: a connection stays one whatever its place is given, an ordinary value given a connection, indexed by one, or assigned in a branch selected at runtime is rejected (`binding.category`), and so is a `var` declared outside a loop that makes one child for each member (local `loop.carried`, #373)
 
-transpiler: planned
+transpiler: partial
 
-- Copy-on-write updates of fields and indexed places of a graph connection. Whole
+- C++: a field of a struct or a constant position of a tuple of a `var`
+  connection, at any depth, rebinds the `var` to a structural port of its other
+  children and the assigned one (`hglrt::replaced_field`); a compound assignment
+  reads the place first, and an earlier `let` keeps what it took (#944). Whole
   connection rebinding is under CTRL-14.
+- Left: a list's or a dictionary's element, an atomic struct's field, and a
+  place whose index is a connection are reported as not written.
 
 ## EXPR-16
 
