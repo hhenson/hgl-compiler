@@ -135,6 +135,7 @@ pub(crate) fn assemble<'a>(
             scope: Default::default(),
             instantiations: Vec::new(),
             selecting: Vec::new(),
+            direct_anonymous: Vec::new(),
             graph_return_checks: Vec::new(),
         });
     }

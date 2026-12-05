@@ -16,7 +16,7 @@ use crate::hir::{
     Argument, Body, Callee, Expr, ExprKind, Form, LocalId, Node, NodeMut, PackKey, Stmt,
     ValueCategory, walk_statement_nodes, walk_statement_nodes_mut, walk_statements_mut,
 };
-use crate::program::LocalKind;
+use crate::program::{DirectAnonymous, LocalKind};
 use crate::read::is_type;
 use crate::syntax::{child, tokens, ungrouped};
 use crate::types::Type;
@@ -267,6 +267,25 @@ impl Typer<'_> {
             && statements
                 .as_deref()
                 .is_some_and(super::forwarded_packs::statements_need_pack_inputs);
+        // UNIT-8: the typed call keeps no callee, so keep the body for
+        // the cycle check. A dependency in an arm that never runs counts.
+        if let Some((at, _)) = direct_call
+            && let Some(sink) = self.direct_anonymous
+            && let Some(statements) = &statements
+        {
+            let known = DirectAnonymous {
+                at,
+                documentation_example: self
+                    .declaration
+                    .test_owner
+                    .is_some_and(|test| self.module.tests[test].documentation_example),
+                statements: statements.clone(),
+            };
+            let mut kept = sink.borrow_mut();
+            if !kept.contains(&known) {
+                kept.push(known);
+            }
+        }
         let nested_call = direct_call
             .filter(|_| {
                 !needs_pack_inputs

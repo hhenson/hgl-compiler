@@ -36,6 +36,10 @@
 //!
 //! An anonymous argument contributes its call dependencies where a body
 //! invokes it. Its written constant names are also read by UNIT-13.
+//!
+//! A directly invoked anonymous function leaves no callee in the typed
+//! call, so its checked body is kept beside the module and read as part of
+//! the part the call is written in (UNIT-8).
 
 mod callbacks;
 
@@ -380,49 +384,59 @@ fn read_parameter_defaults(
     }
 }
 
-/// Each name of module `index` of `program` that is bound to a
-/// constant, of that module or of one it imports: the part it is
-/// written in, and the constant.
-///
-/// A name read as a value is in the typed program already. This adds
-/// the ones the typed program has folded to their values: a size, and a
-/// generic value argument (GEN-8).
-fn named_constants(
-    program: &Program,
+/// Where each part of one module is written, to find the part a position
+/// is in.
+struct Owners<'a> {
+    module: &'a crate::program::Module,
     index: usize,
-    packs: &mut PackBodies,
-) -> Vec<(Part, Vec<Part>)> {
-    let module = &program.modules[index];
-    // Within each file, order source ranges separately for ordinary
-    // declarations and example-local declarations. An example's code
-    // shares the positions of its owner's comment (SDOC-6).
-    let mut written = HashMap::new();
-    for (position, declaration) in module.declarations.iter().enumerate() {
-        let in_example = declaration
-            .test_owner
-            .is_some_and(|test| module.tests[test].documentation_example);
-        written
-            .entry((module.files[declaration.file].file, in_example))
-            .or_insert_with(Vec::new)
-            .push((declaration.syntax.span(), position));
+    /// Source ranges of the declarations of each file, in order, for
+    /// ordinary declarations and example-local ones separately.
+    written: HashMap<(FileId, bool), Vec<(Span, usize)>>,
+    /// Where each declaration writes the default of each of its parameters.
+    defaults: Vec<Vec<Option<Span>>>,
+}
+
+impl<'a> Owners<'a> {
+    fn of_module(program: &'a Program, index: usize) -> Self {
+        let module = &program.modules[index];
+        // Within each file, order source ranges separately for ordinary
+        // declarations and example-local declarations. An example's code
+        // shares the positions of its owner's comment (SDOC-6).
+        let mut written = HashMap::new();
+        for (position, declaration) in module.declarations.iter().enumerate() {
+            let in_example = declaration
+                .test_owner
+                .is_some_and(|test| module.tests[test].documentation_example);
+            written
+                .entry((module.files[declaration.file].file, in_example))
+                .or_insert_with(Vec::new)
+                .push((declaration.syntax.span(), position));
+        }
+        for declarations in written.values_mut() {
+            declarations.sort_unstable();
+        }
+        let defaults = module
+            .declarations
+            .iter()
+            .map(|declaration| {
+                parameters(&declaration.syntax)
+                    .iter()
+                    .map(|parameter| default_of(parameter).map(|default| default.span()))
+                    .collect()
+            })
+            .collect();
+        Self {
+            module,
+            index,
+            written,
+            defaults,
+        }
     }
-    for declarations in written.values_mut() {
-        declarations.sort_unstable();
-    }
-    // Where each function writes the default of each of its parameters.
-    let defaults: Vec<Vec<Option<Span>>> = module
-        .declarations
-        .iter()
-        .map(|declaration| {
-            parameters(&declaration.syntax)
-                .iter()
-                .map(|parameter| default_of(parameter).map(|default| default.span()))
-                .collect()
-        })
-        .collect();
-    // The part a name at `at` of `file` is written in.
-    let owner = |file: FileId, at: u32, in_example: bool| -> Option<Part> {
-        let declarations = written.get(&(file, in_example))?;
+
+    /// The part a name at `at` of `file` is written in.
+    fn of(&self, file: FileId, at: u32, in_example: bool) -> Option<Part> {
+        let module = self.module;
+        let declarations = self.written.get(&(file, in_example))?;
         // `partition_point` gives how many start at or before `at`: the
         // last of them is the only one that can hold it.
         let before = declarations.partition_point(|&(span, _)| span.start <= at);
@@ -430,7 +444,7 @@ fn named_constants(
         if at >= span.end {
             return None;
         }
-        let declared = (index, position);
+        let declared = (self.index, position);
         if module.declarations[position].kind == DeclarationKind::Constant {
             return Some(Part::Constant(declared));
         }
@@ -445,14 +459,64 @@ fn named_constants(
                 None => Part::Struct(declared),
             });
         }
-        let default = defaults[position]
+        let default = self.defaults[position]
             .iter()
             .position(|default| default.is_some_and(|span| span.start <= at && at < span.end));
         Some(match default {
             Some(parameter) => Part::Default(declared, parameter),
             None => Part::Body(declared),
         })
-    };
+    }
+}
+
+/// UNIT-8: the typed call of a directly invoked anonymous function keeps
+/// no callee, so what its body calls is read from the checked body kept
+/// beside it. The part the call is written in reads all of it, including
+/// a branch that never runs.
+fn direct_anonymous_reads(
+    program: &Program,
+    index: usize,
+    callbacks: &CallbackUses,
+    packs: &mut PackBodies,
+) -> Vec<(Part, Vec<Part>)> {
+    let module = &program.modules[index];
+    if module.direct_anonymous.is_empty() {
+        return Vec::new();
+    }
+    let owners = Owners::of_module(program, index);
+    let mut found = Vec::new();
+    for direct in &module.direct_anonymous {
+        let Some(part) = owners.of(
+            direct.at.file,
+            direct.at.span.start,
+            direct.documentation_example,
+        ) else {
+            continue;
+        };
+        let mut reads = Vec::new();
+        walk_statements(&direct.statements, &mut |visited| {
+            reads_of(program, visited, callbacks, packs, &mut reads);
+        });
+        found.push((part, reads));
+    }
+    found
+}
+
+/// Each name of module `index` of `program` that is bound to a
+/// constant, of that module or of one it imports: the part it is
+/// written in, and the constant.
+///
+/// A name read as a value is in the typed program already. This adds
+/// the ones the typed program has folded to their values: a size, and a
+/// generic value argument (GEN-8).
+fn named_constants(
+    program: &Program,
+    index: usize,
+    packs: &mut PackBodies,
+) -> Vec<(Part, Vec<Part>)> {
+    let module = &program.modules[index];
+    let owners = Owners::of_module(program, index);
+    let owner = |file: FileId, at: u32, in_example: bool| owners.of(file, at, in_example);
 
     let mut found = Vec::new();
     let mut branches = HashMap::<usize, Vec<Span>>::new();
@@ -590,6 +654,7 @@ fn parts_of(
     // A constant named where the typed program keeps only its value: in
     // a type, as a size or a generic value argument.
     parts.extend(named_constants(program, index, packs));
+    parts.extend(direct_anonymous_reads(program, index, callbacks, packs));
 }
 
 /// The cycles of `program`.

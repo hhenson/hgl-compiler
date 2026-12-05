@@ -176,3 +176,47 @@ const fn grow(f: const fn(i64) -> i64, step: i64) -> i64 =>
     )]);
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
+
+/// UNIT-8: a default's written dependencies count in a branch that never
+/// runs, also inside a directly invoked anonymous function.
+#[test]
+fn a_directly_invoked_anonymous_default_keeps_its_written_dependencies() {
+    let checked = check(&[
+        (
+            "direct.hgl",
+            r#"module direct_default_cycle
+const fn pick(value: i64 = (fn() -> i64 => if false { pick() } else { 0 })()) -> i64 => value
+"#,
+        ),
+        (
+            "named.hgl",
+            r#"module named_default_cycle
+const fn relay() -> i64 => if false { pick() } else { 0 }
+const fn pick(value: i64 = relay()) -> i64 => value
+"#,
+        ),
+        (
+            "nested.hgl",
+            r#"module nested_default_cycle
+const fn relay() -> i64 => (fn() -> i64 => (fn() -> i64 => if false { pick() } else { 0 })())()
+const fn pick(value: i64 = relay()) -> i64 => value
+"#,
+        ),
+        (
+            "supplied.hgl",
+            r#"module supplied_default
+const fn pick(value: i64 = (fn() -> i64 => if false { pick(1) } else { 0 })()) -> i64 => value
+"#,
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "direct.hgl:2:28 name/default.cycle UNIT-8",
+            "named.hgl:3:28 name/default.cycle UNIT-8",
+            "nested.hgl:3:28 name/default.cycle UNIT-8",
+        ],
+        "{}",
+        checked.report,
+    );
+}
