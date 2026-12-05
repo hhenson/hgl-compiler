@@ -310,7 +310,7 @@ parser: partial
 analyser: partial
 
 - A constraint call that names an operator is a requirement, and names a value operation
-- An operand written as a value, `answer(7)`, or a set, `answer({i64, str})`, rejects where the requirement is written (GEN-16, local `requirement.operand`); a type, a generic type parameter and a pack member `Ts[key]` stand
+- An operand written as a value, `answer(7)`, or a set, `answer({i64, str})`, rejects where the requirement is written (GEN-16, local `requirement.operand`); a type, a generic type parameter and a pack member `Ts[key]` stand, and an index built on a name nothing binds keeps only `name.unknown` where the name is read (UNIT-10)
 - A candidate that marks a parameter `var` answers none
 - Where a call selects a candidate it is tested with the candidate's generic parameters in place, as the call it names would select: one most-specific value candidate admits the types supplied and gives the arrow's type where one is stated, the operator's defaults taking part (GEN-8)
 - A requirement's result arrow is taken as written: a candidate that gives `result<R, error>` or `R?` answers no arrow of the payload, `-> i64` over a `result` or an `R?`, and `-> i64?` over a `result`, reject at the call (`requires.unmet`) because a required call cannot materialize the implicit read (ERR-15, hgl_spec#306). The result asked whole, TYPE-14 widening to `T?` over a candidate that gives `T`, the GEN-5 guaranteed candidate asked for the complete result, and the ordinary direct-call read (ERR-15) are unchanged

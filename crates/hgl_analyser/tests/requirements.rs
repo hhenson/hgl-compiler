@@ -4928,6 +4928,46 @@ fn a_named_requirement_operand_of_a_type_is_accepted() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-16 and UNIT-10: an indexed operand built on a name that nothing
+/// binds is reported where the name is read, `name.unknown`. The
+/// unresolved name supplies nothing, so it is no basis for the second,
+/// misleading finding that the operand is a value.
+#[test]
+fn an_unbound_named_requirement_operand_reports_only_the_unknown_name() {
+    let checked = module(concat!(
+        "const key: str = \"item\"\n",
+        "operator answer<T>(value: T) -> i64\n",
+        "impl const fn answer(value: i64) -> i64 => 7\n",
+        "const fn check() -> i64 requires answer(Nope[key]) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:41 name/name.unknown UNIT-10"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: an index built on a name the program binds is a value, and
+/// rejects where the requirement is written even though it is written as
+/// an index.
+#[test]
+fn a_named_requirement_operand_that_indexes_a_known_value_is_rejected() {
+    let checked = module(concat!(
+        "const key: str = \"item\"\n",
+        "const size: i64 = 0\n",
+        "operator answer<T>(value: T) -> i64\n",
+        "impl const fn answer(value: i64) -> i64 => 7\n",
+        "const fn check() -> i64 requires answer(size[key]) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:41 local:constraint/requirement.operand GEN-16"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-3 and GEN-16: a well-formed requirement for a concrete type with
 /// no candidate that answers it still holds only at the call of the
 /// declaration that states it. The declaration is accepted, and the
