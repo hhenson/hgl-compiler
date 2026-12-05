@@ -82,9 +82,10 @@ TEST_CASE("the branch of no `else` never ticks, and a branch selected again star
     CHECK(recording.entries == Recorded<i64>{{start, 1}, {start + 3us, 1}});
 }
 
-TEST_CASE("a selector no case has fails, with no code, once its branch is selected (CTRL-6)") {
-    // The selector 3 has no case: the run fails in its cycle, and what
-    // was published before stands.
+TEST_CASE(
+    "a selector no case has fails with switch.unmatched once its branch is selected (CTRL-6)") {
+    // The selector 3 has no case: the run fails in its cycle with the
+    // catalogued code, and what was published before stands.
     try {
         (void)hglrt::testing::evaluate<i64>(
             switched<Counting>(Dense<i64>{1, 3}, Dense<i64>{10, 20}, &failing_default));
@@ -92,7 +93,7 @@ TEST_CASE("a selector no case has fails, with no code, once its branch is select
     } catch (const std::exception& failure) {
         const std::optional<hglrt::error> carried = hglrt::carried_error(failure);
         REQUIRE(carried.has_value());
-        CHECK_FALSE(carried->code.has_value());
+        CHECK(carried->code == hglrt::codes::switch_unmatched);
         CHECK(carried->message == "no case of the `switch` has the value 3");
     }
     // A selector each case has never selects it.

@@ -161,7 +161,6 @@ unsupported case blocks only the pieces that depend on it.
 | MAP-1 to MAP-10, RED-1 to RED-7, SET-2 | Core mapping, reduction and key sets. [#367](https://github.com/hhenson/hgl-compiler/issues/367), [#369](https://github.com/hhenson/hgl-compiler/issues/369), [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
 | EXPR-8 | Support the ordinary empty tuple expression and type. [#992](https://github.com/hhenson/hgl-compiler/issues/992) |
 | EXPR-9 | Check dictionary keys and set members whose equality becomes known only when a generic body is specialized (GEN-7). |
-| CTRL-6 | Report an unmatched switch with no default as `switch.unmatched`. |
 | END-5 | Enforce the rule for changing input activity during stop. |
 | CTRL-3, CTRL-13 | Verify and preserve validity when a branch with no publication is selected. |
 
