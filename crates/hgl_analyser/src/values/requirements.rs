@@ -3017,6 +3017,17 @@ impl<'a> Typer<'a> {
                 self.past_requiring += 1;
                 return None;
             }
+            // Two candidates of one call can state the same requirement:
+            // the first test answers it, the second reads that answer
+            // (see `admission_answered`).
+            if let Some(answer) = self
+                .admission_answered
+                .as_ref()
+                .and_then(|cache| cache.iter().find(|(tested, _)| *tested == *key))
+                .map(|(_, answer)| answer.clone())
+            {
+                return Some(answer);
+            }
         }
         // Each operand as an argument in its place, of the type
         // supplied: there is no expression to read.
@@ -3054,11 +3065,20 @@ impl<'a> Typer<'a> {
         let step = step
             .map(|step| self.requirements_testing.push(step))
             .is_some();
+        // Each requirement test is a frame of its own: the answers its
+        // candidates' requirements get are recorded for this call and
+        // not read under any other chain of tests.
+        let outer_cache = key
+            .as_ref()
+            .map(|_| self.admission_answered.replace(Vec::new()));
         // Each requirement under test is a level of the typer calling
         // itself; `stacker` gives the thread more stack where it runs low.
         let (mut selected, untold) = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
             self.admitted_for_requirement(operator, &candidates, &given, &wanted)
         });
+        if let Some(outer) = outer_cache {
+            self.admission_answered = outer;
+        }
         if pushed {
             self.under_test.pop();
         }
@@ -3069,16 +3089,22 @@ impl<'a> Typer<'a> {
             return None;
         }
         // GEN-5: "Select exactly one most-specific admitted candidate."
-        Some(match (selected.pop(), selected.is_empty()) {
+        let answered = match (selected.pop(), selected.is_empty()) {
             (Some(chosen), true) if !chosen.ambiguous_reads => Answered::Selected {
                 module: chosen.module,
                 declaration: chosen.declaration,
                 generics: chosen.generics,
                 type_packs: chosen.type_packs,
-                tested: key.map(Box::new),
+                tested: key.clone().map(Box::new),
             },
             _ => Answered::Unmet,
-        })
+        };
+        // The answer stands for this call's other candidates that ask
+        // the same requirement; it is not read elsewhere.
+        if let (Some(key), Some(cache)) = (key, self.admission_answered.as_mut()) {
+            cache.push((key, answered.clone()));
+        }
+        Some(answered)
     }
 
     /// What a requirement asks of its operator's result, as the call it
@@ -3795,7 +3821,8 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
 }
 
 /// What answers a requirement: see [`Typer::answered`].
-enum Answered {
+#[derive(Clone)]
+pub(crate) enum Answered {
     /// Nothing: no one value candidate takes the types supplied, or
     /// gives what the arrow states.
     Unmet,

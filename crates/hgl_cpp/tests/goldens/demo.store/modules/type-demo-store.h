@@ -9,6 +9,7 @@
 #undef bid
 #undef demo
 #undef members
+#undef name
 #undef store
 #undef value
 

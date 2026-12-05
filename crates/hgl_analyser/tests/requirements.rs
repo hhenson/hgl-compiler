@@ -3860,10 +3860,13 @@ fn a_repeat_left_out_that_fails_nothing_on_the_way_stays() {
 /// their own where they pass the bound: a call whose judging spent
 /// about half its allowance rejects for the cycle alone, not for a
 /// `reading.limit` its check's runs crossed. The nested comparison
-/// tried as each candidate's parameter spends the allowance.
+/// tried as each candidate's parameter spends the allowance. Two wraps
+/// spend it: since Core #199's OPS-12 defaults, a list `==` also tests
+/// `!compare_(list, list)`, so each wrap reads more candidates than it
+/// did, and four would cross the bound.
 #[test]
 fn a_flip_checked_call_that_spent_its_allowance_reports_the_cycle_alone() {
-    let nested = (0..4).fold("true == false".to_string(), |held, _| {
+    let nested = (0..2).fold("true == false".to_string(), |held, _| {
         format!("[{held}] == [true]")
     });
     let text = format!(

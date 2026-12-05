@@ -47,6 +47,7 @@
 #undef low
 #undef message
 #undef multiplied
+#undef name
 #undef never
 #undef offset
 #undef or_zero
@@ -262,7 +263,7 @@ namespace w_
 // attempt(value: i64) -> result<i64, error> (`const fn`), module demo.lifting, line 50
 ::hglrt::result<::hgraph::Int> attempt([[maybe_unused]] ::hgraph::Int value)
 {
-    if (::hglrt::lt__T_T<::hgraph::Int>(value, 0))
+    if (::hgl::core::m_::c_::i_::lt_1_1T_1T_d57_::of_i64(value, 0))
     {
         return ::hglrt::result<::hgraph::Int>{::std::unexpect, ::hglrt::make_error(::hgraph::Str{"negative input"}, ::hgraph::Str{"numeric.out_of_range"})};
     }
@@ -659,7 +660,7 @@ struct impl_
                 out_.set(::hgl::core::m_::never());
                 return;
             }
-            if (([&] { const ::hgraph::Str argument_00_ = ((*original)).node; const ::hgraph::Str argument_01_ = ((*again)).node; return ::hglrt::ne__T_T<::hgraph::Str>(argument_00_, argument_01_); }() || [&] { const ::hgraph::Str argument_02_ = ((*original)).phase; const ::hgraph::Str argument_03_ = ((*again)).phase; return ::hglrt::ne__T_T<::hgraph::Str>(argument_02_, argument_03_); }()))
+            if (([&] { const ::hgraph::Str argument_00_ = ((*original)).node; const ::hgraph::Str argument_01_ = ((*again)).node; return ::hgl::core::m_::c_::i_::ne_1_1T_1T_d65_::of_str(argument_00_, argument_01_); }() || [&] { const ::hgraph::Str argument_02_ = ((*original)).phase; const ::hgraph::Str argument_03_ = ((*again)).phase; return ::hgl::core::m_::c_::i_::ne_1_1T_1T_d65_::of_str(argument_02_, argument_03_); }()))
             {
                 out_.set(::hgl::core::m_::never());
                 return;
@@ -936,7 +937,7 @@ struct impl_
     {
         // when, line 227 (TIME-3)
         {
-            if (::hglrt::ne__i64_i64_f64_f64(::hglrt::checked_value(command), 0, 0.0, 0.0))
+            if (::hgl::core::m_::c_::ne_1_1f64_1f64_1i64_1i64_d67_(0.0, 0.0, ::hglrt::checked_value(command), 0))
             {
                 out_.set(::hglrt::checked_value(command));
                 return;

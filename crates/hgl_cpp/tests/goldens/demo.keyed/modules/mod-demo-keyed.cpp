@@ -34,6 +34,7 @@
 #undef member_wakes
 #undef members
 #undef members_valid
+#undef name
 #undef price_of_a
 #undef priced
 #undef read

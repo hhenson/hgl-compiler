@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-values.h"
+#include "mod-core.h"
 
 // Names this file writes, which no macro of a header above takes.
 #undef Level
@@ -29,6 +30,7 @@
 #undef checked_value
 #undef code_first
 #undef conditions_choose
+#undef core
 #undef count
 #undef defaults_and_nulls
 #undef demo
@@ -132,7 +134,7 @@ const ::hgraph::TimeDelta& step()
 // sign(value: i64) -> i64 (`const fn`), module demo.values, line 13
 ::hgraph::Int sign([[maybe_unused]] ::hgraph::Int value)
 {
-    if (::hglrt::lt__T_T<::hgraph::Int>(value, 0))
+    if (::hgl::core::m_::c_::i_::lt_1_1T_1T_d57_::of_i64(value, 0))
     {
         return ::hglrt::neg__i64(1);
     }
@@ -146,7 +148,7 @@ const ::hgraph::TimeDelta& step()
 // larger(a: i64, b: i64) -> i64 (`const fn`), module demo.values, line 22
 ::hgraph::Int larger([[maybe_unused]] ::hgraph::Int a, [[maybe_unused]] ::hgraph::Int b)
 {
-    return (::hglrt::lt__T_T<::hgraph::Int>(a, b) ? ::hgraph::Int(b) : ::hgraph::Int(a));
+    return (::hgl::core::m_::c_::i_::lt_1_1T_1T_d57_::of_i64(a, b) ? ::hgraph::Int(b) : ::hgraph::Int(a));
 }
 
 // opposite(side: Side) -> Side (`const fn`), module demo.values, line 25
@@ -174,7 +176,7 @@ const ::hgraph::TimeDelta& step()
 {
     [[maybe_unused]] ::hgraph::Int total = 0;
     [[maybe_unused]] ::hgraph::Int at = 1;
-    while (::hglrt::le__T_T<::hgraph::Int>(at, count))
+    while (::hgl::core::m_::c_::i_::le_1_1T_1T_d59_::of_i64(at, count))
     {
         total = ::hglrt::add__i64_i64(total, at);
         at = ::hglrt::add__i64_i64(at, 1);
@@ -225,7 +227,7 @@ const ::hgraph::TimeDelta& step()
 // checked(value: i64) -> result<i64, error> (`const fn`), module demo.values, line 80
 ::hglrt::result<::hgraph::Int> checked([[maybe_unused]] ::hgraph::Int value)
 {
-    if (::hglrt::gt__T_T<::hgraph::Int>(value, ::hgl::demo::values::m_::limit()))
+    if (::hgl::core::m_::c_::i_::gt_1_1T_1T_d61_::of_i64(value, ::hgl::demo::values::m_::limit()))
     {
         return ::hglrt::result<::hgraph::Int>{::std::unexpect, ::hglrt::make_error(::hgraph::Str{"too large"}, ::hgraph::Str{"demo.too_large"})};
     }
@@ -618,7 +620,7 @@ void generics_by_instance()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo::values::m_::i_::first::of_i64(::hglrt::list<::hgraph::Int>{4, 5}), 4, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hgraph::Str>(::hgl::demo::values::m_::i_::first::of_str(::hglrt::list<::hgraph::Str>{::hgraph::Str{"a"}, ::hgraph::Str{"b"}}), ::hgraph::Str{"a"}));
+    ::hglrt::testing::check(::hgl::core::m_::c_::i_::eq_1_1T_1T_d55_::of_str(::hgl::demo::values::m_::i_::first::of_str(::hglrt::list<::hgraph::Str>{::hgraph::Str{"a"}, ::hgraph::Str{"b"}}), ::hgraph::Str{"a"}));
 }
 
 void tuples_and_constants()
@@ -626,7 +628,7 @@ void tuples_and_constants()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::std::tuple<::hgraph::Str, ::hgraph::Int>>(::hgl::demo::values::m_::swapped(::std::tuple<::hgraph::Int, ::hgraph::Str>{1, ::hgraph::Str{"one"}}), ::std::tuple<::hgraph::Str, ::hgraph::Int>{::hgraph::Str{"one"}, 1}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check((::hglrt::eq__i64_i64_f64_f64(::hgl::demo::values::m_::limit(), 10, 0.0, 0.0) && ::hglrt::eq__T_T<::hgraph::TimeDelta>(::hgl::demo::values::m_::step(), ::hgraph::TimeDelta{5000000})));
+    ::hglrt::testing::check((::hglrt::eq__i64_i64_f64_f64(::hgl::demo::values::m_::limit(), 10, 0.0, 0.0) && ::hgl::core::m_::c_::i_::eq_1_1T_1T_d55_::of_duration(::hgl::demo::values::m_::step(), ::hgraph::TimeDelta{5000000})));
 }
 
 void null_tests_of_any_value()
@@ -644,7 +646,7 @@ void bits_are_values()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hgraph::Bool>>(::hgl::demo::values::m_::flipped(::hglrt::list<::hgraph::Bool>{true, false}), ::hglrt::list<::hgraph::Bool>{false, false}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check((::hgl::demo::values::m_::first_flag(::hglrt::list<::hgraph::Bool>{true, false}) && ::hglrt::eq__T_T<::hgraph::Bool>(::hgl::demo::values::m_::i_::first::of_bool(::hglrt::list<::hgraph::Bool>{false, true}), false)));
+    ::hglrt::testing::check((::hgl::demo::values::m_::first_flag(::hglrt::list<::hgraph::Bool>{true, false}) && ::hgl::core::m_::c_::i_::eq_1_1T_1T_d55_::of_bool(::hgl::demo::values::m_::i_::first::of_bool(::hglrt::list<::hgraph::Bool>{false, true}), false)));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(((!::hgl::demo::values::m_::first_bit_as_it_was()) && (!::hgl::demo::values::m_::bit_kept())));
     ::hglrt::testing::statement();
@@ -676,7 +678,7 @@ void evaluation_follows_the_order_written()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Int>>(::hgl::demo::values::m_::index_once(), ::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Int>{::hglrt::list<::hgraph::Int>{10, 25, 30}, 1}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hgraph::Str>(::hgl::demo::values::m_::held_text(), ::hgraph::Str{"text"}));
+    ::hglrt::testing::check(::hgl::core::m_::c_::i_::eq_1_1T_1T_d55_::of_str(::hgl::demo::values::m_::held_text(), ::hgraph::Str{"text"}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::std::tuple<::hgraph::Int, ::hgraph::Int>>(::hgl::demo::values::m_::tuple_first(), ::std::tuple<::hgraph::Int, ::hgraph::Int>{1, 0}));
     ::hglrt::testing::statement();
@@ -686,9 +688,9 @@ void evaluation_follows_the_order_written()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo::values::m_::first_row_total(), 3, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hgraph::Str>(::hgl::demo::values::m_::made_error(), ::hgraph::Str{"before"}));
+    ::hglrt::testing::check(::hgl::core::m_::c_::i_::eq_1_1T_1T_d55_::of_str(::hgl::demo::values::m_::made_error(), ::hgraph::Str{"before"}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hgraph::Str>(::hgl::demo::values::m_::code_first(), ::hgraph::Str{"after"}));
+    ::hglrt::testing::check(::hgl::core::m_::c_::i_::eq_1_1T_1T_d55_::of_str(::hgl::demo::values::m_::code_first(), ::hgraph::Str{"after"}));
 }
 
 void a_type_declared_after_its_use()

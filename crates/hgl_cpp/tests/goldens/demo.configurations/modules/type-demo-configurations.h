@@ -12,6 +12,7 @@
 #undef demo
 #undef members
 #undef n
+#undef name
 #undef note
 #undef tags
 #undef value

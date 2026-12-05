@@ -319,9 +319,12 @@ const fn shown_nullable(a: list<i64?, 3>) -> str => convert<str>(a)",
         selected(&checked, "joined")
     );
     assert_eq!(selected(&checked, "shown"), ["convert(list<T, N>)"]);
+    // Core #224 removed the nullable-list convert candidates: a nullable
+    // part is written through collection_text_member, so the sized list
+    // candidate binds its T to i64? here.
     assert_eq!(
         selected(&checked, "shown_nullable"),
-        ["convert(list<T?, N>)"]
+        ["convert(list<T, N>)"]
     );
 }
 
