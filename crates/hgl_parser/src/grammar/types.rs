@@ -50,7 +50,7 @@ impl Parser<'_> {
     /// type_base = "Type" | scalar_type | named_type | tuple_type | list_type | set_type
     ///           | dict_type | rolling_window_type | "signal" | endpoint_type
     ///           | "atomic", "<", value_type, ">" | result_type | "error" | delta_type
-    ///           | pack_member ;
+    ///           | pack_member | strip_null_type ;
     /// ```
     ///
     /// TYPE-12: "`ref` is no type": `ref<f64>`, `list<ref<f64>>` and
@@ -81,12 +81,31 @@ impl Parser<'_> {
             self.expected("a type");
             return false;
         }
-        if self.nth(1) == LBracket && self.suffix_at(1) {
+        if self.at_word("strip_null") && self.nth(1) == LParen && self.suffix_at(1) {
+            self.strip_null_type();
+        } else if self.nth(1) == LBracket && self.suffix_at(1) {
             self.pack_member();
         } else {
             self.named_type();
         }
         true
+    }
+
+    /// GEN-3: `strip_null_type = "strip_null", "(", type, ")" ;`
+    ///
+    /// `strip_null` is a contextual name, like `Type`: its meaning comes
+    /// from its position (LEX-9, LEX-10).
+    fn strip_null_type(&mut self) {
+        self.start(StripNullType);
+        self.bump();
+        // LEX-27: a call is written without a space.
+        self.attached(Bracket::Call);
+        self.bump();
+        self.nested(Context::LIST, |parser| {
+            parser.type_();
+            parser.close(RParen);
+        });
+        self.finish();
     }
 
     /// GEN-17: `pack_member = IDENTIFIER, "[", IDENTIFIER, "]" ;`
