@@ -27,6 +27,7 @@ use super::inference::{
     pack_bounds, placed, unsaid,
 };
 use super::lifting::contextual_type_is_pending;
+use super::requirements::cycle_reported;
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
@@ -75,7 +76,7 @@ pub(super) struct ReflectedCall {
 }
 
 /// How the output request uses the inferred public bindings.
-enum OutputInputs {
+pub(super) enum OutputInputs {
     Inferred,
     Value(Vec<Option<Argument>>),
     DeclarationWitness,
@@ -190,7 +191,7 @@ impl<'a> Typer<'a> {
         request.unfit.is_none().then_some(request.generics)
     }
 
-    fn request_output(
+    pub(super) fn request_output(
         &self,
         operator: OperatorRef,
         public: &Signature,
@@ -239,6 +240,7 @@ impl<'a> Typer<'a> {
                 defaulted.push((index, default));
             }
         }
+
         // A generic nothing has said anything of is left open: a type
         // as one not known, and a value as a constant not evaluated,
         // which agrees with any. So a `list<list<f64, cols>, rows>` with
@@ -821,6 +823,17 @@ impl<'a> Typer<'a> {
             callback: None,
         };
         let past_requiring = self.past_requiring;
+        // GEN-16: this call begins the whole test of the requirements
+        // its candidates' `requires` state, so a cycle found under them
+        // reports `requires.cycle` at the call. Its own test is a step
+        // of the tests underway, so a requirement can come back to it.
+        let at = Location::new(self.file, name.span());
+        let test_root = self.test_root.replace(at);
+        let cycles_before = self.cycles;
+        let step = self
+            .call_step(operator, &given, &wanted, at)
+            .map(|step| self.requirements_testing.push(step))
+            .is_some();
         let ((mut selected, untold), function_errors) = self.admitted_with_function_errors(
             operator,
             &candidates,
@@ -828,6 +841,11 @@ impl<'a> Typer<'a> {
             &wanted,
             pending_default,
         );
+        if step {
+            self.requirements_testing.pop();
+        }
+        self.test_root = test_root;
+        let cycled = self.cycles > cycles_before;
         // EXPR-12: "Resolve configuration that selects an expression's
         // source result type during source checking." An option a
         // candidate's condition reads is given here as no constant this
@@ -837,6 +855,12 @@ impl<'a> Typer<'a> {
         // parameter of the declaration being read, what its `requires`
         // states settles it ([`Typer::select_per_instance`]).
         let named = Location::new(self.file, name.span());
+        // GEN-16: a cycle found under this call's test is its rejection,
+        // already reported at the call (`requires.cycle`): the call is
+        // not judged further, and no candidate is said to be missing.
+        if cycled {
+            return (self.unselected(given, Form::Named), Type::Unknown);
+        }
         let written = list.parent().map_or(named, |call| self.at(&call));
         let provisional = (selected.len() == 1).then(|| &mut selected[0]);
         match self.select_per_instance(
@@ -848,7 +872,13 @@ impl<'a> Typer<'a> {
         ) {
             Settled::Deferred(ty) => return (self.unselected(given, Form::Named), ty),
             Settled::Rejected(report) => {
-                self.diagnostics.emit(report);
+                // GEN-16: a cycle an earlier pass of the call reported
+                // is not reported again.
+                if report.code.as_str() != crate::codes::REQUIRES_CYCLE
+                    || !cycle_reported(self.diagnostics, report.primary)
+                {
+                    self.diagnostics.emit(report);
+                }
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
             Settled::Elsewhere if untold => {

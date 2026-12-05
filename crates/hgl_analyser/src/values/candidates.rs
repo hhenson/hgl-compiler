@@ -3,6 +3,7 @@
 //! (GEN-2, GEN-5, GEN-6). Part of the typing pass ([`super`]): a symbol
 //! and a call of an operator by its name both select here.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 mod sequence_readings;
@@ -2165,29 +2166,54 @@ impl<'a> Typer<'a> {
             || condition
                 .descendants()
                 .any(|node| super::requirements::over_fields(&node));
+        // GEN-3: "`requires` may use type/category membership,
+        // equalities ...". What a generic parameter of the candidate
+        // stands for at this call, and what a type written in the
+        // condition means with those in place.
+        let own: Vec<Location> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .collect();
+        let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
+        let type_of = |name: &str| -> Option<Type> {
+            let index = signature
+                .generics
+                .iter()
+                .position(|generic| generic.name == name)?;
+            match generics.get(index)? {
+                Argument::Type(ty) => Some(ty.clone()),
+                Argument::Constant(_) | Argument::NoResult => None,
+            }
+        };
+        let declared_in = &self.program.modules[module];
+        let file = declared_in.files[candidate.file].file;
+        let written = |node: &SyntaxNode| -> Option<Type> {
+            let start = node.span().start;
+            let read = declared_in
+                .written
+                .iter()
+                .find(|written| written.at.file == file && written.at.span.start == start)?;
+            let ty = placed(substitute_within(&read.ty, &map), &own);
+            whole(&ty).then_some(ty)
+        };
         // GEN-16: "a named operator requirement tests callability with
         // the supplied types." Each one the condition states is tested
-        // here, before the rest of the condition is read. A quantified
-        // condition tests them where it is read in whole, below.
-        let callable = if quantified {
-            Vec::new()
-        } else {
-            self.requirements_hold(
-                candidate,
-                &signature.generics,
-                (module, generics),
-                &condition,
-            )
-        };
+        // where the reading of the condition comes to it, so a side the
+        // Boolean connectives never reach, or an option's relation that
+        // settles the condition first, tests nothing (GEN-15, GEN-6).
+        let program = self.program;
+        let typer = RefCell::new(self);
         let callable = |node: &SyntaxNode| -> Option<bool> {
             let start = node.span().start;
             if let Some((_, answer)) = laws.iter().find(|(at, _)| *at == start) {
                 return *answer;
             }
-            callable
-                .iter()
-                .find(|(at, _)| *at == start)
-                .and_then(|(_, verdict)| *verdict)
+            let (operator, operands, result) =
+                super::requirements::read_requirement(program, declared_in, file, node, &written)?;
+            typer
+                .borrow_mut()
+                .callable(operator, (file, operands), result.as_ref(), node)
         };
         // The value an option has at this call: what the call gives
         // it, or its default, the candidate's and then, for one of the
@@ -2195,7 +2221,6 @@ impl<'a> Typer<'a> {
         // no constant this pass reads. Each is a value of the option's
         // type (EXPR-5): what `instance` resolved for a generic value
         // parameter, and what is given or defaulted for a parameter.
-        let this = &*self;
         let option_type = |name: &str| -> Option<Type> {
             if let Some(generic) = signature.generics.iter().position(|generic| {
                 matches!(generic.kind, GenericKind::Value(_)) && generic.name == name
@@ -2231,7 +2256,10 @@ impl<'a> Typer<'a> {
                 .iter()
                 .position(|&place| place == Place::Parameter(index));
             if let Some(position) = argument {
-                return this.given_constant(&given[position].node, Some(ty)).ok();
+                return typer
+                    .borrow()
+                    .given_constant(&given[position].node, Some(ty))
+                    .ok();
             }
             // A default and the file it is written in: the candidate's,
             // or else the operator's.
@@ -2243,7 +2271,7 @@ impl<'a> Typer<'a> {
                         .map(|default| (operator.at.file, default))
                 });
             match default {
-                Some((file, default)) => this.read_in(file, &default, Some(ty)).ok(),
+                Some((file, default)) => typer.borrow().read_in(file, &default, Some(ty)).ok(),
                 // Written `T?` and left out: it is null.
                 None => Some(ConstantValue::Null),
             }
@@ -2252,7 +2280,10 @@ impl<'a> Typer<'a> {
         // to, read where the candidate is written.
         let constant = |node: &SyntaxNode, name: &str| -> Option<ConstantValue> {
             let ty = option_type(name)?;
-            this.read_in(candidate.at.file, node, Some(&ty)).ok()
+            typer
+                .borrow()
+                .read_in(candidate.at.file, node, Some(&ty))
+                .ok()
         };
         if quantified {
             // GEN-6: the options the condition names keep the values
@@ -2276,57 +2307,27 @@ impl<'a> Typer<'a> {
                     options.push((name, ty, value));
                 }
             }
-            return match self
+            let held = typer
+                .borrow_mut()
                 .requires_told_with_options(
                     (module, declaration),
                     (generics, type_packs),
                     &laws,
                     &options,
                 )
-                .and_then(|(_, held, _)| held)
-            {
+                .and_then(|(_, held, _)| held);
+            return match held {
                 Some(true) => Admits::Yes,
                 Some(false) if option_guard || quantified => Admits::Guarded,
                 Some(false) => Admits::No,
                 None => Admits::Unknown,
             };
         }
-        // GEN-3: "`requires` may use type/category membership,
-        // equalities ...". What a generic parameter of the candidate
-        // stands for at this call, and what a type written in the
-        // condition means with those in place.
-        let own: Vec<Location> = signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect();
-        let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
-        let type_of = |name: &str| -> Option<Type> {
-            let index = signature
-                .generics
-                .iter()
-                .position(|generic| generic.name == name)?;
-            match generics.get(index)? {
-                Argument::Type(ty) => Some(ty.clone()),
-                Argument::Constant(_) | Argument::NoResult => None,
-            }
-        };
-        let declared_in = &self.program.modules[module];
-        let file = declared_in.files[candidate.file].file;
-        let written = |node: &SyntaxNode| -> Option<Type> {
-            let start = node.span().start;
-            let read = declared_in
-                .written
-                .iter()
-                .find(|written| written.at.file == file && written.at.span.start == start)?;
-            let ty = placed(substitute_within(&read.ty, &map), &own);
-            whole(&ty).then_some(ty)
-        };
         // A candidate's condition not told is no admission either way
         // (`Admits::Unknown`), whatever it is not told for.
         let unvalued = std::cell::Cell::new(false);
         let condition_of = Condition {
-            program: self.program,
+            program,
             value_of: &value_of,
             constant: &constant,
             type_of: &type_of,
@@ -2336,7 +2337,7 @@ impl<'a> Typer<'a> {
                 let ty = crate::syntax::name_token(node)
                     .and_then(|name| type_of(name.text()))
                     .or_else(|| written(node))?;
-                super::requirements::category_holds(self.program, &ty, category)
+                super::requirements::category_holds(program, &ty, category)
             },
             unvalued: &unvalued,
         };
@@ -3223,7 +3224,48 @@ impl<'a> Typer<'a> {
             callback: None,
         };
         let past_requiring = self.past_requiring;
+        // GEN-16: the call whose candidate is selected for the instance
+        // begins the whole test of the requirements its candidates'
+        // `requires` state, so a cycle found under them reports
+        // `requires.cycle` at the call. Its own test is a step of the
+        // tests underway, so a requirement can come back to it.
+        let test_root = self.test_root.replace(selecting.name);
+        let cycles_before = self.cycles;
+        let diagnostics_before = self.diagnostics.len();
+        let step = self
+            .call_step(operator, &given, &wanted, selecting.name)
+            .map(|step| self.requirements_testing.push(step))
+            .is_some();
         let (mut selected, untold) = self.admitted(operator, &candidates, &given, &wanted);
+        if step {
+            self.requirements_testing.pop();
+        }
+        self.test_root = test_root;
+        // GEN-16: a cycle found under this call's test is its rejection
+        // (`requires.cycle` at the call): the call is not judged
+        // further, and no candidate is said to be missing. The report
+        // the test emitted at the call is taken out and returned, so
+        // the trial's caller reports it after its rollback, and a
+        // caller with no rollback reports it once.
+        if self.cycles > cycles_before {
+            // The report this test emitted at the call, among its own
+            // diagnostics alone: one an earlier pass of the same call
+            // reported is left where it stands, and nothing below a
+            // mark this trial's caller took is disturbed.
+            let emitted = self.diagnostics.as_slice()[diagnostics_before..]
+                .iter()
+                .position(|earlier| {
+                    earlier.code == hgl_diagnostics::Code::Catalogued(crate::codes::REQUIRES_CYCLE)
+                        && earlier.primary.file == selecting.name.file
+                        && earlier.primary.span.start == selecting.name.span.start
+                });
+            let report = emitted
+                .map(|offset| self.diagnostics.remove(diagnostics_before + offset))
+                .unwrap_or_else(|| {
+                    super::requirements::cycle(self.program, operator, selecting.name, None)
+                });
+            return AtInstance::Rejected(report);
+        }
         if untold || self.rereads == 0 && given.iter().any(|given| given.by_place) {
             // GEN-13: a requirement tested past [`REQUIRING`] is why.
             if untold

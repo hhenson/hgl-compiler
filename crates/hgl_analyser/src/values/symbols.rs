@@ -1299,7 +1299,29 @@ impl<'a> Typer<'a> {
             callback: None,
         };
         let past_requiring = self.past_requiring;
+        // GEN-16: the symbol's call begins the whole test of the
+        // requirements its candidates' `requires` state, so a cycle
+        // found under them reports `requires.cycle` at the symbol. Its
+        // own test is a step of the tests underway, so a requirement
+        // can come back to it.
+        let test_root = self.test_root.replace(symbol.at);
+        let cycles_before = self.cycles;
+        let step = self
+            .call_step(operator, &given, &wanted, symbol.at)
+            .map(|step| self.requirements_testing.push(step))
+            .is_some();
         let (mut selected, untold) = self.admitted(operator, &candidates, &given, &wanted);
+        if step {
+            self.requirements_testing.pop();
+        }
+        self.test_root = test_root;
+        // GEN-16: a cycle found under this symbol's test is its
+        // rejection, already reported at the symbol (`requires.cycle`):
+        // it is not judged further, and no candidate is said to be
+        // missing.
+        if self.cycles > cycles_before {
+            return (self.unselected(given, symbol.form), symbol.unjudged);
+        }
         // GEN-7: "A generic body is checked under its stated
         // requirements". Where which candidates admit the symbol cannot be
         // told for a generic parameter of the declaration being read,
@@ -1336,9 +1358,20 @@ impl<'a> Typer<'a> {
                 Settled::Rejected(report) => {
                     if report.code.as_str() == codes::OPERATOR_AMBIGUOUS
                         && report.rule == Some("ERR-15")
+                        || report.code.as_str() == codes::REQUIRES_CYCLE
                     {
-                        self.diagnostics.emit(report);
-                        return (self.unselected(given, symbol.form), Type::Unknown);
+                        // GEN-16: the cycle is the call's rejection,
+                        // and nothing else is said beside it. One an
+                        // earlier pass reported is not reported again.
+                        if report.code.as_str() != codes::REQUIRES_CYCLE
+                            || !super::requirements::cycle_reported(
+                                self.diagnostics,
+                                report.primary,
+                            )
+                        {
+                            self.diagnostics.emit(report);
+                        }
+                        return (self.unselected(given, symbol.form), symbol.unjudged);
                     }
                     unsettled = report.notes;
                     selected.clear();
