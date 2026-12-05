@@ -220,16 +220,58 @@ fn the_same_constant_is_not_the_equality_the_program_writes() {
 
 /// UNIT-13: "How a constant is written is kept with it, for diagnostics
 /// ... and is never compared: a constant has one value however it is
-/// written." A message names each type as its constants are written.
+/// written." TYPE-18, FMT-5: a message names each type by its canonical
+/// spelling, a constant argument by its value (`Scaled<-0.0>` for
+/// `-(0.0)`, `Scaled<0.0>` for `0.00`), not by the expression that
+/// supplied it. The written form is kept beside the value
+/// (`Constant::text`) for one with no value known.
 #[test]
-fn a_message_names_a_constant_as_it_is_written() {
+fn a_message_names_a_constant_argument_by_its_value() {
     let checked = module(&format!(
         "{FRAGMENT}const fn a(x: Scaled<-(0.0)>) -> Scaled<0.00> => x\n"
     ));
     assert_eq!(found(&checked), ["4 type.mismatch"]);
     assert_eq!(
         checked.findings[0].message,
-        "this is `Scaled<-(0.0)>`, and the function's result is `Scaled<0.00>`"
+        "this is `Scaled<-0.0>`, and the function's result is `Scaled<0.0>`"
+    );
+}
+
+/// FMT-5, TYPE-18 (#909): a generic-type diagnostic writes a constant
+/// argument by its canonical value, the spelling a `Type`'s conversion
+/// gives, not by the expression that supplied it: `W<5m>` is
+/// `W<300000000us>`, and `Scaled<1>` of a `const k: f64` is
+/// `Scaled<1.0>`. Same-value spellings stay one type (GEN-13), with the
+/// unchanged identity keys, and report nothing.
+#[test]
+fn generic_type_diagnostics_write_constant_arguments_canonically() {
+    let checked = module(concat!(
+        "struct W<const N: duration> { value: f64 }\n",
+        "struct Scaled<const k: f64> { value: f64 }\n",
+        // One value, however written: one type, no finding.
+        "const fn same_w(x: W<5m>) -> W<300000000us> => x\n",
+        "const fn same_scaled(x: Scaled<1>) -> Scaled<1.0> => x\n",
+        // Two values: each message names the canonical text.
+        "const fn a(x: W<5m>) -> W<6m> => x\n",
+        "const fn b(x: Scaled<1>) -> Scaled<2.00> => x\n",
+    ));
+    assert_eq!(found(&checked), ["6 type.mismatch", "7 type.mismatch"]);
+    assert_eq!(
+        checked.findings[0].message,
+        "this is `W<300000000us>`, and the function's result is `W<360000000us>`"
+    );
+    assert_eq!(
+        checked.findings[1].message,
+        "this is `Scaled<1.0>`, and the function's result is `Scaled<2.0>`"
+    );
+    // GEN-13: the identity keys are the value's, unchanged by display.
+    assert_eq!(
+        argument_keys(&checked, "same_w"),
+        vec![Some("300000000us".to_string())]
+    );
+    assert_eq!(
+        argument_keys(&checked, "same_scaled"),
+        vec![Some("1.0".to_string())]
     );
 }
 

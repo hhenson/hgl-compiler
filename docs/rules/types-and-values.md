@@ -387,6 +387,7 @@ analyser: partial
 - Omitted generic value arguments specialize type descriptors inside lists and tuples after ordinary call inference. Forwarded calls retain the concrete descriptor identity and any ordinary constant elements (GEN-2, GEN-8).
 - An inherited operator default reconstructs the public operator’s bound pack from its tuple argument, including for a selected candidate with no generic parameters (GEN-6). Its query agrees with a body query, and explicit configuration bypasses the default.
 - Type constants compare and form collection keys by canonical type identity (GEN-13), independently of their text. The type of a value annotated `any` is `any`.
+- A generic-type diagnostic writes a constant argument by its canonical value, the spelling a Type's conversion gives (FMT-5): `W<300000000us>` for `W<5m>`, `Scaled<1.0>` for `Scaled<1>` of a `const k: f64`, and the source text where no value is known (#909).
 - `Type`-valued generic arguments (in calls, written struct applications, signatures, struct fields/parents, and defaults) defer `type(...)` evaluation past `read` so same-module calls, constructors, annotated or inferred locals, declared unassigned locals, and module `Type` constants derived from them resolve with full lexical context while preserving operand diagnostics (GEN-8, GEN-13). Delayed declaration dependencies resolve to a fixed point. In a generic body, the concrete instance determines an overload-dependent query used as an argument.
 - Proposed: an explicit delta of Type or a value that stores one rejects with `shape/delta.unsupported_shape` (TYPE-16).
 - Left: Type-containing connections lack the proposed source rejection (#907); nested forbidden-delta diagnostics may duplicate or cascade (#908). A cold query of its own declared constant reports a cycle (#910).
@@ -400,5 +401,4 @@ transpiler: partial
 - Left: Type-containing connections (#907), primitive type-call operands left untyped
   by their checker stub (#874), and unresolved anonymous-function query operands (#906)
   decline before native compilation. A query block with `return 5` can already
-  reject at source against its enclosing `Type` result (#906). Generic-type diagnostics
-  still preserve written duration and float arguments rather than canonical Type text (#909).
+  reject at source against its enclosing `Type` result (#906).
