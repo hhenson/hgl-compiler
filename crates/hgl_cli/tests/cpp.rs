@@ -766,6 +766,13 @@ fn a_nullable_struct_replays_and_records_on_the_sdk() {
             "test payload { assert eval amount(value: [Quote(amount: 4), null, Quote(amount: 1)]) == [4, _, 1] }\n",
             "fn changed(value: i64) -> Quote? { when { return delta<Quote>(amount: value) } }\n",
             "test delta_return { assert eval changed(value: [4, 6]) == [Quote(amount: 4), Quote(amount: 6)] }\n",
+            "fn mixed() -> Quote? {\n",
+            "    yield 0s: Quote(amount: 1)\n",
+            "    yield 1s: delta<Quote>(amount: 2)\n",
+            "}\n",
+            "test yield_mixed { assert eval mixed() == [0s: Quote(amount: 1), 1s: Quote(amount: 2)] }\n",
+            "fn only() -> Quote? { yield 0s: delta<Quote>(amount: 3) }\n",
+            "test yield_delta { assert eval only() == [0s: Quote(amount: 3)] }\n",
         ),
     );
     let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
@@ -783,8 +790,10 @@ fn a_nullable_struct_replays_and_records_on_the_sdk() {
          passed   executable  audit.nullable_struct::null_test\n\
          passed   executable  audit.nullable_struct::payload\n\
          passed   executable  audit.nullable_struct::delta_return\n\
+         passed   executable  audit.nullable_struct::yield_mixed\n\
+         passed   executable  audit.nullable_struct::yield_delta\n\
          rejection cases: 0 passed, 0 failed\n\
-         executable cases: 5 passed, 0 failed, 0 not run\n"
+         executable cases: 7 passed, 0 failed, 0 not run\n"
     );
 }
 
