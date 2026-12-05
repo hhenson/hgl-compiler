@@ -271,6 +271,26 @@ impl<'a> Typer<'a> {
             && self.admits(ty, &window_value(given))
     }
 
+    /// True where `value`, given to a parameter of type `ty`, is an
+    /// atomic whose complete ordinary payload the parameter takes
+    /// (TYPE-9: "`atomic<V>` stops expansion at a complete ordinary V",
+    /// and "an atomic payload is an ordinary value type"). The argument
+    /// stays the atomic: in composition a lifted value helper (FN-12)
+    /// reads the payload whole once per publication, and in value code
+    /// an atomic value is its payload.
+    pub(super) fn lifted_atomic(
+        &self,
+        ty: &Type,
+        listed: bool,
+        value: &Expr,
+        takes: Takes,
+    ) -> bool {
+        takes == Takes::Parameters
+            && listed
+            && matches!(value.ty.omission_removed(), Type::Atomic(payload)
+                if self.admits(ty, payload))
+    }
+
     /// Reports a value of type `ty` in a place that expects `expected`
     /// when it is no value of that type.
     pub(super) fn conforms(&mut self, ty: &Type, expected: &Type, at: Location, what: &str) {

@@ -1847,11 +1847,15 @@ impl<'a> Typer<'a> {
                     // `const` parameter given a construction-time value, keeps
                     // the argument's fixed-list type; lowering takes its entries.
                     input
-                } else if value_candidate && self.lifted_window(ty, true, &input, Takes::Parameters)
+                } else if value_candidate
+                    && (self.lifted_window(ty, true, &input, Takes::Parameters)
+                        || self.lifted_atomic(ty, true, &input, Takes::Parameters))
                 {
                     // TYPE-11, FN-12: a value candidate is lifted over the
                     // window; the argument stays the window's connection,
                     // read whole as the `list<V>` it holds once all_valid.
+                    // TYPE-9: so is one over an atomic, given its complete
+                    // ordinary payload (`lifted_atomic`).
                     input
                 } else {
                     self.fit(input, ty, &place)
@@ -2434,6 +2438,12 @@ impl<'a> Typer<'a> {
                     || value_candidate
                         && place.parameter().is_some()
                         && self.lifted_window(ty, true, &given.value, Takes::Parameters)
+                    // TYPE-9, FN-12: so a parameter of a value candidate
+                    // accepts an atomic given to its complete ordinary
+                    // payload (`lifted_atomic`).
+                    || value_candidate
+                        && place.parameter().is_some()
+                        && self.lifted_atomic(ty, true, &given.value, Takes::Parameters)
                     || converting
                         && place.parameter().is_some()
                         && given.explicit.is_none()

@@ -882,9 +882,12 @@ impl<'a> Typer<'a> {
         traced: bool,
         takes: Takes,
     ) -> Expr {
-        // FN-12: a window's connection given to a value
-        // function's `list<V>` in composition (`lifted_window`).
-        let lifted = self.lifted_window(&slot.ty, slot.listed, &value, takes);
+        // FN-12: a window's connection given to a value function's
+        // `list<V>` in composition (`lifted_window`), and an atomic
+        // given to a lifted value helper that takes its payload whole
+        // (`lifted_atomic`), stay as they are: the helper reads them.
+        let lifted = self.lifted_window(&slot.ty, slot.listed, &value, takes)
+            || self.lifted_atomic(&slot.ty, slot.listed, &value, takes);
         // TYPE-10: an ordinary list argument keeps its actual size;
         // an unsized value parameter takes its entries in order.
         let fixed_list_value = takes == Takes::Parameters

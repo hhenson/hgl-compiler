@@ -351,6 +351,14 @@ impl Emitter<'_> {
                         return "0".to_string();
                     };
                     let mut read = self.read_type(&ty);
+                    // TYPE-9: "`atomic<V>` stops expansion at a complete
+                    // ordinary V": the helper is given the payload read
+                    // whole, once per publication (FN-12). The local keeps
+                    // the atomic input's type, so the read the body makes
+                    // of it is the payload's (`structs`).
+                    if let Type::Atomic(payload) = &read {
+                        read = (**payload).clone();
+                    }
                     // FN-11: "A struct, a tuple, a fixed list or a window
                     // is supplied only where it is `all_valid` as well".
                     let whole = read_whole_all_valid(program, &ty)

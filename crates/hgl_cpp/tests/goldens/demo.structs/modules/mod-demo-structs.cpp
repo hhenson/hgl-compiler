@@ -30,6 +30,7 @@
 #undef an_atomic_input_is_read_whole
 #undef an_atomic_quote_wakes_its_bid_projection
 #undef an_atomic_struct_is_a_trace_cell
+#undef an_atomic_struct_is_given_whole_to_a_lifted_helper
 #undef an_atomic_struct_is_replayed_whole
 #undef an_atomic_struct_with_an_optional_field_is_one_endpoint
 #undef ask
@@ -69,6 +70,7 @@
 #undef observe_quote_all_valid
 #undef observe_quote_valid
 #undef observe_validity
+#undef observed_bid
 #undef only_first
 #undef only_second
 #undef outer
@@ -84,6 +86,7 @@
 #undef publish_nullable
 #undef quote
 #undef quote_all_valid
+#undef quote_amount
 #undef quote_valid
 #undef quoted_total
 #undef read_noted_quote
@@ -1135,16 +1138,53 @@ namespace w_
 }
 }  // namespace w_
 
+// quote_amount(quote: MarketQuote) -> i64 (`const fn`), module demo.structs, line 378
+::hgraph::Int quote_amount([[maybe_unused]] ::hgl::demo::structs::m_::MarketQuote quote)
+{
+    return (quote).bid;
+}
+
+namespace n_::observed_bid
+{
+// observed_bid(quote: atomic<MarketQuote>) -> i64 (graph), module demo.structs, line 380
+struct impl_
+{
+    // The call of `quote_amount` on line 380, lifted (FN-6).
+    struct lifted_00_
+    {
+        static constexpr auto name = "demo.structs:quote_amount";
+        static void eval([[maybe_unused]] ::hgraph::In<"quote", ::hgraph::TS<::hgl::demo::structs::m_::MarketQuote>> quote, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+        {
+            out_.set(::hgl::demo::structs::m_::quote_amount(::hglrt::checked_value(quote)));
+            return;
+        }
+    };
+
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgl::demo::structs::m_::MarketQuote>> quote)
+    {
+        return ::hgraph::wire<lifted_00_>(wiring_, quote);
+    }
+};
+}  // namespace n_::observed_bid
+namespace w_
+{
+// observed_bid(quote: atomic<MarketQuote>) -> i64 (graph), module demo.structs, line 380
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> observed_bid(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgl::demo::structs::m_::MarketQuote>> quote)
+{
+    return ::hgl::demo::structs::m_::n_::observed_bid::impl_::compose(wiring_, quote);
+}
+}  // namespace w_
+
 namespace n_::whole_noted
 {
-// whole_noted(bid: i64) -> atomic<NotedQuote> (node), module demo.structs, line 377
+// whole_noted(bid: i64) -> atomic<NotedQuote> (node), module demo.structs, line 392
 struct impl_
 {
     static constexpr auto name = "demo.structs::whole_noted";
 
     static void eval([[maybe_unused]] ::hgraph::In<"bid", ::hgraph::TS<::hgraph::Int>> bid, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgl::demo::structs::m_::NotedQuote>> out_)
     {
-        // when, line 378 (TIME-3)
+        // when, line 393 (TIME-3)
         {
             if (::hgl::core::m_::c_::i_::gt_1_1T_1T_d61_::of_i64(::hglrt::checked_value(bid), 1))
             {
@@ -1159,7 +1199,7 @@ struct impl_
 }  // namespace n_::whole_noted
 namespace w_
 {
-// whole_noted(bid: i64) -> atomic<NotedQuote> (node), module demo.structs, line 377
+// whole_noted(bid: i64) -> atomic<NotedQuote> (node), module demo.structs, line 392
 ::hgraph::Port<::hgraph::TS<::hgl::demo::structs::m_::NotedQuote>> whole_noted(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> bid)
 {
     return ::hgraph::wire<::hgl::demo::structs::m_::n_::whole_noted::impl_>(wiring_, bid);
@@ -1168,14 +1208,14 @@ namespace w_
 
 namespace n_::note_or_none
 {
-// note_or_none(quote: atomic<NotedQuote>) -> str (node), module demo.structs, line 384
+// note_or_none(quote: atomic<NotedQuote>) -> str (node), module demo.structs, line 399
 struct impl_
 {
     static constexpr auto name = "demo.structs::note_or_none";
 
     static void eval([[maybe_unused]] ::hgraph::In<"quote", ::hgraph::TS<::hgl::demo::structs::m_::NotedQuote>> quote, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_)
     {
-        // when, line 385 (TIME-3)
+        // when, line 400 (TIME-3)
         {
             [[maybe_unused]] const ::std::optional<::hgraph::Str>& note = (::hglrt::checked_value(quote)).note;
             if ((!note.has_value()))
@@ -1191,7 +1231,7 @@ struct impl_
 }  // namespace n_::note_or_none
 namespace w_
 {
-// note_or_none(quote: atomic<NotedQuote>) -> str (node), module demo.structs, line 384
+// note_or_none(quote: atomic<NotedQuote>) -> str (node), module demo.structs, line 399
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> note_or_none(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgl::demo::structs::m_::NotedQuote>> quote)
 {
     return ::hgraph::wire<::hgl::demo::structs::m_::n_::note_or_none::impl_>(wiring_, quote);
@@ -1200,7 +1240,7 @@ namespace w_
 
 namespace n_::noted_note
 {
-// noted_note(bid: i64) -> str? (graph), module demo.structs, line 392
+// noted_note(bid: i64) -> str? (graph), module demo.structs, line 407
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Str>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> bid)
@@ -1211,7 +1251,7 @@ struct impl_
 }  // namespace n_::noted_note
 namespace w_
 {
-// noted_note(bid: i64) -> str? (graph), module demo.structs, line 392
+// noted_note(bid: i64) -> str? (graph), module demo.structs, line 407
 ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Str>>> noted_note(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> bid)
 {
     return ::hgl::demo::structs::m_::n_::noted_note::impl_::compose(wiring_, bid);
@@ -1220,14 +1260,14 @@ namespace w_
 
 namespace n_::whole_wrapped
 {
-// whole_wrapped(bid: i64) -> atomic<Wrapped> (node), module demo.structs, line 394
+// whole_wrapped(bid: i64) -> atomic<Wrapped> (node), module demo.structs, line 409
 struct impl_
 {
     static constexpr auto name = "demo.structs::whole_wrapped";
 
     static void eval([[maybe_unused]] ::hgraph::In<"bid", ::hgraph::TS<::hgraph::Int>> bid, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgl::demo::structs::m_::Wrapped>> out_)
     {
-        // when, line 395 (TIME-3)
+        // when, line 410 (TIME-3)
         {
             out_.set(::hgl::demo::structs::m_::Wrapped{::hgl::demo::structs::m_::NotedQuote{::hglrt::checked_value(bid), ::std::nullopt}, ::hglrt::checked_value(bid)});
             return;
@@ -1237,7 +1277,7 @@ struct impl_
 }  // namespace n_::whole_wrapped
 namespace w_
 {
-// whole_wrapped(bid: i64) -> atomic<Wrapped> (node), module demo.structs, line 394
+// whole_wrapped(bid: i64) -> atomic<Wrapped> (node), module demo.structs, line 409
 ::hgraph::Port<::hgraph::TS<::hgl::demo::structs::m_::Wrapped>> whole_wrapped(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> bid)
 {
     return ::hgraph::wire<::hgl::demo::structs::m_::n_::whole_wrapped::impl_>(wiring_, bid);
@@ -1246,14 +1286,14 @@ namespace w_
 
 namespace n_::wrapped_note
 {
-// wrapped_note(wrapped: atomic<Wrapped>) -> bool (node), module demo.structs, line 398
+// wrapped_note(wrapped: atomic<Wrapped>) -> bool (node), module demo.structs, line 413
 struct impl_
 {
     static constexpr auto name = "demo.structs::wrapped_note";
 
     static void eval([[maybe_unused]] ::hgraph::In<"wrapped", ::hgraph::TS<::hgl::demo::structs::m_::Wrapped>> wrapped, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
-        // when, line 399 (TIME-3)
+        // when, line 414 (TIME-3)
         {
             out_.set(::hgl::demo::structs::m_::note_is_null((::hglrt::checked_value(wrapped)).noted));
             return;
@@ -1263,7 +1303,7 @@ struct impl_
 }  // namespace n_::wrapped_note
 namespace w_
 {
-// wrapped_note(wrapped: atomic<Wrapped>) -> bool (node), module demo.structs, line 398
+// wrapped_note(wrapped: atomic<Wrapped>) -> bool (node), module demo.structs, line 413
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> wrapped_note(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgl::demo::structs::m_::Wrapped>> wrapped)
 {
     return ::hgraph::wire<::hgl::demo::structs::m_::n_::wrapped_note::impl_>(wiring_, wrapped);
@@ -1272,14 +1312,14 @@ namespace w_
 
 namespace n_::held_count
 {
-// held_count(holding: Holding) -> i64 (node), module demo.structs, line 409
+// held_count(holding: Holding) -> i64 (node), module demo.structs, line 424
 struct impl_
 {
     static constexpr auto name = "demo.structs::held_count";
 
     static void eval([[maybe_unused]] ::hgraph::In<"holding", ::hgraph::NominalTSB<::hgl::demo::structs::m_::Holding, ::hgraph::Field<"quote", ::hgraph::TS<::hgl::demo::structs::m_::NotedQuote>>, ::hgraph::Field<"count", ::hgraph::TS<::hgraph::Int>>>> holding, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
-        // when, line 410 (TIME-3)
+        // when, line 425 (TIME-3)
         if (::hglrt::fn_all_valid(holding))
         {
             [[maybe_unused]] const ::hgl::demo::structs::m_::Holding& whole = ::hglrt::whole_value(holding);
@@ -1291,7 +1331,7 @@ struct impl_
 }  // namespace n_::held_count
 namespace w_
 {
-// held_count(holding: Holding) -> i64 (node), module demo.structs, line 409
+// held_count(holding: Holding) -> i64 (node), module demo.structs, line 424
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> held_count(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::NominalTSB<::hgl::demo::structs::m_::Holding, ::hgraph::Field<"quote", ::hgraph::TS<::hgl::demo::structs::m_::NotedQuote>>, ::hgraph::Field<"count", ::hgraph::TS<::hgraph::Int>>>> holding)
 {
     return ::hgraph::wire<::hgl::demo::structs::m_::n_::held_count::impl_>(wiring_, holding);
@@ -1300,14 +1340,14 @@ namespace w_
 
 namespace n_::quoted_total
 {
-// quoted_total(pair: tuple<MarketQuote, i64>) -> i64 (node), module demo.structs, line 434
+// quoted_total(pair: tuple<MarketQuote, i64>) -> i64 (node), module demo.structs, line 449
 struct impl_
 {
     static constexpr auto name = "demo.structs::quoted_total";
 
     static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::NativeTSB<::hgl::demo::structs::m_::MarketQuote>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>> pair, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
-        // when, line 435 (TIME-3)
+        // when, line 450 (TIME-3)
         if (::hglrt::fn_all_valid(pair) && ::hglrt::fn_all_valid(::hglrt::child<0>(pair)))
         {
             out_.set([&] { const ::hgraph::Int& argument_00_ = ::hglrt::checked_value(::hglrt::child<0>(::hglrt::child<0>(pair))); const ::hgraph::Int& argument_01_ = ::hglrt::checked_value(::hglrt::child<1>(pair)); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
@@ -1318,7 +1358,7 @@ struct impl_
 }  // namespace n_::quoted_total
 namespace w_
 {
-// quoted_total(pair: tuple<MarketQuote, i64>) -> i64 (node), module demo.structs, line 434
+// quoted_total(pair: tuple<MarketQuote, i64>) -> i64 (node), module demo.structs, line 449
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> quoted_total(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::NativeTSB<::hgl::demo::structs::m_::MarketQuote>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>> pair)
 {
     return ::hgraph::wire<::hgl::demo::structs::m_::n_::quoted_total::impl_>(wiring_, pair);
@@ -1327,14 +1367,14 @@ namespace w_
 
 namespace n_::nested_total
 {
-// nested_total(pair: tuple<tuple<i64, i64>, i64>) -> i64 (node), module demo.structs, line 438
+// nested_total(pair: tuple<tuple<i64, i64>, i64>) -> i64 (node), module demo.structs, line 453
 struct impl_
 {
     static constexpr auto name = "demo.structs::nested_total";
 
     static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>> pair, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
-        // when, line 439 (TIME-3)
+        // when, line 454 (TIME-3)
         if (::hglrt::fn_all_valid(pair) && ::hglrt::fn_all_valid(::hglrt::child<0>(pair)))
         {
             out_.set([&] { const ::hgraph::Int argument_02_ = [&] { const ::hgraph::Int& argument_00_ = ::hglrt::checked_value(::hglrt::child<0>(::hglrt::child<0>(pair))); const ::hgraph::Int& argument_01_ = ::hglrt::checked_value(::hglrt::child<1>(::hglrt::child<0>(pair))); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }(); const ::hgraph::Int& argument_03_ = ::hglrt::checked_value(::hglrt::child<1>(pair)); return ::hglrt::add__i64_i64(argument_02_, argument_03_); }());
@@ -1345,7 +1385,7 @@ struct impl_
 }  // namespace n_::nested_total
 namespace w_
 {
-// nested_total(pair: tuple<tuple<i64, i64>, i64>) -> i64 (node), module demo.structs, line 438
+// nested_total(pair: tuple<tuple<i64, i64>, i64>) -> i64 (node), module demo.structs, line 453
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_total(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>> pair)
 {
     return ::hgraph::wire<::hgl::demo::structs::m_::n_::nested_total::impl_>(wiring_, pair);
@@ -1903,6 +1943,19 @@ void an_atomic_struct_is_replayed_whole()
         ::hgl::core::m_::w_::i_::record::of_i64(wiring_, ::hgl::demo::structs::m_::w_::atomic_bid(wiring_, input_00_), ::hgraph::Str{::hglrt::testing::run_output});
     });
         const auto right_02_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, 3};
+        ::hglrt::testing::expect_same(left_01_, right_02_);
+    }();
+}
+
+void an_atomic_struct_is_given_whole_to_a_lifted_helper()
+{
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_01_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgl::demo::structs::m_::MarketQuote>> input_00_ = ::hgl::core::m_::w_::i_::replay::of_1atomic_1demo_1structs_1_1MarketQuote_1_(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hglrt::atomic_trace<::hgl::demo::structs::m_::MarketQuote>>{::hglrt::testing::Cell<::hglrt::atomic_trace<::hgl::demo::structs::m_::MarketQuote>>{::hgl::demo::structs::m_::MarketQuote{1, 2}}, ::hglrt::testing::Cell<::hglrt::atomic_trace<::hgl::demo::structs::m_::MarketQuote>>{::hgl::demo::structs::m_::MarketQuote{3, 4}}}, start_));
+        ::hgl::core::m_::w_::i_::record::of_i64(wiring_, ::hgl::demo::structs::m_::w_::observed_bid(wiring_, input_00_), ::hgraph::Str{::hglrt::testing::run_output});
+    });
+        const auto right_02_ = ::hglrt::testing::Dense<::hgraph::Int>{1, 3};
         ::hglrt::testing::expect_same(left_01_, right_02_);
     }();
 }
