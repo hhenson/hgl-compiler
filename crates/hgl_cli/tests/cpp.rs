@@ -7329,6 +7329,32 @@ fn logical_connections_run_on_the_sdk() {
     );
 }
 
+/// UNIT-8 and GEN-2: an omitted default that names the callee's generic
+/// parameters runs with the call's arguments in place: `helper<i64>()`
+/// gives 1, `guarded<true>()` leaves the failing operand (EXPR-6), a
+/// default reached through another default runs, and so does one making
+/// the generic call inside an anonymous function (hgl-compiler#995).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn generic_call_defaults_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("generic-call-defaults");
+    let file = write(
+        &root,
+        "demo.generic_call_defaults.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.generic_call_defaults.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// UNIT-7 and UNIT-8: omitted defaults can run their own blocks in
 /// value calls and in graph configuration, including for a lifted call.
 #[test]

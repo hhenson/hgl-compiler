@@ -97,6 +97,62 @@ impl DefaultExpr {
                 )
     }
 
+    /// UNIT-8, GEN-2: true when the default names a generic parameter
+    /// declared at one of `own`, in a type, in a generic argument or type
+    /// pack of a call it makes, or as a generic value it reads, including
+    /// inside an anonymous function it calls: `helper<T>()`, `Skip || x`,
+    /// `apply(fn() -> i64 { return inner<T>() })`. The call that omits it
+    /// gives each one, so each instance takes the default with its own
+    /// arguments in place.
+    pub fn names_generic_parameter(&self, own: &[Location]) -> bool {
+        fn names(value: &Expr, own: &[Location]) -> bool {
+            let ty = |ty: &Type| crate::declared::mentions(ty, own);
+            if ty(&value.ty) {
+                return true;
+            }
+            let callee = match &value.kind {
+                ExprKind::GenericValue { at, .. } => return own.contains(at),
+                ExprKind::Literal(Value::Type(written)) => return ty(written),
+                ExprKind::Call { callee, .. } => callee,
+                ExprKind::StaticCallable(callee) => callee.as_ref(),
+                _ => return false,
+            };
+            let generic = |argument: &GenericArgument| match argument {
+                GenericArgument::Type(argument) => ty(argument),
+                GenericArgument::Constant(constant) => constant.value.names_one_of(own),
+                GenericArgument::NoResult => false,
+            };
+            if callee.generics().iter().any(generic)
+                || callee.type_packs().iter().any(|pack| {
+                    pack.types.iter().any(ty)
+                        || pack.forwarded_from.is_some_and(|at| own.contains(&at))
+                })
+            {
+                return true;
+            }
+            // An anonymous function's body is no part of `walk`: look in
+            // it as `needs_type_specialization` does.
+            let Callee::Anonymous(function) = callee else {
+                return false;
+            };
+            let mut found = function.body.locals.iter().any(|local| ty(&local.ty));
+            walk_statements(&function.body.statements, &mut |inner| {
+                found = found || names(inner, own);
+            });
+            found
+        }
+        if own.is_empty() {
+            return false;
+        }
+        let mut found = self
+            .locals
+            .iter()
+            .any(|local| crate::declared::mentions(&local.ty, own));
+        self.value
+            .walk(&mut |value| found = found || names(value, own));
+        found
+    }
+
     /// TYPE-18: a default can use a cold query directly, or read a field or
     /// call result whose type contains an instance-dependent query. Both
     /// need the defining scope and the arguments of the call that omitted it.
