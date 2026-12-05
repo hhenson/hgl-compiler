@@ -1,0 +1,2 @@
+module audit.recursive_plain_control
+struct Link<const N: i64> { tail: Link<N>? = null }

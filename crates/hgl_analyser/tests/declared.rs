@@ -867,6 +867,58 @@ fn a_recursive_field_passes_each_parameter_on_whole() {
     );
 }
 
+/// TYPE-6: "Such a field gives a struct of its cycle each generic
+/// parameter whole ... and no type built from one." A constant
+/// parameter is one too: `Link<N>` passes `N` on whole and is the
+/// control; `Link<N + 1>` is built from it and names a new type at
+/// every step, so type formation rejects it (#959). The probes are the
+/// issue's, kept as fixtures.
+#[test]
+fn a_recursive_field_rejects_a_computed_constant_argument() {
+    let built = check(&[(
+        "audit.recursive_built_const.hgl",
+        include_str!("fixtures/audit.recursive_built_const.hgl"),
+    )]);
+    assert_eq!(
+        built.summary(),
+        ["audit.recursive_built_const.hgl:2:29 type/field.recursive TYPE-6"]
+    );
+    assert_eq!(
+        messages(&built),
+        [
+            "`tail` makes `Link` hold itself: `Link<N + 1>` is given a type built from a \
+             generic parameter, a new type at every step",
+        ]
+    );
+
+    let control = check(&[(
+        "audit.recursive_plain_control.hgl",
+        include_str!("fixtures/audit.recursive_plain_control.hgl"),
+    )]);
+    assert_eq!(control.summary(), NONE);
+
+    // The same through a parent: a struct whose parent declares the
+    // field passing its parameter on whole is rejected where the
+    // arguments it gives the parent are built from one of its own.
+    let inherited = module(concat!(
+        "abstract struct Base<const M: i64> { next: Base<M>? = null }\n",
+        "struct Built<const N: i64> : Base<N + 1> { }\n",
+        "struct Plain : Base<2 + 3> { }\n",
+        "struct Whole<const N: i64> : Base<N> { }\n",
+    ));
+    assert_eq!(
+        inherited.summary(),
+        ["m.hgl:2:38 type/field.recursive TYPE-6"]
+    );
+    assert_eq!(
+        messages(&inherited),
+        [
+            "`next` makes `Built` hold itself: `Base<N + 1>` is given a type built from a \
+             generic parameter, a new type at every step",
+        ]
+    );
+}
+
 /// TYPE-6: "A field whose type is an abstract struct holds every struct
 /// that inherits from it."
 #[test]

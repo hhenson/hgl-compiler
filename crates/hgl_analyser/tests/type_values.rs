@@ -1501,6 +1501,8 @@ fn paired_type_slots_separate_value_lookup_diagnostics() {
 
 /// TYPE-16/18, GEN-17: generic keys are retained until a struct application
 /// selects a member. Forwarded packs and arithmetic keep the same selection.
+/// TYPE-6: `Tagged`'s recursive field gives it a computed argument,
+/// `tag + 1`, and is rejected; the pack keys resolve the same.
 #[test]
 fn storage_queries_resolve_generic_pack_keys_at_the_application() {
     let checked = check(&[(
@@ -1519,7 +1521,7 @@ struct Tagged<const tag: i64, ...Ts{1}> { value: Ts[ZERO]
     )]);
     assert_eq!(
         checked.summary(),
-        Vec::<String>::new(),
+        ["m.hgl:10:2 type/field.recursive TYPE-6"],
         "{}",
         checked.report
     );
@@ -1643,6 +1645,8 @@ fn making_instances_check_generic_value_storage_keys() {
 
 /// GEN-13: a changing storage application is bounded by the existing
 /// instance budget; reaching it is an error, not a false absence of Type.
+/// TYPE-6 rejects `Grow`'s recursive field, which gives it a computed
+/// argument, `key + 1` (#959); the storage query is bounded the same.
 #[test]
 fn indexed_storage_reports_a_bound_instead_of_silently_dropping_a_dependency() {
     let checked = check(&[(
@@ -1652,7 +1656,7 @@ fn indexed_storage_reports_a_bound_instead_of_silently_dropping_a_dependency() {
     )]);
     assert_eq!(
         checked.summary(),
-        Vec::<String>::new(),
+        ["m.hgl:3:2 type/field.recursive TYPE-6"],
         "{}",
         checked.report
     );

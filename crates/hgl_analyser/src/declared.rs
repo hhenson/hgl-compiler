@@ -1823,6 +1823,13 @@ impl Structs<'_> {
             // `atomic<...>`" are rejected; inside it a collection is
             // part of one snapshot.
             let through_collection = back.iter().any(|held| held.in_collection);
+            // Where the struct that has the field declares its generic
+            // parameters: after the parents' arguments stand in place,
+            // the only parameters its field's type names are these.
+            let own: Vec<Location> = self
+                .struct_type(edge.owner)
+                .map(|read| read.generics.iter().map(|generic| generic.at).collect())
+                .unwrap_or_default();
             // A struct that itself gives the field a default other than
             // null is reported for that, below, where it writes it.
             let removed_here = self.struct_type(edge.owner).is_some_and(|read| {
@@ -1862,7 +1869,9 @@ impl Structs<'_> {
                     edge,
                     ": a struct between has removed its null default".to_string(),
                 ));
-            } else if let Some(grown) = grown(&edge.ty, &|id| group_of.get(&id) == Some(&group)) {
+            } else if let Some(grown) =
+                grown(&edge.ty, &own, &|id| group_of.get(&id) == Some(&group))
+            {
                 // "Such a field gives a struct of its cycle each
                 // generic parameter whole ... and no type built from
                 // one."
@@ -2292,10 +2301,14 @@ fn bind(at: Location, argument: Argument, found: &mut Matching<'_>) -> bool {
 }
 
 /// The first type inside `ty` that gives a struct of the group an
-/// argument built from a generic parameter, as HGL writes it:
-/// `Node<list<T>>`. A parameter passed on whole, `Node<T>`, and a type
-/// that names none, `Node<i64>`, are not such arguments.
-fn grown(ty: &Type, in_group: &dyn Fn(Id) -> bool) -> Option<String> {
+/// argument built from a generic parameter of the struct that has the
+/// field, as HGL writes it: `Node<list<T>>`, `Link<N + 1>`. A parameter
+/// passed on whole, `Node<T>` and `Link<N>`, and a type that names
+/// none, `Node<i64>`, are not such arguments. `own` holds where the
+/// struct that has the field declares its generic parameters: after the
+/// parents' arguments stand in place, those are the only parameters the
+/// field's type names.
+fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) -> Option<String> {
     match ty {
         Type::Named {
             module,
@@ -2307,28 +2320,41 @@ fn grown(ty: &Type, in_group: &dyn Fn(Id) -> bool) -> Option<String> {
                 Argument::Type(argument) => {
                     !matches!(argument, Type::Parameter { .. }) && names_parameter(argument)
                 }
-                Argument::Constant(_) | Argument::NoResult => false,
+                // A constant argument must be the parameter itself,
+                // passed on whole: `Link<N>`. One built from it names a
+                // new type at every step: `Link<N + 1>`.
+                Argument::Constant(argument) => {
+                    !matches!(argument.value, ConstantValue::Parameter { .. })
+                        && argument.value.names_one_of(own)
+                }
+                Argument::NoResult => false,
             });
             if built && in_group((*module, *declaration)) {
                 return Some(ty.to_string());
             }
             arguments.iter().find_map(|argument| match argument {
-                Argument::Type(argument) => grown(argument, in_group),
+                Argument::Type(argument) => grown(argument, own, in_group),
                 Argument::Constant(_) | Argument::NoResult => None,
             })
         }
-        Type::Tuple(elements) => elements.iter().find_map(|element| grown(element, in_group)),
-        Type::List { element, .. } => grown(element, in_group),
+        Type::Tuple(elements) => elements
+            .iter()
+            .find_map(|element| grown(element, own, in_group)),
+        Type::List { element, .. } => grown(element, own, in_group),
         Type::Set(inner)
         | Type::Endpoint(inner)
         | Type::Atomic(inner)
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
-        | Type::StripNull(inner) => grown(inner, in_group),
-        Type::Dict { key, value } => grown(key, in_group).or_else(|| grown(value, in_group)),
-        Type::RollingWindow { value, .. } => grown(value, in_group),
-        Type::Result { value, error } => grown(value, in_group).or_else(|| grown(error, in_group)),
+        | Type::StripNull(inner) => grown(inner, own, in_group),
+        Type::Dict { key, value } => {
+            grown(key, own, in_group).or_else(|| grown(value, own, in_group))
+        }
+        Type::RollingWindow { value, .. } => grown(value, own, in_group),
+        Type::Result { value, error } => {
+            grown(value, own, in_group).or_else(|| grown(error, own, in_group))
+        }
         Type::Function(_)
         | Type::TypeValue
         | Type::Scalar(_)
