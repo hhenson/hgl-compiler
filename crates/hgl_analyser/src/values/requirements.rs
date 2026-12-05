@@ -3748,6 +3748,9 @@ pub(super) fn read_requirement(
 /// requirement (GEN-18). A name that stands where a type does and is
 /// none is reported by the pass that reads it (UNIT-10), and a pack
 /// member `Ps[key]` is a type where the read table resolved it (GEN-17).
+/// An index built on a name that nothing binds is left to the read that
+/// reports the name (UNIT-10): it supplies nothing, so it is no value
+/// either.
 pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         for declaration in &module.declarations {
@@ -3763,18 +3766,31 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
                     continue;
                 }
                 for operand in call.children() {
-                    let a_type = match operand.kind() {
+                    // True where nothing is to be reported here: the
+                    // operand is a type, or is built on a name whose own
+                    // read has already reported it.
+                    let accepted = match operand.kind() {
                         // The callee's name and the arrow the call states.
                         SyntaxKind::QualifiedName | SyntaxKind::ReturnType => true,
                         kind if is_type(kind) => true,
-                        // A pack member is a type where the read pass
-                        // recorded one; elsewhere it is a value (GEN-17).
-                        SyntaxKind::IndexExpr => module.written.iter().any(|written| {
-                            written.at.file == file && written.at.span.start == operand.span().start
-                        }),
+                        // GEN-17: a pack member is a type where the read
+                        // pass recorded one.
+                        SyntaxKind::IndexExpr
+                            if module.written.iter().any(|written| {
+                                written.at.file == file
+                                    && written.at.span.start == operand.span().start
+                            }) =>
+                        {
+                            true
+                        }
+                        // UNIT-10: an index built on a name nothing binds
+                        // is already `name.unknown` where it is read. The
+                        // unresolved name gives no basis for classing the
+                        // operand a value, so no finding stands here.
+                        SyntaxKind::IndexExpr => !indexes_a_bound_name(module, file, &operand),
                         _ => false,
                     };
-                    if a_type {
+                    if accepted {
                         continue;
                     }
                     let what = match operand.kind() {
@@ -3792,6 +3808,29 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
             }
         }
     }
+}
+
+/// GEN-16 and UNIT-10: whether `operand`, an index written where a named
+/// operator requirement supplies a type, is built on a name the program
+/// binds. An index built on a name that nothing binds is already reported
+/// where the name is read, `name.unknown`, and gives no basis for saying
+/// the operand is a value. An index of any other shape is no name of the
+/// program and stays a value.
+fn indexes_a_bound_name(module: &crate::Module, file: FileId, operand: &SyntaxNode) -> bool {
+    let Some(base) = operand
+        .children()
+        .next()
+        .filter(|base| base.kind() == SyntaxKind::NameExpr)
+    else {
+        return false;
+    };
+    let Some(name) = name_token(&base) else {
+        return false;
+    };
+    // The resolver records a use where the name is written (UNIT-10),
+    // which for a qualified name is its last part, the one this reads.
+    let at = Location::new(file, name.span());
+    module.uses.iter().any(|used| used.at == at)
 }
 
 /// What answers a requirement: see [`Typer::answered`].
