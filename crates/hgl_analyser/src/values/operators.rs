@@ -835,6 +835,7 @@ impl<'a> Typer<'a> {
         let began = test_root.is_none();
         if began && !self.speculating {
             self.flip_records.clear();
+            self.left_out.clear();
             self.spec_root = None;
         }
         let cycles_before = self.cycles;
@@ -1846,13 +1847,20 @@ impl<'a> Typer<'a> {
                     }
                 )
             };
-            error(
+            let mut diagnostic = error(
                 Category::Operator,
                 codes::OPERATOR_NO_CANDIDATE,
                 at,
                 message,
                 "GEN-5",
-            )
+            );
+            // GEN-16: the test that began at this call left a candidate
+            // out as a repeat: the report names the candidate and the
+            // requirement that came back to it.
+            if let Some(note) = self.cycle_note() {
+                diagnostic = diagnostic.with_rule("GEN-5, GEN-16").with_note(note);
+            }
+            diagnostic
         } else {
             let mut diagnostic = error(
                 Category::Operator,

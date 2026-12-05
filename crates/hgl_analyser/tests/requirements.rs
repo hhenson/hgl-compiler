@@ -3463,7 +3463,8 @@ fn a_requires_is_held_to_a_constant_however_its_value_is_written() {
 /// that comes back to a requirement still being tested shows nothing:
 /// `text(T?)` requiring `text(T)` with `bytes` for `T` is no candidate
 /// for `bytes` (#1073), directly or through another operator. Where
-/// another way holds, the call is clean.
+/// another way holds, the call is clean. Each rejection names the
+/// candidate the test left out and the requirement that came back to it.
 #[test]
 fn a_requirement_that_comes_back_to_itself_does_not_hold() {
     let checked = module(concat!(
@@ -3493,13 +3494,21 @@ fn a_requirement_that_comes_back_to_itself_does_not_hold() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:5:44 operator/operator.no_candidate GEN-5",
-            "m.hgl:14:41 operator/operator.no_candidate GEN-5",
-            "m.hgl:18:47 constraint/requires.unmet GEN-3",
+            "m.hgl:5:44 operator/operator.no_candidate GEN-5, GEN-16",
+            "m.hgl:14:41 operator/operator.no_candidate GEN-5, GEN-16",
+            "m.hgl:18:47 constraint/requires.unmet GEN-3, GEN-16",
         ],
         "{}",
         checked.report
     );
+    for note in [
+        "requirement cycle: `text<T>(value: T?) -> str` requires `text(bytes)`, the candidate \
+         being tested; it is left out",
+        "requirement cycle: `b<T>(value: T) -> str` requires `a(bytes?)`, whose candidate requires \
+         `b(bytes)`, the candidate being tested; it is left out",
+    ] {
+        assert!(checked.report.contains(note), "{}", checked.report);
+    }
 }
 
 /// GEN-16: testing a requirement tests the `requires` of the candidates
@@ -3816,13 +3825,15 @@ fn a_repeat_that_flips_the_other_way_stays() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// GEN-16: a repeat left out that fails nothing on the way stays as it
-/// is: `same` and `differ` are each written from the other, and neither
-/// is declared for `P`. `same(P, P)` rejects (`operator.no_candidate`),
-/// a requirement of it rejects (`requires.unmet`), and a generic
-/// function may test `!same(T, T)` and take another candidate, so
-/// `pick(1)` is `"same"`, `differ(1, 2)` holds, and `pick(P(x: 1))` is
-/// `"none"`.
+/// GEN-16: a repeat left out that fails nothing on the way keeps its
+/// verdict, and the report names the candidate left out and the
+/// requirement that came back to it: `same` and `differ` are each
+/// written from the other, and neither is declared for `P`. `same(P, P)`
+/// rejects (`operator.no_candidate`), a requirement of it rejects
+/// (`requires.unmet`), each with the note, and a second identical call
+/// reports the note again. A generic function may test `!same(T, T)`
+/// and take another candidate, so `pick(1)` is `"same"`, `differ(1, 2)`
+/// holds, and `pick(P(x: 1))` is `"none"`, with no diagnostic.
 #[test]
 fn a_repeat_left_out_that_fails_nothing_on_the_way_stays() {
     let checked = module(concat!(
@@ -3843,13 +3854,104 @@ fn a_repeat_left_out_that_fails_nothing_on_the_way_stays() {
         "const fn picked() -> str => pick(P(x: 1))\n",
         "const fn direct() -> bool => same(P(x: 1), P(x: 1))\n",
         "const fn has_one() -> bool => has_same(P(x: 1))\n",
+        "const fn again() -> bool => same(P(x: 1), P(x: 1))\n",
+        "const fn differed() -> bool => differ(P(x: 1), P(x: 2))\n",
+        "test answers {\n",
+        "    assert pick(1) == \"same\"\n",
+        "    assert differ(1, 2)\n",
+        "    assert !differ(2, 2)\n",
+        "    assert pick(P(x: 1)) == \"none\"\n",
+        "}\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:17:30 operator/operator.no_candidate GEN-5",
-            "m.hgl:18:31 constraint/requires.unmet GEN-3",
+            "m.hgl:17:30 operator/operator.no_candidate GEN-5, GEN-16",
+            "m.hgl:18:31 constraint/requires.unmet GEN-3, GEN-16",
+            "m.hgl:19:29 operator/operator.no_candidate GEN-5, GEN-16",
+            "m.hgl:20:32 operator/operator.no_candidate GEN-5, GEN-16",
         ],
+        "{}",
+        checked.report
+    );
+    // GEN-16: "the report ... names that candidate and the requirement
+    // that came back to it". The note of `direct()` and `again()` names
+    // `same<T>`; the one of `has_one()` names it too; `differed()` names
+    // `differ<T>`.
+    assert!(
+        checked.report.contains(
+            "requirement cycle: `same<T>(l: T, r: T) -> bool` requires `differ(P, P)`, whose \
+             candidate requires `same(P, P)`, the candidate being tested; it is left out"
+        ),
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains(
+            "requirement cycle: `differ<T>(l: T, r: T) -> bool` requires `same(P, P)`, whose \
+             candidate requires `differ(P, P)`, the candidate being tested; it is left out"
+        ),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a candidate whose requirement is its own, `show(list<T>)` in
+/// `show<T>`'s `requires`, does not answer it: `show([1, 2])` rejects
+/// (`operator.no_candidate`), and the report names the candidate left
+/// out and the requirement that came back to it, which are one.
+#[test]
+fn a_candidate_that_asks_itself_is_named_left_out() {
+    let checked = module(concat!(
+        "operator show<T>(value: T) -> str\n",
+        "impl const fn show<T>(value: list<T>) -> str requires show(list<T>) -> str => \"many\"\n",
+        "const fn shown() -> str => show([1, 2])\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:28 operator/operator.no_candidate GEN-5, GEN-16"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains(
+            "requirement cycle: `show<T>(value: list<T>) -> str` requires `show(list<i64>)`, the \
+             candidate being tested; it is left out"
+        ),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: three requirements in a cycle, `one` requiring `two`, `two`
+/// requiring `three`, `three` requiring `one`: `two(1)` rejects
+/// (`operator.no_candidate`), and the report names the candidate left
+/// out, `two<T>`, and the three requirements from its `requires` back to
+/// it, in order.
+#[test]
+fn a_three_step_cycle_names_each_requirement_in_order() {
+    let checked = module(concat!(
+        "operator one<T>(value: T) -> bool\n",
+        "operator two<T>(value: T) -> bool\n",
+        "operator three<T>(value: T) -> bool\n",
+        "impl const fn one<T>(value: T) -> bool requires two(T) -> bool => true\n",
+        "impl const fn two<T>(value: T) -> bool requires three(T) -> bool => true\n",
+        "impl const fn three<T>(value: T) -> bool requires one(T) -> bool => true\n",
+        // Line 7, m.hgl line 8 after the harness's `module m`.
+        "const fn asked() -> bool => two(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:29 operator/operator.no_candidate GEN-5, GEN-16"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains(
+            "requirement cycle: `two<T>(value: T) -> bool` requires `three(i64)`, whose candidate \
+             requires `one(i64)`, whose candidate requires `two(i64)`, the candidate being \
+             tested; it is left out"
+        ),
         "{}",
         checked.report
     );

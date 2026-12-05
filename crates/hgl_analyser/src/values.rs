@@ -1099,6 +1099,11 @@ struct Typer<'a> {
     /// Each repeat a whole test has met, with a requirement tested on
     /// the way, kept for [`Typer::flip_check`] (GEN-10, GEN-16).
     flip_records: Vec<requirements::FlipRecord>,
+    /// Each repeat a whole test has met and left out, with the
+    /// candidate and the requirements that came back to it, kept for
+    /// [`requirements::Typer::cycle_note`] to name the cycle in the
+    /// rejection the test reports (GEN-16).
+    left_out: Vec<requirements::LeftOut>,
     /// True while [`Typer::flip_check`] runs the whole test again each
     /// way: the runs record verdicts, force the repeat, and report
     /// nothing of their own.
@@ -1363,6 +1368,7 @@ impl<'a> Typer<'a> {
             answering: false,
             spec_root: None,
             flip_records: Vec::new(),
+            left_out: Vec::new(),
             speculating: false,
             flip_verdict: None,
             flip_run: None,

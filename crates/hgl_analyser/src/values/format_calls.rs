@@ -369,6 +369,7 @@ impl Typer<'_> {
                 let began = test_root.is_none();
                 if began && !self.speculating {
                     self.flip_records.clear();
+                    self.left_out.clear();
                     self.spec_root = None;
                 }
                 let cycles_before = self.cycles;
@@ -392,13 +393,20 @@ impl Typer<'_> {
                 // its rejection, already reported here (`requires.cycle`):
                 // no candidate is said to be missing.
                 if conversions[index].is_none() && !past_bound && self.cycles == cycles_before {
-                    self.diagnostics.emit(error(
+                    let mut report = error(
                         Category::Operator,
                         codes::OPERATOR_NO_CANDIDATE,
                         at,
                         format!("no value candidate of `convert<str>` takes `{text_type}`"),
                         "FMT-5",
-                    ));
+                    );
+                    // GEN-16: the test that began at this conversion left
+                    // a candidate out as a repeat: the report names the
+                    // candidate and the requirement that came back to it.
+                    if let Some(note) = self.cycle_note() {
+                        report = report.with_rule("FMT-5, GEN-16").with_note(note);
+                    }
+                    self.diagnostics.emit(report);
                 }
             }
         }

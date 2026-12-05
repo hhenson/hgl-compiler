@@ -2119,6 +2119,12 @@ impl<'a> Typer<'a> {
         let Some(condition) = clause.children().next() else {
             return Admits::Yes;
         };
+        // GEN-16: a requirement the condition names may come back to
+        // the call or the requirement this candidate is tested for: the
+        // repeat names this candidate as the one left out there.
+        if let Some(testing) = self.requirements_testing.last_mut() {
+            testing.candidate = Some((module, declaration));
+        }
         let option_guard = {
             let declared_in = &self.program.modules[module];
             let span = condition.span();
@@ -3234,6 +3240,7 @@ impl<'a> Typer<'a> {
         let began = self.test_root.is_none();
         if began && !self.speculating {
             self.flip_records.clear();
+            self.left_out.clear();
             self.spec_root = None;
         }
         let test_root = self.test_root.replace(selecting.name);
