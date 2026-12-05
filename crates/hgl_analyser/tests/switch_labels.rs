@@ -188,3 +188,185 @@ fn a_constant_named_many_times_is_read_once() {
         ["m.hgl:46:14 type/switch.duplicate_label CTRL-6"]
     );
 }
+
+/// CTRL-6, CTRL-12 and GEN-13: a generic value parameter is a label
+/// (CTRL-12); an instance gives it the value the call passes (GEN-13),
+/// and two labels of one value reject there, at the repeated label in
+/// the source (issue 982).
+#[test]
+fn an_instance_value_argument_repeating_a_label_rejects() {
+    let checked = module(concat!(
+        "const fn pick<const Key: i64>(choice: i64) -> i64 {\n",
+        "    switch choice {\n",
+        "        case Key: return 10\n",
+        "        case 1: return 20\n",
+        "        default: return 30\n",
+        "    }\n",
+        "}\n",
+        "test made { assert pick<1>(1) == 10 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
+    );
+}
+
+/// CTRL-6, CTRL-12 and GEN-13 in a graph: the same switch, in a
+/// function an `eval` over a connection makes temporal, rejects at the
+/// repeated label in the source (issue 982).
+#[test]
+fn an_instance_value_argument_repeating_a_graph_label_rejects() {
+    let checked = module(concat!(
+        "fn pick<const Key: i64>(choice: i64) -> i64 {\n",
+        "    switch choice {\n",
+        "        case Key: return choice + 1\n",
+        "        case 1: return choice + 2\n",
+        "        default: return choice + 3\n",
+        "    }\n",
+        "}\n",
+        "test made { eval pick<1>([1]) }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
+    );
+}
+
+/// CTRL-6: a generic value argument that keeps the two labels distinct
+/// accepts, in a value function and in a graph (issue 982).
+#[test]
+fn an_instance_value_argument_that_keeps_labels_distinct_passes() {
+    let checked = module(concat!(
+        "const fn pick<const Key: i64>(choice: i64) -> i64 {\n",
+        "    switch choice {\n",
+        "        case Key: return 10\n",
+        "        case 1: return 20\n",
+        "        default: return 30\n",
+        "    }\n",
+        "}\n",
+        "fn routed<const Key: i64>(choice: i64) -> i64 {\n",
+        "    switch choice {\n",
+        "        case Key: return choice + 1\n",
+        "        case 1: return choice + 2\n",
+        "        default: return choice + 3\n",
+        "    }\n",
+        "}\n",
+        "test made { assert pick<0>(1) == 20 }\n",
+        "test routed { eval routed<0>([1]) }\n",
+    ));
+    assert_eq!(checked.summary(), NONE);
+}
+
+/// CTRL-6, CTRL-12 and GEN-13: a generic value parameter of an enum,
+/// given a member, repeats another spelling of that member in the
+/// instance (issue 982).
+#[test]
+fn an_instance_enum_argument_repeating_a_label_rejects() {
+    let checked = module(concat!(
+        "enum Side { buy, sell }\n",
+        "const fn pick<const Key: Side>(choice: Side) -> i64 {\n",
+        "    switch choice {\n",
+        "        case Key: return 10\n",
+        "        case Side.buy: return 20\n",
+        "        case .sell: return 30\n",
+        "    }\n",
+        "}\n",
+        "test made { assert pick<Side.buy>(Side.buy) == 10 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:14 type/switch.duplicate_label CTRL-6"]
+    );
+}
+
+/// CTRL-6 and GEN-13: a generic value argument forwarded to a
+/// declaration whose label names it is judged in the instance the
+/// forwarding call makes (issue 982).
+#[test]
+fn a_forwarded_value_argument_repeating_a_label_rejects() {
+    let checked = module(concat!(
+        "const fn pick<const Key: i64>(choice: i64) -> i64 {\n",
+        "    switch choice {\n",
+        "        case Key: return 10\n",
+        "        case 1: return 20\n",
+        "        default: return 30\n",
+        "    }\n",
+        "}\n",
+        "const fn relay<const N: i64>(choice: i64) -> i64 => pick<N>(choice)\n",
+        "test made { assert relay<1>(1) == 10 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
+    );
+}
+
+/// CTRL-6, GEN-8 and GEN-13: a label that is a constant expression of
+/// a generic value parameter is judged by the value the instance
+/// gives the parameter (issue 982), and a value that keeps it
+/// distinct accepts.
+#[test]
+fn an_instance_argument_repeating_a_constant_expression_label_rejects() {
+    let checked = module(concat!(
+        "const fn pick<const Key: i64>(choice: i64) -> i64 {\n",
+        "    switch choice {\n",
+        "        case Key + 1: return 10\n",
+        "        case 2: return 20\n",
+        "        default: return 30\n",
+        "    }\n",
+        "}\n",
+        "test made { assert pick<1>(1) == 10 }\n",
+        "test kept { assert pick<0>(1) == 20 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
+    );
+}
+
+/// CTRL-6: one instance made through two paths reports its repeated
+/// labels once (issue 982).
+#[test]
+fn one_instance_made_through_two_paths_reports_once() {
+    let checked = module(concat!(
+        "const fn pick<const Key: i64>(choice: i64) -> i64 {\n",
+        "    switch choice {\n",
+        "        case Key: return 10\n",
+        "        case 1: return 20\n",
+        "        default: return 30\n",
+        "    }\n",
+        "}\n",
+        "const fn relay<const N: i64>(choice: i64) -> i64 => pick<N>(choice)\n",
+        "test made { assert pick<1>(1) == 10 }\n",
+        "test relayed { assert relay<1>(1) == 10 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
+    );
+}
+
+/// CTRL-6, GEN-8, GEN-13 and UNIT-13: a label that combines a module
+/// constant with a generic value parameter is judged by the value the
+/// instance gives the parameter, and a value that keeps it distinct
+/// accepts (issue 982).
+#[test]
+fn an_instance_argument_repeating_a_module_constant_expression_label_rejects() {
+    let checked = module(concat!(
+        "const ONE: i64 = 1\n",
+        "const TWO: i64 = ONE + 1\n",
+        "const fn pick<const Key: i64>(choice: i64) -> i64 {\n",
+        "    switch choice {\n",
+        "        case TWO + Key: return 10\n",
+        "        case 3: return 20\n",
+        "        default: return 30\n",
+        "    }\n",
+        "}\n",
+        "test made { assert pick<1>(1) == 10 }\n",
+        "test kept { assert pick<0>(1) == 20 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:14 type/switch.duplicate_label CTRL-6"]
+    );
+}

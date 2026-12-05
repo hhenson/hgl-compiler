@@ -2,7 +2,7 @@
 //! `while`, `for` and `switch`, and what is assigned on each path
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::expressions::{ExpressionFit, takes_its_type};
@@ -12,11 +12,12 @@ use super::{BOOL, Fact, Typer};
 use crate::constant::Fault;
 use crate::declared::agree;
 use crate::hir::{
-    self, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, IfInference, Local, LocalId, Stmt, ValueCategory,
+    self, Callee, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, IfInference, Local, LocalId, Stmt,
+    ValueCategory,
 };
 use crate::program::{LocalKind, Program};
 use crate::syntax::{child, has_token, is_arg_keys_call, tokens, ungrouped};
-use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
 /// CTRL-13: a graph's no-else `if` has its branch's type where it is a
@@ -1754,6 +1755,147 @@ pub(super) fn duplicate_switch_label(label: Location, first: Location) -> Diagno
         "CTRL-6",
     )
     .with_related(first, "first here")
+}
+
+/// CTRL-6 in an instance: every `switch` of the placed body is judged
+/// by its labels' resolved values. The generic pass could not judge a
+/// label that names a generic value parameter (CTRL-12), itself or in
+/// a constant expression of it (GEN-8); the instance gives it the
+/// value the call passes (GEN-13), and two labels of one value reject
+/// at the repeated label, as two the generic pass judges reject there.
+pub(crate) fn check_instance_switch_labels(
+    program: &Program,
+    body: &hir::Body,
+    diagnostics: &mut Diagnostics,
+) {
+    hir::walk_statement_nodes(&body.statements, &mut |node| {
+        let hir::Node::Statement(Stmt::Switch { cases, .. }) = node else {
+            return;
+        };
+        let mut seen: Vec<(hir::LabelValue, Location)> = Vec::new();
+        for case in cases {
+            // The value the generic pass resolved the label to, or, for
+            // one it could not, the value the placed label expression
+            // comes to in this instance, read as the constant reader
+            // reads one.
+            let Some(value) = case
+                .value
+                .clone()
+                .or_else(|| placed_label_value(program, &case.label))
+            else {
+                continue;
+            };
+            match seen.iter().find(|(other, _)| *other == value) {
+                Some((_, first)) => {
+                    let report = duplicate_switch_label(case.label.at, *first);
+                    if !diagnostics.as_slice().contains(&report) {
+                        diagnostics.emit(report);
+                    }
+                }
+                None => seen.push((value, case.label.at)),
+            }
+        }
+    });
+}
+
+/// The value of a label expression the instance's placement gave its
+/// value (GEN-13): the constant the placed expression comes to, read
+/// as the constant reader reads one (GEN-8): a literal, an enum
+/// member, a module constant by its value (UNIT-13), or a constant
+/// expression of those, which the reader's combiners fold. `None` for
+/// one the instance still does not resolve, which stays unjudged
+/// (CTRL-6, "compared by resolved value").
+fn placed_label_value(program: &Program, label: &Expr) -> Option<hir::LabelValue> {
+    placed_label_constant(program, label, 0)
+        .and_then(|constant| self::label(program, &constant, &label.ty))
+}
+
+/// How many module constants one placed label's value is followed
+/// through before it is left unjudged. The reader follows a chain of
+/// constants however long, each read once, and reports a cycle as
+/// `constant.cycle`; one past this many links in one label is not
+/// read again here.
+const LABEL_CONSTANT_LINKS: usize = 256;
+
+/// The constant a placed label expression comes to (GEN-8): a literal,
+/// an enum member, a module constant by its value (UNIT-13), or a
+/// constant expression of those, an operation among them the reader's
+/// combiners fold. `links` is how many module constants the value has
+/// been followed through. `None` for one that is still not valued, a
+/// constant a `const fn` computes among them (#240).
+fn placed_label_constant(program: &Program, label: &Expr, links: usize) -> Option<ConstantValue> {
+    if links > LABEL_CONSTANT_LINKS {
+        return None;
+    }
+    match &label.kind {
+        ExprKind::Literal(hir::Value::Int(value)) => Some(ConstantValue::Int(*value)),
+        ExprKind::Literal(hir::Value::Bool(value)) => Some(ConstantValue::Bool(*value)),
+        ExprKind::Literal(hir::Value::Str(value)) => Some(ConstantValue::Str(value.clone())),
+        ExprKind::Literal(hir::Value::Float(value)) => Some(ConstantValue::Float(*value)),
+        ExprKind::EnumMember {
+            module,
+            declaration,
+            member,
+        } => {
+            let Detail::Enum(read) = program.modules.get(*module)?.details.get(*declaration)?
+            else {
+                return None;
+            };
+            Some(ConstantValue::Member(MemberOf {
+                of: None,
+                name: read.members.get(*member)?.name.clone(),
+            }))
+        }
+        // UNIT-13: a constant of a module has its one value wherever
+        // it is read, here the one the module records for it.
+        ExprKind::Constant {
+            module,
+            declaration,
+        } => {
+            let value = &program
+                .modules
+                .get(*module)?
+                .constants
+                .get(*declaration)?
+                .as_ref()?
+                .value;
+            placed_label_constant(program, value, links + 1)
+        }
+        // A symbol the instance placed among the constants; the
+        // reader's own combiners fold it where the operands are valued
+        // (NUM-1, NUM-3, OPS-1).
+        ExprKind::Call {
+            callee: Callee::Candidate { .. },
+            arguments,
+            form: hir::Form::Binary(operator),
+            ..
+        } => {
+            let operand = |parameter: usize| {
+                arguments
+                    .iter()
+                    .find(|argument| argument.parameter == Some(parameter))
+                    .and_then(|argument| placed_label_constant(program, &argument.value, links))
+            };
+            Some(crate::constant::combined(
+                *operator,
+                &operand(0)?,
+                &operand(1)?,
+            ))
+        }
+        ExprKind::Call {
+            callee: Callee::Candidate { .. },
+            arguments,
+            form: hir::Form::Unary(operator),
+            ..
+        } => {
+            let operand = arguments
+                .iter()
+                .find(|argument| argument.parameter == Some(0))
+                .and_then(|argument| placed_label_constant(program, &argument.value, links))?;
+            Some(crate::constant::negated_or_not(*operator, &operand))
+        }
+        _ => None,
+    }
 }
 
 /// A constant as the stages after the analyser hold a `switch` label's

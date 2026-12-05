@@ -111,6 +111,11 @@ pub(crate) struct CheckedInstance {
     pub(crate) selected_pack_branches: Vec<Location>,
     /// Checks made when a selected result differs from the admitting result.
     pub(crate) result_uses: Option<ResultUseChecks>,
+    /// CTRL-6: labels of one `switch` of the placed body that come to
+    /// one value. The generic pass could not judge a label that names a
+    /// generic value parameter (CTRL-12); placement gives it the value
+    /// the call passes (GEN-13).
+    pub(crate) label_reports: Diagnostics,
 }
 
 /// The calls whose results changed and the checks their new types caused.
@@ -560,12 +565,22 @@ impl Program {
         } else {
             crate::values::record(self, &mut body, graph);
         }
+        // CTRL-6: labels a generic pass could not judge (a generic value
+        // parameter, CTRL-12) come to the value the call gives them once
+        // placed (GEN-13); two of one value reject in the instance. A
+        // reread judged the labels from the syntax with the concrete
+        // values already, and reported them with the body's other checks.
+        let mut label_reports = Diagnostics::new();
+        if !reread_body {
+            crate::values::check_instance_switch_labels(self, &body, &mut label_reports);
+        }
         Some(CheckedInstance {
             signature: taken,
             body,
             reread_body,
             selected_pack_branches,
             result_uses,
+            label_reports,
         })
     }
 

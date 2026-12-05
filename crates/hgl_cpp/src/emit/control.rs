@@ -58,7 +58,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::calls::{LeftOut, left_out};
 use hgl_lower::graphs::{
     alternative_statements, always_returns, assigned_outside, continued, key_read_as_value,
-    label_value, may_return, named_in, nested_return, taken,
+    may_return, named_in, nested_return, taken,
 };
 use hgl_lower::types::fixed_list_size;
 
@@ -446,9 +446,6 @@ impl Emitter<'_> {
                 default,
                 at,
             } if selector.is_connection() => {
-                if self.labels_repeat(cases) {
-                    return Branched::Ended;
-                }
                 let mut branches = Vec::new();
                 for case in cases {
                     let label = self.expression(scope, &case.label);
@@ -1033,30 +1030,6 @@ impl Emitter<'_> {
         configured.sort_unstable();
         configured.dedup();
         configured
-    }
-
-    /// Reports a `switch` two of whose labels have one value, and says
-    /// whether it did. CTRL-6: "Duplicate values reject". The analyser
-    /// rejects those it can tell apart, and gives each case the value it
-    /// resolved its label to; a label it could not resolve, a generic
-    /// value parameter, has in an instance the value the call gives it
-    /// (GEN-13), and two such may be equal.
-    fn labels_repeat(&mut self, cases: &[Case]) -> bool {
-        let mut seen = Vec::new();
-        for case in cases {
-            let Some(value) = label_value(case) else {
-                continue;
-            };
-            if seen.contains(&value) {
-                self.unsupported(
-                    case.label.at,
-                    "a `switch` two of whose labels have one value in an instance",
-                );
-                return true;
-            }
-            seen.push(value);
-        }
-        false
     }
 
     /// Reports a `return` under a branch selected at runtime inside a
