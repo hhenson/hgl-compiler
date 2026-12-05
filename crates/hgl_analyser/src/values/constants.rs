@@ -152,7 +152,7 @@ impl<'a> Typer<'a> {
                     ));
                     return Some(self.take_default(value));
                 }
-                let value = self.fit_parameter_default(value, parameter, expected, &place);
+                let value = self.fit_default(value, &parameter.ty, expected, &place);
                 // ERR-9: reject a failure this reader can establish.
                 // Calls the constant reader cannot evaluate are still
                 // checked by the ordinary expression reader.
@@ -182,15 +182,16 @@ impl<'a> Typer<'a> {
     }
 
     /// A window of nullable values also accepts the delta of an arrival,
-    /// including a published null (TIME-7, TYPE-11).
-    pub(super) fn fit_parameter_default(
+    /// including a published null (TIME-7, TYPE-11). A field's default
+    /// is read as a parameter's is, so both are fitted here.
+    pub(super) fn fit_default(
         &mut self,
         value: Expr,
-        parameter: &Parameter,
+        declared: &Type,
         expected: &Type,
         place: &str,
     ) -> Expr {
-        let ty = parameter.ty.omission_removed();
+        let ty = declared.omission_removed();
         if let Type::RollingWindow { value: arrival, .. } = ty {
             let delta = Type::delta(ty.clone());
             if delta != **arrival
@@ -218,9 +219,10 @@ impl<'a> Typer<'a> {
     /// A default is cold, as a parameter's is: it reads no field of the
     /// struct (UNIT-7, which the resolver holds it to). A field whose
     /// type names a generic parameter of the struct has a type only a
-    /// construction gives, and its default is not held to one; neither
-    /// is the default of an `atomic<...>` field, as a parameter's of
-    /// that shape is not.
+    /// construction gives, and its default is not held to one. One of a
+    /// temporal shape publishes an ordinary value, as a parameter's
+    /// does: a window's arrival (TYPE-11) and an atomic's whole payload
+    /// (TYPE-9).
     pub(super) fn field_defaults(mut self, read: &StructType) -> Vec<Option<DefaultExpr>> {
         let syntax = self.declaration.syntax.clone();
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
@@ -247,16 +249,20 @@ impl<'a> Typer<'a> {
                 // (`field.null_default`), and not again as no value of
                 // the field's type.
                 let judged = field.null_default && !matches!(ty, Type::Nullable(_));
-                let invalid_shape = shaped(&ty);
-                let expected = if invalid_shape || judged {
+                // UNIT-8: the default is read as a value of what the
+                // field's type publishes: a window's arrival (TYPE-11)
+                // and an `atomic<...>` of a composite's whole payload
+                // (TYPE-9).
+                let expected = if judged {
                     Type::Unknown
                 } else {
-                    ty
+                    parameter_default_type(&ty, field.null_default).clone()
                 };
+                let invalid_shape = shaped(&ty);
                 let reported = self.diagnostics.len();
                 let value = self.expression(&written, Some(&expected));
                 let place = format!("the field `{}`", field.name);
-                let value = self.fit(value, &expected, &place);
+                let value = self.fit_default(value, &ty, &expected, &place);
                 // UNIT-8, ERR-9: a field default is required constant,
                 // with the same evaluation order as a parameter default.
                 if !invalid_shape
