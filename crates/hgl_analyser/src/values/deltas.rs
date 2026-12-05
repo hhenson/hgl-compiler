@@ -197,6 +197,12 @@ impl<'a> Typer<'a> {
             return self.unread_call(&list);
         };
         let ty = ty.into_owned();
+        // TYPE-16/18: a delta of a Type-holding operand has been rejected
+        // at the operand (`delta.unsupported_shape`). Its property types
+        // cannot be used, so no argument is fitted against them: a type
+        // mismatch there would cascade from that rejection (ERR-9).
+        let forbidden = matches!(&ty, Type::Delta(of)
+            if self.program.holds_type_value(of) == Ok(true));
         let mut given = vec![false; properties.len()];
         let mut arguments = Vec::new();
         // Each property given, with its value as written and its type,
@@ -244,10 +250,17 @@ impl<'a> Typer<'a> {
             let (property, expected) = &properties[position];
             let read = self.expression(&value, Some(expected));
             let place = format!("the property `{property}`");
+            let before = self.diagnostics.len();
+            let fitted = self.fit(read, expected, &place);
+            if forbidden {
+                // The operand is already rejected; what the property's
+                // type reports of the argument is not kept.
+                self.diagnostics.truncate(before);
+            }
             arguments.push(hir::Argument {
                 parameter: Some(position),
                 pack: None,
-                value: self.fit(read, expected, &place),
+                value: fitted,
             });
             written.push((position, value, expected.clone()));
         }

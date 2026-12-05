@@ -760,6 +760,81 @@ const fn good() { let value = delta<list<i64>>() }
     );
 }
 
+/// TYPE-16/18, Proposed: a forbidden delta nesting reports once, at its
+/// outermost application, and its constructor reports only the operand
+/// rejection: no type mismatch cascades from its unusable property types.
+/// An independent error in an argument, and a duplicate property, are
+/// still reported; ordinary delta constructors stay admitted.
+#[test]
+fn forbidden_deltas_report_once_without_a_follow_on_mismatch() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"
+module m
+struct Inner { value: Type }
+struct Plain { value: i64 }
+const fn nested(value: delta<delta<Type>>) {}
+const fn deep(value: delta<delta<delta<Type>>>) {}
+test nested_and_constructor {
+    let value = delta<Inner>(value: type(1))
+}
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:24 shape/delta.unsupported_shape TYPE-16",
+            "m.hgl:6:22 shape/delta.unsupported_shape TYPE-16",
+            "m.hgl:8:17 shape/delta.unsupported_shape TYPE-16",
+        ],
+        "{}",
+        checked.report
+    );
+
+    let ordinary = check(&[(
+        "m.hgl",
+        "module m\nstruct Plain { value: i64 }\n\
+         const fn good() { let whole = delta<Plain>(value: 1)\n\
+         let added = delta<set<str>>(added: [\"a\"]) }\n",
+    )]);
+    assert_eq!(
+        ordinary.summary(),
+        Vec::<String>::new(),
+        "{}",
+        ordinary.report
+    );
+
+    let checked = check(&[(
+        "m.hgl",
+        "module m\nstruct Inner { value: Type }\n\
+         test t { let value = delta<Inner>(value: type(1 + true)) }\n",
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:22 shape/delta.unsupported_shape TYPE-16",
+            "m.hgl:3:49 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
+
+    let checked = check(&[(
+        "m.hgl",
+        "module m\nstruct Inner { value: Type }\n\
+         test t { let value = delta<Inner>(value: type(1), value: type(2)) }\n",
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:22 shape/delta.unsupported_shape TYPE-16",
+            "m.hgl:3:51 name/delta.duplicate_argument TYPE-16",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// TYPE-18, Proposed: storage through a generic field is recognized even
 /// after a negative query, without any field directly declared as Type.
 #[test]
