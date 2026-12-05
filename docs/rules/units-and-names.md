@@ -82,7 +82,7 @@ transpiler: partial
 
 - Binds omitted defaults or null after explicit arguments. A literal null default is held as the selected nullable parameter type, including when its declaration names a generic. A graph call wires an omitted non-null temporal default as a constant and supplies a never-valid connection when an optional temporal input is omitted.
 - A callable default, including an inherited operator configuration default, can run a block in its own lexical scope.
-- An omitted ordinary default that names the callee's generic parameters, by a generic call such as `helper<T>()`, a generic value or a type, is written for each instance with the call's generic arguments in place, including a default reached through another default (GEN-2).
+- An omitted ordinary default that names the callee's generic parameters, by a generic call such as `helper<T>()`, a generic value or a type, also inside an anonymous function it calls, is written for each instance with the call's generic arguments in place, including a default reached through another default (GEN-2).
 - Field defaults with statement blocks use their own cold scope. An omitted generic field default uses the field's applied type and the arguments of the struct that declares the default (TYPE-5).
 - The target retains defensive reports for recursively omitted defaults and defaults whose emitted evaluation needs failure-handling statements.
 

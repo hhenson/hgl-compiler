@@ -483,7 +483,9 @@ pub fn left_out<'p>(
     if let Some(default) = default {
         // UNIT-8, GEN-2: a default that names the owner's generic
         // parameters, `helper<T>()` or `Skip || x`, is taken with this
-        // call's generic arguments in place.
+        // call's generic arguments in place. One that is not reread
+        // (`specialize_parameter_default`) is placed without type packs, as
+        // an operator default is; a pack type left open is still declined.
         let names_generics = || {
             callee.declaration().is_some_and(|(module, declaration)| {
                 let Some(Detail::Callable(signature)) =

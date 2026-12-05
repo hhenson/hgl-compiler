@@ -13,6 +13,11 @@ const fn guarded<const Skip: bool>(value: bool = Skip || (1 // 0 == 0)) -> bool 
 const fn inner<T>(v: T = 17) -> i64 => 1
 const fn configure<T>(x: T, n: i64 = inner<T>()) -> i64 => n
 
+# The generic call is made only inside an anonymous function the default calls.
+const fn probe<T>() -> i64 => 1
+const fn apply(callback: const fn() -> i64) -> i64 => callback()
+const fn wrapped<T>(n: i64 = apply(fn() -> i64 { return probe<T>() })) -> i64 => n
+
 test omitted { assert with_default<i64>() == 1 }
 
 test skipped {
@@ -23,4 +28,9 @@ test skipped {
 test nested {
     assert configure(3) == 1
     assert configure(3, 5) == 5
+}
+
+test anonymous {
+    assert wrapped<str>() == 1
+    assert wrapped<str>(4) == 4
 }

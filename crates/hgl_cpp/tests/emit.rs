@@ -3234,7 +3234,8 @@ fn provides_values(name: &str) -> bool {
 
 /// UNIT-8 and GEN-2: an omitted ordinary default that names the callee's
 /// generic parameters, by a generic call or a generic value, is written
-/// for each instance with its arguments in place (hgl-compiler#995).
+/// for each instance with its arguments in place, also where the call is
+/// made inside an anonymous function (hgl-compiler#995).
 #[test]
 fn defaults_naming_generic_parameters_are_written() {
     let emitted = emit_with(
@@ -3245,7 +3246,7 @@ fn defaults_naming_generic_parameters_are_written() {
         &hgl_cpp::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
-    for name in ["omitted", "skipped", "nested"] {
+    for name in ["omitted", "skipped", "nested", "anonymous"] {
         assert_eq!(emitted.blocked(name), None, "{name}");
     }
 }
