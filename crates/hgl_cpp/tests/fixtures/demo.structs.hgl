@@ -371,6 +371,21 @@ test an_atomic_struct_is_replayed_whole {
     ]) == [1, _, 3]
 }
 
+# A whole atomic struct given to a lifted value helper: `atomic<V>` stops
+# expansion at a complete ordinary V (TYPE-9), and aggregate lifting
+# passes the current ordinary value to one helper invocation (FN-12), so
+# each publication is sampled once.
+const fn quote_amount(quote: MarketQuote) -> i64 => quote.bid
+
+fn observed_bid(quote: atomic<MarketQuote>) -> i64 => quote_amount(quote)
+
+test an_atomic_struct_is_given_whole_to_a_lifted_helper {
+    assert eval observed_bid(quote: [
+        MarketQuote(bid: 1, ask: 2),
+        MarketQuote(bid: 3, ask: 4),
+    ]) == [1, 3]
+}
+
 # An atomic struct that holds an optional field, at any depth (TYPE-9,
 # TYPE-15): one endpoint of the whole struct, published, read whole and
 # replayed, a null field among it, and its field's connection.

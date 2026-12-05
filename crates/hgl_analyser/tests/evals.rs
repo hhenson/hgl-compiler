@@ -982,6 +982,58 @@ fn a_tuple_trace_is_given_to_a_generic_target() {
     );
 }
 
+/// TYPE-9 and FN-12: "`atomic<V>` stops expansion at a complete ordinary
+/// V", so a lifted value helper whose parameter takes that complete V is
+/// given the atomic's payload read whole: one invocation per publication,
+/// sampled once. In value code an atomic value is its payload (TYPE-9:
+/// "An atomic payload is an ordinary value type"), so the body of a value
+/// function that takes the atomic checks as value code too.
+#[test]
+fn an_atomic_struct_is_given_whole_to_a_lifted_value_helper() {
+    let checked = module(concat!(
+        "struct Quote { amount: i64 }\n",
+        "struct Other { amount: i64 }\n",
+        "const fn amount(value: Quote) -> i64 => value.amount\n",
+        "fn observed(value: atomic<Quote>) -> i64 => amount(value)\n",
+        "fn whole(amount: i64) -> atomic<Quote> {\n",
+        "    when { return Quote(amount: amount) }\n",
+        "}\n",
+        "fn sampled(amount: i64) -> i64 => observed(whole(amount))\n",
+        "test native_case {\n",
+        "    assert eval observed(value: [Quote(amount: 1), Quote(amount: 3)]) == [1, 3]\n",
+        "    assert eval sampled(amount: [1, 3]) == [1, 3]\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-9 and FN-12: the admission holds for a lifted value helper only.
+/// A temporal function's parameter is no lifted helper, and a payload of
+/// another struct admits nothing: each reports `type.mismatch`.
+#[test]
+fn an_atomic_struct_is_no_payload_but_its_own_lifted_helpers() {
+    let checked = module(concat!(
+        "struct Quote { amount: i64 }\n",
+        "struct Other { amount: i64 }\n",
+        "const fn other(value: Other) -> i64 => value.amount\n",
+        "fn wrong(value: atomic<Quote>) -> i64 => other(value)\n",
+        "fn take(quote: Quote) -> i64 {\n",
+        "    when all_valid(quote) { return quote.amount }\n",
+        "}\n",
+        "fn not_lifted(amount: i64) -> i64 => take(whole(amount))\n",
+        "fn whole(amount: i64) -> atomic<Quote> {\n",
+        "    when { return Quote(amount: amount) }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:34:48 type/type.mismatch EXPR-5",
+            "m.hgl:38:43 type/type.mismatch EXPR-5",
+        ]
+    );
+}
+
 /// TYPE-16: "A delta that names one member, key or position both as
 /// added or updated and as removed is malformed. A constant one is
 /// rejected (`delta.overlap`)." TIME-7: "A value that is no T and is a

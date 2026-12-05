@@ -163,8 +163,9 @@ analyser: partial
 - A graph instance fills inferred types inside a retained `atomic<V>` wrapper and normalizes a field from its settled payload (GEN-7, EXPR-7).
 - A field of an `atomic<S>` struct is an atomic of the field's type
 - In a hook an atomic input's payload is its V
-- Left: An atomic struct connection is rejected as the ordinary payload of a
-  lifted value helper (FN-12, #962).
+- A lifted value helper's parameter that takes the complete ordinary V of an
+  `atomic<V>` takes the atomic's payload read whole, one invocation per
+  publication (FN-12, #962); in value code an atomic value is its payload.
 
 transpiler: partial
 

@@ -2399,6 +2399,7 @@ impl<'a> Typer<'a> {
             }
             if !matches!(ty, Type::Function(_))
                 && !self.lifted_window(&ty, listed, &argument.value, Takes::Parameters)
+                && !self.lifted_atomic(&ty, listed, &argument.value, Takes::Parameters)
                 && argument.value.ty != ty
             {
                 let place = format!("the parameter `{}`", parameter.name);

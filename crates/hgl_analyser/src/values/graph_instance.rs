@@ -863,6 +863,7 @@ impl GraphDestinations {
             if self.known(&argument.value)
                 && !matches!(ty, Type::Function(_))
                 && !typer.lifted_window(&ty, listed, &argument.value, Takes::Parameters)
+                && !typer.lifted_atomic(&ty, listed, &argument.value, Takes::Parameters)
             {
                 self.fit(
                     typer,

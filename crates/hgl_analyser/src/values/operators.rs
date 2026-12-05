@@ -2170,8 +2170,12 @@ impl<'a> Typer<'a> {
                 };
                 // TYPE-11: a lifted value candidate can read a window
                 // as a list. The candidate still decides whether it can
-                // take that connection (FN-12).
-                if !self.lifted_window(&ty, true, &value, Takes::Parameters) {
+                // take that connection (FN-12). TYPE-9: so it can an
+                // atomic, as its complete ordinary payload
+                // (`lifted_atomic`).
+                if !self.lifted_window(&ty, true, &value, Takes::Parameters)
+                    && !self.lifted_atomic(&ty, true, &value, Takes::Parameters)
+                {
                     let ty = fitted_input_pattern(&value, &ty).unwrap_or(ty);
                     let place = format!("the parameter `{}`", parameter.name);
                     self.fit_input(value, &ty, &place);
