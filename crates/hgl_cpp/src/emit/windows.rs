@@ -6,7 +6,7 @@
 //!
 //! | HGL | C++ |
 //! | --- | --- |
-//! | `rolling_window<i64, 3, 2>`; `rolling_window<i64, 3us, 1us>`; `rolling_window<Side, 2>` of an enum, `rolling_window<Quote, 2>` of an ordinary struct | `::hgraph::TSW<::hgraph::Int, 3, 2>`; `::hgraph::TSWDuration<::hgraph::Int, 3, 1>`, its bounds in microseconds |
+//! | `rolling_window<i64, 3, 2>`; `rolling_window<i64, 3us, 1us>`; `rolling_window<Side, 2>` of an enum, `rolling_window<Quote, 2>` of a struct TYPE-9 holds as a bundle | `::hgraph::TSW<::hgraph::Int, 3, 2>`; `::hgraph::TSWDuration<::hgraph::Int, 3, 1>`, its bounds in microseconds |
 //! | `return value`, `out = value` to a window result in a node's `when` (TIME-7, END-5) | `arrival_.hold(value);`: the node's `eval` runs its handlers in `::hglrt::WindowArrival::run`, which holds the last value written in the evaluation and then pushes it, the cycle's one arrival (TYPE-11) |
 //! | A source's `yield` to a window (TIME-7) | `::hglrt::window_push(view, value);`: the V arrives |
 //! | A read of a window's value in a hook or a lifted call's node (TYPE-11) | `::hglrt::window_value(view)`, a `list<V>` oldest first, which fails with `value.unset_read` before the window is all valid; where its place takes a `result` ([`ExprKind::CheckedWindow`]), `::hglrt::window_value_checked(view)` |
@@ -20,7 +20,7 @@
 //! `valid`, `modified`, `delta_value` and `last_modified` read a node's
 //! pending arrival directly. Reads of its window use a detached preview
 //! through `WindowArrival::observe` (TIME-7, END-9).
-//! The target reports windows of nullables, lists and other compound V and windows whose bounds
+//! The target reports windows of nullables, lists, other compound V and unbundled structs, and windows whose bounds
 //! are unknown, handlers that select on their own window result, and a
 //! native call borrowing that window in a `when`.
 
@@ -65,8 +65,9 @@ struct Window {
 }
 
 /// `ty` as a window this family writes, where it is one: a window of a
-/// scalar the scalars' family writes, with bounds known when the program
-/// is compiled. TYPE-11: "Omitted minimum equals maximum".
+/// scalar the scalars' family writes, of an enum, or of a struct TYPE-9
+/// holds as a bundle (`structs::bundled`), with bounds known when the
+/// program is compiled. TYPE-11: "Omitted minimum equals maximum".
 fn window(emitter: &Emitter, ty: &Type) -> Option<Window> {
     let Type::RollingWindow {
         value,
@@ -77,9 +78,10 @@ fn window(emitter: &Emitter, ty: &Type) -> Option<Window> {
         return None;
     };
     // A window of a nullable V publishes and reads its V's delta
-    // (TYPE-11), and is not written yet: a scalar's, an enum's and an
-    // ordinary struct's are, each held whole as hgraph's value of its C++
-    // type, as a scalar's `TS` holds it.
+    // (TYPE-11), and is not written yet: a scalar's, an enum's and a
+    // bundled struct's are, each held whole as hgraph's value of its C++
+    // type, as a scalar's `TS` holds it. A struct whose TYPE-9 bundle is
+    // declined (a set or a tuple field, say) is not written.
     let element = match value.as_ref() {
         Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any) => return None,
         Type::Scalar(_) => cpp_type(emitter.program, value)?,
