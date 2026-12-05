@@ -1710,13 +1710,19 @@ impl<'a> Typer<'a> {
     /// allowance is not given, so `rereads` is 0 only once that report
     /// is made: a call a site then leaves unjudged for want of a reading
     /// is in a construct that is rejected (ERR-9).
+    ///
+    /// A speculating run of [`requirements::Typer::flip_check`] re-reads
+    /// the same expressions the test read, and spends the construct's
+    /// allowance with its own reading: the bound is the construct's, not
+    /// the check's, so nothing is reported or marked spent where the run
+    /// passes it (GEN-10, GEN-16).
     fn may_reread(&mut self) -> bool {
         if self.rereads > 1 {
             self.rereads -= 1;
             return true;
         }
         self.rereads = 0;
-        if !self.spent {
+        if !self.spent && !self.speculating {
             self.spent = true;
             self.diagnostics.emit(
                 crate::local_error(

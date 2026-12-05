@@ -771,7 +771,7 @@ impl<'a> Typer<'a> {
             // of an earlier one, and ends with the flip check of the
             // repeats it met.
             let began = test_root.is_none();
-            if began {
+            if began && !typer.speculating {
                 typer.flip_records.clear();
                 typer.spec_root = None;
             }

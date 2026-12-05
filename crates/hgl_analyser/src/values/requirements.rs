@@ -2423,6 +2423,7 @@ impl<'a> Typer<'a> {
         let speculating = self.speculating;
         let answering = self.answering;
         let rereads = self.rereads;
+        let spent = self.spent;
         let past_requiring = self.past_requiring;
         self.speculating = true;
         self.answering = false;
@@ -2459,6 +2460,7 @@ impl<'a> Typer<'a> {
         self.speculating = speculating;
         self.answering = answering;
         self.rereads = rereads;
+        self.spent = spent;
         self.past_requiring = past_requiring;
         self.take_back(mark, false);
         debug_assert!(self.requirements_testing.is_empty());

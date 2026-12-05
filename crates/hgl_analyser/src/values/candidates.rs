@@ -3232,7 +3232,7 @@ impl<'a> Typer<'a> {
         // GEN-10, GEN-16: the whole test begins with nothing kept of an
         // earlier one.
         let began = self.test_root.is_none();
-        if began {
+        if began && !self.speculating {
             self.flip_records.clear();
             self.spec_root = None;
         }

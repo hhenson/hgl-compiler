@@ -3825,6 +3825,40 @@ fn a_repeat_left_out_that_fails_nothing_on_the_way_stays() {
     );
 }
 
+/// GEN-16 and EXPR-5: the flip check's runs are held to the construct's
+/// reread allowance like the test they replay, and report nothing of
+/// their own where they pass the bound: a call whose judging spent
+/// about half its allowance rejects for the cycle alone, not for a
+/// `reading.limit` its check's runs crossed. The nested comparison
+/// tried as each candidate's parameter spends the allowance.
+#[test]
+fn a_flip_checked_call_that_spent_its_allowance_reports_the_cycle_alone() {
+    let nested = (0..4).fold("true == false".to_string(), |held, _| {
+        format!("[{held}] == [true]")
+    });
+    let text = format!(
+        "struct R {{\n    x: i64\n}}\n\
+         operator a<A, B>(x: A, y: B) -> str\n\
+         operator b<A, B>(x: A, y: B) -> str\n\
+         impl const fn a<B>(x: R, y: B) -> str => \"a1\"\n\
+         impl const fn a<A>(x: A, y: R) -> str requires b(i64, i64) -> str => \"a2\"\n\
+         impl const fn b<B>(x: bool, y: B) -> str => \"b1\"\n\
+         impl const fn b<A>(x: A, y: i64) -> str requires a(R, R) -> str => \"b2\"\n\
+         const fn first() -> str => a(R(x: 1), R(x: 2))\n\
+         const fn second() -> str => b({nested}, 2)\n"
+    );
+    let checked = module(&text);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:28 constraint/requires.cycle GEN-16",
+            "m.hgl:12:29 constraint/requires.cycle GEN-16",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-16 and GEN-15: a side the Boolean connectives never reach tests
 /// nothing. `T == i64` settles `flip(1)`, and `T != i64` settles
 /// `flip(i64)` under `flip("hi")`, so neither comes back to itself.
