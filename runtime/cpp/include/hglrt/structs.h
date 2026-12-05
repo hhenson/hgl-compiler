@@ -382,6 +382,99 @@ struct publisher<S> {
     }
 };
 
+// ---- A nullable struct, `Quote?` (TYPE-14, TYPE-15) -------------------------
+//
+// A nullable of a struct is held whole at one endpoint, `TS<Optional<S>>`,
+// as a nullable scalar is: valid, and modified at each publication, a
+// published null among them. Its delta (`nullable_delta<S, delta_t<S>>`) is
+// a publication's whole struct told as the struct's delta with every field,
+// and a delta published to it is applied to what it held (a field a delta
+// leaves null stays as it was, TYPE-16).
+
+namespace detail {
+/// Whether `T` is a struct the compiler writes, whose fields `fields` names.
+template <class T>
+concept native_struct = requires { hgraph::native_bundle<T>::members; };
+
+/// A field of a nullable struct, a scalar's or an enum's, whose delta's
+/// property holds the field's own type (`delta<F>?`, TYPE-16).
+template <class F, class P>
+void apply_part(F& field, const P& property) {
+    static_assert(std::is_same_v<F, P>, "hglrt: a field of a nullable struct is a scalar or an enum");
+    field = property;
+}
+
+/// `delta` applied to `value`: each field it holds replaces the field.
+template <class T>
+void apply_struct_delta(T& value, const delta_t<T>& delta) {
+    constexpr auto count = std::tuple_size_v<std::remove_cvref_t<decltype(members_of<T>)>>;
+    [&]<std::size_t... I>(std::index_sequence<I...>) {
+        (
+            [&] {
+                if (const auto& property = delta.*std::get<I>(delta_members_of<T>); property.has_value()) {
+                    apply_part(value.*std::get<I>(members_of<T>), *property);
+                }
+            }(),
+            ...);
+    }(std::make_index_sequence<count>{});
+}
+} // namespace detail
+
+template <class T>
+    requires detail::native_struct<T>
+struct endpoint_read<hgraph::TS<hgraph::Optional<T>>> {
+    using delta_type = delta_t<std::optional<T>>;
+
+    /// The struct the endpoint holds, none for a published null.
+    template <class E>
+    static std::optional<T> value(const E& endpoint) {
+        const hgraph::OptionalView held = endpoint.value().as_optional();
+        if (!held.has_value()) {
+            return std::nullopt;
+        }
+        return held.value().template checked_as<T>();
+    }
+
+    template <class E>
+    static delta_type delta(const E& endpoint) {
+        const std::optional<T> held = value(endpoint);
+        if (!held.has_value()) {
+            return delta_type{};
+        }
+        return delta_type{testing::detail::whole_delta(*held, 0)};
+    }
+};
+
+template <class T>
+    requires detail::native_struct<T>
+struct publisher<hgraph::TS<hgraph::Optional<T>>> {
+    template <class O>
+    static void whole(const O& out, const std::optional<T>& value, std::source_location) {
+        if (value.has_value()) {
+            out.set(*value);
+        } else {
+            out.set(hgraph::Null);
+        }
+    }
+    template <class O>
+    static void change(const O& out, const delta_t<std::optional<T>>& delta, std::source_location where) {
+        if (!delta.value.has_value()) {
+            whole(out, std::nullopt, where);
+            return;
+        }
+        // The struct the output holds, or none where it is null or has
+        // not published, takes the delta's fields.
+        T held{};
+        if (out.valid()) {
+            if (auto current = endpoint_read<hgraph::TS<hgraph::Optional<T>>>::value(out)) {
+                held = *std::move(current);
+            }
+        }
+        detail::apply_struct_delta(held, *delta.value);
+        whole(out, std::optional<T>{std::move(held)}, where);
+    }
+};
+
 namespace detail {
 
 template <class E>
@@ -406,7 +499,7 @@ auto value_of(const E& view) {
         // not valid is null". Its delta (`nullable_delta`) holds the value
         // it holds.
         using Value = std::optional<typename endpoint_delta_t<E>::payload_type>;
-        return view.valid() ? Value{endpoint_read<S>::delta(view).value} : Value{};
+        return view.valid() ? Value{endpoint_read<S>::value(view)} : Value{};
     } else {
         // A scalar's, an enum's and a list's whole value, as its form reads
         // it (`whole`), which `readable` has said it can.

@@ -44,7 +44,7 @@ nullable_value(const E& input, std::source_location where = std::source_location
     if (!input.valid()) {
         unset_read("the nullable read is not valid", where);
     }
-    return endpoint_read<schema_of<E>>::delta(input).value;
+    return endpoint_read<schema_of<E>>::value(input);
 }
 
 /// TYPE-14, TYPE-15 and OPS-2: compare two nullable scalar connections

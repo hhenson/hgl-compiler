@@ -283,8 +283,12 @@ transpiler: partial
   compares a nullable value with its T. Writes nullable scalar and enum connections and
   lifts T to a supported `T?` connection. A refined read in a temporal branch
   uses a connection of the payload's type (ERR-12).
-- Left: Nullable struct connections are declined (#965). See TYPE-3 for generic
-  applications that would nest nullability.
+- Writes a nullable of a struct whose fields are all scalars or enums as one
+  endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against null
+  and refines in a hook (#965).
+- Left: a nullable of a struct with an optional, a struct or a list field, and a
+  refined read of one in a graph, are declined (#307 holds an optional field). See TYPE-3 for generic applications that would nest
+  nullability.
 
 ## TYPE-15
 
@@ -307,8 +311,10 @@ transpiler: partial
 - A graph's comparison of two connections of one nullable type publishes a
   Boolean on each publication of either, two nullables compared whole, as a
   lifted `eq_<T>` does.
-- Left: Nullable aggregate connections are declined (#965). Unsupported optional
-  field forms follow TYPE-9.
+- Keeps a published null of a nullable struct, `Quote?`, apart from silence: it
+  replays and records a present value, a null, and a present value again.
+- Left: a nullable of a struct with an optional, a struct or a list field is
+  declined (#965). Unsupported optional field forms follow TYPE-9.
 
 ## TYPE-16
 
