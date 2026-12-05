@@ -141,13 +141,14 @@ struct dict : std::unordered_map<K, V, key_hash, key_equal> {
 };
 
 /// The dictionary `[key: value, ...]` (EXPR-9) of `entries`, each in the order
-/// written, whose keys the compiler knows are distinct.
+/// written: where a key is written again, the value written last is the one
+/// held.
 template <class K, class V>
 dict<K, V> dict_of(std::initializer_list<std::pair<K, V>> entries) {
     dict<K, V> made;
     made.reserve(entries.size());
     for (const auto& [key, value] : entries) {
-        made.emplace(key, value);
+        made.insert_or_assign(key, value);
     }
     return made;
 }

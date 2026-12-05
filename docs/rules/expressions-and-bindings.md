@@ -168,13 +168,14 @@ analyser: partial
 - In a trace, timed pairs have explicit publications. `_` is admitted in a dense
   trace and rejected in a timed trace or ordinary sequence (EXPR-8, TST-7).
 
-transpiler: partial
+transpiler: done
 
 - Writes list, set and dictionary literals, and sequence-of-pairs where a timed trace is
   expected.
 - A fixed list literal of connections wires each entry in order to its own list position.
 - A set retains a member once if two value-dependent entries turn out to be equal.
-- Left: Reports dictionary literals whose keys might coincide.
+- A dictionary literal whose keys the compiler cannot tell apart holds the value written
+  last for a key (`dict_of`'s `insert_or_assign`).
 
 ## EXPR-10
 

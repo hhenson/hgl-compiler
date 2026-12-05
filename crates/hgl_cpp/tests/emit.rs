@@ -3899,10 +3899,9 @@ fn generic_field_defaults_write_both_lambda_types() {
 
 /// What the target does not write of the composites yet is reported
 /// where it is written, and nothing is miswritten: a struct that holds
-/// itself (TYPE-6), a field of an abstract struct assigned, a dictionary
-/// written with keys that may be one, which the pinned text does not say
-/// what it holds, a dictionary's entry given to a `var` parameter, and an
-/// application of a generic struct that its C++ template would not be.
+/// itself (TYPE-6), a field of an abstract struct assigned, a
+/// dictionary's entry given to a `var` parameter, and an application of a
+/// generic struct that its C++ template would not be.
 #[test]
 fn composite_forms_not_written_yet_are_reported() {
     let emitted = emit(&[(
@@ -3929,7 +3928,6 @@ fn composite_forms_not_written_yet_are_reported() {
             "const fn bump(var count: i64, by: i64) {\n",
             "    count = by\n",
             "}\n",
-            "const fn twice(name: str) -> dict<str, i64> => [name: 1, \"b\": 2]\n",
             "const fn given(book: dict<str, i64>) -> dict<str, i64> {\n",
             "    var changed = book\n",
             "    bump(changed[\"a\"], 1)\n",
@@ -3965,30 +3963,29 @@ fn composite_forms_not_written_yet_are_reported() {
         [
             holds_itself,
             "m.hgl:16:5 the cpp target does not write an assignment to this place yet",
-            "m.hgl:22:48 the cpp target does not write a dictionary written with keys that may be one yet",
-            "m.hgl:25:10 the cpp target does not write this place given to a `var` parameter yet",
+            "m.hgl:24:10 the cpp target does not write this place given to a `var` parameter yet",
             // TYPE-14: `T?` of an `i64?` is an `i64?`, where the template's
             // field would be an optional of one.
-            "m.hgl:32:15 the cpp target does not write the type `Maybe<i64?>` yet",
+            "m.hgl:31:15 the cpp target does not write the type `Maybe<i64?>` yet",
             // TYPE-16: an atomic's delta is the whole value, which the
             // template, given the value the atomic holds, would not have.
-            "m.hgl:34:16 the cpp target does not write the type `delta<Maybe<atomic<list<i64>>>>` yet",
+            "m.hgl:33:16 the cpp target does not write the type `delta<Maybe<atomic<list<i64>>>>` yet",
             // A parent written `Root<T?>`, its `T` given an `i64?`.
-            "m.hgl:39:8 the cpp target does not write the type `Mid<i64?>` yet",
+            "m.hgl:38:8 the cpp target does not write the type `Mid<i64?>` yet",
             // A field that names `Maybe<T>`, given an `i64?`, is that
             // application.
-            "m.hgl:40:20 the cpp target does not write the type `Wrap<i64?>` yet",
+            "m.hgl:39:20 the cpp target does not write the type `Wrap<i64?>` yet",
             // A nullable given a parameter an atomic holds: its delta's
             // property is the atomic's optional delta, where the template's
             // would be an optional of an optional (TYPE-16).
-            "m.hgl:41:18 the cpp target does not write the type `delta<Snapshot<list<i64>?>>` yet",
+            "m.hgl:40:18 the cpp target does not write the type `delta<Snapshot<list<i64>?>>` yet",
             // TYPE-16: the delta of a dictionary's value or a list's
             // element that is an atomic is the whole value, where the library's, given the value the atomic
             // holds, would be that value's delta. A struct's delta is the
             // target's own.
-            "m.hgl:42:18 the cpp target does not write the type `delta<dict<str, atomic<list<i64>>>>` yet",
+            "m.hgl:41:18 the cpp target does not write the type `delta<dict<str, atomic<list<i64>>>>` yet",
+            "m.hgl:42:16 the cpp target does not write the type `delta<list<atomic<list<i64>>>>` yet",
             "m.hgl:43:16 the cpp target does not write the type `delta<list<atomic<list<i64>>>>` yet",
-            "m.hgl:44:16 the cpp target does not write the type `delta<list<atomic<list<i64>>>>` yet",
         ]
     );
     assert_eq!(emitted.blocked("noded").as_deref(), Some(holds_itself));
@@ -4124,6 +4121,33 @@ fn the_delta_of_a_recursive_struct_is_reported() {
     assert_eq!(
         emitted.blocked("kept").as_deref(),
         Some("m.hgl:4:22 the cpp target does not write the type `delta<Link>` yet")
+    );
+}
+
+/// EXPR-9: a dictionary literal whose keys may be one at run time is
+/// written, and a key written twice holds the value written last. The
+/// program is the issue's (#942): `[key: 1, "a": 2]` written with a
+/// parameter `key` that may be `"a"`, so both calls of it read 2.
+#[test]
+fn a_dictionary_literal_with_keys_that_may_be_one_is_written() {
+    let emitted = emit(&[(
+        "audit.dict_dynamic_collision.hgl",
+        include_str!("fixtures/audit.dict_dynamic_collision.hgl"),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("overwrite"), None);
+    let module = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-audit-dict_dynamic_collision.cpp")
+        .unwrap();
+    assert!(
+        module.text.contains(
+            "::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{key, 1}, {::hgraph::Str{\"a\"}, 2}})"
+        ),
+        "{}",
+        module.text
     );
 }
 

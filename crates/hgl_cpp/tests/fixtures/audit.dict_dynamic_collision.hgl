@@ -1,0 +1,11 @@
+# EXPR-9: the compiler does not see that `key` may be "a", so the literal
+# is written and the value written last for a key is the one held. The
+# issue's case (#942): both calls read 2.
+module audit.dict_dynamic_collision
+
+const fn numbers(key: str) -> i64 {
+    let values: dict<str, i64> = [key: 1, "a": 2]
+    return values["a"]
+}
+
+test overwrite { assert numbers("a") == 2 && numbers("b") == 2 }

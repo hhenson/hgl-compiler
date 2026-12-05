@@ -16,6 +16,8 @@ mod build_reuse;
 mod common;
 #[path = "cpp/debug_tests.rs"]
 mod debug_tests;
+#[path = "cpp/dict_runtime_keys.rs"]
+mod dict_runtime_keys;
 #[path = "cpp/empty_tuples.rs"]
 mod empty_tuples;
 #[cfg(unix)]
