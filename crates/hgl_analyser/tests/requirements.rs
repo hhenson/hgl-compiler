@@ -4804,7 +4804,9 @@ fn a_chain_of_distinct_requirements_is_not_bounded() {
 /// the bound leaves untold. `Wrap<T>`'s only conversion requires `T in
 /// {str}` and a `text(T)` that grows without end: for `Wrap<i64>` the
 /// membership fails, so no candidate takes it, formatted (FMT-5) or
-/// named, in either order of the conjuncts.
+/// named, in either order of the conjuncts. Each test also meets Core's
+/// nullable converter requiring the payload, back to itself: the
+/// candidate is left out, and the report names the cycle (GEN-16).
 #[test]
 fn a_condition_settled_otherwise_reports_no_candidate() {
     for condition in [
@@ -4822,8 +4824,8 @@ fn a_condition_settled_otherwise_reports_no_candidate() {
         assert_eq!(
             checked.summary(),
             [
-                "m.hgl:6:45 operator/operator.no_candidate FMT-5",
-                "m.hgl:7:28 operator/operator.no_candidate GEN-5",
+                "m.hgl:6:45 operator/operator.no_candidate FMT-5, GEN-16",
+                "m.hgl:7:28 operator/operator.no_candidate GEN-5, GEN-16",
             ],
             "{condition}\n{}",
             checked.report
