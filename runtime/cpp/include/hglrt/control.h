@@ -47,11 +47,11 @@ hgraph::Port<S> never(hgraph::Wiring& wiring) {
 // ---- A selector no case has (CTRL-6) --------------------------------------
 
 namespace detail {
-/// Fails, with no code, for the selector `key` of a `switch` that no case
-/// has: the catalogue has no code for it.
+/// Fails with `switch.unmatched` for the selector `key` of a `switch` that
+/// no case has (CTRL-6).
 template <class K>
 [[noreturn]] void unmatched(const K& key) {
-    fail_uncoded("no case of the `switch` has the value " + hglrt::text_of(key));
+    fail(codes::switch_unmatched, "no case of the `switch` has the value " + hglrt::text_of(key));
 }
 } // namespace detail
 

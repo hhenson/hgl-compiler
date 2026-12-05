@@ -63,11 +63,11 @@ analyser: partial
 transpiler: partial
 
 - Value and temporal switches select by typed label value, with no fallthrough. An
-  unmatched selector takes `default` if there is one, or fails.
-- Left: The unmatched failure lacks `switch.unmatched` in value code, hooks and both
-  forms of composition (#983). Reading a case binding after an ordinary or wiring-time
-  switch is reported (#984, UNIT-12). The target reports equal labels in a graph
-  instance, while a value instance can select the first equal label (#982).
+  unmatched selector takes `default` if there is one, or fails with `switch.unmatched`
+  in value code, hooks and both forms of composition.
+- Left: Reading a case binding after an ordinary or wiring-time switch is reported
+  (#984, UNIT-12). The target reports equal labels in a graph instance, while a value
+  instance can select the first equal label (#982).
 
 ## CTRL-7
 
