@@ -2536,7 +2536,12 @@ CMake and Ninja, at fixed versions, with micromamba given a home directory
 of its own, so that nothing outside the prefix and a temporary directory
 is written. The compiler is the caller's: GCC 15 or later on Linux, Apple
 clang 21 or later on macOS (`clang++`, the default there); the script runs
-under macOS's own bash 3.2. `HGL_HGRAPH_BUILD_TYPE=Debug` builds it with
+under macOS's own bash 3.2. A build without network takes the source from
+`HGL_HGRAPH_SOURCE` as a tree with no `.git`, whose commit `HGL_HGRAPH_COMMIT`
+names (an archive of a tag carries its commit ID), and the date/tz tree from
+`HGL_HGRAPH_DATE_SOURCE`, checked against the pinned `DATE_VERSION` and copied
+into the build's fetch area, so the SDK's debug paths stay the fetch's.
+`HGL_HGRAPH_BUILD_TYPE=Debug` builds it with
 no optimisation and with debug information, as CMake's `Debug` does
 (169 MB on Linux with GCC 15.2, built in 26 s with 16 jobs).
 `DIR/hgl-sdk.txt` says the tag, its commit,
