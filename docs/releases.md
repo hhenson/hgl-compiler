@@ -178,6 +178,29 @@ output directory as the first argument and optionally a version tag as
 the second. The script checks a supplied tag against the workspace
 version. Set `HGL_BUILD_JOBS` to limit parallel builds.
 
+A build without network (a forge builder's step) takes each source from a
+directory named in the environment instead of cloning it:
+
+| Variable | Holds, as a tree with no `.git` | Pinned version, from |
+| --- | --- | --- |
+| `HGL_RELEASE_SOURCE_FMT` | fmt's tree | `scripts/hgraph-dependencies.sh` |
+| `HGL_RELEASE_SOURCE_SPDLOG` | spdlog's tree | `scripts/hgraph-dependencies.sh` |
+| `HGL_RELEASE_SOURCE_SIMDJSON` | simdjson's tree | `scripts/hgraph-dependencies.sh` |
+| `HGL_RELEASE_SOURCE_DATE` | date/tz's tree, which hgraph's own build fetches | `scripts/hgraph-dependencies.sh` |
+| `HGL_RELEASE_SOURCE_HGRAPH` | hgraph's tree | `HGRAPH_TAG` |
+
+Each staged tree is checked against the pinned version, read from the
+tree's own version files, and a wrong one fails, naming both versions.
+The trees are read-only where they are staged: the script copies each into
+its work directory and builds the copy, never in place. hgraph's tree
+carries no version of its own; its commit is carried in the staged
+directory's name, `hgraph-COMMIT`, as an archive of a tag carries its
+commit ID (GitHub names an archive of a commit so). The script checks the
+SDK stamps against that commit, as it does a clone's, and names it in the
+same check. The hgl-ai recipe stages the five sources with `[[source]]`
+and sets the variables; unset, the script clones the pinned tags as
+before, and hgraph's build fetches its date/tz.
+
 For repeated local builds, set `HGL_RELEASE_NATIVE_CACHE` to a directory
 to keep the verified SDK, dependency prefix and native license notices,
 and the debug archive's tree under `debug`. Packaging fetches the pinned

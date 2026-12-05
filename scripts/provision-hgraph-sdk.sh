@@ -26,7 +26,21 @@
 #                      conda-forge packages DEPENDENCIES lists. A prefix that
 #                      holds more, Arrow among it, does: nothing more is used.
 #   HGL_HGRAPH_SOURCE  a checkout of hgraph at TAG to build. Without it, TAG
-#                      is cloned from GitHub into a temporary directory.
+#                      is cloned from GitHub into a temporary directory. A
+#                      staged tree with no .git (an archive, as a builder
+#                      stages: read-only, in a directory the caller copies)
+#                      must be accompanied by HGL_HGRAPH_COMMIT, its commit:
+#                      an archive of a tag carries its commit ID, and the
+#                      stamp below records it.
+#   HGL_HGRAPH_COMMIT  the commit of a staged HGL_HGRAPH_SOURCE that has no
+#                      .git. Ignored for a checkout, whose commit is read from
+#                      it.
+#   HGL_HGRAPH_DATE_SOURCE  a tree of the date/tz library at the release
+#                      hgraph's build pins (DATE_VERSION), staged for a build
+#                      without network: hgraph's build fetches it from GitHub
+#                      with FetchContent, and this takes its place. Checked
+#                      against DATE_VERSION and copied into the build's fetch
+#                      area, so the SDK's debug paths stay the fetch's.
 #   HGL_HGRAPH_WORK_DIR  a new scratch directory to use and remove after the
 #                      build. Without it, a scratch directory is made in TMPDIR.
 #   CXX                the C++ compiler (default: g++ on Linux, clang++ on
@@ -226,13 +240,45 @@ main() {
         say "cloning hgraph $tag"
         git clone --quiet --depth 1 --branch "$tag" "$HGRAPH_REPOSITORY" "$source"
     fi
-    local commit tagged
-    commit=$(git -C "$source" rev-parse HEAD)
-    tagged=$(git -C "$source" rev-parse "refs/tags/$tag^{commit}") || fail "$source has no tag $tag"
-    [[ $commit == "$tagged" ]] || fail "$source is at $commit, not at the tag $tag ($tagged)"
     # A release with no such option builds Arrow in whatever it is told.
     grep -q 'option(HGRAPH_WITH_ARROW' "$source/CMakeLists.txt" ||
         fail "hgraph $tag cannot be built without Arrow: 0.9.12 or later is needed"
+    local commit tagged
+    if [[ -d $source/.git ]]; then
+        commit=$(git -C "$source" rev-parse HEAD)
+        tagged=$(git -C "$source" rev-parse "refs/tags/$tag^{commit}") || fail "$source has no tag $tag"
+        [[ $commit == "$tagged" ]] || fail "$source is at $commit, not at the tag $tag ($tagged)"
+    else
+        # A staged archive has no .git: its commit is the one the caller
+        # staged (HGL_HGRAPH_COMMIT), which the stamp below records and the
+        # caller checks against the bundled source, as for a checkout.
+        commit=${HGL_HGRAPH_COMMIT:-}
+        [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail \
+            "HGL_HGRAPH_SOURCE has no .git, and HGL_HGRAPH_COMMIT does not name its 40-hex commit"
+    fi
+
+    # The date/tz library, staged where one is: hgraph's build fetches its
+    # pinned release from GitHub, and a build without network takes it from
+    # here instead. It is copied into the build's fetch area, so the SDK's
+    # debug paths stay those of the fetch.
+    local -a date_flag=()
+    if [[ -n ${HGL_HGRAPH_DATE_SOURCE:-} ]]; then
+        local date_dir date_version date_src
+        date_dir=$(absolute "$HGL_HGRAPH_DATE_SOURCE")
+        [[ -d $date_dir ]] || fail "HGL_HGRAPH_DATE_SOURCE is not a directory: $date_dir"
+        date_version=$(sed -nE '/^project\( *date VERSION /{s/^project\( *date VERSION ([0-9.]+).*/\1/p;q;}' \
+            "$date_dir/CMakeLists.txt")
+        [[ $date_version == "$DATE_VERSION" ]] || fail \
+            "HGL_HGRAPH_DATE_SOURCE holds date ${date_version:-without its version files}: hgraph's build pins date $DATE_VERSION"
+        date_src=$work/build/_deps/date-src
+        mkdir -p -- "$(dirname -- "$date_src")"
+        cp -a -- "$date_dir/." "$date_src/"
+        # The staged tree is read-only; the copy is this script's to build and
+        # the trap removes it.
+        chmod -R u+w -- "$date_src"
+        date_flag=(-DFETCHCONTENT_SOURCE_DIR_DATE="$date_src")
+        say "using the staged date/tz $DATE_VERSION"
+    fi
 
     # Every processor: `getconf` counts them on Linux and on macOS alike.
     local jobs=${HGL_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}
@@ -247,6 +293,7 @@ main() {
     "$cmake" -S "$source" -B "$work/build" -G Ninja \
         -DCMAKE_MAKE_PROGRAM="$ninja" \
         ${launcher[@]+"${launcher[@]}"} \
+        ${date_flag[@]+"${date_flag[@]}"} \
         -DCMAKE_CXX_COMPILER="$cxx" \
         -DCMAKE_BUILD_TYPE="$build_type" \
         -DCMAKE_PREFIX_PATH="$deps" \
@@ -273,7 +320,7 @@ main() {
     fi
 
     # date/tz can be built into the shared runtime and is not installed
-    # separately. Keep its notice alongside hgraph's if it was fetched.
+    # separately. Keep its notice alongside hgraph's if it was fetched or staged.
     local licenses=$dir/share/licenses/hgraph
     mkdir -p -- "$licenses"
     cp -- "$source/LICENSE" "$licenses/LICENSE"
