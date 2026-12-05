@@ -36,6 +36,11 @@
 //!
 //! An anonymous argument contributes its call dependencies where a body
 //! invokes it. Its written constant names are also read by UNIT-13.
+//!
+//! A directly invoked anonymous function leaves no callee in the typed
+//! call. Its checked body is kept in `Module::direct_anonymous` and read
+//! where the call is reached, so a call in a callable the callee never
+//! invokes adds nothing (UNIT-8).
 
 mod callbacks;
 
@@ -301,6 +306,18 @@ fn reads_of(
             walk_statements(&function.body.statements, &mut |value| {
                 reads_of(program, value, callbacks, packs, reads);
             });
+        }
+        ExprKind::Call {
+            callee: Callee::Unread | Callee::UnreadWithConnection,
+            ..
+        } => {
+            // UNIT-8: a directly invoked anonymous function, read through
+            // its kept body, including a branch that never runs.
+            for statements in callbacks.direct_bodies(program, visited.at) {
+                walk_statements(statements, &mut |value| {
+                    reads_of(program, value, callbacks, packs, reads);
+                });
+            }
         }
         ExprKind::Construct {
             module,

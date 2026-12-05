@@ -42,7 +42,8 @@ use hgl_source::FileId;
 
 use crate::hir::{self, Expr, Hook, Local, LocalId, ValueCategory};
 use crate::program::{
-    Binding, Declaration, DeclarationKind, LocalKind, Module, OperatorRef, Phase, Program, Role,
+    Binding, Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, OperatorRef, Phase,
+    Program, Role,
 };
 use crate::types::{Argument, CallArguments, Detail, Scalar, Signature, Type};
 use anonymous::{Anonymous, ImmediateBindings};
@@ -173,6 +174,7 @@ pub(crate) fn check(
         let module = &program.modules[index];
         let (bindings, written, calls) = tables(module);
         let selecting = RefCell::new(Vec::new());
+        let direct = RefCell::new(Vec::new());
         let resolved_written = RefCell::new(Vec::new());
         let found = Tables {
             bindings: &bindings,
@@ -190,6 +192,7 @@ pub(crate) fn check(
                 };
                 Typer::new(program, module, declaration, &empty, found, diagnostics)
                     .record_resolved_written(&resolved_written)
+                    .record_direct_anonymous(&direct)
                     .constant(ty)
                     .map(|constant| {
                         let mut body = constant.into_body();
@@ -200,11 +203,13 @@ pub(crate) fn check(
             .collect();
         apply_resolved_written(&mut program.modules[index], resolved_written.into_inner());
         program.modules[index].constants = constants;
+        program.modules[index].direct_anonymous = direct.into_inner();
     }
     for index in 0..program.modules.len() {
         let module = &program.modules[index];
         let (bindings, written, calls) = tables(module);
         let selecting = RefCell::new(Vec::new());
+        let direct = RefCell::new(Vec::new());
         let resolved_written = RefCell::new(Vec::new());
         let found = Tables {
             bindings: &bindings,
@@ -257,7 +262,8 @@ pub(crate) fn check(
                     Some(Detail::Callable(signature)),
                 ) => {
                     let mut typer =
-                        Typer::new(program, module, declaration, signature, found, diagnostics);
+                        Typer::new(program, module, declaration, signature, found, diagnostics)
+                            .record_direct_anonymous(&direct);
                     typer.deferred_type_fit = Some(&deferred_fit);
                     typer.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
@@ -278,7 +284,8 @@ pub(crate) fn check(
                     Some(Detail::Callable(signature)),
                 ) if module.phases.get(position) == Some(&Some(Phase::Node)) => {
                     let mut typer =
-                        Typer::new(program, module, declaration, signature, found, diagnostics);
+                        Typer::new(program, module, declaration, signature, found, diagnostics)
+                            .record_direct_anonymous(&direct);
                     typer.deferred_type_fit = Some(&deferred_fit);
                     typer.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
@@ -299,7 +306,8 @@ pub(crate) fn check(
                     Some(Detail::Callable(signature)),
                 ) if module.phases.get(position) == Some(&Some(Phase::Graph)) => {
                     let mut typer =
-                        Typer::new(program, module, declaration, signature, found, diagnostics);
+                        Typer::new(program, module, declaration, signature, found, diagnostics)
+                            .record_direct_anonymous(&direct);
                     typer.deferred_type_fit = Some(&deferred_fit);
                     typer.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
@@ -425,7 +433,8 @@ pub(crate) fn check(
                         .any(|parameter| parameter.has_default) =>
                 {
                     let mut typer =
-                        Typer::new(program, module, declaration, signature, found, diagnostics);
+                        Typer::new(program, module, declaration, signature, found, diagnostics)
+                            .record_direct_anonymous(&direct);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
                     }
@@ -440,7 +449,8 @@ pub(crate) fn check(
                     // (UNIT-7: "with its generic environment").
                     let signature = Signature::of_struct(read);
                     let mut typer =
-                        Typer::new(program, module, declaration, &signature, found, diagnostics);
+                        Typer::new(program, module, declaration, &signature, found, diagnostics)
+                            .record_direct_anonymous(&direct);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
                     }
@@ -490,6 +500,9 @@ pub(crate) fn check(
         program.modules[index].store_body = store_body;
         program.modules[index].defaults = defaults;
         program.modules[index].selecting = selected;
+        program.modules[index]
+            .direct_anonymous
+            .extend(direct.into_inner());
         program.modules[index].graph_return_checks = graph_return_checks;
         program.generic_field_loops.extend(generic_field_loops);
         program.deferred_type_fits.extend(deferred_type_fits);
@@ -1158,6 +1171,9 @@ struct Typer<'a> {
     /// Unannotated `{...}` / `{k: v}` expressions in generic bodies whose
     /// key/element type still names a generic parameter or pack member.
     inferred_key_exprs: Option<&'a RefCell<Vec<Location>>>,
+    /// Where the checked bodies of directly invoked anonymous functions
+    /// are kept for the cycle check, once the typed call has dropped them.
+    direct_anonymous: Option<&'a RefCell<Vec<DirectAnonymous>>>,
     /// See [`Tables::selecting`].
     selecting: &'a RefCell<Vec<Selecting>>,
     /// What each generic parameter of the declaration being read stands
@@ -1395,6 +1411,7 @@ impl<'a> Typer<'a> {
             deferred_type_fit: None,
             resolved_written: None,
             inferred_key_exprs: None,
+            direct_anonymous: None,
             selecting: tables.selecting,
             instance: Vec::new(),
             trying_member: false,
@@ -1417,6 +1434,13 @@ impl<'a> Typer<'a> {
     /// is updated after typing the module.
     fn record_resolved_written(mut self, target: &'a RefCell<ResolvedWritten>) -> Self {
         self.resolved_written = Some(target);
+        self
+    }
+
+    /// Keeps the checked bodies of directly invoked anonymous functions
+    /// so the cycle check can read their calls (UNIT-8).
+    fn record_direct_anonymous(mut self, target: &'a RefCell<Vec<DirectAnonymous>>) -> Self {
+        self.direct_anonymous = Some(target);
         self
     }
 

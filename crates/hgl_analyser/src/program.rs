@@ -202,6 +202,16 @@ impl Program {
     }
 }
 
+/// The checked body of a directly invoked anonymous function, `(fn() => 1)()`,
+/// kept because the typed call has no callee to hold it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DirectAnonymous {
+    /// Where the call is written.
+    pub(crate) at: Location,
+    /// The function's statements, with its own calls still selected.
+    pub(crate) statements: Vec<crate::hir::Stmt>,
+}
+
 /// GEN-14 readings of a default's bare argument in a temporal/value pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PairedDefaultName {
@@ -336,6 +346,10 @@ pub struct Module {
     /// each callee and retains its value phase where known.
     /// [`Program::instance`] selects the candidate.
     pub(crate) selecting: Vec<Vec<crate::values::Selecting>>,
+    /// The checked body of each directly invoked anonymous function the
+    /// declarations, constants and defaults write. The cycle check reads
+    /// a call's body from here, by where the call is written (UNIT-8).
+    pub(crate) direct_anonymous: Vec<DirectAnonymous>,
     /// For each declaration, whether source flow can reach the end of a
     /// graph and no known temporal return already required a result on
     /// that path (FN-7, CTRL-14).
