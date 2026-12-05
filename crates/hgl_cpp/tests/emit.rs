@@ -1990,11 +1990,18 @@ fn a_nullable_struct_is_held_whole_and_one_with_a_compound_field_is_reported() {
             "}\n",
             "fn hold(value: Quote?) -> Quote? => value\n",
             "fn held(value: Tagged?) -> Tagged? => value\n",
+            "fn make(value: i64) -> Quote {\n",
+            "    when { return Quote(amount: value) }\n",
+            "}\n",
+            "fn widen(value: i64) -> Quote? => hold(make(value))\n",
         ),
     )]);
     assert_eq!(
         emitted.reported,
-        ["m.hgl:10:9 the cpp target does not write a temporal value of `Tagged?` yet"],
+        [
+            "m.hgl:10:9 the cpp target does not write a temporal value of `Tagged?` yet",
+            "m.hgl:14:40 the cpp target does not write a connection of `Quote` where `Quote?` is expected yet",
+        ],
     );
     let unit = &emitted
         .output

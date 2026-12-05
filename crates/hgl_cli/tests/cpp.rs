@@ -764,6 +764,8 @@ fn a_nullable_struct_replays_and_records_on_the_sdk() {
             "test null_test { assert eval present(value: [Quote(amount: 4), null, Quote(amount: 1)]) == [true, false, true] }\n",
             "fn amount(value: Quote?) -> i64 { when value != null { return value.amount } }\n",
             "test payload { assert eval amount(value: [Quote(amount: 4), null, Quote(amount: 1)]) == [4, _, 1] }\n",
+            "fn changed(value: i64) -> Quote? { when { return delta<Quote>(amount: value) } }\n",
+            "test delta_return { assert eval changed(value: [4, 6]) == [Quote(amount: 4), Quote(amount: 6)] }\n",
         ),
     );
     let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
@@ -780,8 +782,9 @@ fn a_nullable_struct_replays_and_records_on_the_sdk() {
          passed   executable  audit.nullable_struct::null_first\n\
          passed   executable  audit.nullable_struct::null_test\n\
          passed   executable  audit.nullable_struct::payload\n\
+         passed   executable  audit.nullable_struct::delta_return\n\
          rejection cases: 0 passed, 0 failed\n\
-         executable cases: 4 passed, 0 failed, 0 not run\n"
+         executable cases: 5 passed, 0 failed, 0 not run\n"
     );
 }
 
