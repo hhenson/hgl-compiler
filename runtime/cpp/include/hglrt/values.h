@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -295,6 +296,74 @@ struct nullable_delta {
     friend bool operator==(const nullable_delta&, const nullable_delta&) = default;
 };
 
+/// A value of `T` held where C++ cannot hold it directly: the field of a
+/// struct that holds itself through a nullable (TYPE-6: "A recursive
+/// optional field whose terminating default is null"), whose payload the
+/// compiler writes as one of these. It is the value itself: a copy holds
+/// its own `T`, and `==`, `hash_of` and `text_of` read it through, so
+/// that one works wherever an `std::optional` of the payload would. Only
+/// `T` needs to be complete where one is made, copied or compared: a
+/// field of one names an incomplete `T`.
+template <class T>
+class recursive {
+  public:
+    recursive() = default;
+    recursive(std::nullopt_t) {}
+    recursive(T value) : value_(std::make_unique<T>(std::move(value))) {}
+
+    recursive(const recursive& other)
+        : value_(other.value_ ? std::make_unique<T>(*other.value_) : nullptr) {}
+    recursive(recursive&&) noexcept = default;
+
+    recursive& operator=(const recursive& other) {
+        if (this != &other) {
+            value_ = other.value_ ? std::make_unique<T>(*other.value_) : nullptr;
+        }
+        return *this;
+    }
+    recursive& operator=(recursive&&) noexcept = default;
+
+    [[nodiscard]] bool has_value() const { return static_cast<bool>(value_); }
+
+    [[nodiscard]] T& operator*() { return *value_; }
+    [[nodiscard]] const T& operator*() const { return *value_; }
+    [[nodiscard]] T* operator->() { return value_.get(); }
+    [[nodiscard]] const T* operator->() const { return value_.get(); }
+
+    /// Two nullables equal where both hold nothing or both hold equal
+    /// values; one compared with its payload equal where it holds it
+    /// (TYPE-14, OPS-2).
+    friend bool operator==(const recursive& lhs, const recursive& rhs) {
+        return (lhs.value_ && rhs.value_) ? *lhs.value_ == *rhs.value_
+                                          : !lhs.value_ && !rhs.value_;
+    }
+    friend bool operator==(const recursive& lhs, const T& rhs) {
+        return lhs.value_ && *lhs.value_ == rhs;
+    }
+    friend bool operator==(const T& lhs, const recursive& rhs) { return rhs == lhs; }
+
+  private:
+    std::unique_ptr<T> value_;
+};
+
+/// The C++ type of `T?` for a payload `T`: an `std::optional`, or the
+/// `recursive<T>` of a struct that holds itself (TYPE-6), which the
+/// compiler writes beside the struct as a `nullable_of<S>`. A payload
+/// that is a nullable already keeps its form (TYPE-14: the suffix makes
+/// no nullable of a nullable).
+template <class T>
+struct nullable_of {
+    using type = std::optional<T>;
+};
+template <class T>
+struct nullable_of<recursive<T>> {
+    using type = recursive<T>;
+};
+template <class T>
+struct nullable_of<std::optional<T>> {
+    using type = std::optional<T>;
+};
+
 /// The hash of `value`, part by part: what `std::hash` gives a list and a
 /// configuration (TYPE-8: equal values hash alike), and what a set or a
 /// dictionary gives a key (OPS-2, NUM-5). Floating-point zeros hash alike,
@@ -323,6 +392,11 @@ template <class T>
 struct is_optional : std::false_type {};
 template <class T>
 struct is_optional<std::optional<T>> : std::true_type {};
+
+template <class T>
+struct is_recursive : std::false_type {};
+template <class T>
+struct is_recursive<recursive<T>> : std::true_type {};
 
 template <class T>
 struct is_list : std::false_type {};
@@ -359,6 +433,10 @@ std::size_t hash_of(const T& value) {
             value);
         return seed;
     } else if constexpr (detail::is_optional<T>::value) {
+        return value.has_value() ? detail::combined(1, ::hglrt::hash_of(*value)) : 0;
+    } else if constexpr (detail::is_recursive<T>::value) {
+        // TYPE-6: a recursive nullable hashes as the optional it stands
+        // for: the payload's hash, or none.
         return value.has_value() ? detail::combined(1, ::hglrt::hash_of(*value)) : 0;
     } else if constexpr (detail::is_nullable_delta<T>::value) {
         return detail::combined(2, ::hglrt::hash_of(value.value));

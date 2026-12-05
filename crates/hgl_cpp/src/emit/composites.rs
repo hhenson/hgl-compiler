@@ -36,7 +36,7 @@ use crate::runtime;
 
 pub(crate) use self::layouts::Layout;
 use self::layouts::struct_delta_type;
-pub(super) use self::layouts::struct_type;
+pub(super) use self::layouts::{indirect_payload, struct_type};
 
 mod collections;
 mod construction;

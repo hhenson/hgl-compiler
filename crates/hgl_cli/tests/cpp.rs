@@ -29,6 +29,8 @@ mod nullable_default;
 mod nullable_dict;
 #[path = "cpp/nullable_equality.rs"]
 mod nullable_equality;
+#[path = "cpp/recursive_nullable.rs"]
+mod recursive_nullable;
 #[path = "cpp/result_only.rs"]
 mod result_only;
 #[path = "cpp/string_append.rs"]
@@ -463,6 +465,42 @@ fn emit_writes_a_unit_a_header_and_an_entry() {
         text(&output.stdout),
         "nothing written: the cpp target does not write all of the program yet\n"
     );
+}
+
+/// TYPE-6: a nullable recursive field with a null default is written
+/// through `hgl emit`: the module's types header holds the field's
+/// payload indirectly (`hglrt::recursive`), and nothing is reported.
+#[test]
+fn emit_writes_a_nullable_recursive_struct_indirectly() {
+    let root = scratch("recursive-emit");
+    let source = write(
+        &root,
+        "src/recursive.hgl",
+        concat!(
+            "module demo.recursive\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn has_end() -> bool => Link().tail == null\n",
+            "test native_case { assert has_end() }\n",
+        ),
+    );
+    let out = root.join("out");
+    let output = hgl_in(
+        &["emit", &source, "--target", "cpp", "--out", &argument(&out)],
+        &[],
+        &[],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        format!("wrote 7 files for cpp to {}\n", argument(&out))
+    );
+    let types = text(&std::fs::read(out.join("modules/type-demo-recursive.h")).unwrap());
+    assert!(
+        types.contains("::hglrt::recursive<::hgl::demo::recursive::m_::Link>"),
+        "{types}"
+    );
+    // TYPE-6: a struct that holds itself has no delta of its own.
+    assert!(!types.contains("(TYPE-16)"), "{types}");
 }
 
 /// `hgl run --target cpp` says what an application needs that the
