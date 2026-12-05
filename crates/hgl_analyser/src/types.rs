@@ -255,6 +255,11 @@ pub enum Type {
     /// `f64?`: an `f64` or null (TYPE-14). The `?` covers the whole type
     /// before it (TYPE-15).
     Nullable(Box<Type>),
+    /// `strip_null(T)`, written where a type is written in a `requires`
+    /// (GEN-3): T without its outer `?`, resolved by the pass that
+    /// judges the condition. [`values::requirements::strip_null`] reads
+    /// it; outside a `requires` the read pass reports `type.not_a_type`.
+    StripNull(Box<Type>),
     /// Not known. The name is left for the prelude, or the type has been
     /// reported; nothing is reported about a use of it (ERR-9).
     Unknown,
@@ -394,6 +399,7 @@ impl Type {
             | Type::Delta(inner)
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner) => part(inner),
+            Type::StripNull(inner) => part(inner),
             Type::Dict { key, value } => part(key) || part(value),
             Type::RollingWindow {
                 value,
@@ -572,6 +578,7 @@ impl Type {
             | Type::Endpoint(_)
             | Type::Trace { .. }
             | Type::Function(_)
+            | Type::StripNull(_)
             | Type::Unknown => Type::Delta(Box::new(of)),
         }
     }
@@ -893,6 +900,7 @@ impl fmt::Display for Type {
                 Ok(())
             }
             Type::Nullable(inner) => write!(f, "{inner}?"),
+            Type::StripNull(inner) => write!(f, "strip_null({inner})"),
             Type::Unknown => f.write_str("_"),
         }
     }

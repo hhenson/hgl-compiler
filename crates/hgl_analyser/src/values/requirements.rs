@@ -2023,7 +2023,9 @@ impl<'a> Typer<'a> {
                 .written
                 .iter()
                 .find(|written| written.at.file == file && written.at.span.start == start)?;
-            let ty = placed(substitute_within(&read.ty, &map), &own);
+            // GEN-3: `strip_null(T)` reads the resolved T without its
+            // outer `?`; an unresolved T supplies no type.
+            let ty = strip_null(placed(substitute_within(&read.ty, &map), &own))?;
             whole(&ty).then_some(ty)
         };
         calls
@@ -4250,6 +4252,7 @@ fn nesting<'t>(ty: &'t Type) -> usize {
             | Type::Delta(inner)
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner)
+            | Type::StripNull(inner)
             | Type::RollingWindow { value: inner, .. } => inside(inner),
             Type::Dict { key, value } => {
                 inside(key);
@@ -6946,6 +6949,123 @@ fn compared(left: &ConstantValue, right: &ConstantValue, of: &Condition) -> Opti
     told
 }
 
+/// GEN-3: `strip_null(T)` is T without its outer `?`, read from a type
+/// that is resolved, and binds nothing. Where a T is not yet resolved
+/// the type it stands in supplies none. A `?` within a part of T is
+/// untouched: `strip_null(list<i64?>)` is `list<i64?>`.
+pub(super) fn strip_null(ty: Type) -> Option<Type> {
+    // The common case, a type that names no `strip_null`, is returned
+    // whole. The rebuild below then runs only on a type written in a
+    // `requires`, whose nesting the parser bounds; it calls itself for
+    // parts, so a type grown deep by instances is not walked here.
+    if !ty.any_part(&|part| matches!(part, Type::StripNull(_)), &|_| false) {
+        return Some(ty);
+    }
+    let part = |ty: Type| strip_null(ty).map(Box::new);
+    match ty {
+        Type::StripNull(inner) => {
+            let inner = strip_null(*inner)?;
+            let resolved = !inner.any_part(
+                &|part| {
+                    matches!(
+                        part,
+                        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                    )
+                },
+                &|_| false,
+            );
+            if resolved {
+                Some(match inner {
+                    Type::Nullable(payload) => *payload,
+                    other => other,
+                })
+            } else {
+                None
+            }
+        }
+        Type::Named {
+            name,
+            module,
+            declaration,
+            kind,
+            arguments,
+        } => Some(Type::Named {
+            name,
+            module,
+            declaration,
+            kind,
+            arguments: arguments
+                .into_iter()
+                .map(|argument| match argument {
+                    Argument::Type(ty) => strip_null(ty).map(Argument::Type),
+                    argument => Some(argument),
+                })
+                .collect::<Option<Vec<_>>>()?,
+        }),
+        Type::Tuple(elements) => Some(Type::Tuple(
+            elements
+                .into_iter()
+                .map(strip_null)
+                .collect::<Option<Vec<_>>>()?,
+        )),
+        Type::List { element, size } => Some(Type::List {
+            element: part(*element)?,
+            size,
+        }),
+        Type::Set(inner) => Some(Type::Set(part(*inner)?)),
+        Type::Endpoint(inner) => Some(Type::Endpoint(part(*inner)?)),
+        Type::Atomic(inner) => Some(Type::Atomic(part(*inner)?)),
+        Type::Delta(inner) => Some(Type::Delta(part(*inner)?)),
+        Type::Nullable(inner) => Some(Type::Nullable(part(*inner)?)),
+        Type::Dict { key, value } => Some(Type::Dict {
+            key: part(*key)?,
+            value: part(*value)?,
+        }),
+        Type::RollingWindow {
+            value,
+            maximum,
+            minimum,
+        } => Some(Type::RollingWindow {
+            value: part(*value)?,
+            maximum,
+            minimum,
+        }),
+        Type::Result { value, error } => Some(Type::Result {
+            value: part(*value)?,
+            error: part(*error)?,
+        }),
+        Type::Function(function) => Some(Type::Function(Box::new(crate::types::FunctionType {
+            value: function.value,
+            parameters: function
+                .parameters
+                .into_iter()
+                .map(|parameter| {
+                    let ty = match parameter {
+                        crate::types::FunctionParameter::Fixed { name, ty } => {
+                            crate::types::FunctionParameter::Fixed {
+                                name,
+                                ty: strip_null(ty)?,
+                            }
+                        }
+                        other => other,
+                    };
+                    Some(ty)
+                })
+                .collect::<Option<Vec<_>>>()?,
+            named_pack: function.named_pack,
+            // GEN-3: an unresolved T in the result supplies no type
+            // for the whole form, as it does in a parameter's type.
+            result: match function.result {
+                Some(result) => Some(strip_null(result)?),
+                None => None,
+            },
+            result_admits_none: function.result_admits_none,
+            reference: function.reference,
+        }))),
+        other => Some(other),
+    }
+}
+
 /// [`same_type`] of two types a condition compares, noting in `of` where
 /// it is not told for a constant in either that is not worked out:
 /// `FBox<C>` beside `FBox<2.0>`, `C` computed by a call.
@@ -7130,7 +7250,9 @@ fn requires_holds(
         // GEN-10: tuple operands expand captures even without an indexed
         // PackMember; a pack's ordinary generic slot is deliberately unknown.
         match pack_types.project(&read.ty, &map) {
-            Ok(ty) => projected(ty),
+            // GEN-3: `strip_null(T)` reads the resolved T without its
+            // outer `?`; an unresolved T supplies no type.
+            Ok(ty) => strip_null(ty).and_then(projected),
             Err(fault) => {
                 if let Some(target) = place.member_fault {
                     target.borrow_mut().get_or_insert(fault);
@@ -7367,7 +7489,8 @@ fn struct_applications(ty: &Type, found: &mut Vec<((usize, usize), Vec<Argument>
         | Type::Atomic(inner)
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
-        | Type::Nullable(inner) => struct_applications(inner, found),
+        | Type::Nullable(inner)
+        | Type::StripNull(inner) => struct_applications(inner, found),
         Type::Dict { key, value } => {
             struct_applications(key, found);
             struct_applications(value, found);
@@ -7607,12 +7730,31 @@ fn holds_with_packs(
                         .map(|same| same == has_token(node, SyntaxKind::EqEq))
                 } else if within && right.kind() == SyntaxKind::ConstraintSet {
                     let mut found = Some(false);
+                    let mut remaining = false;
                     for member in right.children() {
-                        match typed_alike(&written(&member)?, &ty, of) {
+                        let Some(member_ty) = written(&member) else {
+                            // GEN-3: an alternative that names
+                            // `strip_null(T)` where T is not resolved
+                            // supplies no type, at any depth; the set
+                            // is the alternatives that remain.
+                            if member.kind() == SyntaxKind::StripNullType
+                                || member
+                                    .descendants()
+                                    .any(|part| part.kind() == SyntaxKind::StripNullType)
+                            {
+                                continue;
+                            }
+                            return None;
+                        };
+                        remaining = true;
+                        match typed_alike(&member_ty, &ty, of) {
                             Some(true) => return Some(true),
                             Some(false) => {}
                             None => found = None,
                         }
+                    }
+                    if !remaining {
+                        return None;
                     }
                     found
                 } else {
@@ -7922,4 +8064,42 @@ pub(super) fn pack_view(source: SyntaxNode) -> Option<(SyntaxToken, SyntaxToken)
         return None;
     }
     Some((view, name_token(&pack)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_null;
+    use crate::types::{FunctionParameter, FunctionType, Scalar, Type};
+
+    /// A value function of one `i64` input, with the result `result`.
+    fn function(result: Option<Type>) -> Type {
+        Type::Function(Box::new(FunctionType {
+            value: true,
+            parameters: vec![FunctionParameter::Fixed {
+                name: None,
+                ty: Type::Scalar(Scalar::I64),
+            }],
+            named_pack: None,
+            result,
+            result_admits_none: false,
+            reference: false,
+        }))
+    }
+
+    /// GEN-3: where a T of `strip_null(T)` is not resolved, the whole
+    /// type it stands in supplies none, a function type included: the
+    /// result is not merely dropped, which would make a function with
+    /// no result of the form.
+    #[test]
+    fn an_unresolved_strip_null_in_a_function_result_supplies_no_type() {
+        let unresolved = function(Some(Type::StripNull(Box::new(Type::Unknown))));
+        assert_eq!(strip_null(unresolved), None);
+        let stripped = function(Some(Type::StripNull(Box::new(Type::Nullable(Box::new(
+            Type::Scalar(Scalar::I64),
+        ))))));
+        assert_eq!(
+            strip_null(stripped),
+            Some(function(Some(Type::Scalar(Scalar::I64))))
+        );
+    }
 }

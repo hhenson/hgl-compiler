@@ -522,10 +522,10 @@ impl Emitter<'_> {
                     text.push_str(&format!("{inner}}}\n"));
                 } else {
                     // CTRL-6: "An unmatched selector uses default or
-                    // fails", with no code.
+                    // fails", with `switch.unmatched`.
+                    let library = crate::runtime::NAMESPACE;
                     let fail = format!(
-                        "::{}::fail_uncoded(\"no case of the `switch` has the selector's value\");",
-                        crate::runtime::NAMESPACE
+                        "::{library}::fail(::{library}::codes::switch_unmatched, \"no case of the `switch` has the selector's value\");"
                     );
                     if first {
                         text.push_str(&format!("{inner}{fail}\n"));
