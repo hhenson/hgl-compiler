@@ -311,6 +311,53 @@ fn a_fields_default_is_a_value_of_its_type() {
     );
 }
 
+/// TYPE-4, TYPE-9, UNIT-8: an `atomic<V>` of a composite stops
+/// expansion at the complete ordinary `V`, so its default is a value
+/// of that payload, as an `atomic<...>` parameter's default is
+/// (#958). The program is the issue's.
+#[test]
+fn an_atomic_composite_fields_default_is_its_payload() {
+    let checked = module(concat!(
+        "struct Pair { first: i64\n",
+        "        second: i64 }\n",
+        "struct Quote { value: atomic<Pair> = \"wrong\" }\n",
+        // The payload is what the field takes, and an omitted one keeps
+        // accepting `null`.
+        "struct Good { value: atomic<Pair> = Pair(first: 1, second: 2) }\n",
+        "struct Maybe { value: atomic<Pair>? = null }\n",
+        // An empty literal takes its kind from the payload.
+        "struct Items { value: atomic<list<i64>> = [] }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:38 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        messages(&checked),
+        ["this is `str`, and the field `value` is `Pair`"],
+        "{}",
+        checked.report
+    );
+    let module = checked.program.module("m").expect("module m exists");
+    let items = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == "Items")
+        .expect("the struct is declared");
+    assert_eq!(
+        module.defaults[items][0]
+            .as_ref()
+            .expect("`Items` writes a default")
+            .value
+            .ty
+            .to_string(),
+        "list<i64>",
+        "the empty list takes its element type from the payload"
+    );
+}
+
 /// TYPE-4: "A field a struct has from two parents ... has one type and
 /// optionality ... a conflict is an error." A parent's
 /// generic arguments stand in its fields' types (TYPE-3: "invariant by
@@ -1320,5 +1367,18 @@ fn empty_braced_default_ends_recursive_collection_fields() {
         .iter()
         .map(|finding| finding.code.as_str())
         .collect();
-    assert_eq!(codes, ["type/field.recursive", "type/field.recursive"]);
+    // A wrong-kind empty default ends no recursion (TYPE-6), and since
+    // an `atomic<...>` field's default is read as its whole payload
+    // (TYPE-9, #958) it is also no value of the field's type (TYPE-4,
+    // EXPR-5, EXPR-9).
+    assert_eq!(
+        codes,
+        [
+            "type/field.recursive",
+            "type/sequence.context_type",
+            "type/field.recursive",
+            "type/sequence.context_type",
+            "type/type.mismatch",
+        ]
+    );
 }

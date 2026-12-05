@@ -218,9 +218,10 @@ impl<'a> Typer<'a> {
     /// A default is cold, as a parameter's is: it reads no field of the
     /// struct (UNIT-7, which the resolver holds it to). A field whose
     /// type names a generic parameter of the struct has a type only a
-    /// construction gives, and its default is not held to one; neither
-    /// is the default of an `atomic<...>` field, as a parameter's of
-    /// that shape is not.
+    /// construction gives, and its default is not held to one. One of a
+    /// temporal shape publishes an ordinary value, as a parameter's
+    /// does: a window's arrival (TYPE-11) and an atomic's whole payload
+    /// (TYPE-9).
     pub(super) fn field_defaults(mut self, read: &StructType) -> Vec<Option<DefaultExpr>> {
         let syntax = self.declaration.syntax.clone();
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
@@ -247,12 +248,16 @@ impl<'a> Typer<'a> {
                 // (`field.null_default`), and not again as no value of
                 // the field's type.
                 let judged = field.null_default && !matches!(ty, Type::Nullable(_));
-                let invalid_shape = shaped(&ty);
-                let expected = if invalid_shape || judged {
+                // UNIT-8: the default is read as a value of what the
+                // field's type publishes: a window's arrival (TYPE-11)
+                // and an `atomic<...>` of a composite's whole payload
+                // (TYPE-9).
+                let expected = if judged {
                     Type::Unknown
                 } else {
-                    ty
+                    parameter_default_type(&ty, field.null_default).clone()
                 };
+                let invalid_shape = shaped(&ty);
                 let reported = self.diagnostics.len();
                 let value = self.expression(&written, Some(&expected));
                 let place = format!("the field `{}`", field.name);
