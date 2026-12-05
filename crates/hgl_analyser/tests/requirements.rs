@@ -3892,6 +3892,40 @@ fn a_flip_checked_call_that_spent_its_allowance_reports_the_cycle_alone() {
     );
 }
 
+/// GEN-16 and the requirement-answer cache: two candidates of one call
+/// can state the same requirement, one plain and one under a negation.
+/// The plain test's answer is not read under the negation: the negated
+/// test descends again, so a repeat it meets on the way is seen with the
+/// negation on the way, and the program rejects with `requires.cycle`
+/// in either declaration order of the candidates.
+#[test]
+fn a_negated_requirement_is_not_answered_by_an_unnegated_sibling() {
+    for negated_first in [false, true] {
+        let plain = "impl const fn middle<T>(x: T) -> bool requires branch(T) -> bool => true\n";
+        let negated =
+            "impl const fn middle<T>(x: T) -> bool requires !(branch(T) -> bool) => true\n";
+        let (first, second) = if negated_first {
+            (negated, plain)
+        } else {
+            (plain, negated)
+        };
+        let checked = module(&format!(
+            "operator middle<T>(x: T) -> bool\n\
+             operator branch<T>(x: T) -> bool\n\
+             impl const fn branch<T>(x: T) -> bool requires middle(T) -> bool => true\n\
+             {first}{second}\
+             const fn outer<T>(x: T) -> bool requires middle(T) -> bool => true\n\
+             test probe {{ assert outer(7) }}\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:7:42 constraint/requires.cycle GEN-16"],
+            "negated first: {negated_first}\n{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-16 and GEN-15: a side the Boolean connectives never reach tests
 /// nothing. `T == i64` settles `flip(1)`, and `T != i64` settles
 /// `flip(i64)` under `flip("hi")`, so neither comes back to itself.

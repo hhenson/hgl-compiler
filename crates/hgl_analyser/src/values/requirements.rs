@@ -3019,12 +3019,22 @@ impl<'a> Typer<'a> {
             }
             // Two candidates of one call can state the same requirement:
             // the first test answers it, the second reads that answer
-            // (see `admission_answered`).
-            if let Some(answer) = self
-                .admission_answered
-                .as_ref()
-                .and_then(|cache| cache.iter().find(|(tested, _)| *tested == *key))
-                .map(|(_, answer)| answer.clone())
+            // (see `admission_answered`). One the second states under a
+            // negation is not read: its test must descend again, so a
+            // repeat it meets on the way is seen with the negation on
+            // the way (GEN-16), which the first test, unnegated, could
+            // not see.
+            let negated = operands.iter().any(|(node, _)| {
+                node.ancestors()
+                    .take_while(|node| node.kind() != SyntaxKind::RequiresClause)
+                    .any(|node| node.kind() == SyntaxKind::ConstraintNot)
+            });
+            if !negated
+                && let Some(answer) = self
+                    .admission_answered
+                    .as_ref()
+                    .and_then(|cache| cache.iter().find(|(tested, _)| *tested == *key))
+                    .map(|(_, answer)| answer.clone())
             {
                 return Some(answer);
             }
