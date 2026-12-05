@@ -266,13 +266,16 @@ main() {
         local date_dir date_version date_src
         date_dir=$(absolute "$HGL_HGRAPH_DATE_SOURCE")
         [[ -d $date_dir ]] || fail "HGL_HGRAPH_DATE_SOURCE is not a directory: $date_dir"
-        date_version=$(sed -nE 's/^project\( *date VERSION ([0-9.]+).*/\1/p' \
-            "$date_dir/CMakeLists.txt" | head -n 1)
+        date_version=$(sed -nE '/^project\( *date VERSION /{s/^project\( *date VERSION ([0-9.]+).*/\1/p;q;}' \
+            "$date_dir/CMakeLists.txt")
         [[ $date_version == "$DATE_VERSION" ]] || fail \
             "HGL_HGRAPH_DATE_SOURCE holds date ${date_version:-without its version files}: hgraph's build pins date $DATE_VERSION"
         date_src=$work/build/_deps/date-src
         mkdir -p -- "$(dirname -- "$date_src")"
         cp -a -- "$date_dir/." "$date_src/"
+        # The staged tree is read-only; the copy is this script's to build and
+        # the trap removes it.
+        chmod -R u+w -- "$date_src"
         date_flag=(-DFETCHCONTENT_SOURCE_DIR_DATE="$date_src")
         say "using the staged date/tz $DATE_VERSION"
     fi

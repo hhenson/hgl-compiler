@@ -160,17 +160,19 @@ staged_library_version() {
 
 # Checks that the staged tree STAGED of NAME holds the pinned version PINNED,
 # and copies it into $work/NAME, where the build takes it from. Nothing is
-# built in place: a builder's staged trees are read-only. Where no tree is
-# staged, the library is cloned where it is built.
+# built in place: a builder's staged trees are read-only. The copy is made
+# owner-writable, so the trap that removes the work directory can.
 stage_source() {
-    local name=$1 pinned=$2 staged=$3 found
+    local name=$1 pinned=$2 staged=$3 found upper
+    upper=$(printf '%s\n' "$name" | tr '[:lower:]' '[:upper:]')
     [[ -n $staged ]] || return 0
-    [[ -d $staged ]] || fail "HGL_RELEASE_SOURCE_$name is not a directory: $staged"
+    [[ -d $staged ]] || fail "HGL_RELEASE_SOURCE_$upper is not a directory: $staged"
     found=$(staged_library_version "$staged" "$name")
     [[ $found == "$pinned" ]] ||
-        fail "HGL_RELEASE_SOURCE_$name holds $name ${found:-without its version files}: the release pins $name $pinned"
+        fail "HGL_RELEASE_SOURCE_$upper holds $name ${found:-without its version files}: the release pins $name $pinned"
     mkdir -- "$work/$name"
     cp -a -- "$staged/." "$work/$name/"
+    chmod -R u+w -- "$work/$name"
     echo "Using the staged $name $pinned"
 }
 
@@ -185,6 +187,7 @@ if [[ -n ${HGL_RELEASE_SOURCE_HGRAPH:-} ]]; then
     hgraph_commit=${BASH_REMATCH[2]}
     mkdir -- "$work/hgraph"
     cp -a -- "${HGL_RELEASE_SOURCE_HGRAPH}/." "$work/hgraph/"
+    chmod -R u+w -- "$work/hgraph"
     echo "Using the staged hgraph $hgraph_tag ($hgraph_commit)"
 else
     hgraph_commit=
