@@ -304,6 +304,36 @@ fn constant_membership_intersections_use_language_equality() {
     }
 }
 
+/// GEN-3, GEN-7, NUM-5 and UNIT-13: one written zero in a finite
+/// membership admits both signed-zero identities, and the body is
+/// checked with each of them.
+#[test]
+fn one_stated_zero_admits_and_checks_both_signed_identities() {
+    let declarations = concat!(
+        "const fn positive<const N: f64>(x: i64) -> i64 requires N == 1.0 / 0.0 => x\n",
+        "const fn zero<const N: f64>(x: i64) -> i64 requires N == 0.0 => x\n",
+    );
+    // Either written sign admits the other, and 1.0 / -0.0 is not the
+    // infinity the callee requires.
+    for condition in ["M in {0.0}", "M in {-0.0}"] {
+        let checked = module(&format!(
+            "{declarations}const fn direct<const M: f64>(x: i64) -> i64 requires {condition} => positive<1.0 / M>(x)\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{condition}\n{}", checked.report);
+        assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+        assert!(
+            checked.report.contains("`M` = `-0.0`"),
+            "{condition}\n{}",
+            checked.report
+        );
+        // A callee that only asks for zero holds for both identities.
+        let checked = module(&format!(
+            "{declarations}const fn direct<const M: f64>(x: i64) -> i64 requires {condition} => zero<M>(x)\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{condition}\n{}", checked.report);
+    }
+}
+
 /// GEN-3, GEN-7 and GEN-17: carry finite bounds across positive equality
 /// chains. A function and an operator can each use the resulting type.
 #[test]
