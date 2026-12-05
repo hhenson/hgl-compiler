@@ -28,6 +28,8 @@ std::string scalar_text(datetime value);
 std::string scalar_text(duration value);
 std::string scalar_text(const civil_datetime& value);
 std::string scalar_text(const zoned_datetime& value);
+std::string scalar_text(const timezone& value);
+std::string scalar_text(const zoned_time& value);
 std::string scalar_text(const tenor& value);
 } // namespace detail
 

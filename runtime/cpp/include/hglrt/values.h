@@ -69,6 +69,11 @@ using civil_datetime = hgraph::CivilDateTime;
 /// `zoned_datetime` (TYPE-2): an instant, the zone it is resolved in, and
 /// that zone's offset at it.
 using zoned_datetime = hgraph::ZonedDateTime;
+/// `timezone` (TYPE-2): a named zone, hgraph's `ZoneId`.
+using timezone = hgraph::ZoneId;
+/// `zoned_time` (TYPE-2): a time of day in a named zone, hgraph's
+/// `ZonedTime`.
+using zoned_time = hgraph::ZonedTime;
 /// `tenor` (TYPE-17): a count of months and a count of days, or a count of
 /// business days, hgraph's `Tenor` (tenors.h).
 using tenor = hgraph::Tenor;
@@ -428,6 +433,10 @@ std::string type_name() {
         return "civil_datetime";
     } else if constexpr (std::is_same_v<T, zoned_datetime>) {
         return "zoned_datetime";
+    } else if constexpr (std::is_same_v<T, timezone>) {
+        return "timezone";
+    } else if constexpr (std::is_same_v<T, zoned_time>) {
+        return "zoned_time";
     } else if constexpr (std::is_same_v<T, tenor>) {
         return "tenor";
     } else if constexpr (detail::is_list<T>::value) {
