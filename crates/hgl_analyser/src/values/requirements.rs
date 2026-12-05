@@ -4428,6 +4428,11 @@ pub(super) fn instances_hold(
     let mut endpoint_reads = std::collections::HashSet::new();
     let mut dependent_indices = std::collections::HashSet::new();
     let mut dependent_patterns = std::collections::HashSet::new();
+    // The declarations whose body has a `switch` label that names a
+    // generic value parameter (CTRL-12): what it comes to is only an
+    // instance's (GEN-13), and two labels of one value reject there
+    // (CTRL-6). Each concrete call of one is a root to check.
+    let mut generic_value_labels = std::collections::HashSet::new();
     for (index, module) in program.modules.iter().enumerate() {
         for position in 0..module.declarations.len() {
             let mut made = Vec::new();
@@ -4443,6 +4448,9 @@ pub(super) fn instances_hold(
                 };
                 made_in(program, roots, &mut made);
                 forwarding = super::has_forwarded_calls(body);
+                if has_generic_value_label(body) {
+                    generic_value_labels.insert((index, position));
+                }
             }
             let body_calls = made.len();
             let independent = source.body((index, position)).map(|body| {
@@ -4689,6 +4697,7 @@ pub(super) fn instances_hold(
         reaching.contains(&callee)
             || test_body(callee, test_candidates)
             || generics.contains(&Argument::NoResult)
+            || generic_value_labels.contains(&callee)
     };
     // The instances the calls that give every argument make, each once
     // with every call it is made from: two calls of `wrap<1>` are one
@@ -4789,6 +4798,10 @@ pub(super) fn instances_hold(
                 || program.generic_store_bodies.contains(&made.callee)
                 || crate::type_values::has_instance_query(program, made.callee);
             let recheck_resultless = made.generics.contains(&Argument::NoResult);
+            // CTRL-6: a label that names a generic value parameter
+            // (CTRL-12) comes to the value this call passes only in the
+            // instance (GEN-13); judge the labels there.
+            let recheck_labels = generic_value_labels.contains(&made.callee);
             let declaration = &unit.declarations[made.callee.1];
             if recheck_resultless
                 && diagnostics.as_slice()[..declared_reports]
@@ -4916,6 +4929,7 @@ pub(super) fn instances_hold(
                 || recheck_values
                 || recheck_tests
                 || recheck_resultless
+                || recheck_labels
             {
                 program.checked_instance(
                     made.callee,
@@ -4943,6 +4957,34 @@ pub(super) fn instances_hold(
                 if result_uses.reports.has_errors() {
                     continue;
                 }
+            }
+            // CTRL-6: a `switch` label of the instance that repeats
+            // another's value rejects at the repeated label in the
+            // source, with the calls that made the instance noted. The
+            // generic pass reported a repeat of two labels it could
+            // judge itself, which is not reported again here.
+            if let Some(instance) = &instance
+                && !instance.label_reports.is_empty()
+            {
+                let paths = chain.paths(program, &root_calls);
+                for report in instance.label_reports.as_slice() {
+                    if diagnostics.as_slice().contains(report) {
+                        continue;
+                    }
+                    let mut report = report.clone();
+                    for call in paths.iter().flatten() {
+                        let label = format!("this call makes the instance `{}`", call.instance);
+                        if !report
+                            .related
+                            .iter()
+                            .any(|related| related.location == call.at && related.message == label)
+                        {
+                            report = report.with_related(call.at, label);
+                        }
+                    }
+                    diagnostics.emit(report);
+                }
+                continue;
             }
             let mut replaced = HashSet::new();
             let reread_body = instance
@@ -6278,6 +6320,25 @@ fn given_in(
 /// The calls of generic declarations `statements` make, at any depth.
 fn made_in(program: &Program, body: &hir::Body, made: &mut Vec<Made>) {
     super::walk_body_calls(body, &mut |expression| made_at(program, expression, made));
+}
+
+/// True where a `switch` of the generic `body` has a label that names a
+/// generic value parameter (CTRL-12): what it comes to is only an
+/// instance's (GEN-13), where two labels of one value reject (CTRL-6).
+fn has_generic_value_label(body: &hir::Body) -> bool {
+    let mut found = false;
+    hir::walk_statement_nodes(&body.statements, &mut |node| {
+        if found {
+            return;
+        }
+        let hir::Node::Statement(hir::Stmt::Switch { cases, .. }) = node else {
+            return;
+        };
+        found |= cases
+            .iter()
+            .any(|case| matches!(case.label.kind, hir::ExprKind::GenericValue { .. }));
+    });
+    found
 }
 
 /// The body as declared, read with provisional operator and pack results

@@ -2,7 +2,7 @@
 //! `while`, `for` and `switch`, and what is assigned on each path
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::expressions::{ExpressionFit, takes_its_type};
@@ -1754,6 +1754,57 @@ pub(super) fn duplicate_switch_label(label: Location, first: Location) -> Diagno
         "CTRL-6",
     )
     .with_related(first, "first here")
+}
+
+/// CTRL-6 in an instance: every `switch` of the placed body is judged
+/// by its labels' resolved values. The generic pass could not judge a
+/// label that names a generic value parameter (CTRL-12); the instance
+/// gives it the value the call passes (GEN-13), and two labels of one
+/// value reject at the repeated label, as two the generic pass judges
+/// reject there.
+pub(crate) fn check_instance_switch_labels(body: &hir::Body, diagnostics: &mut Diagnostics) {
+    hir::walk_statement_nodes(&body.statements, &mut |node| {
+        let hir::Node::Statement(Stmt::Switch { cases, .. }) = node else {
+            return;
+        };
+        let mut seen: Vec<(hir::LabelValue, Location)> = Vec::new();
+        for case in cases {
+            // The value the generic pass resolved the label to, or, for
+            // one it could not, the value the placed label expression
+            // has in this instance.
+            let Some(value) = case
+                .value
+                .clone()
+                .or_else(|| placed_label_value(&case.label))
+            else {
+                continue;
+            };
+            match seen.iter().find(|(other, _)| *other == value) {
+                Some((_, first)) => {
+                    let report = duplicate_switch_label(case.label.at, *first);
+                    if !diagnostics.as_slice().contains(&report) {
+                        diagnostics.emit(report);
+                    }
+                }
+                None => seen.push((value, case.label.at)),
+            }
+        }
+    });
+}
+
+/// The value of a label expression the instance's placement gave its
+/// value (GEN-13): a literal or an enum member. `None` for one the
+/// instance still does not resolve, which stays unjudged (CTRL-6,
+/// "compared by resolved value").
+fn placed_label_value(label: &Expr) -> Option<hir::LabelValue> {
+    match &label.kind {
+        ExprKind::Literal(hir::Value::Int(value)) => Some(hir::LabelValue::Int(*value)),
+        ExprKind::Literal(hir::Value::Bool(value)) => Some(hir::LabelValue::Bool(*value)),
+        ExprKind::Literal(hir::Value::Str(value)) => Some(hir::LabelValue::Str(value.clone())),
+        ExprKind::Literal(hir::Value::Float(value)) => hir::LabelValue::float(*value),
+        ExprKind::EnumMember { member, .. } => Some(hir::LabelValue::Member(*member)),
+        _ => None,
+    }
 }
 
 /// A constant as the stages after the analyser hold a `switch` label's
