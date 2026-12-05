@@ -17,7 +17,7 @@
 //! Contextual reads are written at their expressions (`expressions`).
 
 use hgl_analyser::hir::{
-    Body, Case, Expr, ExprKind, LabelValue, LocalId, Node, Stmt, walk_statement_nodes,
+    Body, Case, Expr, ExprKind, LabelValue, Local, LocalId, Node, Stmt, walk_statement_nodes,
 };
 use hgl_analyser::{LocalKind, Program, Type};
 use hgl_lower::copies::Copies;
@@ -66,6 +66,11 @@ pub(super) struct Scope<'b> {
     /// dictionary has not its key (EXPR-3). `None` outside an
     /// assignment's place: a `var` parameter's.
     pub(super) assigning: Option<bool>,
+    /// The locals an enclosing `switch` hoisted out of its cases
+    /// (UNIT-12): declared around it, and given their values where a
+    /// case binds them, so a case body that binds one writes an
+    /// assignment to it, not a declaration.
+    pub(super) hoisted: Vec<LocalId>,
 }
 
 impl<'b> Scope<'b> {
@@ -83,6 +88,7 @@ impl<'b> Scope<'b> {
             statement_call: false,
             read_as: None,
             assigning: None,
+            hoisted: Vec::new(),
         }
     }
 }
@@ -466,23 +472,36 @@ impl Emitter<'_> {
                 // UNIT-12: "A `switch` case has no scope of its own: its
                 // statements bind in the block around the `switch`". Each
                 // case is a C++ block of its own, so a binding of one that
-                // is read after the `switch` is not written yet.
-                let outlives = cases
+                // is read after the `switch` is hoisted: declared around
+                // the `switch` (as a `var` with no first value is), and
+                // given its value where the case binds it. A binding of a
+                // case of a `switch` nested in a case binds in the block
+                // around the outer `switch` too: the outer one declares
+                // it, and the inner one writes the binding as an
+                // assignment to it (`Scope::hoisted`).
+                let mut outliving = Vec::new();
+                for bound in cases
                     .iter()
                     .map(|case| case.body.as_slice())
                     .chain(default.as_deref())
-                    .flatten()
-                    .filter_map(|bound| match bound {
-                        Stmt::Declare { local, .. } => Some(*local),
-                        _ => None,
-                    })
-                    .any(|local| {
-                        mentions(&scope.body.statements, local)
-                            > mentions(std::slice::from_ref(statement), local)
-                    });
-                if outlives {
-                    self.unsupported(*at, "a binding of a `switch` case, read after it");
-                    return;
+                {
+                    case_bindings(bound, &mut outliving);
+                }
+                outliving.retain(|local| {
+                    !scope.hoisted.contains(local)
+                        && mentions(&scope.body.statements, *local)
+                            > mentions(std::slice::from_ref(statement), *local)
+                });
+                for local in &outliving {
+                    self.statement(
+                        scope,
+                        &Stmt::Declare {
+                            local: *local,
+                            value: None,
+                        },
+                        depth,
+                        text,
+                    );
                 }
                 let Some(ty) = self.written_type(&selector.ty, *at) else {
                     return;
@@ -492,6 +511,8 @@ impl Emitter<'_> {
                 text.push_str(&format!("{indent}{{\n"));
                 let inner = INDENT.repeat(depth + 1);
                 text.push_str(&format!("{inner}const {ty} {held} = {selected};\n"));
+                let outer = scope.hoisted.clone();
+                scope.hoisted.extend(outliving);
                 let mut first = true;
                 for Case {
                     label,
@@ -503,7 +524,8 @@ impl Emitter<'_> {
                     let word = if first { "if" } else { "else if" };
                     first = false;
                     text.push_str(&format!("{inner}{word} ({held} == {label})\n{inner}{{\n"));
-                    self.statements(scope, statements, depth + 2, text);
+                    let rewritten = hoisted_body(statements, &scope.hoisted, &scope.body.locals);
+                    self.statements(scope, &rewritten, depth + 2, text);
                     text.push_str(&format!("{inner}}}\n"));
                 }
                 if let Some(statements) = default {
@@ -512,7 +534,8 @@ impl Emitter<'_> {
                     } else {
                         text.push_str(&format!("{inner}else\n{inner}{{\n"));
                     }
-                    self.statements(scope, statements, depth + 2, text);
+                    let rewritten = hoisted_body(statements, &scope.hoisted, &scope.body.locals);
+                    self.statements(scope, &rewritten, depth + 2, text);
                     text.push_str(&format!("{inner}}}\n"));
                 } else if !first && self.every_value(&selector.ty, cases) {
                     // The labels name every value the selector can hold,
@@ -535,6 +558,7 @@ impl Emitter<'_> {
                         ));
                     }
                 }
+                scope.hoisted = outer;
                 text.push_str(&format!("{indent}}}\n"));
             }
             Stmt::Assert { condition, .. } if scope.testing => {
@@ -718,6 +742,60 @@ impl Emitter<'_> {
             _ => false,
         }
     }
+}
+
+/// The locals `statements` declare, each once: a case's own bindings,
+/// and those of the cases of an ordinary `switch` nested in it, which
+/// bind in the block around the outer `switch` too (UNIT-12: a case has
+/// no scope of its own). A `switch` over a connection is a child graph
+/// of its own (CTRL-15), whose bindings are the control family's.
+fn case_bindings(statements: &[Stmt], out: &mut Vec<LocalId>) {
+    for statement in statements {
+        match statement {
+            Stmt::Declare { local, .. } => out.push(*local),
+            Stmt::Switch {
+                selector,
+                cases,
+                default,
+                ..
+            } if !selector.is_connection() => {
+                for case in cases {
+                    case_bindings(&case.body, out);
+                }
+                if let Some(default) = default {
+                    case_bindings(default, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The statements of a case or a `switch`'s default, with each binding
+/// of a `hoisted` local given as the assignment that is its value
+/// (UNIT-12): the declaration is written once around the `switch`, and
+/// each case gives the local its value where it binds it. One bound
+/// with no value is dropped, for the declaration is all there is.
+fn hoisted_body(statements: &[Stmt], hoisted: &[LocalId], locals: &[Local]) -> Vec<Stmt> {
+    if hoisted.is_empty() {
+        return statements.to_vec();
+    }
+    statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Stmt::Declare { local, value: None } if hoisted.contains(local) => None,
+            Stmt::Declare {
+                local,
+                value: Some(value),
+            } if hoisted.contains(local) => Some(Stmt::Assign {
+                local: *local,
+                operator: None,
+                value: value.clone(),
+                at: locals[*local].at,
+            }),
+            _ => Some(statement.clone()),
+        })
+        .collect()
 }
 
 /// How many times `statements` name `local`, at any depth: each read of
