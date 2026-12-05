@@ -47,7 +47,7 @@
 //! all, a local or a call, is [`Fault::NotConstant`].
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 use hgl_lexer::literal::{
@@ -1141,38 +1141,67 @@ fn is_named_generic_value_arg<'s>(
 }
 
 /// The constants of modules the constant `key` names, in its type or
-/// its expression, at any depth inside them.
-fn names_constants(scope: &Scope, (module, declaration): (usize, usize)) -> Vec<(usize, usize)> {
+/// its expression, at any depth inside them. An unevaluated `type(e)`
+/// query depends only on the constants in the queried constant's written
+/// type, not on its value (TYPE-18).
+fn names_constants(scope: &Scope, key: (usize, usize)) -> Vec<(usize, usize)> {
+    let mut deps = Vec::new();
+    let mut visited_types = HashSet::new();
+    collect_constant_dependencies(scope, key, false, &mut visited_types, &mut deps);
+    deps
+}
+
+fn collect_constant_dependencies(
+    scope: &Scope,
+    (module, declaration): (usize, usize),
+    type_only: bool,
+    visited_types: &mut HashSet<(usize, usize)>,
+    deps: &mut Vec<(usize, usize)>,
+) {
+    if type_only && !visited_types.insert((module, declaration)) {
+        return;
+    }
     let program = scope.program;
     let unit = &program.modules[module];
     let declared = &unit.declarations[declaration];
     let file = unit.files[declared.file].file;
-    // Its type and its expression: a size in its type may name one
-    // too.
-    declared
-        .syntax
+    let root = if type_only {
+        let Some(written) = crate::read::type_child(&declared.syntax) else {
+            return;
+        };
+        written
+    } else {
+        declared.syntax.clone()
+    };
+    for node in root
         .descendants()
         .filter(|node| matches!(node.kind(), SyntaxKind::NameExpr | SyntaxKind::NamedType))
-        .filter(|node| !is_unevaluated_type_query_use(program, file, scope.binding, node))
-        .filter_map(|node| {
-            let name = name_token(&node)?;
-            match (scope.binding)(file, name.span().start)? {
-                Binding::Declarations {
-                    module,
-                    declarations,
-                } => match declarations.as_slice() {
-                    [declaration]
-                        if program.modules[*module].declarations[*declaration].kind
-                            == DeclarationKind::Constant =>
-                    {
-                        Some((*module, *declaration))
-                    }
-                    _ => None,
-                },
-                Binding::Local { .. } => None,
-            }
-        })
-        .collect()
+    {
+        let Some(name) = name_token(&node) else {
+            continue;
+        };
+        let Some(Binding::Declarations {
+            module: target_module,
+            declarations,
+        }) = (scope.binding)(file, name.span().start)
+        else {
+            continue;
+        };
+        let [target_declaration] = declarations.as_slice() else {
+            continue;
+        };
+        if program.modules[*target_module].declarations[*target_declaration].kind
+            != DeclarationKind::Constant
+        {
+            continue;
+        }
+        let target = (*target_module, *target_declaration);
+        if is_unevaluated_type_query_use(program, file, scope.binding, &node) {
+            collect_constant_dependencies(scope, target, true, visited_types, deps);
+        } else {
+            deps.push(target);
+        }
+    }
 }
 
 /// What the expression of the constant `key` comes to, read where it

@@ -273,6 +273,12 @@ pub(crate) fn is_unevaluated_type_query_operand(
             SyntaxKind::ListType | SyntaxKind::RollingWindowType if !is_type_kind(child.kind()) => {
                 return false;
             }
+            SyntaxKind::IndexExpr if parent.children().nth(1).as_ref() == Some(&child) => {
+                return false;
+            }
+            SyntaxKind::PackKeyMembership if parent.children().next().as_ref() == Some(&child) => {
+                return false;
+            }
             SyntaxKind::Arg | SyntaxKind::ConfigArg
                 if has_token(&parent, SyntaxKind::Colon) && is_named_generic_arg(&parent) =>
             {

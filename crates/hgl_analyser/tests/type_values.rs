@@ -2090,6 +2090,11 @@ const fn read_type() -> i64 {
 }
 const FLAG: bool = (type(FLAGGED) == type([true]))
 const FLAGGED: list<bool, 1> = [FLAG]
+const K: i64 = 2
+const SIZED_FLAG: bool = (type(SIZED_BY_OTHER) == type([true, false]))
+const SIZED_BY_OTHER: list<bool, K> = [SIZED_FLAG, SIZED_FLAG]
+const TUP_IDX: i64 = 1
+const TUP_STR: Type = type((1, "x")[TUP_IDX])
 const fn id(x: Type) -> Type => x
 const WRAPPED: Type = type(id(WRAPPED))
 const TAGGED: Tag<SELF> = Tag<SELF>(v: 1)
@@ -2101,6 +2106,8 @@ test queries {
     assert LATE == type(type(1))
     assert DIRECT_FROM_HELPER == 7
     assert FLAG
+    assert SIZED_FLAG
+    assert TUP_STR == type("ok")
     assert WRAPPED == type(type(1))
     let tag: Tag<type(type(1))> = TAGGED
     assert tag.v == 1
@@ -2146,5 +2153,63 @@ const SIZE_CYCLE: i64 = if type({
         ],
         "{}",
         checked.report
+    );
+
+    // F1: a cold query of a constant whose declared type depends on another
+    // constant's value still participates in UNIT-13 cycle detection.
+    let declared_size_cycle = check(&[(
+        "m.hgl",
+        r#"module m
+const SIZE: i64 = if C == type(1) { 2 } else { 3 }
+const L: list<i64, SIZE> = [1, 2]
+const C: Type = type(L)
+"#,
+    )]);
+    assert_eq!(
+        declared_size_cycle.summary(),
+        [
+            "m.hgl:2:7 name/constant.cycle UNIT-13",
+            "m.hgl:4:7 name/constant.cycle UNIT-13",
+        ],
+        "{}",
+        declared_size_cycle.report
+    );
+
+    let declared_generic_cycle = check(&[(
+        "m.hgl",
+        r#"module m
+struct Tag<const K: Type> { v: i64 }
+const X: Type = if C == type(1) { type(1) } else { type(2) }
+const T: Tag<X> = Tag<X>(v: 1)
+const C: Type = type(T)
+"#,
+    )]);
+    assert_eq!(
+        declared_generic_cycle.summary(),
+        [
+            "m.hgl:3:7 name/constant.cycle UNIT-13",
+            "m.hgl:5:7 name/constant.cycle UNIT-13",
+        ],
+        "{}",
+        declared_generic_cycle.report
+    );
+
+    // F2: a non-literal tuple index inside a cold operand reads that index's
+    // constant value, so a cycle through it rejects with `constant.cycle`.
+    let tuple_index_cycle = check(&[(
+        "m.hgl",
+        r#"module m
+const A: Type = type((type(1), type("x"))[B])
+const B: i64 = if A == type(1) { 0 } else { 1 }
+"#,
+    )]);
+    assert_eq!(
+        tuple_index_cycle.summary(),
+        [
+            "m.hgl:2:7 name/constant.cycle UNIT-13",
+            "m.hgl:3:7 name/constant.cycle UNIT-13",
+        ],
+        "{}",
+        tuple_index_cycle.report
     );
 }

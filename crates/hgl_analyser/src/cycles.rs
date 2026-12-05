@@ -57,7 +57,7 @@ use petgraph::visit::NodeFiltered;
 use crate::constant::is_unevaluated_type_query_use;
 use crate::hir::{Callee, Expr, ExprKind, walk_statements};
 use crate::program::{Binding, DeclarationKind, Program, Role};
-use crate::read::{default_of, parameters};
+use crate::read::{default_of, parameters, type_child};
 use crate::syntax::{name_node_for_span, pack_key_branches};
 use crate::types::{Detail, Type};
 use crate::values::{
@@ -93,6 +93,9 @@ type Declared = (usize, usize);
 enum Part {
     /// The value of a constant.
     Constant(Declared),
+    /// The declared type of a constant (`type(C)` reads this without
+    /// evaluating `C`'s value, TYPE-18).
+    ConstantType(Declared),
     /// The body of a function.
     Body(Declared),
     /// The body of a function under one caller's concrete pack shape.
@@ -113,6 +116,7 @@ impl Part {
     fn declaration(self) -> Declared {
         match self {
             Part::Constant(declaration)
+            | Part::ConstantType(declaration)
             | Part::Body(declaration)
             | Part::PackBody(declaration, _)
             | Part::BoundBody(declaration, _)
@@ -496,7 +500,17 @@ fn named_constants(
         }
         if let Some(part) = owner(used.at.file, used.at.span.start, used.documentation_example) {
             let declaration_syntax = &module.declarations[part.declaration().1].syntax;
-            if let Some(node) = name_node_for_span(declaration_syntax, used.at.span) {
+            let in_constant_type = matches!(part, Part::Constant(_))
+                && type_child(declaration_syntax).is_some_and(|written| {
+                    let span = written.span();
+                    span.start <= used.at.span.start && used.at.span.end <= span.end
+                });
+            let source_part = if in_constant_type {
+                Part::ConstantType(part.declaration())
+            } else {
+                part
+            };
+            let targets = if let Some(node) = name_node_for_span(declaration_syntax, used.at.span) {
                 let binding = |file: FileId, offset: u32| {
                     let table = uses_by_site.get_or_init(|| {
                         module
@@ -517,10 +531,20 @@ fn named_constants(
                 // TYPE-18: a cold `type(e)` query reads the operand's declared
                 // type without evaluating its constant value.
                 if is_unevaluated_type_query_use(program, used.at.file, &binding, &node) {
-                    continue;
+                    constants
+                        .into_iter()
+                        .map(|target| match target {
+                            Part::Constant(declared) => Part::ConstantType(declared),
+                            other => other,
+                        })
+                        .collect()
+                } else {
+                    constants
                 }
-            }
-            if let Part::Body(declaration @ (_, position)) = part
+            } else {
+                constants
+            };
+            if let Part::Body(declaration @ (_, position)) = source_part
                 && packs.forwarding.contains(&declaration)
             {
                 let arms = branches.entry(position).or_insert_with(|| {
@@ -540,11 +564,11 @@ fn named_constants(
                         .guarded_constants
                         .entry((declaration, Location::new(at.file, *arm)))
                         .or_default()
-                        .extend(constants);
+                        .extend(targets);
                     continue;
                 }
             }
-            found.push((part, constants));
+            found.push((source_part, targets));
         }
     }
     found
@@ -571,6 +595,9 @@ fn parts_of(
     };
     for position in 0..module.declarations.len() {
         let declared = (index, position);
+        if module.declarations[position].kind == DeclarationKind::Constant {
+            parts.push((Part::Constant(declared), vec![Part::ConstantType(declared)]));
+        }
         if let Some(Some(value)) = module.constants.get(position) {
             parts.push((Part::Constant(declared), gather(&[&value.value], packs)));
         }
@@ -768,7 +795,9 @@ fn report_constants(program: &Program, graph: &DiGraph<Part, ()>, diagnostics: &
 /// UNIT-8: a default may not require itself. Follow the default's
 /// dependencies independently of named-constant cycles (UNIT-13).
 fn report_defaults(program: &Program, graph: &DiGraph<Part, ()>, diagnostics: &mut Diagnostics) {
-    let defaults = NodeFiltered::from_fn(graph, |part| !matches!(graph[part], Part::Constant(_)));
+    let defaults = NodeFiltered::from_fn(graph, |part| {
+        !matches!(graph[part], Part::Constant(_) | Part::ConstantType(_))
+    });
     let mut findings = Vec::new();
     for group in kosaraju_scc(&defaults) {
         if !cyclic(graph, &group) {
