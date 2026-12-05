@@ -32,12 +32,13 @@ use super::fit::{
 use super::function_arguments::{CallbackInputs, matches_template, operator_callback_type};
 use super::inference::{
     bare_parameter, defaulted_argument, infer, infer_from_place, mentions, pack_bounds, placed,
-    type_pack,
+    type_pack, unsaid,
 };
 use super::law_calls::CallbackLawInput;
 use super::lifting::preferred_call_role;
 use super::operators::{
-    ReflectedCall, Requested, core_dictionary_fallback, dictionary_fallback_type, unreadable,
+    ReflectedCall, Requested, core_dictionary_fallback, dictionary_fallback_type, from_place,
+    unreadable,
 };
 use super::requirements::{Condition, holds, passes_value_on};
 use super::{Candidate, Typer};
@@ -857,6 +858,15 @@ impl<'a> Typer<'a> {
                 if incomplete_pack_argument {
                     continue;
                 }
+                // GEN-3, GEN-4: the operator owns its requirements, so
+                // a typed call must satisfy the public one, its generic
+                // defaults included. A candidate whose public
+                // requirement demonstrably fails with this call's
+                // resolved inputs is no candidate for it; one the
+                // requirement cannot be told of stays admitted.
+                if !self.public_requirement_holds(operator, public, &taken, wanted.place, given) {
+                    continue;
+                }
                 if let Some(result) = success
                     && !candidate.kind.candidate().is_some_and(|(role, _)| {
                         super::candidate_contracts::guarantees_success(public, &taken, role, result)
@@ -1010,6 +1020,94 @@ impl<'a> Typer<'a> {
             }
         }
         admitted
+    }
+
+    /// GEN-3, GEN-4: the operator "owns ... requirements", and a typed
+    /// call gives its public generic parameters the resolved argument
+    /// types, so the call must satisfy the public requirement with those
+    /// types. False when the requirement demonstrably fails with this
+    /// candidate's resolved inputs; an omitted generic value parameter
+    /// supplies the default the operator declares for it (GEN-2, GEN-6).
+    /// True when the operator states no requirement, or when what the
+    /// inputs resolve cannot settle it: admission only excludes what the
+    /// requirement tells it to.
+    fn public_requirement_holds(
+        &mut self,
+        operator: OperatorRef,
+        public: &Signature,
+        taken: &Signature,
+        expected: Option<&Type>,
+        given: &[Given],
+    ) -> bool {
+        let declaration = &self.program.modules[operator.module].declarations[operator.declaration];
+        if child(&declaration.syntax, SyntaxKind::RequiresClause).is_none() {
+            return true;
+        }
+        // The public parameter each candidate parameter supplies, taken
+        // with its resolved type: the typed argument decides its generic
+        // (GEN-2).
+        let supplied: Vec<Option<&Type>> = public
+            .candidate_parameters(taken)
+            .map(|slot| slot.map(|slot| &taken.parameters[slot].ty))
+            .collect();
+        let mut found = vec![None; public.generics.len()];
+        from_place(public, expected, &mut found);
+        self.infer_operator_inputs(public, &mut found, &supplied);
+        // GEN-2, GEN-8: what the call writes of a public generic value
+        // parameter decides it, before any inferred type and its default.
+        for argument in given {
+            let Some(index) = argument.key.generic_parameter(public) else {
+                continue;
+            };
+            let GenericKind::Value(declared) = &public.generics[index].kind else {
+                continue;
+            };
+            let expected = (!names_parameter(declared)).then_some(declared);
+            let value = self
+                .given_constant(&argument.node, expected)
+                .unwrap_or(ConstantValue::Unknown);
+            found[index] = Some(Argument::Constant(Constant {
+                text: constant_text(&argument.node),
+                value,
+            }));
+        }
+        // An omitted public value parameter takes its default, read at
+        // the operator declaration (GEN-2, GEN-6).
+        let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
+        for (index, generic) in public.generics.iter().enumerate() {
+            if found[index].is_none()
+                && let Some(constant) = self.default_constant(declaration, generic)
+                && let Some(argument) =
+                    defaulted_argument(self.program, constant, index, &own, &found)
+            {
+                found[index] = Some(argument);
+            }
+        }
+        let arguments: Vec<Argument> = public
+            .generics
+            .iter()
+            .zip(found)
+            .map(|(generic, value)| {
+                value.unwrap_or_else(|| match generic.kind {
+                    GenericKind::Value(_) => Argument::Constant(unsaid()),
+                    _ => Argument::Type(Type::Unknown),
+                })
+            })
+            .collect();
+        let mark = self.mark();
+        // A trial's own reports are not the call's (GEN-6 witnesses try
+        // the same way): only a requirement told false excludes.
+        let fails = matches!(
+            self.requires_told_with_packs(
+                (operator.module, operator.declaration),
+                &arguments,
+                &[],
+                None,
+            ),
+            Some((_, Some(false), _))
+        );
+        self.take_back(mark, false);
+        !fails
     }
 
     /// EXPR-9, GEN-17: a literal captured by a type pack is read as the
