@@ -5313,6 +5313,21 @@ impl<'a> RankingType<'a> {
         }
     }
 
+    /// TYPE-16: the atomic's twin, `W` for a `delta<atomic<W?>>`, which
+    /// is admitted where that delta is expected. `None` for any other type.
+    fn atomic_twin(self) -> Option<Self> {
+        let Type::Delta(of) = self.ty else {
+            return None;
+        };
+        let Type::Atomic(held) = of.as_ref() else {
+            return None;
+        };
+        let Type::Nullable(inner) = held.as_ref() else {
+            return None;
+        };
+        Some(self.child(of, 0).child(held, 0).child(inner, 0))
+    }
+
     fn tuple_source(self) -> Option<&'a [Type]> {
         match self.written? {
             Type::Tuple(elements) => Some(elements),
@@ -5373,6 +5388,27 @@ impl<'a> RankingType<'a> {
 fn specificity(left: RankingType<'_>, right: RankingType<'_>) -> Specific {
     let all = |pairs: &mut dyn Iterator<Item = Specific>| pairs.fold(Specific::Same, Specific::and);
     let compare = |l, r, index| specificity(left.child(l, index), right.child(r, index));
+    // GEN-5, TYPE-16: a bare `W` is admitted where a `delta<atomic<W?>>`
+    // is expected, as a `T` is where a `T?` is. Beside a pattern that is
+    // no delta, variable, or nullable, the delta is compared as its twin
+    // `W`, so `tuple<T>` or `list<T>` ranks above it for a tuple or
+    // sequence written out in the call.
+    let plain = |ty: &Type| {
+        !matches!(
+            ty,
+            Type::Delta(_) | Type::Parameter { .. } | Type::Nullable(_)
+        )
+    };
+    if plain(right.ty)
+        && let Some(twin) = left.atomic_twin()
+    {
+        return specificity(twin, right);
+    }
+    if plain(left.ty)
+        && let Some(twin) = right.atomic_twin()
+    {
+        return specificity(left, twin);
+    }
     match (left.ty, right.ty) {
         (Type::Parameter { .. }, Type::Parameter { .. }) => Specific::Same,
         (Type::Parameter { .. }, _) => Specific::Less,
