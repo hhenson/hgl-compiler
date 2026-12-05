@@ -345,3 +345,28 @@ fn one_instance_made_through_two_paths_reports_once() {
         ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
     );
 }
+
+/// CTRL-6, GEN-8, GEN-13 and UNIT-13: a label that combines a module
+/// constant with a generic value parameter is judged by the value the
+/// instance gives the parameter, and a value that keeps it distinct
+/// accepts (issue 982).
+#[test]
+fn an_instance_argument_repeating_a_module_constant_expression_label_rejects() {
+    let checked = module(concat!(
+        "const ONE: i64 = 1\n",
+        "const TWO: i64 = ONE + 1\n",
+        "const fn pick<const Key: i64>(choice: i64) -> i64 {\n",
+        "    switch choice {\n",
+        "        case TWO + Key: return 10\n",
+        "        case 3: return 20\n",
+        "        default: return 30\n",
+        "    }\n",
+        "}\n",
+        "test made { assert pick<1>(1) == 10 }\n",
+        "test kept { assert pick<0>(1) == 20 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:14 type/switch.duplicate_label CTRL-6"]
+    );
+}

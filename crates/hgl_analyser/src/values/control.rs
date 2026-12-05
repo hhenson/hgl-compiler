@@ -17,7 +17,7 @@ use crate::hir::{
 };
 use crate::program::{LocalKind, Program};
 use crate::syntax::{child, has_token, is_arg_keys_call, tokens, ungrouped};
-use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
 /// CTRL-13: a graph's no-else `if` has its branch's type where it is a
@@ -1799,28 +1799,68 @@ pub(crate) fn check_instance_switch_labels(
 }
 
 /// The value of a label expression the instance's placement gave its
-/// value (GEN-13): an enum member, or the constant the placed
-/// expression comes to, read as the constant reader reads one (GEN-8):
-/// a literal or a constant expression of literals, which the reader's
-/// combiners fold. `None` for one the instance still does not resolve,
-/// which stays unjudged (CTRL-6, "compared by resolved value").
+/// value (GEN-13): the constant the placed expression comes to, read
+/// as the constant reader reads one (GEN-8): a literal, an enum
+/// member, a module constant by its value (UNIT-13), or a constant
+/// expression of those, which the reader's combiners fold. `None` for
+/// one the instance still does not resolve, which stays unjudged
+/// (CTRL-6, "compared by resolved value").
 fn placed_label_value(program: &Program, label: &Expr) -> Option<hir::LabelValue> {
-    match &label.kind {
-        ExprKind::EnumMember { member, .. } => Some(hir::LabelValue::Member(*member)),
-        _ => placed_label_constant(label)
-            .and_then(|constant| self::label(program, &constant, &label.ty)),
-    }
+    placed_label_constant(program, label, 0)
+        .and_then(|constant| self::label(program, &constant, &label.ty))
 }
 
+/// How many module constants one placed label's value is followed
+/// through before it is left unjudged. The reader follows a chain of
+/// constants however long, each read once, and reports a cycle as
+/// `constant.cycle`; one past this many links in one label is not
+/// read again here.
+const LABEL_CONSTANT_LINKS: usize = 256;
+
 /// The constant a placed label expression comes to (GEN-8): a literal,
-/// or a constant expression of literals, an operation among them the
-/// reader's combiners fold. `None` for one that is still not valued.
-fn placed_label_constant(label: &Expr) -> Option<ConstantValue> {
+/// an enum member, a module constant by its value (UNIT-13), or a
+/// constant expression of those, an operation among them the reader's
+/// combiners fold. `links` is how many module constants the value has
+/// been followed through. `None` for one that is still not valued, a
+/// constant a `const fn` computes among them (#240).
+fn placed_label_constant(program: &Program, label: &Expr, links: usize) -> Option<ConstantValue> {
+    if links > LABEL_CONSTANT_LINKS {
+        return None;
+    }
     match &label.kind {
         ExprKind::Literal(hir::Value::Int(value)) => Some(ConstantValue::Int(*value)),
         ExprKind::Literal(hir::Value::Bool(value)) => Some(ConstantValue::Bool(*value)),
         ExprKind::Literal(hir::Value::Str(value)) => Some(ConstantValue::Str(value.clone())),
         ExprKind::Literal(hir::Value::Float(value)) => Some(ConstantValue::Float(*value)),
+        ExprKind::EnumMember {
+            module,
+            declaration,
+            member,
+        } => {
+            let Detail::Enum(read) = program.modules.get(*module)?.details.get(*declaration)?
+            else {
+                return None;
+            };
+            Some(ConstantValue::Member(MemberOf {
+                of: None,
+                name: read.members.get(*member)?.name.clone(),
+            }))
+        }
+        // UNIT-13: a constant of a module has its one value wherever
+        // it is read, here the one the module records for it.
+        ExprKind::Constant {
+            module,
+            declaration,
+        } => {
+            let value = &program
+                .modules
+                .get(*module)?
+                .constants
+                .get(*declaration)?
+                .as_ref()?
+                .value;
+            placed_label_constant(program, value, links + 1)
+        }
         // A symbol the instance placed among the constants; the
         // reader's own combiners fold it where the operands are valued
         // (NUM-1, NUM-3, OPS-1).
@@ -1834,7 +1874,7 @@ fn placed_label_constant(label: &Expr) -> Option<ConstantValue> {
                 arguments
                     .iter()
                     .find(|argument| argument.parameter == Some(parameter))
-                    .and_then(|argument| placed_label_constant(&argument.value))
+                    .and_then(|argument| placed_label_constant(program, &argument.value, links))
             };
             Some(crate::constant::combined(
                 *operator,
@@ -1851,7 +1891,7 @@ fn placed_label_constant(label: &Expr) -> Option<ConstantValue> {
             let operand = arguments
                 .iter()
                 .find(|argument| argument.parameter == Some(0))
-                .and_then(|argument| placed_label_constant(&argument.value))?;
+                .and_then(|argument| placed_label_constant(program, &argument.value, links))?;
             Some(crate::constant::negated_or_not(*operator, &operand))
         }
         _ => None,
