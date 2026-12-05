@@ -65,8 +65,11 @@ transpiler: partial
 - Value and temporal switches select by typed label value, with no fallthrough. An
   unmatched selector takes `default` if there is one, or fails with `switch.unmatched`
   in value code, hooks and both forms of composition.
-- Left: Reading a case binding after an ordinary or wiring-time switch is reported
-  (#984, UNIT-12). The target reports equal labels in a graph instance, while a value
+- A case binding read after an ordinary or wiring-time switch is declared around
+  the `switch` and given its value where the continuing case binds it (UNIT-12);
+  one of a case of a `switch` nested in a case is declared by the outer `switch`
+  and assigned by the inner one.
+- Left: The target reports equal labels in a graph instance, while a value
   instance can select the first equal label (#982).
 
 ## CTRL-7

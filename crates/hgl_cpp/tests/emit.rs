@@ -3379,9 +3379,10 @@ fn assert_propagation(emitted: &Emitted) {
 
 /// UNIT-12: a `switch` case binds in the block around the `switch`, and
 /// each case is a C++ block of its own: a binding of a case read after
-/// the `switch` is reported, and not written.
+/// the `switch` is declared around it, and each case gives it its value
+/// where it binds it.
 #[test]
-fn a_case_binding_read_after_its_switch_is_reported() {
+fn a_case_binding_read_after_its_switch_is_hoisted() {
     let emitted = emit(&[(
         "m.hgl",
         concat!(
@@ -3398,10 +3399,56 @@ fn a_case_binding_read_after_its_switch_is_reported() {
             "}\n",
         ),
     )]);
-    assert_eq!(
-        emitted.reported,
-        ["m.hgl:4:5 the cpp target does not write a binding of a `switch` case, read after it yet"]
-    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(unit.contains("::hgraph::Int chosen{};"), "{unit}");
+    assert!(unit.contains("chosen = 1;"), "{unit}");
+    assert!(unit.contains("return chosen;"), "{unit}");
+}
+
+/// UNIT-12: a binding of a case of a `switch` nested in a case binds in
+/// the block around the outer `switch` too: the outer one declares it,
+/// and the inner one writes its binding as an assignment to it.
+#[test]
+fn a_nested_case_binding_read_after_its_switch_is_hoisted() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn chosen_of(a: i64, b: i64) -> i64 {\n",
+            "    switch a {\n",
+            "        case 1:\n",
+            "            switch b {\n",
+            "                case 2: let chosen = 3\n",
+            "                default: return 0\n",
+            "            }\n",
+            "        default:\n",
+            "            return 1\n",
+            "    }\n",
+            "    return chosen\n",
+            "}\n",
+        ),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    // The one declaration, around the outer `switch` ...
+    assert_eq!(unit.matches("::hgraph::Int chosen{};").count(), 1, "{unit}");
+    // ... and the inner case's binding as the assignment that is its
+    // value.
+    assert!(unit.contains("chosen = 3;"), "{unit}");
+    assert!(unit.contains("return chosen;"), "{unit}");
 }
 
 /// UNIT-13 and EXPR-5: a module constant can run statements in its

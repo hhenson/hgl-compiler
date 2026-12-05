@@ -671,6 +671,83 @@ fn a_rolling_window_payload_reaches_an_operator_value_candidate_on_the_sdk() {
     );
 }
 
+/// UNIT-12 and CTRL-5: a `switch` case has no scope of its own, and a
+/// case binding read after the `switch` is written: declared around the
+/// `switch`, and given its value where the continuing case binds it. The
+/// returned paths leave the continuation, so the value the switch gives
+/// is the case's: `[12]` for the wiring-time `switch` over the `const`
+/// selector, `[12, 5]` for the temporal one, and `11` for the ordinary
+/// one.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn case_bindings_read_after_a_switch_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("case_wiring");
+    let file = write(
+        &root,
+        "src/audit/case_wiring.hgl",
+        concat!(
+            "module audit.case_wiring\n",
+            "fn wire_pick(value: i64, const choice: i64) -> i64 {\n",
+            "    switch choice {\n",
+            "        case 1: let selected = value + 10\n",
+            "        default: return value\n",
+            "    }\n",
+            "    return selected\n",
+            "}\n",
+            "fn live_pick(value: i64, choice: i64) -> i64 {\n",
+            "    switch choice {\n",
+            "        case 1: let selected = value + 10\n",
+            "        default: return value\n",
+            "    }\n",
+            "    return selected\n",
+            "}\n",
+            "const fn value_pick(choice: i64) -> i64 {\n",
+            "    switch choice {\n",
+            "        case 1: let selected = choice + 10\n",
+            "        default: return 0\n",
+            "    }\n",
+            "    return selected\n",
+            "}\n",
+            "test wiring { assert eval wire_pick([2], 1) == [12] }\n",
+            "test temporal { assert eval live_pick([2, 5], [1, 0]) == [12, 5] }\n",
+            "test ordinary { assert value_pick(1) == 11 }\n",
+            "const fn nested_pick(a: i64, b: i64) -> i64 {\n",
+            "    switch a {\n",
+            "        case 1:\n",
+            "            switch b {\n",
+            "                case 2: let selected = 3\n",
+            "                default: return 0\n",
+            "            }\n",
+            "        default:\n",
+            "            return 1\n",
+            "    }\n",
+            "    return selected\n",
+            "}\n",
+            "test nested { assert nested_pick(1, 2) == 3 }\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.case_wiring::wiring\n\
+         passed   executable  audit.case_wiring::temporal\n\
+         passed   executable  audit.case_wiring::ordinary\n\
+         passed   executable  audit.case_wiring::nested\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 4 passed, 0 failed, 0 not run\n"
+    );
+}
+
 /// GEN-2, GEN-3 and GEN-7: equality inference supplies the returned value,
 /// takes precedence over a fallback default, and checks the generic body.
 #[test]

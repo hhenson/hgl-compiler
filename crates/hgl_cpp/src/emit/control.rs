@@ -263,14 +263,12 @@ impl Family for Control {
                 }
                 true
             }
-            Stmt::Assign {
-                local, value, at, ..
-            } if emitter.role(*local) == Role::Connection => {
+            // A real assignment to a `let` rejects (EXPR-3): one that
+            // reaches here is the binding of a case of a `switch` over
+            // an ordinary value, hoisted by UNIT-12 and given its value
+            // here (`statements::hoisted_body`).
+            Stmt::Assign { local, value, .. } if emitter.role(*local) == Role::Connection => {
                 let declared = &scope.body.locals[*local];
-                if declared.kind != LocalKind::Var {
-                    emitter.unsupported(*at, "this assignment to a connection");
-                    return true;
-                }
                 let (ty, name) = (declared.ty.clone(), identifier(&declared.name));
                 let port = emitter.connection(scope, value, &ty);
                 text.push_str(&format!("{indent}{name} = {port};\n"));
