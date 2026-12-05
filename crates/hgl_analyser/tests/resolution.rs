@@ -549,6 +549,143 @@ fn an_instantiate_request_checks_its_target_and_written_arguments() {
     );
 }
 
+/// GEN-8, GEN-13 and EXPR-5: an `instantiate` request checks dependent value
+/// parameter types—including nested compound types such as `list<T>`,
+/// `list<T, N>`, `tuple<T, str>`, and `T?`—regardless of whether the type or
+/// size parameter is declared before or after the value parameter. Open `_`
+/// slots and omitted trailing parameters leave only the open part unconstrained.
+#[test]
+fn an_instantiate_request_checks_dependent_value_types_in_any_order() {
+    let checked = module(concat!(
+        "enum Mode { fast, slow }\n",
+        "const BAD_LIST: list<str> = [\"wrong\"]\n",
+        "const GOOD_LIST: list<i64> = [1, 2]\n",
+        "const LABEL: str = \"x\"\n",
+        "operator width<T, const Factors: list<T>>(value: T) -> i64\n",
+        "operator width_rev<const Factors: list<T>, T>(value: T) -> i64\n",
+        "const fn fixed<const V: T, T>(x: T) -> T => x\n",
+        "operator fixed_list<T, const N: i64, const Items: list<T, N>>(x: T) -> i64\n",
+        "operator fixed_list_rev<const Items: list<T, N>, T, const N: i64>(x: T) -> i64\n",
+        "const fn chain<const Items: list<T, N>, const N: T, T>(x: T) -> i64 => 0\n",
+        "operator tagged<T, const Pair: tuple<T, str>>(x: T) -> i64\n",
+        "operator maybe<T, const Fallback: T?>(x: T) -> i64\n",
+        // Earlier T in `list<T>` (the #1018 review reproducer and controls).
+        "instantiate width<i64, [\"wrong\"]>\n",
+        "instantiate width<i64, BAD_LIST>\n",
+        "instantiate width<i64, [1, 2]>, width<i64, GOOD_LIST>, width<f64, [1, 2]>, width<i64, []>\n",
+        "instantiate width<_, [\"wrong\"]>\n",
+        "instantiate width<_, 7>\n",
+        // Later T in `list<T>` and direct `const V: T`.
+        "instantiate width_rev<[\"wrong\"], i64>\n",
+        "instantiate width_rev<[1, 2], i64>, width_rev<[\"wrong\"], _>\n",
+        "instantiate width_rev<7, _>\n",
+        "instantiate fixed<\"x\", i64>\n",
+        "instantiate fixed<LABEL, i64>\n",
+        "instantiate fixed<4, i64>, fixed<1, f64>, fixed<LABEL, str>, fixed<\"x\", _>, fixed<\"x\">\n",
+        "instantiate fixed<.fast, Mode>, fixed<.fast, _>\n",
+        "instantiate fixed<.nope, Mode>\n",
+        "instantiate fixed<.fast, i64>\n",
+        // Dependent list size `list<T, N>` in forward, reverse, and chained order.
+        "instantiate fixed_list<i64, 2, [1, 2, 3]>\n",
+        "instantiate fixed_list<i64, 2, [\"a\", \"b\"]>\n",
+        "instantiate fixed_list<i64, 2, [1, 2]>, fixed_list<i64, _, [1, 2, 3]>\n",
+        "instantiate fixed_list<_, 2, [\"a\", \"b\", \"c\"]>\n",
+        "instantiate fixed_list_rev<[1, 2, 3], i64, 2>\n",
+        "instantiate fixed_list_rev<[1, 2], i64, 2>\n",
+        "instantiate chain<[1, 2, 3], 2, i64>\n",
+        "instantiate chain<[1, 2], 2, i64>\n",
+        // Compound tuple and nullable dependent value types.
+        "instantiate tagged<i64, (\"wrong\", \"ok\")>\n",
+        "instantiate tagged<_, (\"wrong\", 7)>\n",
+        "instantiate tagged<i64, (1, \"ok\")>, tagged<_, (\"wrong\", \"ok\")>\n",
+        "instantiate maybe<i64, \"wrong\">\n",
+        "instantiate maybe<i64, null>, maybe<i64, 1>, maybe<_, \"wrong\">\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:24 type/type.mismatch EXPR-5",
+            "m.hgl:15:24 type/type.mismatch EXPR-5",
+            "m.hgl:18:22 type/type.mismatch EXPR-5",
+            "m.hgl:19:23 type/type.mismatch EXPR-5",
+            "m.hgl:21:23 type/type.mismatch EXPR-5",
+            "m.hgl:22:19 type/type.mismatch EXPR-5",
+            "m.hgl:23:19 type/type.mismatch EXPR-5",
+            "m.hgl:26:19 name/member.unknown TYPE-7",
+            "m.hgl:27:19 type/enum.context_type TYPE-7",
+            "m.hgl:28:32 type/type.mismatch EXPR-5",
+            "m.hgl:29:32 type/type.mismatch EXPR-5",
+            "m.hgl:31:30 type/type.mismatch EXPR-5",
+            "m.hgl:32:28 type/type.mismatch EXPR-5",
+            "m.hgl:34:19 type/type.mismatch EXPR-5",
+            "m.hgl:36:25 type/type.mismatch EXPR-5",
+            "m.hgl:37:23 type/type.mismatch EXPR-5",
+            "m.hgl:39:24 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-4, GEN-8, GEN-10 and GEN-14: `instantiate` checks paired callables
+/// (admitting a request when at least one role accepts it, and rejecting when
+/// neither does) as well as positional pack cardinalities and non-writable
+/// named packs.
+#[test]
+fn an_instantiate_request_checks_paired_and_pack_callables() {
+    let checked = module(concat!(
+        // Paired callables with identical, disjoint, and differing arities.
+        "const fn both_types<T>(x: T) -> T => x\n",
+        "fn both_types<T>(x: T) -> T => x\n",
+        "const fn split_kind<T>(x: T) -> T => x\n",
+        "fn split_kind<const N: i64>(x: i64) -> i64 => x\n",
+        "const fn split_arity<T>(x: T) -> T => x\n",
+        "fn split_arity<T, U>(x: T, y: U) -> T => x\n",
+        "const fn both_dep<T, const Factors: list<T>>(x: T) -> i64 => 0\n",
+        "fn both_dep<T, const Factors: list<T>>(x: T) -> i64 => 0\n",
+        // Positional bounded packs and non-writable named packs.
+        "const fn bounded<T, ...Ts{1:2}>(x: T, items: ...Ts) -> i64 => 0\n",
+        "const fn exact_two<...Ts{2}>(items: ...Ts) -> i64 => 0\n",
+        "const fn named_only<T, ...Fields>(x: T, named: ...{Fields}) -> i64 => 0\n",
+        // Valid paired requests.
+        "instantiate both_types<i64>, both_types<_>\n",
+        "instantiate split_kind<i64>, split_kind<7>, split_kind<Type>\n",
+        "instantiate split_arity<i64>, split_arity<i64, str>\n",
+        "instantiate both_dep<i64, [1, 2]>\n",
+        // Invalid paired requests (rejected by both roles).
+        "instantiate both_types<7>\n",
+        "instantiate both_types<i64, str>\n",
+        "instantiate split_arity<i64, str, bool>\n",
+        "instantiate both_dep<i64, [\"wrong\"]>\n",
+        // Valid pack requests (shortened, open `_`, and within bounds).
+        "instantiate bounded<i64>, bounded<i64, _>, bounded<i64, str>, bounded<i64, str, bool>\n",
+        "instantiate exact_two<_>, exact_two<i64, _>, exact_two<i64, str>\n",
+        "instantiate named_only<i64>\n",
+        // Invalid pack requests (overflow, underflow without hole, wrong kind, named pack).
+        "instantiate bounded<i64, str, bool, f64>\n",
+        "instantiate bounded<i64, 7>\n",
+        "instantiate exact_two<i64>\n",
+        "instantiate exact_two<i64, str, bool>\n",
+        "instantiate named_only<i64, str>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:17:24 type/generic.argument_kind GEN-14",
+            "m.hgl:18:13 type/generic.argument_count GEN-8",
+            "m.hgl:19:13 type/generic.argument_count GEN-8",
+            "m.hgl:20:27 type/type.mismatch EXPR-5",
+            "m.hgl:24:13 type/pack.cardinality GEN-10",
+            "m.hgl:25:26 type/generic.argument_kind GEN-14",
+            "m.hgl:26:13 type/pack.cardinality GEN-10",
+            "m.hgl:27:13 type/pack.cardinality GEN-10",
+            "m.hgl:28:13 type/generic.argument_count GEN-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-1: "Generic scope covers the whole declaration": the signature,
 /// the constraints, the body. An `each` constraint binds its name inside
 /// its braces.
@@ -1267,6 +1404,70 @@ operator guarded<const N: i64 = outer>(outer: i64) -> i64"#,
             "m.hgl:7:28 name/default.formal_argument UNIT-7",
             "m.hgl:8:29 name/default.formal_argument UNIT-7",
             "m.hgl:9:33 name/default.formal_argument UNIT-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-7: a field a parent declares is the struct's instance field too,
+/// so neither an ordinary nor a generic default reads it through an
+/// outer constant of the same name. A different outer constant remains
+/// readable.
+#[test]
+fn a_default_reads_no_inherited_field() {
+    let checked = module(concat!(
+        "const size: i64 = 2\n",
+        "const other: i64 = 3\n",
+        "abstract struct Base { size: i64 = 7 }\n",
+        "struct Ordinary : Base { copied: i64 = size }\n",
+        "struct Child<const N: i64 = size> : Base {}\n",
+        "struct Independent : Base { copied: i64 = other }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:40 name/default.formal_argument UNIT-7",
+            "m.hgl:6:29 name/default.formal_argument UNIT-7",
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings.iter().all(|finding| finding.message
+            == "a default cannot read `size`, an inherited field of the struct"),
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-7: the exclusion follows a chain of parents, including parents
+/// another file declares and this file imports under an alias or by name.
+#[test]
+fn a_default_reads_no_field_inherited_through_a_parent_chain() {
+    let checked = check(&[
+        (
+            "lib.hgl",
+            "module lib\nexport abstract struct Base { size: i64 = 7 }\n",
+        ),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "use lib as dep\n",
+                "use lib::{Base}\n",
+                "const size: i64 = 2\n",
+                "abstract struct Middle : dep::Base {}\n",
+                "struct Leaf : Middle { copied: i64 = size }\n",
+                "struct Direct : Base { copied: i64 = size }\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:38 name/default.formal_argument UNIT-7",
+            "m.hgl:7:38 name/default.formal_argument UNIT-7",
         ],
         "{}",
         checked.report

@@ -492,6 +492,9 @@ fn substitute(
                 _ => None,
             })
             .unwrap_or_else(|| ty.clone()),
+        // GEN-3: the strip applies where the condition is read, so the
+        // walk keeps the wrapper and substitutes inside it.
+        Type::StripNull(inner) => Type::StripNull(part(inner)),
         // GEN-17: a key can be supplied before the pack is known.
         Type::PackMember { pack, name, key } => {
             let key = constant(key);
@@ -714,7 +717,8 @@ pub(crate) fn weight(ty: &Type) -> usize {
         | Type::Atomic(inner)
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
-        | Type::Nullable(inner) => weight(inner),
+        | Type::Nullable(inner)
+        | Type::StripNull(inner) => weight(inner),
         Type::Dict { key, value } => weight(key) + weight(value),
         Type::RollingWindow { value, .. } => weight(value),
         Type::Result { value, error } => weight(value) + weight(error),
@@ -1713,7 +1717,8 @@ impl Structs<'_> {
             Type::Endpoint(inner)
             | Type::Delta(inner)
             | Type::Trace { cell: inner, .. }
-            | Type::Nullable(inner) => {
+            | Type::Nullable(inner)
+            | Type::StripNull(inner) => {
                 self.walk(inner, in_collection, may_be_empty, found, path, budget);
             }
             Type::Result { value, error } => {
@@ -2319,7 +2324,8 @@ fn grown(ty: &Type, in_group: &dyn Fn(Id) -> bool) -> Option<String> {
         | Type::Atomic(inner)
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
-        | Type::Nullable(inner) => grown(inner, in_group),
+        | Type::Nullable(inner)
+        | Type::StripNull(inner) => grown(inner, in_group),
         Type::Dict { key, value } => grown(key, in_group).or_else(|| grown(value, in_group)),
         Type::RollingWindow { value, .. } => grown(value, in_group),
         Type::Result { value, error } => grown(value, in_group).or_else(|| grown(error, in_group)),

@@ -80,6 +80,9 @@ pub struct Instance {
     slots: Option<Vec<Slot>>,
     /// Where an expression still needs a pack as a whole.
     pub pack_use: Option<Location>,
+    /// True when an `instantiate` declaration explicitly requested this
+    /// instance as a standalone root (GEN-8).
+    pub materialized: bool,
 }
 
 impl Instance {
@@ -227,6 +230,8 @@ struct Asked {
     functions: Vec<(usize, Callee)>,
     /// The anonymous target depth of each of those arguments.
     depths: Vec<(usize, usize)>,
+    /// True when this request comes directly from an `instantiate` declaration (GEN-8).
+    materialized: bool,
 }
 
 /// A completed request on the path to another instance.
@@ -906,6 +911,7 @@ impl Instances {
                         test_candidates: None,
                         functions: Vec::new(),
                         depths: Vec::new(),
+                        materialized: false,
                     });
                 }
             }
@@ -927,6 +933,25 @@ impl Instances {
             // scope (UNIT-13, UNIT-8).
             for value in module.constants.iter().flatten().chain(defaults) {
                 waiting.extend(instances.asked_in(program, &mut layouts, &value.value));
+            }
+            // GEN-8: `instantiate` requests concrete generic functions and
+            // operator candidates without calling or exporting them.
+            for request in &module.instantiation_requests {
+                if instances.instanced(program, request.target.0, request.target.1) {
+                    waiting.push_back(Asked {
+                        module: request.target.0,
+                        declaration: request.target.1,
+                        generics: request.generics.clone(),
+                        type_packs: request.type_packs.clone(),
+                        constants: Vec::new(),
+                        captures: Captures::default(),
+                        requirements: request.requirements.clone(),
+                        test_candidates: None,
+                        functions: Vec::new(),
+                        depths: Vec::new(),
+                        materialized: true,
+                    });
+                }
             }
         }
         // Each call asked from where the search starts is a root, and
@@ -952,10 +977,17 @@ impl Instances {
             ) else {
                 continue;
             };
-            let found = instances.declared(next.module, next.declaration);
-            if found.iter().any(|instance| instance.key == key) {
+            if let Some(existing) = instances
+                .declared
+                .get_mut(&(next.module, next.declaration))
+                .and_then(|found| found.iter_mut().find(|instance| instance.key == key))
+            {
+                if next.materialized {
+                    existing.materialized = true;
+                }
                 continue;
             }
+            let found = instances.declared(next.module, next.declaration);
             if exceeds_growth(
                 declaration,
                 &next.depths,
@@ -1057,6 +1089,7 @@ impl Instances {
                     body,
                     slots,
                     pack_use,
+                    materialized: next.materialized,
                 });
         }
         instances
@@ -1126,6 +1159,7 @@ impl Instances {
                     test_candidates: None,
                     functions: Vec::new(),
                     depths: Vec::new(),
+                    materialized: false,
                 })
             };
             let replay = core_function(program, "replay");
@@ -1199,6 +1233,7 @@ impl Instances {
                 test_candidates: callee.test_candidates(),
                 functions: functions_of(arguments),
                 depths,
+                materialized: false,
             });
         }
         // A taken default can introduce concrete calls and layouts that

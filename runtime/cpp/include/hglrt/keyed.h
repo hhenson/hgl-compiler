@@ -21,7 +21,8 @@
 //
 // A set's element and a dictionary's key are a type hgraph holds as a value
 // of its own (a scalar, an enum), and a dictionary's value is one whose form
-// this header converts: a scalar's (`TS<T>`), a set's or a dictionary's. The
+// this header converts: a scalar's (`TS<T>`), a nullable's
+// (`TS<Optional<T>>`, nullables.h), a set's or a dictionary's. The
 // order of a temporal set's or dictionary's members is hgraph's; the
 // `hglrt::set` and `hglrt::dict` they are read into promise none (CTRL-12).
 //
@@ -120,6 +121,36 @@ struct keyed_form<hgraph::TS<T>> {
 
     static hgraph::Value whole(const T& value) { return hgraph::Value{value}; }
     static hgraph::Value change(const T& value) { return hgraph::Value{value}; }
+};
+
+/// A nullable's form, `TS<Optional<T>>` (nullables.h), as a dictionary's
+/// entry: the value it holds, which holds nothing for a published null
+/// (TYPE-14, TYPE-15). Its delta is itself (`nullable_delta`, TYPE-16).
+template <class T>
+struct keyed_form<hgraph::TS<hgraph::Optional<T>>> {
+    using type = std::optional<T>;
+
+    template <class E>
+    static std::optional<T> read(const E& endpoint, std::source_location) {
+        return endpoint_read<hgraph::TS<hgraph::Optional<T>>>::delta(endpoint).value;
+    }
+
+    /// hgraph's optional value of it, a present payload or a held
+    /// nothing, as a nullable publishes whole (TIME-7, TYPE-15).
+    static hgraph::Value whole(const std::optional<T>& value) {
+        const auto* schema = keyed_detail::ts_meta<hgraph::TS<hgraph::Optional<T>>>();
+        hgraph::Value built{keyed_detail::binding_of(schema->value_schema)};
+        if (value.has_value()) {
+            const hgraph::MutableOptionalView optional = built.view().as_optional().begin_mutation();
+            optional.emplace(
+                hgraph::ValueView{optional.payload_binding(), static_cast<const void*>(&*value)});
+        }
+        return built;
+    }
+
+    static hgraph::Value change(const nullable_delta<T, delta_t<T>>& delta) {
+        return whole(delta.value);
+    }
 };
 
 /// A set's form, `TSS<K>` (TYPE-9: "sets to membership").
@@ -1196,7 +1227,13 @@ class Publisher<dict<K, V>> {
                 entries_.erase(key);
             }
             for (const auto& [key, change] : delta.updated) {
-                static_cast<void>(entries_[key](Cell<V>{change}));
+                // A nullable's delta (`nullable_delta`) holds the optional it
+                // published (TYPE-16), the entry's own cell.
+                if constexpr (hglrt::detail::is_optional<V>::value) {
+                    static_cast<void>(entries_[key](change.value));
+                } else {
+                    static_cast<void>(entries_[key](change));
+                }
             }
             return delta;
         }

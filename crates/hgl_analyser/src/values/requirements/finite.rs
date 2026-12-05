@@ -8,7 +8,7 @@ use super::{
 };
 use crate::declared::{same_type, substitute_within};
 use crate::syntax::{child, has_token, tokens, ungrouped};
-use crate::types::{Argument, Constant, GenericKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::Typer;
 use crate::values::candidates::combinations;
 use crate::values::fit::whole;
@@ -51,7 +51,7 @@ impl Typer<'_> {
                         .collect();
                     dependent.push((at, alternatives));
                 } else {
-                    domains.restrict(FiniteSlot::Parameter(at), choices);
+                    domains.restrict(FiniteSlot::Parameter(at), admitted_identities(choices));
                 }
                 continue;
             }
@@ -224,6 +224,54 @@ impl FiniteDomain {
             *bound = Some(choices);
         }
     }
+}
+
+/// Every instance identity a finite membership of constants admits.
+///
+/// A membership uses language equality (GEN-3, UNIT-13), so a written zero
+/// admits both signed zeros while they stay two constants (NUM-5,
+/// UNIT-13), and so two instances of a generic declaration (GEN-13). The
+/// body is checked under each (GEN-7): `positive<1.0 / M>` holds for
+/// `M = 0.0` and fails for `M = -0.0`.
+fn admitted_identities(choices: Vec<Argument>) -> Vec<Argument> {
+    let mut admitted = choices;
+    let mut opposite = Vec::new();
+    for choice in &admitted {
+        let Argument::Constant(constant) = choice else {
+            continue;
+        };
+        let Some(other) = other_signed_zero(constant) else {
+            continue;
+        };
+        let known = admitted.iter().chain(&opposite).any(|known| {
+            matches!((known, &other), (Argument::Constant(known), Argument::Constant(other))
+                if known.value.same(&other.value) == Some(true))
+        });
+        if !known {
+            opposite.push(other);
+        }
+    }
+    admitted.extend(opposite);
+    admitted
+}
+
+/// The other signed-zero identity of a written `f64` zero, if it is one.
+fn other_signed_zero(constant: &Constant) -> Option<Argument> {
+    let ConstantValue::Float(value) = &constant.value else {
+        return None;
+    };
+    if *value != 0.0 {
+        return None;
+    }
+    let (text, value) = if value.is_sign_negative() {
+        ("0.0", 0.0)
+    } else {
+        ("-0.0", -0.0)
+    };
+    Some(Argument::Constant(Constant {
+        text: text.to_string(),
+        value: ConstantValue::Float(value),
+    }))
 }
 
 /// A written membership uses language equality for constant values (GEN-3,

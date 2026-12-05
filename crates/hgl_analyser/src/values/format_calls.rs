@@ -358,7 +358,29 @@ impl Typer<'_> {
             {
                 let at = arguments[index].value.at;
                 let past_requiring = self.past_requiring;
+                // GEN-16: the conversion is a call, and begins the whole
+                // test of the requirements its candidates' `requires`
+                // state, so a cycle found under them reports
+                // `requires.cycle` here.
+                let test_root = self.test_root.replace(at);
+                // GEN-10, GEN-16: the whole test begins with nothing
+                // kept of an earlier one, and ends with the flip check
+                // of the repeats it met.
+                let began = test_root.is_none();
+                if began && !self.speculating {
+                    self.flip_records.clear();
+                    self.spec_root = None;
+                }
+                let cycles_before = self.cycles;
                 let conversion = self.text_conversion(text_type, at);
+                self.test_root = test_root;
+                // GEN-10, GEN-16: a repeat met on the way that flips a
+                // requirement tested on the way is the rejection of the
+                // whole test, reported at the conversion before its own
+                // verdict.
+                if began {
+                    self.flip_check(at);
+                }
                 // GEN-13: where which conversion applies is not told for a
                 // requirement tested past the bound, the bound is reported,
                 // and not that no candidate exists (#711). One no candidate
@@ -366,7 +388,10 @@ impl Typer<'_> {
                 let past_bound = matches!(conversion, Err(Unconverted::Untold))
                     && self.report_past_requiring(past_requiring, at);
                 conversions[index] = conversion.ok();
-                if conversions[index].is_none() && !past_bound {
+                // GEN-16: a cycle found under the conversion's test is
+                // its rejection, already reported here (`requires.cycle`):
+                // no candidate is said to be missing.
+                if conversions[index].is_none() && !past_bound && self.cycles == cycles_before {
                     self.diagnostics.emit(error(
                         Category::Operator,
                         codes::OPERATOR_NO_CANDIDATE,

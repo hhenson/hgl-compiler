@@ -21,12 +21,20 @@ mod debug_tests;
 mod executable;
 #[path = "cpp/formatting.rs"]
 mod formatting;
+#[path = "cpp/nullable_default.rs"]
+mod nullable_default;
+#[path = "cpp/nullable_dict.rs"]
+mod nullable_dict;
+#[path = "cpp/nullable_equality.rs"]
+mod nullable_equality;
 #[path = "cpp/result_only.rs"]
 mod result_only;
 #[path = "cpp/string_append.rs"]
 mod string_append;
 #[path = "cpp/type_values.rs"]
 mod type_values;
+#[path = "cpp/var_places.rs"]
+mod var_places;
 
 use std::fs;
 use std::path::Path;
@@ -578,6 +586,145 @@ fn the_whole_route_runs_on_the_sdk() {
         fs::metadata(&executable).unwrap().modified().unwrap(),
         built,
         "nothing changed, and nothing is linked again"
+    );
+}
+
+/// EXPR-7: `values[index]`, a child of a fixed list selected by a live
+/// index, on the SDK: the child follows the index as it ticks, and the
+/// eval's result is `[4, 12]`, as the issue's case has it.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_child_of_a_fixed_list_follows_a_live_index_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("live_index");
+    let file = write(
+        &root,
+        "src/list_dynamic_graph.hgl",
+        concat!(
+            "module audit.list_dynamic_graph\n",
+            "fn item(values: list<i64, 2>, index: i64) -> i64 => values[index]\n",
+            "test observed { assert eval item(values: [[4, 8], [5, 12]], index: [0, 1]) == [4, 12] }\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.list_dynamic_graph::observed\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 1 passed, 0 failed, 0 not run\n"
+    );
+}
+
+/// TYPE-11 and FN-12: a value candidate of a graph-level operator takes
+/// a window's connection as the `list<V>` it holds, and the call is
+/// lifted over the window (#997). The written and the inferred generic
+/// call publish alike; nothing is published before the window is
+/// `all_valid` (its minimum), and an arrival past its maximum evicts
+/// the oldest held value: `[_,5,5,9]`, as the issue's case has it.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_rolling_window_payload_reaches_an_operator_value_candidate_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("window_payload");
+    let file = write(
+        &root,
+        "src/audit/window.hgl",
+        concat!(
+            "module audit.window\n",
+            "operator most_recent<T>(w:list<T>) -> T\n",
+            "impl const fn most_recent(w:list<i64>) -> i64 => w[0]\n",
+            "fn written(w:rolling_window<i64,3,2>) -> i64 => most_recent<i64>(w)\n",
+            "fn inferred(w:rolling_window<i64,3,2>) -> i64 => most_recent(w)\n",
+            "fn ticks(x:i64) -> rolling_window<i64,3,2> { when { return x } }\n",
+            "fn via_call(x:i64) -> i64 => written(ticks(x))\n",
+            "test read_written { assert eval written([5,9,11,13]) == [_,5,5,9] }\n",
+            "test read_inferred { assert eval inferred([5,9,11,13]) == [_,5,5,9] }\n",
+            "test read_via_call { assert eval via_call([5,9,11,13]) == [_,5,5,9] }\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.window::read_written\n\
+         passed   executable  audit.window::read_inferred\n\
+         passed   executable  audit.window::read_via_call\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 3 passed, 0 failed, 0 not run\n"
+    );
+}
+
+/// GEN-2, GEN-3 and GEN-7: equality inference supplies the returned value,
+/// takes precedence over a fallback default, and checks the generic body.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn positive_generic_equalities_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("positive_generic_equalities");
+    let file = write(
+        &root,
+        "equality.hgl",
+        concat!(
+            "module demo.equality\n",
+            "const fn pinned<const N: i64 = 4>() -> i64 requires N == 3 => N\n",
+            "const fn fixed<T>() -> T requires T == i64 => 7\n",
+            "const fn linked<const N: i64, const M: i64 = 3>() -> i64 requires N == M => N\n",
+            "const fn sized<const N: i64 = 2>(items: list<i64, N>) -> i64 requires N == 3 => N\n",
+            "const fn dependent<const N: i64, const M: i64 = N>() -> i64 requires N == 3 => M\n",
+            "const fn sized_dependent<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M\n",
+            "const fn chained<const N: i64 = 2, const K: i64, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == K && K == 3 => M\n",
+            "const fn pair<const N: i64 = 2, const M: i64 = N>(a: list<i64, N>, b: list<i64, M>) -> i64 requires N == 3 => M\n",
+            "test inferred { assert pinned() == 3 }\n",
+            "test linked { assert linked() == 3 }\n",
+            "test sized { assert sized([1, 2, 3]) == 3 }\n",
+            "test dependent { assert dependent() == 3 }\n",
+            "test sized_dependent { assert sized_dependent([1, 2, 3]) == 3 }\n",
+            "test chained { assert chained([1, 2, 3]) == 3 }\n",
+            "test pair { assert pair([1, 2, 3], [1, 2, 3]) == 3 }\n",
+            "test bound {\n",
+            "    let inferred = fixed()\n",
+            "    assert type(inferred) == type(0)\n",
+            "    assert inferred == 7\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.contains("passed   executable  demo.equality::inferred")
+            && stdout.contains("passed   executable  demo.equality::bound")
+            && stdout.contains("passed   executable  demo.equality::linked")
+            && stdout.contains("passed   executable  demo.equality::sized")
+            && stdout.contains("passed   executable  demo.equality::dependent")
+            && stdout.contains("passed   executable  demo.equality::sized_dependent")
+            && stdout.contains("passed   executable  demo.equality::chained")
+            && stdout.contains("passed   executable  demo.equality::pair"),
+        "{stdout}"
     );
 }
 
@@ -3866,6 +4013,42 @@ fn an_insufficient_reflected_membership_rejects_at_the_declaration() {
     );
 }
 
+/// GEN-16 and ERR-15: a requirement's result arrow is taken as written,
+/// so a call whose requirement a candidate meets only by an implicit
+/// result or nullable read rejects at the call (`requires.unmet`),
+/// instead of emitting an instance with no read (hgl_spec#306).
+#[test]
+fn a_requirement_s_result_arrow_is_taken_as_written() {
+    let root = scratch("requirement-result-arrow");
+    let file = write(
+        &root,
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "operator parse<R, T>(value: T) -> R\n",
+            "impl const fn parse(value: str) -> result<i64, error> => convert<i64>(value)\n",
+            "operator find<R, T>(value: T) -> R\n",
+            "impl const fn find(value: str) -> i64? => null\n",
+            "const fn via_parse<T>(x: T) -> i64 requires parse(T) -> i64 => parse<i64>(x)\n",
+            "const fn via_find<T>(x: T) -> i64 requires find(T) -> i64 => find<i64>(x)\n",
+            "const fn calls() {\n",
+            "    let a = via_parse(\"7\")\n",
+            "    let b = via_find(\"x\")\n",
+            "}\n",
+        ),
+    );
+    let checked = hgl_in(&["check", &file], &[], &[]);
+    let stderr = text(&checked.stderr);
+    assert_eq!(checked.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.matches("error[constraint/requires.unmet]").count() == 2
+            && stderr.contains("the `requires` of `via_parse` does not hold for this call")
+            && stderr.contains("the `requires` of `via_find` does not hold for this call")
+            && stderr.matches("error[").count() == 2,
+        "{stderr}"
+    );
+}
+
 /// FN-19 and GEN-17: a computed spread emits its selected entries.
 /// A function inside an entry can capture its iteration key (FN-14).
 #[test]
@@ -4436,7 +4619,7 @@ fn nullable_graph_branches_run_on_the_sdk() {
 
 /// CTRL-6: "An unmatched selector uses default or fails." A `switch`
 /// over a connection with no `default` fails in the cycle its selector
-/// has a value no case has, with no code, and says the value.
+/// has a value no case has, with `switch.unmatched`, and says the value.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn an_unmatched_connection_selector_fails_the_run() {
@@ -5524,6 +5707,164 @@ fn an_unmatched_switch_fails() {
         stdout.contains("passed   executable  demo.unmatched::matched_one")
             && stdout.contains("FAILED   executable  demo.unmatched::unmatched_two")
             && stdout.contains("no case of the `switch` has the selector's value"),
+        "{stdout}"
+    );
+}
+
+/// CTRL-6: "An unmatched selector uses `default`, and with none fails
+/// with the code `switch.unmatched`, in composition as in a value
+/// function or a hook." The five tests are #983's: a match that passes
+/// and, in each phase, a miss that fails with the code: a `const fn`'s
+/// value, a hook, and composition decided at wiring time and live.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn switch_unmatched_is_reported_in_every_phase() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("switch-unmatched");
+    let file = write(
+        &root,
+        "audit.unmatched.hgl",
+        concat!(
+            "module audit.unmatched\n",
+            "\n",
+            "const fn value_pick(choice: i64) -> i64 {\n",
+            "    var selected = 0\n",
+            "    switch choice {\n",
+            "        case 1: selected = 10\n",
+            "    }\n",
+            "    return selected\n",
+            "}\n",
+            "fn wire_pick(const choice: i64) -> i64 {\n",
+            "    var selected = 0\n",
+            "    switch choice {\n",
+            "        case 1: selected = 10\n",
+            "    }\n",
+            "    return selected\n",
+            "}\n",
+            "fn live_pick(choice: i64) -> i64 {\n",
+            "    var selected = choice\n",
+            "    switch choice {\n",
+            "        case 1: selected = choice + 10\n",
+            "    }\n",
+            "    return selected\n",
+            "}\n",
+            "fn hook_pick(choice: i64) -> i64 {\n",
+            "    when {\n",
+            "        var selected = 0\n",
+            "        switch choice {\n",
+            "            case 1: selected = 10\n",
+            "        }\n",
+            "        return selected\n",
+            "    }\n",
+            "}\n",
+            "test value_match { assert value_pick(1) == 10 }\n",
+            "test value_miss { assert raises(\"switch.unmatched\") { value_pick(2) } }\n",
+            "test hook_miss { assert raises(\"switch.unmatched\") { eval hook_pick([2]) } }\n",
+            "test wire_miss { assert raises(\"switch.unmatched\") { eval wire_pick(2) } }\n",
+            "test live_miss { assert raises(\"switch.unmatched\") { eval live_pick([2]) } }\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    for phase in [
+        "value_match",
+        "value_miss",
+        "hook_miss",
+        "wire_miss",
+        "live_miss",
+    ] {
+        assert!(
+            stdout.contains(&format!("passed   executable  audit.unmatched::{phase}")),
+            "{stdout}"
+        );
+    }
+    assert!(
+        stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// TYPE-7: a dynamic enum construction, `Side(written)` with a number
+/// known only when it is evaluated, is the member that number is, and
+/// fails with the catalogue's `enum.no_member` where it is no member's.
+/// The two probes are #961's: the failing number and the zero control.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn an_invalid_dynamic_enum_construction_reports_enum_no_member() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("enum-no-member");
+    let failing = write(
+        &root,
+        "audit.enum_dynamic.hgl",
+        concat!(
+            "module audit.enum_dynamic\n",
+            "enum Side { buy, sell }\n",
+            "const fn select(written: i64) -> Side => Side(written)\n",
+            "test native_case { assert select(100) == Side.buy }\n",
+        ),
+    );
+    let control = write(
+        &root,
+        "audit.enum_construction_control.hgl",
+        concat!(
+            "module audit.enum_construction_control\n",
+            "enum Side { buy, sell }\n",
+            "const fn select(written: i64) -> Side => Side(written)\n",
+            "test native_case { assert select(0) == Side.buy }\n",
+        ),
+    );
+    let output = hgl_in(&["test", &failing, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    let rows: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        rows[0], "FAILED   executable  audit.enum_dynamic::native_case",
+        "{stdout}"
+    );
+    assert!(
+        rows[1].starts_with(&format!("    {failing}:4:"))
+            && rows[1].contains("enum.no_member: no member of the enum is numbered 100"),
+        "{stdout}"
+    );
+    assert_eq!(
+        &rows[2..],
+        [
+            "rejection cases: 0 passed, 0 failed",
+            "executable cases: 0 passed, 1 failed, 0 not run"
+        ],
+        "{stdout}"
+    );
+
+    let output = hgl_in(&["test", &control, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        concat!(
+            "passed   executable  audit.enum_construction_control::native_case\n",
+            "rejection cases: 0 passed, 0 failed\n",
+            "executable cases: 1 passed, 0 failed, 0 not run\n",
+        ),
         "{stdout}"
     );
 }
@@ -7245,6 +7586,75 @@ fn generic_bracket_bases_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// TYPE-16: `delta<atomic<W?>>` with composite W (list, struct, tuple)
+/// builds and executes in C++, keeping a published null distinct from
+/// no change in a struct's field and a tuple's position.
+#[test]
+fn atomic_nullable_composite_deltas_run_on_cpp() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("atomic-nullable-composite-deltas");
+    write(
+        &root,
+        "src/demo.atomic-deltas.hgl",
+        concat!(
+            "module demo.atomic_deltas\n",
+            "struct Quote { bid: i64 }\n",
+            "struct Page {\n",
+            "    lines: atomic<list<i64>?>\n",
+            "    quote: atomic<Quote?>\n",
+            "    title: str\n",
+            "}\n",
+            "const fn own_null() -> delta<atomic<list<i64>?>> => delta<atomic<list<i64>?>>()\n",
+            "const fn own_value() -> delta<atomic<list<i64>?>> => delta<atomic<list<i64>?>>(value: [1, 2])\n",
+            "const fn own_bare() -> delta<atomic<list<i64>?>> => [1, 2]\n",
+            "const fn page_unchanged() -> delta<Page> => delta<Page>()\n",
+            "const fn page_null() -> delta<Page> => delta<Page>(lines: delta<atomic<list<i64>?>>())\n",
+            "const fn page_bare() -> delta<Page> => delta<Page>(lines: [1, 2], quote: Quote(bid: 7))\n",
+            "const fn tup_unchanged() -> delta<tuple<atomic<list<i64>?>, str>> => (null, null)\n",
+            "const fn tup_null() -> delta<tuple<atomic<list<i64>?>, str>> => (delta<atomic<list<i64>?>>(), null)\n",
+            "const fn tup_bare() -> delta<tuple<atomic<list<i64>?>, str>> => ([3, 4], \"ok\")\n",
+            "test atomic_nullable_deltas {\n",
+            "    assert own_null().value == null\n",
+            "    assert own_value().value == [1, 2]\n",
+            "    assert own_bare() == own_value()\n",
+            "    assert own_null() != own_value()\n",
+            "    assert delta<atomic<list<i64>?>>(value: null) == own_null()\n",
+            "    assert page_unchanged().lines == null\n",
+            "    assert page_null().lines != null\n",
+            "    assert page_null().lines == own_null()\n",
+            "    assert page_unchanged().lines != own_null()\n",
+            "    let p_null_lines = page_null().lines\n",
+            "    assert p_null_lines != null && p_null_lines.value == null\n",
+            "    let p_bare = page_bare()\n",
+            "    assert p_bare.lines == own_value()\n",
+            "    assert p_bare.quote == delta<atomic<Quote?>>(value: Quote(bid: 7))\n",
+            "    assert tup_unchanged()[0] == null\n",
+            "    assert tup_null()[0] != null\n",
+            "    assert tup_null()[0] == own_null()\n",
+            "    assert tup_bare()[0] == delta<atomic<list<i64>?>>(value: [3, 4])\n",
+            "    assert tup_bare()[1] == \"ok\"\n",
+            "    let pair_d: delta<atomic<tuple<i64, str>?>> = delta<atomic<tuple<i64, str>?>>(value: (5, \"hi\"))\n",
+            "    assert pair_d.value == (5, \"hi\")\n",
+            "    assert delta<atomic<tuple<i64, str>?>>().value == null\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &argument(&root), "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

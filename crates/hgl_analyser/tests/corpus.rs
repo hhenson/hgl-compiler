@@ -60,11 +60,18 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[(
 )];
 
 /// Named specification examples that still need pending syntax or analysis.
-const PENDING_MODULES: &[(&str, &str, &str)] = &[(
-    "hgl_core/spec/diagnostics.md",
-    "examples.diagnostics",
-    "DBG-1 to DBG-6 (#434, #435)",
-)];
+const PENDING_MODULES: &[(&str, &str, &str)] = &[
+    (
+        "hgl_core/spec/diagnostics.md",
+        "examples.diagnostics",
+        "DBG-1 to DBG-6 (#434, #435)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.abstract_category",
+        "GEN-3: `abstract struct` category in requires (#1071)",
+    ),
+];
 
 /// The rejection cases of core the compiler does not yet reject, each as
 /// `(file, declaration)`, the file under `tests/conformance/`: the

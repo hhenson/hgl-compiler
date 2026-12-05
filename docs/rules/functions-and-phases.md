@@ -79,7 +79,9 @@ transpiler: partial
 - Wires a helper's temporal inputs and binds ordinary arguments and omitted defaults as
   configuration. Includes the value-function eval path.
 - Ordinary positional packs, statement defaults and constant set or dictionary inputs work on supported schemas.
-- Left: C++ declines a lifted call that omits a nullable parameter when the default calls a value function returning a result or a nullable value (#1003).
+- An omitted `T?` whose default may fail, a result read as its `T?` or an ordinary
+  nullable-returning value function, is evaluated where the graph is built and held as the
+  `std::optional` it gives (EXPR-14, ERR-6).
 
 ## FN-7
 
@@ -123,10 +125,10 @@ transpiler: partial
 analyser: partial
 
 - An `inject` in a `const fn`, a value candidate, the contract of a native value function, or an anonymous function written in a node is rejected (`node.in_value_function`); a value function is given a capability by a parameter of its type (TIME-8)
+- An `inject` in an anonymous function written in composition — a graph, however deep the callback nests, or the call an eval takes (TST-5) — given where a `const fn` is expected, is rejected too (`node.in_value_function`): the function type gives the callback its kind (FN-17), and a value function injects none
 - An application injects `global_state`, for the statements before its run statement (UNIT-14), and `run_config` (RUN-6), and no other
 - A graph injects it alone too, and a call on it there is given no connection (`connection.as_constant`). An instance checks arguments whose categories were unsettled at the declaration (GEN-7).
 - `scheduled()` in a value function or a graph, which has no schedule of its own (TIME-9), is `scheduled.outside_node`; so is one in an anonymous function written there, and `scheduled<T>()`
-- Left: A graph-supplied anonymous callback taking its phase from a `const fn` parameter can inject a capability. FN-9 forbids injection in this value body (#1004, FN-17).
 
 transpiler: partial
 
@@ -154,20 +156,20 @@ transpiler: partial
 
 - Uses default or null when a lifted input is invalid and gates required inputs. Wires
   an omitted optional input with no publication.
-- Left: A growing list used for constant wiring (#818) and an omitted nullable parameter with a fallible default (#1003) remain unsupported.
+- Left: A growing list used for constant wiring (#818) remains unsupported.
 
 ## FN-12
 
 analyser: partial
 
-- A window's connection is given to a value function's parameter in composition as the `list<V>` it holds, which binds its generic parameters: the `T` of `list<T>` is V, and a bare `T` is `list<V>` (TYPE-11, FN-1); a `list<V>?` takes it too, "whatever its default or null contract" (FN-11)
-- Left: A lifted helper taking an ordinary struct rejects its atomic input (#962). A list parameter of an operator candidate can reject a rolling-window input that an ordinary value function accepts (#997).
+- A window's connection is given to a value function's parameter in composition as the `list<V>` it holds, which binds its generic parameters: the `T` of `list<T>` is V, and a bare `T` is `list<V>` (TYPE-11, FN-1); a `list<V>?` takes it too, "whatever its default or null contract" (FN-11). An operator's value candidate takes the window as its `list<V>` in the same way, and the candidate is lifted over it; a temporal candidate's `list<T>` takes no window, and a window whose V is not the list's element admits no candidate (#997)
+- Left: A lifted helper taking an ordinary struct rejects its atomic input (#962).
 
 transpiler: partial
 
 - Lifts whole list, dictionary, struct, tuple and window reads using the input's
   eligibility for a whole read.
-- A partially valid tuple waits for the missing position even with a declared default. Nested fixed lists can be supplied whole. The omitted nullable default case is tracked under FN-6 (#1003).
+- A partially valid tuple waits for the missing position even with a declared default. Nested fixed lists can be supplied whole.
 
 ## FN-13
 
@@ -206,7 +208,9 @@ transpiler: partial
 
 - Passes `var` places by mutable reference and holds ordinary arguments independently of
   changes a call makes. Holds indexes before resolving a place at the call.
-- Left: C++ declines a call that assigns a place inside an expression (#774), a dictionary-entry argument or an abstract mutable field (#943), and calls that give one place to two `var` parameters or give a boolean list element to one (#1005).
+- Stages shared-root `var` arguments and unsized `list<bool>` elements through mutable
+  local copies, writing each place back in parameter order on normal return and failure.
+- Left: C++ declines a call that assigns a place inside an expression (#774), and a dictionary-entry argument or an abstract mutable field (#943).
 
 ## FN-16
 
@@ -239,7 +243,7 @@ transpiler: partial
 
 parser: done
 
-- Function types in parameter positions parse fixed inputs and the pack syntax, a result type and the optional `const fn` phase. Explicit generic function references are read as arguments.
+- Function types in parameter positions parse fixed inputs and the pack syntax, a result type and the optional `const fn` phase. Explicit generic function references are read as arguments, including a braced configuration entry (EXPR-10).
 
 analyser: partial
 

@@ -1925,6 +1925,31 @@ fn an_empty_operator_configuration_is_rejected() {
     );
 }
 
+#[test]
+fn a_configuration_entry_takes_an_explicit_generic_function_reference() {
+    // FN-17 admits a generic function reference as a function argument,
+    // and EXPR-10 gives a braced entry the same binding as a named one.
+    assert_eq!(
+        statements("route{action: same<i64>}(13)"),
+        "ExprStmt[CallExpr[NameExpr[\"route\"] OperatorConfig[\"{\" \
+         ConfigArg[\"action\" \":\" FunctionReference[\"same\" GenericArgs[\"<\" ScalarType[\"i64\"] \">\"]]] \
+         \"}\"] ArgList[\"(\" Arg[Literal[\"13\"]] \")\"]]]"
+    );
+    // The same reference as a named argument of the call's parentheses.
+    assert_eq!(
+        statements("route(13, action: same<i64>)"),
+        "ExprStmt[CallExpr[NameExpr[\"route\"] ArgList[\"(\" Arg[Literal[\"13\"]] \",\" \
+         Arg[\"action\" \":\" FunctionReference[\"same\" GenericArgs[\"<\" ScalarType[\"i64\"] \">\"]]] \")\"]]]"
+    );
+    // A call after the generic arguments is still a constructor.
+    assert_eq!(
+        statements("route{action: same<i64>(13)}(7)"),
+        "ExprStmt[CallExpr[NameExpr[\"route\"] OperatorConfig[\"{\" ConfigArg[\"action\" \":\" \
+         TypedConstructor[\"same\" GenericArgs[\"<\" ScalarType[\"i64\"] \">\"] \
+         ArgList[\"(\" Arg[Literal[\"13\"]] \")\"]]] \"}\"] ArgList[\"(\" Arg[Literal[\"7\"]] \")\"]]]"
+    );
+}
+
 // ---- FN-8 ----
 
 #[test]

@@ -78,6 +78,12 @@ impl Program {
                 "value".to_string(),
                 nullable(property_delta(payload)),
             )]),
+            // TYPE-16: "`atomic<W?>`, W an ordinary value type: a type of
+            // its own, an optional, with the property `value`, a `W?`: the
+            // whole value published, null for a published null".
+            Type::Atomic(inner) if matches!(&**inner, Type::Nullable(_)) => {
+                Some(vec![("value".to_string(), (**inner).clone())])
+            }
             Type::Named {
                 module,
                 declaration,

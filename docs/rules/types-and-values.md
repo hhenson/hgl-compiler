@@ -118,7 +118,7 @@ analyser: done
 - A construction from a constant that names a member is read as that member: a `switch` label, a `const` argument and a generic value argument take it as they take `Side.buy`
 - Core's `convert` candidates select explicit conversions to a member's name or number and from its number (OPS-4, OPS-7).
 
-transpiler: partial
+transpiler: done
 
 - Emits enum members and constructs members from names or numbers. Supplies enum
   payload, constant and trace forms.
@@ -126,8 +126,8 @@ transpiler: partial
 - Writes scalar and nullable ports for empty enums. In a lifted conversion
   a number gives an Err in a checked result, raises `convert.invalid` with
   `invalid: .fail`, or gives null in a nullable result (OPS-7, proposed).
-- Left: A dynamic enum constructor fails on an unknown number, but its
-  runtime error lacks `enum.no_member` (#961).
+- A dynamic constructor whose number or name is no member's fails with
+  `enum.no_member`.
 
 ## TYPE-8
 
@@ -145,7 +145,7 @@ analyser: partial
 
 - An atomic payload is an ordinary value type
 - A node publishes a V to a result of `atomic<V>`
-- `atomic<S>` of a non-composite S is S, where the type is written and where a generic parameter is replaced, and an `atomic<T>` given a value of such a type says what `T` is
+- `atomic<S>` of a non-composite S is S, where the type is written and where a generic parameter is replaced, and an `atomic<T>` given a value of such a type says what `T` is; a nullable is composite where its V is (`atomic<i64?>` normalizes to `i64?`, and `atomic<list<i64>?>` is kept)
 - A graph instance fills inferred types inside a retained `atomic<V>` wrapper and normalizes a field from its settled payload (GEN-7, EXPR-7).
 - A field of an `atomic<S>` struct is an atomic of the field's type
 - In a hook an atomic input's payload is its V
@@ -210,7 +210,7 @@ analyser: partial
 - Size kind and bounds (`rolling_window.size_kind`, `rolling_window.size_bounds`) of sizes read by the one reader (`constant`): literals, generic value parameters, constants of a module and constant expressions of those, a duration and an `i64` multiplied in either order among them; a size of a type other than `i64` or `duration` is of the wrong kind; an omitted minimum is the maximum in identity. A graph local annotation's size read as a live connection has its resolved type's kind, so a runtime `i64` minimum under a duration maximum is rejected (`rolling_window.size_kind`; `values::sizes`), as is a live connection of neither kind, such as a `str` maximum or minimum. Constant size expressions whose operator pairing has no candidate (`duration // i64`, OPS-1) are diagnosed at the declaration (`operator.no_candidate`).
 - `all_valid` takes a window (TIME-9), and a window's value read in a hook, of an input, of `out` or of a child of either, and given to a value function in composition, is a `list<V>` (FN-12, END-9); that list indexed is no child (TIME-9)
 - Read where the place takes a `result<list<V>, error>`, returned, bound or given, it is of that result (`CheckedWindow`, or `CheckedChild` where it is a child known when the program runs), as ERR-14 has it
-- Its delta is the V that arrived (TYPE-16), and of a nullable V the nullable's own delta, `delta<V>`, which its result takes as well (TIME-7). A duration window's delta takes a result or nullable place and rejects a plain place (`payload.unguarded`); a tick-count window's delta can also take a plain place.
+- Its delta is the V that arrived (TYPE-16), and of a nullable V `delta<atomic<V>>` (`delta<V>` for a scalar V by TYPE-9, and the atomic's optional delta for a composite V), which its result takes as well (TIME-7). A duration window's delta takes a result or nullable place and rejects a plain place (`payload.unguarded`); a tick-count window's delta can also take a plain place.
 - Core's `removed_value` is read where its place takes a `result<V, error>` (ERR-14); a read whose place is not a `result` is `payload.unguarded` for every window
 - A window's result takes a V and nothing else (TIME-7); its trace's cells are V (TST-5), a generic target's once its arguments are known
 - A size a generic value parameter gives is held to the same kind and bounds where the parameter is given, as TYPE-10's is (`values::sizes`): `Ticks<0>` for a `rolling_window<f64, N>` is `rolling_window.size_bounds`, and `Kinded<"x">` `rolling_window.size_kind`
@@ -301,6 +301,9 @@ transpiler: partial
   connections. A supported bundle's absent optional field reads as null.
 - A graph's comparison of a nullable scalar connection with null publishes a
   Boolean on each input publication, including a published null.
+- A graph's comparison of two connections of one nullable type publishes a
+  Boolean on each publication of either, two nullables compared whole, as a
+  lifted `eq_<T>` does.
 - Left: Nullable aggregate connections are declined (#965). Unsupported optional
   field forms follow TYPE-9.
 
@@ -308,14 +311,14 @@ transpiler: partial
 
 analyser: partial
 
-- `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of an atomic or a window (of a window of a nullable V, `delta<V>`), a tuple of each position's delta under a `?`, and a type of its own for a nullable, a list, a set, a dictionary and a struct
+- `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), a tuple of each position's delta under a `?`, and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary and a struct
 - Proposed: a `Type`, or a tuple, collection, nullable or struct that stores one, has no delta (`delta.unsupported_shape`, TYPE-18). Original delta operands are retained until fields resolve, including applications that atomic, result or window normalization erases. Generic function and struct instances project those operands through the existing bounded GEN-7 traversal and reject forbidden substituted payloads. Ordinary struct layouts omit their auxiliary delta layout.
 - A `signal` has none (`delta.unsupported_shape`); a `ref` parameter's `delta_value` is not read (`ref.read`, FN-16)
-- Each delta that is a type of its own has its properties: a set's `added` and `removed`, a list's `updated`, `removed` and `size_modified`, a dictionary's `updated` and `removed`, a nullable's `value`, a struct's one for each field; none is assigned (`binding.immutable`)
+- Each delta that is a type of its own has its properties: a set's `added` and `removed`, a list's `updated`, `removed` and `size_modified`, a dictionary's `updated` and `removed`, a nullable's `value` (`delta<V>?`), an `atomic<W?>`'s `value` (`W?`), a struct's one for each field; none is assigned (`binding.immutable`)
 - It is constructed by them, by name, each a value of the property's type; a name that is none and one given twice are rejected (`delta.argument_name`, `delta.duplicate_argument`)
 - A generic graph instance fills inferred types inside a retained `delta<T>` wrapper, derives a property's type from its settled base and fits a constructor's property value (GEN-7, EXPR-5, EXPR-7).
-- A delta that is another type the language has, a scalar's, a tuple's or a window's, has no constructor: each property its constructor names, or the constructor where it names none, is `delta.argument_name`
-- A `delta<V>` is a value where a `delta<V?>` is expected, and null is not
+- A delta that is another type the language has, a scalar's, a tuple's, a non-nullable atomic's or a non-nullable window's, has no constructor: each property its constructor names, or the constructor where it names none, is `delta.argument_name`
+- A `delta<V>` is a value where a `delta<V?>` is expected, and W where a `delta<atomic<W?>>` is expected, and null is neither (naming `delta<V?>()` or `delta<atomic<W?>>()` in the note)
 - A set's, a dictionary's or a list's delta that names one constant entry both as added or updated and as removed is `delta.overlap`, constants read by the one reader (`constant`) as values of the key's type: `-1`, an enum's member however written, `60s` and `1m`, an integer literal as an `f64` key. Two are compared by the language's `==` (`ConstantValue::equals`), as TYPE-16 has it, "and not by their sameness as constants (UNIT-13)": `0.0` and `-0.0` are one key, and two NaNs two
 - A constant position of a list's delta that is negative or past a fixed list's bounds is `delta.index_bounds`; a negative `size_modified` is a count to reduce by
 - A tuple's delta is written as a tuple of nullable entries. Even an empty
@@ -323,9 +326,11 @@ analyser: partial
 
 transpiler: partial
 
-- Writes scalar, nullable, whole atomic, tuple, list, set, dictionary and struct deltas
+- Writes scalar, nullable, atomic-nullable (`delta<atomic<W?>>`), whole atomic, tuple, list, set, dictionary and struct deltas
   with the supported properties and temporal adapters.
-- Left: Trace and publication support depend on TYPE-9. A compound window's delta
+- Left: List and dictionary deltas of atomic members (#1137) and generic struct
+  applications that substitute a nullable into an `atomic<T>` field are declined.
+  Trace and publication support depend on TYPE-9. A compound window's delta
   is limited by its declined window representation (#964, END-9).
 
 ## TYPE-17

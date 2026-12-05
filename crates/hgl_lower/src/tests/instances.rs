@@ -287,3 +287,223 @@ const fn unused(x: Frame<i64>) -> i64 => 3
         hgl_analyser::ConstantValue::InstanceTypeQuery { .. }
     ));
 }
+
+/// GEN-8: `instantiate` materializes concrete generic functions and matching
+/// operator candidates in lowering without requiring a call, while keeping
+/// open `_` slots uninstantiated and respecting `requires` and test scoping.
+#[test]
+fn instantiate_materializes_concrete_functions_and_operator_candidates() {
+    let program = program(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "operator choose<T>(value: T) -> i64\n",
+            "impl const fn choose<T>(value: T) -> i64 requires T in {i64, f64} => 7\n",
+            "impl const fn choose<U>(value: list<U>) -> i64 => 9\n",
+            "operator pair<T, U>(first: T, second: U) -> i64\n",
+            "impl const fn pair<T, U>(first: T, second: U) -> i64 => 1\n",
+            "impl const fn pair<T>(first: T, second: str) -> i64 => 2\n",
+            "const fn direct<T>(value: T) -> T => value\n",
+            "fn direct<T>(value: T) -> T => value\n",
+            "operator doubled<T>(value: T) -> T\n",
+            "impl const fn doubled<T>(value: T) -> T requires add_(T, T) -> T => value + value\n",
+            "instantiate choose<i64>, choose<str>, choose<list<str>>\n",
+            "instantiate pair<i64, _>\n",
+            "instantiate direct<i64>, direct<_>\n",
+            "instantiate doubled<i64>\n",
+            "test scoped {\n",
+            "    impl const fn choose<T>(value: T) -> i64 requires T == bool => 11\n",
+            "    assert true\n",
+            "}\n",
+        ),
+    )]);
+    let module_index = program.module_index("m").unwrap();
+    let module = &program.modules[module_index];
+    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+
+    // Operator `choose`: first impl matches `i64` (not `str` or `list<str>`),
+    // second impl matches `list<str>` with `U = str`, test-scoped impl is excluded.
+    let choose_impls: Vec<usize> = module
+        .declarations
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.name == "choose" && d.kind.candidate().is_some())
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(choose_impls.len(), 3);
+    assert_eq!(
+        instances
+            .declared(module_index, choose_impls[0])
+            .iter()
+            .map(|instance| instance.suffix.as_str())
+            .collect::<Vec<_>>(),
+        ["i64"]
+    );
+    assert_eq!(
+        instances
+            .declared(module_index, choose_impls[1])
+            .iter()
+            .map(|instance| instance.suffix.as_str())
+            .collect::<Vec<_>>(),
+        ["str"]
+    );
+    assert!(instances.declared(module_index, choose_impls[2]).is_empty());
+
+    // Operator `pair<i64, _>`: generic `<T, U>` stays open, while `<T>` with
+    // fixed `second: str` closes and materializes for `T = i64`.
+    let pair_impls: Vec<usize> = module
+        .declarations
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.name == "pair" && d.kind.candidate().is_some())
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(pair_impls.len(), 2);
+    assert!(instances.declared(module_index, pair_impls[0]).is_empty());
+    assert_eq!(
+        instances
+            .declared(module_index, pair_impls[1])
+            .iter()
+            .map(|instance| instance.suffix.as_str())
+            .collect::<Vec<_>>(),
+        ["i64"]
+    );
+
+    // Paired `direct`: both value and temporal roles materialize for `i64`;
+    // `direct<_>` stays open.
+    let direct_decls: Vec<usize> = module
+        .declarations
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.name == "direct")
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(direct_decls.len(), 2);
+    for decl in direct_decls {
+        assert_eq!(
+            instances
+                .declared(module_index, decl)
+                .iter()
+                .map(|instance| instance.suffix.as_str())
+                .collect::<Vec<_>>(),
+            ["i64"]
+        );
+    }
+
+    // Operator `doubled<i64>` with GEN-16 `requires add_(T, T) -> T` answers
+    // its requirement and materializes cleanly.
+    let doubled_impl = module
+        .declarations
+        .iter()
+        .position(|d| d.name == "doubled" && d.kind.candidate().is_some())
+        .unwrap();
+    assert_eq!(
+        instances
+            .declared(module_index, doubled_impl)
+            .iter()
+            .map(|instance| instance.suffix.as_str())
+            .collect::<Vec<_>>(),
+        ["i64"]
+    );
+}
+
+/// GEN-8, GEN-6, TYPE-8, TYPE-10 and TYPE-14: `instantiate` materialization
+/// never binds a candidate generic to `any`, applies parameter vs result
+/// admission in their respective directions (fixed-size list for unsized
+/// parameter, nullable parameter widening, and covariant result checks), and
+/// leaves an omitted zero-minimum trailing pack open.
+#[test]
+fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
+    let program = program(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            // Public `any` contract must not bind candidate `T` to `any`.
+            "operator choose_member<R>(value: any) -> R\n",
+            "impl const fn choose_member<T>(value: T) -> T => value\n",
+            "operator inspect_any<R>(value: any) -> i64\n",
+            "impl const fn inspect_any<T>(value: T) -> i64 => 7\n",
+            "const fn direct_any<T>(value: T) -> i64 => 7\n",
+            // Fixed-size list requested at an unsized list candidate parameter (TYPE-10),
+            // and nested fixed list (which must not match an unsized inner list).
+            "operator energy<T, const N: i64>(values: list<T, N>) -> i64\n",
+            "impl const fn energy<U>(values: list<U>) -> i64 => 0\n",
+            "operator nested_energy<T, const N: i64>(values: list<list<T, N>>) -> i64\n",
+            "impl const fn nested_energy<U>(values: list<list<U>>) -> i64 => 0\n",
+            // Parameter widening (T at U?) and result direction (U fits T?; U? does not fit T).
+            "operator widen_param<T>(fallback: T, value: T) -> T?\n",
+            "impl const fn widen_param<U>(fallback: U, value: U?) -> U => fallback\n",
+            "operator pick_result<T, R>(value: T) -> R\n",
+            "impl const fn pick_result<U>(value: U) -> U? => null\n",
+            "operator list_result<T, R>(value: T) -> R\n",
+            "impl const fn list_result<U>(value: U) -> list<U> => []\n",
+            // Omitted zero-minimum trailing pack stays open; written pack materializes.
+            "const fn omitted_pack<T, ...Ts>(value: tuple<Ts>) -> i64 => 0\n",
+            "const fn written_pack<T, ...Ts>(value: tuple<Ts>) -> i64 => 0\n",
+            // Inherited-parent struct parameter widening (GEN-5, TYPE-3) in parameter
+            // direction only (not reversed in result direction), and `any` candidate result.
+            "abstract struct Base { x: i64 }\n",
+            "struct Child : Base { y: i64 }\n",
+            "operator pick_base<T>(value: T, other: T) -> i64\n",
+            "impl const fn pick_base<U>(value: Base, other: U) -> i64 => 0\n",
+            "operator pick_child_only<T>(value: T, other: T) -> i64\n",
+            "impl const fn pick_child_only<U>(value: Child, other: U) -> i64 => 0\n",
+            "operator pick_any_result<R>(value: R) -> R\n",
+            "impl const fn pick_any_result<T>(value: T) -> any => 1\n",
+            "instantiate choose_member<i64>\n",
+            "instantiate inspect_any<i64>\n",
+            "instantiate direct_any<any>\n",
+            "instantiate energy<i64, 2>\n",
+            "instantiate nested_energy<i64, 2>\n",
+            "instantiate widen_param<i64>\n",
+            "instantiate pick_result<i64, i64>, pick_result<str, str?>\n",
+            "instantiate list_result<i64, list<i64, 2>>, list_result<str, list<str>>\n",
+            "instantiate omitted_pack<i64>\n",
+            "instantiate written_pack<i64, str, bool>\n",
+            "instantiate pick_base<Child>\n",
+            "instantiate pick_child_only<Base>\n",
+            "instantiate pick_any_result<i64>\n",
+        ),
+    )]);
+    let module_index = program.module_index("m").unwrap();
+    let module = &program.modules[module_index];
+    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let suffixes = |name: &str, candidate: bool| -> Vec<&str> {
+        let index = module
+            .declarations
+            .iter()
+            .position(|d| d.name == name && d.kind.candidate().is_some() == candidate)
+            .unwrap_or_else(|| panic!("missing declaration {name}"));
+        instances
+            .declared(module_index, index)
+            .iter()
+            .map(|instance| instance.suffix.as_str())
+            .collect()
+    };
+
+    // `choose_member<i64>` binds `T = i64` from the result (never `any`);
+    // `inspect_any<i64>` leaves `T` unbound; `direct_any<any>` is not concrete.
+    assert_eq!(suffixes("choose_member", true), ["i64"]);
+    assert!(suffixes("inspect_any", true).is_empty());
+    assert!(suffixes("direct_any", false).is_empty());
+
+    // Top-level fixed-list parameter matches unsized candidate; nested does not.
+    assert_eq!(suffixes("energy", true), ["i64"]);
+    assert!(suffixes("nested_energy", true).is_empty());
+
+    // Nullable parameter widening succeeds; result checks reject `U?` for `i64`
+    // and `list<U>` for `list<i64, 2>`, while admitting `str?` and `list<str>`.
+    assert_eq!(suffixes("widen_param", true), ["i64"]);
+    assert_eq!(suffixes("pick_result", true), ["str"]);
+    assert_eq!(suffixes("list_result", true), ["str"]);
+
+    // Omitted trailing zero-minimum pack stays open; explicit pack materializes.
+    assert!(suffixes("omitted_pack", false).is_empty());
+    assert_eq!(suffixes("written_pack", false).len(), 1);
+
+    // Inherited-parent struct parameter widening admits `Child` at `Base` (not `Base` at `Child`),
+    // and a candidate returning `any` matches `pick_any_result<i64>` just like an ordinary call.
+    assert_eq!(suffixes("pick_base", true), ["m__Child"]);
+    assert!(suffixes("pick_child_only", true).is_empty());
+    assert_eq!(suffixes("pick_any_result", true), ["i64"]);
+}

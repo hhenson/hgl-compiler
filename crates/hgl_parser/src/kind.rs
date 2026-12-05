@@ -231,6 +231,8 @@ define_syntax_kinds! {
         NamedType,
         /// `Ps[arg]` in a type position
         PackMemberType,
+        /// `strip_null(T)` in a type position (GEN-3)
+        StripNullType,
         /// `<i64, 3>` after a name
         GenericArgs,
         /// `tuple<i64, str>`

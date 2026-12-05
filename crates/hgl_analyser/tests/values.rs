@@ -9,7 +9,7 @@ mod common;
 
 use common::{Checked, body, check, locals, module};
 use hgl_analyser::hir::{BinaryOperator, Callee, Expr, ExprKind, Form, Stmt, UnaryOperator};
-use hgl_analyser::{Argument, ConstantValue, Detail, Type};
+use hgl_analyser::{Argument, ConstantValue, Detail, Scalar, Type};
 
 /// No findings.
 const NONE: [&str; 0] = [];
@@ -3566,22 +3566,35 @@ fn an_abstract_parent_widens_what_an_earlier_argument_decided() {
         } => value,
         other => panic!("a declaration with a value: {other:?}"),
     };
-    // Each is the generic candidate, with `T` the `Shape`.
-    for (index, name) in [(0, "eq_"), (1, "ne_")] {
-        assert_eq!(
-            call_of(&checked, value(index)).0,
-            format!("{name}<T>(lhs: T, rhs: T) -> bool")
-        );
+    let generics_of = |value: &Expr| {
         let ExprKind::Call {
             callee: Callee::Candidate { generics, .. },
             ..
-        } = &value(index).kind
+        } = &value.kind
         else {
             panic!("a call of a candidate");
         };
-        let resolved: Vec<String> = generics.iter().map(|generic| generic.to_string()).collect();
-        assert_eq!(resolved, ["Shape"]);
-    }
+        generics
+            .iter()
+            .map(|generic| generic.to_string())
+            .collect::<Vec<_>>()
+    };
+    // Equality widens its repeated `T` to `Shape`.
+    assert_eq!(
+        call_of(&checked, value(0)).0,
+        "eq_<T>(lhs: T, rhs: T) -> bool"
+    );
+    assert_eq!(generics_of(value(0)), ["Shape"]);
+    // Current Core's native `ne_<T>` widens to `Shape` too. OPS-12's mixed
+    // candidate instead keeps `Round, Shape`, an exact match under GEN-5,
+    // and requires equality of those same two types. Both are valid at the
+    // respective Core pins.
+    let (signature, expected) = match call_of(&checked, value(1)).0.as_str() {
+        "ne_<T>(lhs: T, rhs: T) -> bool" => ("same-type", &["Shape"][..]),
+        "ne_<L, R>(lhs: L, rhs: R) -> bool" => ("mixed", &["Round", "Shape"][..]),
+        other => panic!("the native or OPS-12 inequality candidate: {other}"),
+    };
+    assert_eq!(generics_of(value(1)), expected, "{signature}");
     assert_eq!(
         locals(&checked, "uses")[3..7],
         [
@@ -3649,6 +3662,14 @@ fn a_symbol_is_its_call_in_its_place_and_in_its_operands() {
         assert_eq!(
             call_of(&checked, value(index)).0,
             "eq_<T>(lhs: T, rhs: T) -> bool"
+        );
+        let ExprKind::Call { arguments, .. } = &value(index).kind else {
+            panic!("an equality call");
+        };
+        assert!(
+            arguments
+                .iter()
+                .all(|argument| argument.value.ty.to_string() == "list<f64>")
         );
     }
     assert_eq!(
@@ -3744,6 +3765,74 @@ fn what_an_integer_literal_is_at_a_call_is_settled_by_types() {
         );
     }
     assert_eq!(locals(&checked, "uses")[6..], ["mixed: f64", "plain: i64"]);
+}
+
+/// EXPR-5 and GEN-5: a failed type or named-operator requirement on an
+/// unconstrained mixed candidate does not settle an integer literal. The
+/// same widening applies inside containers and to concrete candidates.
+#[test]
+fn comparison_requirements_do_not_freeze_integer_literals() {
+    let checked = module(concat!(
+        "struct Meter { v: f64 }\n",
+        "impl const fn eq_(lhs: Meter, rhs: f64) -> bool => lhs.v == rhs\n",
+        "impl const fn ne_(lhs: Meter, rhs: f64) -> bool => lhs.v != rhs\n",
+        "impl const fn lt_(lhs: Meter, rhs: f64) -> bool => lhs.v < rhs\n",
+        "impl const fn le_(lhs: Meter, rhs: f64) -> bool => lhs.v <= rhs\n",
+        "impl const fn gt_(lhs: Meter, rhs: f64) -> bool => lhs.v > rhs\n",
+        "impl const fn ge_(lhs: Meter, rhs: f64) -> bool => lhs.v >= rhs\n",
+        "const fn compares(m: Meter, xs: list<f64>, d: dict<str, f64>, t: tuple<f64, str>) {\n",
+        "    let list_eq = xs == [1, 2]\n",
+        "    let list_ne = xs != [1, 2]\n",
+        "    let dict_eq = d == [\"a\": 1]\n",
+        "    let dict_ne = d != [\"a\": 1]\n",
+        "    let tuple_eq = t == (1, \"a\")\n",
+        "    let tuple_ne = t != (1, \"a\")\n",
+        "    let direct_eq = m == 1\n",
+        "    let direct_ne = m != 1\n",
+        "    let direct_lt = m < 1\n",
+        "    let direct_le = m <= 1\n",
+        "    let direct_gt = m > 1\n",
+        "    let direct_ge = m >= 1\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let statements = &body(&checked, "compares").statements;
+    let value = |index: usize| match &statements[index] {
+        Stmt::Declare {
+            value: Some(value), ..
+        } => value,
+        other => panic!("a declaration with a value: {other:?}"),
+    };
+    for (index, name) in [
+        (0, "eq_"),
+        (1, "ne_"),
+        (2, "eq_"),
+        (3, "ne_"),
+        (4, "eq_"),
+        (5, "ne_"),
+    ] {
+        assert_eq!(
+            call_of(&checked, value(index)).0,
+            format!("{name}<T>(lhs: T, rhs: T) -> bool")
+        );
+    }
+    for (index, name) in [
+        (6, "eq_"),
+        (7, "ne_"),
+        (8, "lt_"),
+        (9, "le_"),
+        (10, "gt_"),
+        (11, "ge_"),
+    ] {
+        assert_eq!(
+            call_of(&checked, value(index)).0,
+            format!("{name}(lhs: Meter, rhs: f64) -> bool")
+        );
+        let ExprKind::Call { arguments, .. } = &value(index).kind else {
+            panic!("a comparison call");
+        };
+        assert_eq!(arguments[1].value.ty.to_string(), "f64");
+    }
 }
 
 /// EXPR-10: "A symbol operator may carry named configuration
@@ -4609,6 +4698,46 @@ fn function_arguments_select_static_targets() {
         if definition.captures == [2]),
         "the invocation reads its specialized capture"
     );
+}
+
+/// FN-17 with EXPR-10: a braced argument of a named operator takes an
+/// explicit generic function reference, and the candidate whose
+/// parameter that entry names is the one selected.
+#[test]
+fn a_braced_callback_takes_an_explicit_generic_function_reference() {
+    let checked = module(concat!(
+        "const fn same<T>(v: T) -> T => v\n",
+        "operator route<T>(item: T) -> i64\n",
+        "impl const fn route(item: i64, action: const fn(i64) -> i64) -> i64 => action(item)\n",
+        "impl const fn route{action: i64}(item: str) -> i64 => action + 100\n",
+        "const fn written() -> i64 => route{action: same<i64>}(13)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let [
+        Stmt::Return {
+            value: Some(call), ..
+        },
+    ] = body(&checked, "written").statements.as_slice()
+    else {
+        panic!("`written` returns the operator's call");
+    };
+    assert_eq!(
+        call_of(&checked, call),
+        (
+            "route(item: i64, action: const fn(i64) -> i64) -> i64".to_string(),
+            Form::Named,
+        )
+    );
+    let ExprKind::Call { arguments, .. } = &call.kind else {
+        panic!("`written` returns the operator's call");
+    };
+    let ExprKind::StaticCallable(target) = &arguments[0].value.kind else {
+        panic!("the braced argument carries a compile-time target");
+    };
+    let Callee::Function { generics, .. } = target.as_ref() else {
+        panic!("`same<i64>` is a declared function");
+    };
+    assert_eq!(generics, &[Argument::Type(Type::Scalar(Scalar::I64))]);
 }
 
 /// FN-8/17/19: the written callback is checked in its slot; pack bounds

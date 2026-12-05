@@ -106,6 +106,9 @@ mod graph_instance;
 pub(crate) use graph_instance::{GraphDestinations, GraphReturnCheck};
 // What a call's generic parameters stand for (GEN-2, GEN-8, GEN-12).
 mod inference;
+// Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
+mod instantiations;
+pub(crate) use instantiations::materialize as materialize_instantiations;
 // What a value is in a graph: a connection or an ordinary value (FN-3, FN-6).
 mod law_calls;
 mod lifting;
@@ -1068,6 +1071,52 @@ struct Typer<'a> {
     /// The named operator requirements being tested, the outermost
     /// first (GEN-10).
     requirements_testing: Vec<requirements::Testing>,
+    /// Where the whole test of requirements now underway began: the
+    /// call or the requirement that began it (GEN-16). `None` while no
+    /// test is underway. A test that comes, with a negation on the way,
+    /// back to a requirement still being tested reports `requires.cycle`
+    /// there.
+    test_root: Option<Location>,
+    /// How many times a test of a requirement has come, with a
+    /// negation on the way, back to a requirement still being tested
+    /// in this reading (GEN-16). Each check that found one is not told,
+    /// and its call or requirement reports `requires.cycle`; the count
+    /// lets one reading hold several independent checks apart.
+    cycles: u32,
+    /// True while a call's requirements are being answered for the
+    /// record ([`requirements::Typer::answers`]). A cycle met again
+    /// there was reported by the test that began the whole test, or
+    /// was never met because the condition never came to it, so
+    /// answering reports nothing of its own (GEN-16).
+    answering: bool,
+    /// The requirement the whole test of requirements underway began
+    /// at, with the nodes each operand is written as, kept to run the
+    /// test again both ways where it meets a repeat (GEN-10, GEN-16).
+    /// `None` where no test began at a call or a requirement, or where
+    /// the repeat came before any requirement was tested, which flips
+    /// nothing on the way.
+    spec_root: Option<requirements::SpecRoot>,
+    /// Each repeat a whole test has met, with a requirement tested on
+    /// the way, kept for [`Typer::flip_check`] (GEN-10, GEN-16).
+    flip_records: Vec<requirements::FlipRecord>,
+    /// True while [`Typer::flip_check`] runs the whole test again each
+    /// way: the runs record verdicts, force the repeat, and report
+    /// nothing of their own.
+    speculating: bool,
+    /// While speculating, the repeat to force the other way, with the
+    /// verdict to force: true for the counted way, false for the
+    /// left-out way (GEN-10, GEN-16). The repeat can be met again on
+    /// another way of the same test; the whole run reads one way, so
+    /// each meeting is forced alike.
+    flip_verdict: Option<(requirements::Tested, bool)>,
+    /// While speculating, each requirement's test's verdict, with the
+    /// chain of requirements it stands under, for [`Typer::flip_check`]
+    /// to pair the two ways (GEN-10, GEN-16). The chain tells a
+    /// requirement met twice in one run from the other: the two ways
+    /// can test different requirements, and a test's worth is compared
+    /// with its own other way, not with whatever ran at the same
+    /// depth.
+    flip_run: Option<Vec<(Vec<requirements::Tested>, Option<bool>)>>,
     /// The operator of core's module each symbol met so far stands for,
     /// by the operator's name; `None` for one the program has not.
     identities: HashMap<&'static str, Option<OperatorRef>>,
@@ -1309,6 +1358,14 @@ impl<'a> Typer<'a> {
             under_test: Vec::new(),
             past_requiring: 0,
             requirements_testing: Vec::new(),
+            test_root: None,
+            cycles: 0,
+            answering: false,
+            spec_root: None,
+            flip_records: Vec::new(),
+            speculating: false,
+            flip_verdict: None,
+            flip_run: None,
             identities: HashMap::new(),
             candidates: HashMap::new(),
             test_candidates: declaration
@@ -1521,6 +1578,7 @@ impl<'a> Typer<'a> {
             default_name_visits: self.default_name_visits.as_ref().map_or(0, Vec::len),
             capture_key_reads: self.capture_key_reads.as_ref().map_or(0, Vec::len),
             probe_saw_temporal: self.probe_saw_temporal,
+            cycles: self.cycles,
         }
     }
 
@@ -1639,6 +1697,9 @@ impl<'a> Typer<'a> {
             self.unsure = mark.unsure;
             self.probe_saw_temporal = mark.probe_saw_temporal;
         }
+        // A cycle a taken-back reading found is no cycle of the reading
+        // that stands, whatever the reading keeps of its flow.
+        self.cycles = mark.cycles;
     }
 
     /// True when one more expression of the construct being read may be
@@ -1649,13 +1710,19 @@ impl<'a> Typer<'a> {
     /// allowance is not given, so `rereads` is 0 only once that report
     /// is made: a call a site then leaves unjudged for want of a reading
     /// is in a construct that is rejected (ERR-9).
+    ///
+    /// A speculating run of [`requirements::Typer::flip_check`] re-reads
+    /// the same expressions the test read, and spends the construct's
+    /// allowance with its own reading: the bound is the construct's, not
+    /// the check's, so nothing is reported or marked spent where the run
+    /// passes it (GEN-10, GEN-16).
     fn may_reread(&mut self) -> bool {
         if self.rereads > 1 {
             self.rereads -= 1;
             return true;
         }
         self.rereads = 0;
-        if !self.spent {
+        if !self.spent && !self.speculating {
             self.spent = true;
             self.diagnostics.emit(
                 crate::local_error(
@@ -1766,6 +1833,9 @@ struct Mark {
     capture_key_reads: usize,
     /// Whether the active role probe already observed a temporal pair call.
     probe_saw_temporal: bool,
+    /// How many requirement tests have come back to themselves under
+    /// a negation ([`Typer::cycles`]).
+    cycles: u32,
 }
 
 /// A value candidate of an operator: the positions of its module and of

@@ -126,6 +126,19 @@ pub(crate) fn output(
         {
             production.extend(piece.reach.uses.iter().cloned());
         }
+        // GEN-8: clear instances explicitly requested by `instantiate`
+        // survive as production roots without requiring a call or export.
+        for (of, suffix) in &module.materialized {
+            let clear = module
+                .instances
+                .iter()
+                .zip(&blocked.instances)
+                .find(|((decl, named, _), _)| decl == of && named == suffix)
+                .is_some_and(|(_, blocked)| blocked.is_none());
+            if clear {
+                production.push((index, *of, Some(suffix.clone())));
+            }
+        }
         if include_tests {
             for (piece, blocked) in module.tests.iter().zip(&blocked.tests) {
                 if blocked.is_none() {

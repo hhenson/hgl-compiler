@@ -191,12 +191,14 @@ impl<'a> Typer<'a> {
         place: &str,
     ) -> Expr {
         let ty = parameter.ty.omission_removed();
-        if let Type::RollingWindow { value: arrival, .. } = ty
-            && matches!(arrival.as_ref(), Type::Nullable(_))
-            && !self.admits(expected, &value.ty)
-            && self.admits(&Type::delta(ty.clone()), &value.ty)
-        {
-            return value;
+        if let Type::RollingWindow { value: arrival, .. } = ty {
+            let delta = Type::delta(ty.clone());
+            if delta != **arrival
+                && !self.admits(expected, &value.ty)
+                && self.admits(&delta, &value.ty)
+            {
+                return value;
+            }
         }
         self.fit(value, expected, place)
     }

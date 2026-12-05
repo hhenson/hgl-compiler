@@ -27,6 +27,7 @@ use super::inference::{
     pack_bounds, placed, unsaid,
 };
 use super::lifting::contextual_type_is_pending;
+use super::requirements::cycle_reported;
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
@@ -75,7 +76,7 @@ pub(super) struct ReflectedCall {
 }
 
 /// How the output request uses the inferred public bindings.
-enum OutputInputs {
+pub(super) enum OutputInputs {
     Inferred,
     Value(Vec<Option<Argument>>),
     DeclarationWitness,
@@ -190,7 +191,7 @@ impl<'a> Typer<'a> {
         request.unfit.is_none().then_some(request.generics)
     }
 
-    fn request_output(
+    pub(super) fn request_output(
         &self,
         operator: OperatorRef,
         public: &Signature,
@@ -239,6 +240,7 @@ impl<'a> Typer<'a> {
                 defaulted.push((index, default));
             }
         }
+
         // A generic nothing has said anything of is left open: a type
         // as one not known, and a value as a constant not evaluated,
         // which agrees with any. So a `list<list<f64, cols>, rows>` with
@@ -821,6 +823,25 @@ impl<'a> Typer<'a> {
             callback: None,
         };
         let past_requiring = self.past_requiring;
+        // GEN-16: this call begins the whole test of the requirements
+        // its candidates' `requires` state, so a cycle found under them
+        // reports `requires.cycle` at the call. Its own test is a step
+        // of the tests underway, so a requirement can come back to it.
+        let at = Location::new(self.file, name.span());
+        let test_root = self.test_root.replace(at);
+        // GEN-10, GEN-16: the whole test begins with nothing kept of an
+        // earlier one, and ends with the flip check of the repeats it
+        // met.
+        let began = test_root.is_none();
+        if began && !self.speculating {
+            self.flip_records.clear();
+            self.spec_root = None;
+        }
+        let cycles_before = self.cycles;
+        let step = self
+            .call_step(operator, &given, &wanted, at)
+            .map(|step| self.requirements_testing.push(step))
+            .is_some();
         let ((mut selected, untold), function_errors) = self.admitted_with_function_errors(
             operator,
             &candidates,
@@ -828,6 +849,17 @@ impl<'a> Typer<'a> {
             &wanted,
             pending_default,
         );
+        if step {
+            self.requirements_testing.pop();
+        }
+        self.test_root = test_root;
+        // GEN-10, GEN-16: a repeat met on the way that flips a
+        // requirement tested on the way is the rejection of the whole
+        // test, reported at the call before its own verdict.
+        if began {
+            self.flip_check(at);
+        }
+        let cycled = self.cycles > cycles_before;
         // EXPR-12: "Resolve configuration that selects an expression's
         // source result type during source checking." An option a
         // candidate's condition reads is given here as no constant this
@@ -837,6 +869,12 @@ impl<'a> Typer<'a> {
         // parameter of the declaration being read, what its `requires`
         // states settles it ([`Typer::select_per_instance`]).
         let named = Location::new(self.file, name.span());
+        // GEN-16: a cycle found under this call's test is its rejection,
+        // already reported at the call (`requires.cycle`): the call is
+        // not judged further, and no candidate is said to be missing.
+        if cycled {
+            return (self.unselected(given, Form::Named), Type::Unknown);
+        }
         let written = list.parent().map_or(named, |call| self.at(&call));
         let provisional = (selected.len() == 1).then(|| &mut selected[0]);
         match self.select_per_instance(
@@ -848,7 +886,13 @@ impl<'a> Typer<'a> {
         ) {
             Settled::Deferred(ty) => return (self.unselected(given, Form::Named), ty),
             Settled::Rejected(report) => {
-                self.diagnostics.emit(report);
+                // GEN-16: a cycle an earlier pass of the call reported
+                // is not reported again.
+                if report.code.as_str() != crate::codes::REQUIRES_CYCLE
+                    || !cycle_reported(self.diagnostics, report.primary)
+                {
+                    self.diagnostics.emit(report);
+                }
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
             Settled::Elsewhere if untold => {
@@ -980,7 +1024,9 @@ impl<'a> Typer<'a> {
         Ok(request)
     }
 
-    /// Check the operator’s public reflected keys and conditions (GEN-4, GEN-17).
+    /// Check the operator's public reflected keys and conditions
+    /// (GEN-4, GEN-17), and bind an unresolved generic its `requires`
+    /// states from the reflected packs (GEN-10).
     fn reflected_operator_call(
         &mut self,
         (operator, public, dependent): (OperatorRef, &Signature, Option<usize>),
@@ -1033,11 +1079,68 @@ impl<'a> Typer<'a> {
         }
         let at = Location::new(self.file, name.span());
         let packs = PackTypes::new(&public.generics, &resolved.packs);
+        // GEN-10: an `any` on the operator declaration binds an
+        // unresolved generic from the reflected packs, as one on a
+        // candidate does: the first pack entry for which its equality
+        // (or one of its membership's alternatives) can hold. The
+        // binding is this call's, so the declaration's `requires` and
+        // its result are read with it in place.
+        let declaration = &unit.declarations[operator.declaration];
+        let mut found: Vec<Option<Argument>> = operator_generics
+            .iter()
+            .map(|argument| match argument {
+                Argument::Type(Type::Unknown) => None,
+                // An unsaid value argument (GEN-2) is nothing either:
+                // a positive equality may still bind it.
+                Argument::Constant(constant)
+                    if constant.text == "_" && matches!(constant.value, ConstantValue::Unknown) =>
+                {
+                    None
+                }
+                argument => Some(argument.clone()),
+            })
+            .collect();
+        super::quantifiers::bind(
+            unit,
+            declaration,
+            &public.generics,
+            &resolved.packs,
+            &mut found,
+        );
+        // A result the binding has completed is the output the call
+        // requests: `keyed(scaled, prices, two)` in an unannotated
+        // `let` is a `dict<str, f64>`, K being `str` (GEN-10).
+        let newly_bound: Vec<Location> = found
+            .iter()
+            .zip(operator_generics)
+            .zip(&public.generics)
+            .filter_map(|((bound, given), generic)| {
+                (bound.is_some()
+                    && (matches!(given, Argument::Type(Type::Unknown))
+                        || matches!(
+                            given,
+                            Argument::Constant(constant)
+                                if constant.text == "_"
+                                    && matches!(constant.value, ConstantValue::Unknown)
+                        )))
+                .then_some(generic.at)
+            })
+            .collect();
+        let generics: Vec<Argument> = found
+            .into_iter()
+            .zip(&public.generics)
+            .map(|(argument, generic)| {
+                argument.unwrap_or_else(|| match generic.kind {
+                    GenericKind::Value(_) => Argument::Constant(unsaid()),
+                    _ => Argument::Type(Type::Unknown),
+                })
+            })
+            .collect();
         let map: Vec<_> = public
             .generics
             .iter()
             .map(|generic| generic.at)
-            .zip(operator_generics)
+            .zip(&generics)
             .collect();
         if let Some(missing) = packs.written_member_fault(unit, operator.declaration, &map) {
             self.pack_member_fault(at, &missing);
@@ -1047,14 +1150,15 @@ impl<'a> Typer<'a> {
         self.pack_requires_met(
             at,
             (operator.module, operator.declaration),
-            operator_generics,
+            &generics,
             &resolved.packs,
         );
         if self.diagnostics.len() != before {
             return Err(());
         }
         if let Some(result) = &public.result
-            && result.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+            && (result.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+                || (!newly_bound.is_empty() && mentions(result, &newly_bound)))
         {
             match packs.project(result, &map) {
                 Ok(ty) if whole(&ty) => {

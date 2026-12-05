@@ -9,7 +9,9 @@ mod common;
 
 use common::{Checked, body, check, locals, module};
 use hgl_analyser::Detail;
-use hgl_analyser::hir::{Answer, Body, Callee, Expr, ExprKind, Stmt, ValueCategory};
+use hgl_analyser::hir::{
+    Answer, BinaryOperator, Body, Callee, Expr, ExprKind, Stmt, ValueCategory,
+};
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -299,6 +301,36 @@ fn constant_membership_intersections_use_language_equality() {
             "{}",
             checked.report
         );
+    }
+}
+
+/// GEN-3, GEN-7, NUM-5 and UNIT-13: one written zero in a finite
+/// membership admits both signed-zero identities, and the body is
+/// checked with each of them.
+#[test]
+fn one_stated_zero_admits_and_checks_both_signed_identities() {
+    let declarations = concat!(
+        "const fn positive<const N: f64>(x: i64) -> i64 requires N == 1.0 / 0.0 => x\n",
+        "const fn zero<const N: f64>(x: i64) -> i64 requires N == 0.0 => x\n",
+    );
+    // Either written sign admits the other, and 1.0 / -0.0 is not the
+    // infinity the callee requires.
+    for condition in ["M in {0.0}", "M in {-0.0}"] {
+        let checked = module(&format!(
+            "{declarations}const fn direct<const M: f64>(x: i64) -> i64 requires {condition} => positive<1.0 / M>(x)\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{condition}\n{}", checked.report);
+        assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+        assert!(
+            checked.report.contains("`M` = `-0.0`"),
+            "{condition}\n{}",
+            checked.report
+        );
+        // A callee that only asks for zero holds for both identities.
+        let checked = module(&format!(
+            "{declarations}const fn direct<const M: f64>(x: i64) -> i64 requires {condition} => zero<M>(x)\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{condition}\n{}", checked.report);
     }
 }
 
@@ -1660,6 +1692,30 @@ fn callees(checked: &Checked, name: &str) -> Vec<String> {
     found
 }
 
+/// The source of each candidate of this module selected in `name`.
+fn selected_sources(checked: &Checked, name: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    hgl_analyser::hir::walk_statements(&body(checked, name).statements, &mut |value| {
+        let ExprKind::Call {
+            callee:
+                Callee::Candidate {
+                    module,
+                    declaration,
+                    ..
+                },
+            ..
+        } = &value.kind
+        else {
+            return;
+        };
+        let declared = &checked.program.modules[*module].declarations[*declaration];
+        if checked.sources.file(declared.at.file).name() == "m.hgl" {
+            found.push(declared.syntax.text().to_string());
+        }
+    });
+    found
+}
+
 /// GEN-7: "A generic body is checked under its stated requirements".
 /// GEN-16: "a named operator requirement tests callability with the
 /// supplied types. A result arrow constrains that operator's result
@@ -1791,9 +1847,10 @@ fn a_requirement_is_the_call_it_names_and_no_other() {
         "const fn plus<T>(a: T, b: T) -> T => a + b\n",
         "const fn less<T>(a: T, b: T) -> bool => a < b\n",
         "const fn minus<T>(a: T) -> T => -a\n",
-        // OPS-2: \"`==` and `!=` compare two values of one type\": core's
-        // candidate takes any, and so a generic parameter.
-        "const fn same<T>(a: T, b: T) -> bool => a == b\n",
+        // OPS-2 gives equality two values of one type. Under OPS-12 its
+        // guarded native fallback and `compare_` default do not each take
+        // every `T`, so GEN-7 admits this body only with `eq_` stated.
+        "const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -2081,11 +2138,12 @@ fn a_requirement_is_met_by_the_callers_own() {
         "impl const fn total<T>(a: T, b: T) -> T requires add_(T, T) -> T => add_(a, b)\n",
         "const fn stated<T>(a: T) -> T requires add_(T, T) -> T => total(a, a)\n",
         "const fn unstated<T>(a: T) -> T => total(a, a)\n",
-        // A requirement nothing states is still met by a candidate that
-        // takes any one type: core's `eq_<T>`.
+        // OPS-12 splits equality between complementary `compare_`
+        // conditions, so the caller states `eq_` itself (GEN-7).
         "operator alike<T>(a: T, b: T) -> bool\n",
         "impl const fn alike<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
-        "const fn compared<T>(a: T, b: T) -> bool => alike(a, b)\n",
+        "const fn compared<T>(a: T, b: T) -> bool\n",
+        "    requires eq_(T, T) -> bool => alike(a, b)\n",
         // Two candidates told apart by a requirement and its negation.
         "operator describe<T>(a: T) -> str\n",
         "impl const fn describe<T>(a: T) -> str requires add_(T, T) -> T => \"added\"\n",
@@ -2299,6 +2357,358 @@ fn a_call_records_what_answers_each_requirement() {
     assert_eq!(answers(&checked, "calls"), [""]);
 }
 
+/// GEN-16 and ERR-15: named requirements test the supplied whole types.
+/// A result or nullable payload is not read to prove `compare_`, whether
+/// the type is direct, in a container, or projected by `field_types`.
+#[test]
+fn named_requirements_keep_result_and_nullable_operands_whole() {
+    let checked = module(concat!(
+        "struct Box<T> { value: T }\n",
+        "struct WithRes { value: result<i64, error> }\n",
+        "struct WithNull { value: i64? }\n",
+        "struct WithInt { value: i64 }\n",
+        "operator direct_cmp<T>(a: T, b: T) -> str\n",
+        "impl const fn direct_cmp<T>(a: T, b: T) -> str\n",
+        "    requires compare_(T, T) -> CmpResult => \"positive\"\n",
+        "impl const fn direct_cmp<T>(a: T, b: T) -> str\n",
+        "    requires !compare_(T, T) => \"negative\"\n",
+        "operator box_cmp<T>(a: Box<T>, b: Box<T>) -> str\n",
+        "impl const fn box_cmp<T>(a: Box<T>, b: Box<T>) -> str\n",
+        "    requires compare_(T, T) -> CmpResult => \"positive\"\n",
+        "impl const fn box_cmp<T>(a: Box<T>, b: Box<T>) -> str\n",
+        "    requires !compare_(T, T) => \"negative\"\n",
+        "operator fields_cmp<S>(a: S, b: S) -> str\n",
+        "impl const fn fields_cmp<S>(a: S, b: S) -> str\n",
+        "    requires S in struct && each F in field_types(S) {\n",
+        "        compare_(F, F) -> CmpResult\n",
+        "    } => \"positive\"\n",
+        "impl const fn fields_cmp<S>(a: S, b: S) -> str\n",
+        "    requires S in struct && each F in field_types(S) {\n",
+        "        !compare_(F, F) -> CmpResult\n",
+        "    } => \"negative\"\n",
+        "const fn no_compare<T>(a: T, b: T) -> bool requires !compare_(T, T) => true\n",
+        "const fn whole_result(a: result<i64, error>, b: result<i64, error>) {\n",
+        "    let equal = a == b\n",
+        "    let unequal = a != b\n",
+        "}\n",
+        "const fn whole_nullable(a: i64?, b: i64?) {\n",
+        "    let equal = a == b\n",
+        "    let unequal = a != b\n",
+        "}\n",
+        "const fn direct_result(a: result<i64, error>, b: result<i64, error>) -> str => direct_cmp(a, b)\n",
+        "const fn direct_nullable(a: i64?, b: i64?) -> str => direct_cmp(a, b)\n",
+        "const fn direct_integer(a: i64, b: i64) -> str => direct_cmp(a, b)\n",
+        "const fn box_result(a: result<i64, error>, b: result<i64, error>) -> str =>\n",
+        "    box_cmp(Box(value: a), Box(value: b))\n",
+        "const fn box_nullable(a: i64?, b: i64?) -> str =>\n",
+        "    box_cmp(Box(value: a), Box(value: b))\n",
+        "const fn box_integer(a: i64, b: i64) -> str =>\n",
+        "    box_cmp(Box(value: a), Box(value: b))\n",
+        "const fn fields_result(a: result<i64, error>, b: result<i64, error>) -> str =>\n",
+        "    fields_cmp(WithRes(value: a), WithRes(value: b))\n",
+        "const fn fields_nullable(a: i64?, b: i64?) -> str =>\n",
+        "    fields_cmp(WithNull(value: a), WithNull(value: b))\n",
+        "const fn fields_integer(a: i64, b: i64) -> str =>\n",
+        "    fields_cmp(WithInt(value: a), WithInt(value: b))\n",
+        "const fn function_result(a: result<i64, error>, b: result<i64, error>) -> bool =>\n",
+        "    no_compare(a, b)\n",
+        "const fn function_nullable(a: i64?, b: i64?) -> bool => no_compare(a, b)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for name in [
+        "direct_result",
+        "direct_nullable",
+        "box_result",
+        "box_nullable",
+        "fields_result",
+        "fields_nullable",
+    ] {
+        let selected = selected_sources(&checked, name);
+        assert_eq!(selected.len(), 1, "{name}");
+        assert!(selected[0].contains("\"negative\""), "{name}");
+    }
+    for name in ["direct_integer", "box_integer", "fields_integer"] {
+        let selected = selected_sources(&checked, name);
+        assert_eq!(selected.len(), 1, "{name}");
+        assert!(selected[0].contains("\"positive\""), "{name}");
+    }
+}
+
+/// A positive requirement of a generic function is unanswered for whole
+/// result and nullable operands; its answer must not select a payload call.
+#[test]
+fn a_function_comparison_requirement_does_not_read_operands() {
+    let checked = module(concat!(
+        "const fn has_compare<T>(a: T, b: T) -> bool\n",
+        "    requires compare_(T, T) -> CmpResult => true\n",
+        "const fn bad_result(a: result<i64, error>, b: result<i64, error>) -> bool =>\n",
+        "    has_compare(a, b)\n",
+        "const fn bad_nullable(a: i64?, b: i64?) -> bool => has_compare(a, b)\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        ["constraint/requires.unmet", "constraint/requires.unmet"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(answers(&checked, "bad_result"), ["unread"]);
+    assert_eq!(answers(&checked, "bad_nullable"), ["unread"]);
+}
+
+/// OPS-12 and GEN-7: a stated `compare_` supplies the Boolean comparison
+/// defaults. Its result arrow also answers an unarrowed callability query,
+/// including under the negation of the guarded native fallback (GEN-16).
+#[test]
+fn a_stated_comparison_requirement_admits_boolean_comparisons() {
+    let checked = module(concat!(
+        "const fn core_eq<T>(a: T, b: T) -> bool\n",
+        "    requires compare_(T, T) -> CmpResult => a == b\n",
+        "const fn core_ne<T>(a: T, b: T) -> bool\n",
+        "    requires compare_(T, T) -> CmpResult => a != b\n",
+        "const fn core_eq_no_arrow<T>(a: T, b: T) -> bool\n",
+        "    requires compare_(T, T) => a == b\n",
+        "operator my_cmp<L, R>(left: L, right: R) -> CmpResult\n",
+        "operator my_eq<T>(a: T, b: T) -> str\n",
+        "impl const fn my_eq<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => \"positive\"\n",
+        "impl const fn my_eq<T>(a: T, b: T) -> str\n",
+        "    requires !my_cmp(T, T) => \"negative\"\n",
+        "operator my_ne<T>(a: T, b: T) -> str\n",
+        "impl const fn my_ne<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => \"positive\"\n",
+        "operator my_lt<T>(a: T, b: T) -> str\n",
+        "impl const fn my_lt<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => \"positive\"\n",
+        "operator my_le<T>(a: T, b: T) -> str\n",
+        "impl const fn my_le<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => \"positive\"\n",
+        "operator my_gt<T>(a: T, b: T) -> str\n",
+        "impl const fn my_gt<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => \"positive\"\n",
+        "operator my_ge<T>(a: T, b: T) -> str\n",
+        "impl const fn my_ge<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => \"positive\"\n",
+        "const fn use_my_eq<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => my_eq(a, b)\n",
+        "const fn use_my_ne<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => my_ne(a, b)\n",
+        "const fn use_my_lt<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => my_lt(a, b)\n",
+        "const fn use_my_le<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => my_le(a, b)\n",
+        "const fn use_my_gt<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => my_gt(a, b)\n",
+        "const fn use_my_ge<T>(a: T, b: T) -> str\n",
+        "    requires my_cmp(T, T) -> CmpResult => my_ge(a, b)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-7 and GEN-16: an unarrowed stated requirement does not supply an
+/// arbitrary result. A fixed public result such as `compare_`'s is safe;
+/// open-result `convert`, `measure` and a bogus `compare_` arrow reject.
+#[test]
+fn an_unarrowed_requirement_does_not_supply_an_arbitrary_result() {
+    let cases = [
+        concat!(
+            "struct OnlyInt { v: i64 }\n",
+            "impl const fn convert(value: OnlyInt) -> i64 => value.v\n",
+            "const fn to_str<T>(x: T) -> str requires convert(T) -> str => convert<str>(x)\n",
+            "const fn bad_convert<T>(x: T) -> str requires convert(T) => to_str(x)\n",
+            "const fn boom_convert(x: OnlyInt) -> str => bad_convert(x)\n",
+        ),
+        concat!(
+            "operator measure<T, R>(x: T) -> R\n",
+            "impl const fn measure(x: i64) -> str => \"ok\"\n",
+            "const fn needs_i64<T>(x: T) -> i64 requires measure(T) -> i64 => measure(x)\n",
+            "const fn bad_caller<T>(x: T) -> i64 requires measure(T) => needs_i64(x)\n",
+            "const fn boom() -> i64 => bad_caller(1)\n",
+        ),
+        concat!(
+            "const fn wants_str_cmp<T>(a: T, b: T) -> bool requires compare_(T, T) -> str => true\n",
+            "const fn calls_bogus<T>(a: T, b: T) -> bool requires compare_(T, T) => wants_str_cmp(a, b)\n",
+            "const fn boom_cmp() -> bool => calls_bogus(1, 2)\n",
+        ),
+        concat!(
+            "struct OnlyInt { v: i64 }\n",
+            "impl const fn convert(value: OnlyInt) -> i64 => value.v\n",
+            "operator show<T>(x: T) -> str\n",
+            "impl const fn show<T>(x: T) -> str requires convert(T) -> str => convert<str>(x)\n",
+            "const fn bad_show<T>(x: T) -> str requires convert(T) => show(x)\n",
+            "const fn boom_show(x: OnlyInt) -> str => bad_show(x)\n",
+        ),
+        concat!(
+            "abstract struct Shape { id: i64 }\n",
+            "struct Circle : Shape { r: i64 }\n",
+            "struct Square : Shape { s: i64 }\n",
+            "operator join_shape<T>(a: T, b: T) -> T\n",
+            "impl const fn join_shape(a: Shape, b: Shape) -> Shape => a\n",
+            "const fn needs_circle<A, B>(a: A, b: B) -> A requires join_shape(A, B) -> A => join_shape(a, b)\n",
+            "const fn caller<A, B>(a: A, b: B) -> A requires join_shape(A, B) => needs_circle(a, b)\n",
+            "const fn boom(c: Circle, s: Square) -> Circle => caller(c, s)\n",
+        ),
+        concat!(
+            "operator join_val<T>(a: T, b: T) -> T\n",
+            "impl const fn join_val(a: i64?, b: i64?) -> i64? => null\n",
+            "const fn needs_A<A, B>(a: A, b: B) -> list<A> requires join_val(A, B) -> A => [join_val(a, b)]\n",
+            "const fn caller<A, B>(a: A, b: B) -> list<A> requires join_val(A, B) => needs_A(a, b)\n",
+            "const fn boom(a: i64, b: i64?) -> list<i64> => caller(a, b)\n",
+        ),
+        concat!(
+            "operator box_unwrap<T>(x: T?) -> list<T>\n",
+            "impl const fn box_unwrap(x: i64?) -> list<i64> => [0]\n",
+            "const fn needs_list<T>(x: T) -> list<T> requires box_unwrap(T) -> list<T> => box_unwrap(x)\n",
+            "const fn bad<T>(x: T) -> list<T> requires box_unwrap(T) => needs_list(x)\n",
+            "const fn boom(x: i64?) -> list<i64?> => bad(x)\n",
+        ),
+    ];
+    for (index, source) in cases.into_iter().enumerate() {
+        let checked = module(source);
+        assert!(checked.rejected, "accepted an arbitrary result:\n{source}");
+        let expected = if index == 3 {
+            "operator/operator.no_candidate"
+        } else {
+            "constraint/requires.unmet"
+        };
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|finding| finding.code == expected),
+            "expected {expected}:\n{}\n{source}",
+            checked.report
+        );
+    }
+}
+
+/// ERR-12, ERR-15 and GEN-16: a required call cannot materialize implicit
+/// reads, so concrete and generic candidates alike take requirement operands
+/// whole. A custom error type also keeps ERR-5's propagation check. The probe
+/// is the test's own operator, with one candidate for the struct (#1136).
+#[test]
+fn concrete_requirement_probes_do_not_read_operands() {
+    let checked = module(concat!(
+        "struct OnlyInt { v: i64 }\n",
+        "operator label<T>(value: T) -> str\n",
+        "impl const fn label(value: OnlyInt) -> str => \"int\"\n",
+        "const fn stringify<T>(x: T) -> str requires label(T) -> str => label(x)\n",
+        "const fn nullable(x: OnlyInt?) -> str => stringify(x)\n",
+        "const fn fallible(x: result<OnlyInt, error>) -> str => stringify(x)\n",
+        "const fn custom_error(x: result<OnlyInt, str>) -> str => stringify(x)\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "constraint/requires.unmet",
+            "constraint/requires.unmet",
+            "constraint/requires.unmet",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// OPS-12 and GEN-16: concrete and generic `compare_` candidates alike do
+/// not read requirement operands. Whole nullable/result equality still uses
+/// the native structural fallback, including mixed numbers and custom errors.
+#[test]
+fn concrete_comparison_requirements_keep_operands_whole() {
+    let checked = module(concat!(
+        "struct Grade { score: i64 }\n",
+        "impl const fn compare_(lhs: Grade, rhs: Grade) -> CmpResult => CmpResult.equivalent\n",
+        "const fn no_cmp<T>(a: T, b: T) -> bool requires !compare_(T, T) => true\n",
+        "const fn no_cmp_pair<L, R>(a: L, b: R) -> bool requires !compare_(L, R) => true\n",
+        "const fn bytes_whole(a: bytes?, b: bytes?) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn bytes_result_whole(a: result<bytes, error>, b: result<bytes, error>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn tenor_result_whole(a: result<tenor, error>, b: result<tenor, error>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn grade_whole(a: Grade?, b: Grade?) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn grade_result_whole(a: result<Grade, error>, b: result<Grade, error>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn custom_whole(a: result<Grade, str>, b: result<Grade, str>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn numeric_whole(a: i64?, b: f64?) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn numeric_result_whole(a: result<i64, error>, b: result<f64, error>) -> tuple<bool, bool> => (a == b, a != b)\n",
+        "const fn no_concrete_compare(\n",
+        "    bytes_result: result<bytes, error>, grade_result: result<Grade, error>,\n",
+        "    octets: bytes?, grade: Grade?, integer: i64?, float: f64?,\n",
+        ") -> bool => no_cmp(octets, octets) && no_cmp(bytes_result, bytes_result)\n",
+        "    && no_cmp(grade, grade) && no_cmp(grade_result, grade_result)\n",
+        "    && no_cmp_pair(integer, float)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let names = [
+        "bytes_whole",
+        "bytes_result_whole",
+        "tenor_result_whole",
+        "grade_whole",
+        "grade_result_whole",
+        "custom_whole",
+        "numeric_whole",
+        "numeric_result_whole",
+    ];
+    for name in names {
+        let mut equality = 0;
+        hgl_analyser::hir::walk_statements(&body(&checked, name).statements, &mut |value| {
+            match &value.kind {
+                ExprKind::Binary {
+                    operator: BinaryOperator::Equal,
+                    ..
+                } => equality += 1,
+                ExprKind::Call {
+                    callee:
+                        Callee::Candidate {
+                            operator,
+                            module,
+                            declaration,
+                            ..
+                        },
+                    ..
+                } if checked.program.modules[operator.0].declarations[operator.1].name == "eq_" => {
+                    let selected = &checked.program.modules[*module].declarations[*declaration];
+                    assert!(
+                        selected
+                            .syntax
+                            .text()
+                            .to_string()
+                            .starts_with("native impl"),
+                        "whole equality must select the native fallback: {}",
+                        selected.syntax.text()
+                    );
+                    equality += 1;
+                }
+                _ => {}
+            }
+        });
+        assert_eq!(equality, 1, "{name}");
+    }
+}
+
+/// ERR-5: ordering a result with a custom error still reports the required
+/// propagation type, even where a concrete comparison candidate exists.
+#[test]
+fn concrete_comparisons_keep_custom_result_error_checks() {
+    for ty in ["bytes", "i64"] {
+        let checked = module(&format!(
+            "const fn bad(a: result<{ty}, str>, b: result<{ty}, str>) -> bool => a < b\n"
+        ));
+        assert!(checked.rejected);
+        assert!(
+            checked
+                .findings
+                .iter()
+                .all(|finding| finding.code == "type/result.propagation_type"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-7: "A generic body is checked under its stated requirements".
 /// Where a call's types name a generic parameter of the declaration it
 /// is written in, what that declaration states is the answer: which
@@ -2401,6 +2811,169 @@ fn a_graph_answers_a_temporal_candidates_requirement() {
     }
 }
 
+/// GEN-2 and GEN-3: a positive conjunctive equality supplies an otherwise
+/// unresolved generic value at a call. Conjuncts are revisited so a known
+/// value can pass through another generic. Explicit arguments still decide
+/// first, a default remains a fallback, and negation or disjunction only tests
+/// an already-resolved value.
+#[test]
+fn a_positive_value_equality_binds_a_calls_generic() {
+    let checked = module(concat!(
+        "const fn pinned<const N: i64 = 4>() -> i64 requires N == 3 => N\n",
+        "const fn chained<const N: i64, const M: i64>() -> bool requires N == M && M == 3 => true\n",
+        "const fn negated<const N: i64>() -> bool requires !(N == 3) => true\n",
+        "const fn either<const N: i64>() -> bool requires N == 3 || N == 4 => true\n",
+        "test inferred {\n",
+        "    assert pinned() == 3\n",
+        "    assert chained()\n",
+        "}\n",
+        "test explicit { assert pinned<3>() == 3 }\n",
+        "test rejected { assert pinned<4>() == 3 }\n",
+        "test not_negated { assert negated() }\n",
+        "test not_either { assert either() }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:24 constraint/requires.unmet GEN-3",
+            "m.hgl:12:27 type/generic.unresolved GEN-8",
+            "m.hgl:13:26 type/generic.unresolved GEN-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3 and GEN-7: a singleton positive type equality also checks the
+/// declaration's body and the inferred result of its call.
+#[test]
+fn a_positive_type_equality_checks_the_declaration_body() {
+    let checked = module(concat!(
+        "const fn fixed<T>() -> T requires T == i64 => 7\n",
+        "test bound {\n",
+        "    let inferred = fixed()\n",
+        "    assert type(inferred) == type(0)\n",
+        "    assert inferred == 7\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2: positive equalities propagate fallback values and decide a generic
+/// before a contextual argument is checked against its default.
+#[test]
+fn positive_value_equalities_resolve_default_interactions() {
+    let checked = module(concat!(
+        "const fn linked<const N: i64, const M: i64 = 3>() -> i64 requires N == M => N\n",
+        "const fn sized<const N: i64 = 2>(items: list<i64, N>) -> i64 requires N == 3 => N\n",
+        "test linked { assert linked() == 3 }\n",
+        "test sized { assert sized([1, 2, 3]) == 3 }\n",
+        "test rejected { assert sized([1, 2]) == 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:30 type/type.mismatch TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2 and GEN-3: defaults of generic value parameters are taken together
+/// and last of all, so declared order never changes whether a call is
+/// admitted or what it resolves. Two defaults an equality ties reject in
+/// either declared order, equal defaults resolve a parameter nothing else
+/// gives, and a struct type written bare takes its defaults together too.
+#[test]
+fn generic_value_defaults_are_taken_together_and_last_of_all() {
+    let checked = module(concat!(
+        "const fn both<const N: i64 = 2, const M: i64 = 3>() -> i64 requires N == M => N\n",
+        "const fn swapped<const M: i64 = 3, const N: i64 = 2>() -> i64 requires N == M => N\n",
+        "const fn three<const N: i64, const M: i64 = 3, const K: i64 = 4>() -> i64 requires N == M && N == K => N\n",
+        "const fn agreed<const N: i64, const M: i64 = 3, const K: i64 = 3>() -> i64 requires N == M && N == K => N\n",
+        "struct Pair<const N: i64 = 2, const M: i64 = 3> requires N == M { value: i64 }\n",
+        "const fn takes(pair: Pair) -> i64 => pair.value\n",
+        "test written { assert both<4>() == 4 }\n",
+        "test written_swapped { assert swapped<4>() == 4 }\n",
+        "test rejected_both { assert both() == 2 }\n",
+        "test rejected_swapped { assert swapped() == 3 }\n",
+        "test rejected_three { assert three() == 3 }\n",
+        "test defaults_agree { assert agreed() == 3 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:22 constraint/requires.unmet GEN-3",
+            "m.hgl:10:29 constraint/requires.unmet GEN-3",
+            "m.hgl:11:32 constraint/requires.unmet GEN-3",
+            "m.hgl:12:30 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2: equality-resolved values are propagated through dependent defaults
+/// before contextual arguments take their types.
+#[test]
+fn positive_value_equalities_recompute_dependent_defaults() {
+    let checked = module(concat!(
+        "const fn dependent<const N: i64, const M: i64 = N>() -> i64 requires N == 3 => M\n",
+        "const fn sized_dependent<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M\n",
+        "test dependent { assert dependent() == 3 }\n",
+        "test sized { assert sized_dependent([1, 2, 3]) == 3 }\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2 and TYPE-10: a dependent default uses the equality-resolved size
+/// when the argument is checked.
+#[test]
+fn equality_resolved_dependent_list_rejects_a_short_input() {
+    let checked = module(concat!(
+        "const fn sized<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M\n",
+        "test rejected { assert sized([1, 2]) == 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:30 type/type.mismatch TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2 and TYPE-10: a dependent default follows an equality chain before
+/// the argument is checked.
+#[test]
+fn equality_chained_dependent_list_checks_the_final_size() {
+    let checked = module(concat!(
+        "const fn chained<const N: i64 = 2, const K: i64, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == K && K == 3 => M\n",
+        "test accepted { assert chained([1, 2, 3]) == 3 }\n",
+        "test rejected { assert chained([1, 2]) == 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:32 type/type.mismatch TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2 and TYPE-10: an argument already checked against N does not allow a
+/// sibling argument to retain the provisional dependent default for M.
+#[test]
+fn equality_resolved_dependent_pair_rejects_a_short_second_input() {
+    let checked = module(concat!(
+        "const fn pair<const N: i64 = 2, const M: i64 = N>(a: list<i64, N>, b: list<i64, M>) -> i64 requires N == 3 => M\n",
+        "test rejected { assert pair([1, 2, 3], [1, 2]) == 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:40 type/type.mismatch TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-3: "A call of a function whose `requires` does not hold with
 /// the generic arguments the call resolves is rejected". The condition
 /// is a membership of a type, a comparison of a generic value
@@ -2427,7 +3000,7 @@ fn a_call_that_does_not_meet_its_callees_requires_is_rejected() {
         "const fn text() -> str => numeric(\"x\")\n",
         "const fn inexact() -> f64 => exact(1.5)\n",
         "const fn slow() -> i64 => pick(1, mode: .slow)\n",
-        // The default is the value where the call gives none.
+        // The equality decides before the conflicting fallback default.
         "const fn defaulted() -> i64 => eager(1)\n",
     ));
     assert_eq!(
@@ -2437,7 +3010,6 @@ fn a_call_that_does_not_meet_its_callees_requires_is_rejected() {
             "m.hgl:14:27 constraint/requires.unmet GEN-3",
             "m.hgl:15:30 constraint/requires.unmet GEN-3",
             "m.hgl:16:27 constraint/requires.unmet GEN-3",
-            "m.hgl:17:32 constraint/requires.unmet GEN-3",
         ]
     );
     assert_eq!(answers(&checked, "neither"), ["unread"]);
@@ -2720,10 +3292,10 @@ fn a_structs_operator_requirement_is_told_where_its_type_is_written() {
 }
 
 /// GEN-2: "a generic value parameter that nothing says anything of
-/// takes its default". GEN-3: a `requires` is held to a default too,
-/// where the default names a constant (UNIT-13) or is an expression of
-/// constants: for a call, a construction and a written type, each of
-/// which leaves the parameter out.
+/// takes its default". A positive equality supplies a named call's value
+/// first. Otherwise GEN-3 holds a `requires` to a default, where it names a
+/// constant (UNIT-13) or is an expression of constants: for a construction
+/// and a written type, each of which leaves the parameter out.
 #[test]
 fn a_requires_is_held_to_a_default_that_names_a_constant() {
     let checked = module(concat!(
@@ -2743,10 +3315,11 @@ fn a_requires_is_held_to_a_default_that_names_a_constant() {
         "struct Lit<const on: bool = ON> requires on == true { value: i64 }\n",
         "struct Wide<const size: i64 = TWO + 1> requires size == 2 { value: i64 }\n",
         "struct Exact<const size: i64> requires size == 2 { value: i64 }\n",
-        // Line 18: each of these does not hold.
+        // Line 18: these equalities decide before the call defaults.
         "const fn a() -> i64 => pick(1)\n",
         "const fn b() -> i64 => moded(1)\n",
         "const fn c() -> i64 => plus(1)\n",
+        // These supplied arguments and struct defaults do not hold.
         "const fn d() -> i64 => plus<TWO + 2>(1)\n",
         "const fn e() -> i64 => plus(1, size: TWO * 2)\n",
         "const fn f() -> i64 => Flag(value: 1).value\n",
@@ -2764,9 +3337,6 @@ fn a_requires_is_held_to_a_default_that_names_a_constant() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:18:24 constraint/requires.unmet GEN-3",
-            "m.hgl:19:24 constraint/requires.unmet GEN-3",
-            "m.hgl:20:24 constraint/requires.unmet GEN-3",
             "m.hgl:21:24 constraint/requires.unmet GEN-3",
             "m.hgl:22:24 constraint/requires.unmet GEN-3",
             "m.hgl:23:24 constraint/requires.unmet GEN-3",
@@ -2907,6 +3477,9 @@ fn a_requirement_that_comes_back_to_itself_does_not_hold() {
         "operator a<T>(value: T) -> str\n",
         "operator b<T>(value: T) -> str\n",
         "impl const fn a(value: i64) -> str => \"a\"\n",
+        // This direct whole-nullable candidate is another way that holds
+        // without generic payload inference in the recursive requirement.
+        "impl const fn a(value: i64?) -> str => \"a nullable\"\n",
         "impl const fn a<T>(value: T?) -> str requires b(T) -> str => \"a?\"\n",
         "impl const fn b<T>(value: T) -> str requires a(T?) -> str => \"b\"\n",
         // Line 13.
@@ -2921,9 +3494,663 @@ fn a_requirement_that_comes_back_to_itself_does_not_hold() {
         checked.summary(),
         [
             "m.hgl:5:44 operator/operator.no_candidate GEN-5",
-            "m.hgl:13:41 operator/operator.no_candidate GEN-5",
-            "m.hgl:17:47 constraint/requires.unmet GEN-3",
+            "m.hgl:14:41 operator/operator.no_candidate GEN-5",
+            "m.hgl:18:47 constraint/requires.unmet GEN-3",
         ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: testing a requirement tests the `requires` of the candidates
+/// it is tested against, and may come back to a candidate whose
+/// `requires` it is already testing. With a `!` on the way, the program
+/// rejects at the call or the requirement that began the whole test
+/// (`requires.cycle`): `first(1)`, whose candidate asks `!second(i64)`,
+/// whose candidate asks `!first(i64)`. The declarations reject nothing.
+#[test]
+fn a_requirement_that_returns_to_itself_under_a_negation_rejects() {
+    let checked = module(concat!(
+        "operator first<T>(value: T) -> str\n",
+        "operator second<T>(value: T) -> str\n",
+        "impl const fn first<T>(value: T) -> str requires !second(T) => \"first\"\n",
+        "impl const fn second<T>(value: T) -> str requires !first(T) => \"second\"\n",
+        // Line 5.
+        "const fn one() -> str => first(1)\n",
+        "const fn two() -> str => second(1)\n",
+        "const fn unannotated() -> str {\n",
+        "    let x = first(1)\n",
+        "    return x\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:26 constraint/requires.cycle GEN-16",
+            "m.hgl:7:26 constraint/requires.cycle GEN-16",
+            "m.hgl:9:13 constraint/requires.cycle GEN-16",
+        ],
+        "{}",
+        checked.report
+    );
+    // GEN-16: "a candidate whose `requires` it is already testing, for
+    // a call or for a requirement": the repeat each call reports is the
+    // requirement the call itself tests, not one a step on.
+    for (finding, name) in checked.findings.iter().zip(["first", "second", "first"]) {
+        assert!(
+            finding.message.contains(&format!("`{name}`")),
+            "{}",
+            finding.message
+        );
+    }
+}
+
+/// GEN-16: a `!` over the test the repeat comes back to is not on the
+/// way from the repeated candidate's `requires` to the repeat: `first`
+/// requires `!second`, `second` requires `third`, and `third` requires
+/// `second`. The repeat does not hold (#1073), so `third` and `second`
+/// take no `i64`, `!second` holds, and `first(1)` is admitted.
+#[test]
+fn a_negation_before_the_cycle_does_not_reject() {
+    let checked = module(concat!(
+        "operator first<T>(value: T) -> str\n",
+        "operator second<T>(value: T) -> str\n",
+        "operator third<T>(value: T) -> str\n",
+        "impl const fn first<T>(value: T) -> str requires !second(T) => \"first\"\n",
+        "impl const fn second<T>(value: T) -> str requires third(T) => \"second\"\n",
+        "impl const fn third<T>(value: T) -> str requires second(T) => \"third\"\n",
+        // Line 7.
+        "const fn one() -> str => first(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-16: where a test of a requirement begun at a requirement comes
+/// back to itself with a negation on the way, the program rejects at
+/// the requirement that began the whole test, not at one tested on the
+/// way.
+#[test]
+fn a_requirement_begun_at_a_requirement_rejects_there() {
+    let checked = module(concat!(
+        "operator first<T>(value: T) -> str\n",
+        "operator second<T>(value: T) -> str\n",
+        "impl const fn first<T>(value: T) -> str requires !second(T) => \"first\"\n",
+        "impl const fn second<T>(value: T) -> str requires !first(T) => \"second\"\n",
+        "const fn probe<T>(value: T) -> str requires first(T) => \"probe\"\n",
+        // Line 6.
+        "const fn ask() -> str => probe(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:45 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a declaration whose requirement cycles rejects once, at the
+/// requirement, whatever calls of it: the cycle of `probe(1)` and the
+/// one of `probe("x")` are reported at the one requirement, and neither
+/// call reports `requires.unmet` beside it.
+#[test]
+fn a_cycling_requirement_rejects_once_across_its_calls() {
+    let checked = module(concat!(
+        "operator first<T>(value: T) -> str\n",
+        "operator second<T>(value: T) -> str\n",
+        "impl const fn first<T>(value: T) -> str requires !second(T) => \"first\"\n",
+        "impl const fn second<T>(value: T) -> str requires !first(T) => \"second\"\n",
+        "const fn probe<T>(value: T) -> str requires first(T) => \"probe\"\n",
+        // Line 6.
+        "const fn ask_one() -> str => probe(1)\n",
+        "const fn ask_two() -> str => probe(\"x\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:45 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: no repeat where the result asked for differs: the call asks
+/// a `str` of `tag`, and the candidate's requirement asks a `bool`,
+/// which the candidate does not give, so its `requires` is not tested
+/// again and the negation holds. The call is clean.
+#[test]
+fn a_repeat_that_asks_another_result_is_no_repeat() {
+    let checked = module(concat!(
+        "operator tag<T, R>(value: T) -> R\n",
+        "impl const fn tag(value: i64) -> str requires !(tag(i64) -> bool) => \"ok\"\n",
+        // Line 3.
+        "const fn demo() -> str => tag(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-16: each check finds its own cycle: two calls of one cycling
+/// declaration in one body each report `requires.cycle` at the call,
+/// and nothing beside it.
+#[test]
+fn each_self_negating_call_reports_its_own_cycle() {
+    let checked = module(concat!(
+        "operator self_op<T>(value: T) -> str\n",
+        "impl const fn self_op<T>(value: T) -> str requires !self_op(T) => \"x\"\n",
+        // Line 3.
+        "const fn ask() -> str {\n",
+        "    let one = self_op(1)\n",
+        "    return self_op(2)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 constraint/requires.cycle GEN-16",
+            "m.hgl:6:12 constraint/requires.cycle GEN-16",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a declaration whose requirement cycles, called twice in one
+/// body, reports the cycle once at the requirement, and neither call
+/// reports `requires.unmet` beside it.
+#[test]
+fn two_calls_of_one_cycling_declaration_report_once() {
+    let checked = module(concat!(
+        "operator first<T>(value: T) -> str\n",
+        "operator second<T>(value: T) -> str\n",
+        "impl const fn first<T>(value: T) -> str requires !second(T) => \"first\"\n",
+        "impl const fn second<T>(value: T) -> str requires !first(T) => \"second\"\n",
+        "const fn probe<T>(value: T) -> str requires first(T) => \"probe\"\n",
+        // Line 6.
+        "const fn ask() -> str {\n",
+        "    let one = probe(1)\n",
+        "    return probe(\"x\")\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:45 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a struct application checks its `requires` for the written
+/// type and for the constructor, and reports the one cycle once, at
+/// the requirement.
+#[test]
+fn a_typed_struct_constructor_reports_the_cycle_once() {
+    let checked = module(concat!(
+        "operator first<T>(value: T) -> str\n",
+        "operator second<T>(value: T) -> str\n",
+        "impl const fn first<T>(value: T) -> str requires !second(T) => \"first\"\n",
+        "impl const fn second<T>(value: T) -> str requires !first(T) => \"second\"\n",
+        "struct Box<T> requires first(T) { x: T }\n",
+        // Line 6.
+        "const fn make() -> Box<i64> => Box<i64>(x: 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:24 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10: a repeat through a `field_types` view counts, and where that
+/// flips a requirement tested on the way — `b(i64, i64)` holds with the
+/// repeat left out and ties and fails with it counted — the program
+/// rejects at each call written (`requires.cycle`), not with the call's
+/// own verdict. The cycle of `second()` comes back to its own
+/// requirement `b(i64, i64)` through `a`'s view; the one of `first()`
+/// comes back to `a(R, R)` through `b`'s candidate.
+#[test]
+fn a_repeat_through_field_types_that_flips_a_way_requirement_rejects() {
+    let checked = module(concat!(
+        "struct R {\n",
+        "    x: i64\n",
+        "}\n",
+        "operator a<A, B>(x: A, y: B) -> str\n",
+        "operator b<A, B>(x: A, y: B) -> str\n",
+        "impl const fn a<A>(x: A, y: R) -> str\n",
+        "    requires each T in field_types(R) { b(T, T) -> str } => \"a2\"\n",
+        "impl const fn b<B>(x: i64, y: B) -> str => \"b1\"\n",
+        "impl const fn b<A>(x: A, y: i64) -> str requires a(R, R) -> str => \"b2\"\n",
+        "const fn second() -> str => b(1, 2)\n",
+        "const fn first() -> str => a(R(x: 1), R(x: 2))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:29 constraint/requires.cycle GEN-10",
+            "m.hgl:12:28 constraint/requires.cycle GEN-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10: with a second, unconditional `a` candidate the calls reject
+/// as a tie today; under the ruling they still reject, and the report
+/// becomes the cycle (`requires.cycle` at the call written).
+#[test]
+fn a_repeat_through_field_types_with_a_second_candidate_rejects() {
+    let checked = module(concat!(
+        "struct R {\n",
+        "    x: i64\n",
+        "}\n",
+        "operator a<A, B>(x: A, y: B) -> str\n",
+        "operator b<A, B>(x: A, y: B) -> str\n",
+        "impl const fn a<B>(x: R, y: B) -> str => \"a1\"\n",
+        "impl const fn a<A>(x: A, y: R) -> str\n",
+        "    requires each T in field_types(R) { b(T, T) -> str } => \"a2\"\n",
+        "impl const fn b<B>(x: i64, y: B) -> str => \"b1\"\n",
+        "impl const fn b<A>(x: A, y: i64) -> str requires a(R, R) -> str => \"b2\"\n",
+        "const fn second() -> str => b(1, 2)\n",
+        "const fn first() -> str => a(R(x: 1), R(x: 2))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:12:29 constraint/requires.cycle GEN-10",
+            "m.hgl:13:28 constraint/requires.cycle GEN-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a repeat through no view is left out, and where that flips a
+/// requirement tested on the way — `a(R, R)` holds with the repeat of
+/// `b` left out (`a1` alone) and ties and fails with it counted — the
+/// program rejects at each call written (`requires.cycle`). The two
+/// calls contradict each other without the rejection: each is accepted
+/// because its test finds the other's requirement tied.
+#[test]
+fn a_repeat_through_no_view_that_flips_a_way_requirement_rejects() {
+    let checked = module(concat!(
+        "struct R {\n",
+        "    x: i64\n",
+        "}\n",
+        "operator a<A, B>(x: A, y: B) -> str\n",
+        "operator b<A, B>(x: A, y: B) -> str\n",
+        "impl const fn a<B>(x: R, y: B) -> str => \"a1\"\n",
+        "impl const fn a<A>(x: A, y: R) -> str requires b(i64, i64) -> str => \"a2\"\n",
+        "impl const fn b<B>(x: i64, y: B) -> str => \"b1\"\n",
+        "impl const fn b<A>(x: A, y: i64) -> str requires a(R, R) -> str => \"b2\"\n",
+        "const fn first() -> str => a(R(x: 1), R(x: 2))\n",
+        "const fn second() -> str => b(1, 2)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:28 constraint/requires.cycle GEN-16",
+            "m.hgl:12:29 constraint/requires.cycle GEN-16",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10: the other direction stays accepted: a repeat through the
+/// view that counts flips nothing on the way. `show(n)` comes back to
+/// itself through `show`'s `each` over the fields, which holds, and the
+/// struct candidate takes the call; the nullable candidate's own repeat
+/// has nothing tested on the way to it.
+#[test]
+fn a_repeat_that_flips_the_other_way_stays() {
+    let checked = module(concat!(
+        "struct Node {\n",
+        "    value: i64\n",
+        "    next: Node?\n",
+        "}\n",
+        "operator show<T>(value: T) -> str\n",
+        "impl const fn show(value: i64) -> str => \"i\"\n",
+        "impl const fn show<T>(value: T?) -> str requires show(T) -> str => \"n\"\n",
+        "impl const fn show<S>(value: S) -> str\n",
+        "    requires S in struct && each T in field_types(S) { show(T) -> str } => \"s\"\n",
+        "const fn shown(n: Node) -> str => show(n)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-16: a repeat left out that fails nothing on the way stays as it
+/// is: `same` and `differ` are each written from the other, and neither
+/// is declared for `P`. `same(P, P)` rejects (`operator.no_candidate`),
+/// a requirement of it rejects (`requires.unmet`), and a generic
+/// function may test `!same(T, T)` and take another candidate, so
+/// `pick(1)` is `"same"`, `differ(1, 2)` holds, and `pick(P(x: 1))` is
+/// `"none"`.
+#[test]
+fn a_repeat_left_out_that_fails_nothing_on_the_way_stays() {
+    let checked = module(concat!(
+        "struct P {\n",
+        "    x: i64\n",
+        "}\n",
+        "operator same<T>(l: T, r: T) -> bool\n",
+        "operator differ<T>(l: T, r: T) -> bool\n",
+        "impl const fn same<T>(l: T, r: T) -> bool requires differ(T, T) -> bool => !differ(l, r)\n",
+        "impl const fn differ<T>(l: T, r: T) -> bool requires same(T, T) -> bool => !same(l, r)\n",
+        "impl const fn same(l: i64, r: i64) -> bool => l == r\n",
+        "operator pick<T>(value: T) -> str\n",
+        "impl const fn pick<T>(value: T) -> str requires same(T, T) -> bool => \"same\"\n",
+        "impl const fn pick<T>(value: T) -> str requires !same(T, T) => \"none\"\n",
+        "const fn has_same<T>(value: T) -> bool requires same(T, T) -> bool => true\n",
+        "const fn one() -> str => pick(1)\n",
+        "const fn differ_one() -> bool => differ(1, 2)\n",
+        "const fn picked() -> str => pick(P(x: 1))\n",
+        "const fn direct() -> bool => same(P(x: 1), P(x: 1))\n",
+        "const fn has_one() -> bool => has_same(P(x: 1))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:17:30 operator/operator.no_candidate GEN-5",
+            "m.hgl:18:31 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16 and EXPR-5: the flip check's runs are held to the construct's
+/// reread allowance like the test they replay, and report nothing of
+/// their own where they pass the bound: a call whose judging spent
+/// about half its allowance rejects for the cycle alone, not for a
+/// `reading.limit` its check's runs crossed. The nested comparison
+/// tried as each candidate's parameter spends the allowance.
+#[test]
+fn a_flip_checked_call_that_spent_its_allowance_reports_the_cycle_alone() {
+    let nested = (0..4).fold("true == false".to_string(), |held, _| {
+        format!("[{held}] == [true]")
+    });
+    let text = format!(
+        "struct R {{\n    x: i64\n}}\n\
+         operator a<A, B>(x: A, y: B) -> str\n\
+         operator b<A, B>(x: A, y: B) -> str\n\
+         impl const fn a<B>(x: R, y: B) -> str => \"a1\"\n\
+         impl const fn a<A>(x: A, y: R) -> str requires b(i64, i64) -> str => \"a2\"\n\
+         impl const fn b<B>(x: bool, y: B) -> str => \"b1\"\n\
+         impl const fn b<A>(x: A, y: i64) -> str requires a(R, R) -> str => \"b2\"\n\
+         const fn first() -> str => a(R(x: 1), R(x: 2))\n\
+         const fn second() -> str => b({nested}, 2)\n"
+    );
+    let checked = module(&text);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:28 constraint/requires.cycle GEN-16",
+            "m.hgl:12:29 constraint/requires.cycle GEN-16",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16 and GEN-15: a side the Boolean connectives never reach tests
+/// nothing. `T == i64` settles `flip(1)`, and `T != i64` settles
+/// `flip(i64)` under `flip("hi")`, so neither comes back to itself.
+#[test]
+fn a_short_circuited_requirement_tests_nothing() {
+    let checked = module(concat!(
+        "operator flip<T>(value: T) -> str\n",
+        "impl const fn flip<T>(value: T) -> str requires T == i64 || !flip(T) => \"ok\"\n",
+        "operator flip_other<T>(value: T) -> str\n",
+        "impl const fn flip_other<T>(value: T) -> str requires T != i64 && !flip_other(i64) => \"no\"\n",
+        // Line 4.
+        "const fn use_it() -> str => flip(1)\n",
+        "const fn use_other() -> str => flip_other(\"hi\")\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-16 and GEN-6: a candidate whose option relation settles its
+/// `requires` before the requirement is read tests nothing of it:
+/// `compute(1)` takes the `mode == 0` candidate, and the `mode == 1`
+/// candidate, whose `requires mode == 2 && !first(T)` does not hold
+/// for it, never tests `!first(i64)`.
+#[test]
+fn an_option_guard_settles_before_the_requirement_is_tested() {
+    let checked = module(concat!(
+        "operator first<T>(value: T) -> str\n",
+        "operator second<T>(value: T) -> str\n",
+        "impl const fn first<T>(value: T) -> str requires !second(T) => \"first\"\n",
+        "impl const fn second<T>(value: T) -> str requires !first(T) => \"second\"\n",
+        "operator compute<T, const mode: i64 = 0>(value: T) -> str\n",
+        "impl const fn compute<T, const mode: i64 = 0>(value: T) -> str requires mode == 0 => \"m0\"\n",
+        "impl const fn compute<T, const mode: i64 = 1>(value: T) -> str\n",
+        "    requires mode == 2 && !first(T) => \"m1\"\n",
+        // Line 9.
+        "const fn use_it() -> str => compute(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-16: a call in a generic body whose candidate is selected for
+/// each instance reports its cycle at the call, kept through the
+/// instance trial, and nothing beside it.
+#[test]
+fn a_cycling_call_in_a_generic_body_reports_at_the_call() {
+    let checked = module(concat!(
+        "operator first<T>(value: T) -> str\n",
+        "operator second<T>(value: T) -> str\n",
+        "impl const fn first<T>(value: T) -> str requires !second(T) => \"first\"\n",
+        "impl const fn second<T>(value: T) -> str requires !first(T) => \"second\"\n",
+        "const fn wrapper<T>(x: T) -> str requires T in {i64} => first(x)\n",
+        // Line 6.
+        "const fn use_it() -> str => wrapper(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:57 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: an operator given where a function is expected is a call,
+/// and its cycle reports at the operator reference, not inside its
+/// `requires` and not with a mismatch beside it.
+#[test]
+fn a_cycling_operator_reference_reports_at_the_reference() {
+    let checked = module(concat!(
+        "operator first<T>(value: T) -> str\n",
+        "operator second<T>(value: T) -> str\n",
+        "impl const fn first<T>(value: T) -> str requires !second(T) => \"first\"\n",
+        "impl const fn second<T>(value: T) -> str requires !first(T) => \"second\"\n",
+        "const fn apply(f: const fn(i64) -> str, v: i64) -> str => f(v)\n",
+        // Line 6.
+        "const fn use_it() -> str => apply(first, 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:35 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a call's own test asks the output its written generic
+/// values and its place say: `tag<i64, bool>(1)` asks a `bool`, and the
+/// requirement `tag(i64)` asks the unbound `R`, so no repeat, and the
+/// candidate's `!tag(i64)` is what it says.
+#[test]
+fn a_call_that_writes_its_result_is_no_repeat_of_the_unbound_requirement() {
+    let checked = module(concat!(
+        "operator tag<T, R>(value: T) -> R\n",
+        "impl const fn tag(value: i64) -> bool => true\n",
+        "impl const fn tag(value: i64) -> str requires !tag(i64) => \"s\"\n",
+        // Line 4.
+        "const fn use_it() -> bool => tag<i64, bool>(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-16: a call's own test asks the output its written option says:
+/// `window<i64, 1>(1)` asks a `list<i64, 1>`, and the requirement
+/// `window(i64)` asks the default's, so no repeat.
+#[test]
+fn a_call_that_writes_an_option_is_no_repeat_of_the_defaulted_requirement() {
+    let checked = module(concat!(
+        "operator window<T, const size: i64 = 0>(value: T) -> list<T, size>\n",
+        "impl const fn window<T>(value: T) -> list<T, 0> => []\n",
+        "impl const fn window(value: i64) -> list<i64, 1> requires !window(i64) => [0]\n",
+        // Line 4.
+        "const fn use_it() -> list<i64, 1> => window<i64, 1>(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:38 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a call's own test supplies its operands in the operator's
+/// parameter order, as a requirement does: `pair(b: 1, a: "x")` is
+/// the test `pair(str, i64)`, which `!pair(T, U)` comes back to.
+#[test]
+fn a_call_with_out_of_order_named_arguments_is_the_requirement_it_names() {
+    let checked = module(concat!(
+        "operator pair<T, U>(a: T, b: U) -> str\n",
+        "impl const fn pair<T, U>(a: T, b: U) -> str requires !pair(T, U) => \"p\"\n",
+        // Line 3.
+        "const fn use_it() -> str => pair(b: 1, a: \"x\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:29 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings[0].message.contains("`pair`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a call of an operator whose result its place names is the
+/// test the arrowed requirement states: `open_op(1)` asks a `str`, and
+/// `!(open_op(T) -> str)` comes back to it.
+#[test]
+fn an_open_result_call_is_the_arrowed_requirement_it_asks() {
+    let checked = module(concat!(
+        "operator open_op<T, R>(value: T) -> R\n",
+        "impl const fn open_op<T>(value: T) -> str requires !open_op(T) -> str => \"x\"\n",
+        // Line 3.
+        "const fn use_it() -> str => open_op(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:29 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16 and GEN-3: a requirement the condition's reading never came
+/// to is answered without a test of its own: `f("hi")` fails at
+/// `T == i64`, and `first(T)` reports nothing beside the
+/// `requires.unmet`.
+#[test]
+fn a_short_circuited_requirement_is_answered_without_a_cycle() {
+    let checked = module(concat!(
+        "operator first<T>(value: T) -> str\n",
+        "operator second<T>(value: T) -> str\n",
+        "impl const fn first<T>(value: T) -> str requires !second(T) => \"first\"\n",
+        "impl const fn second<T>(value: T) -> str requires !first(T) => \"second\"\n",
+        "const fn f<T>(x: T) -> str requires T == i64 && first(T) => \"f\"\n",
+        // Line 6.
+        "const fn use_it() -> str => f(\"hi\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:29 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a cycling call selected for an instance reports the cycle
+/// once, at the call, naming the requirement it tests: the instance
+/// walk keeps the report the test emitted.
+#[test]
+fn a_cycling_call_in_an_instance_walk_reports_once() {
+    let checked = module(concat!(
+        "operator show<T>(value: T) -> str\n",
+        "impl const fn show<T>(value: T) -> str requires !show(T) => \"show\"\n",
+        "const fn wrapper<U>(x: U) -> str requires U in {i64} => show(x)\n",
+        // Line 4.
+        "const fn use_it() -> str => wrapper(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:57 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings[0].message.contains("`show`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: a cycling call in a generic body read for an instance, in
+/// a field loop over a two-field struct, reports the cycle once at the
+/// call: the second pass takes the first's report, and no trial's
+/// rollback is disturbed.
+#[test]
+fn a_cycling_call_in_a_field_loop_reports_once() {
+    let checked = module(concat!(
+        "struct Pair { a: i64\n    b: i64 }\n",
+        "operator show<T>(value: T) -> str\n",
+        "impl const fn show<T>(value: T) -> str requires !show(T) => \"show\"\n",
+        "const fn wrapper<U>(p: Pair, x: U) -> str requires U in {i64} {\n",
+        "    var out = \"\"\n",
+        "    for k, v in p { out = show(x) }\n",
+        "    return out\n",
+        "}\n",
+        // Line 9.
+        "const fn use_it() -> str => wrapper(Pair(a: 1, b: 2), 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:27 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: an operator's own `requires`, checked for an omitted
+/// inherited configuration default, is a test of its own, and reports
+/// its cycle: `pick(false)` rejects at the requirement.
+#[test]
+fn an_operator_requires_checked_for_an_omitted_default_reports_its_cycle() {
+    let checked = module(concat!(
+        "operator make<T>() -> T\n",
+        "impl const fn make<T>() -> T requires !make() -> T => make<T>()\n",
+        "operator pick<T>{fallback: T = make<T>()}(input: T) -> T requires make() -> T\n",
+        "impl const fn pick<T>{fallback: T}(input: T) -> T => fallback\n",
+        // Line 5.
+        "const fn use_it() -> bool => pick(input: false)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:55 operator/operator.no_candidate GEN-5",
+            "m.hgl:4:67 constraint/requires.cycle GEN-16",
+        ],
+        "{}",
+        checked.report
+    );
+    // The cycle is the requirement's own test: the operator's `requires`
+    // is checked for the omitted inherited default, and reports it.
+    assert!(
+        checked.findings[1].message.contains("`make`"),
         "{}",
         checked.report
     );
@@ -3511,4 +4738,218 @@ fn an_unsatisfied_named_requirement_is_reported_at_the_call() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-16 and ERR-15: a requirement's result arrow is taken as written.
+/// A candidate that gives a `result<R, error>` or an `R?` does not
+/// answer an arrow of `R`, and one that gives a `result<R, error>` does
+/// not answer an arrow of `R?` either: a required call cannot
+/// materialize the read (hgl_spec#306, option a). The call that makes
+/// the instance rejects (`requires.unmet`), at the call. Asking for the
+/// result whole, the TYPE-14 widening, and the ordinary direct-call
+/// read still hold.
+#[test]
+fn a_requirement_s_result_arrow_is_taken_as_written() {
+    let checked = module(concat!(
+        "operator parse<R, T>(value: T) -> R\n",
+        "impl const fn parse(value: str) -> result<i64, error> => convert<i64>(value)\n",
+        "operator find<R, T>(value: T) -> R\n",
+        "impl const fn find(value: str) -> i64? => null\n",
+        "operator sure<R, T>(value: T) -> R\n",
+        "impl const fn sure(value: str) -> i64 => 7\n",
+        "const fn via_parse<T>(x: T) -> i64 requires parse(T) -> i64 => parse<i64>(x)\n",
+        "const fn via_find<T>(x: T) -> i64 requires find(T) -> i64 => find<i64>(x)\n",
+        "const fn via_nullable<T>(x: T) -> i64? requires parse(T) -> i64? => parse<i64?>(x)\n",
+        "const fn via_whole<T>(x: T) -> result<i64, error>\n",
+        "    requires parse(T) -> result<i64, error> => parse<result<i64, error>>(x)\n",
+        "const fn via_widen<T>(x: T) -> i64? requires sure(T) -> i64? => sure<i64?>(x)\n",
+        "const fn direct(x: str) -> i64 => parse<i64>(x)\n",
+        "const fn calls() {\n",
+        "    let a = via_parse(\"7\")\n",
+        "    let b = via_find(\"x\")\n",
+        "    let c = via_nullable(\"7\")\n",
+        "    let d = via_whole(\"7\")\n",
+        "    let e = via_widen(\"7\")\n",
+        "    let f = direct(\"7\")\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "constraint/requires.unmet",
+            "constraint/requires.unmet",
+            "constraint/requires.unmet",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        answers(&checked, "calls"),
+        ["unread", "unread", "unread", "parse(str)", "sure(str)", ""],
+        "{}",
+        checked.report
+    );
+    // The ordinary direct call reads the candidate's result (ERR-15):
+    // the same candidate is selected in `direct` as the whole-result
+    // instance of `via_whole` takes.
+    let source = selected_sources(&checked, "direct");
+    assert_eq!(source.len(), 1, "{}", checked.report);
+    assert!(
+        source[0].contains("result<i64, error> => convert<i64>(value)"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-5 and GEN-16: a candidate that guarantees its value under an
+/// operator that declares `result<T, error>` still answers a
+/// requirement that asks for the complete result, and the instance
+/// delivers it whole.
+#[test]
+fn a_guaranteed_candidate_still_answers_a_complete_result_requirement() {
+    let checked = module(concat!(
+        "operator deliver<T>(value: T) -> result<T, error>\n",
+        "impl const fn deliver(value: i64) -> i64 => value\n",
+        "const fn via_deliver<T>(x: T) -> result<i64, error>\n",
+        "    requires deliver(T) -> result<i64, error> => deliver(x)\n",
+        "const fn calls() {\n",
+        "    let d = via_deliver(7)\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(answers(&checked, "calls"), ["deliver(i64)"]);
+}
+
+/// The `keyed` fragment of hgl-compiler#1150: GEN-10's `any` in its
+/// equality form, the `requires` standing on the operator declaration
+/// and restated by the native candidate. K names no parameter, so each
+/// call's result resolves to `dict<str, f64>` only by the binding.
+fn keyed_equality() -> String {
+    concat!(
+        "const fn scaled(price: f64, factor: f64) -> f64 => price * factor\n",
+        "operator keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "    requires any arg in arg_keys(As) { As[arg] == dict<K, Ps[arg]> }\n",
+        "          && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} }\n",
+        "native impl fn keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "    requires any arg in arg_keys(As) { As[arg] == dict<K, Ps[arg]> }\n",
+        "          && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} }\n",
+    )
+    .to_string()
+}
+
+/// GEN-10: an `any` on the operator declaration binds an unresolved
+/// generic as one on a candidate does: the first pack entry for which
+/// the equality can hold. `keyed(scaled, prices, two)` holds its `any`
+/// at `price`, the first argument that is a dictionary of its
+/// parameter's type, so K is `str` and the result is `dict<str, f64>`;
+/// the call writes no type. `keyed(scaled, two, prices)` binds at
+/// `factor`, the second entry, K being `str` there too.
+#[test]
+fn an_any_on_the_operator_declaration_binds_k() {
+    let checked = module(
+        &(keyed_equality()
+            + "fn in_let(prices: dict<str, f64>, two: f64) -> dict<str, f64> {\n"
+            + "    let out = keyed(scaled, prices, two)\n"
+            + "    return out\n"
+            + "}\n"
+            + "fn two_types(two: f64, prices: dict<str, f64>) -> dict<str, f64> {\n"
+            + "    let out = keyed(scaled, two, prices)\n"
+            + "    return out\n"
+            + "}\n"),
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(locals(&checked, "in_let")[2..], ["out: dict<str, f64>"]);
+    assert_eq!(locals(&checked, "two_types")[2..], ["out: dict<str, f64>"]);
+}
+
+/// GEN-10: the two deliberate rejections of the fragment, each as
+/// "does not hold", not as "not known to hold": with both arguments an
+/// `f64` the `any` holds for no argument; with `by_id` a
+/// `dict<i64, f64>` the `each` rejects it, K being `str` from `prices`.
+#[test]
+fn the_equality_fragment_rejections_are_unmet_not_untold() {
+    let checked = module(
+        &(keyed_equality()
+            + "fn both(one: f64, two: f64) -> dict<str, f64> =>\n"
+            + "    keyed(scaled, one, two)\n"
+            + "fn by_id(prices: dict<str, f64>, by_id: dict<i64, f64>) -> dict<str, f64> =>\n"
+            + "    keyed(scaled, prices, by_id)\n"),
+    );
+    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+    for finding in &checked.findings {
+        assert_eq!(finding.code, "constraint/requires.unmet");
+        assert_eq!(finding.rule, "GEN-3");
+    }
+    assert!(
+        checked.report.contains("does not hold"),
+        "{}",
+        checked.report
+    );
+    assert!(
+        !checked.report.contains("not known to hold"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10: the operator declaration's `any` binds without a candidate
+/// restating the `requires`: the same fragment with the `requires` on
+/// the operator only.
+#[test]
+fn an_operator_declaration_any_binds_without_a_candidate_requires() {
+    let checked = module(concat!(
+        "const fn scaled(price: f64, factor: f64) -> f64 => price * factor\n",
+        "operator keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "    requires any arg in arg_keys(As) { As[arg] == dict<K, Ps[arg]> }\n",
+        "          && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} }\n",
+        "native impl fn keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "fn in_let(prices: dict<str, f64>, two: f64) -> dict<str, f64> {\n",
+        "    let out = keyed(scaled, prices, two)\n",
+        "    return out\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(locals(&checked, "in_let")[2..], ["out: dict<str, f64>"]);
+}
+
+/// GEN-10: a candidate-level `any` keeps binding as it does: with the
+/// `requires` on the native candidate only, the same call still
+/// resolves K as `str`.
+#[test]
+fn a_candidate_level_any_keeps_binding() {
+    let checked = module(concat!(
+        "const fn scaled(price: f64, factor: f64) -> f64 => price * factor\n",
+        "operator keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "native impl fn keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "    requires any arg in arg_keys(As) { As[arg] == dict<K, Ps[arg]> }\n",
+        "          && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} }\n",
+        "fn in_let(prices: dict<str, f64>, two: f64) -> dict<str, f64> {\n",
+        "    let out = keyed(scaled, prices, two)\n",
+        "    return out\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(locals(&checked, "in_let")[2..], ["out: dict<str, f64>"]);
 }

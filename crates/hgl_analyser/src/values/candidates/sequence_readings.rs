@@ -2,8 +2,8 @@
 //! supply to the same written sequence (EXPR-9, GEN-5, WRITE-7).
 
 use super::{
-    Candidate, Given, Place, ReflectedCall, Specific, Typer, Wanted, not_null, parameter_type,
-    ungrouped, value_of_branch,
+    AdmissionOptions, Candidate, Given, Place, ReflectedCall, Specific, Typer, Wanted, not_null,
+    parameter_type, ungrouped, value_of_branch,
 };
 use crate::hir::TypePackArgument;
 use crate::program::{OperatorRef, Program, Role};
@@ -283,8 +283,11 @@ impl<'a> Typer<'a> {
                 CandidateGroup::all(std::slice::from_ref(candidate)),
                 given,
                 wanted,
-                role,
-                default,
+                AdmissionOptions {
+                    template_role: role,
+                    pending_default: default,
+                    requirement_probe: false,
+                },
             );
             unknown |= pending;
             for chosen in choices {
@@ -357,8 +360,17 @@ impl<'a> Typer<'a> {
             candidates: &candidates,
             required: &required,
         };
-        let ((mut selected, pending), diagnostics) =
-            self.admit_reading(operator, group, given, wanted, role, default);
+        let ((mut selected, pending), diagnostics) = self.admit_reading(
+            operator,
+            group,
+            given,
+            wanted,
+            AdmissionOptions {
+                template_role: role,
+                pending_default: default,
+                requirement_probe: false,
+            },
+        );
         if let [chosen] = selected.as_mut_slice()
             && !pending
             && !crate::syntax::suppresses_warning(

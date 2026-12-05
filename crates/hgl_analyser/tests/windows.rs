@@ -506,3 +506,45 @@ fn standalone_instantiate_and_property_domains_check_size_expressions() {
         checked.report
     );
 }
+
+/// TYPE-11 and FN-12: a graph-level operator whose value candidate
+/// takes an unsized `list<T>` admits a window's connection in
+/// composition, and the candidate is lifted over it, as an ordinary
+/// value function's `list<T>` admits one (#997). The written and the
+/// inferred generic bind alike: the `T` of `list<T>` is the window's
+/// V. A `list<V>?` takes it too (FN-11); a temporal candidate's
+/// `list<T>` takes no window; a window whose V is not the list's
+/// element type admits no candidate, and the written call's
+/// preliminary check reports `type.mismatch` at the argument (#975).
+#[test]
+fn a_value_candidate_takes_a_windows_connection_as_its_list() {
+    let checked = module(concat!(
+        "operator most_recent<T>(w:list<T>) -> T\n",
+        "impl const fn most_recent(w:list<i64>) -> i64 => w[0]\n",
+        "operator take<T>(w:list<T>) -> i64\n",
+        "impl const fn take<T>(w:list<T>) -> i64 => 1\n",
+        "operator temporal_list<T>(w:list<T>) -> i64\n",
+        "impl fn temporal_list(w:list<i64>) -> i64 { when { return 1 } }\n",
+        "operator nullable<T>(w:list<T>?) -> T\n",
+        "impl const fn nullable(w:list<i64>?) -> i64 => 2\n",
+        "fn inferred(w:rolling_window<i64,3,2>) -> i64 => most_recent(w)\n",
+        "fn written(w:rolling_window<i64,3,2>) -> i64 => most_recent<i64>(w)\n",
+        "fn binds(w:rolling_window<i64,3,2>) -> i64 => take(w)\n",
+        "fn through_call(x:i64) -> i64 => most_recent(ticks(x))\n",
+        "fn ticks(x:i64) -> rolling_window<i64,3,2> { when { return x } }\n",
+        "fn nullable_window(w:rolling_window<i64,3,2>) -> i64 => nullable(w)\n",
+        "fn wrong_written(w:rolling_window<bool,3,2>) -> i64 => most_recent<i64>(w)\n",
+        "fn wrong_inferred(w:rolling_window<bool,3,2>) -> i64 => most_recent(w)\n",
+        "fn temporal_no_window(w:rolling_window<i64,3,2>) -> i64 => temporal_list(w)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:16:73 type/type.mismatch EXPR-5",
+            "m.hgl:17:57 operator/operator.no_candidate GEN-5",
+            "m.hgl:18:60 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}

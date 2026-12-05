@@ -220,7 +220,7 @@ transpiler: done
 
 analyser: partial
 
-- A trace given to a `const fn`, an eval or a `let` bound to one, is a `list<tuple<datetime, delta<T>>>` there: it is held to the parameter's type and says what a generic parameter is; a window's holds its arrivals, V
+- A trace given to a `const fn`, an eval or a `let` bound to one, is a `list<tuple<datetime, delta<T>>>` there: it is held to the parameter's type and says what a generic parameter is; an `atomic<W?>` trace holds `delta<atomic<W?>>` and a window's holds its arrivals (`delta<atomic<V>>` for nullable V)
 - A sequence written as a `const fn`'s argument is the list it is written as
 - Left: A trace nested in a value such as `[seen]` remains a trace during
   argument checking.

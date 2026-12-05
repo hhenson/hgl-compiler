@@ -47,6 +47,26 @@ nullable_value(const E& input, std::source_location where = std::source_location
     return endpoint_read<schema_of<E>>::delta(input).value;
 }
 
+/// TYPE-14, TYPE-15 and OPS-2: compare two nullable scalar connections
+/// whole on each publication of either, the lifted `eq_<T>` and `ne_<T>`
+/// (FN-6): two nullables are equal where both hold nothing or both hold
+/// equal values, and a null raises nothing (ERR-15). An input that is not
+/// valid reads as null, as a lifted call's parameter does (FN-11), so the
+/// node runs while only one of them publishes.
+template <class S, bool Equal>
+struct CompareNullable {
+    static constexpr auto name = "hgl.compare_nullable";
+
+    static void eval(hgraph::In<"lhs", S, hgraph::InputValidity::Unchecked> lhs,
+                     hgraph::In<"rhs", S, hgraph::InputValidity::Unchecked> rhs,
+                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        using value_t = schema_value_t<S>;
+        const value_t left = fn_valid(lhs) ? value_t{nullable_value(lhs)} : value_t{};
+        const value_t right = fn_valid(rhs) ? value_t{nullable_value(rhs)} : value_t{};
+        out.set(Equal ? (left == right) : (left != right));
+    }
+};
+
 /// ERR-12: project the payload of a connection the analyser has refined
 /// in a graph. The original port may lose its value as the branch changes.
 template <class Input, class Output>
