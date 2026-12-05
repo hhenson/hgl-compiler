@@ -432,3 +432,121 @@ const fn empty() -> i64 => inspect(generic, item: "item")"#,
     let (empty, _) = callback(&checked, "empty");
     assert!(empty.type_packs()[0].types.is_empty());
 }
+
+/// FN-17, GEN-3: a zero-argument operator leaves the reflected pack
+/// empty, so the receiver's requirement on the result selects the
+/// candidate, as it does for a callback with parameters.
+#[test]
+fn a_zero_argument_callback_takes_the_result_the_receiver_requires() {
+    for declarations in [
+        "impl const fn choose_value()->bool=>false\nimpl const fn choose_value()->str=>\"result-only\"\nimpl const fn choose_value()->i64=>37",
+        "impl const fn choose_value()->i64=>37\nimpl const fn choose_value()->str=>\"result-only\"\nimpl const fn choose_value()->bool=>false",
+    ] {
+        let checked = module(&format!(
+            r#"operator choose_value<const N:i64,O>()->O
+{declarations}
+const fn plain(a:i64,b:i64)->i64=>a
+const fn take<R,...Ps,...As>(other:const fn(i64,i64)->i64,f:const fn(...{{Ps}})->R,args:...{{As for f}})->str
+ requires ((R==bool && commutative(other)) || R==str) && each k in arg_keys(As){{As[k] in {{Ps[k],list<Ps[k],2>}}}}
+ =>format("{{}}",f(...args))
+const fn relay(other:const fn(i64,i64)->i64)->str=>take(other,choose_value<9>)
+test result_value {{assert relay(plain)=="result-only"}}"#
+        ));
+        assert!(!checked.rejected, "{}", checked.report);
+        let module = checked.program.module("m").unwrap();
+        let index = module
+            .declarations
+            .iter()
+            .position(|declaration| declaration.name == "relay")
+            .unwrap();
+        let body = module.bodies[index].as_ref().unwrap();
+        let [
+            Stmt::Return {
+                value: Some(call), ..
+            },
+        ] = body.statements.as_slice()
+        else {
+            panic!("expected the caller to return the call: {}", checked.report);
+        };
+        let ExprKind::Call { arguments, .. } = &call.kind else {
+            panic!("expected a call: {}", checked.report);
+        };
+        let (_, Type::Function(actual)) = (&arguments[1].value.kind, &arguments[1].value.ty) else {
+            panic!("expected a typed static callback: {}", checked.report);
+        };
+        assert_eq!(actual.parameters.len(), 0);
+        assert_eq!(
+            actual.result.as_ref().unwrap().to_string(),
+            "str",
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// FN-17: with the pack empty the result selects alone, so two results
+/// that satisfy the requirement keep the callback ambiguous.
+#[test]
+fn two_satisfying_results_keep_a_zero_argument_callback_ambiguous() {
+    let checked = module(
+        r#"operator choose_value<const N:i64,O>()->O
+impl const fn choose_value()->str=>"result-only"
+impl const fn choose_value()->i64=>37
+const fn take<R,...Ps,...As>(f:const fn(...{Ps})->R,args:...{As for f})->str
+ requires (R==str || R==i64) && each k in arg_keys(As){As[k] in {Ps[k],list<Ps[k],2>}}
+ =>"x"
+const fn relay()->str=>take(choose_value<9>)
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+    assert_eq!(finding.rule, "FN-17", "{}", checked.report);
+}
+
+/// FN-17: a requirement that no result satisfies rejects the callback
+/// as its sibling with parameters does.
+#[test]
+fn a_zero_argument_callback_rejected_by_the_receivers_result() {
+    let checked = module(
+        r#"operator choose_value<const N:i64,O>()->O
+impl const fn choose_value()->str=>"result-only"
+impl const fn choose_value()->i64=>37
+const fn take<R,...Ps,...As>(f:const fn(...{Ps})->R,args:...{As for f})->str
+ requires (R==bool) && each k in arg_keys(As){As[k] in {Ps[k],list<Ps[k],2>}}
+ =>"x"
+const fn relay()->str=>take(choose_value<9>)
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+    assert_eq!(finding.rule, "FN-17", "{}", checked.report);
+}
+
+/// FN-17: a pack the function still declares keeps its element types
+/// when the call gives no entries, so nothing selects a candidate.
+#[test]
+fn a_pack_only_operator_still_needs_a_selecting_type() {
+    let checked = module(
+        r#"operator gather<T>(items: ...T) -> str
+impl const fn gather(items: ...i64) -> str => "ints"
+impl const fn gather(items: ...str) -> str => "strs"
+const fn take<R,...Ps,...As>(f:const fn(...{Ps})->R,args:...{As for f})->str
+ requires each k in arg_keys(As){As[k] in {Ps[k],list<Ps[k],2>}}
+ =>"x"
+const fn relay()->str=>take(gather)
+"#,
+    );
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .filter(|finding| !finding.code.starts_with("warning/"))
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        ["type/generic.unresolved"],
+        "{}",
+        checked.report
+    );
+}
