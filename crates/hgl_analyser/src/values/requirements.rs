@@ -561,6 +561,13 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         generics: &[Argument],
     ) -> bool {
+        // GEN-16: a `requires` that names no operator requirement begins
+        // no whole test of its own, so a repeat an earlier test met must
+        // not name its cycle here: the records of a whole test belong to
+        // that test's report. A test underway keeps its own.
+        if self.requirements_testing.is_empty() {
+            self.left_out.clear();
+        }
         let past_requiring = self.past_requiring;
         let cycles_before = self.cycles;
         let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {

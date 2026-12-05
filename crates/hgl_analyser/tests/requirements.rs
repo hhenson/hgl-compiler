@@ -3957,6 +3957,54 @@ fn a_three_step_cycle_names_each_requirement_in_order() {
     );
 }
 
+/// GEN-16: a rejection whose test met no repeat gains no note, even in
+/// a body right after one that did: the records a whole test leaves
+/// behind name that test's cycle alone. `need_str(1)` tests a pure
+/// equality, which begins no whole test, and its `requires.unmet` says
+/// nothing of the `same(P, P)` cycle the earlier statement reports.
+#[test]
+fn a_plain_requires_after_a_cycle_does_not_carry_its_note() {
+    let checked = module(concat!(
+        "operator same<T>(l: T, r: T) -> bool\n",
+        "impl const fn same<T>(l: T, r: T) -> bool requires differ(T, T) -> bool => true\n",
+        "operator differ<T>(l: T, r: T) -> bool\n",
+        "impl const fn differ<T>(l: T, r: T) -> bool requires same(T, T) -> bool => true\n",
+        "struct P {\n",
+        "    x: i64\n",
+        "}\n",
+        "const fn need_str<T>(v: T) -> bool requires T == str => true\n",
+        "const fn both() -> bool {\n",
+        "    let a = same(P(x: 1), P(x: 1))\n",
+        "    return need_str(1)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:13 operator/operator.no_candidate GEN-5, GEN-16",
+            "m.hgl:12:12 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+    // The cycle is named once, in the first report; the second says
+    // nothing of it.
+    assert!(
+        checked.report.contains(
+            "requirement cycle: `same<T>(l: T, r: T) -> bool` requires `differ(P, P)`, whose \
+             candidate requires `same(P, P)`, the candidate being tested; it is left out"
+        ),
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        checked.report.matches("requirement cycle").count(),
+        1,
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-16 and EXPR-5: the flip check's runs are held to the construct's
 /// reread allowance like the test they replay, and report nothing of
 /// their own where they pass the bound: a call whose judging spent
