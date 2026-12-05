@@ -358,6 +358,30 @@ fn an_atomic_composite_fields_default_is_its_payload() {
     );
 }
 
+/// UNIT-8, TYPE-11, TIME-7: a field's default of a window is the value
+/// its constant publishes, as a parameter's is: an arrival, or the
+/// delta of one for a window of nullable values.
+#[test]
+fn a_window_fields_default_is_its_arrival() {
+    let checked = module(concat!(
+        "struct Arrival { w: rolling_window<i64, 5> = 1 }\n",
+        "struct WrongType { w: rolling_window<i64, 5> = \"wrong\" }\n",
+        "struct NullArrival { w: rolling_window<i64?, 5> = delta<i64?>() }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:48 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        messages(&checked),
+        ["this is `str`, and the field `w` is `i64`"],
+        "{}",
+        checked.report
+    );
+}
+
 /// TYPE-4: "A field a struct has from two parents ... has one type and
 /// optionality ... a conflict is an error." A parent's
 /// generic arguments stand in its fields' types (TYPE-3: "invariant by

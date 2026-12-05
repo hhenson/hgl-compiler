@@ -152,7 +152,7 @@ impl<'a> Typer<'a> {
                     ));
                     return Some(self.take_default(value));
                 }
-                let value = self.fit_parameter_default(value, parameter, expected, &place);
+                let value = self.fit_default(value, &parameter.ty, expected, &place);
                 // ERR-9: reject a failure this reader can establish.
                 // Calls the constant reader cannot evaluate are still
                 // checked by the ordinary expression reader.
@@ -182,15 +182,16 @@ impl<'a> Typer<'a> {
     }
 
     /// A window of nullable values also accepts the delta of an arrival,
-    /// including a published null (TIME-7, TYPE-11).
-    pub(super) fn fit_parameter_default(
+    /// including a published null (TIME-7, TYPE-11). A field's default
+    /// is read as a parameter's is, so both are fitted here.
+    pub(super) fn fit_default(
         &mut self,
         value: Expr,
-        parameter: &Parameter,
+        declared: &Type,
         expected: &Type,
         place: &str,
     ) -> Expr {
-        let ty = parameter.ty.omission_removed();
+        let ty = declared.omission_removed();
         if let Type::RollingWindow { value: arrival, .. } = ty {
             let delta = Type::delta(ty.clone());
             if delta != **arrival
@@ -261,7 +262,7 @@ impl<'a> Typer<'a> {
                 let reported = self.diagnostics.len();
                 let value = self.expression(&written, Some(&expected));
                 let place = format!("the field `{}`", field.name);
-                let value = self.fit(value, &expected, &place);
+                let value = self.fit_default(value, &ty, &expected, &place);
                 // UNIT-8, ERR-9: a field default is required constant,
                 // with the same evaluation order as a parameter default.
                 if !invalid_shape
