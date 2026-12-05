@@ -179,7 +179,7 @@ fn bundle_field(
 }
 
 /// True where `ty` is an enum with a member.
-fn enumeration(program: &Program, ty: &Type) -> bool {
+pub(super) fn enumeration(program: &Program, ty: &Type) -> bool {
     let Type::Named {
         module,
         declaration,
