@@ -1010,7 +1010,9 @@ impl<'a> Typer<'a> {
         Ok(request)
     }
 
-    /// Check the operator’s public reflected keys and conditions (GEN-4, GEN-17).
+    /// Check the operator's public reflected keys and conditions
+    /// (GEN-4, GEN-17), and bind an unresolved generic its `requires`
+    /// states from the reflected packs (GEN-10).
     fn reflected_operator_call(
         &mut self,
         (operator, public, dependent): (OperatorRef, &Signature, Option<usize>),
@@ -1063,11 +1065,68 @@ impl<'a> Typer<'a> {
         }
         let at = Location::new(self.file, name.span());
         let packs = PackTypes::new(&public.generics, &resolved.packs);
+        // GEN-10: an `any` on the operator declaration binds an
+        // unresolved generic from the reflected packs, as one on a
+        // candidate does: the first pack entry for which its equality
+        // (or one of its membership's alternatives) can hold. The
+        // binding is this call's, so the declaration's `requires` and
+        // its result are read with it in place.
+        let declaration = &unit.declarations[operator.declaration];
+        let mut found: Vec<Option<Argument>> = operator_generics
+            .iter()
+            .map(|argument| match argument {
+                Argument::Type(Type::Unknown) => None,
+                // An unsaid value argument (GEN-2) is nothing either:
+                // a positive equality may still bind it.
+                Argument::Constant(constant)
+                    if constant.text == "_" && matches!(constant.value, ConstantValue::Unknown) =>
+                {
+                    None
+                }
+                argument => Some(argument.clone()),
+            })
+            .collect();
+        super::quantifiers::bind(
+            unit,
+            declaration,
+            &public.generics,
+            &resolved.packs,
+            &mut found,
+        );
+        // A result the binding has completed is the output the call
+        // requests: `keyed(scaled, prices, two)` in an unannotated
+        // `let` is a `dict<str, f64>`, K being `str` (GEN-10).
+        let newly_bound: Vec<Location> = found
+            .iter()
+            .zip(operator_generics)
+            .zip(&public.generics)
+            .filter_map(|((bound, given), generic)| {
+                (bound.is_some()
+                    && (matches!(given, Argument::Type(Type::Unknown))
+                        || matches!(
+                            given,
+                            Argument::Constant(constant)
+                                if constant.text == "_"
+                                    && matches!(constant.value, ConstantValue::Unknown)
+                        )))
+                .then_some(generic.at)
+            })
+            .collect();
+        let generics: Vec<Argument> = found
+            .into_iter()
+            .zip(&public.generics)
+            .map(|(argument, generic)| {
+                argument.unwrap_or_else(|| match generic.kind {
+                    GenericKind::Value(_) => Argument::Constant(unsaid()),
+                    _ => Argument::Type(Type::Unknown),
+                })
+            })
+            .collect();
         let map: Vec<_> = public
             .generics
             .iter()
             .map(|generic| generic.at)
-            .zip(operator_generics)
+            .zip(&generics)
             .collect();
         if let Some(missing) = packs.written_member_fault(unit, operator.declaration, &map) {
             self.pack_member_fault(at, &missing);
@@ -1077,14 +1136,15 @@ impl<'a> Typer<'a> {
         self.pack_requires_met(
             at,
             (operator.module, operator.declaration),
-            operator_generics,
+            &generics,
             &resolved.packs,
         );
         if self.diagnostics.len() != before {
             return Err(());
         }
         if let Some(result) = &public.result
-            && result.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+            && (result.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+                || (!newly_bound.is_empty() && mentions(result, &newly_bound)))
         {
             match packs.project(result, &map) {
                 Ok(ty) if whole(&ty) => {

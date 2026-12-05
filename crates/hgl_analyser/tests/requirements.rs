@@ -4633,3 +4633,133 @@ fn a_guaranteed_candidate_still_answers_a_complete_result_requirement() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     assert_eq!(answers(&checked, "calls"), ["deliver(i64)"]);
 }
+
+/// The `keyed` fragment of hgl-compiler#1150: GEN-10's `any` in its
+/// equality form, the `requires` standing on the operator declaration
+/// and restated by the native candidate. K names no parameter, so each
+/// call's result resolves to `dict<str, f64>` only by the binding.
+fn keyed_equality() -> String {
+    concat!(
+        "const fn scaled(price: f64, factor: f64) -> f64 => price * factor\n",
+        "operator keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "    requires any arg in arg_keys(As) { As[arg] == dict<K, Ps[arg]> }\n",
+        "          && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} }\n",
+        "native impl fn keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "    requires any arg in arg_keys(As) { As[arg] == dict<K, Ps[arg]> }\n",
+        "          && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} }\n",
+    )
+    .to_string()
+}
+
+/// GEN-10: an `any` on the operator declaration binds an unresolved
+/// generic as one on a candidate does: the first pack entry for which
+/// the equality can hold. `keyed(scaled, prices, two)` holds its `any`
+/// at `price`, the first argument that is a dictionary of its
+/// parameter's type, so K is `str` and the result is `dict<str, f64>`;
+/// the call writes no type. `keyed(scaled, two, prices)` binds at
+/// `factor`, the second entry, K being `str` there too.
+#[test]
+fn an_any_on_the_operator_declaration_binds_k() {
+    let checked = module(
+        &(keyed_equality()
+            + "fn in_let(prices: dict<str, f64>, two: f64) -> dict<str, f64> {\n"
+            + "    let out = keyed(scaled, prices, two)\n"
+            + "    return out\n"
+            + "}\n"
+            + "fn two_types(two: f64, prices: dict<str, f64>) -> dict<str, f64> {\n"
+            + "    let out = keyed(scaled, two, prices)\n"
+            + "    return out\n"
+            + "}\n"),
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(locals(&checked, "in_let")[2..], ["out: dict<str, f64>"]);
+    assert_eq!(locals(&checked, "two_types")[2..], ["out: dict<str, f64>"]);
+}
+
+/// GEN-10: the two deliberate rejections of the fragment, each as
+/// "does not hold", not as "not known to hold": with both arguments an
+/// `f64` the `any` holds for no argument; with `by_id` a
+/// `dict<i64, f64>` the `each` rejects it, K being `str` from `prices`.
+#[test]
+fn the_equality_fragment_rejections_are_unmet_not_untold() {
+    let checked = module(
+        &(keyed_equality()
+            + "fn both(one: f64, two: f64) -> dict<str, f64> =>\n"
+            + "    keyed(scaled, one, two)\n"
+            + "fn by_id(prices: dict<str, f64>, by_id: dict<i64, f64>) -> dict<str, f64> =>\n"
+            + "    keyed(scaled, prices, by_id)\n"),
+    );
+    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+    for finding in &checked.findings {
+        assert_eq!(finding.code, "constraint/requires.unmet");
+        assert_eq!(finding.rule, "GEN-3");
+    }
+    assert!(
+        checked.report.contains("does not hold"),
+        "{}",
+        checked.report
+    );
+    assert!(
+        !checked.report.contains("not known to hold"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10: the operator declaration's `any` binds without a candidate
+/// restating the `requires`: the same fragment with the `requires` on
+/// the operator only.
+#[test]
+fn an_operator_declaration_any_binds_without_a_candidate_requires() {
+    let checked = module(concat!(
+        "const fn scaled(price: f64, factor: f64) -> f64 => price * factor\n",
+        "operator keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "    requires any arg in arg_keys(As) { As[arg] == dict<K, Ps[arg]> }\n",
+        "          && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} }\n",
+        "native impl fn keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "fn in_let(prices: dict<str, f64>, two: f64) -> dict<str, f64> {\n",
+        "    let out = keyed(scaled, prices, two)\n",
+        "    return out\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(locals(&checked, "in_let")[2..], ["out: dict<str, f64>"]);
+}
+
+/// GEN-10: a candidate-level `any` keeps binding as it does: with the
+/// `requires` on the native candidate only, the same call still
+/// resolves K as `str`.
+#[test]
+fn a_candidate_level_any_keeps_binding() {
+    let checked = module(concat!(
+        "const fn scaled(price: f64, factor: f64) -> f64 => price * factor\n",
+        "operator keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "native impl fn keyed<K, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> dict<K, R>\n",
+        "    requires any arg in arg_keys(As) { As[arg] == dict<K, Ps[arg]> }\n",
+        "          && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} }\n",
+        "fn in_let(prices: dict<str, f64>, two: f64) -> dict<str, f64> {\n",
+        "    let out = keyed(scaled, prices, two)\n",
+        "    return out\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(locals(&checked, "in_let")[2..], ["out: dict<str, f64>"]);
+}
