@@ -14,7 +14,7 @@ transpiler: partial
 
 - A temporal `if` or `switch` wires only the selected child to run. It starts a new
   child on selection changes and leaves outside producers running.
-- A window result starts with the newly selected child's samples (hgraph 0.9.33).
+- A window result starts with the newly selected child's samples (hgraph 0.9.34).
 - Left: The proposed mapping-child lifetime is tracked in #370. A selected child's
   store read that determines wiring is reported (#541). An ordinary computation that
   may fail while building the selected child is also reported (#896, FN-9, ERR-5).
