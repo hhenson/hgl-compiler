@@ -102,7 +102,7 @@ without the hardened runtime, so nothing else is needed. Dispatch
 release runner is enabled, the dispatch also runs `cpp-macos` after the
 macOS verification jobs. Publishing requires a version tag push.
 
-Push the bare workspace version as a tag, such as `0.1.0`. The tag run
+Push the bare workspace version as a tag, such as `2026.12.1`. The tag run
 checks the version and publishes the four archives and their checksums.
 It reuses artifacts from a push to `main` for the same commit once all
 five release verifiers pass in the attempt that produced both live
