@@ -5711,6 +5711,87 @@ fn an_unmatched_switch_fails() {
     );
 }
 
+/// CTRL-6: "An unmatched selector uses `default`, and with none fails
+/// with the code `switch.unmatched`, in composition as in a value
+/// function or a hook." The five tests are #983's: a match that passes
+/// and, in each phase, a miss that fails with the code: a `const fn`'s
+/// value, a hook, and composition decided at wiring time and live.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn switch_unmatched_is_reported_in_every_phase() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("switch-unmatched");
+    let file = write(
+        &root,
+        "audit.unmatched.hgl",
+        concat!(
+            "module audit.unmatched\n",
+            "\n",
+            "const fn value_pick(choice: i64) -> i64 {\n",
+            "    var selected = 0\n",
+            "    switch choice {\n",
+            "        case 1: selected = 10\n",
+            "    }\n",
+            "    return selected\n",
+            "}\n",
+            "fn wire_pick(const choice: i64) -> i64 {\n",
+            "    var selected = 0\n",
+            "    switch choice {\n",
+            "        case 1: selected = 10\n",
+            "    }\n",
+            "    return selected\n",
+            "}\n",
+            "fn live_pick(choice: i64) -> i64 {\n",
+            "    var selected = choice\n",
+            "    switch choice {\n",
+            "        case 1: selected = choice + 10\n",
+            "    }\n",
+            "    return selected\n",
+            "}\n",
+            "fn hook_pick(choice: i64) -> i64 {\n",
+            "    when {\n",
+            "        var selected = 0\n",
+            "        switch choice {\n",
+            "            case 1: selected = 10\n",
+            "        }\n",
+            "        return selected\n",
+            "    }\n",
+            "}\n",
+            "test value_match { assert value_pick(1) == 10 }\n",
+            "test value_miss { assert raises(\"switch.unmatched\") { value_pick(2) } }\n",
+            "test hook_miss { assert raises(\"switch.unmatched\") { eval hook_pick([2]) } }\n",
+            "test wire_miss { assert raises(\"switch.unmatched\") { eval wire_pick(2) } }\n",
+            "test live_miss { assert raises(\"switch.unmatched\") { eval live_pick([2]) } }\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    for phase in [
+        "value_match",
+        "value_miss",
+        "hook_miss",
+        "wire_miss",
+        "live_miss",
+    ] {
+        assert!(
+            stdout.contains(&format!("passed   executable  audit.unmatched::{phase}")),
+            "{stdout}"
+        );
+    }
+    assert!(
+        stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// TYPE-7: a dynamic enum construction, `Side(written)` with a number
 /// known only when it is evaluated, is the member that number is, and
 /// fails with the catalogue's `enum.no_member` where it is no member's.
