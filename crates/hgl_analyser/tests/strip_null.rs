@@ -291,3 +291,35 @@ fn a_bare_operator_resolves_through_the_alternatives_that_remain() {
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// GEN-3: a `strip_null(T)` nested inside an alternative supplies no
+/// type where T is not resolved, and the set is the alternatives that
+/// remain, at any depth: the verdict is the other alternatives', here a
+/// known mismatch reported as "does not hold".
+#[test]
+fn an_unresolved_strip_null_nested_in_an_alternative_leaves_the_rest() {
+    let checked = module(concat!(
+        "const fn unit(x: i64) { 1 }\n",
+        "native const fn keyed<T, R, ...Ps, ...As>(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f},\n",
+        ") -> i64\n",
+        "    requires any arg in arg_keys(As) { As[arg] in {dict<T, strip_null(T)>, i64} }\n",
+        "fn check(one: dict<str, i64>) -> i64 {\n",
+        "    let out = keyed(unit, one)\n",
+        "    return out\n",
+        "}\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+    assert!(
+        checked.report.contains("does not hold"),
+        "{}",
+        checked.report
+    );
+    assert!(
+        !checked.report.contains("not known to hold"),
+        "{}",
+        checked.report
+    );
+}

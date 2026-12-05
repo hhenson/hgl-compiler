@@ -6414,7 +6414,12 @@ pub(super) fn strip_null(ty: Type) -> Option<Type> {
                 })
                 .collect::<Option<Vec<_>>>()?,
             named_pack: function.named_pack,
-            result: function.result.and_then(strip_null),
+            // GEN-3: an unresolved T in the result supplies no type
+            // for the whole form, as it does in a parameter's type.
+            result: match function.result {
+                Some(result) => Some(strip_null(result)?),
+                None => None,
+            },
             result_admits_none: function.result_admits_none,
             reference: function.reference,
         }))),
@@ -7091,9 +7096,13 @@ fn holds_with_packs(
                         let Some(member_ty) = written(&member) else {
                             // GEN-3: an alternative that names
                             // `strip_null(T)` where T is not resolved
-                            // supplies no type; the set is the
-                            // alternatives that remain.
-                            if member.kind() == SyntaxKind::StripNullType {
+                            // supplies no type, at any depth; the set
+                            // is the alternatives that remain.
+                            if member.kind() == SyntaxKind::StripNullType
+                                || member
+                                    .descendants()
+                                    .any(|part| part.kind() == SyntaxKind::StripNullType)
+                            {
                                 continue;
                             }
                             return None;
@@ -7416,4 +7425,42 @@ pub(super) fn pack_view(source: SyntaxNode) -> Option<(SyntaxToken, SyntaxToken)
         return None;
     }
     Some((view, name_token(&pack)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_null;
+    use crate::types::{FunctionParameter, FunctionType, Scalar, Type};
+
+    /// A value function of one `i64` input, with the result `result`.
+    fn function(result: Option<Type>) -> Type {
+        Type::Function(Box::new(FunctionType {
+            value: true,
+            parameters: vec![FunctionParameter::Fixed {
+                name: None,
+                ty: Type::Scalar(Scalar::I64),
+            }],
+            named_pack: None,
+            result,
+            result_admits_none: false,
+            reference: false,
+        }))
+    }
+
+    /// GEN-3: where a T of `strip_null(T)` is not resolved, the whole
+    /// type it stands in supplies none, a function type included: the
+    /// result is not merely dropped, which would make a function with
+    /// no result of the form.
+    #[test]
+    fn an_unresolved_strip_null_in_a_function_result_supplies_no_type() {
+        let unresolved = function(Some(Type::StripNull(Box::new(Type::Unknown))));
+        assert_eq!(strip_null(unresolved), None);
+        let stripped = function(Some(Type::StripNull(Box::new(Type::Nullable(Box::new(
+            Type::Scalar(Scalar::I64),
+        ))))));
+        assert_eq!(
+            strip_null(stripped),
+            Some(function(Some(Type::Scalar(Scalar::I64))))
+        );
+    }
 }
