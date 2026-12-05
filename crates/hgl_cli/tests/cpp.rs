@@ -4619,7 +4619,7 @@ fn nullable_graph_branches_run_on_the_sdk() {
 
 /// CTRL-6: "An unmatched selector uses default or fails." A `switch`
 /// over a connection with no `default` fails in the cycle its selector
-/// has a value no case has, with no code, and says the value.
+/// has a value no case has, with `switch.unmatched`, and says the value.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn an_unmatched_connection_selector_fails_the_run() {
