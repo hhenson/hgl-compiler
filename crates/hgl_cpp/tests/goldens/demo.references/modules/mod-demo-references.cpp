@@ -48,6 +48,7 @@
 #undef low
 #undef low_slot
 #undef modified
+#undef name
 #undef on
 #undef pick
 #undef pick_list

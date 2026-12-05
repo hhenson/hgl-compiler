@@ -393,6 +393,14 @@ bool ge__T_T(const T& lhs, const T& rhs) {
 /// `<=>` gives.
 enum class CmpResult { less, equivalent, greater, unordered };
 
+/// `cmp_outcome_number(value: CmpResult) -> i64` (OPS-12): the member's
+/// declared number, 0 through 3 in the order above. Core's comparison
+/// defaults read an outcome through this, so no program candidate on
+/// `CmpResult` can intercept a default.
+constexpr i64 fn_cmp_outcome_number(CmpResult value) noexcept {
+    return static_cast<i64>(value);
+}
+
 /// The names of core's `CmpResult` (values.h, `EnumNames`).
 constexpr EnumNames<CmpResult, 4> hgl_enum(CmpResult) noexcept {
     return {"core::CmpResult",

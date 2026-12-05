@@ -125,7 +125,15 @@ fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bo
 /// the equality of two `i64` within tolerances (NUM-4), which the
 /// library's first natives include.
 fn provides(name: &str) -> bool {
-    ["add__i64_i64", "eq__i64_i64_f64_f64"].contains(&name)
+    [
+        "add__i64_i64",
+        "eq__i64_i64_f64_f64",
+        // OPS-12: core's comparison defaults read an outcome through
+        // these (OPS-3, NUM-6).
+        "compare__T_T",
+        "fn_cmp_outcome_number",
+    ]
+    .contains(&name)
 }
 
 /// The directory of the goldens of the program `name`.

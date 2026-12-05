@@ -20,6 +20,7 @@
 #undef listening
 #undef mode
 #undef mode_of
+#undef name
 #undef record
 #undef replay
 #undef same_twice
@@ -85,7 +86,7 @@ struct impl_
     {
         // when, line 24 (TIME-3)
         {
-            if (::hglrt::gt__T_T<::hgraph::Int>(::hglrt::checked_value(value), 0))
+            if (::hgl::core::m_::c_::i_::gt_1_1T_1T_d61_::of_i64(::hglrt::checked_value(value), 0))
             {
                 out_.set(::hgl::demo::activity::m_::Mode::listen);
                 return;

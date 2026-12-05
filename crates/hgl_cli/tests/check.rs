@@ -366,7 +366,7 @@ fn the_conformance_cases_are_one_module() {
     assert!(
         stdout.contains(&format!(
             "rejection cases: {} passed, {} failed\n",
-            79 - listed.len(),
+            93 - listed.len(),
             listed.len()
         )),
         "{stdout}"

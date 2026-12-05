@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-natives.h"
+#include "mod-core.h"
 
 // Names this file writes, which no macro of a header above takes.
 #undef InvalidPolicy
@@ -7,6 +8,7 @@
 #undef ZeroPolicy
 #undef a
 #undef b
+#undef core
 #undef demo
 #undef fail
 #undef half_even
@@ -43,7 +45,7 @@ namespace hgl::demo::natives::m_
 // same(a: str, b: str) -> bool (`const fn`), module demo.natives, line 14
 ::hgraph::Bool same([[maybe_unused]] const ::hgraph::Str& a, [[maybe_unused]] const ::hgraph::Str& b)
 {
-    return ::hglrt::eq__T_T<::hgraph::Str>(a, b);
+    return ::hgl::core::m_::c_::i_::eq_1_1T_1T_d55_::of_str(a, b);
 }
 
 }  // namespace hgl::demo::natives::m_
@@ -56,7 +58,7 @@ void natives_are_called()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__f64_f64_f64_f64(::hgl::demo::natives::m_::ratio(1.0, 2.0), 0.5, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hgraph::Str>(::hgl::demo::natives::m_::text(42), ::hgraph::Str{"42"}));
+    ::hglrt::testing::check(::hgl::core::m_::c_::i_::eq_1_1T_1T_d55_::of_str(::hgl::demo::natives::m_::text(42), ::hgraph::Str{"42"}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo::natives::m_::whole(2.5), 2, 0.0, 0.0));
     ::hglrt::testing::statement();

@@ -1064,6 +1064,16 @@ struct Typer<'a> {
     /// with the types it is supplied and the output asked of it. A test
     /// that comes back to one of them does not hold: see [`REQUIRING`].
     under_test: Vec<requirements::Tested>,
+    /// The answers already told of requirements one call's candidates
+    /// asked while being admitted: two candidates of one call can state
+    /// the same requirement (Core's `collection_text_member` `T` and
+    /// `T?` both ask `convert(T) -> str`), and the first answer serves
+    /// the second, so a nested list's text is read once per depth
+    /// (FMT-5, #711) and not once per candidate. `None` while no
+    /// requirement test is underway; each test installs a fresh cache,
+    /// so an answer recorded under one chain of tests is never read
+    /// under another.
+    admission_answered: Option<Vec<(requirements::Tested, requirements::Answered)>>,
     /// How many times a requirement's test has gone past [`REQUIRING`]
     /// in this reading. A call whose candidates cannot be told for it
     /// reports the bound (GEN-13) and is not left unjudged.
@@ -1356,6 +1366,7 @@ impl<'a> Typer<'a> {
             caching: false,
             naming: None,
             under_test: Vec::new(),
+            admission_answered: None,
             past_requiring: 0,
             requirements_testing: Vec::new(),
             test_root: None,

@@ -253,9 +253,10 @@ analyser: partial
 - The mixed defaults preserve exact-match ranking and abstract-parent inference. A failed `compare_` or `eq_` requirement does not freeze integer-literal precision; the agreed `list<f64>` equality fragment and concrete comparison candidates widen their literals (EXPR-5, GEN-5).
 - Left: full comparison-default conformance and native outcome-reader execution (#1050).
 
-transpiler: unscheduled
+transpiler: partial
 
-- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+- Emits core's compiled default candidates for the six Boolean comparisons, which read the outcome through the runtime's native `fn_cmp_outcome_number` (the member's declared number, 0–3), and nothing assumes core's removed native `lt_`, `le_`, `gt_`, `ge_` or `ne_`. The C++ goldens call `::hgl::core::…::lt_…::of_i64` instead of the removed natives, and a module that compares includes core's header.
+- Left: the comparison-default conformance runs and the scalar-node benchmark (#1050).
 
 ## OPS-13
 

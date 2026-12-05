@@ -56,6 +56,7 @@
 #undef is_bid
 #undef last_modified_follows_the_last_publication
 #undef make_outer
+#undef name
 #undef nested_total
 #undef note
 #undef note_is_null
@@ -1145,7 +1146,7 @@ struct impl_
     {
         // when, line 378 (TIME-3)
         {
-            if (::hglrt::gt__T_T<::hgraph::Int>(::hglrt::checked_value(bid), 1))
+            if (::hgl::core::m_::c_::i_::gt_1_1T_1T_d61_::of_i64(::hglrt::checked_value(bid), 1))
             {
                 out_.set(::hgl::demo::structs::m_::NotedQuote{::hglrt::checked_value(bid), ::hgraph::Str{"high"}});
                 return;

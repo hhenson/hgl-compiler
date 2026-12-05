@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-composites.h"
+#include "mod-core.h"
 
 // Names this file writes, which no macro of a header above takes.
 #undef Base
@@ -53,6 +54,7 @@
 #undef changed
 #undef cleared
 #undef composites
+#undef core
 #undef count
 #undef counted
 #undef counts
@@ -326,7 +328,7 @@ namespace c_
 {
     for ([[maybe_unused]] const ::hgraph::Str& member : members)
     {
-        if (::hglrt::eq__T_T<::hgraph::Str>(member, wanted))
+        if (::hgl::core::m_::c_::i_::eq_1_1T_1T_d55_::of_str(member, wanted))
         {
             return true;
         }
@@ -530,7 +532,7 @@ void structs_are_values()
     ::hglrt::testing::statement();
     ::hglrt::testing::check([&] { const ::hgl::demo::composites::m_::Outcome argument_08_ = ::hgl::demo::composites::m_::Outcome{::std::expected<::hgraph::Int, ::hgraph::Str>{1}}; const ::hgl::demo::composites::m_::Outcome argument_09_ = ::hgl::demo::composites::m_::Outcome{::std::expected<::hgraph::Int, ::hgraph::Str>{1}}; return ::hglrt::eq__T_T<::hgl::demo::composites::m_::Outcome>(argument_08_, argument_09_); }());
     ::hglrt::testing::statement();
-    ::hglrt::testing::check([&] { const ::hgl::demo::composites::m_::Outcome argument_010_ = ::hgl::demo::composites::m_::Outcome{::std::expected<::hgraph::Int, ::hgraph::Str>{::std::unexpect, ::hgraph::Str{"no"}}}; const ::hgl::demo::composites::m_::Outcome argument_011_ = ::hgl::demo::composites::m_::Outcome{::std::expected<::hgraph::Int, ::hgraph::Str>{1}}; return ::hglrt::ne__T_T<::hgl::demo::composites::m_::Outcome>(argument_010_, argument_011_); }());
+    ::hglrt::testing::check([&] { const ::hgl::demo::composites::m_::Outcome argument_010_ = ::hgl::demo::composites::m_::Outcome{::std::expected<::hgraph::Int, ::hgraph::Str>{::std::unexpect, ::hgraph::Str{"no"}}}; const ::hgl::demo::composites::m_::Outcome argument_011_ = ::hgl::demo::composites::m_::Outcome{::std::expected<::hgraph::Int, ::hgraph::Str>{1}}; return ::hgl::core::m_::c_::i_::ne_1_1T_1T_d65_::of_1demo_1composites_1_1Outcome_(argument_010_, argument_011_); }());
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64((::hgl::demo::composites::m_::Sided<::hgl::demo::composites::m_::Side::sell>{2}).count, 2, 0.0, 0.0));
 }
@@ -560,9 +562,9 @@ void a_struct_holding_nan_is_not_equal_to_itself()
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hgl::demo::composites::m_::Point odd = ::hgl::demo::composites::m_::Point{::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(0.0, 0.0), 0.0};
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::ne__T_T<::hgl::demo::composites::m_::Point>(odd, odd));
+    ::hglrt::testing::check(::hgl::core::m_::c_::i_::ne_1_1T_1T_d65_::of_1demo_1composites_1_1Point_(odd, odd));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::ne__T_T<::hglrt::list<::hgl::demo::composites::m_::Point>>(::hglrt::list<::hgl::demo::composites::m_::Point>{odd}, ::hglrt::list<::hgl::demo::composites::m_::Point>{odd}));
+    ::hglrt::testing::check(::hgl::core::m_::c_::i_::ne_1_1T_1T_d65_::of_1list_1demo_1composites_1_1Point_1_(::hglrt::list<::hgl::demo::composites::m_::Point>{odd}, ::hglrt::list<::hgl::demo::composites::m_::Point>{odd}));
 }
 
 void generic_and_abstract_structs()
@@ -574,7 +576,7 @@ void generic_and_abstract_structs()
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hgl::demo::composites::m_::Round round = ::hgl::demo::composites::m_::Round{1, ::hgraph::Str{"shape"}, 2.0};
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hgraph::Str>(::hgl::demo::composites::m_::named(round), ::hgraph::Str{"shape"}));
+    ::hglrt::testing::check(::hgl::core::m_::c_::i_::eq_1_1T_1T_d55_::of_str(::hgl::demo::composites::m_::named(round), ::hgraph::Str{"shape"}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hgl::demo::composites::m_::same(round, ::hgl::demo::composites::m_::Round{1, ::hgraph::Str{"shape"}, 2.0}));
     ::hglrt::testing::statement();
@@ -588,7 +590,7 @@ void generic_and_abstract_structs()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo::composites::m_::base_id(round), 1, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hgraph::Str>((::hglrt::item(::hgl::demo::composites::m_::as_shapes(::hglrt::list<::hgl::demo::composites::m_::Round>{round}), 0)).name(), ::hgraph::Str{"shape"}));
+    ::hglrt::testing::check(::hgl::core::m_::c_::i_::eq_1_1T_1T_d55_::of_str((::hglrt::item(::hgl::demo::composites::m_::as_shapes(::hglrt::list<::hgl::demo::composites::m_::Round>{round}), 0)).name(), ::hgraph::Str{"shape"}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::std::array<::hgraph::Int, 2>>(::hgl::demo::composites::m_::held(::hgl::demo::composites::m_::Pair{::std::array<::hgraph::Int, 2>{1, 2}}), ::std::array<::hgraph::Int, 2>{1, 2}));
 }
@@ -608,7 +610,7 @@ void sets_have_no_order()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::set<::hgraph::Int>>(made, ::hglrt::set<::hgraph::Int>{1, 2, 3}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::ne__T_T<::hglrt::set<::hgraph::Int>>(made, ::hglrt::set<::hgraph::Int>{1, 2}));
+    ::hglrt::testing::check(::hgl::core::m_::c_::i_::ne_1_1T_1T_d65_::of_1set_1i64_1_(made, ::hglrt::set<::hgraph::Int>{1, 2}));
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hglrt::set<::hgraph::Str> empty = ::hglrt::set<::hgraph::Str>{};
     ::hglrt::testing::statement();
@@ -670,7 +672,7 @@ void dictionaries_read_add_and_loop()
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hglrt::dict<::hgraph::Str, ::hgraph::Float> odd = ::hglrt::dict_of<::hgraph::Str, ::hgraph::Float>({{::hgraph::Str{"n"}, ::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(0.0, 0.0)}});
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::ne__T_T<::hglrt::dict<::hgraph::Str, ::hgraph::Float>>(odd, odd));
+    ::hglrt::testing::check(::hgl::core::m_::c_::i_::ne_1_1T_1T_d65_::of_1dict_1str_1_1f64_1_(odd, odd));
 }
 
 void a_missing_key_fails()
@@ -789,7 +791,7 @@ void enums_zones_and_nullables()
     ::hglrt::testing::statement();
     ::hglrt::testing::check([&] { const ::hgraph::ZonedTime argument_02_ = ::hgl::demo::composites::m_::opening(); const ::hgraph::ZonedTime argument_03_ = ::hglrt::zoned_time_literal(::hgraph::time_of_day(9, 30, 0, 0), "Europe/London"); return ::hglrt::eq__T_T<::hgraph::ZonedTime>(argument_02_, argument_03_); }());
     ::hglrt::testing::statement();
-    ::hglrt::testing::check([&] { const ::hgraph::ZonedTime argument_04_ = ::hgl::demo::composites::m_::opening(); const ::hgraph::ZonedTime argument_05_ = ::hglrt::zoned_time_literal(::hgraph::time_of_day(9, 30, 0, 0), "UTC"); return ::hglrt::ne__T_T<::hgraph::ZonedTime>(argument_04_, argument_05_); }());
+    ::hglrt::testing::check([&] { const ::hgraph::ZonedTime argument_04_ = ::hgl::demo::composites::m_::opening(); const ::hgraph::ZonedTime argument_05_ = ::hglrt::zoned_time_literal(::hgraph::time_of_day(9, 30, 0, 0), "UTC"); return ::hgl::core::m_::c_::i_::ne_1_1T_1T_d65_::of_zoned_time(argument_04_, argument_05_); }());
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hgl::demo::composites::m_::is_one(1));
     ::hglrt::testing::statement();

@@ -18,6 +18,7 @@
 #undef high
 #undef inner
 #undef low
+#undef name
 #undef note
 #undef noted
 #undef quote
