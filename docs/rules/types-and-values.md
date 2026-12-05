@@ -103,8 +103,13 @@ transpiler: partial
 
 - Emits abstract parent values and accesses inherited fields through the concrete
   struct's generated implementation.
-- Left: Reports recursive struct layouts, including a nullable recursive field
-  terminating in a null default (#960).
+- Writes a nullable recursive field that terminates in a null default: the
+  payload is `hglrt::recursive<T>`, an indirect value that names the struct
+  without needing it complete and copies, compares, hashes and writes as the
+  optional it stands for. A struct that holds itself has no delta or temporal
+  bundle of its own, which its uses report.
+- Left: Reports the other recursive struct layouts: an `atomic<Node?>`,
+  `atomic<Node>?` or collection field of one, and a temporal value of one.
 
 ## TYPE-7
 

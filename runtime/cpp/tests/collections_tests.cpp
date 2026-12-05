@@ -376,6 +376,52 @@ struct hglrt::fields<colliding_hash::Point> {
         std::tuple{&colliding_hash::Point::x, &colliding_hash::Point::y};
 };
 
+/// A struct that holds itself through a nullable field, as the compiler
+/// writes one (TYPE-6): the field's payload is `hglrt::recursive`, which
+/// names the struct without needing it complete.
+struct Link {
+    i64 value;
+    hglrt::recursive<Link> tail;
+
+    friend bool operator==(const Link&, const Link&) = default;
+};
+
+/// What the compiler writes beside the struct: its members and its name.
+template <>
+struct hglrt::fields<Link> {
+    static constexpr auto members = std::tuple{&Link::value, &Link::tail};
+};
+template <>
+struct hglrt::type_named<Link> {
+    static constexpr std::string_view name = "Link";
+    static constexpr std::array<std::string_view, 2> fields{"value", "tail"};
+    static constexpr bool delta = false;
+};
+
+TEST_CASE("a recursive nullable is the optional it stands for (TYPE-6)") {
+    // A null default, and a payload held indirectly.
+    Link end{1, std::nullopt};
+    CHECK_FALSE(end.tail.has_value());
+    CHECK(end == Link{1, std::nullopt});
+    CHECK(end != Link{1, Link{2, std::nullopt}});
+    Link two{1, Link{2, std::nullopt}};
+    CHECK(two.tail.has_value());
+    CHECK(*two.tail == Link{2, std::nullopt});
+    CHECK(two.tail->value == 2);
+    CHECK(two.tail == Link{2, std::nullopt});
+    CHECK_FALSE(two.tail == Link{3, std::nullopt});
+    // A copy holds its own payload: it is the value itself.
+    Link copy = two;
+    copy.tail = Link{3, std::nullopt};
+    CHECK(two.tail == Link{2, std::nullopt});
+    // Equal values hash alike, and write as the language writes them.
+    CHECK(hglrt::hash_of(copy) == hglrt::hash_of(Link{1, Link{3, std::nullopt}}));
+    CHECK(hglrt::hash_of(end) != hglrt::hash_of(two));
+    CHECK(hglrt::text_of(end) == "Link(value: 1, tail: null)");
+    CHECK(hglrt::text_of(two) == "Link(value: 1, tail: Link(value: 2, tail: null))");
+    CHECK(hglrt::require_non_null(two.tail) == Link{2, std::nullopt});
+}
+
 TEST_CASE("a user function named hash_of does not shadow hglrt::hash_of via ADL") {
     using colliding_hash::Point;
     CHECK(hash_of(Point{1, 2}) == "user");

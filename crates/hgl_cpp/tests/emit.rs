@@ -3949,6 +3949,70 @@ fn composite_forms_not_written_yet_are_reported() {
     assert_eq!(emitted.blocked("noded").as_deref(), Some(holds_itself));
 }
 
+/// TYPE-6: "A recursive optional field whose terminating default is
+/// null" is written: the field's payload is held indirectly
+/// (`hglrt::recursive`), which names the struct without needing it
+/// complete, and the struct has no delta or temporal bundle of its own.
+/// The program is the one of issue #960: it constructs one finite
+/// ordinary value, whose tail is null.
+#[test]
+fn a_nullable_recursive_struct_is_written_indirectly() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn has_end() -> bool => Link().tail == null\n",
+            "test native_case { assert has_end() }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("native_case"), None);
+    let types = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.ends_with("type-m.h"))
+        .expect("the module's types header is written");
+    assert!(
+        types.text.contains("::hglrt::recursive<"),
+        "the nullable field's payload is held indirectly:\n{}",
+        types.text
+    );
+    assert!(
+        !types.text.contains("(TYPE-16)"),
+        "a struct that holds itself has no delta of its own:\n{}",
+        types.text
+    );
+}
+
+/// TYPE-6: the delta of a struct that holds itself is no type of its
+/// own, and is reported where it is used.
+#[test]
+fn the_delta_of_a_recursive_struct_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn d(change: delta<Link>) -> bool => true\n",
+            "test kept { assert d(delta<Link>()) && Link().tail == null }\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:3:12 the cpp target does not write the type `delta<Link>` yet",
+            "m.hgl:4:22 the cpp target does not write the type `delta<Link>` yet",
+            "m.hgl:4:20 the cpp target does not write the type `delta<Link>` yet",
+        ]
+    );
+    assert_eq!(
+        emitted.blocked("kept").as_deref(),
+        Some("m.hgl:4:22 the cpp target does not write the type `delta<Link>` yet")
+    );
+}
+
 /// A module's struct that holds another module's, a struct with a generic
 /// parameter of another module's enum, and an instance of a generic
 /// function of the other module over a struct: each header includes

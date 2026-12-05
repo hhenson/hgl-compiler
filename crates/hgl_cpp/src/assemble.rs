@@ -638,8 +638,9 @@ fn types_header(program: &Program, index: usize, typed: &[&Piece]) -> String {
         ));
     }
     // The structs, each after those it holds; the order declared
-    // otherwise. What a struct holds holds none of it (TYPE-6: a struct
-    // that holds itself is not written), so the order is found.
+    // otherwise. A struct that holds itself does so through a field
+    // written indirectly (TYPE-6, `hglrt::recursive`), so an order is
+    // still found.
     let structs: Vec<&crate::emit::Layout> = typed
         .iter()
         .filter_map(|piece| piece.layout.as_deref())

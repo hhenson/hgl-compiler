@@ -76,6 +76,11 @@ pub(super) fn struct_delta_type(
     queries: Option<&[ConstantValue]>,
 ) -> Option<String> {
     let declared = &program.modules[module].declarations[declaration];
+    // TYPE-6: a struct that holds itself has no delta of its own
+    // (`struct_declaration`), so one is not written.
+    if holds_itself(program, (module, declaration)) {
+        return None;
+    }
     if program
         .holds_type_value(&Type::Named {
             name: declared.name.clone(),
@@ -531,6 +536,30 @@ fn holds_itself(program: &Program, of: (usize, usize)) -> bool {
     false
 }
 
+/// True where the type `ty` of a field of `of` holds `of`: the field
+/// names the struct, at any depth (TYPE-6).
+fn holds_this(of: (usize, usize), ty: &Type) -> bool {
+    structs_in(ty).contains(&of)
+}
+
+/// True where the payload of a nullable is written indirectly
+/// (`hglrt::recursive`): a struct that holds itself, whose C++ type
+/// would otherwise need the struct complete where it is being defined
+/// (TYPE-6). A pure test of the payload's type, so that every place
+/// that names the nullable writes the same C++ type.
+pub(crate) fn indirect_payload(program: &Program, payload: &Type) -> bool {
+    let Type::Named {
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        ..
+    } = payload
+    else {
+        return false;
+    };
+    holds_itself(program, (*module, *declaration))
+}
+
 /// The structs `ty` names at any depth, each as its module and its
 /// declaration.
 fn structs_in(ty: &Type) -> Vec<(usize, usize)> {
@@ -696,9 +725,14 @@ impl Emitter<'_> {
             self.unsupported(at, "a struct");
             return;
         };
-        // TYPE-6: a struct that holds itself needs a value that holds it
-        // through what C++ cannot hold as it is.
-        if holds_itself(program, (self.module, index)) {
+        // TYPE-6: a struct may hold itself only through a nullable
+        // field, whose payload the target writes indirectly
+        // (`hglrt::recursive`), naming the struct without needing it
+        // complete. A field that holds it any other way is one the
+        // target does not write.
+        if read.members.iter().any(|member| {
+            holds_this((self.module, index), &member.ty) && !matches!(member.ty, Type::Nullable(_))
+        }) {
             self.unsupported(at, "a struct that holds itself");
             return;
         }
@@ -737,7 +771,12 @@ impl Emitter<'_> {
             );
             return;
         };
-        let has_delta = !stored.into_iter().any(|holds| holds);
+        // TYPE-6: a struct that holds itself has no delta of its own:
+        // its delta's field would hold the delta itself, which no C++
+        // type can (TYPE-16), and no temporal bundle (`structs`), which
+        // its uses report.
+        let has_delta =
+            !holds_itself(program, (self.module, index)) && !stored.into_iter().any(|holds| holds);
         // Each member: its name, its C++ type, and its delta's property's.
         let mut members: Vec<(String, String, String)> = Vec::new();
         let mut holds = BTreeSet::new();

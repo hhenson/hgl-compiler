@@ -180,6 +180,26 @@ T propagate_non_null(std::optional<T> held) {
     return *std::move(held);
 }
 
+/// [`require_non_null`], of a recursive nullable (TYPE-6), which the
+/// compiler writes as `recursive<T>` and not as an optional.
+template <class T>
+T require_non_null(recursive<T> held,
+                   std::source_location where = std::source_location::current()) {
+    if (!held.has_value()) {
+        fail(codes::null_read, "a null value was read", where);
+    }
+    return *std::move(held);
+}
+
+/// [`propagate_non_null`], of a recursive nullable (TYPE-6).
+template <class T>
+T propagate_non_null(recursive<T> held) {
+    if (!held.has_value()) {
+        throw return_error<error>{make_error("a null value was read", std::string{codes::null_read})};
+    }
+    return *std::move(held);
+}
+
 /// The HGL error that `failure` carries, where it is an HGL failure or
 /// nests one, as hgraph rethrows a node's failure inside an error of its
 /// own: the outermost such error, which has the context hgraph gave it.
