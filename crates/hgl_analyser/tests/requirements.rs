@@ -4010,10 +4010,13 @@ fn a_plain_requires_after_a_cycle_does_not_carry_its_note() {
 /// their own where they pass the bound: a call whose judging spent
 /// about half its allowance rejects for the cycle alone, not for a
 /// `reading.limit` its check's runs crossed. The nested comparison
-/// tried as each candidate's parameter spends the allowance.
+/// tried as each candidate's parameter spends the allowance. Two wraps
+/// spend it: since Core #199's OPS-12 defaults, a list `==` also tests
+/// `!compare_(list, list)`, so each wrap reads more candidates than it
+/// did, and four would cross the bound.
 #[test]
 fn a_flip_checked_call_that_spent_its_allowance_reports_the_cycle_alone() {
-    let nested = (0..4).fold("true == false".to_string(), |held, _| {
+    let nested = (0..2).fold("true == false".to_string(), |held, _| {
         format!("[{held}] == [true]")
     });
     let text = format!(
@@ -4037,6 +4040,59 @@ fn a_flip_checked_call_that_spent_its_allowance_reports_the_cycle_alone() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-16 and the requirement-answer cache: two candidates of one call
+/// can state the same requirement, one plain and one under a negation.
+/// The plain test's answer is not read under the negation: the negated
+/// test descends again, so a repeat it meets on the way is seen with the
+/// negation on the way, and the program rejects with `requires.cycle`
+/// in either declaration order of the candidates. The negation is read
+/// at the requirement site, so a zero-operand requirement (`branch()`,
+/// whose operands alone say nothing) is covered too.
+#[test]
+fn a_negated_requirement_is_not_answered_by_an_unnegated_sibling() {
+    for zero_operand in [false, true] {
+        let (operator, plain, negated, branch, outer) = if zero_operand {
+            (
+                "operator branch() -> bool\n",
+                "impl const fn middle(x: i64) -> bool requires branch() -> bool => true\n",
+                "impl const fn middle(x: i64) -> bool requires !(branch() -> bool) => true\n",
+                "impl const fn branch() -> bool requires middle(i64) -> bool => true\n",
+                "const fn outer(x: i64) -> bool requires middle(i64) -> bool => true\n",
+            )
+        } else {
+            (
+                "operator branch<T>(x: T) -> bool\n",
+                "impl const fn middle<T>(x: T) -> bool requires branch(T) -> bool => true\n",
+                "impl const fn middle<T>(x: T) -> bool requires !(branch(T) -> bool) => true\n",
+                "impl const fn branch<T>(x: T) -> bool requires middle(T) -> bool => true\n",
+                "const fn outer<T>(x: T) -> bool requires middle(T) -> bool => true\n",
+            )
+        };
+        for negated_first in [false, true] {
+            let (first, second) = if negated_first {
+                (negated, plain)
+            } else {
+                (plain, negated)
+            };
+            let checked = module(&format!(
+                "operator middle<T>(x: T) -> bool\n\
+                 {operator}\
+                 {branch}\
+                 {first}{second}\
+                 {outer}\
+                 test probe {{ assert outer(7) }}\n"
+            ));
+            let at = if zero_operand { "7:41" } else { "7:42" };
+            assert_eq!(
+                checked.summary(),
+                [format!("m.hgl:{at} constraint/requires.cycle GEN-16")],
+                "zero operand: {zero_operand}, negated first: {negated_first}\n{}",
+                checked.report
+            );
+        }
+    }
 }
 
 /// GEN-16 and GEN-15: a side the Boolean connectives never reach tests

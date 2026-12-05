@@ -367,7 +367,8 @@ impl<'a> Typer<'a> {
 
     /// EXPR-10 and TYPE-5: give a grouped brace operand a schema only if
     /// the other operand alone determines the same place across signatures.
-    /// A differing candidate leaves the brace to its ordinary reading.
+    /// A candidate whose place remains generic supplies no schema; a
+    /// differing concrete candidate leaves the brace to its ordinary reading.
     fn braced_symbol_place(
         &mut self,
         operator: OperatorRef,
@@ -419,8 +420,11 @@ impl<'a> Typer<'a> {
                 .zip(&found)
                 .filter_map(|(slot, v)| v.is_none().then_some(slot.at))
                 .collect();
-            if !whole(&ty) || open(&ty) || super::inference::mentions(&ty, &missing) {
+            if !whole(&ty) || open(&ty) {
                 return None;
+            }
+            if super::inference::mentions(&ty, &missing) {
+                continue;
             }
             // Test the shape without reading any field names. The ordinary
             // matcher excludes unmet requirements and missing options.

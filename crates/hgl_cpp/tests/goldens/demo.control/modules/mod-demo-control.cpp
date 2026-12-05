@@ -54,6 +54,7 @@
 #undef left
 #undef lhs
 #undef mixed
+#undef name
 #undef never
 #undef offset
 #undef open
@@ -992,7 +993,7 @@ struct impl_
         static constexpr auto name = "demo.control:gt_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
-            out_.set(::hglrt::gt__T_T<::hgraph::Int>(::hglrt::checked_value(lhs), rhs.value()));
+            out_.set(::hgl::core::m_::c_::i_::gt_1_1T_1T_d61_::of_i64(::hglrt::checked_value(lhs), rhs.value()));
             return;
         }
     };

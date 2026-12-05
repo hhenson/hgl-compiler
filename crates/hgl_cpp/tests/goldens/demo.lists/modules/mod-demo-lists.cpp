@@ -25,6 +25,7 @@
 #undef lists
 #undef low
 #undef made
+#undef name
 #undef nested
 #undef nested_of
 #undef nested_valid
@@ -97,14 +98,14 @@ struct impl_
                 ::hglrt::publish(out_, ::hglrt::list<::hgraph::Int>{});
                 return;
             }
-            if (::hglrt::lt__T_T<::hgraph::Int>(::hglrt::checked_value(count), 0))
+            if (::hgl::core::m_::c_::i_::lt_1_1T_1T_d57_::of_i64(::hglrt::checked_value(count), 0))
             {
                 ::hglrt::publish(out_, ::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(::hglrt::dict<::hgraph::Int, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{}, ::hglrt::checked_value(count)));
                 return;
             }
             [[maybe_unused]] ::hglrt::list<::hgraph::Int> made = ::hglrt::list<::hgraph::Int>{};
             [[maybe_unused]] ::hgraph::Int next = 0;
-            while (::hglrt::lt__T_T<::hgraph::Int>(next, ::hglrt::checked_value(count)))
+            while (::hgl::core::m_::c_::i_::lt_1_1T_1T_d57_::of_i64(next, ::hglrt::checked_value(count)))
             {
                 ::hglrt::fn_append<::hgraph::Int>(made, ::hglrt::add__i64_i64(next, 1));
                 next = ::hglrt::add__i64_i64(next, 1);

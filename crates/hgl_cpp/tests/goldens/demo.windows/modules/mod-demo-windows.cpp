@@ -29,6 +29,7 @@
 #undef held_by_two
 #undef held_twice
 #undef lifted_total
+#undef name
 #undef observe_arrival
 #undef observe_checked
 #undef observe_departure

@@ -22,6 +22,7 @@
 #undef member
 #undef members
 #undef n
+#undef name
 #undef paired
 #undef q
 #undef quoted

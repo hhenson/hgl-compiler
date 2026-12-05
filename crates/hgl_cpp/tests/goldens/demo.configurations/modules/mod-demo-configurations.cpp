@@ -50,6 +50,7 @@
 #undef member_of
 #undef members
 #undef n
+#undef name
 #undef native_signs
 #undef nodes_are_given_any_value
 #undef note
@@ -656,7 +657,7 @@ struct impl_
     {
         // when, line 113 (TIME-3)
         {
-            out_.set(::hglrt::gt__T_T<::hgraph::Float>(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x), ::std::get<0>(by.value().held)), 0.0));
+            out_.set(::hgl::core::m_::c_::i_::gt_1_1T_1T_d61_::of_f64(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x), ::std::get<0>(by.value().held)), 0.0));
             return;
         }
     }
@@ -693,7 +694,7 @@ struct impl_
     {
         // when, line 117 (TIME-3)
         {
-            out_.set(::hglrt::ne__T_T<::hgraph::Bool>(::hglrt::checked_value(a), ::hglrt::checked_value(b)));
+            out_.set(::hgl::core::m_::c_::i_::ne_1_1T_1T_d65_::of_bool(::hglrt::checked_value(a), ::hglrt::checked_value(b)));
             return;
         }
     }
@@ -739,7 +740,7 @@ struct impl_
     {
         // when, line 123 (TIME-3)
         {
-            out_.set(::hglrt::gt__T_T<::hgraph::Float>(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x), by.value()), 0.0));
+            out_.set(::hgl::core::m_::c_::i_::gt_1_1T_1T_d61_::of_f64(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x), by.value()), 0.0));
             return;
         }
     }
@@ -777,7 +778,7 @@ namespace w_
 // over_value(x: f64, by: f64) -> bool (`const fn`), module demo.configurations, line 129
 ::hgraph::Bool over_value([[maybe_unused]] ::hgraph::Float x, [[maybe_unused]] ::hgraph::Float by)
 {
-    return ::hglrt::gt__T_T<::hgraph::Float>(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(x, by), 0.0);
+    return ::hgl::core::m_::c_::i_::gt_1_1T_1T_d61_::of_f64(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(x, by), 0.0);
 }
 
 namespace n_::lifted_signs
