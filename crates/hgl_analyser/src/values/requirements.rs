@@ -2153,12 +2153,14 @@ impl<'a> Typer<'a> {
                     }
                     Step::Test => {}
                 }
+                let negated = testing.negated;
                 self.requirements_testing.push(testing);
                 let answer = self.answer(
                     (module, declaration),
                     (index, operator),
                     (file, operands),
                     result.as_ref(),
+                    negated,
                     (report_unmet, uses, &condition),
                 );
                 self.requirements_testing.pop();
@@ -2186,11 +2188,12 @@ impl<'a> Typer<'a> {
         (index, operator): (usize, OperatorRef),
         (file, operands): (FileId, Vec<(SyntaxNode, Type)>),
         result: Option<&Type>,
+        negated: bool,
         (report_unmet, uses, condition): (bool, &[(usize, Location)], &SyntaxNode),
     ) -> hir::Answer {
         let program = self.program;
         let cycles_before = self.cycles;
-        let answered = self.answered(operator, (file, operands), result, true);
+        let answered = self.answered(operator, (file, operands), result, true, negated);
         // GEN-16: a cycle found under this test is its rejection,
         // already reported where the test began: nothing answers a
         // requirement the test gives no verdict for.
@@ -2315,8 +2318,9 @@ impl<'a> Typer<'a> {
             }
             Step::Test => {}
         }
+        let negated = testing.negated;
         self.requirements_testing.push(testing);
-        let answered = self.answered(operator, supplied, result, true);
+        let answered = self.answered(operator, supplied, result, true, negated);
         self.requirements_testing.pop();
         if rooted {
             self.test_root = None;
@@ -2447,6 +2451,7 @@ impl<'a> Typer<'a> {
             (root.file, root.operands),
             root.result.as_ref(),
             true,
+            false,
         );
         self.requirements_testing.pop();
         self.flip_record(
@@ -2820,6 +2825,7 @@ impl<'a> Typer<'a> {
                 (self.file, vec![(operand, ty.clone())]),
                 Some(&result),
                 false,
+                false,
             )
             .ok_or(Unconverted::Untold)?
         else {
@@ -2875,6 +2881,7 @@ impl<'a> Typer<'a> {
         (file, operands): (FileId, Vec<(SyntaxNode, Type)>),
         result: Option<&Type>,
         testing_requirement: bool,
+        negated: bool,
     ) -> Option<Answered> {
         let own = self.stated_for();
         let generic = operands.iter().any(|(_, ty)| mentions(ty, &own))
@@ -3023,12 +3030,9 @@ impl<'a> Typer<'a> {
             // negation is not read: its test must descend again, so a
             // repeat it meets on the way is seen with the negation on
             // the way (GEN-16), which the first test, unnegated, could
-            // not see.
-            let negated = operands.iter().any(|(node, _)| {
-                node.ancestors()
-                    .take_while(|node| node.kind() != SyntaxKind::RequiresClause)
-                    .any(|node| node.kind() == SyntaxKind::ConstraintNot)
-            });
+            // not see. `negated` is the requirement site's, as
+            // [`Typer::requirement_step`] reads it: the operands alone
+            // cannot say, a zero-operand requirement has none.
             if !negated
                 && let Some(answer) = self
                     .admission_answered
