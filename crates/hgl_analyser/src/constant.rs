@@ -62,9 +62,12 @@ use crate::hir::{
     BinaryOperator, CalendarDate, ClockTime, Temporal, Tenor, TypePackArgument, UnaryOperator,
     Value,
 };
-use crate::program::{Binding, DeclarationKind, LocalKind, Program};
-use crate::syntax::{name_token, tokens, ungrouped};
-use crate::types::{Argument, ConstantValue, Detail, EnumOf, MemberOf, NamedKind, Scalar, Type};
+use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
+use crate::syntax::{is_unevaluated_type_query_operand, name_token, tokens, ungrouped};
+use crate::types::{
+    Argument, ConstantValue, Detail, EnumOf, GenericKind, MemberOf, NamedKind, Scalar, Signature,
+    Type,
+};
 
 // ---- What a reading is given ----
 
@@ -1050,6 +1053,93 @@ pub(crate) fn fails_to_evaluate(scope: &Scope, key: (usize, usize)) -> bool {
     matches!(module_constant(scope, key), Err(Fault::Failed))
 }
 
+/// TYPE-18: true when `node` sits inside a cold `type(e)` operand where only
+/// the constant's declared type is queried without evaluating its value.
+pub(crate) fn is_unevaluated_type_query_use<'s>(
+    program: &Program,
+    file: FileId,
+    binding: &'s dyn Fn(FileId, u32) -> Option<&'s Binding>,
+    node: &SyntaxNode,
+) -> bool {
+    is_unevaluated_type_query_operand(node, crate::read::is_type, |arg| {
+        is_named_generic_value_arg(program, file, binding, arg)
+    })
+}
+
+/// True when `arg` (`label: value`) supplies a `GenericKind::Value`
+/// parameter of its enclosing call (GEN-8).
+fn is_named_generic_value_arg<'s>(
+    program: &Program,
+    file: FileId,
+    binding: &'s dyn Fn(FileId, u32) -> Option<&'s Binding>,
+    arg: &SyntaxNode,
+) -> bool {
+    let Some(label) = tokens(arg).next().map(|token| token.text().to_string()) else {
+        return false;
+    };
+    let Some(list) = arg.parent() else {
+        return false;
+    };
+    let Some(call) = list.parent() else {
+        return false;
+    };
+    let callee_token = match call.kind() {
+        SyntaxKind::CallExpr => call
+            .children()
+            .next()
+            .and_then(|callee| name_token(&callee)),
+        SyntaxKind::TypedConstructor | SyntaxKind::UndecidedConstructor => name_token(&call),
+        _ => None,
+    };
+    let Some(callee_token) = callee_token else {
+        return false;
+    };
+    let Some(Binding::Declarations {
+        module,
+        declarations,
+    }) = binding(file, callee_token.span().start)
+    else {
+        return false;
+    };
+    let has_value_generic = |signature: &Signature| {
+        !signature
+            .parameters
+            .iter()
+            .any(|parameter| parameter.configuration && parameter.name == label)
+            && signature.generics.iter().any(|generic| {
+                matches!(generic.kind, GenericKind::Value(_)) && generic.name == label
+            })
+    };
+    declarations.iter().any(|&declaration| {
+        let unit = &program.modules[*module];
+        if let Some(Detail::Callable(signature)) = unit.details.get(declaration)
+            && has_value_generic(signature)
+        {
+            return true;
+        }
+        if unit.declarations[declaration].kind == DeclarationKind::Operator {
+            let target = OperatorRef {
+                module: *module,
+                declaration,
+            };
+            return program.modules.iter().any(|candidate_module| {
+                candidate_module
+                    .declarations
+                    .iter()
+                    .enumerate()
+                    .any(|(position, candidate)| {
+                        candidate.kind.candidate().and_then(|(_, op)| op) == Some(target)
+                            && matches!(
+                                candidate_module.details.get(position),
+                                Some(Detail::Callable(signature)) if has_value_generic(signature)
+                            )
+                    })
+            });
+        }
+        false
+    })
+}
+
 /// The constants of modules the constant `key` names, in its type or
 /// its expression, at any depth inside them.
 fn names_constants(scope: &Scope, (module, declaration): (usize, usize)) -> Vec<(usize, usize)> {
@@ -1063,6 +1153,7 @@ fn names_constants(scope: &Scope, (module, declaration): (usize, usize)) -> Vec<
         .syntax
         .descendants()
         .filter(|node| matches!(node.kind(), SyntaxKind::NameExpr | SyntaxKind::NamedType))
+        .filter(|node| !is_unevaluated_type_query_use(program, file, scope.binding, node))
         .filter_map(|node| {
             let name = name_token(&node)?;
             match (scope.binding)(file, name.span().start)? {

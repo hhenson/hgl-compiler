@@ -2068,3 +2068,83 @@ const fn place<const N: i64>(arg: Tag<N>) -> i64 {
         assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
     }
 }
+
+/// TYPE-18 and UNIT-13: a cold `type(...)` query reads a typed constant's
+/// declared type without evaluating its value or reporting `constant.cycle`.
+#[test]
+fn cold_queries_of_typed_constants_read_declared_types_without_cycles() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+struct Tag<const K: Type> { v: i64 }
+const SELF: Type = type(SELF)
+const OTHER: Type = type(SELF)
+const MUTUAL_A: Type = type(MUTUAL_B)
+const MUTUAL_B: Type = type(MUTUAL_A)
+const FORWARD: Type = type(LATE)
+const LATE: Type = FORWARD
+const DIRECT_FROM_HELPER: i64 = read_type()
+const fn read_type() -> i64 {
+    let kind = type(DIRECT_FROM_HELPER)
+    return 7
+}
+const FLAG: bool = (type(FLAGGED) == type([true]))
+const FLAGGED: list<bool, 1> = [FLAG]
+const fn id(x: Type) -> Type => x
+const WRAPPED: Type = type(id(WRAPPED))
+const TAGGED: Tag<SELF> = Tag<SELF>(v: 1)
+
+test queries {
+    assert SELF == type(type(1))
+    assert OTHER == SELF
+    assert MUTUAL_A == MUTUAL_B
+    assert LATE == type(type(1))
+    assert DIRECT_FROM_HELPER == 7
+    assert FLAG
+    assert WRAPPED == type(type(1))
+    let tag: Tag<type(type(1))> = TAGGED
+    assert tag.v == 1
+}
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-18 and UNIT-13: expressions, generic value arguments, and sizes that
+/// read a constant's value still report `constant.cycle`.
+#[test]
+fn genuine_constant_cycles_in_or_beside_type_queries_still_reject() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+struct Tag<const K: Type> { v: i64 }
+const fn kept<const N: i64>(values: list<i64, N>) -> i64 => N
+
+const SELF_VALUE: Type = SELF_VALUE
+const BRANCH_VALUE: Type = if type(BRANCH_VALUE) == type(1) { type(1) } else { BRANCH_VALUE }
+const GENERIC_ARG_CYCLE: Type = type(Tag<GENERIC_ARG_CYCLE>(v: 1))
+const NAMED_GENERIC_CYCLE: i64 = if type(kept([1], N: NAMED_GENERIC_CYCLE)) == type(1) { 1 } else { 2 }
+const SIZE_CYCLE: i64 = if type({
+    let items: list<i64, SIZE_CYCLE> = []
+    items
+}) == type([1]) { 1 } else { 2 }
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:7 name/constant.cycle UNIT-13",
+            "m.hgl:6:7 name/constant.cycle UNIT-13",
+            "m.hgl:7:7 name/constant.cycle UNIT-13",
+            "m.hgl:8:7 name/constant.cycle UNIT-13",
+            "m.hgl:9:7 name/constant.cycle UNIT-13",
+        ],
+        "{}",
+        checked.report
+    );
+}

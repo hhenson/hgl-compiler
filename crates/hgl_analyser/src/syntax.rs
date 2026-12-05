@@ -6,7 +6,8 @@
 //! kind, the name it uses, and what it is inside its parentheses.
 
 use hgl_lexer::literal::decode_string;
-use hgl_parser::{SyntaxKind, SyntaxNode, SyntaxToken};
+use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
+use hgl_source::Span;
 
 /// EXPR-9: the written entries of a list, set or keyed collection.
 pub(crate) fn is_collection_literal(node: &SyntaxNode) -> bool {
@@ -234,4 +235,51 @@ pub(crate) fn leads_its_test(node: &SyntaxNode) -> bool {
         before = statement.prev_sibling();
     }
     in_block
+}
+
+/// TYPE-18: the innermost `NameExpr` or `NamedType` node covering `span`
+/// within `root`.
+pub(crate) fn name_node_for_span(root: &SyntaxNode, span: Span) -> Option<SyntaxNode> {
+    let mut current = root.clone();
+    let mut found = None;
+    loop {
+        if matches!(current.kind(), SyntaxKind::NameExpr | SyntaxKind::NamedType) {
+            found = Some(current.clone());
+        }
+        let next = current.children().find(|child| {
+            let child_span = child.span();
+            child_span.start <= span.start && span.end <= child_span.end
+        });
+        match next {
+            Some(child) => current = child,
+            None => return found,
+        }
+    }
+}
+
+/// TYPE-18: true when `node` lies inside a cold `type(e)` operand without
+/// standing in a compile-time constant position (such as a generic argument
+/// or collection size) whose value must be evaluated to determine that type.
+pub(crate) fn is_unevaluated_type_query_operand(
+    node: &SyntaxNode,
+    is_type_kind: impl Fn(SyntaxKind) -> bool,
+    is_named_generic_arg: impl Fn(&SyntaxNode) -> bool,
+) -> bool {
+    let mut child = node.clone();
+    while let Some(parent) = child.parent() {
+        match parent.kind() {
+            SyntaxKind::TypeOfExpr => return true,
+            SyntaxKind::GenericArgs | SyntaxKind::PackMemberType => return false,
+            SyntaxKind::ListType | SyntaxKind::RollingWindowType if !is_type_kind(child.kind()) => {
+                return false;
+            }
+            SyntaxKind::Arg | SyntaxKind::ConfigArg
+                if has_token(&parent, SyntaxKind::Colon) && is_named_generic_arg(&parent) =>
+            {
+                return false;
+            }
+            _ => child = parent,
+        }
+    }
+    false
 }

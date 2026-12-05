@@ -44,6 +44,7 @@
 
 mod callbacks;
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
@@ -53,10 +54,11 @@ use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::NodeFiltered;
 
+use crate::constant::is_unevaluated_type_query_use;
 use crate::hir::{Callee, Expr, ExprKind, walk_statements};
 use crate::program::{Binding, DeclarationKind, Program, Role};
 use crate::read::{default_of, parameters};
-use crate::syntax::pack_key_branches;
+use crate::syntax::{name_node_for_span, pack_key_branches};
 use crate::types::{Detail, Type};
 use crate::values::{
     ForwardingInstance, ParameterDefaultRead, has_forwarded_calls, reread_parameter_default,
@@ -473,6 +475,7 @@ fn named_constants(
 
     let mut found = Vec::new();
     let mut branches = HashMap::<usize, Vec<Span>>::new();
+    let uses_by_site = OnceCell::<HashMap<(FileId, u32, bool), &Binding>>::new();
     for used in &module.uses {
         let Binding::Declarations {
             module: bound,
@@ -492,6 +495,31 @@ fn named_constants(
             continue;
         }
         if let Some(part) = owner(used.at.file, used.at.span.start, used.documentation_example) {
+            let declaration_syntax = &module.declarations[part.declaration().1].syntax;
+            if let Some(node) = name_node_for_span(declaration_syntax, used.at.span) {
+                let binding = |file: FileId, offset: u32| {
+                    let table = uses_by_site.get_or_init(|| {
+                        module
+                            .uses
+                            .iter()
+                            .map(|item| {
+                                (
+                                    (item.at.file, item.at.span.start, item.documentation_example),
+                                    &item.binding,
+                                )
+                            })
+                            .collect()
+                    });
+                    table
+                        .get(&(file, offset, used.documentation_example))
+                        .copied()
+                };
+                // TYPE-18: a cold `type(e)` query reads the operand's declared
+                // type without evaluating its constant value.
+                if is_unevaluated_type_query_use(program, used.at.file, &binding, &node) {
+                    continue;
+                }
+            }
             if let Part::Body(declaration @ (_, position)) = part
                 && packs.forwarding.contains(&declaration)
             {
