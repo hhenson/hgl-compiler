@@ -3232,6 +3232,24 @@ fn provides_values(name: &str) -> bool {
         .contains(&name)
 }
 
+/// UNIT-8 and GEN-2: an omitted ordinary default that names the callee's
+/// generic parameters, by a generic call or a generic value, is written
+/// for each instance with its arguments in place (hgl-compiler#995).
+#[test]
+fn defaults_naming_generic_parameters_are_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.generic_call_defaults.hgl",
+            include_str!("fixtures/demo.generic_call_defaults.hgl"),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for name in ["omitted", "skipped", "nested"] {
+        assert_eq!(emitted.blocked(name), None, "{name}");
+    }
+}
+
 /// Value code over the scalars and the plain composites, as the target
 /// writes it: constants (UNIT-13), an enum (TYPE-7), `if`, `switch`,
 /// `while` and `for` (CTRL-6, CTRL-10, CTRL-12), a place of a list

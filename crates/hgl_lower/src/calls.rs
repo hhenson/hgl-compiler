@@ -481,8 +481,22 @@ pub fn left_out<'p>(
             .and_then(Option::as_ref)
     });
     if let Some(default) = default {
-        if default.needs_contextual_specialization(&parameter.ty)
-            && !callee.generics().is_empty()
+        // UNIT-8, GEN-2: a default that names the owner's generic
+        // parameters, `helper<T>()` or `Skip || x`, is taken with this
+        // call's generic arguments in place.
+        let names_generics = || {
+            callee.declaration().is_some_and(|(module, declaration)| {
+                let Some(Detail::Callable(signature)) =
+                    program.modules[module].details.get(declaration)
+                else {
+                    return false;
+                };
+                let own: Vec<Location> = signature.generics.iter().map(|g| g.at).collect();
+                default.names_generic_parameter(&own)
+            })
+        };
+        if !callee.generics().is_empty()
+            && (default.needs_contextual_specialization(&parameter.ty) || names_generics())
             && let Some(owner) = callee.declaration()
         {
             let mut diagnostics = hgl_diagnostics::Diagnostics::new();

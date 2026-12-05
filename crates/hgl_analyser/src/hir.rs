@@ -97,6 +97,36 @@ impl DefaultExpr {
                 )
     }
 
+    /// UNIT-8, GEN-2: true when the default names a generic parameter
+    /// declared at one of `own`, in a type, in a generic argument of a call
+    /// it makes, or as a generic value it reads: `helper<T>()`, `Skip || x`.
+    /// The call that omits it gives each one, so each instance takes the
+    /// default with its own arguments in place.
+    pub fn names_generic_parameter(&self, own: &[Location]) -> bool {
+        if own.is_empty() {
+            return false;
+        }
+        let names = |ty: &Type| crate::declared::mentions(ty, own);
+        let argument = |argument: &GenericArgument| match argument {
+            GenericArgument::Type(ty) => names(ty),
+            GenericArgument::Constant(constant) => constant.value.names_one_of(own),
+            GenericArgument::NoResult => false,
+        };
+        let mut found = self.locals.iter().any(|local| names(&local.ty));
+        self.value.walk(&mut |value| {
+            found = found
+                || names(&value.ty)
+                || match &value.kind {
+                    ExprKind::GenericValue { at, .. } => own.contains(at),
+                    ExprKind::Literal(Value::Type(ty)) => names(ty),
+                    ExprKind::Call { callee, .. } => callee.generics().iter().any(argument),
+                    ExprKind::StaticCallable(callee) => callee.generics().iter().any(argument),
+                    _ => false,
+                };
+        });
+        found
+    }
+
     /// TYPE-18: a default can use a cold query directly, or read a field or
     /// call result whose type contains an instance-dependent query. Both
     /// need the defining scope and the arguments of the call that omitted it.
