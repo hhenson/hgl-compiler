@@ -1,0 +1,2 @@
+module audit.recursive_built_const
+struct Link<const N: i64> { tail: Link<N + 1>? = null }
