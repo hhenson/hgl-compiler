@@ -22,7 +22,7 @@ static CASE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("case row regex")
 });
 static UNSUPPORTED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^.+\.hgl:\d+:\d+: the cpp target does not write (.+) yet$")
+    Regex::new(r"^.+\.hgl:\d+:\d+: the hgraph target does not write (.+) yet$")
         .expect("target gap regex")
 });
 static REJECTION: LazyLock<Regex> = LazyLock::new(|| {
@@ -278,7 +278,7 @@ fn suite_args(core: &Path, suite: &str, execute: bool) -> Vec<OsString> {
     let root = core.join("tests").join(suite);
     let mut args = vec!["test".into(), root.into_os_string(), "--integration".into()];
     if execute {
-        args.extend(["--target".into(), "cpp".into()]);
+        args.extend(["--target".into(), "hgraph".into()]);
     }
     args
 }
@@ -316,7 +316,8 @@ fn run(hgl: &Path, args: &[OsString]) -> Result<Run> {
 /// Run and check the pinned core suites without making core a source root.
 pub(crate) fn check(hgl: &Path, core: &Path, regenerate_list: bool) -> Result<bool> {
     let hgl = hgl.canonicalize().or_else(|_| std::path::absolute(hgl))?;
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_cpp/ci/unsupported_cases.toml");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_hgraph/ci/unsupported_cases.toml");
     let list_text = fs::read_to_string(&path)?;
     let list: KnownGaps = toml::from_str(&list_text)?;
     let (gaps, unrejected) = listed_cases(&list)?;

@@ -27,7 +27,7 @@ specification says which is which.
 | formatter | planned | Syntax tree to source text |
 | analyser | `hgl_analyser` | Names, types, phases and constants: every source rejection the parser cannot make |
 | optimiser | `hgl_lower::optimise` | Plans changes that preserve a program's result and evaluation order |
-| transpiler | `hgl_lower`, `hgl_cpp` | The generated program and the runtime it runs on. A rule here may need a change to the runtime, not to generated code |
+| transpiler | `hgl_lower`, `hgl_hgraph` | The generated program and the runtime it runs on. A rule here may need a change to the runtime, not to generated code |
 | runner | `hgl_runner` | `hgl test`: selects cases, matches `# expect-error`, runs eval |
 | driver | `hgl_cli` | The `hgl` command: source roots, target, entry and run configuration |
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
@@ -36,9 +36,9 @@ specification says which is which.
 The chapter entries cover C++ lowering, emission and runtime support.
 They identify the language forms the emitter reports as unsupported.
 Core cases skipped on that target are listed with their reasons in
-`crates/hgl_cpp/ci/unsupported_cases.toml`. The `hgl_build_tool check-core`
+`crates/hgl_hgraph/ci/unsupported_cases.toml`. The `hgl_build_tool check-core`
 command checks the list against the actual run
-([architecture](architecture.md#cpp)).
+([architecture](architecture.md#hgraph)).
 
 Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
@@ -85,11 +85,11 @@ shadowing (UNIT-10, UNIT-12).
 - [Source documentation](rules/source-documentation.md)
 - [Core](rules/core.md)
 
-## The C++ target's emitter
+## The hgraph target's emitter
 
-What `hgl_cpp` writes of value code, value functions and the tests of
+What `hgl_hgraph` writes of value code, value functions and the tests of
 them, and the rules it follows doing so. Core cases it skips are listed
-in `crates/hgl_cpp/ci/unsupported_cases.toml` ([architecture](architecture.md#cpp)).
+in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture.md#hgraph)).
 
 | What it writes | Rules |
 | --- | --- |
@@ -164,11 +164,11 @@ unsupported case blocks only the pieces that depend on it.
 | END-5 | Enforce the rule for changing input activity during stop. |
 | CTRL-3, CTRL-13 | Verify and preserve validity when a branch with no publication is selected. |
 
-## The C++ target's runtime library
+## The hgraph target's runtime library
 
-The runtime library `libhglrt` (`runtime/cpp`) supplies the following
+The runtime library `libhglrt` (`runtime/hgraph`) supplies the following
 operations. See the [chapter entries](#chapters) for each rule's status
-and [progress and acceptance](cpp-target.md#progress-and-acceptance) for
+and [progress and acceptance](hgraph-target.md#progress-and-acceptance) for
 the runtime case counts.
 
 | What | Rules or core declarations | Header | Tests |

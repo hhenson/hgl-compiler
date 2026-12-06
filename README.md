@@ -17,7 +17,7 @@ check     Lexer -> Parser -> Analyser -> Error reporting
 
 Each stage is a separate crate with one input and one output. A transpiler
 consumes only the analysed program, so a target can be added without
-touching the front end. The target, `cpp`, writes C++ against the
+touching the front end. The target, `hgraph`, writes C++ against the
 [hgraph](https://github.com/hhenson/hgraph) runtime's C++ layers.
 
 ## State
@@ -28,9 +28,9 @@ touching the front end. The target, `cpp`, writes C++ against the
 | Parser | implemented: every production of the pinned grammar to a lossless syntax tree; the parser's part of 31 rules |
 | Formatter | planned |
 | Analyser, error reporting | first passes: modules, parts, declarations, imports, test scopes and the names used in signatures and bodies (`hgl check`); types, phases and constants planned |
-| Test runner | rejection cases: `# expect-error` annotations matched one to one against diagnostics, for every catalogued code the compiler reports (`hgl test`); tests built and run on hgraph (`hgl test --target cpp`), where the target writes what they need |
+| Test runner | rejection cases: `# expect-error` annotations matched one to one against diagnostics, for every catalogued code the compiler reports (`hgl test`); tests built and run on hgraph (`hgl test --target hgraph`), where the target writes what they need |
 | Optimiser | planned |
-| Transpiler | cpp: the program as C++ against hgraph's graph, node, type and runtime layers (`hgl emit`), built with hgraph's C++ SDK and run (`hgl test`, `hgl run`); it runs core's cases but those listed in `crates/hgl_cpp/ci/unsupported_cases.toml` |
+| Transpiler | hgraph: the program as C++ against hgraph's graph, node, type and runtime layers (`hgl emit`), built with hgraph's C++ SDK and run (`hgl test`, `hgl run`); it runs core's cases but those listed in `crates/hgl_hgraph/ci/unsupported_cases.toml` |
 
 Design, crate layout and planned order: [docs/architecture.md](docs/architecture.md).
 Each rule and the stage that implements it: [docs/rules.md](docs/rules.md).
@@ -52,7 +52,7 @@ cargo run -- check path/to/sources --modules
 cargo run -- check --json path/to/sources
 cargo run -- test path/to/sources --rejections-only
 cargo run -- test path/to/sources --integration
-cargo run -- test path/to/sources --target cpp
+cargo run -- test path/to/sources --target hgraph
 cargo run -- run path/to/sources --application demo.app
 cargo run -- run path/to/sources --arg upto=5 --config length=10s
 cargo doc --workspace --no-deps --open
@@ -71,7 +71,7 @@ roots hold a `module core` of their own. What an expression is,
 phases and constants are not checked yet. `hgl test` checks the
 program's rejection cases, each an import, declaration or test marked
 `# expect-error(category, "code")`, and lists its tests.
-`hgl test --target cpp` also builds the tests and runs them on hgraph; a
+`hgl test --target hgraph` also builds the tests and runs them on hgraph; a
 test that needs a form the target does not write yet is reported
 `not run`, with the form. An `integration_test` is left out
 unless `--integration` asks for them or `--test NAME` names it; its
@@ -95,11 +95,11 @@ if the application had written it. Exit status is 0 when the source is
 accepted and every selected case passed or the application's run ended,
 1 when the source is rejected, a case failed or the run failed, 2 when
 the command could not run or a selected test or the application was not
-run. `hgl run` prints a run failure to standard error. On the C++ target,
+run. `hgl run` prints a run failure to standard error. On the hgraph target,
 a real-time run that stops cleanly after an interrupt exits with status 0
 and prints the publications recorded before it stopped.
 
-`--target cpp` is the one target, and what `hgl emit` and `hgl run`
+`--target hgraph` is the one target, and what `hgl emit` and `hgl run`
 use when none is named. It builds against hgraph's C++ SDK, whose
 install prefix `HGL_HGRAPH_SDK` names and whose dependency prefix
 `HGL_HGRAPH_DEPS` names. The [macOS release bundle](docs/releases.md)
@@ -108,7 +108,7 @@ hgraph's libraries built for debugging where `HGL_HGRAPH_DEBUG` names
 them or the optional `hgl-debug` package is installed beside `hgl`, and
 the optimised ones otherwise. The target builds with GCC 15 or later on Linux
 or Apple clang 21 or later on macOS, and uses CMake and Ninja. See
-[docs/architecture.md](docs/architecture.md#cpp).
+[docs/architecture.md](docs/architecture.md#hgraph).
 `--target` takes no other value. `--target unknown` is refused
 before anything is read, with `error: invalid value 'unknown' for
 '--target <TARGET>'` and the values it takes, and status 2.

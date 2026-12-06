@@ -31,7 +31,7 @@ impl Target {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum CoreTarget {
-    Cpp,
+    Hgraph,
 }
 
 #[derive(Parser)]
@@ -47,7 +47,7 @@ enum Mode {
     CheckCore {
         hgl: PathBuf,
         core: PathBuf,
-        #[arg(long, value_enum, default_value = "cpp")]
+        #[arg(long, value_enum, default_value = "hgraph")]
         target: CoreTarget,
         #[arg(long)]
         write_list: bool,
@@ -119,7 +119,7 @@ fn run(mode: Mode) -> Result<bool> {
         Mode::CheckCore {
             hgl,
             core,
-            target: CoreTarget::Cpp,
+            target: CoreTarget::Hgraph,
             write_list,
         } => {
             return core_gate::check(&hgl, &core, write_list);
