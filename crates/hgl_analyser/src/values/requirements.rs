@@ -2948,7 +2948,7 @@ impl<'a> Typer<'a> {
         let supplied = requirement_inputs(public, operands.iter().map(|(_, ty)| ty));
         let Requested {
             place: requested,
-            mut among,
+            among,
             unfit,
             ..
         } = self.output_requested(operator, public, found, &supplied, false);
@@ -2967,20 +2967,6 @@ impl<'a> Typer<'a> {
             && !self.admits(arrow, requested)
         {
             return Some(Answered::Unmet);
-        }
-        // FMT-5 needs a conversion that gives text directly. This also
-        // applies to the named `convert(T) -> str` requirement used by
-        // Core's compound conversions. Requirement probes keep every supplied
-        // result or nullable operand whole because required calls cannot
-        // materialize implicit reads (ERR-15).
-        let text = Type::Scalar(crate::Scalar::Str);
-        if result == Some(&text)
-            && program.core() == Some(operator.module)
-            && program.modules[operator.module].declarations[operator.declaration].name == "convert"
-        {
-            among
-                .get_or_insert_with(|| vec![text.clone()])
-                .retain(|candidate| *candidate == text);
         }
         // What the call asks of the result: with the operator's
         // defaults, or as its arrow says.
@@ -4830,7 +4816,10 @@ pub(super) fn instances_hold(
             let recheck_tests = test_body(made.callee, made.test_candidates);
             let recheck_graph =
                 graph && (recheck_tests || !selecting.is_empty() || !made.answers.is_empty());
-            let recheck_results = selecting.iter().any(|call| call.result.is_some());
+            // GEN-7: a required call is of its selected candidate's
+            // result in the instance, which its requirement may not say.
+            let recheck_results = selecting.iter().any(|call| call.result.is_some())
+                || inner.iter().any(|call| call.required.is_some());
             let recheck_indices = dependent_indices.contains(&made.callee);
             let constants = made.constants.values.as_slice();
             let recheck_values = program.generic_field_loops.contains(&made.callee)
