@@ -41,7 +41,7 @@ transpiler: partial
 - A supported set or dictionary publishes once at graph start where a connection is
   expected. This includes empty collections, nested values, and values bound to a `let`
   or returned from a graph.
-- Left: C++ declines an ordinary growing list wired as a constant connection (#818), and direct property reads on a connection carrying an error (#895).
+- Left: C++ declines an ordinary growing list wired as a constant connection (#818).
 
 ## FN-4
 

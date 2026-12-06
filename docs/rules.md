@@ -124,7 +124,7 @@ in `crates/hgl_cpp/ci/unsupported_cases.toml` ([architecture](architecture.md#cp
 | `inject scheduler` and `inject alarm` in a node; `schedule`, `un_schedule`, `reset`; what woke the node, which decides the handlers it runs; `scheduled()` and `modified([])` read as a `bool` | TIME-3, TIME-8, TIME-9, CAP-4, CAP-5 |
 | A graph; a value where a connection is expected; a lifted call, an input that binds its default or null where it is not valid, a parameter left out bound as configuration, a sink | FN-2, FN-3, FN-6, FN-11 |
 | `eval`, dense and timed traces, their comparison, a `let` of one, a trace given to a `const fn`; an eval of a value function | TST-4 to TST-8, TST-16 |
-| `capture`, its `.value` and `.error`; an `error` and a `result` as temporal values and in a trace; `?` in a `when`; an error's `.context` | ERR-2, ERR-4, ERR-5, ERR-7, ERR-8, TST-5 |
+| `capture`, its `.value` and `.error`; an `error` and a `result` as temporal values and in a trace; `?` in a `when`; an error's `.message`, `.code` and `.context`, on a value and on a connection | ERR-2, ERR-4, ERR-5, ERR-7, ERR-8, FN-6, TST-5 |
 | A connection of T where one of `T?` is taken | TYPE-14, FN-11 |
 | A temporal candidate of an operator | GEN-4, OPS-9 |
 | A run's configuration: an eval's entries in braces, and in an integration test the `run_config` it injects for the fields an eval leaves out; an application's `inject run_config`, which gives its run's bounds; a property of `run_config` | RUN-6, RUN-1, CRUN-2, CAP-7 |

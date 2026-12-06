@@ -1902,7 +1902,8 @@ fn an_application_that_needs_what_is_not_written_is_blocked() {
 /// helper lifted to a sink, an eval of a value function (TST-8), captures
 /// of a node, a graph and a lifted call with their `.value` and `.error`
 /// (ERR-7), a write that stands before a failure (ERR-8), a `?` in a
-/// `when` (ERR-5) and an error's context (ERR-4).
+/// `when` (ERR-5), an error's context and its direct properties on a
+/// connection (ERR-4, FN-6).
 /// Everything is written, and each test can be run, against the runtime
 /// library `hgl` carries.
 #[test]
@@ -1932,6 +1933,13 @@ fn lifting_code_is_written() {
     assert!(unit.contains("::hglrt::fn_valid(input_00_) ? ::hgraph::Int{::hglrt::checked_value(input_00_)} : ::hgraph::Int{2}"));
     // ERR-7: a capture is hgraph's `try_except_` of a graph of its own.
     assert!(unit.contains("::hglrt::capture<captured_"));
+    // ERR-4, FN-6: a direct property of an error connection is a read
+    // node of its own, whose eval reads the payload and applies the
+    // part, failing on a read of a null context (ERR-12).
+    assert!(unit.contains("out_.set((::hglrt::checked_value(input_)).message);"));
+    assert!(unit.contains(
+        "out_.set((::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_value(input_)).context, ::std::source_location::current())).phase);"
+    ));
 }
 
 /// A capture whose configuration holds an `f64` is written (ERR-7): every

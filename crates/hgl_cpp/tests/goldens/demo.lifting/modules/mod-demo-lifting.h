@@ -14,7 +14,9 @@
 #undef check
 #undef checked
 #undef checked_errors
+#undef code_of
 #undef command
+#undef constructed
 #undef demo
 #undef describe
 #undef error
@@ -29,12 +31,16 @@
 #undef kept_time
 #undef lifting
 #undef low
+#undef message_of
 #undef multiplied
+#undef node_of
 #undef offset
 #undef or_zero
 #undef or_zero_of
 #undef outcome
 #undef outcomes
+#undef phase_of
+#undef phase_of_constructed
 #undef pick
 #undef picked
 #undef picked_validity
@@ -55,6 +61,7 @@
 #undef shown_five
 #undef shown_of
 #undef taken
+#undef timed_of
 #undef validity
 #undef value
 #undef widened_node_result
@@ -204,102 +211,144 @@ namespace w_
 ::hgraph::Port<::hgraph::TS<::hglrt::error>> errors_of(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value);
 }  // namespace w_
 
-// or_zero(a: i64, b: i64?) -> i64 (`const fn`), module demo.lifting, line 194
+namespace w_
+{
+// message_of(value: i64) -> str (graph), module demo.lifting, line 193
+::hgraph::Port<::hgraph::TS<::hgraph::Str>> message_of(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value);
+}  // namespace w_
+
+namespace w_
+{
+// code_of(value: i64) -> str? (graph), module demo.lifting, line 197
+::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Str>>> code_of(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value);
+}  // namespace w_
+
+namespace w_
+{
+// phase_of(value: i64) -> str (graph), module demo.lifting, line 201
+::hgraph::Port<::hgraph::TS<::hgraph::Str>> phase_of(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value);
+}  // namespace w_
+
+namespace w_
+{
+// node_of(value: i64) -> str (graph), module demo.lifting, line 205
+::hgraph::Port<::hgraph::TS<::hgraph::Str>> node_of(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value);
+}  // namespace w_
+
+namespace w_
+{
+// timed_of(value: i64) -> datetime (graph), module demo.lifting, line 209
+::hgraph::Port<::hgraph::TS<::hgraph::DateTime>> timed_of(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value);
+}  // namespace w_
+
+namespace w_
+{
+// constructed(value: i64) -> error (node), module demo.lifting, line 213
+::hgraph::Port<::hgraph::TS<::hglrt::error>> constructed(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value);
+}  // namespace w_
+
+namespace w_
+{
+// phase_of_constructed(value: i64) -> str (graph), module demo.lifting, line 217
+::hgraph::Port<::hgraph::TS<::hgraph::Str>> phase_of_constructed(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value);
+}  // namespace w_
+
+// or_zero(a: i64, b: i64?) -> i64 (`const fn`), module demo.lifting, line 233
 ::hgraph::Int or_zero(::hgraph::Int a, ::std::optional<::hgraph::Int> b);
 
 namespace w_
 {
-// or_zero_of(a: i64, b: i64) -> i64 (graph), module demo.lifting, line 200
+// or_zero_of(a: i64, b: i64) -> i64 (graph), module demo.lifting, line 239
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> or_zero_of(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b);
 }  // namespace w_
 
 namespace w_
 {
-// shown(x: i64?) -> str (node), module demo.lifting, line 202
+// shown(x: i64?) -> str (node), module demo.lifting, line 241
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> shown(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> x);
 }  // namespace w_
 
 namespace w_
 {
-// relayed(x: i64) -> i64 (node), module demo.lifting, line 210
+// relayed(x: i64) -> i64 (node), module demo.lifting, line 249
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> relayed(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x);
 }  // namespace w_
 
 namespace w_
 {
-// shown_of(x: i64) -> str (graph), module demo.lifting, line 214
+// shown_of(x: i64) -> str (graph), module demo.lifting, line 253
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> shown_of(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x);
 }  // namespace w_
 
 namespace w_
 {
-// shown_five(flag: bool) -> str (graph), module demo.lifting, line 216
+// shown_five(flag: bool) -> str (graph), module demo.lifting, line 255
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> shown_five(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag);
 }  // namespace w_
 
 namespace w_
 {
-// widened_result(x: i64) -> i64? (graph), module demo.lifting, line 218
+// widened_result(x: i64) -> i64? (graph), module demo.lifting, line 257
 ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> widened_result(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x);
 }  // namespace w_
 
 namespace w_
 {
-// widened_node_result(x: i64) -> i64? (graph), module demo.lifting, line 220
+// widened_node_result(x: i64) -> i64? (graph), module demo.lifting, line 259
 ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> widened_node_result(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x);
 }  // namespace w_
 
 namespace w_
 {
-// produced(command: i64) -> i64 (node), module demo.lifting, line 225
+// produced(command: i64) -> i64 (node), module demo.lifting, line 264
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> produced(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> command);
 }  // namespace w_
 
 namespace w_
 {
-// validity(x: i64?) -> bool (node), module demo.lifting, line 233
+// validity(x: i64?) -> bool (node), module demo.lifting, line 272
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> validity(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> x);
 }  // namespace w_
 
 namespace w_
 {
-// widened_validity(command: i64) -> bool (graph), module demo.lifting, line 237
+// widened_validity(command: i64) -> bool (graph), module demo.lifting, line 276
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> widened_validity(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> command);
 }  // namespace w_
 
 namespace w_
 {
-// branch_widened(flag: bool, x: i64, y: i64) -> i64? (graph), module demo.lifting, line 239
+// branch_widened(flag: bool, x: i64, y: i64) -> i64? (graph), module demo.lifting, line 278
 ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> branch_widened(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> y);
 }  // namespace w_
 
 namespace w_
 {
-// captured_shown(x: i64) -> str (graph), module demo.lifting, line 244
+// captured_shown(x: i64) -> str (graph), module demo.lifting, line 283
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> captured_shown(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x);
 }  // namespace w_
 
 namespace w_
 {
-// pick(flag: bool, ref low: i64?) -> ref i64? (node), module demo.lifting, line 252
+// pick(flag: bool, ref low: i64?) -> ref i64? (node), module demo.lifting, line 291
 ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> pick(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag, ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> low);
 }  // namespace w_
 
 namespace w_
 {
-// picked(flag: bool, low: i64) -> i64? (graph), module demo.lifting, line 256
+// picked(flag: bool, low: i64) -> i64? (graph), module demo.lifting, line 295
 ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> picked(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low);
 }  // namespace w_
 
 namespace w_
 {
-// picked_validity(flag: bool, command: i64) -> bool (graph), module demo.lifting, line 258
+// picked_validity(flag: bool, command: i64) -> bool (graph), module demo.lifting, line 297
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> picked_validity(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> command);
 }  // namespace w_
 
 namespace w_
 {
-// captured_pick(flag: bool, low: i64) -> str (graph), module demo.lifting, line 260
+// captured_pick(flag: bool, low: i64) -> str (graph), module demo.lifting, line 299
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> captured_pick(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low);
 }  // namespace w_
 

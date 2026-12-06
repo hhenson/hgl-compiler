@@ -64,11 +64,11 @@ analyser: done
 
 transpiler: partial
 
-- Emits error construction, message and code reads, equality and nullable provenance.
-  The runtime retains the first failure location on propagation.
-- Left: Direct reads such as `failure.message` and `failure.context.phase` on a connection
-  are declined in a graph. A lifted value helper can read the properties (#895).
-  Construction provenance is tracked under CRUN-6 (#816).
+- Emits error construction, message and code reads, equality and nullable provenance,
+  and a direct property read of an error connection: a node of its own, the value
+  read lifted over the connection, which fails on a read of a null context (FN-6,
+  ERR-12). The runtime retains the first failure location on propagation.
+- Left: Construction provenance is tracked under CRUN-6 (#816).
 
 ## ERR-5
 
