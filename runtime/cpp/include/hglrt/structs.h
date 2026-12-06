@@ -1121,6 +1121,18 @@ void list_member_publish(const Output& output, const T& value) {
     ::hglrt::publisher<typename Output::schema>::whole(output, value, std::source_location::current());
 }
 
+/// A list field's temporal form: its `TSL`, and the growing one for the
+/// `list_value<E, 0>` schema a zero-size fixed list is written as
+/// (structs.rs, hgl-compiler#829).
+template <class Element, std::size_t N>
+struct list_tsl {
+    using type = hgraph::TSL<Element, N>;
+};
+template <class Element>
+struct list_tsl<Element, 0> {
+    using type = hgraph::TSL<Element>;
+};
+
 } // namespace hglrt::detail
 
 namespace hgraph::static_schema_detail {
@@ -1141,7 +1153,7 @@ struct native_field_schema<::hglrt::list<T>> {
 /// own form.
 template <class T, std::size_t N, class E>
 struct native_ts_field<std::array<T, N>, ::hglrt::list_value<E, N>> {
-    using type = TSL<typename native_ts_field<T, E>::type, N>;
+    using type = typename ::hglrt::detail::list_tsl<typename native_ts_field<T, E>::type, N>::type;
 };
 template <class T, class E>
 struct native_ts_field<::hglrt::list<T>, ::hglrt::list_value<E>> {

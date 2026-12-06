@@ -1523,8 +1523,8 @@ fn fixed_list_fields_run_on_the_sdk() {
 
 /// TYPE-9: an atomic struct's whole value carries a list field across
 /// hgraph's value layer: a fixed list, a growing one, a list of structs, a
-/// nested one, a nullable element and a bool list, each read at a position
-/// (#825).
+/// nested one, a nullable element, a bool list and a zero-size list, each
+/// read at a position (#825).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn atomic_struct_list_fields_run_on_the_sdk() {
@@ -1541,7 +1541,7 @@ fn atomic_struct_list_fields_run_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 6 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

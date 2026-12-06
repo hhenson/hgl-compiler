@@ -95,3 +95,18 @@ test a_bool_list_field_is_read {
         Flags(fixed: [true, false], growing: [false, true, false]),
     ]) == [true]
 }
+
+struct Empties {
+    none: list<i64, 0>
+    some: i64
+}
+
+fn some_at(empties: atomic<Empties>) -> i64 {
+    when { return empties.some }
+}
+
+# TYPE-10: a fixed list of size zero is held as the growing list it is
+# written as, and crosses the whole-value boundary with the others.
+test a_zero_size_list_field_is_read {
+    assert eval some_at(empties: [Empties(none: [], some: 3)]) == [3]
+}
