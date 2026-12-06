@@ -25,6 +25,10 @@ check that the code shown is the code in its sources
 
 ## Errors
 
+- [Order validation](order-validation/): checking orders on arrival, with
+  refusals read as data, as null, as a failure, and across a `capture`
+  boundary.
+
 ## Generics and operators
 
 ## Control flow and state
