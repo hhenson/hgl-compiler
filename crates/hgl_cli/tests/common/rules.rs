@@ -6,7 +6,10 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
 use super::workspace;
 
@@ -48,14 +51,9 @@ pub fn rules_defined() -> BTreeMap<String, PathBuf> {
                 )
             });
             let relative = Path::new(directory).join(chapter.file_name().expect("a file name"));
-            for (index, line) in text.lines().enumerate() {
-                match rule_head(line) {
-                    Ok(Some(rule)) => {
-                        defined.insert(rule.to_owned(), relative.clone());
-                    }
-                    Ok(None) => {}
-                    Err(error) => panic!("{}:{}: {error}", relative.display(), index + 1),
-                }
+            for rule in rules_in_chapter(&relative, &text).unwrap_or_else(|error| panic!("{error}"))
+            {
+                defined.insert(rule, relative.clone());
             }
         }
     }
@@ -63,52 +61,196 @@ pub fn rules_defined() -> BTreeMap<String, PathBuf> {
     defined
 }
 
-/// Reads the rule ID at the head of a list item, if the item has one.
+/// One Markdown strong span and its visible text.
+struct StrongSpan {
+    /// The complete source span, including its delimiters.
+    source: Range<usize>,
+    /// Text events inside the span, used to recognise a rule-ID candidate.
+    text: String,
+}
+
+/// Whether a list item's opening candidate produced a Markdown strong span.
+struct ItemSpan {
+    /// The complete list-item source, including its bullet.
+    source: Range<usize>,
+    /// True when the strong span opens immediately after the `- ` bullet.
+    opening_strong: bool,
+}
+
+/// Reads every rule definition in one chapter.
 ///
-/// The three temporary forms are `**ID.**`, `**ID. Title.**` and
-/// `**ID — Title.**`. Another form of a bold rule ID is an error rather than
-/// a rule silently omitted from the table.
-pub fn rule_head(line: &str) -> Result<Option<&str>, String> {
-    let Some(rest) = line.strip_prefix("- **") else {
+/// Markdown parsing keeps fenced and inline code out of the rule table and
+/// gives each strong span's exact source range. Until the pins take
+/// hgl_spec#325 and hgl_core#246, the accepted heads are the top-level list
+/// items `- **ID.** text`, `- **ID. Title.** text` and
+/// `- **ID — Title.** text`. Every other strong span beginning with a rule-ID
+/// candidate is an error naming the chapter and line.
+pub fn rules_in_chapter(chapter: &Path, text: &str) -> Result<Vec<String>, String> {
+    let mut rules = Vec::new();
+    let mut strong: Vec<StrongSpan> = Vec::new();
+    let mut items: Vec<ItemSpan> = Vec::new();
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Item) => items.push(ItemSpan {
+                source: range,
+                opening_strong: false,
+            }),
+            Event::End(TagEnd::Item) => {
+                let item = items.pop().expect("a list item ends once begun");
+                let source = &text[item.source.clone()];
+                if !item.opening_strong
+                    && source
+                        .strip_prefix("- **")
+                        .and_then(rule_candidate)
+                        .is_some()
+                {
+                    return Err(chapter_error(
+                        chapter,
+                        text,
+                        item.source.start,
+                        "unsupported or unterminated bold rule head",
+                    ));
+                }
+            }
+            Event::Start(Tag::Strong) => {
+                if let Some(item) = items.last_mut()
+                    && range.start == item.source.start + 2
+                    && text[item.source.clone()].starts_with("- **")
+                {
+                    item.opening_strong = true;
+                }
+                strong.push(StrongSpan {
+                    source: range,
+                    text: String::new(),
+                });
+            }
+            Event::End(TagEnd::Strong) => {
+                let span = strong.pop().expect("a strong span ends once begun");
+                if let Some(rule) = rule_in_strong(chapter, text, &span)? {
+                    rules.push(rule);
+                }
+            }
+            Event::Text(words) | Event::Code(words) => {
+                if let Some(span) = strong.last_mut() {
+                    span.text.push_str(&words);
+                }
+            }
+            Event::SoftBreak => {
+                if let Some(span) = strong.last_mut() {
+                    span.text.push('\n');
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(rules)
+}
+
+/// Validates one strong span and returns its rule ID when it defines a rule.
+fn rule_in_strong(chapter: &Path, text: &str, span: &StrongSpan) -> Result<Option<String>, String> {
+    let Some(rule) = rule_candidate(&span.text) else {
         return Ok(None);
     };
-    let Some((head, _)) = rest.split_once("**") else {
-        return if rule_prefix(rest).is_some() {
-            Err(format!("unterminated bold rule head: `{line}`"))
-        } else {
-            Ok(None)
-        };
+    let error = |message: &str| chapter_error(chapter, text, span.source.start, message);
+    let (family, number) = rule.split_once('-').expect("a candidate has a hyphen");
+    if !family.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(error(&format!(
+            "bold rule ID candidate `{rule}` has a family that is not uppercase letters"
+        )));
+    }
+    if !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(error(&format!(
+            "bold rule ID candidate `{rule}` has a number that is not ASCII digits"
+        )));
+    }
+    if number.parse::<u32>().is_err() {
+        return Err(error(&format!(
+            "bold rule ID candidate `{rule}` has a number above u32"
+        )));
+    }
+
+    let source = &text[span.source.clone()];
+    let inner = source
+        .strip_prefix("**")
+        .and_then(|rest| rest.strip_suffix("**"));
+    let Some(inner) = inner else {
+        return Err(error(&format!(
+            "bold rule ID `{rule}` must use `**`, not another strong delimiter"
+        )));
     };
-    let Some(rule) = rule_prefix(head) else {
-        return Ok(None);
-    };
-    let suffix = &head[rule.len()..];
+    let suffix = &inner[rule.len()..];
     let titled = |prefix: &str| {
         suffix.strip_prefix(prefix).is_some_and(|title| {
             title
                 .strip_suffix('.')
-                .is_some_and(|title| !title.is_empty())
+                .is_some_and(|title| !title.trim().is_empty())
         })
     };
-    if suffix == "." || titled(". ") || titled(" — ") {
-        Ok(Some(rule))
+    if suffix != "." && !titled(". ") && !titled(" — ") {
+        return Err(error(&format!(
+            "unsupported bold rule head `{source}`; expected `- **ID.** text`, \
+             `- **ID. Title.** text` or `- **ID — Title.** text`"
+        )));
+    }
+
+    let line_start = text[..span.source.start]
+        .rfind('\n')
+        .map_or(0, |newline| newline + 1);
+    let after = &text[span.source.end..];
+    let line_end = after.find('\n').unwrap_or(after.len());
+    let text_follows = after[..line_end].strip_prefix(' ').is_some_and(|rest| {
+        rest.chars()
+            .next()
+            .is_some_and(|character| !character.is_whitespace())
+    });
+    if &text[line_start..span.source.start] != "- " || !text_follows {
+        return Err(error(&format!(
+            "rule `{rule}` does not begin a `- **{rule}.** text` top-level list item"
+        )));
+    }
+    Ok(Some(rule.to_owned()))
+}
+
+/// The `FAMILY-NUMBER` candidate at the start of `text`.
+///
+/// The number stops at the end of its digit run. Trailing letters or hyphens
+/// remain in the strong span and make its form invalid rather than hiding the
+/// candidate from the gate.
+fn rule_candidate(text: &str) -> Option<&str> {
+    let mut characters = text.char_indices();
+    let (_, first) = characters.next()?;
+    if !first.is_ascii_uppercase() {
+        return None;
+    }
+    let mut hyphen = None;
+    for (index, character) in characters.by_ref() {
+        if character == '-' {
+            hyphen = Some(index);
+            break;
+        }
+        if !(character.is_ascii_uppercase() || character.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let number_start = hyphen? + 1;
+    let mut number_end = number_start;
+    for (index, character) in characters {
+        if !character.is_numeric() {
+            break;
+        }
+        number_end = index + character.len_utf8();
+    }
+    if number_end == number_start {
+        None
     } else {
-        Err(format!(
-            "unsupported bold rule head `- **{head}**`; expected `- **ID.**`, \
-             `- **ID. Title.**` or `- **ID — Title.**`"
-        ))
+        Some(&text[..number_end])
     }
 }
 
-/// The rule ID at the start of `text`, before its punctuation or title.
-fn rule_prefix(text: &str) -> Option<&str> {
-    let end = text
-        .find(|character: char| {
-            !(character.is_ascii_uppercase() || character.is_ascii_digit() || character == '-')
-        })
-        .unwrap_or(text.len());
-    let rule = &text[..end];
-    rule_parts(rule).map(|_| rule)
+/// An error with a chapter's one-based source line.
+fn chapter_error(chapter: &Path, text: &str, offset: usize, message: &str) -> String {
+    let line = text[..offset].matches('\n').count() + 1;
+    format!("{}:{line}: {message}", chapter.display())
 }
 
 /// Every `.md` file directly inside `directory`, in name order.
