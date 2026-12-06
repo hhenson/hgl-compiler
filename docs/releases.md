@@ -75,10 +75,12 @@ user can write with it that they could not before. It opens with a short
 summary, then has one section for each new capability: the rules it
 implements, a small program that uses it, the command that runs it and the
 command's output. Fixes that add no capability close the note in a short
-list. Each program is a module of its own in `docs/releases/VERSION/`, and
-the test run checks the note against those files: the code it shows is
-theirs, the commands it shows print the output it shows, and the rules it
-cites exist. The note is also the release's GitHub body
+list. Each program is a module of its own in `docs/releases/VERSION/`. The
+note is a [checked document](examples.md) of that directory: the code it
+shows is theirs, the commands it shows print the output it shows, and the
+rules it cites exist. Its commands run in an SDK test, an entry of
+`sdk_tests!` in `crates/hgl_cli/tests/hgraph/documents.rs`, which the
+note's change adds. The note is also the release's GitHub body
 (`scripts/release-body.sh`), with GitHub's list of merged pull requests
 after it under "All changes", so its links are absolute.
 
