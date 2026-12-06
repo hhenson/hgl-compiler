@@ -44,19 +44,21 @@
 
 mod callbacks;
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
-use hgl_parser::HasSpan;
+use hgl_parser::{HasSpan, SyntaxKind};
 use hgl_source::{FileId, Span};
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::NodeFiltered;
 
+use crate::constant::is_unevaluated_type_query_use;
 use crate::hir::{Callee, Expr, ExprKind, walk_statements};
 use crate::program::{Binding, DeclarationKind, Program, Role};
-use crate::read::{default_of, parameters};
-use crate::syntax::pack_key_branches;
+use crate::read::{bare_struct_generic_defaults, default_of, parameters, type_child};
+use crate::syntax::{child, name_node_for_span, pack_key_branches};
 use crate::types::{Detail, Type};
 use crate::values::{
     ForwardingInstance, ParameterDefaultRead, has_forwarded_calls, reread_parameter_default,
@@ -91,6 +93,9 @@ type Declared = (usize, usize);
 enum Part {
     /// The value of a constant.
     Constant(Declared),
+    /// The declared type of a constant (`type(C)` reads this without
+    /// evaluating `C`'s value, TYPE-18).
+    ConstantType(Declared),
     /// The body of a function.
     Body(Declared),
     /// The body of a function under one caller's concrete pack shape.
@@ -102,6 +107,8 @@ enum Part {
     Default(Declared, usize),
     /// A struct's declaration, including the types of its fields and parents.
     Struct(Declared),
+    /// The omitted generic value defaults of a struct declaration (GEN-2).
+    StructDefaults(Declared),
     /// The default of a field a struct writes, by its declared position.
     FieldDefault(Declared, usize),
 }
@@ -111,11 +118,13 @@ impl Part {
     fn declaration(self) -> Declared {
         match self {
             Part::Constant(declaration)
+            | Part::ConstantType(declaration)
             | Part::Body(declaration)
             | Part::PackBody(declaration, _)
             | Part::BoundBody(declaration, _)
             | Part::Default(declaration, _)
             | Part::Struct(declaration)
+            | Part::StructDefaults(declaration)
             | Part::FieldDefault(declaration, _) => declaration,
         }
     }
@@ -473,6 +482,7 @@ fn named_constants(
 
     let mut found = Vec::new();
     let mut branches = HashMap::<usize, Vec<Span>>::new();
+    let uses_by_site = OnceCell::<HashMap<(FileId, u32, bool), &Binding>>::new();
     for used in &module.uses {
         let Binding::Declarations {
             module: bound,
@@ -488,11 +498,98 @@ fn named_constants(
             })
             .map(|&declaration| Part::Constant((*bound, declaration)))
             .collect();
-        if constants.is_empty() {
+        let bare_structs: Vec<Part> = declarations
+            .iter()
+            .filter(|&&declaration| {
+                bare_struct_generic_defaults(program, *bound, declaration).is_some()
+            })
+            .map(|&declaration| Part::StructDefaults((*bound, declaration)))
+            .collect();
+        if constants.is_empty() && bare_structs.is_empty() {
             continue;
         }
         if let Some(part) = owner(used.at.file, used.at.span.start, used.documentation_example) {
-            if let Part::Body(declaration @ (_, position)) = part
+            let declaration_syntax = &module.declarations[part.declaration().1].syntax;
+            let in_constant_type = matches!(part, Part::Constant(_))
+                && type_child(declaration_syntax).is_some_and(|written| {
+                    let span = written.span();
+                    span.start <= used.at.span.start && used.at.span.end <= span.end
+                });
+            let in_struct_generic_defaults = matches!(part, Part::Struct(declared)
+                if bare_struct_generic_defaults(program, declared.0, declared.1).is_some())
+                && child(declaration_syntax, SyntaxKind::GenericParams).is_some_and(|params| {
+                    let span = params.span();
+                    span.start <= used.at.span.start && used.at.span.end <= span.end
+                });
+            let source_part = if in_constant_type {
+                Part::ConstantType(part.declaration())
+            } else if in_struct_generic_defaults {
+                Part::StructDefaults(part.declaration())
+            } else {
+                part
+            };
+            let node = name_node_for_span(declaration_syntax, used.at.span);
+            let mut targets = if !constants.is_empty() {
+                if let Some(node) = &node {
+                    let binding = |file: FileId, offset: u32| {
+                        let table = uses_by_site.get_or_init(|| {
+                            module
+                                .uses
+                                .iter()
+                                .map(|item| {
+                                    (
+                                        (
+                                            item.at.file,
+                                            item.at.span.start,
+                                            item.documentation_example,
+                                        ),
+                                        &item.binding,
+                                    )
+                                })
+                                .collect()
+                        });
+                        table
+                            .get(&(file, offset, used.documentation_example))
+                            .copied()
+                    };
+                    // TYPE-18: a cold `type(e)` query reads the operand's declared
+                    // type without evaluating its constant value.
+                    if is_unevaluated_type_query_use(program, used.at.file, &binding, node) {
+                        constants
+                            .into_iter()
+                            .map(|target| match target {
+                                Part::Constant(declared) => Part::ConstantType(declared),
+                                other => other,
+                            })
+                            .collect()
+                    } else {
+                        constants
+                    }
+                } else {
+                    constants
+                }
+            } else {
+                Vec::new()
+            };
+            // GEN-2: a bare `NamedType` for a struct with generic value defaults
+            // applies those defaults when forming the declared type.
+            if !bare_structs.is_empty()
+                && let Some(node) = &node
+                && node.kind() == SyntaxKind::NamedType
+                && child(node, SyntaxKind::GenericArgs).is_none()
+                && !node.ancestors().any(|ancestor| {
+                    matches!(
+                        ancestor.kind(),
+                        SyntaxKind::RequiresClause | SyntaxKind::InstantiateDecl
+                    )
+                })
+            {
+                targets.extend(bare_structs);
+            }
+            if targets.is_empty() {
+                continue;
+            }
+            if let Part::Body(declaration @ (_, position)) = source_part
                 && packs.forwarding.contains(&declaration)
             {
                 let arms = branches.entry(position).or_insert_with(|| {
@@ -512,11 +609,11 @@ fn named_constants(
                         .guarded_constants
                         .entry((declaration, Location::new(at.file, *arm)))
                         .or_default()
-                        .extend(constants);
+                        .extend(targets);
                     continue;
                 }
             }
-            found.push((part, constants));
+            found.push((source_part, targets));
         }
     }
     found
@@ -543,6 +640,9 @@ fn parts_of(
     };
     for position in 0..module.declarations.len() {
         let declared = (index, position);
+        if module.declarations[position].kind == DeclarationKind::Constant {
+            parts.push((Part::Constant(declared), vec![Part::ConstantType(declared)]));
+        }
         if let Some(Some(value)) = module.constants.get(position) {
             parts.push((Part::Constant(declared), gather(&[&value.value], packs)));
         }
@@ -570,6 +670,9 @@ fn parts_of(
                     })
                     .collect();
                 parts.push((Part::Struct(declared), parents));
+                if bare_struct_generic_defaults(program, index, position).is_some() {
+                    parts.push((Part::Struct(declared), vec![Part::StructDefaults(declared)]));
+                }
                 for (field, default) in defaults.iter().enumerate() {
                     if let Some(default) = default {
                         parts.push((
@@ -740,7 +843,12 @@ fn report_constants(program: &Program, graph: &DiGraph<Part, ()>, diagnostics: &
 /// UNIT-8: a default may not require itself. Follow the default's
 /// dependencies independently of named-constant cycles (UNIT-13).
 fn report_defaults(program: &Program, graph: &DiGraph<Part, ()>, diagnostics: &mut Diagnostics) {
-    let defaults = NodeFiltered::from_fn(graph, |part| !matches!(graph[part], Part::Constant(_)));
+    let defaults = NodeFiltered::from_fn(graph, |part| {
+        !matches!(
+            graph[part],
+            Part::Constant(_) | Part::ConstantType(_) | Part::StructDefaults(_)
+        )
+    });
     let mut findings = Vec::new();
     for group in kosaraju_scc(&defaults) {
         if !cyclic(graph, &group) {

@@ -119,7 +119,8 @@ fn a_field_of_an_atomic_struct_is_an_atomic_of_its_type() {
 // ---- What a written type means ----
 
 /// The grammar's `type`, TYPE-1 and TYPE-2: every form of type is read,
-/// and written back as HGL writes it.
+/// and written back as HGL writes it, a constant bound by its canonical
+/// value (TYPE-18, FMT-5).
 #[test]
 fn every_form_of_type_is_read() {
     let checked = module(concat!(
@@ -142,10 +143,12 @@ fn every_form_of_type_is_read() {
         "(a: bool, b: i64, c: f64, d: str, e: bytes, f: any, g: date, h: time, i: datetime, \
          j: duration, k: civil_datetime, l: timezone, m: zoned_datetime, n: zoned_time)"
     );
+    // TYPE-18, FMT-5: a duration bound is written by its canonical
+    // value in microseconds.
     assert_eq!(
         signature(&checked, "shapes"),
         "<T>(a: tuple<i64, str>, b: list<f64>, c: set<str>, d: dict<str, f64>, \
-         e: rolling_window<f64, 5m>, ref f: f64, g: signal, h: atomic<Quote>, i: result<f64, error>, \
+         e: rolling_window<f64, 300000000us>, ref f: f64, g: signal, h: atomic<Quote>, i: result<f64, error>, \
          j: error, k: delta<set<i64>>, l: T, m: f64?) -> list<dict<str, Box<Quote>>>"
     );
     assert_eq!(
@@ -650,10 +653,13 @@ fn a_generic_application_is_known_by_its_arguments() {
     assert_eq!(spaced[0], spaced[2]);
     assert_eq!(spaced[1].to_string(), "Label<\"bid  ask\">");
     assert_eq!(spaced[3], spaced[4]);
-    assert_eq!(spaced[4].to_string(), "Sized<2 * 3>");
-    // A constant is shown as it is written, and compared by its value
-    // alone (`ConstantValue::same`). A call has none known here: it is
-    // the same as nothing, however alike two are written.
+    // TYPE-18, FMT-5: a worked-out constant argument displays by its
+    // canonical value, `6` here, whatever expression supplied it.
+    assert_eq!(spaced[4].to_string(), "Sized<6>");
+    // A constant is compared by its value alone
+    // (`ConstantValue::same`); one with no value known, a call, shows
+    // as written: it is the same as nothing, however alike two are
+    // written.
     assert_eq!(spaced[5].to_string(), "Sized<limit( 1 )>");
     assert_ne!(spaced[5], spaced[6]);
     let sizes = types("sizes");
@@ -1024,8 +1030,13 @@ fn a_lists_size_is_a_nonnegative_count() {
     assert_ne!(ty("b"), ty("f"));
     assert_eq!(ty("b"), ty("h"));
     assert_ne!(ty("d"), ty("e"));
-    assert_eq!(ty("g").to_string(), "list<f64, 2 * 3>");
-    assert_eq!(ty("i").to_string(), "list<f64, 0x10>");
+    // TYPE-18, FMT-5: a size with a known value displays it
+    // canonically, `6` and `16`, whatever expression supplied it; one
+    // naming a generic parameter has no value and shows as written.
+    assert_eq!(ty("g").to_string(), "list<f64, 6>");
+    assert_eq!(ty("h").to_string(), "list<f64, 3>");
+    assert_eq!(ty("i").to_string(), "list<f64, 16>");
+    assert_eq!(ty("j").to_string(), "list<f64, N + 1>");
     // A tuple of two is not a list of two.
     assert_ne!(ty("k").to_string(), "list<f64, 2>");
 }
@@ -1410,7 +1421,7 @@ fn an_unknown_type_is_reported_once_and_its_surroundings_are_checked() {
     );
     assert_eq!(
         signature(&checked, "f"),
-        "(a: set<_>, b: rolling_window<_, 5m, 3>, c: list<_, -1>)"
+        "(a: set<_>, b: rolling_window<_, 300000000us, 3>, c: list<_, -1>)"
     );
 }
 

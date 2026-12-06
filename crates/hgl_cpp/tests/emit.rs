@@ -937,6 +937,46 @@ fn a_window_given_to_a_lifted_default_is_read_as_its_list() {
     }
 }
 
+/// TYPE-11, ERR-14: a direct index of a window's value read in a hook,
+/// `readings[0]`, indexes the ordinary `list<V>` the window read gives,
+/// no child of the endpoint (#899).
+#[test]
+fn a_direct_window_value_index_reads_the_held_list() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn oldest(readings: rolling_window<i64, 2>) -> i64 {\n",
+                "    when {\n",
+                "        if all_valid(readings) { return readings[0] }\n",
+                "    }\n",
+                "}\n",
+                "\n",
+                "test reads_the_oldest_held_value {\n",
+                "    assert eval oldest(readings: [3, 4, 5]) == [_, 3, 4]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("reads_the_oldest_held_value"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("out_.set(::hglrt::item(::hglrt::window_value(readings), 0));"),
+        "{unit}"
+    );
+    assert!(!unit.contains("::hglrt::child(readings"), "{unit}");
+}
+
 /// A window the target does not write yet is reported where its type is
 /// written, and blocks what reaches it: one of a nullable V, whose delta
 /// is the nullable's own (TYPE-11). Direct window invalidation is supported (END-4).

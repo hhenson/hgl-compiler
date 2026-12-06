@@ -214,9 +214,9 @@ transpiler: partial
 - Writes checked child, dictionary, unsized-list and window reads in the analysed
   value, result or nullable form. A dictionary omits wholly unset entries and a
   partial valid entry fails its whole read.
-- Left: Direct indexing of a window can emit an endpoint-child read that fails
-  C++ compilation. An explicitly bound list of retained values can be indexed
-  (#899). Window shape and remaining delta limits are under TYPE-11, END-3 and
+- A direct index of a window's value, `readings[0]`, reads the ordinary `list<V>`
+  the window read gives, oldest first, no child of the endpoint (TYPE-11, ERR-14, #899).
+- Left: Window shape and remaining delta limits are under TYPE-11, END-3 and
   END-9. List children and nested dictionary entries have the EXPR-7 limits.
 
 ## ERR-15

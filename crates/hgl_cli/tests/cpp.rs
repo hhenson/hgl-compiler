@@ -715,6 +715,50 @@ fn a_rolling_window_payload_reaches_an_operator_value_candidate_on_the_sdk() {
     );
 }
 
+/// TYPE-11, ERR-14: a direct index of a window's value, `readings[0]`
+/// in a hook, reads the ordinary `list<V>` the window read gives, oldest
+/// first, no child of the endpoint (#899). The indexed read publishes
+/// once the window is `all_valid`, and an arrival past its maximum
+/// evicts the oldest held value: `[_, 3, 4]`, as the issue's case has
+/// it.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_direct_window_value_index_reads_the_held_list_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("window_index");
+    let file = write(
+        &root,
+        "src/audit/window_index.hgl",
+        concat!(
+            "module audit.window_index\n",
+            "fn oldest(readings: rolling_window<i64, 2>) -> i64 {\n",
+            "    when {\n",
+            "        if all_valid(readings) { return readings[0] }\n",
+            "    }\n",
+            "}\n",
+            "test reads_the_oldest_held_value {\n",
+            "    assert eval oldest(readings: [3, 4, 5]) == [_, 3, 4]\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.window_index::reads_the_oldest_held_value\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 1 passed, 0 failed, 0 not run\n"
+    );
+}
+
 /// TYPE-11: a rolling window of an enum and of an ordinary struct holds
 /// ordinary V values, oldest first, and publishes its arrivals as V
 /// (#964). A window of an enum is hgraph's `TSW` of the enum's C++ type,

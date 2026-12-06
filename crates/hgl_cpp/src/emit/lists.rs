@@ -439,7 +439,14 @@ impl Emitter<'_> {
             return None;
         };
         let parent = match &base.kind {
-            ExprKind::Local(local) if self.role(*local) == Role::Input => {
+            // TYPE-11: a window's value is read as an ordinary `list<V>`
+            // it holds, no list whose children are endpoints: an index of
+            // it reads that ordinary list (`windows`, `expressions`), and
+            // is no child of an input of this family's form.
+            ExprKind::Local(local)
+                if self.role(*local) == Role::Input
+                    && !matches!(scope.body.locals[*local].ty, Type::RollingWindow { .. }) =>
+            {
                 self.view(&scope.body.locals, *local)?
             }
             ExprKind::Index { .. } => self.child_endpoint(scope, base)?,

@@ -2147,3 +2147,193 @@ const fn place<const N: i64>(arg: Tag<N>) -> i64 {
         assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
     }
 }
+
+/// TYPE-18 and UNIT-13: a cold `type(...)` query reads a typed constant's
+/// declared type without evaluating its value or reporting `constant.cycle`.
+#[test]
+fn cold_queries_of_typed_constants_read_declared_types_without_cycles() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+struct Tag<const K: Type> { v: i64 }
+const SELF: Type = type(SELF)
+const OTHER: Type = type(SELF)
+const MUTUAL_A: Type = type(MUTUAL_B)
+const MUTUAL_B: Type = type(MUTUAL_A)
+const FORWARD: Type = type(LATE)
+const LATE: Type = FORWARD
+const DIRECT_FROM_HELPER: i64 = read_type()
+const fn read_type() -> i64 {
+    let kind = type(DIRECT_FROM_HELPER)
+    return 7
+}
+const FLAG: bool = (type(FLAGGED) == type([true]))
+const FLAGGED: list<bool, 1> = [FLAG]
+const K: i64 = 2
+const SIZED_FLAG: bool = (type(SIZED_BY_OTHER) == type([true, false]))
+const SIZED_BY_OTHER: list<bool, K> = [SIZED_FLAG, SIZED_FLAG]
+struct DefaultBox<const N: i64 = K> { items: list<bool, N> }
+const DEFAULT_BOX_FLAG: bool = (type(DEFAULT_BOX_VAL) == type(DefaultBox(items: [true, false])))
+const DEFAULT_BOX_VAL: DefaultBox = DefaultBox(items: [DEFAULT_BOX_FLAG, DEFAULT_BOX_FLAG])
+const DEFAULT_BOX_TYPE: Type = type(DEFAULT_BOX_VAL)
+const TUP_IDX: i64 = 1
+const TUP_STR: Type = type((1, "x")[TUP_IDX])
+const fn id(x: Type) -> Type => x
+const WRAPPED: Type = type(id(WRAPPED))
+const TAGGED: Tag<SELF> = Tag<SELF>(v: 1)
+
+test queries {
+    assert SELF == type(type(1))
+    assert OTHER == SELF
+    assert MUTUAL_A == MUTUAL_B
+    assert LATE == type(type(1))
+    assert DIRECT_FROM_HELPER == 7
+    assert FLAG
+    assert SIZED_FLAG
+    assert DEFAULT_BOX_FLAG
+    assert DEFAULT_BOX_TYPE == type(DefaultBox(items: [true, false]))
+    assert TUP_STR == type("ok")
+    assert WRAPPED == type(type(1))
+    let tag: Tag<type(type(1))> = TAGGED
+    assert tag.v == 1
+}
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-18 and UNIT-13: expressions, generic value arguments, and sizes that
+/// read a constant's value still report `constant.cycle`.
+#[test]
+fn genuine_constant_cycles_in_or_beside_type_queries_still_reject() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+struct Tag<const K: Type> { v: i64 }
+const fn kept<const N: i64>(values: list<i64, N>) -> i64 => N
+
+const SELF_VALUE: Type = SELF_VALUE
+const BRANCH_VALUE: Type = if type(BRANCH_VALUE) == type(1) { type(1) } else { BRANCH_VALUE }
+const GENERIC_ARG_CYCLE: Type = type(Tag<GENERIC_ARG_CYCLE>(v: 1))
+const NAMED_GENERIC_CYCLE: i64 = if type(kept([1], N: NAMED_GENERIC_CYCLE)) == type(1) { 1 } else { 2 }
+const SIZE_CYCLE: i64 = if type({
+    let items: list<i64, SIZE_CYCLE> = []
+    items
+}) == type([1]) { 1 } else { 2 }
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:7 name/constant.cycle UNIT-13",
+            "m.hgl:6:7 name/constant.cycle UNIT-13",
+            "m.hgl:7:7 name/constant.cycle UNIT-13",
+            "m.hgl:8:7 name/constant.cycle UNIT-13",
+            "m.hgl:9:7 name/constant.cycle UNIT-13",
+        ],
+        "{}",
+        checked.report
+    );
+
+    // F1: a cold query of a constant whose declared type depends on another
+    // constant's value still participates in UNIT-13 cycle detection.
+    let declared_size_cycle = check(&[(
+        "m.hgl",
+        r#"module m
+const SIZE: i64 = if C == type(1) { 2 } else { 3 }
+const L: list<i64, SIZE> = [1, 2]
+const C: Type = type(L)
+"#,
+    )]);
+    assert_eq!(
+        declared_size_cycle.summary(),
+        [
+            "m.hgl:2:7 name/constant.cycle UNIT-13",
+            "m.hgl:4:7 name/constant.cycle UNIT-13",
+        ],
+        "{}",
+        declared_size_cycle.report
+    );
+
+    let declared_generic_cycle = check(&[(
+        "m.hgl",
+        r#"module m
+struct Tag<const K: Type> { v: i64 }
+const X: Type = if C == type(1) { type(1) } else { type(2) }
+const T: Tag<X> = Tag<X>(v: 1)
+const C: Type = type(T)
+"#,
+    )]);
+    assert_eq!(
+        declared_generic_cycle.summary(),
+        [
+            "m.hgl:3:7 name/constant.cycle UNIT-13",
+            "m.hgl:5:7 name/constant.cycle UNIT-13",
+        ],
+        "{}",
+        declared_generic_cycle.report
+    );
+
+    // F1 residual: a cold query of a constant whose declared type acquires a
+    // constant dependency through an omitted generic default must still reject.
+    let declared_default_cycle = check(&[(
+        "m.hgl",
+        r#"module m
+struct Box<const N: i64 = SIZE> { items: list<i64, N> }
+const SIZE: i64 = if C == type(1) { 1 } else { 2 }
+const L: Box = Box(items: [1])
+const C: Type = type(L)
+"#,
+    )]);
+    assert_eq!(
+        declared_default_cycle.summary(),
+        [
+            "m.hgl:3:7 name/constant.cycle UNIT-13",
+            "m.hgl:5:7 name/constant.cycle UNIT-13",
+        ],
+        "{}",
+        declared_default_cycle.report
+    );
+
+    // F2: a non-literal tuple index inside a cold operand reads that index's
+    // constant value, so a cycle through it rejects with `constant.cycle`.
+    let tuple_index_cycle = check(&[(
+        "m.hgl",
+        r#"module m
+const A: Type = type((type(1), type("x"))[B])
+const B: i64 = if A == type(1) { 0 } else { 1 }
+"#,
+    )]);
+    assert_eq!(
+        tuple_index_cycle.summary(),
+        [
+            "m.hgl:2:7 name/constant.cycle UNIT-13",
+            "m.hgl:3:7 name/constant.cycle UNIT-13",
+        ],
+        "{}",
+        tuple_index_cycle.report
+    );
+
+    // F3: a cold query of a bare generic struct constant reads only the struct
+    // identity and its omitted generic-default dependencies, not field types.
+    let field_type_size_no_cycle = check(&[(
+        "m.hgl",
+        r#"module m
+struct Box<const N: i64 = 2> { items: list<i64, SIZE> }
+const SIZE: i64 = if C == type(1) { 1 } else { 2 }
+const L: Box = Box(items: [10, 20])
+const C: Type = type(L)
+"#,
+    )]);
+    assert_eq!(
+        field_type_size_no_cycle.summary(),
+        Vec::<String>::new(),
+        "{}",
+        field_type_size_no_cycle.report
+    );
+}
