@@ -86,6 +86,35 @@ pub fn checked_documents() -> Vec<Checked> {
     example_directories().iter().map(Checked::example).collect()
 }
 
+/// The checked document whose [`Checked::name`] is `name`, with its
+/// sources: none where no checked document has that name.
+pub fn checked_document(name: &str) -> Option<Checked> {
+    checked_documents()
+        .into_iter()
+        .find(|checked| checked.name() == name)
+}
+
+/// The names of the `documents` whose commands no test in `tests`, the
+/// text of `cpp/documents.rs`, runs: a test runs a document's commands
+/// with `commands_hold("NAME")`, written on lines that are not `//`
+/// comments.
+pub fn documents_without_a_test(tests: &str, documents: &[Checked]) -> Vec<String> {
+    // The code without its comments or whitespace, so that a call
+    // rustfmt splits over lines is still found, and a name a comment
+    // mentions is not.
+    let code: String = tests
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(str::chars)
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    documents
+        .iter()
+        .map(Checked::name)
+        .filter(|name| !code.contains(&format!("commands_hold(\"{name}\")")))
+        .collect()
+}
+
 /// The examples' index, `examples/README.md`.
 pub fn examples_index() -> PathBuf {
     workspace().join("examples/README.md")

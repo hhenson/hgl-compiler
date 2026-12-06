@@ -12,8 +12,9 @@ use std::fs;
 use std::path::Path;
 
 use common::checked::{
-    Checked, Document, checked_documents, commands, example_directories, example_sections,
-    examples_index, index, links, run_commands, shown_code, sources_accepted,
+    Checked, Document, checked_document, checked_documents, commands, documents_without_a_test,
+    example_directories, example_sections, examples_index, index, links, run_commands, shown_code,
+    sources_accepted,
 };
 use common::{scratch, workspace, write};
 
@@ -86,15 +87,39 @@ fn hgl_test_accepts_the_sources_of_every_document() {
 fn every_document_has_a_test_on_the_sdk() {
     let tests = fs::read_to_string(workspace().join("crates/hgl_cli/tests/cpp/documents.rs"))
         .expect("cpp/documents.rs is readable");
-    let missing: Vec<String> = checked_documents()
-        .iter()
-        .map(Checked::name)
-        .filter(|name| !tests.contains(&format!("\"{name}\"")))
-        .collect();
+    let missing = documents_without_a_test(&tests, &checked_documents());
     assert!(
         missing.is_empty(),
         "no test in tests/cpp/documents.rs runs the commands of {missing:?}"
     );
+}
+
+/// A name in a comment is no test; a call rustfmt splits over lines is.
+#[test]
+fn a_document_named_only_in_a_comment_has_no_test() {
+    let pricing = [Checked::example(workspace().join("examples/pricing"))];
+    let commented = "//! As `commands_hold(\"examples/pricing/README.md\")` does.\n";
+    assert_eq!(
+        documents_without_a_test(commented, &pricing),
+        ["examples/pricing/README.md"]
+    );
+    let split =
+        "fn runs() {\n    commands_hold(\n        \"examples/pricing/README.md\"\n    );\n}\n";
+    assert_eq!(
+        documents_without_a_test(split, &pricing),
+        Vec::<String>::new()
+    );
+}
+
+/// An SDK test names its document, and takes the sources from the pair
+/// the document is found with: a name that is no checked document's has
+/// no sources.
+#[test]
+fn a_name_that_is_no_checked_document_has_no_pair() {
+    let pricing = checked_document("examples/pricing/README.md").expect("pricing is checked");
+    assert_eq!(pricing.sources, workspace().join("examples/pricing"));
+    assert!(checked_document("examples/pricing").is_none());
+    assert!(checked_document("examples/pricing/readme.md").is_none());
 }
 
 /// A small example that passes every check run here: a source, a fence

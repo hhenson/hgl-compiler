@@ -18,7 +18,9 @@ it explains:
 The examples are found by listing `examples/`. Another kind of document is
 added to `checked_documents` in `crates/hgl_cli/tests/common/checked.rs`
 as a `Checked::new(document, sources)` pair, and gets a test in
-`crates/hgl_cli/tests/cpp/documents.rs`.
+`crates/hgl_cli/tests/cpp/documents.rs` that calls
+`commands_hold("DOCUMENT")` with its path; the test takes the sources from
+the pair.
 
 The document is the declaration. There is no manifest and no file of
 expected output.
