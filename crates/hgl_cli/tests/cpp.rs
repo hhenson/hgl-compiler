@@ -5170,7 +5170,7 @@ fn keyed_temporal_code_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 38 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 39 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -5289,6 +5289,61 @@ export fn direct_if_else_invalidation(step: i64) -> dict<i64, set<i64>> {
         5,
         "{cpp}"
     );
+}
+
+/// TIME-7: a keyed evaluation whose writes cancel stages wherever the path
+/// can write more than once: two handlers, a loop, or a sequence of writes.
+#[test]
+fn keyed_cancelling_shapes_stage_their_writes() {
+    let root = scratch("keyed-cancelling-shapes");
+    let source = write(
+        &root,
+        "src/demo.keyed_cancelling_shapes.hgl",
+        r#"module demo.keyed_cancelling_shapes
+export fn two_handlers(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 1 { return [5: 1] }
+        if step == 2 { out = delta<dict<i64, i64>>(updated: [8: 1]) }
+    }
+    when {
+        if step == 2 { out = delta<dict<i64, i64>>(removed: [8]) }
+    }
+}
+
+export fn looped(step: i64) -> set<i64> {
+    inject out
+    when {
+        if step == 1 { return [5] }
+        for member in [8] {
+            out = delta<set<i64>>(added: [member])
+            out = delta<set<i64>>(removed: [member])
+        }
+    }
+}
+
+export fn sequenced(step: i64) -> set<i64> {
+    inject out
+    when {
+        if step == 1 { return [5] }
+        if step == 2 {
+            out = delta<set<i64>>(removed: [8])
+            out = delta<set<i64>>(added: [8])
+            out = delta<set<i64>>(removed: [8])
+        }
+    }
+}
+"#,
+    );
+    let out = root.join("out");
+    let result = hgl_in(
+        &["emit", &source, "--target", "cpp", "--out", &argument(&out)],
+        &[],
+        &[],
+    );
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let cpp = fs::read_to_string(out.join("modules/mod-demo-keyed_cancelling_shapes.cpp")).unwrap();
+    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 3, "{cpp}");
 }
 
 /// TIME-7: mutually exclusive writes still use the single-write path.
