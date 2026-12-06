@@ -17,6 +17,7 @@
 #include <hglrt/value_text.h>
 
 #include <hgraph/types/generated.h>
+#include <hgraph/types/time_series/ts_delta.h>
 
 #include <string>
 #include <type_traits>
