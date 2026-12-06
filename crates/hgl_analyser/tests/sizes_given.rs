@@ -324,7 +324,7 @@ fn an_instance_made_on_the_way_holds_its_body_sizes() {
             .contains("this call makes the instance `outer<1>`")
             && checked
                 .report
-                .contains("this call makes the instance `measure<M - 1>`"),
+                .contains("this call makes the instance `measure<0>`"),
         "{}",
         checked.report
     );
