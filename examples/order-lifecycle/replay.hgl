@@ -1,0 +1,8 @@
+application examples.order_lifecycle.replay
+
+use examples.order_lifecycle::{order, Event}
+
+eval order(quantity: 100, events: [
+    (1s, Event(action: .fill, quantity: 40)),
+    (2s, Event(action: .fill, quantity: 10)),
+])

@@ -29,6 +29,11 @@ check that the code shown is the code in its sources
 
 ## Control flow and state
 
+- [Order lifecycle](order-lifecycle/): an order's status from its events,
+  and its expiry. Enums, a `switch` in a value function and over a
+  connection, a node with `state` and a scheduled wake, and a source that
+  plays a script.
+
 ## Dates and calendars
 
 ## Applications
