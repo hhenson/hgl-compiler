@@ -1457,7 +1457,9 @@ impl<'a> Typer<'a> {
     /// can establish exhaustiveness". CTRL-11: a `var` is assigned
     /// "after a `switch` when every case that does not return assigns
     /// it and the cases leave no value out, with a `default` or by
-    /// covering an enum".
+    /// covering an enum". ERR-3: the case each side of the selector
+    /// selects carries the tag fact its side proves, and the fact
+    /// holds on the paths that survive a case that returns.
     pub(super) fn switch(&mut self, node: &SyntaxNode) -> Stmt {
         let at = self.at(node);
         let Some(selector) = node.children().find(|part| {
@@ -1478,11 +1480,17 @@ impl<'a> Typer<'a> {
             self.temporal = Some(self.locals.len());
         }
         let (of, members) = self.switch_type(&selector);
+        // ERR-3: where the selector is a direct guard, its two sides
+        // prove the tag; each case selects one of them (CTRL-6). A
+        // saved bool, a test of anything else, or a test of a
+        // connection proves nothing.
+        let (when_true, when_false) = self.null_tests(&selector);
         let before = self.assigned.clone();
         let before_returned = self.returned;
-        // What is assigned at the end of each case, and whether it has
-        // returned.
+        // What is assigned at the end of each case, whether it has
+        // returned, and what the selector proves in it (ERR-3).
         let mut ends: Vec<(Vec<bool>, bool)> = Vec::new();
+        let mut end_facts: Vec<(&[Fact], bool)> = Vec::new();
         let mut seen: Vec<(ConstantValue, Location)> = Vec::new();
         let mut cases = Vec::new();
         let mut default = None;
@@ -1554,22 +1562,46 @@ impl<'a> Typer<'a> {
                             None => seen.push((constant, label.at)),
                         }
                     }
-                    // ERR-12: what a null test proves in one case is
-                    // proved of no other, and of nothing after the
-                    // `switch`: another case may be the one selected.
+                    // ERR-3: the case the selector selects proves what
+                    // its side of the selector proves in it (CTRL-6).
+                    let case_facts: &[Fact] = match value {
+                        Some(Label::Bool(true)) => &when_true,
+                        Some(Label::Bool(false)) => &when_false,
+                        _ => &[],
+                    };
+                    // What a case's own body proves holds in no other
+                    // case and of itself after the `switch`; what the
+                    // selector proves in the case survives it on paths
+                    // that do not return (ERR-3).
                     let frame = self.present.len();
+                    self.present.extend_from_slice(case_facts);
                     let body = self.read_statements(inside);
                     self.present.truncate(frame);
                     ends.push((self.assigned.clone(), self.returned));
+                    end_facts.push((case_facts, false));
                     cases.push(hir::Case { label, value, body });
                 }
                 SyntaxKind::SwitchDefault => {
                     self.assigned = restored(&before, self.locals.len(), false);
                     self.returned = before_returned;
+                    // ERR-3: a `default` takes the selector values no
+                    // case names (CTRL-6): the one side the cases
+                    // leave, which proves that side's fact. Where they
+                    // leave both sides it proves none; where they
+                    // cover both it is unreachable and survives
+                    // nothing.
+                    let (true_taken, false_taken) = bool_sides(&seen);
+                    let default_facts: &[Fact] = match (true_taken, false_taken) {
+                        (false, true) => &when_true,
+                        (true, false) => &when_false,
+                        _ => &[],
+                    };
                     let frame = self.present.len();
+                    self.present.extend_from_slice(default_facts);
                     let body = self.read_statements(part.children());
                     self.present.truncate(frame);
                     ends.push((self.assigned.clone(), self.returned));
+                    end_facts.push((default_facts, true_taken && false_taken));
                     default = Some(body);
                 }
                 _ => {}
@@ -1604,6 +1636,37 @@ impl<'a> Typer<'a> {
             self.assigned = restored(&before, count, false);
             self.returned = before_returned;
         }
+        // ERR-3: "Track ... terminating branches, and merges": what the
+        // selector proves holds after the `switch` where every path
+        // that survives it has the fact: through a case or a `default`
+        // that does not return, and with no `default` through the side
+        // no case names, which fails the run when selected (CTRL-6)
+        // and so is reached only with that side's value. A returning
+        // case and an unreachable `default` are no surviving paths,
+        // nor is an unmatched selector once the cases name both sides
+        // of a `bool`.
+        let (true_taken, false_taken) = bool_sides(&seen);
+        let unmatched: Option<&[Fact]> = match (default.is_some(), true_taken, false_taken) {
+            (false, false, true) => Some(&when_true),
+            (false, true, false) => Some(&when_false),
+            _ => None,
+        };
+        let survivors: Vec<&[Fact]> = end_facts
+            .iter()
+            .zip(&ends)
+            .filter(|((_, unreachable), (_, returned))| !*unreachable && !*returned)
+            .map(|((facts, _), _)| *facts)
+            .chain(unmatched)
+            .collect();
+        let merged: Vec<Fact> = match survivors.split_first() {
+            Some((first, rest)) => first
+                .iter()
+                .filter(|fact| rest.iter().all(|facts| facts.contains(fact)))
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
+        self.present.extend(merged);
         self.temporal = outer;
         Stmt::Switch {
             selector,
@@ -1896,6 +1959,22 @@ fn placed_label_constant(program: &Program, label: &Expr, links: usize) -> Optio
         }
         _ => None,
     }
+}
+
+/// CTRL-6: which sides of a `bool` selector the cases of a `switch`
+/// name, from the constants its labels read to. Both true of a `bool`
+/// selector only: a label of any other type's selector is no `bool`
+/// constant.
+fn bool_sides(seen: &[(ConstantValue, Location)]) -> (bool, bool) {
+    seen.iter().fold(
+        (false, false),
+        |(taken_true, taken_false), (constant, _)| {
+            (
+                taken_true || matches!(constant, ConstantValue::Bool(true)),
+                taken_false || matches!(constant, ConstantValue::Bool(false)),
+            )
+        },
+    )
 }
 
 /// A constant as the stages after the analyser hold a `switch` label's
