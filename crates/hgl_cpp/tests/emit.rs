@@ -545,13 +545,31 @@ fn control_flow_not_written_yet_is_reported() {
     );
 }
 
-/// FN-9: a child of a `switch` "is built then, and its calls are
-/// evaluated then". hgraph compiles every branch while the graph around
-/// it is built, so an ordinary value that may fail in a branch is
-/// reported: it would fail before the run, where the branch may never be
-/// selected. One that is a connection's work, a lifted call, is not.
+/// ERR-5, CTRL-2, FN-9: an ordinary fallible read is evaluated when its
+/// temporal child is selected. A failure escapes that phase, and a child
+/// that is never selected does not evaluate it (#896).
 #[test]
-fn a_value_that_may_fail_in_a_branch_is_reported() {
+fn a_fallible_read_in_a_selected_temporal_child_is_written() {
+    let emitted = emit_with(
+        &[(
+            "audit.raise_temporal_branch.hgl",
+            include_str!("fixtures/audit.raise_temporal_branch.hgl"),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("audit.raise_temporal_branch", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+}
+
+/// FN-9: a child of a `switch` "is built then, and its calls are
+/// evaluated then". A branch with an ordinary value that may fail is
+/// composed when selected; one that is only a connection's work, a lifted
+/// call, is composed ahead of the run as before.
+#[test]
+fn a_value_that_may_fail_in_a_branch_is_deferred() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -578,22 +596,17 @@ fn a_value_that_may_fail_in_a_branch_is_reported() {
         )],
         &hgl_cpp::runtime::provides,
     );
-    assert_eq!(
-        emitted.blocked("scaled_once").as_deref(),
-        Some(
-            "m.hgl:5:17 the cpp target does not write an ordinary value that may fail computed in a branch or a loop's body, which hgraph computes while the graph around it is built yet"
-        )
-    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("scaled_once"), None);
     assert_eq!(emitted.blocked("lifted_once"), None);
 }
 
-/// FN-9: a graph a branch calls is composed as the branch is, so what its
-/// own body computes is computed while the graph around the branch is
-/// built: an ordinary value that may fail there is reported at the call,
-/// through any depth of graphs, and one in a node's body, which runs only
-/// when the node is evaluated, is not.
+/// FN-9: a graph a branch calls is composed with the selected branch, so
+/// an ordinary value that may fail there defers the branch through any
+/// depth of graphs. One in a node's body runs only when the node is
+/// evaluated and leaves the branch precompiled.
 #[test]
-fn a_value_that_may_fail_in_a_graph_a_branch_calls_is_reported() {
+fn a_value_that_may_fail_in_a_graph_a_branch_calls_is_deferred() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -630,21 +643,17 @@ fn a_value_that_may_fail_in_a_graph_a_branch_calls_is_reported() {
         )],
         &hgl_cpp::runtime::provides,
     );
-    assert_eq!(
-        emitted.blocked("guarded_once").as_deref(),
-        Some(
-            "m.hgl:13:22 the cpp target does not write an ordinary value that may fail computed in a branch or a loop's body, which hgraph computes while the graph around it is built yet"
-        )
-    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("guarded_once"), None);
     assert_eq!(emitted.blocked("evaluated_once"), None);
 }
 
 /// FN-9, UNIT-7: a parameter a call in a branch leaves out is given its
-/// default as the call is composed, while the graph around the branch is
-/// built: a default that may fail, of a node's `const` parameter or of a
-/// lifted call's, is reported at the call; a literal one is written.
+/// default as the call is composed. A default that may fail, of a node's
+/// `const` parameter or of a lifted call's, defers the branch to selection;
+/// a literal one leaves it precompiled.
 #[test]
-fn a_default_that_may_fail_in_a_branch_is_reported() {
+fn a_default_that_may_fail_in_a_branch_is_deferred() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -687,15 +696,9 @@ fn a_default_that_may_fail_in_a_branch_is_reported() {
         )],
         &hgl_cpp::runtime::provides,
     );
-    let reason = "the cpp target does not write an ordinary value that may fail computed in a branch or a loop's body, which hgraph computes while the graph around it is built yet";
-    assert_eq!(
-        emitted.blocked("noded_once"),
-        Some(format!("m.hgl:16:22 {reason}"))
-    );
-    assert_eq!(
-        emitted.blocked("lifted_once"),
-        Some(format!("m.hgl:21:22 {reason}"))
-    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("noded_once"), None);
+    assert_eq!(emitted.blocked("lifted_once"), None);
     assert_eq!(emitted.blocked("literal_once"), None);
 }
 

@@ -8,17 +8,19 @@
 // as a child graph, compiled with hgraph's `compile_subgraph`, and wires
 // them with hgraph's `compiled::switch_` (`<hgraph/types/generated.h>`): it
 // starts the branch a key selects, stops the one before, and keeps the
-// branch while the key is published again as it was. The two below are
-// what such a branch wires where the language gives it no statements of
-// its own.
+// branch while the key is published again as it was. The helpers below give
+// branches their never-ticking and unmatched forms, and a deferred child's
+// result a child-owned terminal where hgraph requires one (FN-9).
 #pragma once
 
 #include <hglrt/failure.h>
 #include <hglrt/value_text.h>
 
 #include <hgraph/types/generated.h>
+#include <hgraph/types/time_series/ts_delta.h>
 
 #include <string>
+#include <type_traits>
 
 namespace hglrt {
 
@@ -42,6 +44,41 @@ struct Never {
 template <class S>
 hgraph::Port<S> never(hgraph::Wiring& wiring) {
     return hgraph::wire<Never<S>>(wiring);
+}
+
+// ---- A deferred child's owned result (FN-9) ------------------------------
+
+namespace detail {
+/// Publishes a deferred child's result from a node of its own. hgraph cannot
+/// defer a child whose terminal passes a boundary input through, or one whose
+/// forwarding terminal is not preserved. This node gives either result shape
+/// a child-owned terminal and propagates withdrawal of its source.
+template <class S>
+struct SelectedChildForward {
+    static constexpr auto name = "hgl.selected_child_result";
+
+    static void eval(hgraph::In<"source", S, hgraph::InputValidity::Unchecked> source,
+                     hgraph::Out<S> out) {
+        const auto& output = [&]() -> const hgraph::TSOutputView& {
+            if constexpr (std::is_base_of_v<hgraph::TSOutputView, hgraph::Out<S>>) {
+                return out;
+            } else {
+                return out.base();
+            }
+        }();
+        if (source.valid()) {
+            hgraph::forward_delta(output, source.base());
+        } else if (output.valid()) {
+            static_cast<void>(output.begin_mutation(output.evaluation_time()).invalidate());
+        }
+    };
+};
+} // namespace detail
+
+/// Give a selected child's `source` result a child-owned terminal (FN-9).
+template <class S>
+hgraph::Port<S> selected_child_result(hgraph::Wiring& wiring, hgraph::Port<S> source) {
+    return hgraph::wire<detail::SelectedChildForward<S>>(wiring, source).template as<S>();
 }
 
 // ---- A selector no case has (CTRL-6) --------------------------------------

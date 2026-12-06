@@ -1,0 +1,60 @@
+module audit.raise_temporal_branch
+const fn checked(input: i64) -> result<i64, error> {
+    if input < 0 { return err(error(message: "negative", code: "convert.invalid")) }
+    return ok(input)
+}
+fn observed(select: bool, const input: i64) -> i64 {
+    if select {
+        let value: i64 = checked(input)
+        return value
+    }
+    return 0
+}
+test selected_branch_raises {
+    assert eval observed(select: [true, false], input: 7) == [7, 0]
+    assert raises("convert.invalid") { eval observed(select: [true], input: -1) }
+    assert eval observed(select: [false], input: -1) == [0]
+}
+
+# Review F1: a deferred branch may return a captured connection or its field.
+fn choose(input: i64, select: bool, const limit: i64) -> i64 {
+    if select {
+        let value: i64 = checked(limit)
+        if value >= 0 { return input } else { return input }
+    }
+    return input
+}
+
+struct Quote { price: i64 }
+
+fn choose_field(quote: Quote, select: bool, const limit: i64) -> i64 {
+    if select {
+        let value: i64 = checked(limit)
+        return quote.price
+    }
+    return 0
+}
+
+# Review F2: a deferred branch may return a forwarding or nested-switch result.
+fn element(values: list<i64>, select: bool, const limit: i64) -> i64 {
+    if select {
+        let value: i64 = checked(limit)
+        return values[0]
+    }
+    return 0
+}
+
+fn nested(input: i64, select: bool, inner: bool, const limit: i64) -> i64 {
+    if select {
+        let value: i64 = checked(limit)
+        return if inner { input } else { 0 }
+    }
+    return 0
+}
+
+test selected_child_owns_its_result {
+    assert eval choose(input: [5], select: [true], limit: 3) == [5]
+    assert eval choose_field(quote: [Quote(price: 9)], select: [true], limit: 3) == [9]
+    assert eval element(values: [[7]], select: [true], limit: 3) == [7]
+    assert eval nested(input: [8], select: [true], inner: [true], limit: 3) == [8]
+}

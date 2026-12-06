@@ -37,6 +37,8 @@ Each rule and the stage that implements it: [docs/rules.md](docs/rules.md).
 
 ## Use
 
+The compiler supports Linux on x86-64 and macOS on Apple silicon (arm64); Windows is not supported.
+
 On Apple silicon with macOS 26.0 or later, install the [release bundle](docs/releases.md) with `brew install hhenson/hgraph/hgl`.
 
 To build from source, use Cargo.

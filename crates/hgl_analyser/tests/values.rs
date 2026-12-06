@@ -5102,6 +5102,59 @@ const fn choose_with_generic(x: i64) -> i64 => pick(generic, x)
     }
 }
 
+/// GEN-5 and FN-17: the issue #879 example. Both candidates take the
+/// ordinary argument into a nullable slot, so its plain `i64` no longer
+/// equals the slot's type: the callback of the first candidate takes the
+/// argument as supplied, and outranks the second one's `i64?`.
+#[test]
+fn inferred_callback_input_wins_where_the_supplying_argument_widens() {
+    let checked = check(&[(
+        "ranking.callback_return.hgl",
+        concat!(
+            "module ranking.callback_return\n",
+            "operator en<R, F>(f: fn(F) -> i64, x: R?) -> i64\n",
+            "impl fn en<R>(f: fn(R) -> i64, x: R?) -> i64 => 3\n",
+            "impl fn en<R>(f: fn(R?) -> i64, x: R?) -> i64 => f(x) + 100\n",
+            "fn plain(x: i64) -> i64 => en(fn(v) => 3, x)\n",
+        ),
+    )]);
+    assert!(!checked.rejected, "{}", checked.report);
+    let module = checked
+        .program
+        .module("ranking.callback_return")
+        .expect("the module");
+    let index = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == "plain")
+        .expect("the function");
+    let body = module.bodies[index].as_ref().expect("a body");
+    let [
+        Stmt::Return {
+            value: Some(value), ..
+        },
+    ] = body.statements.as_slice()
+    else {
+        panic!("plain returns a value");
+    };
+    let ExprKind::Call { callee, .. } = &value.kind else {
+        panic!("plain returns a call");
+    };
+    let (module, declaration) = callee.declaration().expect("the selected candidate");
+    let Detail::Callable(signature) = &checked.program.modules[module].details[declaration] else {
+        panic!("the selected candidate has a signature");
+    };
+    let Type::Function(callback) = &signature.parameters[0].ty else {
+        panic!("the candidate has a callback parameter");
+    };
+    assert_eq!(
+        callback.parameters[0].ty().to_string(),
+        "R",
+        "the first candidate takes the callback input as supplied:\n{}",
+        checked.report
+    );
+}
+
 /// GEN-5: candidates that widen different arguments are incomparable,
 /// including when one widening promotes a delta under TYPE-16.
 #[test]

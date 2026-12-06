@@ -681,6 +681,18 @@ impl Family for Graphs {
                     return true;
                 };
                 let port = emitter.connection(scope, value, &result);
+                let port = if emitter
+                    .temporal
+                    .as_ref()
+                    .is_some_and(|context| context.owns_result)
+                {
+                    // FN-9: hgraph's deferred child cannot return a boundary
+                    // input or an unpreserved forwarding terminal. Give every
+                    // result a child-owned output instead.
+                    format!("::hglrt::selected_child_result({WIRING}, {port})")
+                } else {
+                    port
+                };
                 text.push_str(&format!("{indent}return {port};\n"));
                 true
             }

@@ -4798,6 +4798,36 @@ fn contextual_result_reads_run_on_the_sdk() {
     assert_eq!(stderr.lines().last(), Some(expected.as_str()), "{stderr}");
 }
 
+/// ERR-5, CTRL-2, FN-9: the selected temporal child evaluates its ordinary
+/// fallible binding at startup, and the unselected child never reads it.
+/// Pass-through, projected, forwarding and nested-switch results terminate
+/// at a child-owned node (#896 and review F1/F2).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn fallible_read_in_selected_child_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("fallible_selected_child");
+    let file = write(
+        &root,
+        "audit.raise_temporal_branch.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/audit.raise_temporal_branch.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// ERR-12 and FN-11: a null publication fails a required input
 /// before handler or lifted-call admission, including captured pack slots.
 #[test]
@@ -5243,7 +5273,7 @@ fn keyed_temporal_code_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 38 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 39 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -5362,6 +5392,61 @@ export fn direct_if_else_invalidation(step: i64) -> dict<i64, set<i64>> {
         5,
         "{cpp}"
     );
+}
+
+/// TIME-7: a keyed evaluation whose writes cancel stages wherever the path
+/// can write more than once: two handlers, a loop, or a sequence of writes.
+#[test]
+fn keyed_cancelling_shapes_stage_their_writes() {
+    let root = scratch("keyed-cancelling-shapes");
+    let source = write(
+        &root,
+        "src/demo.keyed_cancelling_shapes.hgl",
+        r#"module demo.keyed_cancelling_shapes
+export fn two_handlers(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 1 { return [5: 1] }
+        if step == 2 { out = delta<dict<i64, i64>>(updated: [8: 1]) }
+    }
+    when {
+        if step == 2 { out = delta<dict<i64, i64>>(removed: [8]) }
+    }
+}
+
+export fn looped(step: i64) -> set<i64> {
+    inject out
+    when {
+        if step == 1 { return [5] }
+        for member in [8] {
+            out = delta<set<i64>>(added: [member])
+            out = delta<set<i64>>(removed: [member])
+        }
+    }
+}
+
+export fn sequenced(step: i64) -> set<i64> {
+    inject out
+    when {
+        if step == 1 { return [5] }
+        if step == 2 {
+            out = delta<set<i64>>(removed: [8])
+            out = delta<set<i64>>(added: [8])
+            out = delta<set<i64>>(removed: [8])
+        }
+    }
+}
+"#,
+    );
+    let out = root.join("out");
+    let result = hgl_in(
+        &["emit", &source, "--target", "cpp", "--out", &argument(&out)],
+        &[],
+        &[],
+    );
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let cpp = fs::read_to_string(out.join("modules/mod-demo-keyed_cancelling_shapes.cpp")).unwrap();
+    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 3, "{cpp}");
 }
 
 /// TIME-7: mutually exclusive writes still use the single-write path.

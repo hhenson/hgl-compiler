@@ -8,7 +8,7 @@
 //!
 //! | HGL | C++ |
 //! | --- | --- |
-//! | `if open { price }`, `switch route { case "left": ... }` over a connection | a struct `switch_00_` in the graph's struct, a child graph `branch_00_` in it for each branch, and its static `wire_`, which compiles each with hgraph's `compile_subgraph` and wires them with hgraph's `compiled::switch_` on the condition or the selector: `switch_00_::wire_(wiring_, open, price)` |
+//! | `if open { price }`, `switch route { case "left": ... }` over a connection | a struct `switch_00_` in the graph's struct, a child graph `branch_00_` in it for each branch, and its static `wire_`, which wires them with hgraph's `compiled::switch_` on the condition or the selector: `switch_00_::wire_(wiring_, open, price)`; a branch with fallible ordinary composition work is compiled by its `compose` callback when selected, the others by `compile_subgraph` before the run |
 //! | A connection a branch reads of the graph around it (CTRL-7: "Captured temporal connections are bound whole") | an input of every branch, in the order of the locals, given to `switch_` |
 //! | An ordinary value a branch reads | an `hgraph::Scalar` of every branch, given to `compile_subgraph` |
 //! | An `if` with no `else` whose value is used (CTRL-3, CTRL-13) | the branch of `false` gives `::hglrt::never<S>(wiring_)`, a connection that never ticks |
@@ -26,8 +26,13 @@
 //! branch's state is fresh each time it is selected (CTRL-2). It binds the
 //! started branch's inputs in that cycle, and an input bound to a valid
 //! output is then modified: the branch's nodes run once with the values
-//! held. What the result gives while a branch is selected is hgraph's:
-//! a branch that returns a connection it takes publishes a reference to it.
+//! held. A deferred branch's configuration is captured by value, its
+//! boundary describes its ports before it is selected, and its checkpoint
+//! signature identifies that branch across activations. Every deferred
+//! child's return goes through `hglrt::selected_child_result`, whose node
+//! owns the terminal even where the result passes a boundary input through
+//! or has forwarding topology. What the result gives while a branch is
+//! selected is hgraph's.
 //!
 //! Which connections a branch takes, which paths return, and what follows
 //! a branch are `hgl_lower::graphs`'s, which both targets read.
@@ -41,11 +46,10 @@
 //! key read other than as the argument of a temporal parameter, the
 //! store read in a branch or a loop's body (hgraph builds a child graph
 //! on a wiring of its own, which neither sees nor sets the root's store),
-//! an ordinary value that may fail computed there, in a graph called
-//! there at any depth, or as the default of a parameter a call there
-//! leaves out (hgraph compiles every
-//! child as the graph around it is built, where FN-9 has its calls
-//! evaluated as the child is built), a
+//! an ordinary value that may fail computed in a loop's child, in a graph
+//! called there at any depth, or as the default of a parameter a call there
+//! leaves out (hgraph compiles every mapping child as the graph around it is
+//! built, where FN-9 has its calls evaluated as the child is built), a
 //! `return` under a branch selected at runtime in a loop unrolled while
 //! the graph is built, branches that assign more than one `var`, and an
 //! `if` whose value is used and whose branches return or assign a `var`
@@ -976,13 +980,12 @@ impl Emitter<'_> {
         }
     }
 
-    /// Reports an ordinary value that may fail which a child graph
+    /// Reports an ordinary value that may fail which a mapping child
     /// computes, in `statements` or in `tails`, the values it gives, and
-    /// says whether it did. FN-9: a child of a `switch` or of a `for` over
-    /// a temporal collection "is built then, and its calls are evaluated
-    /// then", as the branch or the member starts; hgraph compiles every
-    /// child once, while the graph around it is built, and so would compute
-    /// it then, where no branch may be selected, and fail before the run
+    /// says whether it did. FN-9: a child of a `for` over a temporal
+    /// collection "is built then, and its calls are evaluated then", as the
+    /// member starts; hgraph compiles every mapping child once, while the
+    /// graph around it is built, and so would compute it before that
     /// ([`computed_while_built`]).
     fn computes_while_built(&mut self, statements: &[Stmt], tails: &[&Expr]) -> bool {
         let mut composed = Vec::new();
@@ -992,7 +995,7 @@ impl Emitter<'_> {
         };
         self.unsupported(
             computed,
-            "an ordinary value that may fail computed in a branch or a loop's body, which hgraph computes while the graph around it is built",
+            "an ordinary value that may fail computed in a loop's body, which hgraph computes while the graph around it is built",
         );
         true
     }
@@ -1419,15 +1422,21 @@ impl Emitter<'_> {
         if self.reads_a_capability(scope, &configured, at) {
             return None;
         }
+        // ERR-5, CTRL-2, FN-9: only a branch with fallible composition work
+        // needs hgraph's selection-time composer; a lifted call's work stays
+        // in its node and does not defer the branch.
+        let mut deferred = Vec::with_capacity(branches.len());
         for (branch, startup) in branches.iter().zip(&startups) {
             let tails: Vec<&Expr> = match &branch.tail {
                 Tail::Value(value) => vec![&**value],
                 _ => Vec::new(),
             };
             let prefix = startup.as_ref().map_or(0, |plan| plan.count);
-            if self.computes_while_built(&branch.statements[prefix..], &tails) {
-                return None;
-            }
+            let mut composed = Vec::new();
+            deferred.push(
+                computed_while_built(program, &branch.statements[prefix..], &tails, &mut composed)
+                    .is_some(),
+            );
         }
         // What each is in the C++ written: the key's schema and type, each
         // input's schema, each configuration's type, and the result's
@@ -1463,7 +1472,9 @@ impl Emitter<'_> {
         let mut structs = String::new();
         let mut compiled = Vec::new();
         let mut fallback = None;
-        for (position, (branch, startup)) in branches.iter().zip(startups).enumerate() {
+        for (position, ((branch, startup), deferred)) in
+            branches.iter().zip(startups).zip(deferred).enumerate()
+        {
             let graph = names::temporary("branch", position);
             let mut parameters = vec![format!("[[maybe_unused]] ::hgraph::Wiring& {WIRING}")];
             let takes_key = matches!(branch.key, Key::Unmatched);
@@ -1487,6 +1498,7 @@ impl Emitter<'_> {
                 startup.as_ref().map_or(0, |plan| plan.count),
                 &inputs,
                 &configured,
+                deferred,
                 result,
                 (&key_type, &output),
                 at,
@@ -1533,6 +1545,35 @@ impl Emitter<'_> {
                 super::configuration::given(program, &locals[*local].ty, written, scalar)
             }));
             let graph_call = format!("::hgraph::compile_subgraph<{graph}>({})", given.join(", "));
+            let graph_call = if deferred {
+                // The composer outlives `wire_`, so it owns each captured
+                // configuration. Its stable signature is required for
+                // checkpoint recovery of a child composed at selection.
+                let captures: Vec<String> = given
+                    .iter()
+                    .skip(1)
+                    .enumerate()
+                    .map(|(index, value)| {
+                        format!("{} = {value}", names::temporary("configuration", index))
+                    })
+                    .collect();
+                let mut live_given = vec!["live_".to_string()];
+                live_given.extend(
+                    (0..scalars.len()).map(|index| names::temporary("configuration", index)),
+                );
+                let signature = names::string(&format!(
+                    "{}:{what} on line {line}:branch {position}",
+                    program.modules[self.module].path
+                ));
+                format!(
+                    "{{}}, {takes_key}, ::hgraph::boundary_of<{graph}>(), \
+                     [{}](::hgraph::Wiring& live_) mutable {{ return ::hgraph::compile_subgraph<{graph}>({}); }}, {signature}",
+                    captures.join(", "),
+                    live_given.join(", ")
+                )
+            } else {
+                graph_call
+            };
             match &branch.key {
                 // CTRL-6: "Switch labels are typed source constants ...
                 // compared by resolved value": hgraph's `switch_` selects
@@ -1541,6 +1582,9 @@ impl Emitter<'_> {
                     "::hgraph::SwitchBranchGraph{{::hgraph::Value{{static_cast<{key_type}>({label})}}, {graph_call}}}"
                 )),
                 Key::Default => {
+                    fallback = Some(format!("::hgraph::SwitchBranchGraph{{{{}}, {graph_call}}}"))
+                }
+                Key::Unmatched if deferred => {
                     fallback = Some(format!("::hgraph::SwitchBranchGraph{{{{}}, {graph_call}}}"))
                 }
                 Key::Unmatched => {
@@ -1628,6 +1672,7 @@ impl Emitter<'_> {
         prefix: usize,
         inputs: &[usize],
         configured: &[usize],
+        deferred: bool,
         result: Option<&Type>,
         (key_type, output): (&str, &Option<String>),
         at: Location,
@@ -1694,6 +1739,7 @@ impl Emitter<'_> {
             context.roles[local] = Role::Config;
         }
         context.result = result.cloned();
+        context.owns_result = deferred;
         let mut branch_scope = Scope::cold(self.program, scope.body);
         let before = std::mem::replace(&mut self.control.bound, bound);
         self.in_context(&mut context, |emitter| {
@@ -1807,8 +1853,8 @@ fn computed_while_built(
 
 /// True where `value` is a call that leaves out a parameter whose
 /// default may fail (`calls::may_fail`): the default is evaluated as the
-/// call is (UNIT-7), and so, in a branch, while the graph around it is
-/// built.
+/// call is (UNIT-7), and so, in a precompiled child, while the graph around
+/// it is built.
 fn default_may_fail(program: &Program, value: &Expr) -> bool {
     let ExprKind::Call {
         callee, arguments, ..
