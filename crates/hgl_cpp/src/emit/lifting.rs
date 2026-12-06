@@ -20,6 +20,7 @@
 //! | A cell of a trace of either (TST-5) | the value, `::hglrt::result<::hgraph::Int>{...}`, compared by its own equality, which excludes an error's provenance |
 //! | A result read as its value in a `when` (ERR-5, ERR-8) | the result read as its success, and the node failed with its original error on failure, which keeps the context a retained error has |
 //! | `failure.context`, and its `.node`, `.phase`, `.evaluation_time` (ERR-4) | `(failure).context`, a `std::optional` of hgraph's `ErrorContext`; its members of those names |
+//! | `failure.message`, `failure.code`, `failure.context.phase` on a connection (ERR-4, FN-6) | a read node, as a lifted value read is: its input the error connection, its eval reads the payload and applies the parts, failing the node on a read of a null context (ERR-12) |
 //!
 //! Native positional packs give each packed argument its own runtime
 //! slot (FN-8), including Boolean chains (OPS-5).
@@ -93,7 +94,22 @@ impl Emitter<'_> {
         };
         let input = self.temporal_read(&operand.ty, "input_", operand.at);
         let value = self.apply_read(form, &input);
-        let publish = self.temporal_publish(&form.ty, OUT, &value, form.at);
+        self.read_node(form, port, input_schema, output_schema, &value)
+    }
+
+    /// The node that reads the connection on `port` and publishes what
+    /// a read of it gives: `form` the read, of the input schema
+    /// `input_schema` and the output schema `output_schema`, whose
+    /// evaluation publishes `value`, already written as the read's.
+    fn read_node(
+        &mut self,
+        form: &Expr,
+        port: &str,
+        input_schema: String,
+        output_schema: String,
+        value: &str,
+    ) -> String {
+        let publish = self.temporal_publish(&form.ty, OUT, value, form.at);
         let name = if self.kind() == Some(Kind::Entry) {
             let unique = self.temporary();
             format!(
@@ -118,6 +134,61 @@ impl Emitter<'_> {
         };
         context.lifted.push(text);
         format!("::hgraph::wire<{name}>({WIRING}, {port})")
+    }
+
+    /// ERR-4, FN-6: a direct read of an error's property on a
+    /// connection, wired as a node of its own, the value read lifted
+    /// over the connection: its input is the connection the chain of
+    /// parts reads from, and each publication of it one of the read.
+    fn error_part_read(&mut self, scope: &mut Scope, form: &Expr) -> String {
+        let operand = error_part_operand(form);
+        let port = self.wiring_form(scope, operand);
+        self.error_part_read_on_port(form, operand, &port)
+    }
+
+    /// [`error_part_read`], with the operand's port written already.
+    fn error_part_read_on_port(&mut self, form: &Expr, operand: &Expr, port: &str) -> String {
+        let Some(input_schema) = self.temporal_schema(&operand.ty, operand.at) else {
+            return "0".to_string();
+        };
+        let Some(output_schema) = self.temporal_schema(&form.ty, form.at) else {
+            return "0".to_string();
+        };
+        let input = self.temporal_read(&operand.ty, "input_", operand.at);
+        let value = self.error_part_value(form, &input);
+        self.read_node(form, port, input_schema, output_schema, &value)
+    }
+
+    /// The chain of parts `form` reads from the connection's payload
+    /// `base`, applied: each `.message`, `.code` and `.context` a
+    /// member read of hgraph's `CanonicalError`, each `.node`, `.phase`
+    /// and `.evaluation_time` one of its context's, and a part read
+    /// through a nullable a read of its value (ERR-4, ERR-12): the node
+    /// fails on a published null, as the node that reads it does.
+    fn error_part_value(&mut self, form: &Expr, base: &str) -> String {
+        match &form.kind {
+            ExprKind::ErrorPart { base: inner, part } => {
+                let member = match part {
+                    ErrorPart::Message => "message",
+                    ErrorPart::Code => "code",
+                    ErrorPart::Context => "context",
+                    ErrorPart::Node => "node",
+                    ErrorPart::Phase => "phase",
+                    ErrorPart::EvaluationTime => "evaluation_time",
+                };
+                let inner = self.error_part_value(inner, base);
+                format!("({inner}).{member}")
+            }
+            ExprKind::NullRead {
+                value: inner,
+                raise,
+                ..
+            } => {
+                let inner = self.error_part_value(inner, base);
+                self.nullable_payload(*raise, &inner, &form.ty, form.at)
+            }
+            _ => base.to_string(),
+        }
     }
 
     /// Keep a reader inside the capture even if its consumer needs an
@@ -1208,6 +1279,11 @@ impl Family for Lifting {
                 let gives = gives(emitter, value);
                 Some(emitter.lifted(scope, value, &[], &[], gives.then_some(&result)))
             }
+            // ERR-4, FN-6: a direct read of an error's property on a
+            // connection, the value read lifted: its own node.
+            ExprKind::ErrorPart { .. } if value.is_connection() => {
+                Some(emitter.error_part_read(scope, value))
+            }
             ExprKind::Capture(call) => Some(emitter.capture(scope, value, call)),
             ExprKind::Captured { capture, error } => Some(emitter.captured(scope, capture, *error)),
             _ => None,
@@ -1361,6 +1437,19 @@ pub(super) fn reader_inner(value: &Expr) -> Option<&Expr> {
 /// form stays with its producer.
 pub(super) fn reader_operand(value: &Expr) -> &Expr {
     reader_inner(value).map_or(value, reader_operand)
+}
+
+/// The connection a chain of an error's property reads reads from: the
+/// operand under its part reads and their ERR-12 nullable reads (ERR-4).
+fn error_part_operand(mut value: &Expr) -> &Expr {
+    loop {
+        match &value.kind {
+            ExprKind::ErrorPart { base, .. } | ExprKind::NullRead { value: base, .. } => {
+                value = base;
+            }
+            _ => return value,
+        }
+    }
 }
 
 /// The reads required once the consumer has acquired `input`.
