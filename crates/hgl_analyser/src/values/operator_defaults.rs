@@ -512,6 +512,7 @@ impl Defaults<'_> {
                         *outer = here.calls().cloned().chain(std::mem::take(outer)).collect();
                     }
                 }
+                let paths: Vec<&[MakingCall]> = paths.iter().map(Vec::as_slice).collect();
                 emit_labeled_instance_report(
                     report,
                     &paths,

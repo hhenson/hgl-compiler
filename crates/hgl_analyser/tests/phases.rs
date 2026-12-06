@@ -975,6 +975,99 @@ fn wrong_local(f: const fn(i64) -> i64, t: i64) -> i64 {
     }
 }
 
+/// FN-4: an invariant callback rejection is told once, at the inner
+/// call that fixes the binding, and not again at a forwarding caller.
+/// A rejection only a caller's binding makes is still told at the call.
+#[test]
+fn invariant_callback_rejections_stay_at_the_binding_site() {
+    // The scalar counterpart: `pick`'s value definition takes `str`,
+    // and a const callback gives `f(1)` as `i64`, whatever binds it.
+    let checked = check(&[(
+        "scalar.hgl",
+        r#"module scalar
+const fn pick(x: str) -> i64 => 2
+fn pick(x: i64) -> i64 => 999
+const fn inc(n: i64) -> i64 => n + 1
+fn inner(f: const fn(i64) -> i64, tick: i64) -> i64 => tick + pick(f(1))
+fn relay(f: const fn(i64) -> i64, tick: i64) -> i64 => inner(fn(n) => n, tick)
+fn top(tick: i64) -> i64 => relay(inc, tick)
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["scalar.hgl:6:56 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("the instance's body rejects here"),
+        "{}",
+        checked.report
+    );
+
+    // The live counterpart: the value definition takes `i64` and the
+    // temporal one `str`; the forwarded capture of `tick` is live, so
+    // `pick(f(1))` takes `str` again, whatever binds `f`.
+    let checked = check(&[(
+        "live.hgl",
+        r#"module live
+const fn pick(x: i64) -> i64 => 2
+fn pick(x: str) -> i64 => 999
+const fn inc(n: i64) -> i64 => n + 1
+fn inner(f: const fn(i64) -> i64, tick: i64) -> i64 => tick + pick(f(1))
+fn relay(f: const fn(i64) -> i64, tick: i64) -> i64 => inner(fn(n) => f(n) + tick, tick)
+fn top(tick: i64) -> i64 => relay(inc, tick)
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["live.hgl:6:56 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+
+    // A forwarding caller that makes the error on its own keeps it at
+    // its call: the relay forwards the open callback, and only the
+    // const binding at `top` selects the rejecting definition.
+    let checked = check(&[(
+        "caller.hgl",
+        r#"module caller
+const fn pick(x: str) -> i64 => 2
+fn pick(x: i64) -> i64 => 999
+const fn inc(n: i64) -> i64 => n + 1
+fn inner(f: const fn(i64) -> i64, tick: i64) -> i64 => tick + pick(f(1))
+fn relay(f: const fn(i64) -> i64, tick: i64) -> i64 => inner(f, tick)
+fn top(tick: i64) -> i64 => relay(inc, tick)
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["caller.hgl:7:29 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+
+    // The report stays at the inner call when the caller is declared
+    // before the forwarding graph is checked.
+    let checked = check(&[(
+        "reversed.hgl",
+        r#"module reversed
+const fn pick(x: str) -> i64 => 2
+fn pick(x: i64) -> i64 => 999
+const fn inc(n: i64) -> i64 => n + 1
+fn top(tick: i64) -> i64 => relay(inc, tick)
+fn relay(f: const fn(i64) -> i64, tick: i64) -> i64 => inner(fn(n) => n, tick)
+fn inner(f: const fn(i64) -> i64, tick: i64) -> i64 => tick + pick(f(1))
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["reversed.hgl:6:56 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+}
+
 /// FN-4, GEN-3: the role is open, but a consumer at its written site
 /// makes the same generic instance for either result.
 #[test]
