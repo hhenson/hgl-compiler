@@ -1972,6 +1972,40 @@ fn a_capture_of_the_key_set_call_is_written() {
     );
 }
 
+/// ERR-7: a capture of a native temporal function, or of a native
+/// candidate whose wiring the runtime does not provide, is reported, as a
+/// call of one is: no wiring is written for either to call.
+#[test]
+fn a_capture_of_an_unprovided_native_is_reported() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "native fn doubled(value: i64) -> i64\n",
+                "operator tripled<T>(value: T) -> T\n",
+                "native impl fn tripled(value: i64) -> i64\n",
+                "fn direct(value: i64) -> i64 {\n",
+                "    let caught = capture(doubled, value)\n",
+                "    return caught.value\n",
+                "}\n",
+                "fn chosen(value: i64) -> i64 {\n",
+                "    let caught = capture(tripled, value)\n",
+                "    return caught.value\n",
+                "}\n",
+            ),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:6:18 the cpp target does not write a `capture` of a call of this yet",
+            "m.hgl:10:18 the cpp target does not write a `capture` of a call of this yet",
+        ]
+    );
+}
+
 /// TYPE-9: "Temporalization recursively maps tuples/structs to child
 /// fields, lists to child positions, dictionaries to keyed children": a
 /// form made of another family's forms, each part's form asked of its own

@@ -795,15 +795,18 @@ impl Emitter<'_> {
         let signature = concrete.map_or(declared, |instance| &instance.signature);
         let lifted = call.is_lifted();
         // ERR-7: the arguments are "read, checked, and selected as that
-        // call's are": a temporal function or candidate, HGL or native
-        // (SET-1's `keys`), wired as the call without `capture` is.
-        let temporal = matches!(
-            program.modules[module].declarations[declaration].kind,
+        // call's are": a temporal function or candidate, wired as the call
+        // without `capture` is. A native candidate is admitted only where
+        // the runtime provides its wiring (SET-1's `keys`), as a plain call
+        // of one is; any other native writes nothing to call.
+        let temporal = match program.modules[module].declarations[declaration].kind {
             DeclarationKind::Function(Phase::Temporal)
-                | DeclarationKind::Implementation(Phase::Temporal, _)
-                | DeclarationKind::NativeFunction(Phase::Temporal)
-                | DeclarationKind::NativeCandidate(Phase::Temporal, _)
-        );
+            | DeclarationKind::Implementation(Phase::Temporal, _) => true,
+            DeclarationKind::NativeCandidate(Phase::Temporal, _) => {
+                self.native_wiring_name(module, declaration).is_some()
+            }
+            _ => false,
+        };
         if !lifted && !temporal {
             return self.missing(value.at, "a `capture` of a call of this");
         }
