@@ -188,6 +188,45 @@ test results_and_errors_are_traces {
         [_, error(message: "negative input", code: "numeric.out_of_range")]
 }
 
+# ERR-4, FN-6: a direct property of an error connection, read as a node
+# of its own; a part read through a null context fails the node (ERR-12).
+fn message_of(value: i64) -> str {
+    return errors_of(value).message
+}
+
+fn code_of(value: i64) -> str? {
+    return errors_of(value).code
+}
+
+fn phase_of(value: i64) -> str {
+    return errors_of(value).context.phase
+}
+
+fn node_of(value: i64) -> str {
+    return errors_of(value).context.node
+}
+
+fn timed_of(value: i64) -> datetime {
+    return errors_of(value).context.evaluation_time
+}
+
+fn constructed(value: i64) -> error {
+    when { return error(message: "constructed", code: "made.up") }
+}
+
+fn phase_of_constructed(value: i64) -> str {
+    return constructed(value).context.phase
+}
+
+test direct_error_properties {
+    assert eval message_of(value: [1, -1]) == [_, "negative input"]
+    assert eval code_of(value: [1, -1]) == [_, "numeric.out_of_range"]
+    assert eval phase_of(value: [1, -1]) == [_, "evaluate"]
+    assert raises("value.null") {
+        eval phase_of_constructed(value: [1])
+    }
+}
+
 # TYPE-14: "A T is a value where a `T?` is expected": a connection of
 # `i64` given where one of `i64?` is taken, to a lifted call's parameter,
 # to a node's input, and as a graph's result.
