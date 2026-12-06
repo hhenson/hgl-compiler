@@ -24,6 +24,7 @@
 #include <hglrt/collections.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
+#include <hglrt/list_endpoints.h>
 #include <hglrt/nullables.h>
 #include <hglrt/traces.h>
 #include <hglrt/value_text.h>
@@ -969,3 +970,245 @@ struct hgraph::scalar_descriptor<hglrt::list_value<E, N>> {
         }
     }
 };
+
+// ---- A list field across hgraph's whole-value boundary ---------------------
+//
+// A struct's value crosses hgraph's value layer whole where hgraph holds it
+// as one: the payload of an atomic struct (`TS<S>`), a node's configuration,
+// the run's store (TYPE-9, CAP-6, FN-1). hgraph converts between that value
+// and the aggregate through `hgraph::native_bundle<S>`, deriving each
+// field's schema and its packing from the C++ member's type. It knows a
+// scalar, an optional and a nested bundle; a list field's member is a
+// `std::array` or an `hglrt::list`, whose value schema is `list_value`
+// (above), and hgraph has neither the mapping to that schema nor the access
+// to the member. This section supplies both: the field's schema as
+// `bundle_value` gives it, its temporal form as the `lists` family's `TSL`
+// (list_endpoints.h) of the element's, and its packing and unpacking through
+// hgraph's `BundleBuilder`, `ListBuilder` and list views. The temporal form
+// of a struct, a `NominalTSB` of its fields, reads and publishes a list field
+// through the list's own form; this is only the whole-value boundary
+// (docs/cpp-target.md).
+
+namespace hglrt::detail {
+
+/// Whether `T` is a list field's C++ member: a fixed list's `std::array` or
+/// a growing list's `hglrt::list`.
+template <class T>
+inline constexpr bool list_member = is_fixed_list<T>::value || is_list<T>::value;
+
+template <class T>
+hgraph::Value list_member_value(const T& value, const hgraph::ValueTypeMetaData& schema);
+
+template <class T>
+hgraph::Value list_member_element(const T& value, const hgraph::ValueTypeMetaData& schema) {
+    if constexpr (list_member<T>) {
+        return list_member_value(value, schema);
+    } else if constexpr (is_optional<T>::value) {
+        // A nullable element's schema is hgraph's `Optional<...>`, not the
+        // named scalar hglrt registers `std::optional` as (nullables.h).
+        const hgraph::ValueTypeRef binding = hgraph::ValuePlanFactory::instance().type_for(&schema);
+        hgraph::Value out{binding};
+        if (value.has_value()) {
+            hgraph::Value payload = list_member_element(*value, *schema.element_type);
+            out.begin_mutation().as_mutable_optional().emplace(payload.view());
+        }
+        return out;
+    } else {
+        return hgraph::Value{value};
+    }
+}
+
+/// The list `value`, packed as the value of its `schema`, in `target`.
+template <class T>
+hgraph::Value list_member_value(const T& value, const hgraph::ValueTypeMetaData& schema,
+                                hgraph::ValueTypeRef target) {
+    const hgraph::ValueTypeRef element = hgraph::ValuePlanFactory::instance().type_for(schema.element_type);
+    hgraph::ListBuilder list{element, schema};
+    // Each element as the list's value type: libc++ gives an element of a
+    // `const std::vector<bool>` as a reference to its bit, which this binds
+    // as a `bool` (values.h, `hash_of`).
+    for (const typename T::value_type& part : value) {
+        list.push_back(list_member_element(part, *schema.element_type));
+    }
+    return list.build(target);
+}
+
+template <class T>
+hgraph::Value list_member_value(const T& value, const hgraph::ValueTypeMetaData& schema) {
+    return list_member_value(value, schema, hgraph::ValuePlanFactory::instance().type_for(&schema));
+}
+
+template <class T>
+T list_member_read(const hgraph::ValueView& view);
+
+/// The list `view`, unpacked into its C++ value.
+template <class T>
+T list_member_unpack(const hgraph::ValueView& view) {
+    const hgraph::ListView list = view.as_list();
+    if constexpr (is_fixed_list<T>::value) {
+        T out{};
+        for (std::size_t index = 0; index < out.size(); ++index) {
+            out[index] = list_member_read<typename T::value_type>(list.at(index));
+        }
+        return out;
+    } else {
+        T out;
+        out.reserve(list.size());
+        for (std::size_t index = 0; index < list.size(); ++index) {
+            out.push_back(list_member_read<typename T::value_type>(list.at(index)));
+        }
+        return out;
+    }
+}
+
+template <class T>
+T list_member_read(const hgraph::ValueView& view) {
+    if constexpr (list_member<T>) {
+        return list_member_unpack<T>(view);
+    } else if constexpr (is_optional<T>::value) {
+        const hgraph::OptionalView held = view.as_optional();
+        if (!held.has_value()) {
+            return std::nullopt;
+        }
+        return list_member_read<typename T::value_type>(held.value());
+    } else {
+        return view.template checked_as<T>();
+    }
+}
+
+// The same conversions between a list member and its temporal field: the
+// field's input view or output view of the list's own form.
+
+template <class T, class Input>
+T list_member_input(const Input& input);
+
+template <class T, class Input>
+T list_member_input_element(const Input& element) {
+    if constexpr (list_member<T>) {
+        return list_member_input<T>(element);
+    } else if constexpr (is_optional<T>::value) {
+        const hgraph::OptionalView held = element.value();
+        if (!held.has_value()) {
+            return std::nullopt;
+        }
+        return list_member_read<typename T::value_type>(held.value());
+    } else {
+        return element.value();
+    }
+}
+
+template <class T, class Input>
+T list_member_input(const Input& input) {
+    if constexpr (is_fixed_list<T>::value) {
+        T out{};
+        for (std::size_t index = 0; index < out.size(); ++index) {
+            out[index] = list_member_input_element<typename T::value_type>(input[index]);
+        }
+        return out;
+    } else {
+        T out;
+        const std::size_t size = input.size();
+        out.reserve(size);
+        for (std::size_t index = 0; index < size; ++index) {
+            out.push_back(list_member_input_element<typename T::value_type>(input[index]));
+        }
+        return out;
+    }
+}
+
+template <class Output, class T>
+void list_member_publish(const Output& output, const T& value) {
+    ::hglrt::publisher<typename Output::schema>::whole(output, value, std::source_location::current());
+}
+
+/// A list field's temporal form: its `TSL`, and the growing one for the
+/// `list_value<E, 0>` schema a zero-size fixed list is written as
+/// (structs.rs, hgl-compiler#829).
+template <class Element, std::size_t N>
+struct list_tsl {
+    using type = hgraph::TSL<Element, N>;
+};
+template <class Element>
+struct list_tsl<Element, 0> {
+    using type = hgraph::TSL<Element>;
+};
+
+} // namespace hglrt::detail
+
+namespace hgraph::static_schema_detail {
+
+/// A fixed list field's value schema (TYPE-9): `list_value` of the element's.
+template <class T, std::size_t N>
+struct native_field_schema<std::array<T, N>> {
+    using type = ::hglrt::list_value<::hglrt::bundle_value<T>, N>;
+};
+
+/// A growing list field's value schema (TYPE-9).
+template <class T>
+struct native_field_schema<::hglrt::list<T>> {
+    using type = ::hglrt::list_value<::hglrt::bundle_value<T>>;
+};
+
+/// A list field's temporal form: the `lists` family's `TSL` of the element's
+/// own form.
+template <class T, std::size_t N, class E>
+struct native_ts_field<std::array<T, N>, ::hglrt::list_value<E, N>> {
+    using type = typename ::hglrt::detail::list_tsl<typename native_ts_field<T, E>::type, N>::type;
+};
+template <class T, class E>
+struct native_ts_field<::hglrt::list<T>, ::hglrt::list_value<E>> {
+    using type = TSL<typename native_ts_field<T, E>::type>;
+};
+
+} // namespace hgraph::static_schema_detail
+
+namespace hgraph::native_bundle_detail {
+
+/// A fixed list field's member across hgraph's whole-value boundary: packed
+/// through hgraph's list builder and read through its list view.
+template <class T, std::size_t N, class E>
+struct field_access<std::array<T, N>, ::hglrt::list_value<E, N>> {
+    using Member = std::array<T, N>;
+
+    static void pack(BundleBuilder& builder, std::size_t index, const Member& value) {
+        const ValueTypeRef field = builder.field_binding(index);
+        builder.set(index, ::hglrt::detail::list_member_value(value, *field.schema(), field));
+    }
+
+    static Member unbox(const ValueView& value) { return ::hglrt::detail::list_member_read<Member>(value); }
+
+    template <class Input>
+    static Member read(const Input& input) {
+        return ::hglrt::detail::list_member_input<Member>(input);
+    }
+
+    template <class Output>
+    static void write(const Output& output, const Member& value) {
+        ::hglrt::detail::list_member_publish(output, value);
+    }
+};
+
+/// A growing list field's member across hgraph's whole-value boundary.
+template <class T, class E>
+struct field_access<::hglrt::list<T>, ::hglrt::list_value<E>> {
+    using Member = ::hglrt::list<T>;
+
+    static void pack(BundleBuilder& builder, std::size_t index, const Member& value) {
+        const ValueTypeRef field = builder.field_binding(index);
+        builder.set(index, ::hglrt::detail::list_member_value(value, *field.schema(), field));
+    }
+
+    static Member unbox(const ValueView& value) { return ::hglrt::detail::list_member_read<Member>(value); }
+
+    template <class Input>
+    static Member read(const Input& input) {
+        return ::hglrt::detail::list_member_input<Member>(input);
+    }
+
+    template <class Output>
+    static void write(const Output& output, const Member& value) {
+        ::hglrt::detail::list_member_publish(output, value);
+    }
+};
+
+} // namespace hgraph::native_bundle_detail

@@ -168,7 +168,10 @@ analyser: partial
 transpiler: partial
 
 - Writes structural temporal lists, tuples, structs, sets and dictionaries, including
-  atomic struct connections, and maps supported children to endpoints.
+  atomic struct connections, and maps supported children to endpoints. An atomic
+  struct's whole value carries a list field, fixed or growing, across hgraph's value
+  layer as the bundle's `list_value` schema, packed and read through the list's own
+  value.
 - Boolean membership reads typed SDK proxies as Boolean values, including temporal
   set inputs/results and a dictionary's Boolean key set (TIME-1, SET-1).
 - Gives concrete struct applications with supported type and value arguments (`i64`,

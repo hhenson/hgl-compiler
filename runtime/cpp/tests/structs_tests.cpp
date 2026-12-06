@@ -95,6 +95,18 @@ struct FixedCounts {
 };
 } // namespace d_
 
+/// `struct Lists { fixed: list<i64, 2>, growing: list<i64>, quotes: list<Quote, 2>,
+/// empty: list<i64, 0> }`: a struct whose fields are lists, held whole across
+/// hgraph's value layer (#825).
+struct Lists {
+    std::array<i64, 2> fixed;
+    hglrt::list<i64> growing;
+    std::array<Quote, 2> quotes;
+    std::array<i64, 0> empty;
+
+    friend bool operator==(const Lists&, const Lists&) = default;
+};
+
 } // namespace hglrt_structs_test
 
 namespace t = hglrt_structs_test;
@@ -188,6 +200,21 @@ struct hgraph::native_bundle<t::FixedCounts> {
     using schema = NominalBundle<"test.structs", "FixedCounts", false, BundleParents<>, BundleArguments<>,
                                  Field<"counts", hglrt::list_value<Int, 2>>>;
     static constexpr auto members = ::hglrt::fields<t::FixedCounts>::members;
+};
+
+template <>
+struct hglrt::fields<t::Lists> {
+    static constexpr auto members =
+        std::tuple{&t::Lists::fixed, &t::Lists::growing, &t::Lists::quotes, &t::Lists::empty};
+};
+template <>
+struct hgraph::native_bundle<t::Lists> {
+    using schema = NominalBundle<
+        "test.structs", "Lists", false, BundleParents<>, BundleArguments<>,
+        Field<"fixed", hglrt::list_value<Int, 2>>, Field<"growing", hglrt::list_value<Int>>,
+        Field<"quotes", hglrt::list_value<native_bundle<t::Quote>::schema, 2>>,
+        Field<"empty", hglrt::list_value<Int, 0>>>;
+    static constexpr auto members = ::hglrt::fields<t::Lists>::members;
 };
 
 namespace {
@@ -467,6 +494,25 @@ TEST_CASE("a nullable's published null is a value, read as an optional that hold
     CHECK(nullables_seen == std::vector<std::optional<i64>>{std::nullopt, 7, std::nullopt});
     CHECK(hglrt::type_name<std::optional<i64>>() == "i64?");
     CHECK(hglrt::type_name<t::d_::Quote>() == "delta<test.structs::Quote>");
+}
+
+TEST_CASE("a native bundle with list fields packs and reads back (TYPE-9)") {
+    const t::Lists lists{{1, 2}, {3, 4, 5}, {t::Quote{6, 7}, t::Quote{8, 9}}, {}};
+    const hgraph::Value value{lists};
+    CHECK(value.view().template checked_as<t::Lists>() == lists);
+
+    // The temporal form of the same bundle: each list field as the lists
+    // family's TSL of its element's form, the fixed size a `std::size_t`.
+    using Temporal = hgraph::NativeTSB<t::Lists>;
+    static_assert(std::is_same_v<
+                  Temporal,
+                  hgraph::NominalTSB<
+                      t::Lists,
+                      hgraph::Field<"fixed", hgraph::TSL<hgraph::TS<hgraph::Int>, std::size_t{2}>>,
+                      hgraph::Field<"growing", hgraph::TSL<hgraph::TS<hgraph::Int>>>,
+                      hgraph::Field<"quotes",
+                                    hgraph::TSL<hgraph::NativeTSB<t::Quote>, std::size_t{2}>>,
+                      hgraph::Field<"empty", hgraph::TSL<hgraph::TS<hgraph::Int>>>>>);
 }
 
 using FixedCountsSchema =

@@ -1569,6 +1569,31 @@ fn fixed_list_fields_run_on_the_sdk() {
     );
 }
 
+/// TYPE-9: an atomic struct's whole value carries a list field across
+/// hgraph's value layer: a fixed list, a growing one, a list of structs, a
+/// nested one, a nullable element, a bool list and a zero-size list, each
+/// read at a position (#825).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn atomic_struct_list_fields_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("atomic-list-fields");
+    let file = write(
+        &root,
+        "demo.atomic_list_fields.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.atomic_list_fields.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// A dictionary's tuple entry reads into a result even if it is not all valid (ERR-14, TIME-1).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
