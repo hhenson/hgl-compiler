@@ -355,6 +355,11 @@ fn release_prefixes_follow_the_real_executable() {
     let sdk = bundle.join("libexec/hgraph-sdk/lib/cmake/hgraph");
     fs::create_dir_all(&sdk).unwrap();
     fs::write(sdk.join("hgraphConfig.cmake"), "").unwrap();
+    fs::write(
+        bundle.join("libexec/hgraph-sdk/hgl-sdk.txt"),
+        concat!("tag=", env!("HGL_HGRAPH_TAG"), "\n"),
+    )
+    .unwrap();
     let deps = bundle.join("libexec/hgraph-deps");
     fs::create_dir_all(deps.join("include")).unwrap();
     fs::create_dir_all(deps.join("lib")).unwrap();
@@ -394,6 +399,11 @@ fn a_compiler_not_of_the_platforms_family_is_named_and_refused() {
     fs::create_dir_all(sdk.join("lib/cmake/hgraph")).expect("the scratch directory is writable");
     fs::write(sdk.join("lib/cmake/hgraph/hgraphConfig.cmake"), "")
         .expect("the scratch directory is writable");
+    fs::write(
+        sdk.join("hgl-sdk.txt"),
+        concat!("tag=", env!("HGL_HGRAPH_TAG"), "\n"),
+    )
+    .expect("the scratch directory is writable");
     for part in ["include", "lib"] {
         fs::create_dir_all(root.join("deps").join(part))
             .expect("the scratch directory is writable");
@@ -418,6 +428,190 @@ fn a_compiler_not_of_the_platforms_family_is_named_and_refused() {
     assert_eq!(output.status.code(), Some(2), "{said}");
     assert!(said.contains(needed), "{said}");
     assert!(said.contains("(neither GCC nor Apple clang)"), "{said}");
+}
+
+/// An SDK whose `hgl-sdk.txt` names another tag (or lacks `hgl-sdk.txt`
+/// or `tag=`) stops `hgl test`, `hgl build` and `hgl run` before any
+/// native build, naming both tags, the SDK path and
+/// `HGL_HGRAPH_ALLOW_TAG_MISMATCH`. With `HGL_HGRAPH_ALLOW_TAG_MISMATCH=1`,
+/// the command continues past the SDK check and prints one line saying
+/// the tags differ; with the pinned tag nothing is printed.
+#[test]
+fn an_sdk_tag_mismatch_stops_until_overridden() {
+    let hgraph_tag = env!("HGL_HGRAPH_TAG");
+    let other_tag = "0.0.1";
+    let root = scratch("sdk_tag_mismatch");
+    let test_file = write(
+        &root,
+        "calc.hgl",
+        concat!(
+            "module demo.calc\n",
+            "test holds {\n",
+            "    assert true\n",
+            "}\n",
+        ),
+    );
+    let app_dir = root.join("app");
+    write(&app_dir, "ticks.hgl", TICKS);
+    write(&app_dir, "backtest.hgl", BACKTEST);
+    let app_arg = argument(&app_dir);
+    let rejection_only = write(
+        &root,
+        "only_rejected/reject.hgl",
+        concat!(
+            "module demo.reject\n",
+            "test bad {\n",
+            "    # expect-error(type, \"type.mismatch\")\n",
+            "    assert 1\n",
+            "}\n",
+        ),
+    );
+
+    // A stub SDK directory with `hgl-sdk.txt` alone reaches the check.
+    let stub = root.join("stub-sdk");
+    fs::create_dir_all(&stub).unwrap();
+    fs::write(stub.join("hgl-sdk.txt"), format!("tag={other_tag}\n")).unwrap();
+    let stub_arg = argument(&stub);
+    let stub_real = argument(&fs::canonicalize(&stub).unwrap());
+
+    let test_out = hgl_in(
+        &["test", &test_file, "--target", "hgraph"],
+        &[("HGL_HGRAPH_SDK", &stub_arg)],
+        &["HGL_HGRAPH_DEPS", "HGL_HGRAPH_ALLOW_TAG_MISMATCH"],
+    );
+    assert_eq!(
+        test_out.status.code(),
+        Some(2),
+        "{}",
+        text(&test_out.stderr)
+    );
+    let test_stdout = text(&test_out.stdout);
+    assert!(test_stdout.contains(other_tag), "{test_stdout}");
+    assert!(test_stdout.contains(hgraph_tag), "{test_stdout}");
+    assert!(test_stdout.contains(&stub_real), "{test_stdout}");
+    assert!(
+        test_stdout.contains("HGL_HGRAPH_ALLOW_TAG_MISMATCH"),
+        "{test_stdout}"
+    );
+
+    for args in [
+        vec!["build", &app_arg, "--target", "hgraph"],
+        vec!["run", &app_arg, "--target", "hgraph"],
+    ] {
+        let out = hgl_in(
+            &args,
+            &[("HGL_HGRAPH_SDK", &stub_arg)],
+            &["HGL_HGRAPH_DEPS", "HGL_HGRAPH_ALLOW_TAG_MISMATCH"],
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        let stderr = text(&out.stderr);
+        assert!(stderr.contains(other_tag), "{stderr}");
+        assert!(stderr.contains(hgraph_tag), "{stderr}");
+        assert!(stderr.contains(&stub_real), "{stderr}");
+        assert!(stderr.contains("HGL_HGRAPH_ALLOW_TAG_MISMATCH"), "{stderr}");
+    }
+
+    // Missing `tag=` line stops the same way.
+    fs::write(stub.join("hgl-sdk.txt"), "commit=abc\n").unwrap();
+    let no_tag = hgl_in(
+        &["test", &test_file, "--target", "hgraph"],
+        &[("HGL_HGRAPH_SDK", &stub_arg)],
+        &["HGL_HGRAPH_DEPS", "HGL_HGRAPH_ALLOW_TAG_MISMATCH"],
+    );
+    assert_eq!(no_tag.status.code(), Some(2));
+    assert!(
+        text(&no_tag.stdout).contains("has no `tag` in `hgl-sdk.txt`"),
+        "{}",
+        text(&no_tag.stdout)
+    );
+
+    // An SDK with `hgraphConfig.cmake` and no `hgl-sdk.txt` stops too.
+    fs::remove_file(stub.join("hgl-sdk.txt")).unwrap();
+    fs::create_dir_all(stub.join("lib/cmake/hgraph")).unwrap();
+    fs::write(stub.join("lib/cmake/hgraph/hgraphConfig.cmake"), "").unwrap();
+    let no_file = hgl_in(
+        &["test", &test_file, "--target", "hgraph"],
+        &[("HGL_HGRAPH_SDK", &stub_arg)],
+        &["HGL_HGRAPH_DEPS", "HGL_HGRAPH_ALLOW_TAG_MISMATCH"],
+    );
+    assert_eq!(no_file.status.code(), Some(2));
+    assert!(
+        text(&no_file.stdout).contains("holds no `hgl-sdk.txt`"),
+        "{}",
+        text(&no_file.stdout)
+    );
+
+    // With a full stub (SDK + deps), `HGL_HGRAPH_ALLOW_TAG_MISMATCH=1`
+    // prints one warning line and proceeds past the SDK check.
+    fs::write(stub.join("hgl-sdk.txt"), format!("tag={other_tag}\n")).unwrap();
+    let deps = root.join("deps");
+    for part in ["include", "lib"] {
+        fs::create_dir_all(deps.join(part)).unwrap();
+    }
+    let deps_arg = argument(&deps);
+
+    let overridden_exec = hgl_in(
+        &["test", &test_file, "--target", "hgraph"],
+        &[
+            ("HGL_HGRAPH_SDK", &stub_arg),
+            ("HGL_HGRAPH_DEPS", &deps_arg),
+            ("HGL_HGRAPH_ALLOW_TAG_MISMATCH", "1"),
+            ("CXX", "true"),
+        ],
+        &[],
+    );
+    assert_eq!(overridden_exec.status.code(), Some(2));
+    assert!(
+        text(&overridden_exec.stdout).contains("neither GCC nor Apple clang"),
+        "{}",
+        text(&overridden_exec.stdout)
+    );
+    let exec_warn = text(&overridden_exec.stderr);
+    assert_eq!(exec_warn.lines().count(), 1, "{exec_warn}");
+    assert!(exec_warn.contains(other_tag), "{exec_warn}");
+    assert!(exec_warn.contains(hgraph_tag), "{exec_warn}");
+
+    let overridden = hgl_in(
+        &["test", &rejection_only, "--target", "hgraph"],
+        &[
+            ("HGL_HGRAPH_SDK", &stub_arg),
+            ("HGL_HGRAPH_DEPS", &deps_arg),
+            ("HGL_HGRAPH_ALLOW_TAG_MISMATCH", "1"),
+            ("CXX", "true"),
+        ],
+        &[],
+    );
+    assert_eq!(
+        overridden.status.code(),
+        Some(0),
+        "{}{}",
+        text(&overridden.stdout),
+        text(&overridden.stderr)
+    );
+    let warn_stderr = text(&overridden.stderr);
+    assert_eq!(warn_stderr.lines().count(), 1, "{warn_stderr}");
+    assert!(warn_stderr.contains(other_tag), "{warn_stderr}");
+    assert!(warn_stderr.contains(hgraph_tag), "{warn_stderr}");
+    assert!(warn_stderr.contains(&stub_real), "{warn_stderr}");
+
+    // With the pinned tag, nothing is printed to stderr and it proceeds.
+    fs::write(stub.join("hgl-sdk.txt"), format!("tag={hgraph_tag}\n")).unwrap();
+    let pinned = hgl_in(
+        &["test", &rejection_only, "--target", "hgraph"],
+        &[
+            ("HGL_HGRAPH_SDK", &stub_arg),
+            ("HGL_HGRAPH_DEPS", &deps_arg),
+            ("CXX", "true"),
+        ],
+        &["HGL_HGRAPH_ALLOW_TAG_MISMATCH"],
+    );
+    assert_eq!(pinned.status.code(), Some(0), "{}", text(&pinned.stderr));
+    assert_eq!(text(&pinned.stderr), "");
 }
 
 /// `hgl emit --target hgraph` writes each module's header and unit, core's

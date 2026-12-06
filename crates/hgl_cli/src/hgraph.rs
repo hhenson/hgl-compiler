@@ -93,11 +93,19 @@ impl BuildSession {
         } else {
             previous
         };
-        let found = if debug {
-            Toolchain::find_debug(interrupt)
-        } else {
-            Toolchain::find(interrupt)
+        let hgraph = match sdk::chosen(debug) {
+            Ok(hgraph) => hgraph,
+            Err(reason) => {
+                PreviousBuild::invalidate(&workspace, previous.as_ref())?;
+                return Err(reason);
+            }
         };
+        if let Some(warning) = &hgraph.tag_mismatch {
+            // Said on standard error so JSON build/debug output and test
+            // summaries on standard output stay clean.
+            eprintln!("hgl: {warning}");
+        }
+        let found = Toolchain::from_hgraph(hgraph, debug, interrupt);
         interrupt.check()?;
         let toolchain = match found {
             Ok(toolchain) => toolchain,

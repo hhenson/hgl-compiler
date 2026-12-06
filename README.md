@@ -106,8 +106,12 @@ install prefix `HGL_HGRAPH_SDK` names and whose dependency prefix
 provides both prefixes. A debug build (`hgl run --debug-build DIR`) links
 hgraph's libraries built for debugging where `HGL_HGRAPH_DEBUG` names
 them or the optional `hgl-debug` package is installed beside `hgl`, and
-the optimised ones otherwise. The target builds with GCC 15 or later on Linux
-or Apple clang 21 or later on macOS, and uses CMake and Ninja. See
+the optimised ones otherwise. `hgl build`, `hgl test` and `hgl run`
+check `tag=` in the resolved SDK's `hgl-sdk.txt` against the hgraph tag
+this `hgl` writes for and stop if it is missing or differs; set
+`HGL_HGRAPH_ALLOW_TAG_MISMATCH=1` to continue with a warning. The target
+builds with GCC 15 or later on Linux or Apple clang 21 or later on macOS,
+and uses CMake and Ninja. See
 [docs/architecture.md](docs/architecture.md#hgraph).
 `--target` takes no other value. `--target unknown` is refused
 before anything is read, with `error: invalid value 'unknown' for
