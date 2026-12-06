@@ -1131,3 +1131,80 @@ fn timed_traces_can_name_instants_in_different_ways() {
     ));
     assert_eq!(checked.summary(), NONE);
 }
+
+/// TST-5: "A typed struct cell or a growing-list cell can supply generic
+/// arguments of the target"; a dictionary cell written as pairs stays a
+/// dictionary once the target's declared `dict<str, V>` gives it that
+/// shape, and its values then say what `V` is (#838). A written generic
+/// argument supplies the same context.
+#[test]
+fn a_dictionary_cell_supplies_a_generic_argument() {
+    let checked = module(concat!(
+        "fn take_dict<V>(values: dict<str, V>) -> dict<str, V> => values\n",
+        "test record_dictionary {\n",
+        "    assert eval take_dict([[\"row\": 7]]) == [[\"row\": 7]]\n",
+        "    assert eval take_dict<i64>([[\"row\": 7]]) == [[\"row\": 7]]\n",
+        "    let written = eval take_dict<i64>([[\"row\": 7]])\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        locals(&checked, "record_dictionary"),
+        ["written: trace of delta<dict<str, i64>>"]
+    );
+    // The first eval's call: `V` is `i64`, and the cell it was given is
+    // read as the dictionary its place declares, not as a list of
+    // abbreviated tuples.
+    let module = checked.program.module("m").expect("module m exists");
+    let body = module.test_bodies[0]
+        .as_ref()
+        .expect("the test has a block");
+    let Stmt::Assert { condition, .. } = &body.statements[0] else {
+        panic!("the first statement is the assertion");
+    };
+    let ExprKind::TraceCompare { left, .. } = &condition.kind else {
+        panic!("the assertion compares traces");
+    };
+    let ExprKind::Eval { call, .. } = &left.kind else {
+        panic!("the comparison's left side is the eval");
+    };
+    assert_eq!(call.ty.to_string(), "dict<str, i64>");
+    let ExprKind::Call { arguments, .. } = &call.kind else {
+        panic!("the eval holds the call of its target");
+    };
+    let ExprKind::Trace(cells) = &arguments[0].value.kind else {
+        panic!("the argument is a trace written out");
+    };
+    let [cell] = cells.as_slice() else {
+        panic!("it has one cell");
+    };
+    assert!(
+        matches!(
+            cell.value.as_ref().map(|value| &value.kind),
+            Some(ExprKind::Pairs(_))
+        ),
+        "the cell is read as a dictionary"
+    );
+}
+
+/// TST-5 and NUM-1: where an eval's place does not say what a cell is,
+/// the cells do, "the one type they have". An empty dictionary cell a
+/// generic target leaves open, `dict<str, Unknown>`, has no member type
+/// to say, so it is no evidence; a later cell's member type is found
+/// all the same, in either order (#838).
+#[test]
+fn an_empty_dictionary_cell_does_not_hide_the_member_type() {
+    let checked = module(concat!(
+        "fn take_dict<V>(values: dict<str, V>) -> dict<str, V> => values\n",
+        "test record_dictionary {\n",
+        "    assert eval take_dict([[], [\"row\": 7]]) == [[], [\"row\": 7]]\n",
+        "    assert eval take_dict([[\"row\": 7], []]) == [[\"row\": 7], []]\n",
+        "    let empty_first = eval take_dict([[], [\"row\": 7]])\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        locals(&checked, "record_dictionary"),
+        ["empty_first: trace of delta<dict<str, i64>>"]
+    );
+}

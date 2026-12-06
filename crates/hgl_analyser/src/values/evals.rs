@@ -8,7 +8,7 @@ use hgl_lexer::literal::decode_string;
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::expressions::written_null;
-use super::fit::open;
+use super::fit::{open, whole};
 use super::{BOOL, Called, Typer};
 use crate::declared::names_parameter;
 use crate::hir::{
@@ -934,13 +934,18 @@ impl<'a> Typer<'a> {
         }
         // Where the place does not say what a cell is, the cells do:
         // the one type they have, `f64` when some are `i64` and some
-        // `f64` (NUM-1).
-        let cell = if open(cell) {
+        // `f64` (NUM-1). A cell whose own type keeps a part open says
+        // nothing of the one type, so an empty dictionary cell first is
+        // no evidence for a later one's member type. A dictionary whose
+        // place keeps a part of its type open is such a place: a generic
+        // target's dictionary supplies the parameter's member type from
+        // its entries (#838).
+        let cell = if open(cell) || matches!(cell, Type::Dict { .. }) && !whole(cell) {
             let known: Vec<&Type> = cells
                 .iter()
                 .filter_map(|cell| cell.value.as_ref())
                 .map(|value| &value.ty)
-                .filter(|ty| !open(ty))
+                .filter(|ty| whole(ty))
                 .collect();
             let numbers = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64));
             match known.first() {

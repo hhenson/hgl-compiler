@@ -562,8 +562,14 @@ read from (`inherited`).
 | A trace given to a `const fn` | TST-3, TST-16 | The list of its publications, a `list<tuple<datetime, delta<T>>>`: `Publications` in the tree, held to the parameter's type |
 
 Not read: an `eval` outside a named test; a trace that is the value of
-a block or an `if`, where it is compared; a generic target whose
-parameter is given structural cells.
+a block or an `if`, where it is compared.
+
+A generic target's parameters are found from the cells its traces give.
+A typed struct or a growing-list cell says what its own type is; a
+dictionary cell is read with the declared dictionary's shape even while
+its member type is unknown, so that `["row": 7]` is no list of
+abbreviated tuples where a `dict<str, V>` is expected, and its values
+find `V` (#838).
 
 ### Applications
 
