@@ -37,7 +37,7 @@ transpiler: done
 - Emits the result tag test and the corresponding success or error payload read after
   the analyser proves the tag.
 
-analyser: partial
+analyser: done
 
 - `is_ok` and `is_err` take one result by position and give a `bool`. A graph instance checks the argument when its type first settles (GEN-7).
 - An instance checks a direct tag test or a test of an inferred `let` against the operator's selected result. A written result place still guides selection (GEN-5, GEN-7).
@@ -48,8 +48,11 @@ analyser: partial
   saved lexical fact against the settled category of the result (GEN-7).
 - A direct tag test in a `while` condition proves the tag in the body. A guard on a
   loop's immutable iteration binding proves the tag for that binding.
-- Left: A `switch` on a direct tag test loses the fact in its matching case and on
-  paths that survive a terminating case (#894).
+- A `switch` on a direct tag test carries the fact into the case each side selects
+  (CTRL-6) and keeps it on paths that survive a terminating case, through the other
+  case, a `default` taking the side no case names, or the one side no case names,
+  which an unmatched selector reaches and fails the run on (CTRL-6). A saved bool
+  supplies no fact.
 
 ## ERR-4
 
