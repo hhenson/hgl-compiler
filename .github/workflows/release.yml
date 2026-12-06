@@ -514,3 +514,73 @@ jobs:
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
             "$macos" "$macos.sha256" "$linux" "$linux.sha256" \
             "$macos_debug" "$macos_debug.sha256" "$linux_debug" "$linux_debug.sha256"
+
+  # The tap pull request for the release (docs/releases.md): the formulas
+  # moved to the published archives. It is left open for the operator to
+  # review and merge; nothing here merges it. It needs the `TAP_APP_ID`
+  # variable and the `TAP_APP_PRIVATE_KEY` secret of the App installed on the
+  # tap alone.
+  tap:
+    needs: [reuse-build, publish]
+    if: needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      state: ${{ steps.open.outputs.state }}
+      number: ${{ steps.open.outputs.number }}
+      head: ${{ steps.open.outputs.head }}
+    env:
+      TAP_REPO: hhenson/homebrew-hgraph
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Mint a token for the tap alone
+        id: tap-token
+        env:
+          TAP_APP_ID: ${{ vars.TAP_APP_ID }}
+          TAP_APP_PRIVATE_KEY: ${{ secrets.TAP_APP_PRIVATE_KEY }}
+        run: scripts/tap-app-token.sh
+      - name: Open or check the tap pull request
+        id: open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAP_APP_TOKEN: ${{ steps.tap-token.outputs.token }}
+          VERSION: ${{ needs.reuse-build.outputs.version }}
+          RELEASE_COMMIT: ${{ needs.reuse-build.outputs.commit }}
+        run: scripts/release-tap.sh open
+
+  # Runs **Homebrew bottle** against the head of that pull request, with
+  # publishing, and adds its stanza to the pull request.
+  tap-bottle:
+    needs: [reuse-build, tap]
+    if: needs.tap.outputs.state == 'open'
+    runs-on: ubuntu-latest
+    # The bottle run is limited to 25 minutes, its publish job to 10.
+    timeout-minutes: 60
+    permissions:
+      actions: write
+      contents: read
+    env:
+      TAP_REPO: hhenson/homebrew-hgraph
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Mint a token for the tap alone
+        id: tap-token
+        env:
+          TAP_APP_ID: ${{ vars.TAP_APP_ID }}
+          TAP_APP_PRIVATE_KEY: ${{ secrets.TAP_APP_PRIVATE_KEY }}
+        run: scripts/tap-app-token.sh
+      - name: Build the bottle against the pull request and add it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAP_APP_TOKEN: ${{ steps.tap-token.outputs.token }}
+          VERSION: ${{ needs.reuse-build.outputs.version }}
+          PR_STATE: ${{ needs.tap.outputs.state }}
+          PR_NUMBER: ${{ needs.tap.outputs.number }}
+          PR_HEAD: ${{ needs.tap.outputs.head }}
+        run: scripts/release-tap.sh bottle
