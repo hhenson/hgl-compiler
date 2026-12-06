@@ -11,8 +11,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hgl_analyser::hir::Body;
-use hgl_analyser::{ParsedFile, Program, analyse};
+use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Node, walk_statement_nodes};
+use hgl_analyser::{Detail, ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
 use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, parse};
@@ -240,6 +240,47 @@ pub fn body<'a>(checked: &'a Checked, name: &str) -> &'a Body {
         .position(|declaration| declaration.name == name)
         .expect("the declaration exists");
     module.bodies[index].as_ref().expect("it has a body")
+}
+
+/// Each candidate the body of `function` selects, in order, as its name
+/// and parameter types; `lifted` before one a lifted call selects.
+pub fn selected(checked: &Checked, function: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    walk_statement_nodes(&body(checked, function).statements, &mut |node| {
+        let Node::Expression(Expr {
+            kind:
+                ExprKind::Call {
+                    callee:
+                        Callee::Candidate {
+                            module,
+                            declaration,
+                            ..
+                        },
+                    lifted,
+                    ..
+                },
+            ..
+        }) = node
+        else {
+            return;
+        };
+        let unit = &checked.program.modules[*module];
+        let Detail::Callable(signature) = &unit.details[*declaration] else {
+            return;
+        };
+        let parameters: Vec<String> = signature
+            .parameters
+            .iter()
+            .map(|parameter| parameter.ty.to_string())
+            .collect();
+        found.push(format!(
+            "{}{}({})",
+            if *lifted { "lifted " } else { "" },
+            unit.declarations[*declaration].name,
+            parameters.join(", ")
+        ));
+    });
+    found
 }
 
 /// The locals of the function `name` of module `m` as `local: type`,

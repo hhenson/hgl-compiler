@@ -50,12 +50,12 @@ one executable for each test module or application
 | --- | --- |
 | Module | A declaration header, a types header where needed, and a translation unit for its definitions and generic instances. A mixed application and test build may add a `test-mod-<module>.cpp` unit for its test definitions |
 | Value function, each concrete instance | A function. `var` parameters are references; a `let` or a parameter is a `const` reference; a copy is made where the copy rule says and nowhere else |
-| Scalars | hgraph's `Int`, `Float`, `Bool`, `Str`, `Bytes`, `Date`, `Time`, `DateTime`, `TimeDelta`, `ZonedDateTime` and `Tenor`. Tenor literals keep their calendar or business-day form |
-| Struct | A generated struct with HGL's equality. As a temporal value, a nominal bundle whose whole value is the struct |
-| Enum, tuple, optional, list, fixed list, result | `enum class`, `std::tuple`, `std::optional`, `std::vector`, `std::array`, `std::expected` |
+| Scalars | hgraph's `Int`, `Float`, `Bool`, `Str`, `Bytes`, `Date`, `Time`, `DateTime`, `TimeDelta`, `CivilDateTime`, `ZonedDateTime`, `ZoneId`, `ZonedTime` and `Tenor`. Tenor literals keep their calendar or business-day form |
+| Struct | A generated struct with HGL's equality. As a temporal value, a nominal bundle whose whole value is the struct. A struct that holds itself through a nullable field with a null default (TYPE-6) holds the field's payload indirectly, `hglrt::recursive<T>`, which names the struct without needing it complete, and has no delta or temporal bundle of its own |
+| Enum, tuple, optional, list, fixed list, result | `enum class`, `std::tuple`, `std::optional` (`hglrt::recursive` for a recursive struct's payload), `std::vector`, `std::array`, `std::expected` |
 | Set, dictionary | `hglrt::set`, `hglrt::dict`: hash containers, as no order of iteration is promised (CTRL-12), equal whatever the order (OPS-2). A key is told apart by `==` of its type. As a temporal value, hgraph's `TSS` and `TSD`, published through hgraph's own whole write and delta write, with TIME-7's ticks and hgraph's ordering |
 | Abstract struct | A class that holds any struct that inherits from it, read through a function of each field's name |
-| `delta<T>` | As a value: `hglrt::nullable_delta`, a type of its own and no optional, `hglrt::list_delta`, `set_delta`, `dict_delta`, a struct's own delta struct, a tuple. Converting to and from hgraph's delta value is each temporal form's: a struct's and a tuple's are read from and published to hgraph's bundle field by field (`hglrt/structs.h`), a set's and a dictionary's are in `hglrt/keyed.h`, a list's in `hglrt/list_endpoints.h` |
+| `delta<T>` | As a value: `hglrt::nullable_delta`, a type of its own and no optional, `hglrt::list_delta`, `set_delta`, `dict_delta`, a struct's own delta struct (none for a struct that holds itself, and a struct that holds one is reported at the field as `delta<S>`), a tuple. Converting to and from hgraph's delta value is each temporal form's: a struct's and a tuple's are read from and published to hgraph's bundle field by field (`hglrt/structs.h`), a set's and a dictionary's are in `hglrt/keyed.h`, a list's in `hglrt/list_endpoints.h` |
 | Temporal struct, tuple, nullable | A struct is hgraph's `NativeTSB<S>` (an `hgraph::native_bundle<S>` written beside the aggregate), or its `NominalTSB` of each field's own form where a field is optional; a tuple an `UnNamedTSB` of its positions; `atomic<S>` a `TS<S>`; a nullable `TS<Optional<T>>`. A field is a child endpoint, in a hook and in a graph (EXPR-7) |
 | Temporal list, fixed list | hgraph's `TSL<S>` and `TSL<S, N>`, built on as they are |
 | Node | A struct with `eval`, `start` and `stop`, in its module's unit, and a wiring function, in its header, that wires it: other units call the wiring function and instantiate none of hgraph's templates of the node. A handler header is the input's declared activity and validity; handlers are tested in source order. State and cache are one generated struct for each node |
@@ -225,7 +225,7 @@ failure from old results.
 
 ## What hgraph is asked for
 
-The SDK is hgraph 0.9.33. It compares native Float zero signs during
+The SDK is hgraph 0.9.34. It compares native Float zero signs during
 interning ([hgraph 1866](https://github.com/hhenson/hgraph/issues/1866)).
 HGL tuples and lists can still hide their floats from that comparison,
 so their nodes use unique wiring.

@@ -311,6 +311,77 @@ fn a_fields_default_is_a_value_of_its_type() {
     );
 }
 
+/// TYPE-4, TYPE-9, UNIT-8: an `atomic<V>` of a composite stops
+/// expansion at the complete ordinary `V`, so its default is a value
+/// of that payload, as an `atomic<...>` parameter's default is
+/// (#958). The program is the issue's.
+#[test]
+fn an_atomic_composite_fields_default_is_its_payload() {
+    let checked = module(concat!(
+        "struct Pair { first: i64\n",
+        "        second: i64 }\n",
+        "struct Quote { value: atomic<Pair> = \"wrong\" }\n",
+        // The payload is what the field takes, and an omitted one keeps
+        // accepting `null`.
+        "struct Good { value: atomic<Pair> = Pair(first: 1, second: 2) }\n",
+        "struct Maybe { value: atomic<Pair>? = null }\n",
+        // An empty literal takes its kind from the payload.
+        "struct Items { value: atomic<list<i64>> = [] }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:38 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        messages(&checked),
+        ["this is `str`, and the field `value` is `Pair`"],
+        "{}",
+        checked.report
+    );
+    let module = checked.program.module("m").expect("module m exists");
+    let items = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == "Items")
+        .expect("the struct is declared");
+    assert_eq!(
+        module.defaults[items][0]
+            .as_ref()
+            .expect("`Items` writes a default")
+            .value
+            .ty
+            .to_string(),
+        "list<i64>",
+        "the empty list takes its element type from the payload"
+    );
+}
+
+/// UNIT-8, TYPE-11, TIME-7: a field's default of a window is the value
+/// its constant publishes, as a parameter's is: an arrival, or the
+/// delta of one for a window of nullable values.
+#[test]
+fn a_window_fields_default_is_its_arrival() {
+    let checked = module(concat!(
+        "struct Arrival { w: rolling_window<i64, 5> = 1 }\n",
+        "struct WrongType { w: rolling_window<i64, 5> = \"wrong\" }\n",
+        "struct NullArrival { w: rolling_window<i64?, 5> = delta<i64?>() }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:48 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        messages(&checked),
+        ["this is `str`, and the field `w` is `i64`"],
+        "{}",
+        checked.report
+    );
+}
+
 /// TYPE-4: "A field a struct has from two parents ... has one type and
 /// optionality ... a conflict is an error." A parent's
 /// generic arguments stand in its fields' types (TYPE-3: "invariant by
@@ -791,6 +862,58 @@ fn a_recursive_field_passes_each_parameter_on_whole() {
             "`next` makes `Grow` hold itself: `Grow<list<T>>` is given a type built from a \
              generic parameter, a new type at every step",
             "`pong` makes `Ping` hold itself: `Pong<tuple<T, T>>` is given a type built from a \
+             generic parameter, a new type at every step",
+        ]
+    );
+}
+
+/// TYPE-6: "Such a field gives a struct of its cycle each generic
+/// parameter whole ... and no type built from one." A constant
+/// parameter is one too: `Link<N>` passes `N` on whole and is the
+/// control; `Link<N + 1>` is built from it and names a new type at
+/// every step, so type formation rejects it (#959). The probes are the
+/// issue's, kept as fixtures.
+#[test]
+fn a_recursive_field_rejects_a_computed_constant_argument() {
+    let built = check(&[(
+        "audit.recursive_built_const.hgl",
+        include_str!("fixtures/audit.recursive_built_const.hgl"),
+    )]);
+    assert_eq!(
+        built.summary(),
+        ["audit.recursive_built_const.hgl:2:29 type/field.recursive TYPE-6"]
+    );
+    assert_eq!(
+        messages(&built),
+        [
+            "`tail` makes `Link` hold itself: `Link<N + 1>` is given a type built from a \
+             generic parameter, a new type at every step",
+        ]
+    );
+
+    let control = check(&[(
+        "audit.recursive_plain_control.hgl",
+        include_str!("fixtures/audit.recursive_plain_control.hgl"),
+    )]);
+    assert_eq!(control.summary(), NONE);
+
+    // The same through a parent: a struct whose parent declares the
+    // field passing its parameter on whole is rejected where the
+    // arguments it gives the parent are built from one of its own.
+    let inherited = module(concat!(
+        "abstract struct Base<const M: i64> { next: Base<M>? = null }\n",
+        "struct Built<const N: i64> : Base<N + 1> { }\n",
+        "struct Plain : Base<2 + 3> { }\n",
+        "struct Whole<const N: i64> : Base<N> { }\n",
+    ));
+    assert_eq!(
+        inherited.summary(),
+        ["m.hgl:2:38 type/field.recursive TYPE-6"]
+    );
+    assert_eq!(
+        messages(&inherited),
+        [
+            "`next` makes `Built` hold itself: `Base<N + 1>` is given a type built from a \
              generic parameter, a new type at every step",
         ]
     );
@@ -1320,5 +1443,18 @@ fn empty_braced_default_ends_recursive_collection_fields() {
         .iter()
         .map(|finding| finding.code.as_str())
         .collect();
-    assert_eq!(codes, ["type/field.recursive", "type/field.recursive"]);
+    // A wrong-kind empty default ends no recursion (TYPE-6), and since
+    // an `atomic<...>` field's default is read as its whole payload
+    // (TYPE-9, #958) it is also no value of the field's type (TYPE-4,
+    // EXPR-5, EXPR-9).
+    assert_eq!(
+        codes,
+        [
+            "type/field.recursive",
+            "type/sequence.context_type",
+            "type/field.recursive",
+            "type/sequence.context_type",
+            "type/type.mismatch",
+        ]
+    );
 }

@@ -234,6 +234,101 @@ fn a_guard_proves_a_results_tag() {
     );
 }
 
+/// ERR-3: "Track ... terminating branches, and merges": a `switch` on a
+/// direct tag test carries the tag fact into the case the selector
+/// value selects (CTRL-6) and keeps it on paths that survive a
+/// terminating case: through the other case, a `default` taking the
+/// side no case names, or the one side no case names, which an
+/// unmatched selector reaches and fails the run on (CTRL-6). A saved
+/// bool still supplies no fact.
+#[test]
+fn a_switch_on_a_tag_test_carries_the_fact() {
+    let checked = module(concat!(
+        // The issue's example: each case carries its side of the
+        // selector.
+        "const fn opened(outcome: result<i64, error>) -> i64 {\n",
+        "    switch is_ok(outcome) {\n",
+        "        case true: return outcome.value\n",
+        "        case false: return 0\n",
+        "    }\n",
+        "    return 0\n",
+        "}\n",
+        // `is_err` proves the reverse.
+        "const fn failed(outcome: result<i64, error>) -> i64 {\n",
+        "    switch is_err(outcome) {\n",
+        "        case true: return 0\n",
+        "        case false: return outcome.value\n",
+        "    }\n",
+        "    return 0\n",
+        "}\n",
+        // A case that returns keeps the other side's fact on the
+        // surviving case and after the `switch`.
+        "const fn after(outcome: result<i64, error>) -> i64 {\n",
+        "    switch is_err(outcome) {\n",
+        "        case true: return 0\n",
+        "        case false: {}\n",
+        "    }\n",
+        "    return outcome.value\n",
+        "}\n",
+        // A `default` takes the side the cases leave (CTRL-6).
+        "const fn defaulted(outcome: result<i64, error>) -> str {\n",
+        "    switch is_ok(outcome) {\n",
+        "        case true: return \"ok\"\n",
+        "        default: return outcome.error.message\n",
+        "    }\n",
+        "    return \"\"\n",
+        "}\n",
+        // A saved bool, the side a case does not select, an unmatched
+        // selector, and a merge of the two sides prove nothing.
+        "const fn saved(outcome: result<i64, error>) -> i64 {\n",
+        "    let flagged = is_ok(outcome)\n",
+        "    switch flagged {\n",
+        "        case true: return outcome.value\n",
+        "        case false: return 0\n",
+        "    }\n",
+        "    return 0\n",
+        "}\n",
+        "const fn crossed(outcome: result<i64, error>) -> i64 {\n",
+        "    switch is_ok(outcome) {\n",
+        "        case true: return 0\n",
+        "        case false: return outcome.value\n",
+        "    }\n",
+        "    return 0\n",
+        "}\n",
+        "const fn unmatched(outcome: result<i64, error>) -> i64 {\n",
+        "    switch is_ok(outcome) {\n",
+        "        case true: return 0\n",
+        "    }\n",
+        "    return outcome.value\n",
+        "}\n",
+        "const fn merged(outcome: result<i64, error>) -> i64 {\n",
+        "    switch is_ok(outcome) {\n",
+        "        case true: {}\n",
+        "        case false: {}\n",
+        "    }\n",
+        "    return outcome.value\n",
+        "}\n",
+        // With no `default`, the side of a `bool` selector no case
+        // names is reached only with that side's value (CTRL-6): the
+        // fact it proves holds there and after.
+        "const fn lone(outcome: result<i64, error>) -> i64 {\n",
+        "    switch is_err(outcome) {\n",
+        "        case true: return 0\n",
+        "    }\n",
+        "    return outcome.value\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:33:35 type/result.required_variant ERR-3",
+            "m.hgl:41:36 type/result.required_variant ERR-3",
+            "m.hgl:49:20 type/result.required_variant ERR-3",
+            "m.hgl:56:20 type/result.required_variant ERR-3",
+        ]
+    );
+}
+
 /// ERR-3: "In composition a test of a connection is an ordinary lifted
 /// call (FN-6): it gives a connection of `bool` and no fact." A guard on
 /// an ordinary value there proves its tag as anywhere.

@@ -44,7 +44,7 @@ nullable_value(const E& input, std::source_location where = std::source_location
     if (!input.valid()) {
         unset_read("the nullable read is not valid", where);
     }
-    return endpoint_read<schema_of<E>>::delta(input).value;
+    return endpoint_read<schema_of<E>>::value(input);
 }
 
 /// TYPE-14, TYPE-15 and OPS-2: compare two nullable scalar connections
@@ -109,8 +109,13 @@ auto nullable_payload(const E& input, std::source_location where = std::source_l
 template <class E, class V>
 void publish_nullable(const E& out, const V& value, std::source_location where = std::source_location::current()) {
     using S = schema_of<E>;
+    using Payload = typename schema_value_t<S>::value_type;
     if constexpr (detail::is_nullable_delta<V>::value) {
         publisher<S>::change(out, value, where);
+    } else if constexpr (!std::is_same_v<delta_t<Payload>, Payload> && std::is_same_v<V, delta_t<Payload>>) {
+        // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is expected":
+        // a payload's own delta, a struct's, is the nullable's that holds it.
+        publisher<S>::change(out, delta_t<schema_value_t<S>>(value), where);
     } else {
         publisher<S>::whole(out, schema_value_t<S>(value), where);
     }

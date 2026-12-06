@@ -253,9 +253,10 @@ analyser: partial
 - The mixed defaults preserve exact-match ranking and abstract-parent inference. A failed `compare_` or `eq_` requirement does not freeze integer-literal precision; the agreed `list<f64>` equality fragment and concrete comparison candidates widen their literals (EXPR-5, GEN-5).
 - Left: full comparison-default conformance and native outcome-reader execution (#1050).
 
-transpiler: unscheduled
+transpiler: partial
 
-- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+- Emits core's compiled default candidates for the six Boolean comparisons, which read the outcome through the runtime's native `fn_cmp_outcome_number` (the member's declared number, 0–3), and nothing assumes core's removed native `lt_`, `le_`, `gt_`, `ge_` or `ne_`. The C++ goldens call `::hgl::core::…::lt_…::of_i64` instead of the removed natives, and a module that compares includes core's header.
+- Left: the comparison-default conformance runs and the scalar-node benchmark (#1050).
 
 ## OPS-13
 
@@ -968,7 +969,7 @@ transpiler: partial
 - The C++ target's existing [size-zero temporal list limit](https://github.com/hhenson/hgl-compiler/issues/829) applies to both fixed-size forms (TYPE-10).
 - The native keyed map holds published entries, including a child's first empty dictionary, and publishes a valid empty dictionary once if no child publishes. Lifecycle changes of an unpublished child leave an already valid result silent (TIME-7). A child failure propagates, and an entry is removed when its child stops.
 - Proposed. Invalidating a child result removes its entry until that child publishes again. Under explicit keys, a pass-through result withdraws when its split entry leaves, while the child remains alive (MAP-8).
-- The positional map over one split growing list gives a list entry for each child. A child that gives its input is forwarded by a node, as hgraph's list map takes no pass-through result. The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element (hgraph 0.9.33). The tick, validity and value rules are checked plain and sanitized on `demo.growing_map`.
+- The positional map over one split growing list gives a list entry for each child. A child that gives its input is forwarded by a node, as hgraph's list map takes no pass-through result. The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element (hgraph 0.9.34). The tick, validity and value rules are checked plain and sanitized on `demo.growing_map`.
 - Left: other native result shapes (#370).
 
 ## RED-1
@@ -1030,6 +1031,7 @@ transpiler: done
 
 - The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update.
 - Boolean-keyed dictionary cases cover both membership changes and silent value-only updates on the SDK.
+- A captured key set, direct or through an HGL graph, publishes the same changes and is silent on a value-only update (ERR-7, #897).
 
 ## SET-2
 
@@ -1104,9 +1106,10 @@ analyser: partial
 
 transpiler: partial
 
-- A Type value converts to its canonical diagnostic spelling, including fixed collection sizes, generic arguments and nullable suffixes (TYPE-18).
-- Enum arguments display their declared enum name, independently of their qualified identity key. Left: generic-type diagnostics retain source-form duration/float arguments while Type values normalize them (#909).
+- A Type value converts to its canonical diagnostic spelling, including fixed collection sizes, generic arguments and nullable suffixes (TYPE-18). Generic-type diagnostics share that one spelling: a constant argument is written by its canonical value, `W<300000000us>` for `W<5m>` and `Scaled<1.0>` for `Scaled<1>` of a `const k: f64`, with the source text where no value is known (#909).
+- Enum arguments display their declared enum name, independently of their qualified identity key.
 - Value defaults are written in Core's scalar forms. Ordinary Core HGL candidates assemble growing lists, fixed lists, sets, dictionaries and tuples in traversal order, select each member's conversion, quote and escape strings and render absent members as `null`. Tuple text preserves the singleton comma (EXPR-8).
+- Left: the empty tuple's text, `()`: Core declares no zero-member candidate yet (hgl_core#235).
 - Collection delta text is assembled by Core HGL bodies using the concrete Type-query constructor prefix (TYPE-16/18), omitting empty/null properties and preserving non-null sizes, iteration order, quoted strings and selected nested/member conversions. Ordinary HGL calls and loops lower these bodies.
 - Left: struct text candidates (#751).
 

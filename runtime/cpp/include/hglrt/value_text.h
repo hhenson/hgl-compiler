@@ -28,6 +28,8 @@ std::string scalar_text(datetime value);
 std::string scalar_text(duration value);
 std::string scalar_text(const civil_datetime& value);
 std::string scalar_text(const zoned_datetime& value);
+std::string scalar_text(const timezone& value);
+std::string scalar_text(const zoned_time& value);
 std::string scalar_text(const tenor& value);
 } // namespace detail
 
@@ -38,6 +40,10 @@ std::string scalar_text(const tenor& value);
 template <class T>
 std::string text_of(const T& value) {
     if constexpr (hglrt::detail::is_optional<T>::value) {
+        return value.has_value() ? text_of(*value) : std::string{"null"};
+    } else if constexpr (hglrt::detail::is_recursive<T>::value) {
+        // TYPE-6: a recursive nullable writes as the optional it stands
+        // for: the payload's text, or `null`.
         return value.has_value() ? text_of(*value) : std::string{"null"};
     } else if constexpr (hglrt::detail::is_tuple<T>::value) {
         std::string parts;

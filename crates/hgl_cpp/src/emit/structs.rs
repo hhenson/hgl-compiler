@@ -20,6 +20,7 @@
 //! | `out.bid = value` in a `when` (TIME-7: "admitted piecewise mutation") | the publication of the field's child, as its form publishes |
 //! | `delta_value(quote)` (END-3, TYPE-16) | `::hglrt::fn_delta_value(quote)`: each field that published in the cycle, with its delta |
 //! | `update(quote).bid` in a graph (EXPR-7) | `::hglrt::field_port<0>(port)`, the child's own connection |
+//! | `quote.bid = price` in a graph, `quote` a `var` connection (EXPR-15) | `quote = ::hglrt::replaced_field<0>(quote, price);`, a new structural port (`control` writes the statement) |
 //! | `whole(quote).bid` of an atomic struct in a graph | `::hglrt::atomic_field<0, S>(wiring_, port)`, a node that publishes the field at each whole publication |
 //! | A cell of a trace of one (TST-5) | a `hglrt::testing::Cell<T>`: its delta, or its whole value (`Whole<T>`); a trace of an atomic struct one of `hglrt::atomic_trace<S>`, whose cell, the whole struct, is its delta |
 //! | A list field, `counts: list<i64>`, a list position (TYPE-9) | the list's own form, the `lists` family's `TSL`, asked of the dispatch point; the struct's nominal bundle holds the field as the value hgraph holds that `TSL` as, `::hglrt::list_value<::hgraph::Int>`; read and published through the list's own form (endpoints.h, `whole` and `publisher`) |
@@ -179,7 +180,7 @@ fn bundle_field(
 }
 
 /// True where `ty` is an enum with a member.
-fn enumeration(program: &Program, ty: &Type) -> bool {
+pub(super) fn enumeration(program: &Program, ty: &Type) -> bool {
     let Type::Named {
         module,
         declaration,
@@ -244,9 +245,9 @@ fn form(emitter: &mut Emitter, ty: &Type) -> Option<Form> {
             bundled(program, ty)?;
             Some(Form::Struct(emitter.named_type(ty)?))
         }
-        Type::Tuple(positions) if !positions.is_empty() => {
-            Some(Form::Tuple(emitter.named_type(ty)?))
-        }
+        // EXPR-8: `tuple<>` takes the same form: `std::tuple<>`, hgraph's
+        // `UnNamedTSB` of no fields.
+        Type::Tuple(_) => Some(Form::Tuple(emitter.named_type(ty)?)),
         Type::Atomic(payload) => {
             bundled(program, payload)?;
             Some(Form::Atomic(emitter.named_type(payload)?))
@@ -688,6 +689,42 @@ fn child_operation(
 }
 
 impl Emitter<'_> {
+    /// The connection the root of `place` becomes where `part`, a port of
+    /// the place's own form, is assigned to it in a graph (EXPR-15:
+    /// "`point.x = price` rebinds `point` to a new connection, which is
+    /// `point` with its `x` from `price`"). Each field of a struct, or
+    /// constant position of a tuple, on the way down is replaced in a new
+    /// structural port (`::hglrt::replaced_field`), the innermost first; the
+    /// root's other children are its own. `None` where the place is no
+    /// such chain: a part of an atomic struct, or a list's element.
+    pub(super) fn rebound_place(
+        &mut self,
+        scope: &mut Scope,
+        place: &Expr,
+        part: String,
+    ) -> Option<String> {
+        let (base, index) = match &place.kind {
+            ExprKind::Local(_) => return Some(part),
+            ExprKind::Field { base, member } => (base, *member),
+            ExprKind::Index { base, index } if matches!(base.ty, Type::Tuple(_)) => {
+                let ExprKind::Literal(Value::Int(position)) = index.kind else {
+                    return None;
+                };
+                (base, usize::try_from(position).ok()?)
+            }
+            _ => return None,
+        };
+        if !matches!(form(self, &base.ty)?, Form::Struct(_) | Form::Tuple(_)) {
+            return None;
+        }
+        let whole = self.wiring_form(scope, base);
+        let replaced = format!(
+            "::{}::replaced_field<{index}>({whole}, {part})",
+            runtime::NAMESPACE
+        );
+        self.rebound_place(scope, base, replaced)
+    }
+
     /// What the struct `index` of the module tells hgraph and the library
     /// beside its definition (`composites`), where hgraph holds it as a
     /// nominal bundle: `hgraph::native_bundle` of it, its nominal schema
@@ -790,6 +827,54 @@ impl Emitter<'_> {
              {INDENT}using schema = {schema};\n\
              {INDENT}static constexpr auto members = ::{ns}::fields<{qualified}>::members;\n}};\n"
         );
+        text.push_str(&self.type_named_traits(
+            index,
+            qualified,
+            Some(delta),
+            specialized,
+            parameters,
+        ));
+        text
+    }
+
+    /// `hglrt::type_named` of the struct `index`, and of its delta where
+    /// `delta` names it (values.h): its name, its fields' names and
+    /// whether it is a delta, by which the library writes a value of it
+    /// (`text_of`). A struct that holds itself (TYPE-6) has no delta, so
+    /// no delta entry.
+    pub(super) fn type_named_traits(
+        &self,
+        index: usize,
+        qualified: &str,
+        delta: Option<&str>,
+        specialized: &str,
+        parameters: &[String],
+    ) -> String {
+        let program = self.program;
+        let declared = &program.modules[self.module];
+        let Some(Detail::Struct(read)) = declared.details.get(index) else {
+            return String::new();
+        };
+        if inherited(program, self.module, index)
+            || read.members.is_empty()
+            || read.generics.iter().any(|parameter| {
+                !matches!(
+                    parameter.kind,
+                    GenericKind::Plain | GenericKind::Type | GenericKind::Value(_)
+                )
+            })
+        {
+            return String::new();
+        }
+        let declaration = &declared.declarations[index];
+        let hgl_name =
+            declared.qualified_declaration_name(&declaration.name, declaration.test_owner);
+        let generic = !parameters.is_empty();
+        let has_value_generics = read
+            .generics
+            .iter()
+            .any(|parameter| matches!(parameter.kind, GenericKind::Value(_)));
+        let ns = runtime::NAMESPACE;
         let field_names: Vec<String> = read
             .members
             .iter()
@@ -810,7 +895,12 @@ impl Emitter<'_> {
         } else {
             parameters.to_vec()
         };
-        for (of, is_delta) in [(qualified, false), (delta, true)] {
+        let entries: Vec<(&str, bool)> = [(qualified, false)]
+            .into_iter()
+            .chain(delta.map(|delta| (delta, true)))
+            .collect();
+        let mut text = String::new();
+        for (of, is_delta) in entries {
             let name = if generic {
                 let applied = format!(
                     "::{ns}::applied_struct_name<{}>({})",

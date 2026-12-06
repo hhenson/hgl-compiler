@@ -432,8 +432,8 @@ impl Emitter<'_> {
     }
 
     /// The C++ place a field of the struct `base` is (EXPR-3), `base`
-    /// being its place written: `point.x`. A field of an abstract struct
-    /// is not written yet as a place.
+    /// being its place written: `point.x`, and `shape.id_place_()` for a
+    /// field of an abstract struct.
     pub(in crate::emit) fn field_place(
         &self,
         base_type: &Type,
@@ -449,11 +449,14 @@ impl Emitter<'_> {
         else {
             return None;
         };
-        if inherited(self.program, *module, *declaration) {
-            return None;
-        }
         let field = hgl_lower::types::field_of(self.program, base_type, member)?;
-        Some(format!("{base}.{}", identifier(&field.name)))
+        let name = identifier(&field.name);
+        // A field of an abstract struct is a place through the function
+        // its class gives it (`layouts::abstract_class`).
+        if inherited(self.program, *module, *declaration) {
+            return Some(format!("{base}.{name}_place_()"));
+        }
+        Some(format!("{base}.{name}"))
     }
 
     /// `convert<list<B>>(values)` (core's OPS-6): a list of structs taken
@@ -483,8 +486,9 @@ impl Emitter<'_> {
     /// the indices held (FN-15, EXPR-2): a call with an argument that runs
     /// statements takes the place where it is called, the list it names
     /// as it is then, and each index as it was when its argument was
-    /// evaluated. `None` for a place not written yet this way, a
-    /// dictionary's entry among them.
+    /// evaluated, and each key of a dictionary's entry alike: the entry
+    /// must be there at the call (FN-15). `None` for a place not written
+    /// yet this way.
     pub(in crate::emit) fn held_place(
         &mut self,
         scope: &mut Scope,
@@ -521,6 +525,20 @@ impl Emitter<'_> {
                     Some((
                         steps,
                         format!("::{}::item({written}, {held})", runtime::NAMESPACE),
+                    ))
+                }
+                Type::Dict { .. } => {
+                    let (mut steps, written) = self.held_place(scope, base)?;
+                    if reads_an_element(base) {
+                        steps.push_str(&format!("static_cast<void>({written}); "));
+                    }
+                    let key = self.expression(scope, index);
+                    let key_type = self.named_type(&index.ty)?;
+                    let held = names::temporary("key", self.temporary());
+                    steps.push_str(&format!("const {key_type} {held} = {key}; "));
+                    Some((
+                        steps,
+                        format!("::{}::entry_at({written}, {held})", runtime::NAMESPACE),
                     ))
                 }
                 _ => None,

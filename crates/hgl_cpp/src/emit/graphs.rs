@@ -15,14 +15,15 @@
 //! | A native temporal candidate (NATIVE-7) | the provider's `wire_<candidate>` function, with the wiring and its inputs |
 //! | A lifted call, `value + 1` (FN-6); `capture` (ERR-7) | the lifting family's (`lifting`) |
 //! | An ordinary value where a connection is expected (FN-3) | its temporal form's constant, `::hglrt::constant<T>(wiring_, value)` |
-//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16) |
+//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct is reported, hgraph widening a `TS` only |
 //!
 //! Not written yet, and reported: `if`, `switch` and `for` over
 //! connections (CTRL-7) and a `var` connection. `inject global_state`
 //! in a graph (FN-9) is the `apps` family's.
 
 use hgl_analyser::hir::{Argument, Body, Callee, Expr, ExprKind, Stmt, Value, ValueCategory};
-use hgl_analyser::{DeclarationKind, Detail, LocalKind, Role as Phase, Signature, Type};
+use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
+use hgl_diagnostics::Location;
 use hgl_lower::calls::{
     LeftOut, keyed_map_call, left_out, ordered_list_reduction, runtime_arguments,
 };
@@ -178,6 +179,9 @@ impl Emitter<'_> {
     /// and tracking; no conversion node is needed").
     pub(super) fn connection(&mut self, scope: &mut Scope, value: &Expr, ty: &Type) -> String {
         if let Some(inner) = widened_from(&value.ty, ty) {
+            if self.struct_widening(inner, ty, value.at) {
+                return "0".to_string();
+            }
             let port = self.connection(scope, value, inner);
             let Some(schema) = self.temporal_schema(ty, value.at) else {
                 return "0".to_string();
@@ -191,6 +195,27 @@ impl Emitter<'_> {
         }
         let written = self.expression(scope, value);
         self.temporal_constant(ty, &written, value.at)
+    }
+
+    /// True, with the report, where the widening of a connection of `inner` to
+    /// `expected`, `inner?`, is of a struct: hgraph's read-only widening
+    /// (`Port::as`) admits a `TS` source, and a struct's port is a bundle,
+    /// which it does not widen to `TS<Optional<S>>` (TYPE-14).
+    pub(super) fn struct_widening(&mut self, inner: &Type, expected: &Type, at: Location) -> bool {
+        let is_struct = matches!(
+            inner,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        );
+        if is_struct {
+            self.unsupported(
+                at,
+                &format!("a connection of `{inner}` where `{expected}` is expected"),
+            );
+        }
+        is_struct
     }
 
     /// The call `value` of a temporal function, wired: its wiring
@@ -383,7 +408,7 @@ impl Emitter<'_> {
 
     /// The wiring function supplied for a native temporal candidate of core.
     /// SET-1 wires the provider's dictionary membership projection this way.
-    fn native_wiring_name(&self, module: usize, index: usize) -> Option<String> {
+    pub(super) fn native_wiring_name(&self, module: usize, index: usize) -> Option<String> {
         let owner = &self.program.modules[module];
         let declaration = &owner.declarations[index];
         if Some(module) != self.program.core()

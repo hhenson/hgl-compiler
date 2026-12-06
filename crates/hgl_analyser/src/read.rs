@@ -31,14 +31,14 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::{FileId, Span};
 
 use crate::constant::Constants;
-use crate::program::{Binding, DependentPack, Module, OperatorRef, Program};
+use crate::program::{Binding, DeclarationKind, DependentPack, Module, OperatorRef, Program};
 use crate::syntax::{test_statements, tokens};
 use crate::types::{
     CallArguments, DeltaInput, Detail, Field, GenericParameter, InstantiationCheck, KeyTypeInput,
     Type, WrittenType,
 };
 
-use self::declarations::{Evidence, Kinds, declaration_kinds};
+use self::declarations::{Evidence, Form, Kinds, declaration_kinds, generic_forms};
 
 mod applications;
 mod declarations;
@@ -387,6 +387,33 @@ pub(crate) fn default_of(node: &SyntaxNode) -> Option<SyntaxNode> {
     node.children_with_tokens()
         .skip_while(|element| element.kind() != SyntaxKind::Eq)
         .find_map(|element| element.into_node())
+}
+
+/// GEN-2: generic parameter defaults applied when a bare struct `NamedType`
+/// omits `<...>`, if every generic parameter is a value parameter with a
+/// default.
+pub(crate) fn bare_struct_generic_defaults(
+    program: &Program,
+    module: usize,
+    declaration: usize,
+) -> Option<(FileId, Vec<SyntaxNode>)> {
+    let unit = program.modules.get(module)?;
+    let declared = unit.declarations.get(declaration)?;
+    if declared.kind != DeclarationKind::Struct {
+        return None;
+    }
+    let forms = generic_forms(&declared.syntax);
+    if forms.is_empty() {
+        return None;
+    }
+    let defaults = forms
+        .into_iter()
+        .map(|(parameter, _, form)| match form {
+            Form::Value => default_of(&parameter),
+            Form::Plain | Form::Pack(..) => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((unit.files[declared.file].file, defaults))
 }
 
 /// The member that writes the initializer, identified by its first token.

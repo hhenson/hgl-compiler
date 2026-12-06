@@ -14,7 +14,7 @@ transpiler: partial
 
 - A temporal `if` or `switch` wires only the selected child to run. It starts a new
   child on selection changes and leaves outside producers running.
-- A window result starts with the newly selected child's samples (hgraph 0.9.33).
+- A window result starts with the newly selected child's samples (hgraph 0.9.34).
 - Left: The proposed mapping-child lifetime is tracked in #370. A selected child's
   store read that determines wiring is reported (#541). An ordinary computation that
   may fail while building the selected child is also reported (#896, FN-9, ERR-5).
@@ -55,19 +55,20 @@ analyser: partial
 - A label is a compile-time constant of the selector's type (`switch.label_constant`, CTRL-12 and UNIT-13), read by the one reader (`constant`) and compared as the selector's `==` compares them (`ConstantValue::equals`): a literal however written, an enum member however written, a constant followed to its value, and a constant expression of those
 - A repeated value is rejected (`switch.duplicate_label`), `case 1:` beside `case 0x1:` among them, and an enum's coverage by such labels stands for a `default`
 - A generic graph reads an implied enum label when its selector settles and checks repeats against that enum's resolved labels (TYPE-7, GEN-7).
+- An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the repeated label (`switch.duplicate_label`)
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
-- Left: A label supplied by a generic value parameter can escape duplicate
-  checking when its instance is made (#982). Labels using module constants
-  computed by calls still depend on constant evaluation (#240).
+- Left: Labels using module constants computed by calls still depend on
+  constant evaluation (#240).
 
 transpiler: partial
 
 - Value and temporal switches select by typed label value, with no fallthrough. An
   unmatched selector takes `default` if there is one, or fails with `switch.unmatched`
   in value code, hooks and both forms of composition.
-- Left: Reading a case binding after an ordinary or wiring-time switch is reported
-  (#984, UNIT-12). The target reports equal labels in a graph instance, while a value
-  instance can select the first equal label (#982).
+- A case binding read after an ordinary or wiring-time switch is declared around
+  the `switch` and given its value where the continuing case binds it (UNIT-12);
+  one of a case of a `switch` nested in a case is declared by the outer `switch`
+  and assigned by the inner one.
 
 ## CTRL-7
 

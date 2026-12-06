@@ -17,6 +17,7 @@
 //! | A `return` in a branch (CTRL-5, CTRL-14) | each branch is its statements and then the statements after the `if` or the `switch`, where it reaches them, and the graph returns what `switch_` gives |
 //! | A `switch` with no `default` (CTRL-6: "An unmatched selector uses default or fails") | a default branch given the selector, which fails as it starts (`::hglrt::unmatched`) |
 //! | `var x = c`, `x = d`, with `c`, `d` connections (CTRL-14) | `::hgraph::Port<S> x = c;`, `x = d;` |
+//! | `x.bid = d`, a field of a struct or a constant position of a tuple of a `var` that holds a connection, at any depth (EXPR-15) | `x = ::hglrt::replaced_field<0>(x, d);`: a new structural port of `x`'s other children and `d`, so that a `let` that took `x` before keeps what it took |
 //! | `for name, price in prices`, `for item in items` over a connection of `dict<K, V>` or `list<T>` (CTRL-7, CTRL-15) | a struct `each_00_` in the graph's struct, its child graph `child_`, given the key where the body reads it, the member and what it takes, and its `wire_`, which wires it with hgraph's `compiled::map_sink_`: a child for each key or position |
 //! | `for item in items` over a connection of `list<T, N>` (CTRL-15) | the body written `N` times, each in a block where `item` is the list's child at that position |
 //!
@@ -58,7 +59,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::calls::{LeftOut, left_out};
 use hgl_lower::graphs::{
     alternative_statements, always_returns, assigned_outside, continued, key_read_as_value,
-    label_value, may_return, named_in, nested_return, taken,
+    may_return, named_in, nested_return, taken,
 };
 use hgl_lower::types::fixed_list_size;
 
@@ -263,17 +264,33 @@ impl Family for Control {
                 }
                 true
             }
-            Stmt::Assign {
-                local, value, at, ..
-            } if emitter.role(*local) == Role::Connection => {
+            // A real assignment to a `let` rejects (EXPR-3): one that
+            // reaches here is the binding of a case of a `switch` over
+            // an ordinary value, hoisted by UNIT-12 and given its value
+            // here (`statements::hoisted_body`).
+            Stmt::Assign { local, value, .. } if emitter.role(*local) == Role::Connection => {
                 let declared = &scope.body.locals[*local];
-                if declared.kind != LocalKind::Var {
-                    emitter.unsupported(*at, "this assignment to a connection");
-                    return true;
-                }
                 let (ty, name) = (declared.ty.clone(), identifier(&declared.name));
                 let port = emitter.connection(scope, value, &ty);
                 text.push_str(&format!("{indent}{name} = {port};\n"));
+                true
+            }
+            // EXPR-15: "In a graph, an assignment into a place of a `var`
+            // is copy on write ... `point.x = price` rebinds `point` to a
+            // new connection". The `var` is given that new port; a `let`
+            // that took it before keeps the one it took.
+            Stmt::AssignPlace {
+                place, value, at, ..
+            } if connection_root(emitter, place).is_some() => {
+                let Some(local) = connection_root(emitter, place) else {
+                    return false;
+                };
+                let name = identifier(&scope.body.locals[local].name);
+                let part = emitter.connection(scope, value, &place.ty);
+                match emitter.rebound_place(scope, place, part) {
+                    Some(port) => text.push_str(&format!("{indent}{name} = {port};\n")),
+                    None => emitter.unsupported(*at, "an assignment to this part of a connection"),
+                }
                 true
             }
             _ => false,
@@ -299,6 +316,15 @@ impl Family for Control {
             return Some(emitter.composed_if(scope, value, condition, then, otherwise.as_deref()));
         }
         Some(emitter.valued_if(scope, value, condition, then, otherwise.as_deref()))
+    }
+}
+
+/// The `var` connection a place of a graph is inside, where its root is
+/// one (EXPR-15).
+fn connection_root(emitter: &Emitter, place: &Expr) -> Option<usize> {
+    match place.place_root().kind {
+        ExprKind::Local(local) if emitter.role(local) == Role::Connection => Some(local),
+        _ => None,
     }
 }
 
@@ -448,9 +474,6 @@ impl Emitter<'_> {
                 default,
                 at,
             } if selector.is_connection() => {
-                if self.labels_repeat(cases) {
-                    return Branched::Ended;
-                }
                 let mut branches = Vec::new();
                 for case in cases {
                     let label = self.expression(scope, &case.label);
@@ -1035,30 +1058,6 @@ impl Emitter<'_> {
         configured.sort_unstable();
         configured.dedup();
         configured
-    }
-
-    /// Reports a `switch` two of whose labels have one value, and says
-    /// whether it did. CTRL-6: "Duplicate values reject". The analyser
-    /// rejects those it can tell apart, and gives each case the value it
-    /// resolved its label to; a label it could not resolve, a generic
-    /// value parameter, has in an instance the value the call gives it
-    /// (GEN-13), and two such may be equal.
-    fn labels_repeat(&mut self, cases: &[Case]) -> bool {
-        let mut seen = Vec::new();
-        for case in cases {
-            let Some(value) = label_value(case) else {
-                continue;
-            };
-            if seen.contains(&value) {
-                self.unsupported(
-                    case.label.at,
-                    "a `switch` two of whose labels have one value in an instance",
-                );
-                return true;
-            }
-            seen.push(value);
-        }
-        false
     }
 
     /// Reports a `return` under a branch selected at runtime inside a

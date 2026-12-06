@@ -4,50 +4,8 @@
 
 mod common;
 
-use common::{Checked, body, module};
-use hgl_analyser::Detail;
+use common::{Checked, body, module, selected};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, Node, walk_statement_nodes};
-
-/// Each candidate the body of `function` selects, in order, as its name
-/// and parameter types; `lifted` before one a lifted call selects.
-fn selected(checked: &Checked, function: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    walk_statement_nodes(&body(checked, function).statements, &mut |node| {
-        let Node::Expression(Expr {
-            kind:
-                ExprKind::Call {
-                    callee:
-                        Callee::Candidate {
-                            module,
-                            declaration,
-                            ..
-                        },
-                    lifted,
-                    ..
-                },
-            ..
-        }) = node
-        else {
-            return;
-        };
-        let unit = &checked.program.modules[*module];
-        let Detail::Callable(signature) = &unit.details[*declaration] else {
-            return;
-        };
-        let parameters: Vec<String> = signature
-            .parameters
-            .iter()
-            .map(|parameter| parameter.ty.to_string())
-            .collect();
-        found.push(format!(
-            "{}{}({})",
-            if *lifted { "lifted " } else { "" },
-            unit.declarations[*declaration].name,
-            parameters.join(", ")
-        ));
-    });
-    found
-}
 
 /// The resolved generic arguments of each call of `candidate` in `function`.
 fn resolved_generics(checked: &Checked, function: &str, candidate: &str) -> Vec<String> {
@@ -319,9 +277,12 @@ const fn shown_nullable(a: list<i64?, 3>) -> str => convert<str>(a)",
         selected(&checked, "joined")
     );
     assert_eq!(selected(&checked, "shown"), ["convert(list<T, N>)"]);
+    // Core #224 removed the nullable-list convert candidates: a nullable
+    // part is written through collection_text_member, so the sized list
+    // candidate binds its T to i64? here.
     assert_eq!(
         selected(&checked, "shown_nullable"),
-        ["convert(list<T?, N>)"]
+        ["convert(list<T, N>)"]
     );
 }
 

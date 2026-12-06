@@ -910,7 +910,10 @@ fn concrete_const_inputs_reach_a_forwarding_body() {
 /// FMT-5: use the nullable payload's text conversion where present.
 /// Other values, fields and collection members still need a conversion
 /// to `str`; `NoText` is the test's own type with no text (#1136), so the
-/// rejection does not rest on Core's `convert` candidates.
+/// rejection does not rest on Core's `convert` candidates. Each
+/// rejection's test meets the nullable converter's requirement of the
+/// payload, `convert(T?)` requiring `convert(T)`, back to itself: the
+/// candidate is left out, and the report names the cycle (GEN-16).
 #[test]
 fn formatting_checks_conversions_of_values_and_nullable_payloads() {
     let checked = with_core(concat!(
@@ -924,10 +927,20 @@ fn formatting_checks_conversions_of_values_and_nullable_payloads() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:4:42 operator/operator.no_candidate FMT-5",
-            "m.hgl:5:54 operator/operator.no_candidate FMT-5",
-            "m.hgl:6:60 operator/operator.no_candidate FMT-5",
+            "m.hgl:4:42 operator/operator.no_candidate FMT-5, GEN-16",
+            "m.hgl:5:54 operator/operator.no_candidate FMT-5, GEN-16",
+            "m.hgl:6:60 operator/operator.no_candidate FMT-5, GEN-16",
         ],
+        "{}",
+        checked.report,
+    );
+    // GEN-16: the note names the candidate the test left out and the
+    // requirement that came back to it.
+    assert!(
+        checked.report.contains(
+            "requirement cycle: `convert<T>(value: T?) -> str` requires `convert(NoText)`, the \
+             candidate being tested; it is left out"
+        ),
         "{}",
         checked.report,
     );
@@ -997,7 +1010,9 @@ fn formatting_checks_late_module_patterns_in_their_original_context() {
             "{}",
             ", NoText(v: 1)",
             "operator/operator.no_candidate",
-            "FMT-5",
+            // GEN-16: the conversion's test repeats the nullable
+            // converter's own requirement and leaves it out.
+            "FMT-5, GEN-16",
         ),
         ("{engine_time}", "", "type/format.argument", "FMT-9"),
     ] {

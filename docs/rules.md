@@ -139,6 +139,7 @@ in `crates/hgl_cpp/ci/unsupported_cases.toml` ([architecture](architecture.md#cp
 | A `var` of a connection; an `if` over an ordinary value that gives a connection | CTRL-1, CTRL-13, CTRL-14 |
 | `for` over a connection of a dictionary or a list, a child graph of hgraph's `map_` for each member; over a fixed list, the body for each position | CTRL-7, CTRL-15 |
 | A temporal struct, tuple and atomic struct: a field and a position a child of its own, read, given to an endpoint operation and written in a `when` (`out.bid = value`), and its connection in a graph; a whole read, `all_valid` one level deep with an optional child aside, a publication whole and by a delta, `delta_value`, trace cells | TYPE-9, TYPE-15, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-5 |
+| A field of a struct or a constant position of a tuple of a `var` connection assigned in a graph: the `var` rebound to a structural port of its other children and the assigned one, an earlier `let` keeping what it took | EXPR-15, CTRL-14 |
 | A temporal nullable scalar or enum: a published null, its delta, a test against null of an input, a trace cell | TYPE-14, TYPE-15, END-1, END-3, END-6, ERR-12 |
 | A temporal set and dictionary: published whole and as a delta, read whole, `delta_value`, `all_valid` of a dictionary, an entry of a dictionary read in a hook and given to an endpoint operation, a guarded nested dictionary entry read through its selected child, `invalidate(out)`, their trace cells whole and as deltas, and a dictionary's value that is a nullable of a scalar or an enum as its own form | TYPE-9, TYPE-14, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, END-3, END-4, TST-5, TST-9 |
 
@@ -159,7 +160,6 @@ unsupported case blocks only the pieces that depend on it.
 | GEN-3, GEN-6, GEN-10, GEN-18 | Read `any`, law predicates and bare Boolean constraints. [#367](https://github.com/hhenson/hgl-compiler/issues/367) |
 | LEX-29, EXPR-16, EXPR-17, FN-19, CTRL-16 | Ranges, loops that make lists and packs, and constant branches in unrolled passes. [#368](https://github.com/hhenson/hgl-compiler/issues/368) |
 | MAP-1 to MAP-10, RED-1 to RED-7, SET-2 | Core mapping, reduction and key sets. [#367](https://github.com/hhenson/hgl-compiler/issues/367), [#369](https://github.com/hhenson/hgl-compiler/issues/369), [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
-| EXPR-8 | Support the ordinary empty tuple expression and type. [#992](https://github.com/hhenson/hgl-compiler/issues/992) |
 | EXPR-9 | Check dictionary keys and set members whose equality becomes known only when a generic body is specialized (GEN-7). |
 | END-5 | Enforce the rule for changing input activity during stop. |
 | CTRL-3, CTRL-13 | Verify and preserve validity when a branch with no publication is selected. |
@@ -195,7 +195,7 @@ the runtime case counts.
 | `get`, `has`, `put` of the global store, in a node and where a graph is built, of every ordinary value: a struct, a tuple, a set, a dictionary and a delta among them | CAP-6, FN-9 | `capabilities.h` | `capabilities_tests.cpp`, `store_tests.cpp` |
 | `RunConfig`, what `inject run_config` binds, and its three properties | CAP-7, RUN-6 | `capabilities.h` | `capabilities_tests.cpp` |
 | A value wired as a constant connection | FN-3 | `sources.h` | `sources_tests.cpp` |
-| A capture, hgraph's `try_except_` of the graph of a captured call with canonical errors: its value, and its error ticked with each failure and where it failed; a failure of `start` escaping it; a `result` published whole | ERR-2, ERR-4, ERR-7, ERR-8 | `capture.h` | `capture_tests.cpp` |
+| A capture, hgraph's `try_except_` of the graph of a captured call with canonical errors: its value, and its error ticked with each failure and where it failed; a failure of `start` escaping it; a child's key-set output published by a node of its own; a `result` published whole | ERR-2, ERR-4, ERR-7, ERR-8, SET-1 | `capture.h`, `key_sets.h` | `capture_tests.cpp` |
 | What a `ref` parameter designates: the reference its `REF` input holds, present from the start where it is given a connection, or none, which an ordinary reader of the result it is published to observes; a position of a fixed list designated, the index checked, `value.index_out_of_range` outside it; a dictionary's entry selected by key, what its reader observes as the key and the membership change | FN-16, TIME-10, END-10, EXPR-3, EXPR-7 | `references.h` | `references_tests.cpp` |
 | The branch of no `else`, a connection that never ticks; the branch of no `default`, which fails with the selector's value | CTRL-3, CTRL-6, CTRL-13 | `control.h` | `control_tests.cpp` |
 | A nullable scalar's temporal form: its payload read checked, a published null; a nullable value held by hgraph as an atomic; `==` and `!=` of two connections of one nullable type compared whole | TYPE-14, TYPE-15, TIME-1, TIME-7, OPS-2 | `nullables.h` | `structs_tests.cpp` |

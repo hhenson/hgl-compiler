@@ -351,6 +351,14 @@ impl Emitter<'_> {
                         return "0".to_string();
                     };
                     let mut read = self.read_type(&ty);
+                    // TYPE-9: "`atomic<V>` stops expansion at a complete
+                    // ordinary V": the helper is given the payload read
+                    // whole, once per publication (FN-12). The local keeps
+                    // the atomic input's type, so the read the body makes
+                    // of it is the payload's (`structs`).
+                    if let Type::Atomic(payload) = &read {
+                        read = (**payload).clone();
+                    }
                     // FN-11: "A struct, a tuple, a fixed list or a window
                     // is supplied only where it is `all_valid` as well".
                     let whole = read_whole_all_valid(program, &ty)
@@ -786,11 +794,19 @@ impl Emitter<'_> {
         };
         let signature = concrete.map_or(declared, |instance| &instance.signature);
         let lifted = call.is_lifted();
-        let temporal = matches!(
-            program.modules[module].declarations[declaration].kind,
+        // ERR-7: the arguments are "read, checked, and selected as that
+        // call's are": a temporal function or candidate, wired as the call
+        // without `capture` is. A native candidate is admitted only where
+        // the runtime provides its wiring (SET-1's `keys`), as a plain call
+        // of one is; any other native writes nothing to call.
+        let temporal = match program.modules[module].declarations[declaration].kind {
             DeclarationKind::Function(Phase::Temporal)
-                | DeclarationKind::Implementation(Phase::Temporal, _)
-        );
+            | DeclarationKind::Implementation(Phase::Temporal, _) => true,
+            DeclarationKind::NativeCandidate(Phase::Temporal, _) => {
+                self.native_wiring_name(module, declaration).is_some()
+            }
+            _ => false,
+        };
         if !lifted && !temporal {
             return self.missing(value.at, "a `capture` of a call of this");
         }

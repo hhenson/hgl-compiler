@@ -76,6 +76,11 @@ pub(super) fn struct_delta_type(
     queries: Option<&[ConstantValue]>,
 ) -> Option<String> {
     let declared = &program.modules[module].declarations[declaration];
+    // TYPE-6: a struct that holds itself has no delta of its own
+    // (`struct_declaration`), so one is not written.
+    if holds_itself(program, (module, declaration)) {
+        return None;
+    }
     if program
         .holds_type_value(&Type::Named {
             name: declared.name.clone(),
@@ -150,7 +155,7 @@ fn template_arguments(
 }
 
 /// True where the C++ template of a generic struct, applied to the C++
-/// types of `arguments`, is the struct HGL's application is. Two cases
+/// types of `arguments`, is the struct HGL's application is. Three cases
 /// are not, and such an application is not written yet:
 ///
 /// * An argument that holds an atomic, `atomic<list<i64>>`, which is
@@ -164,6 +169,9 @@ fn template_arguments(
 ///   nullable), and for `atomic<W?>` its delta's property is the optional
 ///   `delta<atomic<W?>>?` (TYPE-16), where the template's would be an
 ///   optional of an optional.
+/// * A field written `T?` whose `T` is given a struct that holds itself
+///   (TYPE-6): the application's field is `hglrt::recursive<S>`, where
+///   the template's is an optional of it.
 ///
 /// A field that names another generic struct is checked as that struct's
 /// application, its arguments given ours: `seen` holds the applications
@@ -270,6 +278,34 @@ fn template_keeps(
     });
     if flattened {
         return false;
+    }
+    // A nullable whose payload is a parameter is written
+    // `std::optional<T>` by the template; where the argument is a struct
+    // that holds itself, the application's field is `hglrt::recursive<S>`
+    // (`types::indirect_payload`), which the template is not (TYPE-6).
+    // Such an application is not written yet.
+    for ty in members.iter().map(|member| &member.ty).chain(&read.parents) {
+        let mut indirect = false;
+        walk_types(ty, &mut |part| {
+            if let Type::Nullable(payload) = part
+                && let Type::Parameter { at, .. } = &**payload
+                && let Some(GenericArgument::Type(Type::Named {
+                    module,
+                    declaration,
+                    kind: NamedKind::Struct,
+                    ..
+                })) = generics
+                    .iter()
+                    .position(|generic| generic.at == *at)
+                    .and_then(|position| arguments.get(position))
+                && holds_itself(program, (*module, *declaration))
+            {
+                indirect = true;
+            }
+        });
+        if indirect {
+            return false;
+        }
     }
     // Each generic struct a field names, applied to what our arguments
     // make of its own.
@@ -531,6 +567,30 @@ fn holds_itself(program: &Program, of: (usize, usize)) -> bool {
     false
 }
 
+/// True where the type `ty` of a field of `of` holds `of`: the field
+/// names the struct, at any depth (TYPE-6).
+fn holds_this(of: (usize, usize), ty: &Type) -> bool {
+    structs_in(ty).contains(&of)
+}
+
+/// True where the payload of a nullable is written indirectly
+/// (`hglrt::recursive`): a struct that holds itself, whose C++ type
+/// would otherwise need the struct complete where it is being defined
+/// (TYPE-6). A pure test of the payload's type, so that every place
+/// that names the nullable writes the same C++ type.
+pub(crate) fn indirect_payload(program: &Program, payload: &Type) -> bool {
+    let Type::Named {
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        ..
+    } = payload
+    else {
+        return false;
+    };
+    holds_itself(program, (*module, *declaration))
+}
+
 /// The structs `ty` names at any depth, each as its module and its
 /// declaration.
 fn structs_in(ty: &Type) -> Vec<(usize, usize)> {
@@ -696,9 +756,14 @@ impl Emitter<'_> {
             self.unsupported(at, "a struct");
             return;
         };
-        // TYPE-6: a struct that holds itself needs a value that holds it
-        // through what C++ cannot hold as it is.
-        if holds_itself(program, (self.module, index)) {
+        // TYPE-6: a struct may hold itself only through a nullable
+        // field, whose payload the target writes indirectly
+        // (`hglrt::recursive`), naming the struct without needing it
+        // complete. A field that holds it any other way is one the
+        // target does not write.
+        if read.members.iter().any(|member| {
+            holds_this((self.module, index), &member.ty) && !matches!(member.ty, Type::Nullable(_))
+        }) {
             self.unsupported(at, "a struct that holds itself");
             return;
         }
@@ -737,7 +802,12 @@ impl Emitter<'_> {
             );
             return;
         };
-        let has_delta = !stored.into_iter().any(|holds| holds);
+        // TYPE-6: a struct that holds itself has no delta of its own:
+        // its delta's field would hold the delta itself, which no C++
+        // type can (TYPE-16), and no temporal bundle (`structs`), which
+        // its uses report.
+        let self_holding = holds_itself(program, (self.module, index));
+        let has_delta = !self_holding && !stored.into_iter().any(|holds| holds);
         // Each member: its name, its C++ type, and its delta's property's.
         let mut members: Vec<(String, String, String)> = Vec::new();
         let mut holds = BTreeSet::new();
@@ -880,7 +950,10 @@ impl Emitter<'_> {
             traits.push_str(&hash_of(&delta));
         }
         // TYPE-9: what hgraph needs to hold it as a temporal value
-        // (`structs`).
+        // (`structs`). TYPE-6: a struct that holds itself has no bundle,
+        // but is still named (`type_named`), so that the library writes
+        // a value of it, and its nullable form is `recursive`
+        // (`nullable_of`, which `result_or_null` of ERR-15 goes through).
         if has_delta {
             traits.push_str(&self.bundle_traits(
                 index,
@@ -889,6 +962,18 @@ impl Emitter<'_> {
                 &specialized,
                 &parameters[..read.generics.len()],
                 &queries,
+            ));
+        } else if self_holding {
+            traits.push_str(&self.type_named_traits(
+                index,
+                &qualified,
+                None,
+                &specialized,
+                &parameters[..read.generics.len()],
+            ));
+            traits.push_str(&format!(
+                "{specialized}struct {ns}::nullable_of<{qualified}>\n{{\n{INDENT}using type = ::{ns}::recursive<{qualified}>;\n}};\n",
+                ns = runtime::NAMESPACE,
             ));
         }
         layout.traits = traits;
@@ -925,10 +1010,12 @@ where
 /// (TYPE-3): `of_`, what each struct it may hold is asked, its fields and
 /// itself as each parent; `as_<S>`, the struct `S` held; a constructor
 /// from each struct that inherits from it (`hglrt::inherits`); a function
-/// of each field's name; a conversion to each parent; and `==`, of one
-/// struct with the same generic arguments and each field equal (OPS-2).
-/// A value of it holds the struct it is given, which nothing changes: a
-/// copy shares it.
+/// of each field's name, and one of the name and `_place_` that is the
+/// field as a place (EXPR-3); a conversion to each parent; and `==`, of
+/// one struct with the same generic arguments and each field equal
+/// (OPS-2). A value of it holds the struct it is given, which a copy
+/// shares: a field assigned is of a copy of its own, taken where another
+/// shares it (`hglrt::owned`).
 fn abstract_class(
     template: &str,
     name: &str,
@@ -949,7 +1036,21 @@ fn abstract_class(
         read.push_str(&format!(
             "{INDENT}[[nodiscard]] const {ty}& {member}() const {{ return held_->{member}(); }}\n"
         ));
+        // The field as a place (EXPR-3, FN-15). Its name ends `_place_`,
+        // which no field's name and no name `hglrt` gives does.
+        asked.push_str(&format!(
+            "{INDENT}{INDENT}[[nodiscard]] virtual {ty}& {member}_place_() = 0;\n"
+        ));
+        answered.push_str(&format!(
+            "{INDENT}{INDENT}[[nodiscard]] {ty}& {member}_place_() override {{ return this->held_.{member}; }}\n"
+        ));
+        read.push_str(&format!(
+            "{INDENT}[[nodiscard]] {ty}& {member}_place_() {{ return ::{ns}::owned(held_).{member}_place_(); }}\n"
+        ));
     }
+    answered.push_str(&format!(
+        "{INDENT}{INDENT}[[nodiscard]] ::std::shared_ptr<::{ns}::held_value> copy_() const override {{ return ::std::make_shared<as_>(this->held_); }}\n"
+    ));
     for (position, parent) in parents.iter().enumerate() {
         asked.push_str(&format!(
             "{INDENT}{INDENT}[[nodiscard]] virtual {parent} as_{position}_() const = 0;\n"
@@ -968,7 +1069,7 @@ fn abstract_class(
          {INDENT}{INDENT}using ::{ns}::held_as<of_, S>::held_as;\n{answered}{INDENT}}};\n\n\
          {INDENT}{name}() = default;\n\
          {INDENT}template <class S>\n{INDENT}{INDENT}requires ::{ns}::inherits<S, {name}>\n\
-         {INDENT}{name}(S value) : held_{{::std::make_shared<const as_<S>>(::std::move(value))}}\n{INDENT}{{\n{INDENT}}}\n\n\
+         {INDENT}{name}(S value) : held_{{::std::make_shared<as_<S>>(::std::move(value))}}\n{INDENT}{{\n{INDENT}}}\n\n\
          {read}\
          {INDENT}friend bool operator==(const {name}& lhs, const {name}& rhs) {{ return lhs.held_->equal_(*rhs.held_); }}\n\n\
          {INDENT}::std::shared_ptr<const of_> held_;\n}};\n"

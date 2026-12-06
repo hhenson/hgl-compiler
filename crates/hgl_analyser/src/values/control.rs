@@ -2,7 +2,7 @@
 //! `while`, `for` and `switch`, and what is assigned on each path
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::expressions::{ExpressionFit, takes_its_type};
@@ -12,11 +12,12 @@ use super::{BOOL, Fact, Typer};
 use crate::constant::Fault;
 use crate::declared::agree;
 use crate::hir::{
-    self, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, IfInference, Local, LocalId, Stmt, ValueCategory,
+    self, Callee, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, IfInference, Local, LocalId, Stmt,
+    ValueCategory,
 };
 use crate::program::{LocalKind, Program};
 use crate::syntax::{child, has_token, is_arg_keys_call, tokens, ungrouped};
-use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
 /// CTRL-13: a graph's no-else `if` has its branch's type where it is a
@@ -1456,7 +1457,9 @@ impl<'a> Typer<'a> {
     /// can establish exhaustiveness". CTRL-11: a `var` is assigned
     /// "after a `switch` when every case that does not return assigns
     /// it and the cases leave no value out, with a `default` or by
-    /// covering an enum".
+    /// covering an enum". ERR-3: the case each side of the selector
+    /// selects carries the tag fact its side proves, and the fact
+    /// holds on the paths that survive a case that returns.
     pub(super) fn switch(&mut self, node: &SyntaxNode) -> Stmt {
         let at = self.at(node);
         let Some(selector) = node.children().find(|part| {
@@ -1477,11 +1480,17 @@ impl<'a> Typer<'a> {
             self.temporal = Some(self.locals.len());
         }
         let (of, members) = self.switch_type(&selector);
+        // ERR-3: where the selector is a direct guard, its two sides
+        // prove the tag; each case selects one of them (CTRL-6). A
+        // saved bool, a test of anything else, or a test of a
+        // connection proves nothing.
+        let (when_true, when_false) = self.null_tests(&selector);
         let before = self.assigned.clone();
         let before_returned = self.returned;
-        // What is assigned at the end of each case, and whether it has
-        // returned.
+        // What is assigned at the end of each case, whether it has
+        // returned, and what the selector proves in it (ERR-3).
         let mut ends: Vec<(Vec<bool>, bool)> = Vec::new();
+        let mut end_facts: Vec<(&[Fact], bool)> = Vec::new();
         let mut seen: Vec<(ConstantValue, Location)> = Vec::new();
         let mut cases = Vec::new();
         let mut default = None;
@@ -1553,22 +1562,46 @@ impl<'a> Typer<'a> {
                             None => seen.push((constant, label.at)),
                         }
                     }
-                    // ERR-12: what a null test proves in one case is
-                    // proved of no other, and of nothing after the
-                    // `switch`: another case may be the one selected.
+                    // ERR-3: the case the selector selects proves what
+                    // its side of the selector proves in it (CTRL-6).
+                    let case_facts: &[Fact] = match value {
+                        Some(Label::Bool(true)) => &when_true,
+                        Some(Label::Bool(false)) => &when_false,
+                        _ => &[],
+                    };
+                    // What a case's own body proves holds in no other
+                    // case and of itself after the `switch`; what the
+                    // selector proves in the case survives it on paths
+                    // that do not return (ERR-3).
                     let frame = self.present.len();
+                    self.present.extend_from_slice(case_facts);
                     let body = self.read_statements(inside);
                     self.present.truncate(frame);
                     ends.push((self.assigned.clone(), self.returned));
+                    end_facts.push((case_facts, false));
                     cases.push(hir::Case { label, value, body });
                 }
                 SyntaxKind::SwitchDefault => {
                     self.assigned = restored(&before, self.locals.len(), false);
                     self.returned = before_returned;
+                    // ERR-3: a `default` takes the selector values no
+                    // case names (CTRL-6): the one side the cases
+                    // leave, which proves that side's fact. Where they
+                    // leave both sides it proves none; where they
+                    // cover both it is unreachable and survives
+                    // nothing.
+                    let (true_taken, false_taken) = bool_sides(&seen);
+                    let default_facts: &[Fact] = match (true_taken, false_taken) {
+                        (false, true) => &when_true,
+                        (true, false) => &when_false,
+                        _ => &[],
+                    };
                     let frame = self.present.len();
+                    self.present.extend_from_slice(default_facts);
                     let body = self.read_statements(part.children());
                     self.present.truncate(frame);
                     ends.push((self.assigned.clone(), self.returned));
+                    end_facts.push((default_facts, true_taken && false_taken));
                     default = Some(body);
                 }
                 _ => {}
@@ -1603,6 +1636,37 @@ impl<'a> Typer<'a> {
             self.assigned = restored(&before, count, false);
             self.returned = before_returned;
         }
+        // ERR-3: "Track ... terminating branches, and merges": what the
+        // selector proves holds after the `switch` where every path
+        // that survives it has the fact: through a case or a `default`
+        // that does not return, and with no `default` through the side
+        // no case names, which fails the run when selected (CTRL-6)
+        // and so is reached only with that side's value. A returning
+        // case and an unreachable `default` are no surviving paths,
+        // nor is an unmatched selector once the cases name both sides
+        // of a `bool`.
+        let (true_taken, false_taken) = bool_sides(&seen);
+        let unmatched: Option<&[Fact]> = match (default.is_some(), true_taken, false_taken) {
+            (false, false, true) => Some(&when_true),
+            (false, true, false) => Some(&when_false),
+            _ => None,
+        };
+        let survivors: Vec<&[Fact]> = end_facts
+            .iter()
+            .zip(&ends)
+            .filter(|((_, unreachable), (_, returned))| !*unreachable && !*returned)
+            .map(|((facts, _), _)| *facts)
+            .chain(unmatched)
+            .collect();
+        let merged: Vec<Fact> = match survivors.split_first() {
+            Some((first, rest)) => first
+                .iter()
+                .filter(|fact| rest.iter().all(|facts| facts.contains(fact)))
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
+        self.present.extend(merged);
         self.temporal = outer;
         Stmt::Switch {
             selector,
@@ -1754,6 +1818,163 @@ pub(super) fn duplicate_switch_label(label: Location, first: Location) -> Diagno
         "CTRL-6",
     )
     .with_related(first, "first here")
+}
+
+/// CTRL-6 in an instance: every `switch` of the placed body is judged
+/// by its labels' resolved values. The generic pass could not judge a
+/// label that names a generic value parameter (CTRL-12), itself or in
+/// a constant expression of it (GEN-8); the instance gives it the
+/// value the call passes (GEN-13), and two labels of one value reject
+/// at the repeated label, as two the generic pass judges reject there.
+pub(crate) fn check_instance_switch_labels(
+    program: &Program,
+    body: &hir::Body,
+    diagnostics: &mut Diagnostics,
+) {
+    hir::walk_statement_nodes(&body.statements, &mut |node| {
+        let hir::Node::Statement(Stmt::Switch { cases, .. }) = node else {
+            return;
+        };
+        let mut seen: Vec<(hir::LabelValue, Location)> = Vec::new();
+        for case in cases {
+            // The value the generic pass resolved the label to, or, for
+            // one it could not, the value the placed label expression
+            // comes to in this instance, read as the constant reader
+            // reads one.
+            let Some(value) = case
+                .value
+                .clone()
+                .or_else(|| placed_label_value(program, &case.label))
+            else {
+                continue;
+            };
+            match seen.iter().find(|(other, _)| *other == value) {
+                Some((_, first)) => {
+                    let report = duplicate_switch_label(case.label.at, *first);
+                    if !diagnostics.as_slice().contains(&report) {
+                        diagnostics.emit(report);
+                    }
+                }
+                None => seen.push((value, case.label.at)),
+            }
+        }
+    });
+}
+
+/// The value of a label expression the instance's placement gave its
+/// value (GEN-13): the constant the placed expression comes to, read
+/// as the constant reader reads one (GEN-8): a literal, an enum
+/// member, a module constant by its value (UNIT-13), or a constant
+/// expression of those, which the reader's combiners fold. `None` for
+/// one the instance still does not resolve, which stays unjudged
+/// (CTRL-6, "compared by resolved value").
+fn placed_label_value(program: &Program, label: &Expr) -> Option<hir::LabelValue> {
+    placed_label_constant(program, label, 0)
+        .and_then(|constant| self::label(program, &constant, &label.ty))
+}
+
+/// How many module constants one placed label's value is followed
+/// through before it is left unjudged. The reader follows a chain of
+/// constants however long, each read once, and reports a cycle as
+/// `constant.cycle`; one past this many links in one label is not
+/// read again here.
+const LABEL_CONSTANT_LINKS: usize = 256;
+
+/// The constant a placed label expression comes to (GEN-8): a literal,
+/// an enum member, a module constant by its value (UNIT-13), or a
+/// constant expression of those, an operation among them the reader's
+/// combiners fold. `links` is how many module constants the value has
+/// been followed through. `None` for one that is still not valued, a
+/// constant a `const fn` computes among them (#240).
+fn placed_label_constant(program: &Program, label: &Expr, links: usize) -> Option<ConstantValue> {
+    if links > LABEL_CONSTANT_LINKS {
+        return None;
+    }
+    match &label.kind {
+        ExprKind::Literal(hir::Value::Int(value)) => Some(ConstantValue::Int(*value)),
+        ExprKind::Literal(hir::Value::Bool(value)) => Some(ConstantValue::Bool(*value)),
+        ExprKind::Literal(hir::Value::Str(value)) => Some(ConstantValue::Str(value.clone())),
+        ExprKind::Literal(hir::Value::Float(value)) => Some(ConstantValue::Float(*value)),
+        ExprKind::EnumMember {
+            module,
+            declaration,
+            member,
+        } => {
+            let Detail::Enum(read) = program.modules.get(*module)?.details.get(*declaration)?
+            else {
+                return None;
+            };
+            Some(ConstantValue::Member(MemberOf {
+                of: None,
+                name: read.members.get(*member)?.name.clone(),
+            }))
+        }
+        // UNIT-13: a constant of a module has its one value wherever
+        // it is read, here the one the module records for it.
+        ExprKind::Constant {
+            module,
+            declaration,
+        } => {
+            let value = &program
+                .modules
+                .get(*module)?
+                .constants
+                .get(*declaration)?
+                .as_ref()?
+                .value;
+            placed_label_constant(program, value, links + 1)
+        }
+        // A symbol the instance placed among the constants; the
+        // reader's own combiners fold it where the operands are valued
+        // (NUM-1, NUM-3, OPS-1).
+        ExprKind::Call {
+            callee: Callee::Candidate { .. },
+            arguments,
+            form: hir::Form::Binary(operator),
+            ..
+        } => {
+            let operand = |parameter: usize| {
+                arguments
+                    .iter()
+                    .find(|argument| argument.parameter == Some(parameter))
+                    .and_then(|argument| placed_label_constant(program, &argument.value, links))
+            };
+            Some(crate::constant::combined(
+                *operator,
+                &operand(0)?,
+                &operand(1)?,
+            ))
+        }
+        ExprKind::Call {
+            callee: Callee::Candidate { .. },
+            arguments,
+            form: hir::Form::Unary(operator),
+            ..
+        } => {
+            let operand = arguments
+                .iter()
+                .find(|argument| argument.parameter == Some(0))
+                .and_then(|argument| placed_label_constant(program, &argument.value, links))?;
+            Some(crate::constant::negated_or_not(*operator, &operand))
+        }
+        _ => None,
+    }
+}
+
+/// CTRL-6: which sides of a `bool` selector the cases of a `switch`
+/// name, from the constants its labels read to. Both true of a `bool`
+/// selector only: a label of any other type's selector is no `bool`
+/// constant.
+fn bool_sides(seen: &[(ConstantValue, Location)]) -> (bool, bool) {
+    seen.iter().fold(
+        (false, false),
+        |(taken_true, taken_false), (constant, _)| {
+            (
+                taken_true || matches!(constant, ConstantValue::Bool(true)),
+                taken_false || matches!(constant, ConstantValue::Bool(false)),
+            )
+        },
+    )
 }
 
 /// A constant as the stages after the analyser hold a `switch` label's

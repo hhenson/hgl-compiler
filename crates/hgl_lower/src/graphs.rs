@@ -1,29 +1,13 @@
 //! What a graph's `if`, `switch` and `for` over connections need of
 //! their statements, as the language says it: what each child graph
-//! takes of the graph it is in, the value of a `switch` label, the
-//! `var`s a branch assigns, and which paths return. Part of lowering: a
-//! transpiler writes each branch or loop body as a child graph with
-//! these (CTRL-2, CTRL-7, CTRL-11, CTRL-14, CTRL-15).
+//! takes of the graph it is in, the `var`s a branch assigns, and which
+//! paths return. Part of lowering: a transpiler writes each branch or
+//! loop body as a child graph with these (CTRL-2, CTRL-7, CTRL-11,
+//! CTRL-14, CTRL-15).
 
-use hgl_analyser::hir::{
-    Callee, Case, Expr, ExprKind, LabelValue, Local, Stmt, Value, ValueCategory,
-};
+use hgl_analyser::hir::{Callee, Expr, ExprKind, Local, Stmt, ValueCategory};
 use hgl_analyser::{Detail, Program, Role};
 use hgl_diagnostics::Location;
-
-/// The value of `case`'s label: the one the analyser resolved it to
-/// (`Case::value`), or, for a label it could not resolve, the
-/// literal or the member an instance has in its place (GEN-13).
-/// `None` for any other, a constant a `const fn` computes among them.
-pub fn label_value(case: &Case) -> Option<LabelValue> {
-    case.value.clone().or_else(|| match &case.label.kind {
-        ExprKind::Literal(Value::Int(value)) => Some(LabelValue::Int(*value)),
-        ExprKind::Literal(Value::Bool(value)) => Some(LabelValue::Bool(*value)),
-        ExprKind::Literal(Value::Str(value)) => Some(LabelValue::Str(value.clone())),
-        ExprKind::EnumMember { member, .. } => Some(LabelValue::Member(*member)),
-        _ => None,
-    })
-}
 
 /// What a child graph takes of the graph it is written in, from what
 /// its statements name, `read`, and declare, `declared` ([`named_in`]):

@@ -18,6 +18,7 @@
 #undef high
 #undef inner
 #undef low
+#undef name
 #undef note
 #undef noted
 #undef quote
@@ -212,7 +213,7 @@ struct Wrapped
 };
 }  // namespace d_
 
-// struct Holding (TYPE-3), module demo.structs, line 404
+// struct Holding (TYPE-3), module demo.structs, line 419
 struct Holding
 {
     ::hgl::demo::structs::m_::NotedQuote quote;

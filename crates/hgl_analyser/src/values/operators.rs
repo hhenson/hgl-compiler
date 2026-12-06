@@ -835,6 +835,7 @@ impl<'a> Typer<'a> {
         let began = test_root.is_none();
         if began && !self.speculating {
             self.flip_records.clear();
+            self.left_out.clear();
             self.spec_root = None;
         }
         let cycles_before = self.cycles;
@@ -1846,13 +1847,20 @@ impl<'a> Typer<'a> {
                     }
                 )
             };
-            error(
+            let mut diagnostic = error(
                 Category::Operator,
                 codes::OPERATOR_NO_CANDIDATE,
                 at,
                 message,
                 "GEN-5",
-            )
+            );
+            // GEN-16: the test that began at this call left a candidate
+            // out as a repeat: the report names the candidate and the
+            // requirement that came back to it.
+            if let Some(note) = self.cycle_note() {
+                diagnostic = diagnostic.with_rule("GEN-5, GEN-16").with_note(note);
+            }
+            diagnostic
         } else {
             let mut diagnostic = error(
                 Category::Operator,
@@ -2162,8 +2170,12 @@ impl<'a> Typer<'a> {
                 };
                 // TYPE-11: a lifted value candidate can read a window
                 // as a list. The candidate still decides whether it can
-                // take that connection (FN-12).
-                if !self.lifted_window(&ty, true, &value, Takes::Parameters) {
+                // take that connection (FN-12). TYPE-9: so it can an
+                // atomic, as its complete ordinary payload
+                // (`lifted_atomic`).
+                if !self.lifted_window(&ty, true, &value, Takes::Parameters)
+                    && !self.lifted_atomic(&ty, true, &value, Takes::Parameters)
+                {
                     let ty = fitted_input_pattern(&value, &ty).unwrap_or(ty);
                     let place = format!("the parameter `{}`", parameter.name);
                     self.fit_input(value, &ty, &place);

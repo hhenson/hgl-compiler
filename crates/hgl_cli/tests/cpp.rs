@@ -13,9 +13,15 @@ mod bool_keys;
 #[cfg(unix)]
 #[path = "cpp/build_reuse.rs"]
 mod build_reuse;
+#[path = "cpp/capture_keys.rs"]
+mod capture_keys;
 mod common;
 #[path = "cpp/debug_tests.rs"]
 mod debug_tests;
+#[path = "cpp/dict_runtime_keys.rs"]
+mod dict_runtime_keys;
+#[path = "cpp/empty_tuples.rs"]
+mod empty_tuples;
 #[cfg(unix)]
 #[path = "common/executable.rs"]
 mod executable;
@@ -27,6 +33,10 @@ mod nullable_default;
 mod nullable_dict;
 #[path = "cpp/nullable_equality.rs"]
 mod nullable_equality;
+#[path = "cpp/rebind_place.rs"]
+mod rebind_place;
+#[path = "cpp/recursive_nullable.rs"]
+mod recursive_nullable;
 #[path = "cpp/result_only.rs"]
 mod result_only;
 #[path = "cpp/string_append.rs"]
@@ -463,6 +473,42 @@ fn emit_writes_a_unit_a_header_and_an_entry() {
     );
 }
 
+/// TYPE-6: a nullable recursive field with a null default is written
+/// through `hgl emit`: the module's types header holds the field's
+/// payload indirectly (`hglrt::recursive`), and nothing is reported.
+#[test]
+fn emit_writes_a_nullable_recursive_struct_indirectly() {
+    let root = scratch("recursive-emit");
+    let source = write(
+        &root,
+        "src/recursive.hgl",
+        concat!(
+            "module demo.recursive\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn has_end() -> bool => Link().tail == null\n",
+            "test native_case { assert has_end() }\n",
+        ),
+    );
+    let out = root.join("out");
+    let output = hgl_in(
+        &["emit", &source, "--target", "cpp", "--out", &argument(&out)],
+        &[],
+        &[],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        format!("wrote 7 files for cpp to {}\n", argument(&out))
+    );
+    let types = text(&std::fs::read(out.join("modules/type-demo-recursive.h")).unwrap());
+    assert!(
+        types.contains("::hglrt::recursive<::hgl::demo::recursive::m_::Link>"),
+        "{types}"
+    );
+    // TYPE-6: a struct that holds itself has no delta of its own.
+    assert!(!types.contains("(TYPE-16)"), "{types}");
+}
+
 /// `hgl run --target cpp` says what an application needs that the
 /// target does not write, and runs nothing: here a handler selecting on
 /// its own window result (TIME-7).
@@ -668,6 +714,253 @@ fn a_rolling_window_payload_reaches_an_operator_value_candidate_on_the_sdk() {
          passed   executable  audit.window::read_via_call\n\
          rejection cases: 0 passed, 0 failed\n\
          executable cases: 3 passed, 0 failed, 0 not run\n"
+    );
+}
+
+/// TYPE-11, ERR-14: a direct index of a window's value, `readings[0]`
+/// in a hook, reads the ordinary `list<V>` the window read gives, oldest
+/// first, no child of the endpoint (#899). The indexed read publishes
+/// once the window is `all_valid`, and an arrival past its maximum
+/// evicts the oldest held value: `[_, 3, 4]`, as the issue's case has
+/// it.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_direct_window_value_index_reads_the_held_list_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("window_index");
+    let file = write(
+        &root,
+        "src/audit/window_index.hgl",
+        concat!(
+            "module audit.window_index\n",
+            "fn oldest(readings: rolling_window<i64, 2>) -> i64 {\n",
+            "    when {\n",
+            "        if all_valid(readings) { return readings[0] }\n",
+            "    }\n",
+            "}\n",
+            "test reads_the_oldest_held_value {\n",
+            "    assert eval oldest(readings: [3, 4, 5]) == [_, 3, 4]\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.window_index::reads_the_oldest_held_value\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 1 passed, 0 failed, 0 not run\n"
+    );
+}
+
+/// TYPE-11: a rolling window of an enum and of an ordinary struct holds
+/// ordinary V values, oldest first, and publishes its arrivals as V
+/// (#964). A window of an enum is hgraph's `TSW` of the enum's C++ type,
+/// and one of a struct of the struct's.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn windows_of_enums_and_structs_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("window_enum_struct");
+    let enumeration = write(
+        &root,
+        "src/audit/window_enum.hgl",
+        concat!(
+            "module audit.window_enum\n",
+            "enum Side { buy, sell }\n",
+            "fn keep(value: Side) -> rolling_window<Side, 2> { when { return value } }\n",
+            "test native_case { assert eval keep(value: [Side.buy, Side.sell]) == [Side.buy, Side.sell] }\n",
+            "const fn last(held: list<Side>) -> Side => held[1]\n",
+            "fn latest(held: rolling_window<Side, 2>) -> Side { when all_valid(held) { return last(held) } }\n",
+            "fn read(value: Side) -> Side => latest(keep(value))\n",
+            "test read_case { assert eval read(value: [Side.buy, Side.sell, Side.buy]) == [_, Side.sell, Side.buy] }\n",
+            "fn arrived(held: rolling_window<Side, 2>) -> Side { when { return delta_value(held) } }\n",
+            "fn arrival(value: Side) -> Side => arrived(keep(value))\n",
+            "test delta_case { assert eval arrival(value: [Side.buy, Side.sell]) == [Side.buy, Side.sell] }\n",
+        ),
+    );
+    let structure = write(
+        &root,
+        "src/audit/window_struct.hgl",
+        concat!(
+            "module audit.window_struct\n",
+            "struct Quote { amount: i64 }\n",
+            "fn keep(value: Quote) -> rolling_window<Quote, 2> { when all_valid(value) { return value } }\n",
+            "test native_case { assert eval keep(value: [Quote(amount: 4), Quote(amount: 6)]) == [Quote(amount: 4), Quote(amount: 6)] }\n",
+            "const fn total(held: list<Quote>) -> i64 => held[0].amount + held[1].amount\n",
+            "fn summed(held: rolling_window<Quote, 2>) -> i64 { when all_valid(held) { return total(held) } }\n",
+            "fn read(value: Quote) -> i64 => summed(keep(value))\n",
+            "test read_case { assert eval read(value: [Quote(amount: 4), Quote(amount: 6), Quote(amount: 1)]) == [_, 10, 7] }\n",
+            "fn arrived(held: rolling_window<Quote, 2>) -> Quote { when { return delta_value(held) } }\n",
+            "fn arrival(value: Quote) -> Quote => arrived(keep(value))\n",
+            "test delta_case { assert eval arrival(value: [Quote(amount: 4), Quote(amount: 6)]) == [Quote(amount: 4), Quote(amount: 6)] }\n",
+        ),
+    );
+    let output = hgl_in(
+        &["test", &enumeration, &structure, "--target", "cpp"],
+        &[],
+        &[],
+    );
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.window_enum::native_case\n\
+         passed   executable  audit.window_enum::read_case\n\
+         passed   executable  audit.window_enum::delta_case\n\
+         passed   executable  audit.window_struct::native_case\n\
+         passed   executable  audit.window_struct::read_case\n\
+         passed   executable  audit.window_struct::delta_case\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 6 passed, 0 failed, 0 not run\n"
+    );
+}
+
+/// TYPE-14, TYPE-15: a nullable of an ordinary struct is one endpoint,
+/// hgraph's `TS<Optional<Quote>>`, that replays and records a present
+/// value, then a published null, then a present value again (#965).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_nullable_struct_replays_and_records_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("nullable_struct");
+    let file = write(
+        &root,
+        "src/audit/nullable_struct.hgl",
+        concat!(
+            "module audit.nullable_struct\n",
+            "struct Quote { amount: i64 }\n",
+            "fn hold(value: Quote?) -> Quote? => value\n",
+            "test native_case { assert eval hold(value: [Quote(amount: 4), null]) == [Quote(amount: 4), null] }\n",
+            "test null_first { assert eval hold(value: [null, Quote(amount: 4), Quote(amount: 6)]) == [null, Quote(amount: 4), Quote(amount: 6)] }\n",
+            "fn present(value: Quote?) -> bool { when { return value != null } }\n",
+            "test null_test { assert eval present(value: [Quote(amount: 4), null, Quote(amount: 1)]) == [true, false, true] }\n",
+            "fn amount(value: Quote?) -> i64 { when value != null { return value.amount } }\n",
+            "test payload { assert eval amount(value: [Quote(amount: 4), null, Quote(amount: 1)]) == [4, _, 1] }\n",
+            "fn changed(value: i64) -> Quote? { when { return delta<Quote>(amount: value) } }\n",
+            "test delta_return { assert eval changed(value: [4, 6]) == [Quote(amount: 4), Quote(amount: 6)] }\n",
+            "fn mixed() -> Quote? {\n",
+            "    yield 0s: Quote(amount: 1)\n",
+            "    yield 1s: delta<Quote>(amount: 2)\n",
+            "}\n",
+            "test yield_mixed { assert eval mixed() == [0s: Quote(amount: 1), 1s: Quote(amount: 2)] }\n",
+            "fn only() -> Quote? { yield 0s: delta<Quote>(amount: 3) }\n",
+            "test yield_delta { assert eval only() == [0s: Quote(amount: 3)] }\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.nullable_struct::native_case\n\
+         passed   executable  audit.nullable_struct::null_first\n\
+         passed   executable  audit.nullable_struct::null_test\n\
+         passed   executable  audit.nullable_struct::payload\n\
+         passed   executable  audit.nullable_struct::delta_return\n\
+         passed   executable  audit.nullable_struct::yield_mixed\n\
+         passed   executable  audit.nullable_struct::yield_delta\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 7 passed, 0 failed, 0 not run\n"
+    );
+}
+
+/// UNIT-12 and CTRL-5: a `switch` case has no scope of its own, and a
+/// case binding read after the `switch` is written: declared around the
+/// `switch`, and given its value where the continuing case binds it. The
+/// returned paths leave the continuation, so the value the switch gives
+/// is the case's: `[12]` for the wiring-time `switch` over the `const`
+/// selector, `[12, 5]` for the temporal one, and `11` for the ordinary
+/// one.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn case_bindings_read_after_a_switch_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("case_wiring");
+    let file = write(
+        &root,
+        "src/audit/case_wiring.hgl",
+        concat!(
+            "module audit.case_wiring\n",
+            "fn wire_pick(value: i64, const choice: i64) -> i64 {\n",
+            "    switch choice {\n",
+            "        case 1: let selected = value + 10\n",
+            "        default: return value\n",
+            "    }\n",
+            "    return selected\n",
+            "}\n",
+            "fn live_pick(value: i64, choice: i64) -> i64 {\n",
+            "    switch choice {\n",
+            "        case 1: let selected = value + 10\n",
+            "        default: return value\n",
+            "    }\n",
+            "    return selected\n",
+            "}\n",
+            "const fn value_pick(choice: i64) -> i64 {\n",
+            "    switch choice {\n",
+            "        case 1: let selected = choice + 10\n",
+            "        default: return 0\n",
+            "    }\n",
+            "    return selected\n",
+            "}\n",
+            "test wiring { assert eval wire_pick([2], 1) == [12] }\n",
+            "test temporal { assert eval live_pick([2, 5], [1, 0]) == [12, 5] }\n",
+            "test ordinary { assert value_pick(1) == 11 }\n",
+            "const fn nested_pick(a: i64, b: i64) -> i64 {\n",
+            "    switch a {\n",
+            "        case 1:\n",
+            "            switch b {\n",
+            "                case 2: let selected = 3\n",
+            "                default: return 0\n",
+            "            }\n",
+            "        default:\n",
+            "            return 1\n",
+            "    }\n",
+            "    return selected\n",
+            "}\n",
+            "test nested { assert nested_pick(1, 2) == 3 }\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.case_wiring::wiring\n\
+         passed   executable  audit.case_wiring::temporal\n\
+         passed   executable  audit.case_wiring::ordinary\n\
+         passed   executable  audit.case_wiring::nested\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 4 passed, 0 failed, 0 not run\n"
     );
 }
 
@@ -4685,7 +4978,7 @@ fn temporal_structs_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 24 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 25 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -5468,6 +5761,103 @@ fn a_zone_literal_is_checked_by_the_run_provider() {
     assert!(
         stdout.contains("passed   executable  demo.zones::an_offset_the_zone_has"),
         "{stdout}"
+    );
+}
+
+/// TYPE-2: a `timezone` and a `zoned_time` scalar port replay and record
+/// each supplied value, and a delta read of one replays it (hgl-compiler
+/// #957); a window of either holds its arrivals (TYPE-11, which #957's
+/// scalar connection representation was the only lack for).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn timezone_and_zoned_time_ports_replay_and_record_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("timezone_ports");
+    let zone = write(
+        &root,
+        "src/audit/timezone_trace.hgl",
+        concat!(
+            "module audit.timezone_trace\n",
+            "fn zone(x: timezone) -> timezone => x\n",
+            "test native_case { assert eval zone(x: [@[UTC]]) == [@[UTC]] }\n",
+        ),
+    );
+    let time = write(
+        &root,
+        "src/audit/zoned_time_trace.hgl",
+        concat!(
+            "module audit.zoned_time_trace\n",
+            "fn time_at(x: zoned_time) -> zoned_time => x\n",
+            "test native_case { assert eval time_at(x: [@09:30[UTC]]) == [@09:30[UTC]] }\n",
+        ),
+    );
+    let ports = write(
+        &root,
+        "src/audit/temporal_ports.hgl",
+        concat!(
+            "module audit.temporal_ports\n",
+            "\n",
+            "# A supplied timezone or zoned_time replays as the scalar it is,\n",
+            "# and its trace records each published value whole (TYPE-2), as a\n",
+            "# delta read of it does.\n",
+            "fn zone_delta(x: timezone) -> timezone { when { return delta_value(x) } }\n",
+            "fn time_delta(x: zoned_time) -> zoned_time { when { return delta_value(x) } }\n",
+            "\n",
+            "# An ordinary timezone or zoned_time wired as a constant connection\n",
+            "# publishes once (FN-3).\n",
+            "fn same_zone(held: timezone, supplied: timezone) -> timezone => supplied\n",
+            "fn constant_zone(x: timezone) -> timezone => same_zone(x, @[UTC])\n",
+            "fn same_time(held: zoned_time, supplied: zoned_time) -> zoned_time => supplied\n",
+            "fn constant_time(x: zoned_time) -> zoned_time => same_time(x, @09:30[UTC])\n",
+            "\n",
+            "# A window of either holds its arrivals and replays them (TYPE-11).\n",
+            "fn zone_window(x: timezone) -> rolling_window<timezone, 2> { when { return x } }\n",
+            "fn time_window(x: zoned_time) -> rolling_window<zoned_time, 3us, 0s> { when { return x } }\n",
+            "\n",
+            "test zone_delta_replays {\n",
+            "    assert eval zone_delta(x: [@[UTC], @[Europe/London]]) == [@[UTC], @[Europe/London]]\n",
+            "}\n",
+            "test time_delta_replays {\n",
+            "    assert eval time_delta(x: [@09:30[UTC], @10:45[Europe/London]]) ==\n",
+            "        [@09:30[UTC], @10:45[Europe/London]]\n",
+            "}\n",
+            "test a_zone_is_a_constant_connection {\n",
+            "    assert eval constant_zone(x: [@[Europe/London]]) == [@[UTC]]\n",
+            "}\n",
+            "test a_time_is_a_constant_connection {\n",
+            "    assert eval constant_time(x: [@10:45[Europe/London]]) == [@09:30[UTC]]\n",
+            "}\n",
+            "test a_zone_window_records_arrivals {\n",
+            "    assert eval zone_window(x: [@[UTC], @[Europe/London]]) == [@[UTC], @[Europe/London]]\n",
+            "}\n",
+            "test a_time_window_records_arrivals {\n",
+            "    assert eval time_window(x: [@09:30[UTC], @10:45[UTC]]) ==\n",
+            "        [@09:30[UTC], @10:45[UTC]]\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &zone, &time, &ports, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.temporal_ports::zone_delta_replays\n\
+         passed   executable  audit.temporal_ports::time_delta_replays\n\
+         passed   executable  audit.temporal_ports::a_zone_is_a_constant_connection\n\
+         passed   executable  audit.temporal_ports::a_time_is_a_constant_connection\n\
+         passed   executable  audit.temporal_ports::a_zone_window_records_arrivals\n\
+         passed   executable  audit.temporal_ports::a_time_window_records_arrivals\n\
+         passed   executable  audit.timezone_trace::native_case\n\
+         passed   executable  audit.zoned_time_trace::native_case\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 8 passed, 0 failed, 0 not run\n"
     );
 }
 
@@ -7248,6 +7638,32 @@ fn logical_connections_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// UNIT-8 and GEN-2: an omitted default that names the callee's generic
+/// parameters runs with the call's arguments in place: `helper<i64>()`
+/// gives 1, `guarded<true>()` leaves the failing operand (EXPR-6), a
+/// default reached through another default runs, and so does one making
+/// the generic call inside an anonymous function (hgl-compiler#995).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn generic_call_defaults_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("generic-call-defaults");
+    let file = write(
+        &root,
+        "demo.generic_call_defaults.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.generic_call_defaults.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::hir::{Argument, Body, Callee, Expr, ExprKind, walk_statements};
+use hgl_diagnostics::Location;
+
+use crate::hir::{Argument, Body, Callee, Expr, ExprKind, Stmt, walk_statements};
 use crate::program::{Program, Role};
 use crate::types::{Detail, Type};
 
@@ -24,6 +26,9 @@ struct Invocation {
 #[derive(Default)]
 pub(super) struct CallbackUses {
     bodies: HashMap<Declared, BTreeSet<Invocation>>,
+    /// Where each directly invoked anonymous function's kept body is: the
+    /// module, and its position in `Module::direct_anonymous`.
+    direct: HashMap<Location, Vec<(usize, usize)>>,
 }
 
 impl CallbackUses {
@@ -52,6 +57,15 @@ impl CallbackUses {
             })
             .collect();
         let mut calls = Self::default();
+        for (module, unit) in program.modules.iter().enumerate() {
+            for (index, kept) in unit.direct_anonymous.iter().enumerate() {
+                calls
+                    .direct
+                    .entry(kept.at)
+                    .or_default()
+                    .push((module, index));
+            }
+        }
         loop {
             let mut changed = false;
             for &(declaration, body) in &declarations {
@@ -66,6 +80,24 @@ impl CallbackUses {
                 return calls;
             }
         }
+    }
+
+    /// The checked bodies of the directly invoked anonymous function
+    /// written at `at`; one for each time it was read.
+    pub(super) fn direct_bodies<'a>(
+        &'a self,
+        program: &'a Program,
+        at: Location,
+    ) -> impl Iterator<Item = &'a [Stmt]> + 'a {
+        self.direct
+            .get(&at)
+            .into_iter()
+            .flatten()
+            .map(|&(module, index)| {
+                program.modules[module].direct_anonymous[index]
+                    .statements
+                    .as_slice()
+            })
     }
 
     /// The concrete callable arguments that this call's body invokes.

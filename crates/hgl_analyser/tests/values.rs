@@ -2643,7 +2643,9 @@ fn an_option_that_selects_is_a_generic_value_parameter() {
     };
     assert_eq!(arguments.len(), 2);
     let resolved: Vec<String> = generics.iter().map(|generic| generic.to_string()).collect();
-    assert_eq!(resolved, [".error"]);
+    // TYPE-18, FMT-5: a member argument displays with its declared
+    // enum's name, the canonical spelling, whatever the source wrote.
+    assert_eq!(resolved, ["Zero.error"]);
 
     // TYPE-7: an enum member is one however it is written. What each
     // call gives `zero`, or the default it takes, comes to the member:
@@ -3124,13 +3126,16 @@ fn a_functions_generic_value_parameter_is_given_by_name_or_defaulted() {
             other => panic!("a declaration with a value: {other:?}"),
         })
         .collect();
+    // TYPE-18, FMT-5: `2 + 2` works out to `4`, which the argument
+    // displays by its canonical value; `M` has no value and shows as
+    // written.
     assert_eq!(
         resolved,
         [
             vec!["3"],
             vec!["5"],
             vec!["7"],
-            vec!["2 + 2"],
+            vec!["4"],
             vec!["M"],
             vec!["str", "\"none\""],
         ]
@@ -3253,7 +3258,9 @@ fn a_struct_named_bare_takes_the_defaults_of_its_generic_values() {
             "wide: list<f64, 5>",
             "cells: list<list<f64, 2>, 2>",
             "made: Window<3>",
-            "held: Hold<f64, 2>",
+            // The default `2` of the `f64` parameter displays by its
+            // canonical value (TYPE-18, FMT-5).
+            "held: Hold<f64, 2.0>",
             "text: Hold<str, 2>",
         ]
     );
@@ -3901,7 +3908,9 @@ fn a_symbols_configuration_is_its_calls_named_arguments() {
     };
     assert_eq!(arguments.len(), 2);
     let resolved: Vec<String> = generics.iter().map(|generic| generic.to_string()).collect();
-    assert_eq!(resolved, [".error"]);
+    // TYPE-18, FMT-5: a member argument displays with its declared
+    // enum's name, the canonical spelling, whatever the source wrote.
+    assert_eq!(resolved, ["ZeroPolicy.error"]);
 }
 
 /// EXPR-10: "reject unsupported configuration". An entry is checked as

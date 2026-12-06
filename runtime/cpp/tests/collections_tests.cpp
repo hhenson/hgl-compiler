@@ -30,19 +30,25 @@ class Shape {
   public:
     struct of_ : hglrt::held_value {
         [[nodiscard]] virtual const i64& id() const = 0;
+        [[nodiscard]] virtual i64& id_place_() = 0;
     };
     template <class S>
     struct as_ final : hglrt::held_as<of_, S> {
         using hglrt::held_as<of_, S>::held_as;
         [[nodiscard]] const i64& id() const override { return this->held_.id; }
+        [[nodiscard]] i64& id_place_() override { return this->held_.id; }
+        [[nodiscard]] std::shared_ptr<hglrt::held_value> copy_() const override {
+            return std::make_shared<as_>(this->held_);
+        }
     };
 
     Shape() = default;
     template <class S>
         requires hglrt::inherits<S, Shape>
-    Shape(S value) : held_{std::make_shared<const as_<S>>(std::move(value))} {}
+    Shape(S value) : held_{std::make_shared<as_<S>>(std::move(value))} {}
 
     [[nodiscard]] const i64& id() const { return held_->id(); }
+    [[nodiscard]] i64& id_place_() { return hglrt::owned(held_).id_place_(); }
     friend bool operator==(const Shape& lhs, const Shape& rhs) { return lhs.held_->equal_(*rhs.held_); }
 
     std::shared_ptr<const of_> held_;
@@ -138,6 +144,16 @@ TEST_CASE("a dictionary is made of its entries in the order written (EXPR-9)") {
     CHECK(book.size() == 2);
     CHECK(hglrt::entry_at(book, "a") == 1);
     CHECK(hglrt::entry_at(book, "b") == 2);
+    // Where the compiler does not see that two keys are one, the value
+    // written last is the one held: `[key: 1, "a": 2]` for a key that is
+    // "a" holds 2 under it.
+    const str key = "a";
+    const auto overwritten = hglrt::dict_of<str, i64>({{key, 1}, {"a", 2}});
+    CHECK(overwritten.size() == 1);
+    CHECK(hglrt::entry_at(overwritten, "a") == 2);
+    const auto repeated = hglrt::dict_of<str, i64>({{"a", 1}, {"a", 2}, {"a", 3}});
+    CHECK(repeated.size() == 1);
+    CHECK(hglrt::entry_at(repeated, "a") == 3);
 }
 
 TEST_CASE("a strict read of a key a dictionary has not fails with value.missing_key (ERR-6)") {
@@ -334,6 +350,20 @@ TEST_CASE("a value of an abstract struct holds a struct that inherits from it (T
     static_assert(!std::is_constructible_v<Shape, Point>);
 }
 
+TEST_CASE("a field of an abstract struct assigned changes that value alone (EXPR-3, TYPE-5)") {
+    Shape shape = Round{1, 2.0};
+    const Shape before = shape;
+    shape.id_place_() = 5;
+    CHECK(shape.id() == 5);
+    CHECK(before.id() == 1);
+    CHECK(shape == Shape{Round{5, 2.0}});
+    // Held alone, the value changes what it holds where it is.
+    const auto* held = shape.held_.get();
+    shape.id_place_() += 1;
+    CHECK(shape.held_.get() == held);
+    CHECK(shape.id() == 6);
+}
+
 TEST_CASE("an enum's member is made from its number or its name (TYPE-7)") {
     enum class Side { buy, sell };
     CHECK(hglrt::enum_member<Side>(i64{1}, {{0, Side::buy}, {1, Side::sell}}) == Side::sell);
@@ -375,6 +405,64 @@ struct hglrt::fields<colliding_hash::Point> {
     static constexpr auto members =
         std::tuple{&colliding_hash::Point::x, &colliding_hash::Point::y};
 };
+
+/// A struct that holds itself through a nullable field, as the compiler
+/// writes one (TYPE-6): the field's payload is `hglrt::recursive`, which
+/// names the struct without needing it complete.
+struct Link {
+    i64 value;
+    hglrt::recursive<Link> tail;
+
+    friend bool operator==(const Link&, const Link&) = default;
+};
+
+/// What the compiler writes beside the struct: its members, its name,
+/// and its nullable form (TYPE-6: `recursive`).
+template <>
+struct hglrt::fields<Link> {
+    static constexpr auto members = std::tuple{&Link::value, &Link::tail};
+};
+template <>
+struct hglrt::type_named<Link> {
+    static constexpr std::string_view name = "Link";
+    static constexpr std::array<std::string_view, 2> fields{"value", "tail"};
+    static constexpr bool delta = false;
+};
+template <>
+struct hglrt::nullable_of<Link> {
+    using type = hglrt::recursive<Link>;
+};
+
+TEST_CASE("a recursive nullable is the optional it stands for (TYPE-6)") {
+    // A null default, and a payload held indirectly.
+    Link end{1, std::nullopt};
+    CHECK_FALSE(end.tail.has_value());
+    CHECK(end == Link{1, std::nullopt});
+    CHECK(end != Link{1, Link{2, std::nullopt}});
+    Link two{1, Link{2, std::nullopt}};
+    CHECK(two.tail.has_value());
+    CHECK(*two.tail == Link{2, std::nullopt});
+    CHECK(two.tail->value == 2);
+    CHECK(two.tail == Link{2, std::nullopt});
+    CHECK_FALSE(two.tail == Link{3, std::nullopt});
+    // A copy holds its own payload: it is the value itself.
+    Link copy = two;
+    copy.tail = Link{3, std::nullopt};
+    CHECK(two.tail == Link{2, std::nullopt});
+    // Equal values hash alike, and write as the language writes them.
+    CHECK(hglrt::hash_of(copy) == hglrt::hash_of(Link{1, Link{3, std::nullopt}}));
+    CHECK(hglrt::hash_of(end) != hglrt::hash_of(two));
+    CHECK(hglrt::text_of(end) == "Link(value: 1, tail: null)");
+    CHECK(hglrt::text_of(two) == "Link(value: 1, tail: Link(value: 2, tail: null))");
+    CHECK(hglrt::require_non_null(two.tail) == Link{2, std::nullopt});
+    // A result's success read as its nullable form (ERR-15), which the
+    // struct's `nullable_of` names as its `recursive` form.
+    CHECK(hglrt::result_or_null(hglrt::result<Link>{Link{2, std::nullopt}}) ==
+          Link{2, std::nullopt});
+    CHECK_FALSE(hglrt::result_or_null(
+                    hglrt::result<Link>{std::unexpected<hglrt::error>{hglrt::make_error("a")}})
+                    .has_value());
+}
 
 TEST_CASE("a user function named hash_of does not shadow hglrt::hash_of via ADL") {
     using colliding_hash::Point;

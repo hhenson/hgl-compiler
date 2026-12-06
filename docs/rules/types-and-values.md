@@ -38,8 +38,9 @@ analyser: partial
 transpiler: partial
 
 - Writes temporal scalar domains as distinct SDK value types, including civil time and
-  zoned values, with provider-backed zone lookup.
-- Left: `timezone` and `zoned_time` connections are declined (#957). Unsupported
+  zoned values, with provider-backed zone lookup. A supplied `timezone` or
+  `zoned_time` connection replays and records as the value it is (#957).
+- Left: Unsupported
   literal forms and types are reported.
 
 ## TYPE-3
@@ -65,9 +66,8 @@ transpiler: partial
 analyser: partial
 
 - A field's type, and so its optionality, agrees between a struct and its parents, and between parents; `name = value` overrides a parent's field; one member to a name; a default of null only on an optional field
-- A default is read as a value of its field's type, `name = value` as one of the parent's field (`type.mismatch`), and kept for the stages after, `Module::defaults`; each field a struct has says which default a construction takes
-- Left: An atomic composite field's default is not fitted to its payload type
-  (#958). A generic field's incompatible specialized default can pass (#728).
+- A default is read as a value of what its field's type publishes: the field's type, an `atomic<...>` of a composite's whole payload (TYPE-9) or a window's arrival, or the delta of one for a window of nullable values (TYPE-11, TIME-7); `name = value` as one of the parent's field (`type.mismatch`). It is kept for the stages after, `Module::defaults`; each field a struct has says which default a construction takes
+- Left: A generic field's incompatible specialized default can pass (#728).
 
 ## TYPE-5
 
@@ -76,6 +76,7 @@ analyser: partial
 - Constructors in value functions, graph composition and node hooks name the
   supplied fields. A graph also rejects a positional constructor argument.
 - A known concrete struct type admits a nonempty keyed literal with bare field names. Required fields, defaults and source evaluation order follow the named constructor. Field names alone cannot select a schema.
+- A comparison's other whole operand supplies a keyed literal's struct when every admitted candidate that determines its place agrees. A candidate whose place still contains an unbound generic supplies no schema, including under core's OPS-12 defaults; a differing concrete struct still leaves the literal untyped (EXPR-10).
 - Once an inferred graph construction has concrete field types, its implied enum members, empty collections and null literals use those types, including in block tails (GEN-2, CTRL-10, TYPE-7, TYPE-14, EXPR-9).
 
 transpiler: partial
@@ -93,16 +94,27 @@ transpiler: partial
 
 analyser: partial
 
-- No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole; an abstract-typed field holds each descendant; a collection is admitted inside an `atomic<...>` only
-- Left: A recursive field can pass a computed argument such as `N + 1`
-  where the rule requires the original generic parameter (#959).
+- No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant; a collection is admitted inside an `atomic<...>` only
 
 transpiler: partial
 
 - Emits abstract parent values and accesses inherited fields through the concrete
   struct's generated implementation.
-- Left: Reports recursive struct layouts, including a nullable recursive field
-  terminating in a null default (#960).
+- Writes a nullable recursive field that terminates in a null default: the
+  payload is `hglrt::recursive<T>`, an indirect value that names the struct
+  without needing it complete and copies, compares, hashes and writes as the
+  optional it stands for. A struct that holds itself has no delta or temporal
+  bundle of its own, which its uses report; it is still named
+  (`hglrt::type_named`), and its nullable form is (`hglrt::nullable_of`,
+  which a result read as its nullable form, ERR-15, goes through).
+- Left: Reports the other recursive struct layouts: an `atomic<Node?>`,
+  `atomic<Node>?` or collection field of one, and a temporal value of one.
+  A struct that holds a recursive struct is reported at the field as the
+  type `delta<Link>`: the field's delta property would need the recursive
+  struct's delta, which does not exist. A generic struct whose field is
+  written `T?`, applied to a recursive struct, is reported as that
+  application: its template writes the field as an optional of it, where
+  the application's is the indirect value.
 
 ## TYPE-7
 
@@ -149,8 +161,9 @@ analyser: partial
 - A graph instance fills inferred types inside a retained `atomic<V>` wrapper and normalizes a field from its settled payload (GEN-7, EXPR-7).
 - A field of an `atomic<S>` struct is an atomic of the field's type
 - In a hook an atomic input's payload is its V
-- Left: An atomic struct connection is rejected as the ordinary payload of a
-  lifted value helper (FN-12, #962).
+- A lifted value helper's parameter that takes the complete ordinary V of an
+  `atomic<V>` takes the atomic's payload read whole, one invocation per
+  publication (FN-12, #962); in value code an atomic value is its payload.
 
 transpiler: partial
 
@@ -165,7 +178,7 @@ transpiler: partial
   argument kinds (such as `str`, non-finite `f64`, or packs),
   bundles with unsupported field or type argument schemas, list parts that are
   sets, dictionaries, windows or atomic structs, nullable
-  aggregate connections, non-scalar temporal keys, and dictionary values outside
+  aggregate connections but a struct of scalars and enums (TYPE-14, #965), non-scalar temporal keys, and dictionary values outside
   scalars, sets, dictionaries and tuples of supported keyed forms. The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
@@ -176,6 +189,7 @@ analyser: partial
 - `list<T>` and `list<T, unbounded>` share one type, instance identity and API documentation type name. Fixed sizes are nonnegative counts and participate in list identity. Tuples have positional identity.
 - A size is read by the one reader (`constant`) as an `i64`: a constant of a module, and a constant expression of those, is its value (UNIT-13); a list constant of another length than its place's size is of another type
 - A size a generic value parameter gives is held where the parameter is given (`values::sizes`): by a struct application written in any type, a construction's and a parent's included, its argument written, defaulted, or worked out from a size expression, through the fields of the structs it applies; and by a call of a generic function, in its parameters and result. A negative count, or no count, is `list.size` there
+- A size written in a generic callable's body, a local's `list<i64, N - 3>`, is held in each instance, and one that does not hold is `list.size` at the call written outside every generic body that makes it, naming each instance on the way (GEN-7, `values::sizes::instance_sizes`)
 - Ordinary and generic value functions, an operator's value candidates, and a
   temporal candidate's `const` parameter given a construction-time value accept
   a fixed-size list at an unsized `list<T>` parameter when the element type
@@ -191,8 +205,7 @@ analyser: partial
   graph or a lifted value function (#1045, #1047). An unsized pattern does not
   reach an element's type (`list<list<i64>>` given `list<list<i64, 2>, 3>`)
   (#1046). A live
-  local list extent can pass source checking (#929). A local extent such as
-  `list<i64, N - 3>` can stay unresolved even in a concrete instance (#963).
+  local list extent can pass source checking (#929).
 
 transpiler: partial
 
@@ -200,8 +213,8 @@ transpiler: partial
   lists in value code and as connections. A zero-size list works in value code.
 - A fixed-size list given to an unsized parameter is copied into a growing
   list (`emit::calls`), in a lifted call with a default too (`emit::lifting`).
-- Left: Zero-size list connections are declined (#829), as are unresolved local
-  sizes (#963). Temporal element forms follow TYPE-9.
+- Left: Zero-size list connections are declined (#829). Temporal element forms
+  follow TYPE-9.
 
 ## TYPE-11
 
@@ -214,18 +227,20 @@ analyser: partial
 - Core's `removed_value` is read where its place takes a `result<V, error>` (ERR-14); a read whose place is not a `result` is `payload.unguarded` for every window
 - A window's result takes a V and nothing else (TIME-7); its trace's cells are V (TST-5), a generic target's once its arguments are known
 - A size a generic value parameter gives is held to the same kind and bounds where the parameter is given, as TYPE-10's is (`values::sizes`): `Ticks<0>` for a `rolling_window<f64, N>` is `rolling_window.size_bounds`, and `Kinded<"x">` `rolling_window.size_kind`
+- A window's size written in a generic callable's body is held in each instance as TYPE-10's is: `rolling_window<i64, N - 1>` in `probe<0>` is `rolling_window.size_bounds` at that call (GEN-7)
 - A generic hook applies the duration-window delta restriction when its instance supplies that input shape (GEN-7).
-- Left: A size computed by a call can stay unevaluated (#240). A local window
-  annotation can escape the bounds check after its generic size is supplied (#963).
-  A live connection size of the agreed kind is still no constant, and is accepted.
+- Left: A size computed by a call can stay unevaluated (#240). A live connection size of the agreed kind is still no constant, and is accepted.
 
 transpiler: partial
 
-- Writes tick-count and duration windows with their analysed maximum and minimum, and
-  emits their arrivals and supported reads.
-- Left: Windows of enums and ordinary structs are declined (#964).
-  Window traces with `timezone` or `zoned_time` also lack the scalar connection
-  representation (TYPE-2, #957). Endpoint restrictions are under END-9.
+- Writes tick-count and duration windows of a scalar, an enum or an ordinary struct that TYPE-9 holds as a bundle,
+  with their analysed maximum and minimum, and emits their arrivals, reads and
+  deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
+  A window of a `timezone` or a `zoned_time` records and replays its arrivals
+  through TYPE-2's scalar connection representation (#957).
+- Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
+  bundle is declined (a set or tuple field, say) are declined.
+  Endpoint restrictions are under END-9.
 
 ## TYPE-12
 
@@ -280,8 +295,14 @@ transpiler: partial
   compares a nullable value with its T. Writes nullable scalar and enum connections and
   lifts T to a supported `T?` connection. A refined read in a temporal branch
   uses a connection of the payload's type (ERR-12).
-- Left: Nullable struct connections are declined (#965). See TYPE-3 for generic
-  applications that would nest nullability.
+- Writes a nullable of a struct whose fields are all scalars or enums as one
+  endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against null
+  and refines in a hook (#965).
+- Left: a nullable of a struct with an optional, a struct or a list field (#307
+  holds an optional field), a refined read of one in a graph, and a connection
+  of a struct given where its `S?` is expected (hgraph widens only a `TS`
+  source) are declined. Lifting T to `T?` is for a scalar and an enum. See
+  TYPE-3 for generic applications that would nest nullability.
 
 ## TYPE-15
 
@@ -304,8 +325,13 @@ transpiler: partial
 - A graph's comparison of two connections of one nullable type publishes a
   Boolean on each publication of either, two nullables compared whole, as a
   lifted `eq_<T>` does.
-- Left: Nullable aggregate connections are declined (#965). Unsupported optional
-  field forms follow TYPE-9.
+- Keeps a published null of a nullable struct, `Quote?`, apart from silence: it
+  replays and records a present value, a null, and a present value again.
+- Left: a nullable of a struct with an optional, a struct or a list field, a
+  graph's null test of a `Quote?` connection and its comparison of two are
+  declined (#965). A partial delta published to a null or invalid `Quote?`
+  takes C++ zero for the fields it leaves out, and an empty one still ticks
+  it (TIME-7). Unsupported optional field forms follow TYPE-9.
 
 ## TYPE-16
 
@@ -330,8 +356,7 @@ transpiler: partial
   with the supported properties and temporal adapters.
 - Left: List and dictionary deltas of atomic members (#1137) and generic struct
   applications that substitute a nullable into an `atomic<T>` field are declined.
-  Trace and publication support depend on TYPE-9. A compound window's delta
-  is limited by its declined window representation (#964, END-9).
+  Trace and publication support depend on TYPE-9.
 
 ## TYPE-17
 
@@ -361,9 +386,11 @@ analyser: partial
 - Omitted generic value arguments specialize type descriptors inside lists and tuples after ordinary call inference. Forwarded calls retain the concrete descriptor identity and any ordinary constant elements (GEN-2, GEN-8).
 - An inherited operator default reconstructs the public operator’s bound pack from its tuple argument, including for a selected candidate with no generic parameters (GEN-6). Its query agrees with a body query, and explicit configuration bypasses the default.
 - Type constants compare and form collection keys by canonical type identity (GEN-13), independently of their text. The type of a value annotated `any` is `any`.
+- A generic-type diagnostic writes a constant argument by its canonical value, the spelling a Type's conversion gives (FMT-5): `W<300000000us>` for `W<5m>`, `Scaled<1.0>` for `Scaled<1>` of a `const k: f64`, and the source text where no value is known (#909).
 - `Type`-valued generic arguments (in calls, written struct applications, signatures, struct fields/parents, and defaults) defer `type(...)` evaluation past `read` so same-module calls, constructors, annotated or inferred locals, declared unassigned locals, and module `Type` constants derived from them resolve with full lexical context while preserving operand diagnostics (GEN-8, GEN-13). Delayed declaration dependencies resolve to a fixed point. In a generic body, the concrete instance determines an overload-dependent query used as an argument.
+- Cold `type(...)` queries of typed module constants (including self-referential `const SELF: Type = type(SELF)` and mutually queried constants) read the constant's declared type without evaluating its value or reporting `constant.cycle`, while expressions, sizes, and generic value arguments that read the constant's value still reject cycles (UNIT-13).
 - Proposed: an explicit delta of Type or a value that stores one rejects with `shape/delta.unsupported_shape` (TYPE-16).
-- Left: Type-containing connections lack the proposed source rejection (#907); nested forbidden-delta diagnostics may duplicate or cascade (#908). A cold query of its own declared constant reports a cycle (#910).
+- Left: Type-containing connections lack the proposed source rejection (#907); nested forbidden-delta diagnostics may duplicate or cascade (#908).
 
 transpiler: partial
 
@@ -374,5 +401,4 @@ transpiler: partial
 - Left: Type-containing connections (#907), primitive type-call operands left untyped
   by their checker stub (#874), and unresolved anonymous-function query operands (#906)
   decline before native compilation. A query block with `return 5` can already
-  reject at source against its enclosing `Type` result (#906). Generic-type diagnostics
-  still preserve written duration and float arguments rather than canonical Type text (#909).
+  reject at source against its enclosing `Type` result (#906).

@@ -9,6 +9,7 @@
 //! | A read of its payload in a hook (TIME-1) | `::hglrt::nullable_value(view)`, a `std::optional<T>`, checked when it runs |
 //! | A read of it where a test against null has proved it is not null (ERR-12) | `::hglrt::nullable_payload(view)`, the T |
 //! | `value == null`, `value != null` of it (ERR-12) | whether that read holds nothing, or something |
+//! | A temporal value of `S?`, S a struct whose fields are scalars or enums (TYPE-14, TYPE-15) | hgraph's `TS<Optional<S>>`, one endpoint whose published null holds nothing; its delta is the whole struct told as the struct's delta with every field, and a delta published to it is applied to what it held; a cell of its trace is a `Cell<std::optional<S>>`, the optional written whole |
 //! | A scalar connection compared with null in a graph (TYPE-14, TYPE-15) | `::hglrt::CompareNull` publishes a Boolean on each input publication |
 //! | `==`, `!=` of two connections of one nullable type in a graph (OPS-2, TYPE-14, TYPE-15) | `::hglrt::CompareNullable` compares them whole on each publication of either, the lifted `eq_<T>` and `ne_<T>` (FN-6) |
 //! | A connection refined to its payload in a graph (ERR-12) | `::hglrt::ProjectNullablePayload` reads the optional port and publishes its present value |
@@ -16,21 +17,25 @@
 //! | `delta_value(view)` (END-3, ERR-14) | `::hglrt::fn_delta_value(view)`, the optional that is `delta<T?>`, or `fn_delta_value_checked` where its place takes a `result` |
 //! | A cell of a trace of it (TST-5) | a `std::optional<T>`: a nullable publishes whole, a published null among it; a cell written as its delta, the optional the delta holds |
 //!
-//! A nullable of any other type, and a nullable where a connection is
-//! expected (FN-3), are not this family's, and are reported. A `T?` of
+//! A nullable of a struct with an optional, a struct or a list field, a
+//! refined read of one in a graph, a nullable of any other type, and a
+//! nullable where a connection is expected (FN-3), are not this family's,
+//! and are reported. A `T?` of
 //! a type that is no ordinary value marks a parameter that may be left
 //! out (TYPE-14), and is the type under it (`Type::omission_removed`).
 
 use hgl_analyser::hir::{BinaryOperator, Expr, ExprKind, LocalId, Value};
-use hgl_analyser::{NamedKind, Scalar, Type};
+use hgl_analyser::{NamedKind, Program, Scalar, Type};
+use hgl_lower::types::fields_of;
 
 use super::Emitter;
 use super::activity::enumeration;
 use super::forms::Family;
 use super::graphs::WIRING;
-use super::names::identifier;
+use super::names::{self, identifier};
 use super::nodes::Role;
 use super::statements::Scope;
+use super::structs::{bundled, enumeration as structs_enumeration};
 use crate::runtime;
 
 /// The nullables' family.
@@ -67,8 +72,38 @@ fn payload(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     match &**inner {
         Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any) => None,
         Type::Scalar(_) => emitter.named_type(inner),
+        // TYPE-14, TYPE-15: a struct TYPE-9 holds as a bundle is an
+        // ordinary value, held whole as one endpoint's optional.
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => {
+            bundled(emitter.program, inner)?;
+            plain_fields(emitter.program, inner).then_some(())?;
+            emitter.named_type(inner)
+        }
         _ => enumeration(emitter, inner),
     }
+}
+
+/// True where each field of the struct `ty` is a scalar or an enum, the
+/// fields a nullable struct is held whole of: one with an optional, a
+/// struct or a list field is not written (hgraph holds none of them in
+/// the optional's value, #307).
+fn plain_fields(program: &Program, ty: &Type) -> bool {
+    fields_of(program, ty).is_some_and(|fields| {
+        fields.iter().all(|(_, field)| {
+            matches!(field, Type::Scalar(_)) || structs_enumeration(program, field)
+        })
+    })
+}
+
+/// True where `ty` is a nullable of a struct.
+fn nullable_struct(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Nullable(inner) if matches!(inner.as_ref(), Type::Named { kind: NamedKind::Struct, .. })
+    )
 }
 
 /// The parameter position where `value` names a nullable temporal input.
@@ -114,8 +149,11 @@ impl Family for Nullables {
             let declared = &scope.body.locals[local];
             // ERR-12: a captured connection keeps its declared schema
             // on the port even where the analyser refines a read.
+            // A refined struct is a bundle, which the projection does
+            // not publish whole: it is not written.
             if let Type::Nullable(payload) = &declared.ty
                 && **payload == value.ty
+                && !nullable_struct(&declared.ty)
             {
                 let input = self.schema(emitter, &declared.ty)?;
                 let output = emitter.temporal_schema(&value.ty, value.at)?;
@@ -237,6 +275,18 @@ impl Family for Nullables {
         let delta = matches!(value.ty, Type::Delta(_))
             && !matches!(value.kind, ExprKind::Literal(Value::Null));
         let value = emitter.expression(scope, value);
+        // A struct's delta is no optional of the struct, so its cell is a
+        // `Cell<S?>` of the delta, or of the whole value written (TST-5).
+        if nullable_struct(ty) {
+            let testing = names::testing("");
+            let testing = testing.trim_end_matches("::");
+            let held = format!("::std::optional<{written}>");
+            return Some(if delta {
+                format!("{testing}::Cell<{held}>{{{value}}}")
+            } else {
+                format!("{testing}::Cell<{held}>{{{testing}::Whole<{held}>{{{held}{{{value}}}}}}}")
+            });
+        }
         Some(if delta {
             format!("::std::optional<{written}>{{({value}).value}}")
         } else {

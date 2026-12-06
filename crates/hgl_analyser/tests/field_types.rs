@@ -182,7 +182,7 @@ fn a_requirement_met_again_through_the_view_holds_there() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:20:38 operator/operator.no_candidate GEN-5"]
+        ["m.hgl:20:38 operator/operator.no_candidate GEN-5, GEN-16"]
     );
 }
 

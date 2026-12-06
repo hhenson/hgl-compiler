@@ -11,17 +11,16 @@
 //! | `abstract struct Shape { id: i64 }` | A class holding any struct that inherits from it, with a function of each field's name, `id()`; `hglrt::parents<Round>` lists what `Round` inherits from |
 //! | `Point(y: 2.0, x: 1.0)` | `Point{1.0, 2.0}`, its fields in their order; each held first, in the order written, where that order shows (TYPE-5, EXPR-2) |
 //! | `point.x`, `shape.id`, `change.added` | `(point).x`, `(shape).id()`, `(change).added` |
+//! | `shape.id = 2` of a `var shape` | `shape.id_place_() = 2`: the field of a copy of its own where another value shares what `shape` holds (`hglrt::owned`) |
 //! | `set<K>`, `dict<K, V>` | `::hglrt::set<K>`, `::hglrt::dict<K, V>`: hash containers, in no order (CTRL-12) |
 //! | `[1, 2]` as a set, `["a": 1]` | `::hglrt::set<K>{1, 2}`, `::hglrt::dict_of<K, V>({{"a", 1}})` |
-//! | `book[key]`, `book[key] = value`, `book[key] += value` | `::hglrt::entry_at(book, key)`, which fails with `value.missing_key` (ERR-6); `::hglrt::entry(book, key) = value`, which adds the key (EXPR-3); `::hglrt::entry_at(book, key) = ...` |
+//! | `book[key]`, `book[key] = value`, `book[key] += value` | `::hglrt::entry_at(book, key)`, which fails with `value.missing_key` (ERR-6); `::hglrt::entry(book, key) = value`, which adds the key (EXPR-3); `::hglrt::entry_at(book, key) = ...`; `bump(book[key])` gives `::hglrt::entry_at(book, key)`, which fails where the key is not there (FN-15) |
 //! | `for x in members`, `for k, v in book` | `for (const K& x : members)`, `for (const auto& [k, v] : book)` |
 //! | `delta<set<i64>>(added: [1])`, of a dictionary, a list, a nullable, a struct | `::hglrt::set_delta<::hgraph::Int>{...}`, `::hglrt::dict_delta`, `::hglrt::list_delta_of<L>(...)`, `::hglrt::nullable_delta<T, D>{...}`, `d_::Point{...}` |
 //! | `Side(1)`, `Side("buy")` | `::hglrt::enum_member<Side, ::hgraph::Int>(1, {{0, Side::buy}, ...})` |
 //! | `maybe == 1` of an `i64?` | `(maybe == 1)`: an optional and a value are equal where the optional holds that value |
 //!
-//! A struct that holds itself (TYPE-6), a field of an abstract struct
-//! assigned, a dictionary's entry given to a `var` parameter, and a pack
-//! are not written yet.
+//! A struct that holds itself (TYPE-6) and a pack are not written yet.
 
 use hgl_analyser::hir::Expr;
 use hgl_analyser::{ConstantValue, Detail, NamedKind, Program, Type};
@@ -36,7 +35,7 @@ use crate::runtime;
 
 pub(crate) use self::layouts::Layout;
 use self::layouts::struct_delta_type;
-pub(super) use self::layouts::struct_type;
+pub(super) use self::layouts::{indirect_payload, struct_type};
 
 mod collections;
 mod construction;

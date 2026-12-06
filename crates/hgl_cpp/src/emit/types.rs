@@ -69,7 +69,15 @@ pub(super) fn cpp_type_in(
         // its delta is itself.
         Type::Delta(inner) if matches!(**inner, Type::Scalar(_)) => cpp_type(program, inner)?,
         Type::Nullable(inner) => {
-            format!("::std::optional<{}>", cpp_type_in(program, inner, queries)?)
+            let payload = cpp_type_in(program, inner, queries)?;
+            // TYPE-6: the payload of a nullable that holds itself is
+            // written indirectly, so that the struct's definition
+            // names it without needing it complete.
+            if super::composites::indirect_payload(program, inner) {
+                format!("::{}::recursive<{payload}>", runtime::NAMESPACE)
+            } else {
+                format!("::std::optional<{payload}>")
+            }
         }
         Type::Tuple(positions) => {
             let positions: Option<Vec<String>> = positions

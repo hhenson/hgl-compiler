@@ -50,10 +50,12 @@ transpiler: partial
 
 - Emits immutable and mutable bindings, assignments to supported places, and copy-
   before-write where later mutation would otherwise change a held value.
-- Left: Unsupported assignment places include abstract struct fields and graph
-  connection children (EXPR-15). A connection local must be a `var` for whole
-  reassignment. Dictionary entries can be assigned, but cannot be passed as a `var`
-  argument (FN-15).
+- A field of an abstract struct is a place through its class's `_place_`
+  function, which gives the value a copy of its own where another shares it
+  (`hglrt::owned`).
+- Left: Unsupported assignment places include graph connection children other
+  than struct fields and tuple positions (EXPR-15). A connection local must be a
+  `var` for whole reassignment.
 
 ## EXPR-4
 
@@ -137,11 +139,16 @@ transpiler: partial
 
 ## EXPR-8
 
-analyser: partial
+analyser: done
 
-- Nonempty tuples and grouping work. The ordinary empty tuple expression `()` and type `tuple<>` remain open in [#992](https://github.com/hhenson/hgl-compiler/issues/992).
+- Parentheses group, a tuple has a comma, and `()` is the empty tuple of type `tuple<>`. A call `f(())` supplies one empty tuple and `f()` none. A value function returning `()` produces one tuple value; a no-result function still produces none. Passing `()` to a `tuple<Ts>` parameter binds `Ts` to the empty pack. A tuple's index is a constant within its length; the empty tuple has none, and its diagnostic says so. Only a written cardinality proves a nonzero lower bound before indexing a tuple pack's position (GEN-10).
 
 - A `_` stands in a trace of a test: in a sequence that is none it is `trace.placeholder`
+
+transpiler: partial
+
+- Writes `()` and `tuple<>` as `std::tuple<>`, an hgraph `UnNamedTSB` of no fields, in values, collections, fields, nullables and call results.
+- Left: a trace or constant connection of `tuple<>` ([#1173](https://github.com/hhenson/hgl-compiler/issues/1173)).
 
 ## EXPR-9
 
@@ -163,13 +170,14 @@ analyser: partial
 - In a trace, timed pairs have explicit publications. `_` is admitted in a dense
   trace and rejected in a timed trace or ordinary sequence (EXPR-8, TST-7).
 
-transpiler: partial
+transpiler: done
 
 - Writes list, set and dictionary literals, and sequence-of-pairs where a timed trace is
   expected.
 - A fixed list literal of connections wires each entry in order to its own list position.
 - A set retains a member once if two value-dependent entries turn out to be equal.
-- Left: Reports dictionary literals whose keys might coincide.
+- A dictionary literal whose keys the compiler cannot tell apart holds the value written
+  last for a key (`dict_of`'s `insert_or_assign`).
 
 ## EXPR-10
 
@@ -226,10 +234,15 @@ analyser: done
 
 - In a graph an assignment into a place of a `var` is read as one elsewhere is (EXPR-3), and is an assignment to the `var`: a connection stays one whatever its place is given, an ordinary value given a connection, indexed by one, or assigned in a branch selected at runtime is rejected (`binding.category`), and so is a `var` declared outside a loop that makes one child for each member (local `loop.carried`, #373)
 
-transpiler: planned
+transpiler: partial
 
-- Copy-on-write updates of fields and indexed places of a graph connection. Whole
+- C++: a field of a struct or a constant position of a tuple of a `var`
+  connection, at any depth, rebinds the `var` to a structural port of its other
+  children and the assigned one (`hglrt::replaced_field`); a compound assignment
+  reads the place first, and an earlier `let` keeps what it took (#944). Whole
   connection rebinding is under CTRL-14.
+- Left: a list's or a dictionary's element, an atomic struct's field, and a
+  place whose index is a connection are reported as not written.
 
 ## EXPR-16
 

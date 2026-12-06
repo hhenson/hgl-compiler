@@ -163,7 +163,7 @@ transpiler: partial
 analyser: partial
 
 - A window's connection is given to a value function's parameter in composition as the `list<V>` it holds, which binds its generic parameters: the `T` of `list<T>` is V, and a bare `T` is `list<V>` (TYPE-11, FN-1); a `list<V>?` takes it too, "whatever its default or null contract" (FN-11). An operator's value candidate takes the window as its `list<V>` in the same way, and the candidate is lifted over it; a temporal candidate's `list<T>` takes no window, and a window whose V is not the list's element admits no candidate (#997)
-- Left: A lifted helper taking an ordinary struct rejects its atomic input (#962).
+- A lifted helper whose parameter takes the complete ordinary V of an `atomic<V>` is given the payload read whole, one invocation per publication (TYPE-9, #962); an operator's value candidate is lifted over the atomic the same way.
 
 transpiler: partial
 
@@ -210,7 +210,11 @@ transpiler: partial
   changes a call makes. Holds indexes before resolving a place at the call.
 - Stages shared-root `var` arguments and unsized `list<bool>` elements through mutable
   local copies, writing each place back in parameter order on normal return and failure.
-- Left: C++ declines a call that assigns a place inside an expression (#774), and a dictionary-entry argument or an abstract mutable field (#943).
+  So is a field of an abstract struct beside an argument that reads its local.
+- Gives a dictionary's entry as `hglrt::entry_at`, which fails with
+  `value.missing_key` where the key is not there; beside an argument that runs
+  statements, the key is held and the entry taken at the call.
+- Left: C++ declines a call that assigns a place inside an expression (#774).
 
 ## FN-16
 
@@ -255,7 +259,7 @@ analyser: partial
 - A function type written with no result accepts only a callback with no result. A result-only generic accepts that callback and binds its result to none (GEN-1).
 - An anonymous callback is read against the result type its template already knows, including one a candidate supplies or a later argument resolves (GEN-2, GEN-6). With an unresolved result-only generic and no written result, its arrow or block body supplies a value type or no result.
 - Applies the proposed plain-parameter restriction to fixed inputs of plain functions and operator candidates. A candidate-only callback takes its template from that candidate's named or positional option. A braced option uses the parameter role in each candidate's signature (EXPR-10). Keeps the remaining callback slots in declared order with their modes, defaults and pack shape.
-- A reflected operator callback selects from the resolved parameter types, including the dependent arguments. With no resolved parameter type, it reports `generic.unresolved` even for a lone candidate (FN-17).
+- A reflected operator callback selects from the resolved parameter types, including the dependent arguments. With no resolved parameter type, it reports `generic.unresolved` even for a lone candidate (FN-17). An operator that declares no parameter leaves the reflected pack empty; its parameter types select nothing, and the receiver's requirement on the result selects the candidate alone, ambiguity among satisfying results included (GEN-3, GEN-5).
 - A bare operator or generic function takes its reflected input evidence from positive memberships and equalities of the enclosing declaration (GEN-3). Those readings must agree with the known types of the call and the callback's signature, including a candidate's signature for an operator. Ordinary forwarding supplies the actual argument types.
 - A written operator reference binds its supplied generic arguments first. For a partially written reference, the enclosing dependent call's input alternatives and requirements constrain the callback before its candidates are ranked (GEN-3, GEN-5). Requirement trials use the candidate result, the reflected packs, already bound generic arguments, and laws of static arguments resolved at the trial's types, including in defaults (GEN-18). Candidates whose requirements hold take precedence over those still needing evidence, including when their reflected input types are identical (GEN-7). The enclosing call keeps its actual argument types, including split inputs given to `map` (MAP-2).
 - A reflected anonymous parameter beyond the fixed template needs a written type. This also applies when only a candidate supplies the reflected template. Arguments of a homogeneous callback pack can determine its generic element type.

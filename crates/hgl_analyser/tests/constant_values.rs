@@ -367,10 +367,10 @@ fn an_integer_literal_where_a_float_is_expected_is_the_float() {
     assert_eq!(keys, vec![Some("1.0".to_string()); 3]);
 }
 
-/// UNIT-13: "How a constant is written is kept with it, for diagnostics
-/// and for a formatter, which writes it back as written, and is never
-/// compared": a constant keeps how it is written beside its value, and a
-/// message shows it so.
+/// UNIT-13: "How a constant is written is kept with it ... and is never
+/// compared": a constant keeps how it is written beside its value.
+/// TYPE-18, FMT-5: a message names a type by its canonical spelling, a
+/// float argument by its value, `FBox<1.0>` for `1.00`.
 #[test]
 fn a_constant_keeps_how_it_is_written() {
     let checked = module(&with_shared(
@@ -379,7 +379,7 @@ fn a_constant_keeps_how_it_is_written() {
     assert_eq!(found(&checked), ["16 type.mismatch"]);
     assert_eq!(
         checked.findings[0].message,
-        "this is `FBox<1.00>`, and the function's result is `FBox<2.0>`"
+        "this is `FBox<1.0>`, and the function's result is `FBox<2.0>`"
     );
     let types = parameter_types(&checked, "a");
     let Type::Named { arguments, .. } = &types[0] else {

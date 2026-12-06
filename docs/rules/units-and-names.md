@@ -77,11 +77,13 @@ analyser: partial
 - An aggregate literal default is reread against that concrete context, so its list and tuple elements take their expected types, including under a nullable. A named constant retains its already established type (EXPR-5). Generic field defaults use the applied field type through the same existing contextual read.
 - A field or parameter default that needs itself through omitted arguments reports `default.cycle` at its expression. Its dependency path follows checked calls, concrete forwarded packs and the static callables those bodies invoke (FN-17).
 - The default and constant dependency checks follow the written branches (UNIT-13).
+- A directly invoked anonymous function's checked body counts where the call is reached, in a default, a body or a constant, including a branch that never runs. A default or body re-read for a pack-key guard does not yet (hgl-compiler#1181).
 
 transpiler: partial
 
 - Binds omitted defaults or null after explicit arguments. A literal null default is held as the selected nullable parameter type, including when its declaration names a generic. A graph call wires an omitted non-null temporal default as a constant and supplies a never-valid connection when an optional temporal input is omitted.
 - A callable default, including an inherited operator configuration default, can run a block in its own lexical scope.
+- An omitted ordinary default that names the callee's generic parameters, by a generic call such as `helper<T>()`, a generic value or a type, also inside an anonymous function it calls, is written for each instance with the call's generic arguments in place, including a default reached through another default (GEN-2).
 - Field defaults with statement blocks use their own cold scope. An omitted generic field default uses the field's applied type and the arguments of the struct that declares the default (TYPE-5).
 - The target retains defensive reports for recursively omitted defaults and defaults whose emitted evaluation needs failure-handling statements.
 
@@ -134,7 +136,7 @@ analyser: partial
 - Where its value is needed, a size, a generic value argument, a `requires` operand, a default, a `switch` label, a delta's key, a tuple's index, an enum's number, it is followed to it by the one reader (`constant`), through the constants it names, in its expression and its type, each worked out once as a value of its own type: an `i64` constant is no `f64` (EXPR-5)
 - One computed by a call is held by its name, the same as itself and known beside no other
 - Two are one where their values are the same, however each is written (`ConstantValue::same`): `1`, `1.0` and `1.00` of an `f64`, `60s` and `1m`, two `datetime`s at one instant; `-0.0` and `0.0` are two, though `-0.0 == 0.0`, and any two NaNs one, `0.0 / 0.0` among them. That sameness is a type's identity (TYPE-3) and a call's instance (GEN-13); an equality the program writes, in a `requires` as elsewhere, is the language's `==` (`ConstantValue::equals`, GEN-3): `Flag<(-0.0 == 0.0)>` is `Flag<true>`
-- How one is written is kept beside its value (`Constant::text`), for a message, and is never compared
+- How one is written is kept beside its value (`Constant::text`) and is never compared. A message shows it, except a constant argument inside a type's text, which a message writes by its canonical value, and by the text where no value is known (TYPE-18, FMT-5, #909)
 - One whose evaluation fails, an `i64` out of range or a division of two `i64` by zero, is `constant.failure` where it is declared ("a failure in evaluating it is a required-constant failure (ERR-9)"), and says nothing more where it is read
 - One the reader does not work out, a datetime moved by a duration, is no value a generic value argument is given (`generic.argument_constant`), as the same expression written in place is not
 - An expression is read in a loop along a chain of operators, `1 + 1 + ... + 1`, of any length the parser builds a tree for

@@ -510,7 +510,18 @@ impl<'a> Typer<'a> {
         } else {
             ReflectedArguments::default()
         };
+        // FN-17: the types that select a candidate are those the call's
+        // other arguments give the pack's parameters; where they give
+        // none and the function still declares parameters, nothing
+        // selects. A function that declares none leaves the pack empty:
+        // it has no parameter types to give, and the receiver's
+        // requirement on the result selects the candidate alone
+        // (GEN-3, GEN-5), ambiguity among satisfying results included.
         if let Some(pack) = &template.named_pack
+            && public
+                .parameters
+                .iter()
+                .any(|parameter| !parameter.configuration)
             && !given
                 .iter()
                 .any(|argument| whole(argument.inference_type()))
@@ -773,6 +784,7 @@ impl<'a> Typer<'a> {
             let began = test_root.is_none();
             if began && !typer.speculating {
                 typer.flip_records.clear();
+                typer.left_out.clear();
                 typer.spec_root = None;
             }
             let cycles_before = typer.cycles;

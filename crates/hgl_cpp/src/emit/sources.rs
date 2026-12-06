@@ -6,7 +6,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | The body, its statements and `yield` among them | a static member `body_` of the node's struct, an `::hglrt::generator` of `::hglrt::Yielded<T>` or `Yielded<delta<T>>`, with a variant as its payload where the body yields both forms (TIME-7). The source's `const` parameters are given by value: no hgraph view is held across a `yield` |
-//! | `yield time: value` (SOURCE-2) | `co_yield yielded_type_{time, value};`, the time evaluated first, then the payload, tagged for a mixed source |
+//! | `yield time: value` (SOURCE-2) | `co_yield yielded_type_{time, value};`, the time evaluated first, then the payload, tagged for a mixed source; a `delta<S>` yielded by a source of `S?` is the nullable's delta, `nullable_delta<S, delta<S>>{value}` (TYPE-16) |
 //! | A bare `return`, the body's end (SOURCE-4) | `co_return;`, the coroutine's end |
 //! | Its node | `start` makes the body, held in the node's state with where it is; `eval` steps it with `::hglrt::resume`, which publishes what is due and asks the node's scheduler for the next target (SOURCE-2, SOURCE-3); `stop` destroys it, and the locals in its frame |
 //!
@@ -53,12 +53,30 @@ impl Family for Sources {
             // order written.
             Stmt::Yield { time, value, .. } => {
                 let time = emitter.expression(scope, time);
+                let result = emitter
+                    .temporal
+                    .as_ref()
+                    .and_then(|context| context.result.clone());
+                let of_payload = result
+                    .as_ref()
+                    .is_some_and(|result| payload_delta(result, &value.ty));
                 let alternative = emitter
                     .temporal
                     .as_ref()
                     .and_then(|context| context.mixed_source_delta.as_ref())
-                    .map(|delta| usize::from(value.ty == *delta));
-                let mut value = emitter.expression(scope, value);
+                    .map(|delta| usize::from(of_payload || value.ty == *delta));
+                let mut value_text = emitter.expression(scope, value);
+                // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
+                // expected": a payload's own delta is the nullable's that
+                // holds it.
+                if of_payload
+                    && let Some(result) = &result
+                    && let Some(change) =
+                        emitter.written_type(&Type::delta(result.clone()), value.at)
+                {
+                    value_text = format!("{change}{{{value_text}}}");
+                }
+                let mut value = value_text;
                 if let Some(alternative) = alternative {
                     let payload_type = names::source_payload_type();
                     value =
@@ -78,6 +96,16 @@ impl Family for Sources {
             _ => false,
         }
     }
+}
+
+/// True where `given` is the delta of the payload of the nullable `result`,
+/// and no payload whole or the nullable's own delta: a struct's, which a
+/// source may yield where `delta<S?>` is expected (TYPE-16).
+fn payload_delta(result: &Type, given: &Type) -> bool {
+    matches!(result, Type::Nullable(inner)
+        if *given == Type::delta((**inner).clone())
+            && given != &**inner
+            && *given != Type::delta(result.clone()))
 }
 
 impl Emitter<'_> {
@@ -109,15 +137,21 @@ impl Emitter<'_> {
         // T, published whole, or a `delta<T>`": the body's yields give what
         // their values are, which is T's delta where every one is a delta
         // and T's is no T, as core's `replay` yields.
+        let delta = Type::delta(result.clone());
         let mut yielded: Vec<Type> = Vec::new();
         hgl_analyser::hir::walk_statement_nodes(&body.statements, &mut |node| {
-            if let hgl_analyser::hir::Node::Statement(Stmt::Yield { value, .. }) = node
-                && !yielded.contains(&value.ty)
-            {
-                yielded.push(value.ty.clone());
+            if let hgl_analyser::hir::Node::Statement(Stmt::Yield { value, .. }) = node {
+                // A payload's own delta is the result's (`payload_delta`).
+                let ty = if payload_delta(result, &value.ty) {
+                    &delta
+                } else {
+                    &value.ty
+                };
+                if !yielded.contains(ty) {
+                    yielded.push(ty.clone());
+                }
             }
         });
-        let delta = Type::delta(result.clone());
         let given = match yielded.as_slice() {
             [only] if *only == delta => &delta,
             // "A result of `atomic<V>` takes a V", which is its delta for

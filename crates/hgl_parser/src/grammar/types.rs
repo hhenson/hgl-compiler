@@ -148,7 +148,7 @@ impl Parser<'_> {
     }
 
     /// ```text
-    /// tuple_type = "tuple", "<", type, { ",", type }, ">" ;
+    /// tuple_type = "tuple", "<", [ type, { ",", type } ], ">" ;
     /// list_type = "list", "<", type, [ ",", size_expression ], ">" ;
     /// size_expression = additive_expr | "unbounded" ;
     /// set_type = "set", "<", value_type, ">" ;
@@ -176,9 +176,13 @@ impl Parser<'_> {
         // `>` closes the list there and is no comparison.
         self.nested(Context::ANGLE, |parser| match kind {
             TupleType => {
-                parser.type_();
-                while parser.eat(Comma) {
+                // EXPR-8: `tuple<>` is the empty tuple type, so the
+                // element list may be empty.
+                if !parser.at(Gt) && !parser.at(GtEq) {
                     parser.type_();
+                    while parser.eat(Comma) {
+                        parser.type_();
+                    }
                 }
             }
             ListType => {

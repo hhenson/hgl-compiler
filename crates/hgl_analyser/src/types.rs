@@ -812,7 +812,15 @@ impl fmt::Display for Argument {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Argument::Type(argument) => write!(f, "{argument}"),
-            Argument::Constant(argument) => write!(f, "{argument}"),
+            // TYPE-18, FMT-5: a constant argument of a type is written
+            // by its canonical value, the spelling a Type's conversion
+            // gives (`Type::canonical_spelling`), not by the expression
+            // that supplied it: `W<5m>` in a diagnostic is
+            // `W<300000000us>`. The source text remains the fallback
+            // where no value is known (UNIT-13).
+            Argument::Constant(argument) => {
+                f.write_str(&crate::type_values::constant_spelling(argument))
+            }
             Argument::NoResult => write!(f, "none"),
         }
     }
@@ -844,7 +852,13 @@ impl fmt::Display for Type {
                 f.write_str(">")
             }
             Type::List { element, size } => match size {
-                Some(size) => write!(f, "list<{element}, {size}>"),
+                // The size is a constant argument of the type's text,
+                // written by its canonical value (TYPE-18, FMT-5).
+                Some(size) => write!(
+                    f,
+                    "list<{element}, {}>",
+                    crate::type_values::constant_spelling(size)
+                ),
                 None => write!(f, "list<{element}>"),
             },
             Type::Set(element) => write!(f, "set<{element}>"),
@@ -854,8 +868,17 @@ impl fmt::Display for Type {
                 maximum,
                 minimum,
             } => match minimum {
-                Some(minimum) => write!(f, "rolling_window<{value}, {maximum}, {minimum}>"),
-                None => write!(f, "rolling_window<{value}, {maximum}>"),
+                Some(minimum) => write!(
+                    f,
+                    "rolling_window<{value}, {}, {}>",
+                    crate::type_values::constant_spelling(maximum),
+                    crate::type_values::constant_spelling(minimum)
+                ),
+                None => write!(
+                    f,
+                    "rolling_window<{value}, {}>",
+                    crate::type_values::constant_spelling(maximum)
+                ),
             },
             Type::Endpoint(target) => write!(f, "endpoint<{target}>"),
             Type::Signal => f.write_str("signal"),

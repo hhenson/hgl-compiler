@@ -125,7 +125,15 @@ fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bo
 /// the equality of two `i64` within tolerances (NUM-4), which the
 /// library's first natives include.
 fn provides(name: &str) -> bool {
-    ["add__i64_i64", "eq__i64_i64_f64_f64"].contains(&name)
+    [
+        "add__i64_i64",
+        "eq__i64_i64_f64_f64",
+        // OPS-12: core's comparison defaults read an outcome through
+        // these (OPS-3, NUM-6).
+        "compare__T_T",
+        "fn_cmp_outcome_number",
+    ]
+    .contains(&name)
 }
 
 /// The directory of the goldens of the program `name`.
@@ -929,6 +937,46 @@ fn a_window_given_to_a_lifted_default_is_read_as_its_list() {
     }
 }
 
+/// TYPE-11, ERR-14: a direct index of a window's value read in a hook,
+/// `readings[0]`, indexes the ordinary `list<V>` the window read gives,
+/// no child of the endpoint (#899).
+#[test]
+fn a_direct_window_value_index_reads_the_held_list() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn oldest(readings: rolling_window<i64, 2>) -> i64 {\n",
+                "    when {\n",
+                "        if all_valid(readings) { return readings[0] }\n",
+                "    }\n",
+                "}\n",
+                "\n",
+                "test reads_the_oldest_held_value {\n",
+                "    assert eval oldest(readings: [3, 4, 5]) == [_, 3, 4]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("reads_the_oldest_held_value"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("out_.set(::hglrt::item(::hglrt::window_value(readings), 0));"),
+        "{unit}"
+    );
+    assert!(!unit.contains("::hglrt::child(readings"), "{unit}");
+}
+
 /// A window the target does not write yet is reported where its type is
 /// written, and blocks what reaches it: one of a nullable V, whose delta
 /// is the nullable's own (TYPE-11). Direct window invalidation is supported (END-4).
@@ -1289,6 +1337,64 @@ fn a_live_index_selects_a_fixed_lists_child() {
     }
     // The test runs: the target writes the whole program's C++.
     assert_eq!(emitted.blocked("observed"), None);
+}
+
+/// EXPR-15: "`point.x = price` rebinds `point` to a new connection". A
+/// field or a tuple position of a `var` connection, at any depth, is a new
+/// structural port that the `var` is given; the `let` taken before keeps
+/// the port it took (#944). A fixed list's element is not written yet.
+#[test]
+fn a_field_assignment_rebinds_the_var() {
+    let emitted = emit_with(
+        &[
+            (
+                "demo.rebind_place.hgl",
+                include_str!("fixtures/demo.rebind_place.hgl"),
+            ),
+            (
+                "m.hgl",
+                concat!(
+                    "module m\n",
+                    "\n",
+                    "fn changed(items: list<i64, 2>, second: i64) -> i64 {\n",
+                    "    var held = items\n",
+                    "    held[0] = second\n",
+                    "    return held[0]\n",
+                    "}\n",
+                ),
+            ),
+        ],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(
+        emitted.reported,
+        ["m.hgl:5:5 the cpp target does not write an assignment to this part of a connection yet"]
+    );
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-rebind_place.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        "const ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo::rebind_place::m_::Point>> alias = chosen;",
+        "chosen = ::hglrt::replaced_field<0>(chosen, second);",
+        // The innermost field is replaced first, in the port of its parent.
+        "moved = ::hglrt::replaced_field<0>(moved, ::hglrt::replaced_field<1>(::hglrt::field_port<0>(moved), height));",
+        "held = ::hglrt::replaced_field<1>(held, second);",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+    for test in [
+        "earlier_alias",
+        "nested_field",
+        "tuple_position",
+        "compound_and_constant",
+        "other_field_ticks",
+    ] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
 }
 
 /// FN-16, TIME-10: an ordinary struct input's field, nested field, or
@@ -1867,6 +1973,79 @@ fn a_capture_given_an_f64_configuration_is_written() {
     assert!(unit.contains("::hglrt::capture<captured_"), "{unit}");
 }
 
+/// ERR-7, SET-1: a capture of the temporal key-set call is written, both
+/// of `keys` itself, a native candidate, and of an HGL graph that returns
+/// it (#897). Each child is a graph `try_except_` evaluates; the SDK test
+/// `capture_keys` runs both.
+#[test]
+fn a_capture_of_the_key_set_call_is_written() {
+    let emitted = emit_with(
+        &[(
+            "audit.capture_keys.hgl",
+            include_str!("fixtures/audit.capture_keys.hgl"),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-audit-capture_keys.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("return ::hglrt::wire_keys_dict_K__V_(wiring_, input_00_);"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("::hgl::audit::capture_keys::m_::w_::wrapped(wiring_, input_"),
+        "{unit}"
+    );
+    assert_eq!(
+        unit.matches("::hglrt::capture<captured_").count(),
+        2,
+        "{unit}"
+    );
+}
+
+/// ERR-7: a capture of a native temporal function, or of a native
+/// candidate whose wiring the runtime does not provide, is reported, as a
+/// call of one is: no wiring is written for either to call.
+#[test]
+fn a_capture_of_an_unprovided_native_is_reported() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "native fn doubled(value: i64) -> i64\n",
+                "operator tripled<T>(value: T) -> T\n",
+                "native impl fn tripled(value: i64) -> i64\n",
+                "fn direct(value: i64) -> i64 {\n",
+                "    let caught = capture(doubled, value)\n",
+                "    return caught.value\n",
+                "}\n",
+                "fn chosen(value: i64) -> i64 {\n",
+                "    let caught = capture(tripled, value)\n",
+                "    return caught.value\n",
+                "}\n",
+            ),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:6:18 the cpp target does not write a `capture` of a call of this yet",
+            "m.hgl:10:18 the cpp target does not write a `capture` of a call of this yet",
+        ]
+    );
+}
+
 /// TYPE-9: "Temporalization recursively maps tuples/structs to child
 /// fields, lists to child positions, dictionaries to keyed children": a
 /// form made of another family's forms, each part's form asked of its own
@@ -1960,6 +2139,51 @@ fn nested_forms_not_written_yet_are_reported() {
             "m.hgl:11:11 the cpp target does not write a temporal value of `dict<str, Quote>` yet",
             "m.hgl:14:11 the cpp target does not write a temporal value of `tuple<set<i64>, i64>` yet",
         ]
+    );
+}
+
+/// TYPE-14, TYPE-15: a nullable of a struct whose fields are scalars or
+/// enums is held whole, hgraph's `TS<Optional<Quote>>`, a published null
+/// among its publications (#965). One whose struct holds an optional, a
+/// struct or a list field is reported.
+#[test]
+fn a_nullable_struct_is_held_whole_and_one_with_a_compound_field_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Quote {\n",
+            "    amount: i64\n",
+            "}\n",
+            "struct Tagged {\n",
+            "    amount: i64\n",
+            "    tag: i64?\n",
+            "}\n",
+            "fn hold(value: Quote?) -> Quote? => value\n",
+            "fn held(value: Tagged?) -> Tagged? => value\n",
+            "fn make(value: i64) -> Quote {\n",
+            "    when { return Quote(amount: value) }\n",
+            "}\n",
+            "fn widen(value: i64) -> Quote? => hold(make(value))\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:10:9 the cpp target does not write a temporal value of `Tagged?` yet",
+            "m.hgl:14:40 the cpp target does not write a connection of `Quote` where `Quote?` is expected yet",
+        ],
+    );
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hgraph::TS<::hgraph::Optional<::hgl::m::m_::Quote>>"),
+        "{unit}"
     );
 }
 
@@ -3224,6 +3448,25 @@ fn provides_values(name: &str) -> bool {
         .contains(&name)
 }
 
+/// UNIT-8 and GEN-2: an omitted ordinary default that names the callee's
+/// generic parameters, by a generic call or a generic value, is written
+/// for each instance with its arguments in place, also where the call is
+/// made inside an anonymous function (hgl-compiler#995).
+#[test]
+fn defaults_naming_generic_parameters_are_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.generic_call_defaults.hgl",
+            include_str!("fixtures/demo.generic_call_defaults.hgl"),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for name in ["omitted", "skipped", "nested", "anonymous"] {
+        assert_eq!(emitted.blocked(name), None, "{name}");
+    }
+}
+
 /// Value code over the scalars and the plain composites, as the target
 /// writes it: constants (UNIT-13), an enum (TYPE-7), `if`, `switch`,
 /// `while` and `for` (CTRL-6, CTRL-10, CTRL-12), a place of a list
@@ -3371,9 +3614,10 @@ fn assert_propagation(emitted: &Emitted) {
 
 /// UNIT-12: a `switch` case binds in the block around the `switch`, and
 /// each case is a C++ block of its own: a binding of a case read after
-/// the `switch` is reported, and not written.
+/// the `switch` is declared around it, and each case gives it its value
+/// where it binds it.
 #[test]
-fn a_case_binding_read_after_its_switch_is_reported() {
+fn a_case_binding_read_after_its_switch_is_hoisted() {
     let emitted = emit(&[(
         "m.hgl",
         concat!(
@@ -3390,10 +3634,56 @@ fn a_case_binding_read_after_its_switch_is_reported() {
             "}\n",
         ),
     )]);
-    assert_eq!(
-        emitted.reported,
-        ["m.hgl:4:5 the cpp target does not write a binding of a `switch` case, read after it yet"]
-    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(unit.contains("::hgraph::Int chosen{};"), "{unit}");
+    assert!(unit.contains("chosen = 1;"), "{unit}");
+    assert!(unit.contains("return chosen;"), "{unit}");
+}
+
+/// UNIT-12: a binding of a case of a `switch` nested in a case binds in
+/// the block around the outer `switch` too: the outer one declares it,
+/// and the inner one writes its binding as an assignment to it.
+#[test]
+fn a_nested_case_binding_read_after_its_switch_is_hoisted() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn chosen_of(a: i64, b: i64) -> i64 {\n",
+            "    switch a {\n",
+            "        case 1:\n",
+            "            switch b {\n",
+            "                case 2: let chosen = 3\n",
+            "                default: return 0\n",
+            "            }\n",
+            "        default:\n",
+            "            return 1\n",
+            "    }\n",
+            "    return chosen\n",
+            "}\n",
+        ),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    // The one declaration, around the outer `switch` ...
+    assert_eq!(unit.matches("::hgraph::Int chosen{};").count(), 1, "{unit}");
+    // ... and the inner case's binding as the assignment that is its
+    // value.
+    assert!(unit.contains("chosen = 3;"), "{unit}");
+    assert!(unit.contains("return chosen;"), "{unit}");
 }
 
 /// UNIT-13 and EXPR-5: a module constant can run statements in its
@@ -3780,10 +4070,10 @@ fn generic_field_defaults_write_both_lambda_types() {
 
 /// What the target does not write of the composites yet is reported
 /// where it is written, and nothing is miswritten: a struct that holds
-/// itself (TYPE-6), a field of an abstract struct assigned, a dictionary
-/// written with keys that may be one, which the pinned text does not say
-/// what it holds, a dictionary's entry given to a `var` parameter, and an
-/// application of a generic struct that its C++ template would not be.
+/// itself (TYPE-6) and an application of a generic struct that its C++
+/// template would not be. A field of an abstract struct assigned and a
+/// dictionary's entry given to a `var` parameter are written (EXPR-3,
+/// FN-15).
 #[test]
 fn composite_forms_not_written_yet_are_reported() {
     let emitted = emit(&[(
@@ -3810,7 +4100,6 @@ fn composite_forms_not_written_yet_are_reported() {
             "const fn bump(var count: i64, by: i64) {\n",
             "    count = by\n",
             "}\n",
-            "const fn twice(name: str) -> dict<str, i64> => [name: 1, \"b\": 2]\n",
             "const fn given(book: dict<str, i64>) -> dict<str, i64> {\n",
             "    var changed = book\n",
             "    bump(changed[\"a\"], 1)\n",
@@ -3845,34 +4134,268 @@ fn composite_forms_not_written_yet_are_reported() {
         emitted.reported,
         [
             holds_itself,
-            "m.hgl:16:5 the cpp target does not write an assignment to this place yet",
-            "m.hgl:22:48 the cpp target does not write a dictionary written with keys that may be one yet",
-            "m.hgl:25:10 the cpp target does not write this place given to a `var` parameter yet",
             // TYPE-14: `T?` of an `i64?` is an `i64?`, where the template's
             // field would be an optional of one.
-            "m.hgl:32:15 the cpp target does not write the type `Maybe<i64?>` yet",
+            "m.hgl:31:15 the cpp target does not write the type `Maybe<i64?>` yet",
             // TYPE-16: an atomic's delta is the whole value, which the
             // template, given the value the atomic holds, would not have.
-            "m.hgl:34:16 the cpp target does not write the type `delta<Maybe<atomic<list<i64>>>>` yet",
+            "m.hgl:33:16 the cpp target does not write the type `delta<Maybe<atomic<list<i64>>>>` yet",
             // A parent written `Root<T?>`, its `T` given an `i64?`.
-            "m.hgl:39:8 the cpp target does not write the type `Mid<i64?>` yet",
+            "m.hgl:38:8 the cpp target does not write the type `Mid<i64?>` yet",
             // A field that names `Maybe<T>`, given an `i64?`, is that
             // application.
-            "m.hgl:40:20 the cpp target does not write the type `Wrap<i64?>` yet",
+            "m.hgl:39:20 the cpp target does not write the type `Wrap<i64?>` yet",
             // A nullable given a parameter an atomic holds: its delta's
             // property is the atomic's optional delta, where the template's
             // would be an optional of an optional (TYPE-16).
-            "m.hgl:41:18 the cpp target does not write the type `delta<Snapshot<list<i64>?>>` yet",
+            "m.hgl:40:18 the cpp target does not write the type `delta<Snapshot<list<i64>?>>` yet",
             // TYPE-16: the delta of a dictionary's value or a list's
             // element that is an atomic is the whole value, where the library's, given the value the atomic
             // holds, would be that value's delta. A struct's delta is the
             // target's own.
-            "m.hgl:42:18 the cpp target does not write the type `delta<dict<str, atomic<list<i64>>>>` yet",
+            "m.hgl:41:18 the cpp target does not write the type `delta<dict<str, atomic<list<i64>>>>` yet",
+            "m.hgl:42:16 the cpp target does not write the type `delta<list<atomic<list<i64>>>>` yet",
             "m.hgl:43:16 the cpp target does not write the type `delta<list<atomic<list<i64>>>>` yet",
-            "m.hgl:44:16 the cpp target does not write the type `delta<list<atomic<list<i64>>>>` yet",
         ]
     );
     assert_eq!(emitted.blocked("noded").as_deref(), Some(holds_itself));
+}
+
+/// EXPR-3: a field of an abstract struct rooted in a `var` is a place,
+/// written through the class's `_place_` function, which gives the value
+/// a copy of its own where another shares it (`hglrt::owned`). FN-15: a
+/// dictionary's entry given to a `var` parameter is
+/// `hglrt::entry_at`, which fails where the key is not there; held
+/// beside an argument that runs statements, its key is held first. A
+/// field of an abstract struct beside an argument that reads its local
+/// runs on a copy written back. The programs are those of issue #943.
+#[test]
+fn abstract_fields_and_dictionary_entries_are_places() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "abstract struct Base { x: i64 }\n",
+            "struct Concrete : Base { y: i64 }\n",
+            "const fn bump(var item: i64) { item += 2 }\n",
+            "const fn set_read(var item: i64, seen: Base) { item = 9 }\n",
+            "const fn set_with(var item: i64, next: i64) { item = next }\n",
+            "const fn updated(input: Base) -> i64 {\n",
+            "    var value: Base = input\n",
+            "    value.x = 6\n",
+            "    set_read(value.x, value)\n",
+            "    return value.x\n",
+            "}\n",
+            "const fn entry() -> i64 {\n",
+            "    var values: dict<str, i64> = [\"k\": 4]\n",
+            "    values[\"new\"] = 8\n",
+            "    bump(values[\"k\"])\n",
+            "    set_with(values[\"k\"], {\n",
+            "        values[\"other\"] = 1\n",
+            "        3\n",
+            "    })\n",
+            "    return values[\"k\"]\n",
+            "}\n",
+            "test observed { assert updated(Concrete(x: 4, y: 5)) == 9 && entry() == 3 }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("observed"), None);
+    let types = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.ends_with("type-m.h"))
+        .expect("the module's types header is written");
+    for expected in [
+        "virtual ::hgraph::Int& x_place_() = 0;",
+        "::hgraph::Int& x_place_() override { return this->held_.x; }",
+        "::hgraph::Int& x_place_() { return ::hglrt::owned(held_).x_place_(); }",
+        "copy_() const override { return ::std::make_shared<as_>(this->held_); }",
+        "held_{::std::make_shared<as_<S>>(::std::move(value))}",
+    ] {
+        assert!(types.text.contains(expected), "{expected}:\n{}", types.text);
+    }
+    let module = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.ends_with("mod-m.cpp"))
+        .expect("the module's source is written");
+    for expected in [
+        "value.x_place_() = 6;",
+        // A copy, written back, beside an argument that reads `value`.
+        "::hgraph::Int argument_00_ = value.x_place_();",
+        "value.x_place_() = ::std::move(argument_00_);",
+        "::hgl::m::m_::bump(::hglrt::entry_at(values, ::hgraph::Str{\"k\"}));",
+        "const ::hgraph::Str key_",
+    ] {
+        assert!(
+            module.text.contains(expected),
+            "{expected}:\n{}",
+            module.text
+        );
+    }
+}
+
+/// TYPE-6: "A recursive optional field whose terminating default is
+/// null" is written: the field's payload is held indirectly
+/// (`hglrt::recursive`), which names the struct without needing it
+/// complete, and the struct has no delta or temporal bundle of its own.
+/// The program is the one of issue #960: it constructs one finite
+/// ordinary value, whose tail is null.
+#[test]
+fn a_nullable_recursive_struct_is_written_indirectly() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn has_end() -> bool => Link().tail == null\n",
+            "test native_case { assert has_end() }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("native_case"), None);
+    let types = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.ends_with("type-m.h"))
+        .expect("the module's types header is written");
+    assert!(
+        types.text.contains("::hglrt::recursive<"),
+        "the nullable field's payload is held indirectly:\n{}",
+        types.text
+    );
+    assert!(
+        !types.text.contains("(TYPE-16)"),
+        "a struct that holds itself has no delta of its own:\n{}",
+        types.text
+    );
+    // The library still names it and knows its nullable form (values.h):
+    // `text_of` writes a value of it, and `result_or_null` (ERR-15) takes
+    // a result's success to `recursive<Link>`.
+    assert!(
+        types.text.contains("struct hglrt::type_named<") && types.text.contains("delta = false"),
+        "the struct is named:\n{}",
+        types.text
+    );
+    assert!(
+        types
+            .text
+            .contains("using type = ::hglrt::recursive<::hgl::m::m_::Link>;\n};"),
+        "its nullable form is named:\n{}",
+        types.text
+    );
+}
+
+/// TYPE-6: a generic struct whose field is `T?`, applied to a struct
+/// that holds itself, would write the field as an optional of it, where
+/// every other place writes it indirectly (`hglrt::recursive`); the
+/// application is reported (ERR-15's `nullable_of` is no substitute for
+/// the field's own type).
+#[test]
+fn a_generic_struct_applied_to_a_recursive_struct_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "struct Maybe<T> { value: T? }\n",
+            "const fn same(m: Maybe<Link>) -> bool => m.value == Link().tail\n",
+            "test generic { assert same(Maybe<Link>(value: null)) }\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:4:15 the cpp target does not write the type `Maybe<Link>` yet",
+            "m.hgl:5:28 the cpp target does not write the type `Maybe<Link>` yet",
+            "m.hgl:5:23 the cpp target does not write the type `Maybe<Link>` yet",
+        ]
+    );
+    assert_eq!(
+        emitted.blocked("generic").as_deref(),
+        Some("m.hgl:5:28 the cpp target does not write the type `Maybe<Link>` yet")
+    );
+}
+
+/// ERR-15: a result read as its nullable form (`result_or_null`) is the
+/// payload's nullable: for a struct that holds itself, the struct's
+/// `hglrt::nullable_of` names it as `recursive`, the field's own type.
+#[test]
+fn a_result_of_a_recursive_struct_read_as_its_nullable_is_written() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn made() -> result<Link, error> => ok(Link())\n",
+            "const fn as_nullable() -> Link? => made()\n",
+            "const fn is_end() -> bool => as_nullable() == null\n",
+            "test checked { assert is_end() == false }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("checked"), None);
+    assert!(emitted.output.files.iter().any(|file| {
+        file.text.contains("::hglrt::result_or_null(") && file.text.contains("recursive<")
+    }));
+}
+
+/// TYPE-6: the delta of a struct that holds itself is no type of its
+/// own, and is reported where it is used.
+#[test]
+fn the_delta_of_a_recursive_struct_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn d(change: delta<Link>) -> bool => true\n",
+            "test kept { assert d(delta<Link>()) && Link().tail == null }\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:3:12 the cpp target does not write the type `delta<Link>` yet",
+            "m.hgl:4:22 the cpp target does not write the type `delta<Link>` yet",
+            "m.hgl:4:20 the cpp target does not write the type `delta<Link>` yet",
+        ]
+    );
+    assert_eq!(
+        emitted.blocked("kept").as_deref(),
+        Some("m.hgl:4:22 the cpp target does not write the type `delta<Link>` yet")
+    );
+}
+
+/// EXPR-9: a dictionary literal whose keys may be one at run time is
+/// written, and a key written twice holds the value written last. The
+/// program is the issue's (#942): `[key: 1, "a": 2]` written with a
+/// parameter `key` that may be `"a"`, so both calls of it read 2.
+#[test]
+fn a_dictionary_literal_with_keys_that_may_be_one_is_written() {
+    let emitted = emit(&[(
+        "audit.dict_dynamic_collision.hgl",
+        include_str!("fixtures/audit.dict_dynamic_collision.hgl"),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("overwrite"), None);
+    let module = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-audit-dict_dynamic_collision.cpp")
+        .unwrap();
+    assert!(
+        module.text.contains(
+            "::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{key, 1}, {::hgraph::Str{\"a\"}, 2}})"
+        ),
+        "{}",
+        module.text
+    );
 }
 
 /// A module's struct that holds another module's, a struct with a generic

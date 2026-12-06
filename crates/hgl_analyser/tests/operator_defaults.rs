@@ -207,9 +207,10 @@ const fn second_rejected() -> bool => pick(false)",
 }
 
 #[test]
-fn an_inherited_default_reports_an_unanswered_concrete_requirement() {
-    // GEN-16: a required call in an omitted default must be callable
-    // after substitution. An explicit override never evaluates it.
+fn an_unanswered_concrete_requirement_excludes_the_typed_call() {
+    // GEN-16, GEN-3, GEN-4: the typed bool call violates the public
+    // requirement `make() -> T`, so admission excludes it, with the
+    // inherited default and with an explicit override alike.
     let checked = module(
         "operator make<T>() -> T
 impl const fn make() -> i64 => 28
@@ -222,7 +223,10 @@ const fn rejected() -> bool => pick(false)",
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:4:32 constraint/requires.unmet GEN-3"],
+        [
+            "m.hgl:8:32 operator/operator.no_candidate GEN-5",
+            "m.hgl:9:32 operator/operator.no_candidate GEN-5",
+        ],
         "{}",
         checked.report
     );
@@ -272,8 +276,10 @@ const fn rejected() -> bool => outer(false)",
 
 #[test]
 fn a_helper_in_an_inherited_default_requires_concrete_evidence() {
-    // A still-generic call passes the evidence on (GEN-16). The concrete
-    // bool caller needs it only when actually using the inherited default.
+    // A still-generic call passes the evidence on (GEN-16). A concrete
+    // bool caller violates the public requirement `inner() -> T`, so
+    // admission excludes the call (GEN-3, GEN-4), with the inherited
+    // default and with an explicit override alike.
     let source = "operator inner<T>() -> T
 impl const fn inner() -> i64 => 41
 const fn helper<T>() -> T requires inner() -> T => inner<T>()
@@ -281,14 +287,15 @@ operator outer<T>{fallback: T = helper<T>()}(value: T) -> T requires inner() -> 
 impl const fn outer<T>{fallback: T}(value: T) -> T => fallback
 const fn accepted() -> i64 => outer(6)
 const fn explicit() -> bool => outer{fallback: true}(false)";
-    let accepted = module(source);
-    assert!(accepted.findings.is_empty(), "{}", accepted.report);
     let checked = module(&format!(
         "{source}\nconst fn rejected() -> bool => outer(false)"
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:33 constraint/requires.unmet GEN-3"],
+        [
+            "m.hgl:8:32 operator/operator.no_candidate GEN-5",
+            "m.hgl:9:32 operator/operator.no_candidate GEN-5",
+        ],
         "{}",
         checked.report
     );

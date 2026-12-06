@@ -2,6 +2,7 @@
 // (temporal.h), against the observations core's scalar contract lists
 // (`spec/scalar-operators.md`, OPS-10) and the ends of each type's range.
 #include <hglrt/temporal.h>
+#include <hglrt/value_text.h>
 
 #include <doctest/doctest.h>
 
@@ -332,4 +333,13 @@ TEST_CASE("a zone literal is checked by the provider's catalogue, and its offset
     // An alias the catalogue has is a zone of its own name.
     CHECK(hglrt::zone_literal("GB") == hgraph::ZoneId{"GB"});
     CHECK(hglrt::zoned_time_literal(hgraph::time_of_day(9, 30), "UTC").zone() == hgraph::ZoneId{"UTC"});
+}
+
+TEST_CASE("a timezone and a zoned_time name themselves and write as HGL writes them (TYPE-2)") {
+    CHECK(hglrt::type_name<hglrt::timezone>() == "timezone");
+    CHECK(hglrt::type_name<hglrt::zoned_time>() == "zoned_time");
+    const hglrt::timezone london = hglrt::zone_literal("Europe/London");
+    CHECK(hglrt::text_of(london) == "@[Europe/London]");
+    const hglrt::zoned_time opening = hglrt::zoned_time_literal(hgraph::time_of_day(9, 30), "UTC");
+    CHECK(hglrt::text_of(opening) == "@09:30:00[UTC]");
 }

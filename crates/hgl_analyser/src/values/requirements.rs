@@ -561,6 +561,13 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         generics: &[Argument],
     ) -> bool {
+        // GEN-16: a `requires` that names no operator requirement begins
+        // no whole test of its own, so a repeat an earlier test met must
+        // not name its cycle here: the records of a whole test belong to
+        // that test's report. A test underway keeps its own.
+        if self.requirements_testing.is_empty() {
+            self.left_out.clear();
+        }
         let past_requiring = self.past_requiring;
         let cycles_before = self.cycles;
         let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
@@ -590,9 +597,16 @@ impl<'a> Typer<'a> {
         let function =
             program.modules[callee.0].declarations[callee.1].kind != DeclarationKind::Struct;
         match held {
-            Some(false) => self
-                .diagnostics
-                .emit(unmet(program, callee, at, &condition)),
+            Some(false) => {
+                let mut report = unmet(program, callee, at, &condition);
+                // GEN-16: the test that began at this call's requirement
+                // left a candidate out as a repeat: the report names the
+                // candidate and the requirement that came back to it.
+                if let Some(note) = self.cycle_note() {
+                    report = report.with_rule("GEN-3, GEN-16").with_note(note);
+                }
+                self.diagnostics.emit(report);
+            }
             // GEN-7: a generic body "is judged once, where it is declared,
             // by what its `requires` states, and never again for the
             // generic arguments a call of it gives" (hhenson/hgl_spec#144:
@@ -2119,6 +2133,7 @@ impl<'a> Typer<'a> {
                     self.test_root = Some(Location::new(file, calls[index].span()));
                     if !self.speculating {
                         self.flip_records.clear();
+                        self.left_out.clear();
                         self.spec_root = None;
                     }
                 }
@@ -2153,12 +2168,14 @@ impl<'a> Typer<'a> {
                     }
                     Step::Test => {}
                 }
+                let negated = testing.negated;
                 self.requirements_testing.push(testing);
                 let answer = self.answer(
                     (module, declaration),
                     (index, operator),
                     (file, operands),
                     result.as_ref(),
+                    negated,
                     (report_unmet, uses, &condition),
                 );
                 self.requirements_testing.pop();
@@ -2186,11 +2203,12 @@ impl<'a> Typer<'a> {
         (index, operator): (usize, OperatorRef),
         (file, operands): (FileId, Vec<(SyntaxNode, Type)>),
         result: Option<&Type>,
+        negated: bool,
         (report_unmet, uses, condition): (bool, &[(usize, Location)], &SyntaxNode),
     ) -> hir::Answer {
         let program = self.program;
         let cycles_before = self.cycles;
-        let answered = self.answered(operator, (file, operands), result, true);
+        let answered = self.answered(operator, (file, operands), result, true, negated);
         // GEN-16: a cycle found under this test is its rejection,
         // already reported where the test began: nothing answers a
         // requirement the test gives no verdict for.
@@ -2229,8 +2247,15 @@ impl<'a> Typer<'a> {
             Some(Answered::Unmet) if report_unmet => {
                 for &(_, at) in uses.iter().filter(|(used, _)| *used == index) {
                     if !unmet_reported(self.diagnostics, at) {
-                        self.diagnostics
-                            .emit(unmet(program, (module, declaration), at, condition));
+                        let mut report = unmet(program, (module, declaration), at, condition);
+                        // GEN-16: the test that began at this
+                        // requirement left a candidate out as a repeat:
+                        // the report names the candidate and the
+                        // requirement that came back to it.
+                        if let Some(note) = self.cycle_note() {
+                            report = report.with_rule("GEN-3, GEN-16").with_note(note);
+                        }
+                        self.diagnostics.emit(report);
                     }
                 }
                 hir::Answer::Unread
@@ -2279,6 +2304,7 @@ impl<'a> Typer<'a> {
             // earlier one (GEN-10, GEN-16).
             if !self.speculating {
                 self.flip_records.clear();
+                self.left_out.clear();
                 self.spec_root = None;
             }
         }
@@ -2315,8 +2341,9 @@ impl<'a> Typer<'a> {
             }
             Step::Test => {}
         }
+        let negated = testing.negated;
         self.requirements_testing.push(testing);
-        let answered = self.answered(operator, supplied, result, true);
+        let answered = self.answered(operator, supplied, result, true, negated);
         self.requirements_testing.pop();
         if rooted {
             self.test_root = None;
@@ -2436,6 +2463,7 @@ impl<'a> Typer<'a> {
             site: root.site,
             through_fields: false,
             negated: false,
+            candidate: None,
         };
         // The run begins where the test began; the repeat under check
         // comes back to this first test or to one below it, and is
@@ -2447,6 +2475,7 @@ impl<'a> Typer<'a> {
             (root.file, root.operands),
             root.result.as_ref(),
             true,
+            false,
         );
         self.requirements_testing.pop();
         self.flip_record(
@@ -2511,6 +2540,7 @@ impl<'a> Typer<'a> {
                 .ancestors()
                 .take_while(|node| node.kind() != SyntaxKind::RequiresClause)
                 .any(|node| node.kind() == SyntaxKind::ConstraintNot),
+            candidate: None,
         };
         // A requirement no call meets, an arrow the call does not give,
         // holds through no cycle: [`Typer::answered`] tells it unmet.
@@ -2587,6 +2617,26 @@ impl<'a> Typer<'a> {
         } else {
             Step::Test
         };
+        // GEN-16: the candidate is left out here, whether or not a
+        // requirement was tested on the way. A rejection the test
+        // reports names the candidate and the requirements from its
+        // `requires` back to it ([`Typer::cycle_note`]); the record is
+        // kept like a flip's, and nothing is reported of its own.
+        if !self.speculating
+            && !self.answering
+            && !through_fields
+            && !self.left_out.iter().any(|record| record.key == key)
+        {
+            self.left_out.push(LeftOut {
+                key: key.clone(),
+                candidate: self.requirements_testing[earlier].candidate,
+                steps: self.requirements_testing[earlier + 1..]
+                    .iter()
+                    .map(Testing::key)
+                    .chain([testing.key()])
+                    .collect(),
+            });
+        }
         if !self.speculating
             && !self.answering
             && !self.requirements_testing[earlier + 1..].is_empty()
@@ -2704,6 +2754,7 @@ impl<'a> Typer<'a> {
             site,
             through_fields: false,
             negated: false,
+            candidate: None,
         })
     }
 
@@ -2820,6 +2871,7 @@ impl<'a> Typer<'a> {
                 (self.file, vec![(operand, ty.clone())]),
                 Some(&result),
                 false,
+                false,
             )
             .ok_or(Unconverted::Untold)?
         else {
@@ -2875,6 +2927,7 @@ impl<'a> Typer<'a> {
         (file, operands): (FileId, Vec<(SyntaxNode, Type)>),
         result: Option<&Type>,
         testing_requirement: bool,
+        negated: bool,
     ) -> Option<Answered> {
         let own = self.stated_for();
         let generic = operands.iter().any(|(_, ty)| mentions(ty, &own))
@@ -3017,6 +3070,24 @@ impl<'a> Typer<'a> {
                 self.past_requiring += 1;
                 return None;
             }
+            // Two candidates of one call can state the same requirement:
+            // the first test answers it, the second reads that answer
+            // (see `admission_answered`). One the second states under a
+            // negation is not read: its test must descend again, so a
+            // repeat it meets on the way is seen with the negation on
+            // the way (GEN-16), which the first test, unnegated, could
+            // not see. `negated` is the requirement site's, as
+            // [`Typer::requirement_step`] reads it: the operands alone
+            // cannot say, a zero-operand requirement has none.
+            if !negated
+                && let Some(answer) = self
+                    .admission_answered
+                    .as_ref()
+                    .and_then(|cache| cache.iter().find(|(tested, _)| *tested == *key))
+                    .map(|(_, answer)| answer.clone())
+            {
+                return Some(answer);
+            }
         }
         // Each operand as an argument in its place, of the type
         // supplied: there is no expression to read.
@@ -3054,11 +3125,20 @@ impl<'a> Typer<'a> {
         let step = step
             .map(|step| self.requirements_testing.push(step))
             .is_some();
+        // Each requirement test is a frame of its own: the answers its
+        // candidates' requirements get are recorded for this call and
+        // not read under any other chain of tests.
+        let outer_cache = key
+            .as_ref()
+            .map(|_| self.admission_answered.replace(Vec::new()));
         // Each requirement under test is a level of the typer calling
         // itself; `stacker` gives the thread more stack where it runs low.
         let (mut selected, untold) = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
             self.admitted_for_requirement(operator, &candidates, &given, &wanted)
         });
+        if let Some(outer) = outer_cache {
+            self.admission_answered = outer;
+        }
         if pushed {
             self.under_test.pop();
         }
@@ -3069,16 +3149,22 @@ impl<'a> Typer<'a> {
             return None;
         }
         // GEN-5: "Select exactly one most-specific admitted candidate."
-        Some(match (selected.pop(), selected.is_empty()) {
+        let answered = match (selected.pop(), selected.is_empty()) {
             (Some(chosen), true) if !chosen.ambiguous_reads => Answered::Selected {
                 module: chosen.module,
                 declaration: chosen.declaration,
                 generics: chosen.generics,
                 type_packs: chosen.type_packs,
-                tested: key.map(Box::new),
+                tested: key.clone().map(Box::new),
             },
             _ => Answered::Unmet,
-        })
+        };
+        // The answer stands for this call's other candidates that ask
+        // the same requirement; it is not read elsewhere.
+        if let (Some(key), Some(cache)) = (key, self.admission_answered.as_mut()) {
+            cache.push((key, answered.clone()));
+        }
+        Some(answered)
     }
 
     /// What a requirement asks of its operator's result, as the call it
@@ -3748,6 +3834,9 @@ pub(super) fn read_requirement(
 /// requirement (GEN-18). A name that stands where a type does and is
 /// none is reported by the pass that reads it (UNIT-10), and a pack
 /// member `Ps[key]` is a type where the read table resolved it (GEN-17).
+/// An index built on a name that nothing binds is left to the read that
+/// reports the name (UNIT-10): it supplies nothing, so it is no value
+/// either.
 pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         for declaration in &module.declarations {
@@ -3763,18 +3852,31 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
                     continue;
                 }
                 for operand in call.children() {
-                    let a_type = match operand.kind() {
+                    // True where nothing is to be reported here: the
+                    // operand is a type, or is built on a name whose own
+                    // read has already reported it.
+                    let accepted = match operand.kind() {
                         // The callee's name and the arrow the call states.
                         SyntaxKind::QualifiedName | SyntaxKind::ReturnType => true,
                         kind if is_type(kind) => true,
-                        // A pack member is a type where the read pass
-                        // recorded one; elsewhere it is a value (GEN-17).
-                        SyntaxKind::IndexExpr => module.written.iter().any(|written| {
-                            written.at.file == file && written.at.span.start == operand.span().start
-                        }),
+                        // GEN-17: a pack member is a type where the read
+                        // pass recorded one.
+                        SyntaxKind::IndexExpr
+                            if module.written.iter().any(|written| {
+                                written.at.file == file
+                                    && written.at.span.start == operand.span().start
+                            }) =>
+                        {
+                            true
+                        }
+                        // UNIT-10: an index built on a name nothing binds
+                        // is already `name.unknown` where it is read. The
+                        // unresolved name gives no basis for classing the
+                        // operand a value, so no finding stands here.
+                        SyntaxKind::IndexExpr => !indexes_a_bound_name(module, file, &operand),
                         _ => false,
                     };
-                    if a_type {
+                    if accepted {
                         continue;
                     }
                     let what = match operand.kind() {
@@ -3794,8 +3896,32 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
     }
 }
 
+/// GEN-16 and UNIT-10: whether `operand`, an index written where a named
+/// operator requirement supplies a type, is built on a name the program
+/// binds. An index built on a name that nothing binds is already reported
+/// where the name is read, `name.unknown`, and gives no basis for saying
+/// the operand is a value. An index of any other shape is no name of the
+/// program and stays a value.
+fn indexes_a_bound_name(module: &crate::Module, file: FileId, operand: &SyntaxNode) -> bool {
+    let Some(base) = operand
+        .children()
+        .next()
+        .filter(|base| base.kind() == SyntaxKind::NameExpr)
+    else {
+        return false;
+    };
+    let Some(name) = name_token(&base) else {
+        return false;
+    };
+    // The resolver records a use where the name is written (UNIT-10),
+    // which for a qualified name is its last part, the one this reads.
+    let at = Location::new(file, name.span());
+    module.uses.iter().any(|used| used.at == at)
+}
+
 /// What answers a requirement: see [`Typer::answered`].
-enum Answered {
+#[derive(Clone)]
+pub(crate) enum Answered {
     /// Nothing: no one value candidate takes the types supplied, or
     /// gives what the arrow states.
     Unmet,
@@ -3859,6 +3985,11 @@ pub(super) struct Testing {
     through_fields: bool,
     /// Whether it is stated under a `!`.
     negated: bool,
+    /// The candidate selected for it, whose `requires` is being tested
+    /// (GEN-16): a repeat that comes back to it names this candidate as
+    /// the one left out there. `None` until the candidate's condition
+    /// is read, and where no candidate is tested for it.
+    pub(super) candidate: Option<(usize, usize)>,
 }
 
 impl Testing {
@@ -3929,6 +4060,23 @@ pub(super) struct FlipRecord {
     /// own included. A requirement tested above it is not on the way
     /// to the repeat, and its flip is no rejection (GEN-10, GEN-16).
     pub(super) depth: usize,
+}
+
+/// A repeat a whole test met and left out (GEN-16): the candidate being
+/// tested for the repeated requirement does not answer its own
+/// requirement, so it is left out there. Kept to name the candidate and
+/// the requirements that came back to it in the rejection the test
+/// reports ([`Typer::cycle_note`]); nothing is reported of its own.
+#[derive(Clone)]
+pub(super) struct LeftOut {
+    /// The repeated requirement.
+    pub(super) key: Tested,
+    /// The candidate being tested for it, which the repeat leaves out.
+    /// `None` where no candidate was tested for it.
+    pub(super) candidate: Option<(usize, usize)>,
+    /// The requirements from that candidate's own `requires` down to
+    /// the repeat, in order, the repeat last.
+    pub(super) steps: Vec<Tested>,
 }
 
 /// A named operator requirement of a declaration (GEN-16): `add_(T, T)
@@ -4319,6 +4467,12 @@ pub(super) fn instances_hold(
     let mut endpoint_reads = std::collections::HashSet::new();
     let mut dependent_indices = std::collections::HashSet::new();
     let mut dependent_patterns = std::collections::HashSet::new();
+    // The declarations whose body has a `switch` label that names a
+    // generic value parameter (CTRL-12), itself or in a constant
+    // expression of it (GEN-8): what it comes to is only an instance's
+    // (GEN-13), and two labels of one value reject there (CTRL-6).
+    // Each concrete call of one is a root to check.
+    let mut generic_value_labels = std::collections::HashSet::new();
     for (index, module) in program.modules.iter().enumerate() {
         for position in 0..module.declarations.len() {
             let mut made = Vec::new();
@@ -4334,6 +4488,9 @@ pub(super) fn instances_hold(
                 };
                 made_in(program, roots, &mut made);
                 forwarding = super::has_forwarded_calls(body);
+                if has_generic_value_label(body) {
+                    generic_value_labels.insert((index, position));
+                }
             }
             let body_calls = made.len();
             let independent = source.body((index, position)).map(|body| {
@@ -4548,6 +4705,7 @@ pub(super) fn instances_hold(
         .chain(program.generic_store_bodies.iter().copied())
         .chain(crate::type_values::instance_declarations(program))
         .chain(crate::key_types::instance_declarations(program))
+        .chain(super::sizes::instance_declarations(program))
         .collect();
     loop {
         let more: Vec<(usize, usize)> = passed
@@ -4580,6 +4738,7 @@ pub(super) fn instances_hold(
         reaching.contains(&callee)
             || test_body(callee, test_candidates)
             || generics.contains(&Argument::NoResult)
+            || generic_value_labels.contains(&callee)
     };
     // The instances the calls that give every argument make, each once
     // with every call it is made from: two calls of `wrap<1>` are one
@@ -4680,6 +4839,10 @@ pub(super) fn instances_hold(
                 || program.generic_store_bodies.contains(&made.callee)
                 || crate::type_values::has_instance_query(program, made.callee);
             let recheck_resultless = made.generics.contains(&Argument::NoResult);
+            // CTRL-6: a label that names a generic value parameter
+            // (CTRL-12) comes to the value this call passes only in the
+            // instance (GEN-13); judge the labels there.
+            let recheck_labels = generic_value_labels.contains(&made.callee);
             let declaration = &unit.declarations[made.callee.1];
             if recheck_resultless
                 && diagnostics.as_slice()[..declared_reports]
@@ -4756,6 +4919,16 @@ pub(super) fn instances_hold(
                 }
                 continue;
             }
+            // TYPE-10, TYPE-11: the sizes the body's types have in the instance.
+            let mut size_reports = Diagnostics::new();
+            super::sizes::instance_sizes(program, made.callee, &made.generics, &mut size_reports);
+            if size_reports.has_errors() {
+                let paths = chain.paths(program, &root_calls);
+                for report in size_reports.as_slice() {
+                    emit_instance_report(report.clone(), &paths, diagnostics);
+                }
+                continue;
+            }
             let mut key_reports = Diagnostics::new();
             crate::key_types::instance_key_types(
                 program,
@@ -4807,6 +4980,7 @@ pub(super) fn instances_hold(
                 || recheck_values
                 || recheck_tests
                 || recheck_resultless
+                || recheck_labels
             {
                 program.checked_instance(
                     made.callee,
@@ -4834,6 +5008,40 @@ pub(super) fn instances_hold(
                 if result_uses.reports.has_errors() {
                     continue;
                 }
+            }
+            // CTRL-6: a `switch` label of the instance that repeats
+            // another's value rejects at the repeated label in the
+            // source, with the calls that made the instance noted. The
+            // generic pass reported a repeat of two labels it could
+            // judge itself, which is not reported again here. One
+            // instance made through two paths reports once: a report
+            // already emitted carries the first path's calls as
+            // related, so one is told by what it is, its code and its
+            // place.
+            if let Some(instance) = &instance
+                && !instance.label_reports.is_empty()
+            {
+                let paths = chain.paths(program, &root_calls);
+                for report in instance.label_reports.as_slice() {
+                    if diagnostics.as_slice().iter().any(|existing| {
+                        existing.code == report.code && existing.primary == report.primary
+                    }) {
+                        continue;
+                    }
+                    let mut report = report.clone();
+                    for call in paths.iter().flatten() {
+                        let label = format!("this call makes the instance `{}`", call.instance);
+                        if !report
+                            .related
+                            .iter()
+                            .any(|related| related.location == call.at && related.message == label)
+                        {
+                            report = report.with_related(call.at, label);
+                        }
+                    }
+                    diagnostics.emit(report);
+                }
+                continue;
             }
             let mut replaced = HashSet::new();
             let reread_body = instance
@@ -5626,6 +5834,42 @@ pub(super) fn cycle_reported(diagnostics: &Diagnostics, at: Location) -> bool {
     })
 }
 
+impl<'a> Typer<'a> {
+    /// GEN-16: the note naming the cycle for a rejection whose whole
+    /// test left a candidate out as a repeat: the candidate, and the
+    /// requirements from its `requires` back to it, in order. `None`
+    /// where the test met no repeat, or met one whose candidate is not
+    /// known. The first repeat met is named: the one that came back to
+    /// the candidate the whole test is testing, which the sketch names
+    /// "the candidate being tested". The note does not say the repeat
+    /// was the only cause of the rejection.
+    pub(super) fn cycle_note(&self) -> Option<String> {
+        let record = self.left_out.first()?;
+        let (module, declaration) = record.candidate?;
+        let Detail::Callable(signature) = self.program.modules[module].details.get(declaration)?
+        else {
+            return None;
+        };
+        let name = &self.program.modules[module].declarations[declaration].name;
+        let step = |(operator, operands, _): &Tested| {
+            let name =
+                &self.program.modules[operator.module].declarations[operator.declaration].name;
+            let operands: Vec<String> = operands.iter().map(Type::to_string).collect();
+            format!("`{name}({})`", operands.join(", "))
+        };
+        let mut steps = record.steps.iter().map(step);
+        let mut note = format!(
+            "requirement cycle: `{name}{signature}` requires {}",
+            steps.next()?
+        );
+        for step in steps {
+            note.push_str(&format!(", whose candidate requires {step}"));
+        }
+        note.push_str(", the candidate being tested; it is left out");
+        Some(note)
+    }
+}
+
 /// The rejection of a test of a requirement that comes, with a negation
 /// on the way, back to a candidate whose `requires` it is already
 /// testing with the same types (GEN-16), at the call or the requirement
@@ -6133,6 +6377,30 @@ fn given_in(
 /// The calls of generic declarations `statements` make, at any depth.
 fn made_in(program: &Program, body: &hir::Body, made: &mut Vec<Made>) {
     super::walk_body_calls(body, &mut |expression| made_at(program, expression, made));
+}
+
+/// True where a `switch` of the generic `body` has a label that names a
+/// generic value parameter (CTRL-12), itself or in a constant
+/// expression of it (GEN-8): what it comes to is only an instance's
+/// (GEN-13), where two labels of one value reject (CTRL-6).
+fn has_generic_value_label(body: &hir::Body) -> bool {
+    let mut found = false;
+    hir::walk_statement_nodes(&body.statements, &mut |node| {
+        if found {
+            return;
+        }
+        let hir::Node::Statement(hir::Stmt::Switch { cases, .. }) = node else {
+            return;
+        };
+        found |= cases.iter().any(|case| {
+            let mut in_label = false;
+            case.label.walk(&mut |expression| {
+                in_label |= matches!(expression.kind, hir::ExprKind::GenericValue { .. });
+            });
+            in_label
+        });
+    });
+    found
 }
 
 /// The body as declared, read with provisional operator and pack results
@@ -8000,8 +8268,9 @@ fn type_pass(
     holds_with_packs(body, &here, Some(scope), &nested)
 }
 
-/// GEN-10: explicit bounds and exact tuple<Us> occurrences anywhere in
-/// a non-packed parameter type guarantee lengths. Fixed tuple items do not.
+/// GEN-10: explicit bounds guarantee lengths; fixed tuple items do not.
+/// A `tuple<Us>` parameter admits the empty pack (EXPR-8), so it proves
+/// no lower bound of its own.
 pub(super) fn type_pack_bounds(program: &Program, at: Location) -> Option<(u64, Option<u64>)> {
     for detail in program.modules.iter().flat_map(|module| &module.details) {
         let (generics, parameters) = match detail {
@@ -8025,16 +8294,6 @@ pub(super) fn type_pack_bounds(program: &Program, at: Location) -> Option<(u64, 
             {
                 minimum = minimum.max(parameter.pack_bounds.0);
                 maximum = maximum.into_iter().chain(parameter.pack_bounds.1).min();
-            } else if parameter.pack.is_none()
-                && parameter.ty.any_part(
-                    &|part| {
-                        matches!(part, Type::Tuple(elements) if matches!(elements.as_slice(),
-                        [Type::Parameter { at: declared, .. }] if *declared == at))
-                    },
-                    &|_| false,
-                )
-            {
-                minimum = minimum.max(1);
             }
         }
         return Some((minimum, maximum));

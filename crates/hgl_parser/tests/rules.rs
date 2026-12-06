@@ -1782,10 +1782,8 @@ fn parentheses_group_and_a_tuple_has_a_comma() {
         statements("(a, b)"),
         "ExprStmt[TupleExpr[\"(\" NameExpr[\"a\"] \",\" NameExpr[\"b\"] \")\"]]"
     );
-    assert_eq!(
-        rejected(Entry::Statements, "()"),
-        ["- 1:2: expected an expression, found `)`"]
-    );
+    // EXPR-8: `()` is the empty tuple.
+    assert_eq!(statements("()"), "ExprStmt[TupleExpr[\"(\" \")\"]]");
 }
 
 #[test]

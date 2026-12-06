@@ -37,7 +37,7 @@ transpiler: done
 - Emits the result tag test and the corresponding success or error payload read after
   the analyser proves the tag.
 
-analyser: partial
+analyser: done
 
 - `is_ok` and `is_err` take one result by position and give a `bool`. A graph instance checks the argument when its type first settles (GEN-7).
 - An instance checks a direct tag test or a test of an inferred `let` against the operator's selected result. A written result place still guides selection (GEN-5, GEN-7).
@@ -48,8 +48,11 @@ analyser: partial
   saved lexical fact against the settled category of the result (GEN-7).
 - A direct tag test in a `while` condition proves the tag in the body. A guard on a
   loop's immutable iteration binding proves the tag for that binding.
-- Left: A `switch` on a direct tag test loses the fact in its matching case and on
-  paths that survive a terminating case (#894).
+- A `switch` on a direct tag test carries the fact into the case each side selects
+  (CTRL-6) and keeps it on paths that survive a terminating case, through the other
+  case, a `default` taking the side no case names, or the one side no case names,
+  which an unmatched selector reaches and fails the run on (CTRL-6). A saved bool
+  supplies no fact.
 
 ## ERR-4
 
@@ -111,14 +114,18 @@ analyser: partial
 transpiler: partial
 
 - Wires an error boundary around a resolved temporal function, a temporal
-  HGL operator candidate, or a lifted helper and exposes its value and error
-  connections.
+  HGL operator candidate, a temporal native candidate whose wiring the runtime
+  provides, or a lifted helper and exposes its value and error connections.
+- A child whose output is a dictionary's key set, direct `capture(keys, rows)`
+  or an HGL graph returning `keys(rows)`, publishes it from a node of its own,
+  so the child starts (#897).
 - Captures calls with fixed packs or inferred heterogeneous packs, and emits
   direct reads of the capture's fields.
 - Left: Capturing an unsupported target or unemitted callable instance (for
-  example, direct capture of temporal `reduce` or `keys`) is declined with
-  `target.unsupported`. A capture of an HGL graph returning those keys can fail
-  during start (#897). Temporal schemas follow TYPE-9.
+  example, direct capture of temporal `reduce` or `map`, a native temporal
+  function, or a native candidate with no provided wiring) is declined with
+  `target.unsupported`. A key set nested in a captured composite output is not
+  owned. Temporal schemas follow TYPE-9.
 
 ## ERR-8
 
@@ -126,8 +133,8 @@ transpiler: partial
 
 - The capture emits the original failure event and keeps the child live for later work.
   Start and stop failures escape; re-raising preserves the first provenance.
-- Left: Capture support follows the unsupported callable, instance and key-set
-  limits listed under ERR-7 (#897). Publication forms follow TYPE-9.
+- Left: Capture support follows the unsupported callable and instance limits
+  listed under ERR-7. Publication forms follow TYPE-9.
 
 ## ERR-9
 
@@ -214,9 +221,9 @@ transpiler: partial
 - Writes checked child, dictionary, unsized-list and window reads in the analysed
   value, result or nullable form. A dictionary omits wholly unset entries and a
   partial valid entry fails its whole read.
-- Left: Direct indexing of a window can emit an endpoint-child read that fails
-  C++ compilation. An explicitly bound list of retained values can be indexed
-  (#899). Window shape and remaining delta limits are under TYPE-11, END-3 and
+- A direct index of a window's value, `readings[0]`, reads the ordinary `list<V>`
+  the window read gives, oldest first, no child of the endpoint (TYPE-11, ERR-14, #899).
+- Left: Window shape and remaining delta limits are under TYPE-11, END-3 and
   END-9. List children and nested dictionary entries have the EXPR-7 limits.
 
 ## ERR-15

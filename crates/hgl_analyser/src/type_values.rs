@@ -8,7 +8,8 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_parser::{HasSpan, SyntaxKind};
 
 use crate::{
-    Argument, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Program, Type,
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Program,
+    Type,
 };
 
 /// The existing generic-instance or type-size bound stopped a storage query.
@@ -116,6 +117,23 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
             .filter(|input| holds_or_report(program, &input.payload, input.at, diagnostics))
             .map(|input| input.at)
             .collect();
+        // TYPE-16/18: a forbidden application can nest, where its operand
+        // itself holds a Type (`delta<delta<Type>>`). The outermost
+        // application stands for the ones inside it, so one such nesting
+        // is reported once, at the operand as it is written.
+        let outermost: Vec<_> = rejected
+            .iter()
+            .filter(|at| {
+                !rejected.iter().any(|containing| {
+                    containing != *at
+                        && containing.file == at.file
+                        && containing.span.start <= at.span.start
+                        && at.span.end <= containing.span.end
+                })
+            })
+            .copied()
+            .collect();
+        rejected = outermost;
         for written in &module.written {
             let limits = std::cell::RefCell::new(Diagnostics::new());
             let forbidden = written.ty.any_part(
@@ -524,44 +542,53 @@ impl Program {
     }
 }
 
+// FMT-5: display names are not identity keys. In particular an enum
+// member has its declared type's name, just as a named type does; the
+// module identity remains in ConstantValue::key for equality.
+fn value_spelling(value: &ConstantValue) -> Option<String> {
+    Some(match value {
+        ConstantValue::Type(ty) => ty.canonical_spelling(),
+        ConstantValue::Member(member) => match &member.of {
+            Some(of) => format!(
+                "{}.{}",
+                of.written.rsplit("::").next().unwrap_or(&of.written),
+                member.name
+            ),
+            None => format!(".{}", member.name),
+        },
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
+            let text = values
+                .iter()
+                .map(value_spelling)
+                .collect::<Option<Vec<_>>>()?
+                .join(", ");
+            if matches!(value, ConstantValue::List(_)) {
+                format!("[{text}]")
+            } else {
+                format!("({text})")
+            }
+        }
+        _ => value.key()?,
+    })
+}
+
+/// A constant's canonical spelling inside a type's text (TYPE-18,
+/// FMT-5): the value it comes to, written by `ConstantValue::key`
+/// ([`value_spelling`]), and the expression as written where no value
+/// is known. Type values and generic-type diagnostics share this one
+/// path, so a diagnostic writes the same constant text a `Type`'s
+/// conversion does.
+pub(crate) fn constant_spelling(constant: &Constant) -> String {
+    value_spelling(&constant.value).unwrap_or_else(|| constant.text.clone())
+}
+
 impl Type {
     /// The canonical diagnostic spelling of a Type value (TYPE-18,
     /// FMT-5). Resolved constants are written by value rather than by
     /// the expression that supplied them.
     pub fn canonical_spelling(&self) -> String {
         let one = Type::canonical_spelling;
-        // FMT-5: display names are not identity keys. In particular an enum
-        // member has its declared type's name, just as a named type does;
-        // the module identity remains in ConstantValue::key for equality.
-        fn value_spelling(value: &ConstantValue) -> Option<String> {
-            Some(match value {
-                ConstantValue::Type(ty) => ty.canonical_spelling(),
-                ConstantValue::Member(member) => match &member.of {
-                    Some(of) => format!(
-                        "{}.{}",
-                        of.written.rsplit("::").next().unwrap_or(&of.written),
-                        member.name
-                    ),
-                    None => format!(".{}", member.name),
-                },
-                ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-                    let text = values
-                        .iter()
-                        .map(value_spelling)
-                        .collect::<Option<Vec<_>>>()?
-                        .join(", ");
-                    if matches!(value, ConstantValue::List(_)) {
-                        format!("[{text}]")
-                    } else {
-                        format!("({text})")
-                    }
-                }
-                _ => value.key()?,
-            })
-        }
-        let constant = |value: &crate::Constant| {
-            value_spelling(&value.value).unwrap_or_else(|| value.text.clone())
-        };
+        let constant = constant_spelling;
         match self {
             Type::Named {
                 name, arguments, ..

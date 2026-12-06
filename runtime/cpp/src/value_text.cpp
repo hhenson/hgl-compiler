@@ -103,6 +103,14 @@ std::string detail::scalar_text(const zoned_datetime& value) {
     return "@" + hgraph::format_zoned_datetime(value);
 }
 
+std::string detail::scalar_text(const timezone& value) {
+    return "@[" + std::string{value.name()} + "]";
+}
+
+std::string detail::scalar_text(const zoned_time& value) {
+    return "@" + hgraph::format_zoned_time(value);
+}
+
 std::string detail::scalar_text(const tenor& value) {
     return hglrt::detail::tenor_text(value);
 }
