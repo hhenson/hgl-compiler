@@ -389,8 +389,9 @@ analyser: partial
 - Type constants compare and form collection keys by canonical type identity (GEN-13), independently of their text. The type of a value annotated `any` is `any`.
 - A generic-type diagnostic writes a constant argument by its canonical value, the spelling a Type's conversion gives (FMT-5): `W<300000000us>` for `W<5m>`, `Scaled<1.0>` for `Scaled<1>` of a `const k: f64`, and the source text where no value is known (#909).
 - `Type`-valued generic arguments (in calls, written struct applications, signatures, struct fields/parents, and defaults) defer `type(...)` evaluation past `read` so same-module calls, constructors, annotated or inferred locals, declared unassigned locals, and module `Type` constants derived from them resolve with full lexical context while preserving operand diagnostics (GEN-8, GEN-13). Delayed declaration dependencies resolve to a fixed point. In a generic body, the concrete instance determines an overload-dependent query used as an argument.
+- Cold `type(...)` queries of typed module constants (including self-referential `const SELF: Type = type(SELF)` and mutually queried constants) read the constant's declared type without evaluating its value or reporting `constant.cycle`, while expressions, sizes, and generic value arguments that read the constant's value still reject cycles (UNIT-13).
 - Proposed: an explicit delta of Type or a value that stores one rejects with `shape/delta.unsupported_shape` (TYPE-16).
-- Left: Type-containing connections lack the proposed source rejection (#907); nested forbidden-delta diagnostics may duplicate or cascade (#908). A cold query of its own declared constant reports a cycle (#910).
+- Left: Type-containing connections lack the proposed source rejection (#907); nested forbidden-delta diagnostics may duplicate or cascade (#908).
 
 transpiler: partial
 

@@ -61,6 +61,38 @@ fn query_type_with_bindings(
     declaration_pass: bool,
     sink: Option<&mut Diagnostics>,
 ) -> QueryType {
+    // A constant or generic-argument cycle cannot resolve a `type(...)` query
+    // by re-entering the same query node.
+    thread_local! {
+        static READING: RefCell<Vec<Location>> = const { RefCell::new(Vec::new()) };
+    }
+    let at = Location::new(file, query.span());
+    let already_reading = READING.with(|reading| {
+        if reading.borrow().contains(&at) {
+            return true;
+        }
+        reading.borrow_mut().push(at);
+        false
+    });
+    if already_reading {
+        return QueryType::Unresolved;
+    }
+    let result =
+        query_type_with_bindings_inner(program, file, query, instance, declaration_pass, sink);
+    READING.with(|reading| {
+        reading.borrow_mut().pop();
+    });
+    result
+}
+
+fn query_type_with_bindings_inner(
+    program: &Program,
+    file: FileId,
+    query: &SyntaxNode,
+    instance: &[(Location, Argument)],
+    declaration_pass: bool,
+    sink: Option<&mut Diagnostics>,
+) -> QueryType {
     let Some(module) = program
         .modules
         .iter()

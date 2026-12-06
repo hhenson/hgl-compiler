@@ -469,3 +469,13 @@ const fn default_role_descriptor<const Kind:Type = type(default_role<DefaultPric
 test generic_default_uses_the_selected_callee_role {
     assert default_role_descriptor(3) == type(default_amount)
 }
+
+# TYPE-18, UNIT-13: a cold query of a typed constant reads its declared type
+# without evaluating its value, while reading its value still rejects a cycle.
+const SELF: Type = type(SELF)
+test self_typed_constant_query {
+    assert SELF == type(type(1))
+    assert convert<str>(SELF) == "Type"
+}
+# expect-error(name, "constant.cycle")
+const SELF_VALUE_CYCLE: Type = SELF_VALUE_CYCLE
