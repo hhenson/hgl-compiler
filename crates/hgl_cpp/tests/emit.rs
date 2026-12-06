@@ -1933,6 +1933,45 @@ fn a_capture_given_an_f64_configuration_is_written() {
     assert!(unit.contains("::hglrt::capture<captured_"), "{unit}");
 }
 
+/// ERR-7, SET-1: a capture of the temporal key-set call is written, both
+/// of `keys` itself, a native candidate, and of an HGL graph that returns
+/// it (#897). Each child is a graph `try_except_` evaluates; the SDK test
+/// `capture_keys` runs both.
+#[test]
+fn a_capture_of_the_key_set_call_is_written() {
+    let emitted = emit_with(
+        &[(
+            "audit.capture_keys.hgl",
+            include_str!("fixtures/audit.capture_keys.hgl"),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-audit-capture_keys.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("return ::hglrt::wire_keys_dict_K__V_(wiring_, input_00_);"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("::hgl::audit::capture_keys::m_::w_::wrapped(wiring_, input_"),
+        "{unit}"
+    );
+    assert_eq!(
+        unit.matches("::hglrt::capture<captured_").count(),
+        2,
+        "{unit}"
+    );
+}
+
 /// TYPE-9: "Temporalization recursively maps tuples/structs to child
 /// fields, lists to child positions, dictionaries to keyed children": a
 /// form made of another family's forms, each part's form asked of its own

@@ -13,6 +13,8 @@ mod bool_keys;
 #[cfg(unix)]
 #[path = "cpp/build_reuse.rs"]
 mod build_reuse;
+#[path = "cpp/capture_keys.rs"]
+mod capture_keys;
 mod common;
 #[path = "cpp/debug_tests.rs"]
 mod debug_tests;

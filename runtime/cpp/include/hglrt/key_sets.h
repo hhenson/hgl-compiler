@@ -25,6 +25,12 @@ namespace key_sets_detail {
 /// The membership port of a dictionary, with the full wiring front end
 /// confined to the runtime's implementation.
 hgraph::WiringPortRef dictionary_keys(const hgraph::WiringPortRef& dictionary);
+
+/// `port` where it is no dictionary's key-set projection, and otherwise the
+/// output of a node of its own that publishes what the projection does:
+/// hgraph binds a nested graph's output to a node's output, and not to the
+/// key set of a dictionary it addresses (SET-1, ERR-7).
+hgraph::WiringPortRef owned_key_set(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port);
 } // namespace key_sets_detail
 
 /// SET-1: the keys of an ordinary dictionary, independent of its values.

@@ -43,6 +43,7 @@
 #pragma once
 
 #include <hglrt/failure.h>
+#include <hglrt/key_sets.h>
 #include <hglrt/value_text.h>
 #include <hglrt/values.h>
 
@@ -87,6 +88,27 @@ auto scalar_part(const A& argument) {
         return std::tuple<const A&>{argument};
     }
 }
+
+/// The graph `G` with its output owned by a node of the child: a key set
+/// of a dictionary (SET-1) the child gives as its output is published by
+/// a node of its own, as hgraph binds `try_except_`'s output to a node's.
+/// The primary template is declared only; the partial specialisation
+/// below takes `G::compose`'s parameters from its function pointer type.
+template <class G, class Compose = decltype(&G::compose)>
+struct owned_output;
+
+template <class G, class R, class... P>
+struct owned_output<G, R (*)(hgraph::Wiring&, P...)> {
+    static constexpr auto name = G::name;
+
+    static R compose(hgraph::Wiring& wiring, P... args) {
+        if constexpr (std::is_void_v<R>) {
+            G::compose(wiring, args...);
+        } else {
+            return R{wiring, key_sets_detail::owned_key_set(wiring, G::compose(wiring, args...).erased())};
+        }
+    }
+};
 } // namespace detail
 
 /// `capture(callable, args...)` (ERR-7) of the graph `G` the compiler
@@ -101,7 +123,7 @@ auto capture(hgraph::Wiring& wiring, const Args&... args) {
     // The child, compiled with the values of its `hgraph::Scalar`s, and
     // the boundary given its connections, each in the order written.
     hgraph::CompiledSubGraph child = std::apply(
-        [&wiring](const auto&... scalars) { return hgraph::compile_subgraph<G>(wiring, scalars...); },
+        [&wiring](const auto&... scalars) { return hgraph::compile_subgraph<detail::owned_output<G>>(wiring, scalars...); },
         std::tuple_cat(detail::scalar_part(args)...));
     std::vector<hgraph::WiringPortRef> ports;
     (

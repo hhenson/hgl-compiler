@@ -2,14 +2,54 @@
 
 #include <hglrt/key_sets.h>
 
+#include <hgraph/types/time_series/ts_delta.h>
 #include <hgraph/types/subgraph_wiring.h>
 
 #include <vector>
 
 namespace hglrt::key_sets_detail {
+namespace {
+
+// SET-1: a key set published by a node of its own, which forwards each
+// change of the key set it is given as that changes, and only then.
+struct OwnedKeySet {
+    using Keys = hgraph::TSS<hgraph::ScalarVar<"K">>;
+    static constexpr auto name = "hgl.owned_key_set";
+
+    static void eval(hgraph::In<"keys", Keys> keys, hgraph::Out<Keys> result) {
+        const hgraph::TSSInputView& input = keys;
+        const hgraph::TSSOutputView& output = result;
+        hgraph::forward_delta(output.base(), input.base());
+    }
+};
+
+} // namespace
 
 hgraph::WiringPortRef dictionary_keys(const hgraph::WiringPortRef& dictionary) {
     return hgraph::subgraph_wiring_detail::tsd_key_set_ref(dictionary);
+}
+
+hgraph::WiringPortRef owned_key_set(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port) {
+    // The path `tsd_key_set_ref` writes ends with hgraph's key-set marker.
+    const std::vector<std::size_t>* path = nullptr;
+    switch (port.source_kind()) {
+        case hgraph::WiringPortRef::SourceKind::Peered:
+            path = &port.peered_path();
+            break;
+        case hgraph::WiringPortRef::SourceKind::Boundary:
+            path = &port.boundary_path();
+            break;
+        case hgraph::WiringPortRef::SourceKind::Delayed:
+            path = &port.delayed_path();
+            break;
+        default:
+            return port;
+    }
+    if (path->empty() || path->back() != hgraph::ts_key_set_path_component) {
+        return port;
+    }
+    const hgraph::Port<void> keys{wiring, port};
+    return hgraph::wire<OwnedKeySet>(wiring, keys).erased();
 }
 
 } // namespace hglrt::key_sets_detail
