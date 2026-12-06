@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use super::build::{MANIFEST_HEADER, Workspace};
+use super::build::{MANIFEST_HEADERS, Workspace};
 use super::stamp::PreviousBuild;
 
 const COMPILE_COMMANDS: &str = "compile_commands.json";
@@ -22,11 +22,19 @@ pub(super) fn workspace(
 }
 
 fn has_header(path: &Path, header: &str) -> io::Result<bool> {
+    has_any_header(path, &[header])
+}
+
+/// True where the file's first line is exactly one of `headers`.
+fn has_any_header(path: &Path, headers: &[&str]) -> io::Result<bool> {
+    let longest = headers.iter().map(|header| header.len()).max().unwrap_or(0);
     let mut bytes = Vec::new();
     fs::File::open(path)?
-        .take((header.len() + 1) as u64)
+        .take((longest + 1) as u64)
         .read_to_end(&mut bytes)?;
-    Ok(bytes.strip_suffix(b"\n") == Some(header.as_bytes()))
+    let first_line = bytes.split(|byte| *byte == b'\n').next().unwrap_or(&[]);
+    let whole_line = bytes.len() > first_line.len();
+    Ok(whole_line && headers.iter().any(|header| first_line == header.as_bytes()))
 }
 
 fn is_canonical_index(text: &str) -> bool {
@@ -107,7 +115,7 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>) -> io::Result<()> {
     }
     let manifest = root.join("build.ninja");
     let owned = match fs::symlink_metadata(&manifest) {
-        Ok(info) if info.is_file() && has_header(&manifest, MANIFEST_HEADER)? => true,
+        Ok(info) if info.is_file() && has_any_header(&manifest, &MANIFEST_HEADERS)? => true,
         Ok(_) => return Err(io::Error::other("build.ninja is not an HGL build manifest")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => previous.is_some(),
         Err(e) => return Err(e),
@@ -243,7 +251,11 @@ mod tests {
     use super::*;
 
     fn write_manifest(root: &Path) {
-        fs::write(root.join("build.ninja"), format!("{MANIFEST_HEADER}\n")).unwrap();
+        fs::write(
+            root.join("build.ninja"),
+            format!("{}\n", MANIFEST_HEADERS[0]),
+        )
+        .unwrap();
     }
 
     fn write_generated_cpp(root: &Path, relative: &str) {
@@ -257,6 +269,38 @@ mod tests {
             ),
         )
         .unwrap();
+    }
+
+    /// A workspace last built before the target was renamed from `cpp`
+    /// (#1262) starts its manifest with the old line: a clean still owns it,
+    /// and still refuses a manifest with any other first line.
+    #[test]
+    fn cleans_a_workspace_whose_manifest_predates_the_rename() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        fs::write(
+            root.join("build.ninja"),
+            "# Written by hgl: the build of a program written by the cpp target.\nrule cxx\n",
+        )
+        .unwrap();
+        fs::write(root.join(".ninja_log"), "log").unwrap();
+        fs::write(root.join(".hgl-built.json"), "{}").unwrap();
+        write_generated_cpp(root, "modules/mod-demo.cpp");
+        clean(root, None).unwrap();
+        assert!(!root.join(".ninja_log").exists());
+        assert!(!root.join(".hgl-built.json").exists());
+        assert!(!root.join("modules/mod-demo.cpp").exists());
+
+        fs::write(
+            root.join("build.ninja"),
+            "# Written by hgl: the build of a program written by the other target.\n",
+        )
+        .unwrap();
+        let refused = clean(root, None).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "build.ninja is not an HGL build manifest"
+        );
     }
 
     #[test]

@@ -38,9 +38,17 @@ use super::{
     stamp::Stamp,
 };
 
-/// Identifies the program manifest, including those written by older compilers.
+/// The first line of the program manifest this compiler writes.
 pub(super) const MANIFEST_HEADER: &str =
     "# Written by hgl: the build of a program written by the hgraph target.";
+
+/// Every first line that identifies a program manifest: this compiler's, then
+/// the one written before the target was renamed from `cpp` (#1262), so that a
+/// clean still owns a workspace an older compiler built.
+pub(super) const MANIFEST_HEADERS: [&str; 2] = [
+    MANIFEST_HEADER,
+    "# Written by hgl: the build of a program written by the cpp target.",
+];
 
 /// The file a workspace's lock is taken on.
 const LOCK: &str = ".hgl-lock";
