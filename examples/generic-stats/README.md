@@ -261,6 +261,10 @@ rejection cases: 0 passed, 0 failed
 executable cases: 4 passed, 0 failed, 0 not run
 ```
 
+An `eval` application returning `atomic<Summary<Money>>` is left out:
+`hgl run` currently fails reading an `atomic` struct's output
+(hgl-compiler#1346).
+
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
