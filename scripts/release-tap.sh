@@ -298,6 +298,9 @@ add_bottle() {
   unzip -q "$work/bottle.zip" -d "$work/bottle"
 
   # The artifact is checked against the release and the tap commit it was built for.
+  # The release as it is now: the bottle run published the bottle after `start`
+  # read it.
+  release=$(gh api "$api/releases/tags/$VERSION") || fail "Release $VERSION is not readable."
   sha=$(jq -er --arg v "$VERSION" --arg tap "$PR_HEAD" --arg n "$name" '
     select(.release_tag == $v and .tap_sha == $tap and .filename == $n)
     | .sha256 | select(test("^[a-f0-9]{64}$"))' "$work/bottle/manifest.json") ||

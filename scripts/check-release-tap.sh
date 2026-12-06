@@ -99,8 +99,10 @@ bottle_sha=$(fake_digest bottle)
 calls=$scratch/calls
 scenario=none
 asset_ids='{}'
+# True while the bottle run of the `late` scenario has not published its bottle.
+late=false
 release_json() {
-  jq -nc --arg v "$VERSION" --arg b "$bottle_sha" '
+  jq -nc --arg v "$VERSION" --arg b "$bottle_sha" --argjson late "$late" '
     def a($n; $id; $d): {name: $n, id: $id, state: "uploaded", digest: "sha256:\($d)"};
     {draft: false, assets: [
       a("hgl-\($v)-linux-x86_64.tar.gz.sha256"; 1; "0"), a("hgl-\($v)-macos-arm64.tar.gz.sha256"; 2; "0"),
@@ -108,10 +110,13 @@ release_json() {
       a("hgl-\($v)-linux-x86_64.tar.gz"; 4; "'"$(fake_digest "hgl-$VERSION-linux-x86_64.tar.gz")"'"),
       a("hgl-\($v)-macos-arm64.tar.gz"; 5; "'"$(fake_digest "hgl-$VERSION-macos-arm64.tar.gz")"'"),
       a("hgl-debug-\($v)-macos-arm64.tar.gz"; 6; "'"$(fake_digest "hgl-debug-$VERSION-macos-arm64.tar.gz")"'"),
-      a("hgl-\($v).arm64_tahoe.bottle.tar.gz"; 7; $b)]}'
+      a("hgl-\($v).arm64_tahoe.bottle.tar.gz"; 7; $b)]
+      | if $late then map(select(.id != 7)) else . end}'
 }
 gh() {
   local args="$*" stdin=''
+  late=false
+  if [[ $scenario == late && ! -e $scratch/dispatched ]]; then late=true; fi
   [[ $args != *'--input -'* ]] || stdin=$(cat)
   printf '%s | %s\n' "$args" "$stdin" >> "$calls"
   case $args in
@@ -137,7 +142,16 @@ gh() {
     "api repos/$TAP_REPO/git/ref/heads/codex/hgl-$VERSION") return 1 ;;
     "api -X POST repos/$TAP_REPO/git/refs"*) ;;
     "api -X POST repos/$TAP_REPO/pulls"*) echo 7 ;;
+    "workflow run homebrew-bottle.yml"*) touch "$scratch/dispatched" ;;
+    "api repos/$GITHUB_REPOSITORY/actions/runs/99 --jq"*) echo 'completed success' ;;
     "api repos/$GITHUB_REPOSITORY/actions/workflows/homebrew-bottle.yml/runs"*)
+      if [[ $scenario == late ]]; then
+        if [[ -e $scratch/dispatched ]]; then
+          jq -nc --arg t "Homebrew bottle $VERSION $head_sha" \
+            '{workflow_runs: [{id: 99, display_title: $t, created_at: "2099-01-01T00:00:00Z"}]}'
+        else echo '{"workflow_runs": []}'; fi
+        return
+      fi
       jq -nc --arg t "Homebrew bottle $VERSION $head_sha" \
         '{workflow_runs: [{id: 99, display_title: $t, conclusion: "success", created_at: "2026-12-06T00:00:00Z"}]}' ;;
     "api repos/$GITHUB_REPOSITORY/actions/runs/99/artifacts")
@@ -151,7 +165,7 @@ gh() {
 }
 
 in_flow() { # a fresh step output and call log, then the command
-  : > "$GITHUB_OUTPUT"; : > "$calls"; rm -rf "$scratch"/tap.*
+  : > "$GITHUB_OUTPUT"; : > "$calls"; rm -rf "$scratch"/tap.* "$scratch/dispatched"
   "$@"
 }
 
@@ -188,6 +202,14 @@ check 'bottle: the stanza is added to the pull request branch' \
   grep -q "^api -X PUT repos/$TAP_REPO/contents/Formula/hgl.rb -f message=hgl $VERSION bottle" "$calls"
 check 'bottle: the update is of the reviewed head blob' grep -q -- '-f sha=blob-head' "$calls"
 check 'bottle: nothing is dispatched when a successful run exists' bash -c '! grep -q "workflow run" "$1"' _ "$calls"
+
+# The first tag run: no bottle run yet, so the bottle is not on the release when
+# the step starts; the run it dispatches publishes it.
+scenario=late
+in_flow add_bottle > /dev/null
+check 'bottle: it dispatches the run and checks the release as the run left it' \
+  grep -q '^workflow run homebrew-bottle.yml ' "$calls"
+check 'bottle: and then adds the stanza' grep -q "^api -X PUT repos/$TAP_REPO/contents/Formula/hgl.rb" "$calls"
 
 scenario=bottled
 in_flow add_bottle > /dev/null
