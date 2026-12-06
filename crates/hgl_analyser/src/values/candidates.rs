@@ -1955,6 +1955,10 @@ impl<'a> Typer<'a> {
                     // TYPE-9: so is one over an atomic, given its complete
                     // ordinary payload (`lifted_atomic`).
                     input
+                } else if !value_candidate {
+                    // TYPE-12: a temporal candidate's `signal` place takes
+                    // any connection (`candidate_argument_admits`).
+                    self.fit_input(input, ty, &place)
                 } else {
                     self.fit(input, ty, &place)
                 };
@@ -2525,6 +2529,16 @@ impl<'a> Typer<'a> {
                 // time value. Generic value parameters (`Place::Generic`) keep
                 // exact size identity.
                 self.admits(ty, given.ty())
+                    // TYPE-12: "`signal` is a complete temporal input
+                    // constraint with no readable payload", so in a graph
+                    // a temporal candidate's `signal` place, an option
+                    // among them, takes any connection, as a function's
+                    // does (`fit_input`).
+                    || !value_candidate
+                        && self.composes(&given.value)
+                        && crate::signals::crosses(ty, given.ty(), &|expected, ty| {
+                            self.admits(expected, ty)
+                        })
                     || (value_candidate
                         || constant && self.category(&given.value) == hir::ValueCategory::Value)
                         && place.parameter().is_some()
