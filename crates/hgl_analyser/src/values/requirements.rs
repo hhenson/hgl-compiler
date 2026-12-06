@@ -4705,6 +4705,7 @@ pub(super) fn instances_hold(
         .chain(program.generic_store_bodies.iter().copied())
         .chain(crate::type_values::instance_declarations(program))
         .chain(crate::key_types::instance_declarations(program))
+        .chain(super::sizes::instance_declarations(program))
         .collect();
     loop {
         let more: Vec<(usize, usize)> = passed
@@ -4914,6 +4915,16 @@ pub(super) fn instances_hold(
             if delta_reports.has_errors() {
                 let paths = chain.paths(program, &root_calls);
                 for report in delta_reports.as_slice() {
+                    emit_instance_report(report.clone(), &paths, diagnostics);
+                }
+                continue;
+            }
+            // TYPE-10, TYPE-11: the sizes the body's types have in the instance.
+            let mut size_reports = Diagnostics::new();
+            super::sizes::instance_sizes(program, made.callee, &made.generics, &mut size_reports);
+            if size_reports.has_errors() {
+                let paths = chain.paths(program, &root_calls);
+                for report in size_reports.as_slice() {
                     emit_instance_report(report.clone(), &paths, diagnostics);
                 }
                 continue;

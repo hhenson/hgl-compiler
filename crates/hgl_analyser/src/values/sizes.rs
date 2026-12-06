@@ -8,10 +8,11 @@
 //! of the typing pass ([`super`]).
 //!
 //! The sizes inside a generic body, a local's `list<i64, N - 3>`, are
-//! not rechecked here as generic applications: GEN-7 has a body "judged
-//! once, where it is declared ... and never again for the generic
-//! arguments a call of it gives". Local graph annotations are checked
-//! against the body scope as they are read.
+//! held in each instance ([`instance_sizes`]): GEN-7 checks what the body
+//! does with a generic argument "as for the same body written with the
+//! instance's types", and rejects at the call that makes the instance.
+//! Local graph annotations are checked against the body scope as they
+//! are read.
 
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
@@ -23,7 +24,7 @@ use crate::hir::ValueCategory;
 use crate::program::Program;
 use crate::read::{is_type, type_child};
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type,
+    Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type, WrittenType,
 };
 use crate::{codes, error};
 
@@ -527,6 +528,112 @@ pub(super) fn call_sizes(
         && let Some(fault) = signature_fault(program, result, own, given)
     {
         diagnostics.emit(fault.report(at, &what, Some("its result")));
+    }
+}
+
+/// The generic parameters of the callable at `callee` that an argument
+/// is given to place for place, before any type pack (GEN-2), with the
+/// types written in its body: a local's `list<i64, N - 3>`. The types of
+/// its signature are held at each call by [`call_sizes`].
+fn body_types(
+    program: &Program,
+    (module, declaration): (usize, usize),
+) -> Option<(Vec<Location>, impl Iterator<Item = &WrittenType>)> {
+    let unit = program.modules.get(module)?;
+    let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
+        return None;
+    };
+    let own: Vec<Location> = signature
+        .generics
+        .iter()
+        .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|generic| generic.at)
+        .collect();
+    if own.is_empty() {
+        return None;
+    }
+    let declared = unit.declarations.get(declaration)?;
+    let body = declared
+        .syntax
+        .children()
+        .find(|child| matches!(child.kind(), SyntaxKind::Block | SyntaxKind::ArrowBody))?
+        .span();
+    let written = unit.written.iter().filter(move |written| {
+        written.at.file == declared.at.file
+            && body.start <= written.at.span.start
+            && written.at.span.end <= body.end
+    });
+    Some((own, written))
+}
+
+/// Generic callables with a type written in the body whose list or
+/// window size names one of their generic parameters, directly or
+/// through a struct application: each instance gives those sizes a value
+/// to be held to (GEN-7, TYPE-10, TYPE-11). Fed to the instance walk.
+pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
+    let mut declarations = Vec::new();
+    for (module, unit) in program.modules.iter().enumerate() {
+        for declaration in 0..unit.declarations.len() {
+            let Some((own, mut written)) = body_types(program, (module, declaration)) else {
+                continue;
+            };
+            if written.any(|written| sized_by(&written.ty, &own)) {
+                declarations.push((module, declaration));
+            }
+        }
+    }
+    declarations
+}
+
+/// True when a list's size, a window's size, or a struct application
+/// in `ty` names one of the generic parameters declared at `own`.
+fn sized_by(ty: &Type, own: &[Location]) -> bool {
+    match ty {
+        Type::List {
+            size: Some(size), ..
+        } if size.value.names_one_of(own) => true,
+        Type::RollingWindow {
+            maximum, minimum, ..
+        } if maximum.value.names_one_of(own)
+            || minimum
+                .as_ref()
+                .is_some_and(|minimum| minimum.value.names_one_of(own)) =>
+        {
+            true
+        }
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } if mentions(ty, own) => true,
+        _ => parts(ty).into_iter().any(|part| sized_by(part, own)),
+    }
+}
+
+/// Holds the types written in the body of the instance of `callee` that
+/// `given` makes to TYPE-10 and TYPE-11. GEN-7: what the body does with
+/// a generic argument "is checked there, as for the same body written
+/// with the instance's types", and an instance in which it does not hold
+/// "rejects at the call that makes the instance". The report is at the
+/// type written; the instance walk moves it to the making call. One
+/// fault rejects the instance (ERR-9), so only the first is reported.
+pub(crate) fn instance_sizes(
+    program: &Program,
+    callee: (usize, usize),
+    given: &[Argument],
+    diagnostics: &mut Diagnostics,
+) {
+    let Some((own, written)) = body_types(program, callee) else {
+        return;
+    };
+    let map: Vec<(Location, &Argument)> = own.iter().copied().zip(given).collect();
+    for written in written {
+        let mut seen = Vec::new();
+        if let Some(fault) = fault_in(program, &written.ty, (&map, &own), (&[], 0), &mut seen) {
+            let name = &program.modules[callee.0].declarations[callee.1].name;
+            let what = format!("this instance of `{name}`");
+            diagnostics.emit(fault.report(written.at, &what, Some("this type")));
+            return;
+        }
     }
 }
 

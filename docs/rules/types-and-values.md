@@ -189,6 +189,7 @@ analyser: partial
 - `list<T>` and `list<T, unbounded>` share one type, instance identity and API documentation type name. Fixed sizes are nonnegative counts and participate in list identity. Tuples have positional identity.
 - A size is read by the one reader (`constant`) as an `i64`: a constant of a module, and a constant expression of those, is its value (UNIT-13); a list constant of another length than its place's size is of another type
 - A size a generic value parameter gives is held where the parameter is given (`values::sizes`): by a struct application written in any type, a construction's and a parent's included, its argument written, defaulted, or worked out from a size expression, through the fields of the structs it applies; and by a call of a generic function, in its parameters and result. A negative count, or no count, is `list.size` there
+- A size written in a generic callable's body, a local's `list<i64, N - 3>`, is held in each instance, and one that does not hold is `list.size` at the call written outside every generic body that makes it, naming each instance on the way (GEN-7, `values::sizes::instance_sizes`)
 - Ordinary and generic value functions, an operator's value candidates, and a
   temporal candidate's `const` parameter given a construction-time value accept
   a fixed-size list at an unsized `list<T>` parameter when the element type
@@ -204,8 +205,7 @@ analyser: partial
   graph or a lifted value function (#1045, #1047). An unsized pattern does not
   reach an element's type (`list<list<i64>>` given `list<list<i64, 2>, 3>`)
   (#1046). A live
-  local list extent can pass source checking (#929). A local extent such as
-  `list<i64, N - 3>` can stay unresolved even in a concrete instance (#963).
+  local list extent can pass source checking (#929).
 
 transpiler: partial
 
@@ -213,8 +213,8 @@ transpiler: partial
   lists in value code and as connections. A zero-size list works in value code.
 - A fixed-size list given to an unsized parameter is copied into a growing
   list (`emit::calls`), in a lifted call with a default too (`emit::lifting`).
-- Left: Zero-size list connections are declined (#829), as are unresolved local
-  sizes (#963). Temporal element forms follow TYPE-9.
+- Left: Zero-size list connections are declined (#829). Temporal element forms
+  follow TYPE-9.
 
 ## TYPE-11
 
@@ -227,10 +227,9 @@ analyser: partial
 - Core's `removed_value` is read where its place takes a `result<V, error>` (ERR-14); a read whose place is not a `result` is `payload.unguarded` for every window
 - A window's result takes a V and nothing else (TIME-7); its trace's cells are V (TST-5), a generic target's once its arguments are known
 - A size a generic value parameter gives is held to the same kind and bounds where the parameter is given, as TYPE-10's is (`values::sizes`): `Ticks<0>` for a `rolling_window<f64, N>` is `rolling_window.size_bounds`, and `Kinded<"x">` `rolling_window.size_kind`
+- A window's size written in a generic callable's body is held in each instance as TYPE-10's is: `rolling_window<i64, N - 1>` in `probe<0>` is `rolling_window.size_bounds` at that call (GEN-7)
 - A generic hook applies the duration-window delta restriction when its instance supplies that input shape (GEN-7).
-- Left: A size computed by a call can stay unevaluated (#240). A local window
-  annotation can escape the bounds check after its generic size is supplied (#963).
-  A live connection size of the agreed kind is still no constant, and is accepted.
+- Left: A size computed by a call can stay unevaluated (#240). A live connection size of the agreed kind is still no constant, and is accepted.
 
 transpiler: partial
 
