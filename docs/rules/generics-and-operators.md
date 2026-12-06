@@ -258,6 +258,7 @@ analyser: partial
 - A candidate's generics are bound in declared parameter order
 - A named function call preserves declared parameter order when an earlier graph argument settles in an instance (GEN-7).
 - A callback result explicitly absent is more specific than one that can bind to none (GEN-1), except when GEN-5 prefers keeping the value of an anonymous callback's body. The inputs still take part in the comparison.
+- Two function types of one kind and arity that both give a result, or both give none, are compared part for part, each input and then the result: `fn(i64) -> R` outranks `fn(T) -> R` (#851). One with a reflected pack is not
 - A `ref` mark adds no priority: candidates are compared by their types, which hold none (FN-16)
 - Left: a repeated variable counting once; temporal bodies
 
