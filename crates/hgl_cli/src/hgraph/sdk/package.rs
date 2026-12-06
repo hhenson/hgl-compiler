@@ -66,6 +66,19 @@ pub(super) fn version_matches(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// What reading an SDK's `hgl-sdk.txt` gave for its `tag` line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum StampTag {
+    /// The `tag=<value>` line, with a non-empty value.
+    Tag(String),
+    /// `hgl-sdk.txt` was not found in the SDK directory.
+    MissingFile,
+    /// `hgl-sdk.txt` exists, but holds no non-empty `tag=` line.
+    MissingTag,
+    /// `hgl-sdk.txt` could not be read.
+    Unreadable(String),
+}
+
 /// The lines of an SDK's `hgl-sdk.txt` (the provisioning script's stamp,
 /// `scripts/provision-hgraph-sdk.sh`) that a debug build reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,17 +89,32 @@ pub(super) struct Stamp {
     pub(super) build_type: Option<String>,
 }
 
+/// Returns the non-empty trimmed value of `key=<value>` in `text`.
+fn parse_value(text: &str, key: &str) -> Option<String> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// Reads the `tag=` line from `sdk`'s `hgl-sdk.txt`.
+pub(super) fn read_tag(sdk: &Path) -> StampTag {
+    match fs::read_to_string(sdk.join("hgl-sdk.txt")) {
+        Ok(text) => parse_value(&text, "tag")
+            .map(StampTag::Tag)
+            .unwrap_or(StampTag::MissingTag),
+        Err(error) if error.kind() == ErrorKind::NotFound => StampTag::MissingFile,
+        Err(error) => StampTag::Unreadable(error.to_string()),
+    }
+}
+
 /// The stamp of the SDK in `sdk`, where it has one.
 pub(super) fn stamp(sdk: &Path) -> Option<Stamp> {
     let text = fs::read_to_string(sdk.join("hgl-sdk.txt")).ok()?;
-    let value = |key: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
-            .map(str::to_string)
-    };
     Some(Stamp {
-        tag: value("tag"),
-        build_type: value("build-type"),
+        tag: parse_value(&text, "tag"),
+        build_type: parse_value(&text, "build-type"),
     })
 }
 

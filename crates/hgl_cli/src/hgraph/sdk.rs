@@ -80,6 +80,11 @@ const DEBUG_HOLDS: [&str; 3] = [
 /// The hgraph tag this `hgl` writes C++ for (`HGRAPH_TAG`).
 const HGRAPH_TAG: &str = env!("HGL_HGRAPH_TAG");
 
+/// The variable that allows `build`, `test` and `run` to continue when
+/// the resolved SDK's `hgl-sdk.txt` tag is missing or differs from
+/// [`HGRAPH_TAG`].
+pub(super) const ALLOW_TAG_MISMATCH: &str = "HGL_HGRAPH_ALLOW_TAG_MISMATCH";
+
 /// The variable whose flags are added to every compile and link.
 pub(super) const FLAGS: &str = "HGL_CPP_FLAGS";
 
@@ -398,6 +403,9 @@ pub(super) struct Hgraph {
     /// Where they were found and, for a debug build that links the
     /// optimised ones, why: what `hgl` prints of a debug build.
     pub(super) found: String,
+    /// One-line notice when [`ALLOW_TAG_MISMATCH`] allowed an SDK whose
+    /// `hgl-sdk.txt` tag is missing or differs from [`HGRAPH_TAG`].
+    pub(super) tag_mismatch: Option<String>,
 }
 
 impl Hgraph {
@@ -470,24 +478,20 @@ pub(super) struct Description {
 }
 
 impl Toolchain {
-    /// The configured or bundled toolchain of an ordinary build, or why
-    /// it could not be used.
-    pub(super) fn find(interrupt: &Interrupt) -> Result<Toolchain, String> {
-        Toolchain::with(chosen(false)?, interrupt)
-    }
-
-    /// The toolchain of a debug build: hgraph's libraries built for
-    /// debugging where they are given ([`choose`]); generated units and
-    /// their precompiled header built with matching symbols and no
-    /// optimisation; and the runtime library built as CMake's `Debug`.
-    /// The libraries, the flags and the debug build distinguish the
-    /// toolchain's cache.
-    pub(super) fn find_debug(interrupt: &Interrupt) -> Result<Toolchain, String> {
-        let mut toolchain = Toolchain::with(chosen(true)?, interrupt)?;
-        toolchain
-            .flags
-            .extend(["-O0".to_string(), "-g".to_string()]);
-        toolchain.debug = true;
+    /// Builds a toolchain description around `hgraph`, probing the
+    /// platform's C++ compiler and tools as the environment says.
+    pub(super) fn from_hgraph(
+        hgraph: Hgraph,
+        debug: bool,
+        interrupt: &Interrupt,
+    ) -> Result<Toolchain, String> {
+        let mut toolchain = Toolchain::with(hgraph, interrupt)?;
+        if debug {
+            toolchain
+                .flags
+                .extend(["-O0".to_string(), "-g".to_string()]);
+            toolchain.debug = true;
+        }
         Ok(toolchain)
     }
 
@@ -922,8 +926,49 @@ fn bundle() -> Option<PathBuf> {
 
 /// [`choose`] with this process's environment and the release this
 /// executable is in.
-fn chosen(debug: bool) -> Result<Hgraph, String> {
+pub(super) fn chosen(debug: bool) -> Result<Hgraph, String> {
     choose(debug, &|name| std::env::var_os(name), bundle().as_deref())
+}
+
+/// Whether `variables` enables [`ALLOW_TAG_MISMATCH`].
+fn allows_tag_mismatch(variables: Variables) -> bool {
+    variables(ALLOW_TAG_MISMATCH).is_some_and(|value| !value.is_empty() && value != "0")
+}
+
+/// Verifies that `sdk/hgl-sdk.txt` names [`HGRAPH_TAG`]. When
+/// `allow_mismatch` is false, a missing file, missing `tag`, or other
+/// tag returns an error naming the SDK path, both tags where present,
+/// and [`ALLOW_TAG_MISMATCH`]. When `allow_mismatch` is true, it
+/// returns a single-line warning instead.
+fn check_sdk_tag(sdk: &Path, allow_mismatch: bool) -> Result<Option<String>, String> {
+    let reason = match package::read_tag(sdk) {
+        package::StampTag::Tag(tag) if tag == HGRAPH_TAG => return Ok(None),
+        package::StampTag::Tag(tag) => format!(
+            "the hgraph SDK in {} is hgraph {tag}'s, and this hgl writes for hgraph {HGRAPH_TAG}",
+            sdk.display()
+        ),
+        package::StampTag::MissingFile => format!(
+            "the hgraph SDK in {} holds no `hgl-sdk.txt`, and this hgl writes for hgraph {HGRAPH_TAG}",
+            sdk.display()
+        ),
+        package::StampTag::MissingTag => format!(
+            "the hgraph SDK in {} has no `tag` in `hgl-sdk.txt`, and this hgl writes for hgraph {HGRAPH_TAG}",
+            sdk.display()
+        ),
+        package::StampTag::Unreadable(error) => format!(
+            "cannot read `hgl-sdk.txt` in the hgraph SDK in {} ({error}), and this hgl writes for hgraph {HGRAPH_TAG}",
+            sdk.display()
+        ),
+    };
+    if allow_mismatch {
+        Ok(Some(format!(
+            "{reason} (continuing because {ALLOW_TAG_MISMATCH} is set)"
+        )))
+    } else {
+        Err(format!(
+            "{reason}: set {ALLOW_TAG_MISMATCH}=1 to continue anyway"
+        ))
+    }
 }
 
 /// hgraph's SDK and dependency prefix that a build links, with the
@@ -943,11 +988,24 @@ fn chosen(debug: bool) -> Result<Hgraph, String> {
 ///    for;
 /// 3. else the optimised ones, saying why.
 ///
+/// Every selected SDK must also match [`HGRAPH_TAG`] in its
+/// `hgl-sdk.txt`, unless [`ALLOW_TAG_MISMATCH`] is set.
+///
 /// Both forms of debug package must name this hgl version in their version
 /// stamp. A version problem uses the optimised libraries, with its reason.
 fn choose(debug: bool, variables: Variables, bundle: Option<&Path>) -> Result<Hgraph, String> {
     let libexec = bundle.map(|bundle| bundle.join("libexec"));
+    let allow_mismatch = allows_tag_mismatch(variables);
     let optimised = |why: String| -> Result<Hgraph, String> {
+        // Check `hgl-sdk.txt` early when `HGL_HGRAPH_SDK` names a directory
+        // that already holds it, so a stub directory reaches the tag check.
+        if let Some(named) = variables(SDK).filter(|named| !named.is_empty()) {
+            let path = PathBuf::from(named);
+            if path.join("hgl-sdk.txt").symlink_metadata().is_ok() {
+                let resolved = fs::canonicalize(&path).unwrap_or(path);
+                check_sdk_tag(&resolved, allow_mismatch)?;
+            }
+        }
         let sdk = prefix(
             SDK,
             variables(SDK),
@@ -956,6 +1014,7 @@ fn choose(debug: bool, variables: Variables, bundle: Option<&Path>) -> Result<Hg
             WHAT_SDK,
             &["lib/cmake/hgraph/hgraphConfig.cmake"],
         )?;
+        let tag_mismatch = check_sdk_tag(&sdk, allow_mismatch)?;
         let deps = prefix(
             DEPS,
             variables(DEPS),
@@ -968,6 +1027,7 @@ fn choose(debug: bool, variables: Variables, bundle: Option<&Path>) -> Result<Hg
             build: Build::Optimised,
             debug_sources: None,
             found: format!("in {}{why}", sdk.display()),
+            tag_mismatch,
             sdk,
             deps,
         })
@@ -985,6 +1045,11 @@ fn choose(debug: bool, variables: Variables, bundle: Option<&Path>) -> Result<Hg
             ));
         }
         let directory = PathBuf::from(named);
+        let debug_sdk = directory.join("hgraph-sdk");
+        if debug_sdk.join("hgl-sdk.txt").symlink_metadata().is_ok() {
+            let resolved = fs::canonicalize(&debug_sdk).unwrap_or(debug_sdk);
+            check_sdk_tag(&resolved, allow_mismatch)?;
+        }
         let notes = package::usable(&directory).map_err(|problem| {
             format!(
                 "{DEBUG} names {}, which {problem}: set it to {WHAT_DEBUG}",
@@ -997,7 +1062,9 @@ fn choose(debug: bool, variables: Variables, bundle: Option<&Path>) -> Result<Hg
                 directory.display()
             ));
         }
-        return debug_libraries(&directory, &format!("named by {DEBUG}"), &notes);
+        let mut hgraph = debug_libraries(&directory, &format!("named by {DEBUG}"), &notes)?;
+        hgraph.tag_mismatch = check_sdk_tag(&hgraph.sdk, allow_mismatch)?;
+        return Ok(hgraph);
     }
     if let Some(own) = [SDK, DEPS]
         .into_iter()
@@ -1064,6 +1131,7 @@ fn debug_libraries(directory: &Path, how: &str, notes: &[String]) -> Result<Hgra
                 .map(|note| format!("; {note}"))
                 .collect::<String>()
         ),
+        tag_mismatch: None,
     })
 }
 
@@ -1579,8 +1647,7 @@ mod tests {
     fn a_debug_build_links_the_libraries_hgl_hgraph_debug_names() {
         let bundle = release(Some(HGRAPH_TAG));
         let named = tempfile::tempdir().unwrap();
-        // Of another tag: the variable names what the user means.
-        lay_out_debug(named.path(), "0.0.1");
+        lay_out_debug(named.path(), HGRAPH_TAG);
         let own = release(None);
         let own_sdk = own.path().join("libexec/hgraph-sdk");
         let hgraph = chosen_with(
@@ -1595,6 +1662,7 @@ mod tests {
         assert_eq!(hgraph.build, Build::Debug);
         assert_eq!(hgraph.sdk, real(named.path().join("hgraph-sdk")));
         assert_eq!(hgraph.deps, real(named.path().join("hgraph-deps")));
+        assert_eq!(hgraph.tag_mismatch, None);
         assert_eq!(
             hgraph.said(),
             format!(
@@ -1602,6 +1670,142 @@ mod tests {
                 real(named.path().to_path_buf()).display()
             )
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_sdk_with_another_missing_or_empty_tag_is_refused_unless_overridden() {
+        let bundle = release(None);
+        let own = release(None);
+        let sdk = own.path().join("libexec/hgraph-sdk");
+        let deps = own.path().join("libexec/hgraph-deps");
+        let mismatched = "0.0.1";
+
+        // HGL_HGRAPH_SDK with another tag stops and names both tags, the
+        // SDK path, and the override variable.
+        fs::write(sdk.join("hgl-sdk.txt"), format!("tag={mismatched}\n")).unwrap();
+        let error = chosen_with(
+            false,
+            &[("HGL_HGRAPH_SDK", &sdk), ("HGL_HGRAPH_DEPS", &deps)],
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains(mismatched), "{error}");
+        assert!(error.contains(HGRAPH_TAG), "{error}");
+        assert!(
+            error.contains(&real(sdk.clone()).display().to_string()),
+            "{error}"
+        );
+        assert!(error.contains(super::ALLOW_TAG_MISMATCH), "{error}");
+
+        // Setting the override to empty or "0" does not override the check.
+        for off in [Path::new(""), Path::new("0")] {
+            let error = chosen_with(
+                false,
+                &[
+                    ("HGL_HGRAPH_SDK", &sdk),
+                    ("HGL_HGRAPH_DEPS", &deps),
+                    (super::ALLOW_TAG_MISMATCH, off),
+                ],
+                None,
+            )
+            .unwrap_err();
+            assert!(error.contains(mismatched), "{error}");
+        }
+
+        // With the override set, choose succeeds with a warning naming both tags.
+        let allowed = chosen_with(
+            false,
+            &[
+                ("HGL_HGRAPH_SDK", &sdk),
+                ("HGL_HGRAPH_DEPS", &deps),
+                (super::ALLOW_TAG_MISMATCH, Path::new("1")),
+            ],
+            None,
+        )
+        .unwrap();
+        let warning = allowed.tag_mismatch.unwrap();
+        assert!(warning.contains(mismatched), "{warning}");
+        assert!(warning.contains(HGRAPH_TAG), "{warning}");
+        assert!(
+            warning.contains(&real(sdk.clone()).display().to_string()),
+            "{warning}"
+        );
+
+        // An SDK with no `tag` line or no `hgl-sdk.txt` stops the same way.
+        fs::write(sdk.join("hgl-sdk.txt"), "commit=abc\n").unwrap();
+        let no_tag = chosen_with(
+            false,
+            &[("HGL_HGRAPH_SDK", &sdk), ("HGL_HGRAPH_DEPS", &deps)],
+            None,
+        )
+        .unwrap_err();
+        assert!(no_tag.contains("has no `tag` in `hgl-sdk.txt`"), "{no_tag}");
+        assert!(no_tag.contains(HGRAPH_TAG), "{no_tag}");
+        assert!(no_tag.contains(super::ALLOW_TAG_MISMATCH), "{no_tag}");
+
+        fs::remove_file(sdk.join("hgl-sdk.txt")).unwrap();
+        let no_file = chosen_with(
+            false,
+            &[("HGL_HGRAPH_SDK", &sdk), ("HGL_HGRAPH_DEPS", &deps)],
+            None,
+        )
+        .unwrap_err();
+        assert!(no_file.contains("holds no `hgl-sdk.txt`"), "{no_file}");
+        assert!(no_file.contains(HGRAPH_TAG), "{no_file}");
+        assert!(no_file.contains(super::ALLOW_TAG_MISMATCH), "{no_file}");
+
+        // A stub directory with `hgl-sdk.txt` alone reaches the tag check.
+        let stub = tempfile::tempdir().unwrap();
+        fs::write(
+            stub.path().join("hgl-sdk.txt"),
+            format!("tag={mismatched}\n"),
+        )
+        .unwrap();
+        let stub_err = chosen_with(false, &[("HGL_HGRAPH_SDK", stub.path())], None).unwrap_err();
+        assert!(stub_err.contains(mismatched), "{stub_err}");
+        assert!(stub_err.contains(HGRAPH_TAG), "{stub_err}");
+
+        // A bundled SDK with another tag stops too, and passes with override.
+        let bundled_sdk = bundle.path().join("libexec/hgraph-sdk");
+        fs::write(
+            bundled_sdk.join("hgl-sdk.txt"),
+            format!("tag={mismatched}\n"),
+        )
+        .unwrap();
+        let bundled_err = chosen_with(false, &[], Some(bundle.path())).unwrap_err();
+        assert!(bundled_err.contains(mismatched), "{bundled_err}");
+        assert!(bundled_err.contains(HGRAPH_TAG), "{bundled_err}");
+        let bundled_ok = chosen_with(
+            false,
+            &[(super::ALLOW_TAG_MISMATCH, Path::new("1"))],
+            Some(bundle.path()),
+        )
+        .unwrap();
+        assert!(bundled_ok.tag_mismatch.is_some());
+
+        // `HGL_HGRAPH_DEBUG` of another tag stops unless overridden.
+        let debug_dir = tempfile::tempdir().unwrap();
+        lay_out_debug(debug_dir.path(), mismatched);
+        let debug_err = chosen_with(
+            true,
+            &[("HGL_HGRAPH_DEBUG", debug_dir.path())],
+            Some(bundle.path()),
+        )
+        .unwrap_err();
+        assert!(debug_err.contains(mismatched), "{debug_err}");
+        assert!(debug_err.contains(HGRAPH_TAG), "{debug_err}");
+        let debug_ok = chosen_with(
+            true,
+            &[
+                ("HGL_HGRAPH_DEBUG", debug_dir.path()),
+                (super::ALLOW_TAG_MISMATCH, Path::new("1")),
+            ],
+            Some(bundle.path()),
+        )
+        .unwrap();
+        assert_eq!(debug_ok.build, Build::Debug);
+        assert!(debug_ok.tag_mismatch.is_some());
     }
 
     #[cfg(unix)]
@@ -1909,6 +2113,7 @@ mod tests {
                 deps: libexec.join("hgraph-deps"),
                 debug_sources: None,
                 found: String::new(),
+                tag_mismatch: None,
             },
             compiler: PathBuf::from("g++"),
             family: Family::Gcc,

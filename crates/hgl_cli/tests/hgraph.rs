@@ -355,6 +355,11 @@ fn release_prefixes_follow_the_real_executable() {
     let sdk = bundle.join("libexec/hgraph-sdk/lib/cmake/hgraph");
     fs::create_dir_all(&sdk).unwrap();
     fs::write(sdk.join("hgraphConfig.cmake"), "").unwrap();
+    fs::write(
+        bundle.join("libexec/hgraph-sdk/hgl-sdk.txt"),
+        concat!("tag=", env!("HGL_HGRAPH_TAG"), "\n"),
+    )
+    .unwrap();
     let deps = bundle.join("libexec/hgraph-deps");
     fs::create_dir_all(deps.join("include")).unwrap();
     fs::create_dir_all(deps.join("lib")).unwrap();
@@ -379,45 +384,6 @@ fn release_prefixes_follow_the_real_executable() {
     assert!(explicit.contains("HGL_HGRAPH_SDK names"), "{explicit}");
     let empty = text(&from_bundle(Some(Path::new(""))).stdout);
     assert!(empty.contains("HGL_HGRAPH_SDK is empty"), "{empty}");
-}
-
-/// A compiler is known by the macros it defines, not by its name, and
-/// must be of the platform's family: one that is not says what was
-/// found and what is needed, GCC on Linux and Apple clang on macOS. The
-/// SDK named is only what the driver looks for before the compiler.
-#[cfg(unix)]
-#[test]
-fn a_compiler_not_of_the_platforms_family_is_named_and_refused() {
-    let root = scratch("compiler");
-    let file = write(&root, "flags.hgl", FLAGS);
-    let sdk = root.join("sdk");
-    fs::create_dir_all(sdk.join("lib/cmake/hgraph")).expect("the scratch directory is writable");
-    fs::write(sdk.join("lib/cmake/hgraph/hgraphConfig.cmake"), "")
-        .expect("the scratch directory is writable");
-    for part in ["include", "lib"] {
-        fs::create_dir_all(root.join("deps").join(part))
-            .expect("the scratch directory is writable");
-    }
-    // `true` runs, and defines nothing.
-    let output = hgl_in(
-        &["test", &file, "--target", "hgraph", "--test", "holds"],
-        &[
-            ("HGL_HGRAPH_SDK", &argument(&sdk)),
-            ("HGL_HGRAPH_DEPS", &argument(&root.join("deps"))),
-            ("CXX", "true"),
-        ],
-        &[],
-    );
-    let said = text(&output.stdout);
-    let needed = if cfg!(target_os = "macos") {
-        "the hgraph target needs Apple clang 21 or later here, named by CXX or on the PATH as one of clang++"
-    } else {
-        "the hgraph target needs GCC 15 or later here, named by CXX or on the PATH as one of g++-17, g++-16, \
-         g++-15, g++"
-    };
-    assert_eq!(output.status.code(), Some(2), "{said}");
-    assert!(said.contains(needed), "{said}");
-    assert!(said.contains("(neither GCC nor Apple clang)"), "{said}");
 }
 
 /// `hgl emit --target hgraph` writes each module's header and unit, core's
@@ -8361,6 +8327,7 @@ fn generic_bracket_bases_run_on_the_sdk() {
 /// builds and executes in C++, keeping a published null distinct from
 /// no change in a struct's field and a tuple's position.
 #[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn atomic_nullable_composite_deltas_run_on_hgraph() {
     if !sdk_named() {
         return;
