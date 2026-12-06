@@ -210,7 +210,11 @@ transpiler: partial
   changes a call makes. Holds indexes before resolving a place at the call.
 - Stages shared-root `var` arguments and unsized `list<bool>` elements through mutable
   local copies, writing each place back in parameter order on normal return and failure.
-- Left: C++ declines a call that assigns a place inside an expression (#774), and a dictionary-entry argument or an abstract mutable field (#943).
+  So is a field of an abstract struct beside an argument that reads its local.
+- Gives a dictionary's entry as `hglrt::entry_at`, which fails with
+  `value.missing_key` where the key is not there; beside an argument that runs
+  statements, the key is held and the entry taken at the call.
+- Left: C++ declines a call that assigns a place inside an expression (#774).
 
 ## FN-16
 

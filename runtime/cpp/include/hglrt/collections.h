@@ -327,6 +327,9 @@ struct held_value {
     [[nodiscard]] virtual bool equal_(const held_value& other) const = 0;
     /// The hash of the struct held, alike where `equal_` holds.
     [[nodiscard]] virtual std::size_t hash_() const = 0;
+    /// A copy of the struct held, which no other value shares. The compiler's
+    /// `as_<S>` gives it.
+    [[nodiscard]] virtual std::shared_ptr<held_value> copy_() const = 0;
 };
 
 /// The struct `S` held where a value of the abstract struct whose
@@ -347,6 +350,20 @@ struct held_as : Interface {
         return detail::combined(typeid(S).hash_code(), ::hglrt::hash_of(held_));
     }
 };
+
+/// What `held`, the pointer of a value of an abstract struct, points to, as
+/// one place that a field assigned writes (EXPR-3, FN-15): a value shares what
+/// it holds with its copies, so where another shares it the value takes a copy
+/// of its own first, and the change is to that value alone. What `held` points
+/// to is never made `const`, so it may be changed through this.
+template <class Interface>
+Interface& owned(std::shared_ptr<const Interface>& held) {
+    if (held.use_count() != 1) {
+        held = std::static_pointer_cast<const Interface>(held->copy_());
+    }
+    // `const_cast`: the pointer is to `const` for the values that share it.
+    return const_cast<Interface&>(*held);
+}
 
 /// The structs `S` inherits from, at any depth (TYPE-3): `type` is a
 /// `std::tuple` of them, each with the arguments `S` gives it. The compiler

@@ -1,0 +1,147 @@
+# EXPR-3, FN-15: a field of an abstract struct assigned, and a dictionary's
+# entry given to a `var` parameter.
+module demo.mutable_places
+
+abstract struct Base {
+    x: i64
+}
+
+struct Concrete : Base {
+    y: i64
+}
+
+struct Holder {
+    base: Base
+}
+
+struct Pair {
+    x: i64
+    y: i64
+}
+
+const fn bump(var item: i64) {
+    item += 2
+}
+
+const fn both(var a: i64, var b: i64) {
+    a = 11
+    b = 22
+}
+
+const fn set_then_fail(var item: i64) {
+    item = 9
+    let missing = [1][5]
+}
+
+const fn set_with(var item: i64, next: i64) {
+    item = next
+}
+
+const fn set_read(var item: i64, seen: Base, var out: i64) {
+    item = 9
+    out = seen.x
+}
+
+const fn set_read_book(var item: i64, seen: dict<str, i64>, var out: i64) {
+    item = 9
+    out = seen["k"]
+}
+
+const fn updated(input: Base) -> i64 {
+    var value: Base = input
+    value.x = 6
+    return value.x
+}
+
+# EXPR-3: a field of a `var` changes that place only; a value it was
+# copied from, or one copied from it, is as it was (TYPE-5).
+test abstract_fields {
+    let input: Base = Concrete(x: 4, y: 5)
+    assert updated(input) == 6 && input.x == 4
+
+    var value: Base = input
+    let before = value
+    value.x = 7
+    value.x += 1
+    assert value.x == 8 && before.x == 4 && input.x == 4
+    assert value == Concrete(x: 8, y: 5)
+
+    var after = value
+    after.x = 1
+    assert value.x == 8 && after.x == 1
+
+    bump(value.x)
+    assert value.x == 10
+
+    both(value.x, value.x)
+    assert value.x == 22
+
+    # FN-15: "a value taken from the place before the call is as it
+    # was", whatever order C++ evaluates the arguments in.
+    var seen = 0
+    set_read(value.x, value, seen)
+    assert seen == 22 && value.x == 9
+
+    var holder = Holder(base: Concrete(x: 1, y: 2))
+    holder.base.x = 3
+    assert holder.base == Concrete(x: 3, y: 2)
+
+    var shapes: list<Base> = [Concrete(x: 1, y: 0), Concrete(x: 2, y: 0)]
+    let kept = shapes
+    shapes[1].x = 5
+    assert shapes[1].x == 5 && kept[1].x == 2
+}
+
+# FN-15: an entry of a dictionary is a place for a key it has; for one it
+# has not, the call fails with `value.missing_key`.
+test dictionary_entries {
+    var values: dict<str, i64> = ["k": 4]
+    values["new"] = 8
+    bump(values["k"])
+    assert values["k"] == 6 && values["new"] == 8
+
+    assert raises("value.missing_key") {
+        bump(values["absent"])
+    }
+    assert values == ["k": 6, "new": 8]
+
+    both(values["k"], values["new"])
+    assert values == ["k": 11, "new": 22]
+    both(values["k"], values["k"])
+    assert values["k"] == 22
+
+    var seen = 0
+    set_read_book(values["k"], values, seen)
+    assert seen == 22 && values["k"] == 9
+
+    var failed: dict<str, i64> = ["k": 1]
+    assert raises("value.index_out_of_range") {
+        set_then_fail(failed["k"])
+    }
+    assert failed["k"] == 9
+
+    var pairs: dict<str, Pair> = ["p": Pair(x: 1, y: 2)]
+    bump(pairs["p"].y)
+    assert pairs["p"] == Pair(x: 1, y: 4)
+
+    var nested: dict<str, list<i64>> = ["n": [1, 2]]
+    bump(nested["n"][1])
+    assert nested["n"] == [1, 4]
+
+    var grown: dict<str, i64> = ["k": 1]
+    set_with(grown["k"], {
+        grown["other"] = 5
+        3
+    })
+    assert grown == ["k": 3, "other": 5]
+
+    var gone: dict<str, i64> = ["k": 1]
+    assert raises("value.missing_key") {
+        set_with(gone["k"], {
+            gone = []
+            3
+        })
+    }
+    let empty: dict<str, i64> = []
+    assert gone == empty
+}

@@ -1010,10 +1010,12 @@ where
 /// (TYPE-3): `of_`, what each struct it may hold is asked, its fields and
 /// itself as each parent; `as_<S>`, the struct `S` held; a constructor
 /// from each struct that inherits from it (`hglrt::inherits`); a function
-/// of each field's name; a conversion to each parent; and `==`, of one
-/// struct with the same generic arguments and each field equal (OPS-2).
-/// A value of it holds the struct it is given, which nothing changes: a
-/// copy shares it.
+/// of each field's name, and one of the name and `_place_` that is the
+/// field as a place (EXPR-3); a conversion to each parent; and `==`, of
+/// one struct with the same generic arguments and each field equal
+/// (OPS-2). A value of it holds the struct it is given, which a copy
+/// shares: a field assigned is of a copy of its own, taken where another
+/// shares it (`hglrt::owned`).
 fn abstract_class(
     template: &str,
     name: &str,
@@ -1034,7 +1036,21 @@ fn abstract_class(
         read.push_str(&format!(
             "{INDENT}[[nodiscard]] const {ty}& {member}() const {{ return held_->{member}(); }}\n"
         ));
+        // The field as a place (EXPR-3, FN-15). Its name ends `_place_`,
+        // which no field's name and no name `hglrt` gives does.
+        asked.push_str(&format!(
+            "{INDENT}{INDENT}[[nodiscard]] virtual {ty}& {member}_place_() = 0;\n"
+        ));
+        answered.push_str(&format!(
+            "{INDENT}{INDENT}[[nodiscard]] {ty}& {member}_place_() override {{ return this->held_.{member}; }}\n"
+        ));
+        read.push_str(&format!(
+            "{INDENT}[[nodiscard]] {ty}& {member}_place_() {{ return ::{ns}::owned(held_).{member}_place_(); }}\n"
+        ));
     }
+    answered.push_str(&format!(
+        "{INDENT}{INDENT}[[nodiscard]] ::std::shared_ptr<::{ns}::held_value> copy_() const override {{ return ::std::make_shared<as_>(this->held_); }}\n"
+    ));
     for (position, parent) in parents.iter().enumerate() {
         asked.push_str(&format!(
             "{INDENT}{INDENT}[[nodiscard]] virtual {parent} as_{position}_() const = 0;\n"
@@ -1053,7 +1069,7 @@ fn abstract_class(
          {INDENT}{INDENT}using ::{ns}::held_as<of_, S>::held_as;\n{answered}{INDENT}}};\n\n\
          {INDENT}{name}() = default;\n\
          {INDENT}template <class S>\n{INDENT}{INDENT}requires ::{ns}::inherits<S, {name}>\n\
-         {INDENT}{name}(S value) : held_{{::std::make_shared<const as_<S>>(::std::move(value))}}\n{INDENT}{{\n{INDENT}}}\n\n\
+         {INDENT}{name}(S value) : held_{{::std::make_shared<as_<S>>(::std::move(value))}}\n{INDENT}{{\n{INDENT}}}\n\n\
          {read}\
          {INDENT}friend bool operator==(const {name}& lhs, const {name}& rhs) {{ return lhs.held_->equal_(*rhs.held_); }}\n\n\
          {INDENT}::std::shared_ptr<const of_> held_;\n}};\n"

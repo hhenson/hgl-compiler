@@ -50,10 +50,12 @@ transpiler: partial
 
 - Emits immutable and mutable bindings, assignments to supported places, and copy-
   before-write where later mutation would otherwise change a held value.
-- Left: Unsupported assignment places include abstract struct fields and graph
-  connection children other than struct fields and tuple positions (EXPR-15). A connection local must be a `var` for whole
-  reassignment. Dictionary entries can be assigned, but cannot be passed as a `var`
-  argument (FN-15).
+- A field of an abstract struct is a place through its class's `_place_`
+  function, which gives the value a copy of its own where another shares it
+  (`hglrt::owned`).
+- Left: Unsupported assignment places include graph connection children other
+  than struct fields and tuple positions (EXPR-15). A connection local must be a
+  `var` for whole reassignment.
 
 ## EXPR-4
 
