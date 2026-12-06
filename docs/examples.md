@@ -18,7 +18,7 @@ it explains:
 The examples are found by listing `examples/`. Another kind of document is
 added to `checked_documents` in `crates/hgl_cli/tests/common/checked.rs`
 as a `Checked::new(document, sources)` pair, and gets a test in
-`crates/hgl_cli/tests/cpp/documents.rs` that calls
+`crates/hgl_cli/tests/hgraph/documents.rs` that calls
 `commands_hold("DOCUMENT")` with its path; the test takes the sources from
 the pair.
 
@@ -45,11 +45,11 @@ expected output.
    A `console no-run` fence is shown only, for a run whose output is not
    fixed, such as one in real time; the text says so.
 2. **Targets.** A document claims a target by showing a command that runs
-   on it: `hgl test . --target cpp`, or `hgl run .` with any
+   on it: `hgl test . --target hgraph`, or `hgl run .` with any
    `--application`, `--arg` or `--config`. What is shown is run; what is
-   not shown is not claimed. There is one target, `cpp`. `eval` is no
+   not shown is not claimed. There is one target, `hgraph`. `eval` is no
    second target: it is a simulation (`assert eval` in a test, an `eval`
-   application), and it runs on `cpp`.
+   application), and it runs on `hgraph`.
 3. **Shown code.** An `hgl` fence is consecutive lines of one source file
    of the directory, compared without the indentation they share. An
    `hgl no-run` fence, the word SDOC-9's fences use, is shown only: for
@@ -77,14 +77,14 @@ where it runs no test, as with no target it runs none. A rejection case
 
 ## Where it is checked
 
-- `cargo test --workspace`, on every platform and with no C++ SDK:
+- `cargo test --workspace`, with no C++ SDK:
   `crates/hgl_cli/tests/documents.rs` checks items 2 to 6 and that the
   sources are accepted, for every checked document, and that each has a
   test on the SDK.
-- The SDK's ignored tests, `crates/hgl_cli/tests/cpp/documents.rs`, run
-  in CI's `cpp` jobs: item 1, one test for each document, so that a
+- The SDK's ignored tests, `crates/hgl_cli/tests/hgraph/documents.rs`, run
+  in CI's `hgraph` jobs: item 1, one test for each document, so that a
   failure names it. Run them locally with
-  `cargo test -p hgl_cli --test cpp documents -- --ignored`.
+  `cargo test -p hgl_cli --test hgraph documents -- --ignored`.
 
 Each item has a case of its own in `documents.rs` that fails: a wrong
 output line, a wrong status, a fence not in the sources, an unknown or
@@ -94,7 +94,7 @@ unlinked rule, a missing heading, an unlisted directory.
 
 An example is a small program that solves a real problem, and the code a
 reader would copy: idiomatic HGL, the specification's own spelling, no
-workaround, and nothing internal. Where the C++ target does not write a
+workaround, and nothing internal. Where the hgraph target does not write a
 form yet, the example uses one it does, and links the issue. Outputs are
 exact: pick inputs whose results print exactly, not ones that end in
 `...98`.

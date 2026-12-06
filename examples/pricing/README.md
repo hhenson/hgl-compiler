@@ -144,10 +144,10 @@ eval session(bids: [99.0, 99.5, 100.0, 100.5], asks: [101.0, 101.5])
 
 ## Run it
 
-From this directory, run the tests on the C++ target:
+From this directory, run the tests on the hgraph target:
 
 ```console
-$ hgl test . --target cpp
+$ hgl test . --target hgraph
 passed   executable  examples.pricing::a_value_function_is_called_with_values
 passed   executable  examples.pricing::the_price_waits_for_both_sides
 rejection cases: 0 passed, 0 failed
@@ -165,7 +165,7 @@ $ hgl run .
 1970-01-01T00:00:02.000001Z  100.25
 1970-01-01T00:00:03.000001Z  100.5
 1970-01-01T00:00:04.000001Z  101.0
-ran examples.pricing.backtest on cpp: 3 publications
+ran examples.pricing.backtest on hgraph: 3 publications
 ```
 
 `--arg` replaces an argument of the entry with a constant; what the
@@ -177,7 +177,7 @@ $ hgl run . --arg skew_bps=50.0
 1970-01-01T00:00:02.000001Z  100.75125
 1970-01-01T00:00:03.000001Z  101.0025
 1970-01-01T00:00:04.000001Z  101.505
-ran examples.pricing.backtest on cpp: 3 publications
+ran examples.pricing.backtest on hgraph: 3 publications
 ```
 
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md

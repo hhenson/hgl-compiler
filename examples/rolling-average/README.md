@@ -148,10 +148,10 @@ eval sensor(readings: [1.0, 3.0, 5.0, 7.0])
 
 ## Run it
 
-From this directory, run the tests on the C++ target:
+From this directory, run the tests on the hgraph target:
 
 ```console
-$ hgl test . --target cpp
+$ hgl test . --target hgraph
 passed   executable  examples.rolling_average::the_average_waits_for_two_readings
 passed   executable  examples.rolling_average::a_full_window_drops_its_oldest
 passed   executable  examples.rolling_average::a_reading_leaves_five_seconds_after_it_arrived
@@ -174,7 +174,7 @@ $ hgl run .
 1970-01-01T00:00:08.000001Z  5.0
 1970-01-01T00:00:09.000002Z  6.0
 1970-01-01T00:00:11.000002Z  7.0
-ran examples.rolling_average.replay on cpp: 7 publications
+ran examples.rolling_average.replay on hgraph: 7 publications
 ```
 
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md

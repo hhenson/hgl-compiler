@@ -24,7 +24,7 @@
 //! Every check gives the problems it found, each as `path:line: what`;
 //! none is a pass. `documents.rs` runs all but [`run_commands`] for
 //! every checked document, with `cargo test --workspace`;
-//! `cpp/documents.rs` runs that, which needs hgraph's C++ SDK, one test
+//! `hgraph/documents.rs` runs that, which needs hgraph's C++ SDK, one test
 //! for each document.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,7 +95,7 @@ pub fn checked_document(name: &str) -> Option<Checked> {
 }
 
 /// The names of the `documents` whose commands no test in `tests`, the
-/// text of `cpp/documents.rs`, runs: a test runs a document's commands
+/// text of `hgraph/documents.rs`, runs: a test runs a document's commands
 /// with `commands_hold("NAME")`, written on lines that are not `//`
 /// comments.
 pub fn documents_without_a_test(tests: &str, documents: &[Checked]) -> Vec<String> {
@@ -713,7 +713,7 @@ pub fn example_sections(document: &Document) -> Vec<String> {
                 problems.push(document.at(
                     1,
                     "`Run it` shows no command that runs on a target: \
-                     `hgl run` or `hgl test --target cpp`",
+                     `hgl run` or `hgl test --target hgraph`",
                 ));
             }
         }

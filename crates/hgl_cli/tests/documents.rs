@@ -3,7 +3,7 @@
 //! A checked document is Markdown that shows HGL and the commands that
 //! run it (`common/checked.rs`, `docs/examples.md`). Everything about one
 //! is checked here, with no C++ SDK, but the commands it shows: running
-//! those builds on the SDK, and `cpp/documents.rs` does it, one test for
+//! those builds on the SDK, and `hgraph/documents.rs` does it, one test for
 //! each document.
 
 mod common;
@@ -81,16 +81,16 @@ fn hgl_test_accepts_the_sources_of_every_document() {
 }
 
 /// The commands a document shows are run by a test of its own in
-/// `cpp/documents.rs`, which names the document. One with none would go
+/// `hgraph/documents.rs`, which names the document. One with none would go
 /// unchecked.
 #[test]
 fn every_document_has_a_test_on_the_sdk() {
-    let tests = fs::read_to_string(workspace().join("crates/hgl_cli/tests/cpp/documents.rs"))
-        .expect("cpp/documents.rs is readable");
+    let tests = fs::read_to_string(workspace().join("crates/hgl_cli/tests/hgraph/documents.rs"))
+        .expect("hgraph/documents.rs is readable");
     let missing = documents_without_a_test(&tests, &checked_documents());
     assert!(
         missing.is_empty(),
-        "no test in tests/cpp/documents.rs runs the commands of {missing:?}"
+        "no test in tests/hgraph/documents.rs runs the commands of {missing:?}"
     );
 }
 
@@ -151,7 +151,7 @@ const fn one() -> i64 => \"one\"
 ## Run it
 
 ```console
-$ hgl test . --target cpp
+$ hgl test . --target hgraph
 passed   executable  demo::holds
 rejection cases: 0 passed, 0 failed
 executable cases: 1 passed, 0 failed, 0 not run
@@ -309,7 +309,7 @@ fn a_missing_heading_fails() {
 
 #[test]
 fn a_readme_with_no_run_on_a_target_fails() {
-    let document = case("no-target", &README.replace(" --target cpp", ""));
+    let document = case("no-target", &README.replace(" --target hgraph", ""));
     assert_one(example_sections(&document), "`Run it` shows no command");
 }
 
