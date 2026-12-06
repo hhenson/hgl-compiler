@@ -227,3 +227,142 @@ fn a_struct_that_holds_itself_with_growing_arguments_is_held_in_bounds() {
         ]
     );
 }
+
+/// GEN-7: what a generic body does with a generic argument "is checked
+/// there, as for the same body written with the instance's types", and
+/// "an instance in which one of these does not hold rejects at the call
+/// that makes the instance". TYPE-10: "fixed sizes are nonnegative
+/// integer constants"; TYPE-11: "Tick sizes are positive". So a local's
+/// `list<i64, N - 3>` in `measure<2>` and `rolling_window<i64, N - 1>`
+/// in `probe<0>` reject at the call (#963), each naming the type written
+/// in the body. Instances whose sizes are counts are accepted, and the
+/// generic declarations themselves are judged once (GEN-7).
+#[test]
+fn a_call_that_gives_a_local_in_the_body_a_size_it_cannot_have_is_rejected() {
+    let checked = module(concat!(
+        "const fn measure<const N: i64>(value: list<i64, N>) -> i64 {\n",
+        "    var rest: list<i64, N - 3>\n",
+        "    return 4\n",
+        "}\n",
+        "fn probe<const N: i64>(tick: i64) -> i64 {\n",
+        "    var held: rolling_window<i64, N - 1>\n",
+        "    return tick\n",
+        "}\n",
+        "const fn boxed<const N: i64>() -> i64 {\n",
+        "    var held: Fixed<N - 3>\n",
+        "    return 0\n",
+        "}\n",
+        "struct Fixed<const N: i64> { items: list<i64, N> }\n",
+        "const fn small() -> i64 => measure<2>([1, 2])\n",
+        "fn invalid(tick: i64) -> i64 => probe<0>(tick)\n",
+        "const fn boxed_small() -> i64 => boxed<1>()\n",
+        "const fn large() -> i64 => measure<3>([1, 2, 3]) + boxed<3>()\n",
+        "fn admitted(tick: i64) -> i64 => probe<2>(tick)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:15:28 type/list.size TYPE-10",
+            "m.hgl:16:33 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:17:34 type/list.size TYPE-10",
+        ]
+    );
+    let first = &checked.findings[0];
+    assert_eq!(
+        first.message,
+        "this instance of `measure` makes this type a `list<i64, -1>`: a list's size is not \
+         negative"
+    );
+    assert!(
+        checked.report.contains("the instance's body rejects here")
+            && checked
+                .report
+                .contains("this call makes the instance `measure<2>`"),
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        checked.findings[1].message,
+        "this instance of `probe` makes this type a `rolling_window<i64, -1>`: a window holds \
+         at least one tick"
+    );
+    assert_eq!(
+        checked.findings[2].message,
+        "this instance of `boxed` makes this type's field `items` a `list<i64, -2>`: a list's \
+         size is not negative"
+    );
+}
+
+/// GEN-7 as above, where the call is in a test, as #963 writes it, and
+/// where one instance makes another: "that call is the one written
+/// outside every generic body, and the report names each instance on the
+/// way". A call inside a generic body whose size is not known there is
+/// not judged until an instance gives it one.
+#[test]
+fn an_instance_made_on_the_way_holds_its_body_sizes() {
+    let checked = module(concat!(
+        "const fn measure<const N: i64>(value: list<i64, N>) -> i64 {\n",
+        "    var rest: list<i64, N - 3>\n",
+        "    return 4\n",
+        "}\n",
+        "const fn outer<const M: i64>() -> i64 => measure<M - 1>([])\n",
+        "const fn through() -> i64 => outer<1>()\n",
+        "test native_case { assert measure<2>([1, 2]) == 4 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:30 type/list.size TYPE-10",
+            "m.hgl:8:27 type/list.size TYPE-10",
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains("this call makes the instance `outer<1>`")
+            && checked
+                .report
+                .contains("this call makes the instance `measure<0>`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7 and TYPE-10 as above, for a value parameter declared after a
+/// type pack: GEN-8, a call "may supply the first of them" and give the
+/// rest by name, or leave one to its default (GEN-2). Its sizes in the
+/// body are held in the instance as a parameter's before the pack are.
+#[test]
+fn a_value_parameter_after_a_pack_holds_its_body_sizes() {
+    let checked = module(concat!(
+        "struct Fixed<const N: i64> { items: list<i64, N> }\n",
+        "const fn named<...Ts, const N: i64>(args: ...Ts) -> i64 {\n",
+        "    var a: list<i64, N - 3>\n",
+        "    return 0\n",
+        "}\n",
+        "const fn defaulted<...Ts, const N: i64 = -4>(args: ...Ts) -> i64 {\n",
+        "    var a: list<i64, N - 3>\n",
+        "    return 0\n",
+        "}\n",
+        "const fn boxed<...Ts, const N: i64>(args: ...Ts) -> i64 {\n",
+        "    var a: Fixed<N - 3>\n",
+        "    return 0\n",
+        "}\n",
+        "const fn by_name() -> i64 => named<i64>(1, N: 2)\n",
+        "const fn by_default() -> i64 => defaulted<i64>(1)\n",
+        "const fn in_struct() -> i64 => boxed<i64>(1, N: 2)\n",
+        "const fn admitted() -> i64 => named<i64>(1, N: 3) + boxed<i64>(1, N: 5)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:15:30 type/list.size TYPE-10",
+            "m.hgl:16:33 type/list.size TYPE-10",
+            "m.hgl:17:32 type/list.size TYPE-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
