@@ -83,8 +83,9 @@ transpiler: partial
   raises the error at the HGL read.
 - Writes propagation in a `while` condition, an omitted callable default and a value
   expression block, as well as in an ordinary graph-building branch.
-- Left: A fallible ordinary value in a child selected at runtime is declined
-  because the target would compute it when building the surrounding graph (CTRL-2, FN-9, #896).
+- Composes a temporal child with fallible ordinary work when it is selected, so its
+  failure is raised in that phase and an unselected child never evaluates it (CTRL-2,
+  FN-9, #896).
 
 ## ERR-6
 
