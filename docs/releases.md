@@ -134,6 +134,13 @@ tag: the `TAP_APP_ID` variable (the App's id) and the `TAP_APP_PRIVATE_KEY`
 secret (its private key). Without them the `tap` job fails after the release
 is published; the manual steps below finish the tap.
 `scripts/check-release-tap.sh` checks the script offline and runs in CI.
+**Tap token check** (`.github/workflows/tap-token-check.yml`) mints the same
+token and reads the tap with it, writing nothing: dispatch it once to prove the
+App id and key before a tag.
+
+```sh
+gh workflow run tap-token-check.yml --repo hhenson/hgl-compiler --ref main
+```
 
 Manual steps, when the jobs did not finish:
 
