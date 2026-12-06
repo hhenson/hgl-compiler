@@ -33,8 +33,7 @@ reader may also want to know which reading left.
 
 The mean is a value function. A `for` over a list runs its body for each
 element in order ([CTRL-12][control]). Core gives no length of a list yet
-([hgl_core#238](https://github.com/hhenson/hgl_core/issues/238)), so the
-loop counts the readings as it sums them:
+(hgl_core#238), so the loop counts the readings as it sums them:
 
 ```hgl
 const fn mean_of(readings: list<f64>) -> f64 {

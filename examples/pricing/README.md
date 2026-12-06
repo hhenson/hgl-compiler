@@ -81,11 +81,9 @@ is valid ([FN-11][functions]): so the first quote waits for both sides,
 and each later tick of either side gives a new one. `shifted` reprices on
 a new mid and on a new skew alike.
 
-The quote is built by a lifted value function. `Quote(bid: bid, ask: ask)`
-written in the graph itself, with connections for its fields, is checked
-clean and not yet written by the hgraph target, and no rule yet says what
-it is ([hgl-compiler#1225](https://github.com/hhenson/hgl-compiler/issues/1225)),
-so this example leaves it out.
+This example uses a lifted value function because the hgraph target cannot
+yet compile a graph that constructs a quote directly from bid and ask
+connections (hgl-compiler#1225).
 
 The widest spread is different: it depends on every quote so far, not
 only the latest. A function that remembers is a node, written by hand. A
