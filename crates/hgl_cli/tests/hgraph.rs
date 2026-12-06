@@ -8327,6 +8327,7 @@ fn generic_bracket_bases_run_on_the_sdk() {
 /// builds and executes in C++, keeping a published null distinct from
 /// no change in a struct's field and a tuple's position.
 #[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn atomic_nullable_composite_deltas_run_on_hgraph() {
     if !sdk_named() {
         return;
