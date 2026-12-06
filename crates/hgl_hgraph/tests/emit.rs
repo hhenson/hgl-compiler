@@ -341,10 +341,11 @@ fn a_form_not_written_yet_blocks_what_reaches_it() {
 /// built. In composition that is any ordinary value." A value hgraph has
 /// no scalar of its own type for, a tuple, a set, a dictionary, a struct,
 /// is held as `::hglrt::configured<T>`, given so where the node is wired
-/// and read as `held` in a hook; one it has, a scalar, an enum, a list or
-/// a nullable of a value the library names, as it is. A nullable one is tested against
-/// null, and read narrowed, as the optional its `hgraph::Scalar` holds
-/// (ERR-12). Everything is written, and each test can be run.
+/// and read as `held` in a hook; one it has, a scalar, `error`, an enum,
+/// a list or a nullable of a value the library names, as it is. A nullable
+/// one is tested against null, and read narrowed, as the optional its
+/// `hgraph::Scalar` holds (ERR-12). Everything is written, and each test
+/// can be run.
 #[test]
 fn configurations_are_written() {
     let emitted = emit_with(
@@ -380,8 +381,20 @@ fn configurations_are_written() {
         "::hgraph::Scalar<\"t\", ::hglrt::configured<::std::optional<::hgl::demo::configurations::m_::Tagged>>> t",
         "::hgraph::Scalar<\"tagged\", ::hglrt::configured<::hglrt::list<::hgl::demo::configurations::m_::Tagged>>> tagged",
         "::hgraph::Scalar<\"ts\", ::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Int>>> ts",
+        // `error` (`hgraph::CanonicalError`) is a direct hgraph scalar
+        // (hgraph#1880), and so are `error?` and `list<error>`.
+        "::hgraph::Scalar<\"failure\", ::hglrt::error> failure",
+        "::hgraph::Scalar<\"failure\", ::std::optional<::hglrt::error>> failure",
+        "::hgraph::Scalar<\"failures\", ::hglrt::list<::hglrt::error>> failures",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+    for absent in [
+        "::hglrt::configured<::hglrt::error>",
+        "::hglrt::configured<::std::optional<::hglrt::error>>",
+        "::hglrt::configured<::hglrt::list<::hglrt::error>>",
+    ] {
+        assert!(!unit.contains(absent), "unexpected {absent} in\n{unit}");
     }
 }
 

@@ -86,6 +86,31 @@ struct Shifted {
     }
 };
 
+/// Configured directly with `hglrt::error` (`hgraph::CanonicalError`, FN-1,
+/// ERR-4, hgraph#1880).
+struct ErrorLabel {
+    static constexpr auto name = "test::error_label";
+
+    static void eval(hgraph::In<"x", hgraph::TS<i64>>, hgraph::Scalar<"failure", hglrt::error> failure,
+                     hgraph::Out<hgraph::TS<hglrt::str>> out) {
+        const hglrt::error& err = failure.value();
+        hglrt::str text = err.code.has_value() ? *err.code + ":" + err.message : err.message;
+        if (err.context.has_value()) {
+            text += "@" + err.context->node;
+        }
+        out.set(std::move(text));
+    }
+};
+
+struct Joined {
+    static constexpr auto name = "test::joined";
+
+    static void eval(hgraph::In<"a", hgraph::TS<hglrt::str>> a, hgraph::In<"b", hgraph::TS<hglrt::str>> b,
+                     hgraph::Out<hgraph::TS<hglrt::str>> out) {
+        out.set(a.value() + "|" + b.value());
+    }
+};
+
 /// The one value the run `ran` recorded under `key`.
 template <class T>
 T recorded_once(const hglrt::testing::Run& ran, std::string_view key) {
@@ -240,4 +265,26 @@ TEST_CASE("a configuration hgraph has no scalar of its own for is held whole (FN
     CHECK(hglrt::configured<Pair>{{1, 2}} == hglrt::configured<Pair>{{1, 2}});
     CHECK(std::hash<hglrt::configured<Pair>>{}(hglrt::configured<Pair>{{1, 2}}) ==
           hglrt::hash_of(Pair{1, 2}));
+}
+
+TEST_CASE("an error configuration is held directly as hgraph::Scalar (FN-1, ERR-4)") {
+    const hglrt::error first = hglrt::make_error("bad", "a");
+    const hglrt::error second = hglrt::make_error("bad", "b");
+    hglrt::error placed = first;
+    placed.context = hgraph::ErrorContext{"m::f@1", "evaluate", start};
+    const hglrt::testing::Entry entry = [&](hgraph::Wiring& wiring, datetime) {
+        auto value = hgraph::wire<hglrt_test::Replay>(wiring, hglrt::testing::Recorded<i64>{{start, 1}});
+        auto a = hgraph::wire<ErrorLabel>(wiring, value, first);
+        auto b = hgraph::wire<ErrorLabel>(wiring, value, second);
+        auto exact = hgraph::wire<ErrorLabel>(wiring, value, first);
+        auto with_context = hgraph::wire<ErrorLabel>(wiring, value, placed);
+        CHECK(a.erased().peered_node() == exact.erased().peered_node());
+        CHECK(a.erased().peered_node() != b.erased().peered_node());
+        CHECK(a.erased().peered_node() != with_context.erased().peered_node());
+        auto combined = hgraph::wire<Joined>(wiring, hgraph::wire<Joined>(wiring, a, b), with_context);
+        hgraph::wire<hglrt_test::RecordOf<hglrt::str>>(wiring, combined,
+                                                       hglrt::str{hglrt::testing::run_output});
+    };
+    CHECK(hglrt::testing::evaluate<hglrt::str>(entry).entries ==
+          hglrt::testing::Recorded<hglrt::str>{{start, "a:bad|b:bad|a:bad@m::f@1"}});
 }
