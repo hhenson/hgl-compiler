@@ -1,0 +1,112 @@
+/** Positions and exposure by instrument, kept current from a stream of fills and prices. */
+module examples.positions
+
+/** One fill: a signed quantity of an instrument, positive bought and negative sold. */
+export struct Fill {
+    instrument: str
+    quantity: i64
+}
+
+/** Each fill's quantity, under its instrument: one entry changes for each fill. */
+export fn quantities(fill: atomic<Fill>) -> dict<str, i64> {
+    when { return delta<dict<str, i64>>(updated: [fill.instrument: fill.quantity]) }
+}
+
+/** The net position of one instrument: the sum of the quantities it is given. */
+fn net(quantity: i64) -> i64 {
+    state position: i64 = 0
+    when {
+        position += quantity
+        return position
+    }
+}
+
+/** The net position in each instrument filled. */
+export fn positions(fill: atomic<Fill>) -> dict<str, i64> => map(net, quantities(fill))
+
+/** The value of a position at a price. */
+const fn exposure(position: i64, price: f64) -> f64 => position * price
+
+/** The exposure in each instrument that has both a position and a price. */
+export fn exposures(fill: atomic<Fill>, prices: dict<str, f64>) -> dict<str, f64> =>
+    map(exposure, positions(fill), prices)
+
+/** The instruments filled. */
+export fn instruments(fill: atomic<Fill>) -> set<str> => keys(positions(fill))
+
+/** Each of `fills` in turn, `every` apart. */
+export fn fill_feed(const fills: list<Fill>, const every: duration = 1s) -> atomic<Fill> {
+    for fill in fills {
+        yield every: fill
+    }
+}
+
+/** Each of `changes` to the prices in turn, `every` apart. */
+export fn price_feed(const changes: list<delta<dict<str, f64>>>, const every: duration = 1s) -> dict<str, f64> {
+    for change in changes {
+        yield every: change
+    }
+}
+
+/** The exposures of fills and price changes replayed a second apart. */
+export fn desk(const fills: list<Fill>, const prices: list<delta<dict<str, f64>>>) -> dict<str, f64> {
+    return exposures(fill_feed(fills), price_feed(prices))
+}
+
+test a_position_nets_its_fills {
+    assert eval positions(fill: [
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: 50),
+        Fill(instrument: "AAPL", quantity: -40),
+        Fill(instrument: "AAPL", quantity: -40),
+    ]) == [
+        ["AAPL": 100],
+        ["AAPL": 100, "MSFT": 50],
+        ["AAPL": 60, "MSFT": 50],
+        ["AAPL": 20, "MSFT": 50],
+    ]
+}
+
+test a_fill_changes_one_entry {
+    assert eval positions(fill: [
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: 50),
+        Fill(instrument: "AAPL", quantity: -40),
+    ]) == [
+        delta<dict<str, i64>>(updated: ["AAPL": 100]),
+        delta<dict<str, i64>>(updated: ["MSFT": 50]),
+        delta<dict<str, i64>>(updated: ["AAPL": 60]),
+    ]
+}
+
+test exposure_needs_a_position_and_a_price {
+    assert eval exposures(
+        fill: [Fill(instrument: "AAPL", quantity: 100), Fill(instrument: "MSFT", quantity: 50), _],
+        prices: [["AAPL": 10.0], _, ["AAPL": 10.0, "MSFT": 20.5]],
+    ) == [["AAPL": 1000.0], _, ["AAPL": 1000.0, "MSFT": 1025.0]]
+}
+
+test an_instrument_without_a_price_leaves_the_book {
+    assert eval exposures(
+        fill: [Fill(instrument: "AAPL", quantity: 100), Fill(instrument: "MSFT", quantity: 50), _, _],
+        prices: [
+            ["AAPL": 10.0, "MSFT": 20.0],
+            _,
+            delta<dict<str, f64>>(removed: ["MSFT"]),
+            delta<dict<str, f64>>(updated: ["MSFT": 21.0]),
+        ],
+    ) == [
+        delta<dict<str, f64>>(updated: ["AAPL": 1000.0]),
+        delta<dict<str, f64>>(updated: ["MSFT": 1000.0]),
+        delta<dict<str, f64>>(removed: ["MSFT"]),
+        delta<dict<str, f64>>(updated: ["MSFT": 1050.0]),
+    ]
+}
+
+test the_instruments_change_only_when_one_arrives {
+    assert eval instruments(fill: [
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: 50),
+        Fill(instrument: "MSFT", quantity: -50),
+    ]) == [["AAPL"], ["AAPL", "MSFT"], _]
+}
