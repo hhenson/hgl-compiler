@@ -32,8 +32,10 @@ pub fn rule_parts(text: &str) -> Option<(&str, u32)> {
 /// defines it, relative to the workspace root:
 /// `spec/hgl_spec/spec/language/source-text.md` for `LEX-8`.
 ///
-/// A definition is a list item that opens with the ID in bold:
-/// `- **LEX-8.** Nested generic closers ...`.
+/// A definition is a list item that opens with the ID in bold. Until the
+/// pins take hgl_spec#325 and hgl_core#246, all three written forms are read:
+/// `- **LEX-8.**`, `- **IDX-1. Read identities.**` and
+/// `- **CORE-1 — Purpose.**`. A bold rule ID in any other form is an error.
 pub fn rules_defined() -> BTreeMap<String, PathBuf> {
     let root = workspace();
     let mut defined = BTreeMap::new();
@@ -46,19 +48,67 @@ pub fn rules_defined() -> BTreeMap<String, PathBuf> {
                 )
             });
             let relative = Path::new(directory).join(chapter.file_name().expect("a file name"));
-            for line in text.lines() {
-                let rule = line
-                    .strip_prefix("- **")
-                    .and_then(|rest| rest.split_once(".**"))
-                    .map(|(rule, _)| rule);
-                if let Some(rule) = rule.filter(|rule| rule_parts(rule).is_some()) {
-                    defined.insert(rule.to_owned(), relative.clone());
+            for (index, line) in text.lines().enumerate() {
+                match rule_head(line) {
+                    Ok(Some(rule)) => {
+                        defined.insert(rule.to_owned(), relative.clone());
+                    }
+                    Ok(None) => {}
+                    Err(error) => panic!("{}:{}: {error}", relative.display(), index + 1),
                 }
             }
         }
     }
     assert!(!defined.is_empty(), "no rule found in the pinned documents");
     defined
+}
+
+/// Reads the rule ID at the head of a list item, if the item has one.
+///
+/// The three temporary forms are `**ID.**`, `**ID. Title.**` and
+/// `**ID — Title.**`. Another form of a bold rule ID is an error rather than
+/// a rule silently omitted from the table.
+pub fn rule_head(line: &str) -> Result<Option<&str>, String> {
+    let Some(rest) = line.strip_prefix("- **") else {
+        return Ok(None);
+    };
+    let Some((head, _)) = rest.split_once("**") else {
+        return if rule_prefix(rest).is_some() {
+            Err(format!("unterminated bold rule head: `{line}`"))
+        } else {
+            Ok(None)
+        };
+    };
+    let Some(rule) = rule_prefix(head) else {
+        return Ok(None);
+    };
+    let suffix = &head[rule.len()..];
+    let titled = |prefix: &str| {
+        suffix.strip_prefix(prefix).is_some_and(|title| {
+            title
+                .strip_suffix('.')
+                .is_some_and(|title| !title.is_empty())
+        })
+    };
+    if suffix == "." || titled(". ") || titled(" — ") {
+        Ok(Some(rule))
+    } else {
+        Err(format!(
+            "unsupported bold rule head `- **{head}**`; expected `- **ID.**`, \
+             `- **ID. Title.**` or `- **ID — Title.**`"
+        ))
+    }
+}
+
+/// The rule ID at the start of `text`, before its punctuation or title.
+fn rule_prefix(text: &str) -> Option<&str> {
+    let end = text
+        .find(|character: char| {
+            !(character.is_ascii_uppercase() || character.is_ascii_digit() || character == '-')
+        })
+        .unwrap_or(text.len());
+    let rule = &text[..end];
+    rule_parts(rule).map(|_| rule)
 }
 
 /// Every `.md` file directly inside `directory`, in name order.

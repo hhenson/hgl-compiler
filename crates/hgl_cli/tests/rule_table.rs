@@ -25,8 +25,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::rules::{rule_parts, rules_defined};
-use common::workspace;
+use common::rules::{rule_head, rule_parts, rules_defined};
+use common::{scratch, workspace};
 
 /// The stages an entry may name, each with the crates that implement it.
 ///
@@ -47,6 +47,9 @@ const STAGES: [(&str, &[&str]); 10] = [
 
 /// The states an entry may have.
 const STATES: [&str; 4] = ["done", "partial", "planned", "unscheduled"];
+
+/// The rule-head checker and its tests, shared byte for byte by the pins.
+const RULE_HEAD_SCRIPTS: [&str; 2] = ["check_rule_heads.py", "test_check_rule_heads.py"];
 
 /// One stage's entry for a rule in a chapter file of `docs/rules/`.
 struct Row {
@@ -69,6 +72,24 @@ fn read(path: &Path) -> String {
             path.display()
         )
     })
+}
+
+/// The first shared rule-head script whose bytes differ between the pins.
+/// A script is not compared until both pins contain it.
+fn differing_rule_head_script(spec: &Path, core: &Path) -> Option<&'static str> {
+    for name in RULE_HEAD_SCRIPTS {
+        let spec_file = spec.join(name);
+        let core_file = core.join(name);
+        if !spec_file.is_file() || !core_file.is_file() {
+            continue;
+        }
+        let spec_bytes = fs::read(&spec_file).expect("the specification's script is readable");
+        let core_bytes = fs::read(&core_file).expect("core's script is readable");
+        if spec_bytes != core_bytes {
+            return Some(name);
+        }
+    }
+    None
 }
 
 /// Every `.rs` file under `directory`, at any depth.
@@ -146,6 +167,72 @@ fn rows() -> Vec<Row> {
     }
     assert!(!rows.is_empty(), "docs/rules/ has no rule entry");
     rows
+}
+
+#[test]
+fn the_three_current_rule_head_forms_are_read() {
+    for (line, rule) in [
+        ("- **LEX-8.** Nested generic closers.", "LEX-8"),
+        ("- **IDX-1. Read identities and bindings.**", "IDX-1"),
+        ("- **CORE-1 — Purpose.** Specify the minimum API.", "CORE-1"),
+    ] {
+        assert_eq!(rule_head(line).unwrap(), Some(rule));
+    }
+}
+
+#[test]
+fn a_bold_rule_id_in_another_form_is_an_error() {
+    for line in [
+        "- **IDX-1 Read identities and bindings.**",
+        "- **IDX-1: Read identities and bindings.**",
+        "- **IDX-1. Read identities and bindings**",
+        "- **CORE-1 — Purpose**",
+        "- **IDX-1. Read identities and bindings.",
+    ] {
+        assert!(rule_head(line).is_err(), "accepted `{line}`");
+    }
+    assert_eq!(rule_head("- **Bold prose.** Not a rule.").unwrap(), None);
+}
+
+#[test]
+fn shared_rule_head_scripts_are_byte_identical_where_both_pins_have_them() {
+    let root = workspace();
+    let difference = differing_rule_head_script(
+        &root.join("spec/hgl_spec/scripts"),
+        &root.join("spec/hgl_core/scripts"),
+    );
+    assert_eq!(
+        difference, None,
+        "the rule-head script differs between the specification and core pins: {difference:?}"
+    );
+}
+
+#[test]
+fn a_difference_in_either_shared_rule_head_script_is_named() {
+    for different in RULE_HEAD_SCRIPTS {
+        let root = scratch(&format!("rule-head-scripts-{different}"));
+        let spec = root.join("spec");
+        let core = root.join("core");
+        fs::create_dir_all(&spec).unwrap();
+        fs::create_dir_all(&core).unwrap();
+        for name in RULE_HEAD_SCRIPTS {
+            fs::write(spec.join(name), "same").unwrap();
+            fs::write(core.join(name), "same").unwrap();
+        }
+        fs::write(core.join(different), "different").unwrap();
+        assert_eq!(differing_rule_head_script(&spec, &core), Some(different));
+    }
+}
+
+#[test]
+fn a_rule_head_script_is_not_compared_until_both_pins_have_it() {
+    let root = scratch("rule-head-script-not-shared");
+    let spec = root.join("spec");
+    let core = root.join("core");
+    fs::create_dir_all(&spec).unwrap();
+    fs::create_dir_all(&core).unwrap();
+    fs::write(spec.join(RULE_HEAD_SCRIPTS[0]), "specification only").unwrap();
+    assert_eq!(differing_rule_head_script(&spec, &core), None);
 }
 
 #[test]

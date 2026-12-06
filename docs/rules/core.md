@@ -3,6 +3,38 @@
 `spec/hgl_core/spec`. Required constants are evaluated by the analyser under
 the same numeric rules the transpiler entries give.
 
+## CORE-1
+
+docs: unscheduled
+
+## CORE-2
+
+docs: unscheduled
+
+## CORE-3
+
+docs: unscheduled
+
+## CORE-4
+
+docs: unscheduled
+
+## CORE-5
+
+docs: unscheduled
+
+## CORE-6
+
+docs: unscheduled
+
+## CORE-7
+
+docs: unscheduled
+
+## CORE-8
+
+docs: unscheduled
+
 ## NUM-1
 
 analyser: done
@@ -300,6 +332,42 @@ transpiler: done
 
 - Uses a mutable place for list natives and uses retained copies where needed to
   preserve their earlier values (FN-13).
+
+## IDX-1
+
+analyser: unscheduled
+
+transpiler: unscheduled
+
+## IDX-2
+
+analyser: unscheduled
+
+transpiler: unscheduled
+
+## IDX-3
+
+analyser: unscheduled
+
+transpiler: unscheduled
+
+## IDX-4
+
+analyser: unscheduled
+
+transpiler: unscheduled
+
+## IDX-5
+
+analyser: unscheduled
+
+transpiler: unscheduled
+
+## IDX-6
+
+analyser: unscheduled
+
+transpiler: unscheduled
 
 ## TEN-1
 
