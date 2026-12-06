@@ -161,13 +161,15 @@ fn bundle_field(
         }
         // A list field, whose temporal form is the `lists` family's `TSL`:
         // the value schema hgraph holds that `TSL` as, of the element's
-        // (structs.h, `list_value`), which the bundle's field must be.
+        // (structs.h, `list_value`), which the bundle's field must be. A
+        // fixed list of size zero is held as the growing list it is written
+        // as (`list_value<E, 0>`, hgl-compiler#829).
         Type::List { element, size } => {
             let element = bundle_field(program, element, depth, checked)?;
             match fixed_list_size(size.as_ref()) {
                 None => Some(format!("::{}::list_value<{element}>", runtime::NAMESPACE)),
                 Some(size) => match size.value {
-                    hgl_analyser::ConstantValue::Int(count) if count > 0 => Some(format!(
+                    hgl_analyser::ConstantValue::Int(count) if count >= 0 => Some(format!(
                         "::{}::list_value<{element}, {count}>",
                         runtime::NAMESPACE
                     )),

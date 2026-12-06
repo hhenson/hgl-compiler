@@ -5724,6 +5724,81 @@ fn a_nullables_delta_is_read_and_published() {
     );
 }
 
+/// TYPE-10: a fixed list of size zero is no hgraph `TSL`, whose fixed size
+/// must be positive (its registry refuses one of size zero), so the target
+/// writes its temporal form as a growing list that holds no position, with
+/// the fixed list's empty value and delta. hgl-compiler#829's repro replays
+/// `[]` into a temporal `list<i64, 0>`; a read, a whole and a delta
+/// publication, a graph's constant, a fixed map's result and a struct field
+/// of one all give and keep the empty list.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_zero_size_temporal_list_is_written_and_replayed() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("zero-size-list");
+    let file = write(
+        &root,
+        "src/demo.zero_size_list.hgl",
+        concat!(
+            "module demo.zero_size_list\n",
+            "struct Bag {\n",
+            "    items: list<i64, 0>\n",
+            "}\n",
+            "fn bypass(values: list<i64, 0>, tick: i64) -> i64 => tick\n",
+            "fn relay(values: list<i64, 0>) -> list<i64, 0> {\n",
+            "    when all_valid(values) { return values }\n",
+            "}\n",
+            "fn empty_out(tick: i64) -> list<i64, 0> {\n",
+            "    when { return [] }\n",
+            "}\n",
+            "fn unchanged(tick: i64) -> list<i64, 0> {\n",
+            "    when { return delta<list<i64, 0>>() }\n",
+            "}\n",
+            "fn constant_connection(tick: i64) -> list<i64, 0> {\n",
+            "    return relay([])\n",
+            "}\n",
+            "const fn double(value: i64) -> i64 => value * 2\n",
+            "fn doubled(values: list<i64, 0>) -> list<i64, 0> => map(double, values)\n",
+            "fn struct_round(bag: Bag, tick: i64) -> Bag {\n",
+            "    return bag\n",
+            "}\n",
+            "fn items_of(bag: Bag) -> list<i64, 0> {\n",
+            "    when all_valid(bag) && all_valid(bag.items) { return bag.items }\n",
+            "}\n",
+            "test empty_input {\n",
+            "    assert eval bypass(values: [[]], tick: [5]) == [5]\n",
+            "}\n",
+            "test reads_and_writes {\n",
+            "    assert eval relay(values: [[]]) == [[]]\n",
+            "    assert eval empty_out(tick: [1]) == [[]]\n",
+            "    assert eval unchanged(tick: [1]) == [[]]\n",
+            "}\n",
+            "test constants_and_map {\n",
+            "    assert eval constant_connection(tick: [1]) == [[]]\n",
+            "    assert eval doubled(values: [[]]) == [[]]\n",
+            "}\n",
+            "test struct_field {\n",
+            "    assert eval struct_round(bag: [Bag(items: [])], tick: [1]) == [Bag(items: [])]\n",
+            "    assert eval items_of(bag: [Bag(items: [])]) == [[]]\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// LEX-12: "The selected run provider checks exact catalog membership and
 /// offset consistency." A zone the provider's catalogue does not have,
 /// of a `timezone`, a `zoned_time` and a `zoned_datetime`, and an offset
