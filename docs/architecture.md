@@ -93,8 +93,7 @@ A line break is LF, CRLF or CR. Each is one line break, they mean the same
 everywhere, and a file may mix them (LEX-15).
 `hgl_source::line_break_length` is the single definition. The line index,
 the lexer and the diagnostic renderer all use it, and tests lex the whole
-specification corpus under each form. CI runs the tests on Linux, macOS and
-Windows.
+specification corpus under each form. CI runs the tests on Linux and macOS.
 
 ## Parser
 
@@ -2364,9 +2363,8 @@ before it is committed. Run the build tool's own tests with
 
 | Platform | Automatic pull request checks | C++ check before merge |
 | --- | --- | --- |
-| Linux | Hosted formatting, Clippy and Rust workspace tests | Hosted C++ job runs runtime CTests, SDK tests and pinned core cases, plain and sanitized |
-| macOS | Hosted Rust workspace tests | A maintainer dispatches **Release bundles** on the reviewed repository branch. Its `cpp-macos` job runs the workspace tests and the same C++ checks on Apple silicon |
-| Windows | Hosted Rust workspace tests | C++ build and execution remain outside CI |
+| Linux x86-64 | Hosted formatting, Clippy and Rust workspace tests | Hosted C++ job runs runtime CTests, SDK tests and pinned core cases, plain and sanitized |
+| macOS arm64 | Hosted Rust workspace tests | A maintainer dispatches **Release bundles** on the reviewed repository branch. Its `cpp-macos` job runs the workspace tests and the same C++ checks on Apple silicon |
 
 **Release bundles** runs its `cpp-macos` job after verifying the
 macOS packages, with the release deployment target. The job runs on pushes
