@@ -15,7 +15,8 @@ it explains:
 | `examples/NAME/README.md` | `examples/NAME/` |
 | `docs/releases/VERSION.md` | `docs/releases/VERSION/` |
 
-The examples are found by listing `examples/`. Another kind of document is
+The examples are found by listing `examples/`, and the release notes by
+listing `docs/releases/`. Another kind of document is
 added to `checked_documents` in `crates/hgl_cli/tests/common/checked.rs`
 as a `Checked::new(document, sources)` pair. Every checked document gets
 an entry `test_name: "DOCUMENT";` in the `sdk_tests!` list of

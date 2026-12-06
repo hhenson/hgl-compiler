@@ -1,0 +1,17 @@
+module notes.recursive_struct
+
+struct Link {
+    value: i64
+    next: Link? = null
+}
+
+const fn total(link: Link) -> i64 {
+    let next = link.next
+    if next == null { return link.value } else { return link.value + total(next) }
+}
+
+test a_struct_holds_itself_through_a_nullable_field {
+    let chain = Link(value: 1, next: Link(value: 2, next: Link(value: 3)))
+    assert total(chain) == 6
+    assert Link(value: 1).next == null
+}
