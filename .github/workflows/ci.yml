@@ -41,6 +41,7 @@ jobs:
       # rust-toolchain.toml selects the compiler; rustup installs it on the
       # first cargo command.
       - run: cargo --version
+      - run: scripts/check-release-tap.sh
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
