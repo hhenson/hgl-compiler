@@ -16,7 +16,9 @@ transpiler: partial
   child on selection changes and leaves outside producers running.
 - A window result starts with the newly selected child's samples (hgraph 0.9.34).
 - A child with fallible ordinary composition work is built when selected, and an
-  unselected child does not evaluate that work (#896, FN-9, ERR-5).
+  unselected child does not evaluate that work (#896, FN-9, ERR-5). Pass-through,
+  projected and forwarding results terminate at a child-owned forwarding node, as hgraph
+  requires of deferred children.
 - Left: The proposed mapping-child lifetime is tracked in #370. A selected child's
   store read that determines wiring is reported (#541).
 

@@ -28,9 +28,11 @@
 //! output is then modified: the branch's nodes run once with the values
 //! held. A deferred branch's configuration is captured by value, its
 //! boundary describes its ports before it is selected, and its checkpoint
-//! signature identifies that branch across activations. What the result
-//! gives while a branch is selected is hgraph's: a branch that returns a
-//! connection it takes publishes a reference to it.
+//! signature identifies that branch across activations. Every deferred
+//! child's return goes through `hglrt::selected_child_result`, whose node
+//! owns the terminal even where the result passes a boundary input through
+//! or has forwarding topology. What the result gives while a branch is
+//! selected is hgraph's.
 //!
 //! Which connections a branch takes, which paths return, and what follows
 //! a branch are `hgl_lower::graphs`'s, which both targets read.
@@ -1496,6 +1498,7 @@ impl Emitter<'_> {
                 startup.as_ref().map_or(0, |plan| plan.count),
                 &inputs,
                 &configured,
+                deferred,
                 result,
                 (&key_type, &output),
                 at,
@@ -1669,6 +1672,7 @@ impl Emitter<'_> {
         prefix: usize,
         inputs: &[usize],
         configured: &[usize],
+        deferred: bool,
         result: Option<&Type>,
         (key_type, output): (&str, &Option<String>),
         at: Location,
@@ -1735,6 +1739,7 @@ impl Emitter<'_> {
             context.roles[local] = Role::Config;
         }
         context.result = result.cloned();
+        context.owns_result = deferred;
         let mut branch_scope = Scope::cold(self.program, scope.body);
         let before = std::mem::replace(&mut self.control.bound, bound);
         self.in_context(&mut context, |emitter| {

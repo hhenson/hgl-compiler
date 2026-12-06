@@ -559,7 +559,9 @@ fn a_fallible_read_in_a_selected_temporal_child_is_written() {
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
     assert_goldens("audit.raise_temporal_branch", &emitted.output);
-    assert_eq!(emitted.blocked("selected_branch_raises"), None);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
 }
 
 /// FN-9: a child of a `switch` "is built then, and its calls are

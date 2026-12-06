@@ -4726,8 +4726,9 @@ fn contextual_result_reads_run_on_the_sdk() {
 }
 
 /// ERR-5, CTRL-2, FN-9: the selected temporal child evaluates its ordinary
-/// fallible binding at startup, and the unselected child never reads it
-/// (#896).
+/// fallible binding at startup, and the unselected child never reads it.
+/// Pass-through, projected, forwarding and nested-switch results terminate
+/// at a child-owned node (#896 and review F1/F2).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn fallible_read_in_selected_child_runs_on_the_sdk() {
@@ -4749,7 +4750,7 @@ fn fallible_read_in_selected_child_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

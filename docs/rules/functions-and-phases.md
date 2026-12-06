@@ -141,6 +141,8 @@ transpiler: partial
   Captured aliases in these prefixes share the run store.
 - Composes a selected branch with fallible ordinary work at selection, including
   fallible work in a graph it calls and in an omitted parameter default (ERR-5, CTRL-2).
+  Its result passes through a child-owned node where it would otherwise be a boundary
+  pass-through or an unpreserved forwarding terminal.
 - Left: A selected child's store reads that determine wiring, startup with multiple user nodes, and store operations in graph loops are declined (#541). Store timing for a member of a mapping operator remains proposed under FN-9.
 
 ## FN-10

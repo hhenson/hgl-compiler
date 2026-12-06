@@ -85,7 +85,7 @@ transpiler: partial
   expression block, as well as in an ordinary graph-building branch.
 - Composes a temporal child with fallible ordinary work when it is selected, so its
   failure is raised in that phase and an unselected child never evaluates it (CTRL-2,
-  FN-9, #896).
+  FN-9, #896). A pass-through or forwarding result is given a child-owned terminal.
 
 ## ERR-6
 
