@@ -5645,23 +5645,102 @@ impl InstanceChain<'_> {
 
 /// Report the instance's rejection once at each outer making call.
 /// Keep the failing body location and the intermediate calls beside it.
+///
+/// FN-4: an invariant rejection is also told at the call that makes the
+/// instance directly, the site that fixes the invalid binding. A
+/// forwarding caller of that same call does not repeat it there: both
+/// reads point at the same operand, and the direct read exists on its
+/// own when the caller is removed. A rejection only a caller's binding
+/// makes is still told at that call.
 pub(super) fn emit_instance_report(
     report: Diagnostic,
     paths: &[Vec<MakingCall>],
     diagnostics: &mut Diagnostics,
 ) {
+    // A one-call path tells the rejection at the call that makes the
+    // instance directly. Take out a repeat a forwarding caller of that
+    // call told before this read.
+    let direct: Vec<&[MakingCall]> = paths
+        .iter()
+        .filter(|path| path.len() == 1)
+        .map(Vec::as_slice)
+        .collect();
+    for path in &direct {
+        if let Some(call) = path.first() {
+            drop_forwarded_repeats(diagnostics, &report, call.at);
+        }
+    }
+    let told: Vec<Location> = direct
+        .iter()
+        .filter_map(|path| path.first().map(|call| call.at))
+        .collect();
+    // A longer path repeats the rejection at its outermost call unless
+    // the direct read of the same innermost call already told it.
+    let mut untold = Vec::new();
+    for path in paths {
+        if path.len() > 1 {
+            let Some(inner) = path.first() else {
+                continue;
+            };
+            if told.contains(&inner.at)
+                || diagnostics
+                    .as_slice()
+                    .iter()
+                    .any(|existing| told_at(existing, &report, inner.at))
+            {
+                continue;
+            }
+        }
+        untold.push(path.as_slice());
+    }
     emit_labeled_instance_report(
         report,
-        paths,
+        &untold,
         diagnostics,
         "the instance's body rejects here",
     );
 }
 
+/// True when `existing` tells this rejection at `innermost`, the call
+/// that makes the instance directly.
+fn told_at(existing: &Diagnostic, report: &Diagnostic, innermost: Location) -> bool {
+    existing.code == report.code
+        && existing.message == report.message
+        && existing.primary == innermost
+        && existing.related.iter().any(|label| {
+            label.location == report.primary && label.message == "the instance's body rejects here"
+        })
+}
+
+/// Take out a repeat of this rejection told at a forwarding caller of
+/// the call that now tells it directly.
+fn drop_forwarded_repeats(diagnostics: &mut Diagnostics, report: &Diagnostic, innermost: Location) {
+    let mut index = 0;
+    while index < diagnostics.len() {
+        let existing = &diagnostics.as_slice()[index];
+        let repeat = existing.code == report.code
+            && existing.message == report.message
+            && existing.primary != innermost
+            && existing.related.iter().any(|label| {
+                label.location == innermost
+                    && label.message.starts_with("this call makes the instance")
+            })
+            && existing.related.iter().any(|label| {
+                label.location == report.primary
+                    && label.message == "the instance's body rejects here"
+            });
+        if repeat {
+            diagnostics.remove(index);
+        } else {
+            index += 1;
+        }
+    }
+}
+
 /// Report an instance error with a label that identifies its failing source.
 pub(super) fn emit_labeled_instance_report(
     report: Diagnostic,
-    paths: &[Vec<MakingCall>],
+    paths: &[&[MakingCall]],
     diagnostics: &mut Diagnostics,
     source: &str,
 ) {
