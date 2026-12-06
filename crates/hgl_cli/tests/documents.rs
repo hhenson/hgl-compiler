@@ -140,6 +140,8 @@ A test, [TST-3](https://github.com/hhenson/hgl_spec/blob/main/spec/language/test
     const fn one() -> i64 => 1
 ```
 
+A string is no `i64`, so this is rejected:
+
 ```hgl no-run
 const fn one() -> i64 => \"one\"
 ```

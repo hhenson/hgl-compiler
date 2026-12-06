@@ -52,9 +52,9 @@ expected output.
    application), and it runs on `hgraph`.
 3. **Shown code.** An `hgl` fence is consecutive lines of one source file
    of the directory, compared without the indentation they share. An
-   `hgl no-run` fence, the word SDOC-9's fences use, is shown only: for
-   code the text says is rejected, or that is not in the sources. A fence
-   of `hgl` or `console` takes no other word.
+   `hgl no-run` fence, the word SDOC-9's fences use, is shown only, for
+   code the text says is rejected, and for nothing else. A fence of `hgl`
+   or `console` takes no other word.
 4. **Rules.** Each rule ID the prose cites is defined in the pinned
    specification or core, and is a link to the chapter that defines it:
    `https://github.com/hhenson/hgl_spec/blob/main/spec/language/CHAPTER.md`,
@@ -94,10 +94,17 @@ unlinked rule, a missing heading, an unlisted directory.
 
 An example is a small program that solves a real problem, and the code a
 reader would copy: idiomatic HGL, the specification's own spelling, no
-workaround, and nothing internal. Where the hgraph target does not write a
-form yet, the example uses one it does, and links the issue. Outputs are
+workaround, and nothing internal. Prefer the plainest form that is right:
+a value function lifted into the graph (FN-6) before a node written by
+hand, and a node only where something is remembered or timed. Outputs are
 exact: pick inputs whose results print exactly, not ones that end in
 `...98`.
+
+Where the form a rule gives is rejected, declined by the target or runs
+wrong, the example writes no other form to the same effect. It leaves the
+feature out and links the feature's issue, filing one if there is none,
+and the author says so in Ready. Where the example has no point without
+the feature, the author sends `blocked`.
 
 A change that adds a capability adds an example or extends one, where a
 practical one exists, and links it from the release notes.

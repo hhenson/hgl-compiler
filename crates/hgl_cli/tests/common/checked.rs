@@ -431,8 +431,9 @@ pub fn shown_code(document: &Document) -> Vec<String> {
             problems.push(document.at(
                 fence.line,
                 format!(
-                    "this `hgl` fence is not consecutive lines of a source in {}; mark code \
-                     that is not there `hgl no-run`",
+                    "this `hgl` fence is not consecutive lines of a source in {}: put the \
+                     code in the sources, or, where the text says it is rejected, mark the \
+                     fence `hgl no-run`",
                     relative_name(&document.sources)
                 ),
             ));

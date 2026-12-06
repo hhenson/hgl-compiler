@@ -8,16 +8,19 @@ A market maker quotes around a fair price. Here the fair price is the mid
 of the best bid and the best ask, moved by a skew given in basis points.
 The bid and the ask arrive separately, each when it changes, and the skew
 is set on its own. The price follows all three, and none is shown until
-both sides of the market are known.
+both sides of the market are known. The market maker also watches how wide
+the market has been: the widest spread seen so far, published each time it
+grows.
 
 ## Features
 
 - A struct, `Quote` ([TYPE-3][types]).
 - Value functions, `const fn` ([FN-1][functions]), lifted onto connections
   in a graph ([FN-6][functions]).
-- A node that gathers two inputs into one value published whole
-  ([FN-2][functions], [TIME-3][temporal], [TYPE-9][types]).
 - A graph that composes them ([FN-2][functions]).
+- A node that remembers: `state` kept from one evaluation to the next
+  ([FN-2][functions], [TIME-3][temporal], [TIME-5][temporal],
+  [TIME-6][temporal]).
 - A source that replays values a step apart ([SOURCE-1][sources],
   [SOURCE-2][sources]).
 - Tests of value code ([TST-3][tests]) and of a graph with `assert eval`
@@ -49,39 +52,59 @@ const fn mid_of(quote: Quote) -> f64 => (quote.bid + quote.ask) / 2.0
 ```
 
 ```hgl
+const fn spread_bps_of(quote: Quote) -> f64 => (quote.ask - quote.bid) / mid_of(quote) * 10000.0
+```
+
+```hgl
 const fn shifted(price: f64, bps: f64) -> f64 => price + price * bps / 10000.0
 ```
 
-The bid and the ask are separate inputs, and `mid_of` needs both of one
-moment. The node `quote` makes them one value:
-
 ```hgl
-fn quote(bid: f64, ask: f64) -> atomic<Quote> {
-    when { return Quote(bid: bid, ask: ask) }
-}
+const fn quote_of(bid: f64, ask: f64) -> Quote => Quote(bid: bid, ask: ask)
 ```
-
-A body with a `when` is a node ([FN-2][functions]). A `when` with no
-selector wakes on every input, and runs only where every input is valid
-([TIME-3][temporal]): so the first quote waits for both sides, and each
-later tick of either side gives a new one. `atomic<Quote>` is published
-whole, as one value, where a `Quote` would be a connection of two fields
-that tick apart ([TYPE-9][types]).
 
 `fair` is a graph: its body has no node-only construct, so it describes
 how the pieces connect and runs nothing itself ([FN-2][functions]):
 
 ```hgl
 export fn fair(bid: f64, ask: f64, skew_bps: f64) -> f64 {
-    let market = quote(bid, ask)
+    let market = quote_of(bid, ask)
     return shifted(mid_of(market), skew_bps)
 }
 ```
 
-`mid_of` and `shifted` are value functions given connections, so each is
-lifted: it becomes a node that calls the function with the current values
-each time an input ticks, and publishes the result ([FN-6][functions]).
-`shifted` reprices on a new mid and on a new skew alike.
+`quote_of`, `mid_of` and `shifted` are value functions given connections,
+so each is lifted: it becomes a node that calls the function with the
+current values each time an input ticks, and publishes the result
+([FN-6][functions]). A lifted call is made only once each input it needs
+is valid ([FN-11][functions]): so the first quote waits for both sides,
+and each later tick of either side gives a new one. `shifted` reprices on
+a new mid and on a new skew alike.
+
+The widest spread is different: it depends on every quote so far, not
+only the latest. A function that remembers is a node, written by hand. A
+body with `state` or a `when` is one ([FN-2][functions]):
+
+```hgl
+export fn widest_spread_bps(bid: f64, ask: f64) -> f64 {
+    state widest: f64 = 0.0
+    when {
+        let spread = spread_bps_of(quote_of(bid, ask))
+        if spread > widest {
+            widest = spread
+            return widest
+        }
+    }
+}
+```
+
+`state` comes before the hooks, and its value is kept from one evaluation
+to the next ([TIME-5][temporal], [TIME-6][temporal]). A `when` with no
+selector wakes on every input, and runs only where every input is valid
+([TIME-3][temporal]). Inside it, `quote_of` and `spread_bps_of` are called
+with values, as any value function is. The node publishes only when it
+returns a value, so a spread no wider than the last adds no tick
+([FN-7][functions]).
 
 A source publishes values it makes itself. A body with a `yield` is one
 ([SOURCE-1][sources]); `yield every: value` publishes `value` `every`
@@ -130,6 +153,15 @@ test the_price_waits_for_both_sides {
 }
 ```
 
+The spread is 200 basis points, then 100, then 400; the second is no
+wider, and leaves a `_`:
+
+```hgl
+test the_widest_spread_is_published_when_it_grows {
+    assert eval widest_spread_bps(bid: [99.0, 99.5, 98.0], ask: [101.0, 100.5, 102.0]) == [200.0, _, 400.0]
+}
+```
+
 The application runs `session` as a simulation: `eval` runs the cycles
 one after another in logical time, without waiting, until nothing is
 scheduled ([UNIT-14][units], [RUN-3][execution]):
@@ -150,8 +182,9 @@ From this directory, run the tests on the hgraph target:
 $ hgl test . --target hgraph
 passed   executable  examples.pricing::a_value_function_is_called_with_values
 passed   executable  examples.pricing::the_price_waits_for_both_sides
+passed   executable  examples.pricing::the_widest_spread_is_published_when_it_grows
 rejection cases: 0 passed, 0 failed
-executable cases: 2 passed, 0 failed, 0 not run
+executable cases: 3 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

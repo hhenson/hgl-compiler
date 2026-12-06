@@ -13,8 +13,8 @@ check that the code shown is the code in its sources
 ## Graphs and nodes
 
 - [Pricing](pricing/): a fair price from a two-sided quote. A struct,
-  value functions lifted into a graph, a node, a source, tests, and an
-  application run with and without `--arg`.
+  value functions lifted into a graph, a node that remembers, a source,
+  tests, and an application run with and without `--arg`.
 
 ## Windows
 
