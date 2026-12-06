@@ -48,7 +48,7 @@ use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
-use hgl_parser::HasSpan;
+use hgl_parser::{HasSpan, SyntaxKind};
 use hgl_source::{FileId, Span};
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -57,8 +57,8 @@ use petgraph::visit::NodeFiltered;
 use crate::constant::is_unevaluated_type_query_use;
 use crate::hir::{Callee, Expr, ExprKind, walk_statements};
 use crate::program::{Binding, DeclarationKind, Program, Role};
-use crate::read::{default_of, parameters, type_child};
-use crate::syntax::{name_node_for_span, pack_key_branches};
+use crate::read::{bare_struct_generic_defaults, default_of, parameters, type_child};
+use crate::syntax::{child, name_node_for_span, pack_key_branches};
 use crate::types::{Detail, Type};
 use crate::values::{
     ForwardingInstance, ParameterDefaultRead, has_forwarded_calls, reread_parameter_default,
@@ -495,7 +495,14 @@ fn named_constants(
             })
             .map(|&declaration| Part::Constant((*bound, declaration)))
             .collect();
-        if constants.is_empty() {
+        let bare_structs: Vec<Part> = declarations
+            .iter()
+            .filter(|&&declaration| {
+                bare_struct_generic_defaults(program, *bound, declaration).is_some()
+            })
+            .map(|&declaration| Part::Struct((*bound, declaration)))
+            .collect();
+        if constants.is_empty() && bare_structs.is_empty() {
             continue;
         }
         if let Some(part) = owner(used.at.file, used.at.span.start, used.documentation_example) {
@@ -510,40 +517,67 @@ fn named_constants(
             } else {
                 part
             };
-            let targets = if let Some(node) = name_node_for_span(declaration_syntax, used.at.span) {
-                let binding = |file: FileId, offset: u32| {
-                    let table = uses_by_site.get_or_init(|| {
-                        module
-                            .uses
-                            .iter()
-                            .map(|item| {
-                                (
-                                    (item.at.file, item.at.span.start, item.documentation_example),
-                                    &item.binding,
-                                )
+            let node = name_node_for_span(declaration_syntax, used.at.span);
+            let mut targets = if !constants.is_empty() {
+                if let Some(node) = &node {
+                    let binding = |file: FileId, offset: u32| {
+                        let table = uses_by_site.get_or_init(|| {
+                            module
+                                .uses
+                                .iter()
+                                .map(|item| {
+                                    (
+                                        (
+                                            item.at.file,
+                                            item.at.span.start,
+                                            item.documentation_example,
+                                        ),
+                                        &item.binding,
+                                    )
+                                })
+                                .collect()
+                        });
+                        table
+                            .get(&(file, offset, used.documentation_example))
+                            .copied()
+                    };
+                    // TYPE-18: a cold `type(e)` query reads the operand's declared
+                    // type without evaluating its constant value.
+                    if is_unevaluated_type_query_use(program, used.at.file, &binding, node) {
+                        constants
+                            .into_iter()
+                            .map(|target| match target {
+                                Part::Constant(declared) => Part::ConstantType(declared),
+                                other => other,
                             })
                             .collect()
-                    });
-                    table
-                        .get(&(file, offset, used.documentation_example))
-                        .copied()
-                };
-                // TYPE-18: a cold `type(e)` query reads the operand's declared
-                // type without evaluating its constant value.
-                if is_unevaluated_type_query_use(program, used.at.file, &binding, &node) {
-                    constants
-                        .into_iter()
-                        .map(|target| match target {
-                            Part::Constant(declared) => Part::ConstantType(declared),
-                            other => other,
-                        })
-                        .collect()
+                    } else {
+                        constants
+                    }
                 } else {
                     constants
                 }
             } else {
-                constants
+                Vec::new()
             };
+            // GEN-2: a bare `NamedType` for a struct with generic value defaults
+            // applies those defaults when forming the declared type.
+            if !bare_structs.is_empty()
+                && let Some(node) = &node
+                && node.kind() == SyntaxKind::NamedType
+                && child(node, SyntaxKind::GenericArgs).is_none()
+                && !node.ancestors().any(|ancestor| {
+                    matches!(
+                        ancestor.kind(),
+                        SyntaxKind::RequiresClause | SyntaxKind::InstantiateDecl
+                    )
+                })
+            {
+                targets.extend(bare_structs);
+            }
+            if targets.is_empty() {
+                continue;
+            }
             if let Part::Body(declaration @ (_, position)) = source_part
                 && packs.forwarding.contains(&declaration)
             {

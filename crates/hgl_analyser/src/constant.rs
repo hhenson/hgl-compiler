@@ -1143,11 +1143,20 @@ fn is_named_generic_value_arg<'s>(
 /// The constants of modules the constant `key` names, in its type or
 /// its expression, at any depth inside them. An unevaluated `type(e)`
 /// query depends only on the constants in the queried constant's written
-/// type, not on its value (TYPE-18).
+/// type (including omitted generic defaults on bare struct types), not on
+/// its value (TYPE-18, GEN-2).
 fn names_constants(scope: &Scope, key: (usize, usize)) -> Vec<(usize, usize)> {
     let mut deps = Vec::new();
     let mut visited_types = HashSet::new();
-    collect_constant_dependencies(scope, key, false, &mut visited_types, &mut deps);
+    let mut visited_structs = HashSet::new();
+    collect_constant_dependencies(
+        scope,
+        key,
+        false,
+        &mut visited_types,
+        &mut visited_structs,
+        &mut deps,
+    );
     deps
 }
 
@@ -1156,13 +1165,13 @@ fn collect_constant_dependencies(
     (module, declaration): (usize, usize),
     type_only: bool,
     visited_types: &mut HashSet<(usize, usize)>,
+    visited_structs: &mut HashSet<(usize, usize)>,
     deps: &mut Vec<(usize, usize)>,
 ) {
     if type_only && !visited_types.insert((module, declaration)) {
         return;
     }
-    let program = scope.program;
-    let unit = &program.modules[module];
+    let unit = &scope.program.modules[module];
     let declared = &unit.declarations[declaration];
     let file = unit.files[declared.file].file;
     let root = if type_only {
@@ -1173,6 +1182,18 @@ fn collect_constant_dependencies(
     } else {
         declared.syntax.clone()
     };
+    collect_dependencies_in_subtree(scope, file, &root, visited_types, visited_structs, deps);
+}
+
+fn collect_dependencies_in_subtree(
+    scope: &Scope,
+    file: FileId,
+    root: &SyntaxNode,
+    visited_types: &mut HashSet<(usize, usize)>,
+    visited_structs: &mut HashSet<(usize, usize)>,
+    deps: &mut Vec<(usize, usize)>,
+) {
+    let program = scope.program;
     for node in root
         .descendants()
         .filter(|node| matches!(node.kind(), SyntaxKind::NameExpr | SyntaxKind::NamedType))
@@ -1190,16 +1211,45 @@ fn collect_constant_dependencies(
         let [target_declaration] = declarations.as_slice() else {
             continue;
         };
-        if program.modules[*target_module].declarations[*target_declaration].kind
-            != DeclarationKind::Constant
-        {
-            continue;
-        }
         let target = (*target_module, *target_declaration);
-        if is_unevaluated_type_query_use(program, file, scope.binding, &node) {
-            collect_constant_dependencies(scope, target, true, visited_types, deps);
-        } else {
-            deps.push(target);
+        match program.modules[*target_module].declarations[*target_declaration].kind {
+            DeclarationKind::Constant => {
+                if is_unevaluated_type_query_use(program, file, scope.binding, &node) {
+                    collect_constant_dependencies(
+                        scope,
+                        target,
+                        true,
+                        visited_types,
+                        visited_structs,
+                        deps,
+                    );
+                } else {
+                    deps.push(target);
+                }
+            }
+            DeclarationKind::Struct
+                if node.kind() == SyntaxKind::NamedType
+                    && crate::syntax::child(&node, SyntaxKind::GenericArgs).is_none()
+                    && visited_structs.insert(target) =>
+            {
+                if let Some((struct_file, defaults)) = crate::read::bare_struct_generic_defaults(
+                    program,
+                    *target_module,
+                    *target_declaration,
+                ) {
+                    for default_node in defaults {
+                        collect_dependencies_in_subtree(
+                            scope,
+                            struct_file,
+                            &default_node,
+                            visited_types,
+                            visited_structs,
+                            deps,
+                        );
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }

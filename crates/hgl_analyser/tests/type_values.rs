@@ -2093,6 +2093,10 @@ const FLAGGED: list<bool, 1> = [FLAG]
 const K: i64 = 2
 const SIZED_FLAG: bool = (type(SIZED_BY_OTHER) == type([true, false]))
 const SIZED_BY_OTHER: list<bool, K> = [SIZED_FLAG, SIZED_FLAG]
+struct DefaultBox<const N: i64 = K> { items: list<bool, N> }
+const DEFAULT_BOX_FLAG: bool = (type(DEFAULT_BOX_VAL) == type(DefaultBox(items: [true, false])))
+const DEFAULT_BOX_VAL: DefaultBox = DefaultBox(items: [DEFAULT_BOX_FLAG, DEFAULT_BOX_FLAG])
+const DEFAULT_BOX_TYPE: Type = type(DEFAULT_BOX_VAL)
 const TUP_IDX: i64 = 1
 const TUP_STR: Type = type((1, "x")[TUP_IDX])
 const fn id(x: Type) -> Type => x
@@ -2107,6 +2111,8 @@ test queries {
     assert DIRECT_FROM_HELPER == 7
     assert FLAG
     assert SIZED_FLAG
+    assert DEFAULT_BOX_FLAG
+    assert DEFAULT_BOX_TYPE == type(DefaultBox(items: [true, false]))
     assert TUP_STR == type("ok")
     assert WRAPPED == type(type(1))
     let tag: Tag<type(type(1))> = TAGGED
@@ -2192,6 +2198,27 @@ const C: Type = type(T)
         ],
         "{}",
         declared_generic_cycle.report
+    );
+
+    // F1 residual: a cold query of a constant whose declared type acquires a
+    // constant dependency through an omitted generic default must still reject.
+    let declared_default_cycle = check(&[(
+        "m.hgl",
+        r#"module m
+struct Box<const N: i64 = SIZE> { items: list<i64, N> }
+const SIZE: i64 = if C == type(1) { 1 } else { 2 }
+const L: Box = Box(items: [1])
+const C: Type = type(L)
+"#,
+    )]);
+    assert_eq!(
+        declared_default_cycle.summary(),
+        [
+            "m.hgl:3:7 name/constant.cycle UNIT-13",
+            "m.hgl:5:7 name/constant.cycle UNIT-13",
+        ],
+        "{}",
+        declared_default_cycle.report
     );
 
     // F2: a non-literal tuple index inside a cold operand reads that index's
