@@ -177,11 +177,13 @@ fn a_call_that_gives_a_list_a_negative_size_is_rejected() {
 }
 
 /// A struct that holds itself with arguments that grow at each level
-/// gives no size that is known below the type written, and holding it
-/// ends: `Grow<N + N>` in `Grow<const N: i64>`, `Twice<tuple<T, T>>` in
-/// `Twice<T>`, `Pairs<[N, N]>` in `Pairs<N>` and `Text<S + S>` in
-/// `Text<const S: str>`, where each writes it and where each is applied
-/// with known arguments. TYPE-10 as above for `Grow<-1>`.
+/// names a new type at every step, and its field is rejected as TYPE-6
+/// has it (#959): `Grow<N + N>` in `Grow<const N: i64>`,
+/// `Twice<tuple<T, T>>` in `Twice<T>`, `Pairs<[N, N]>` in `Pairs<N>`
+/// and `Text<S + S>` in `Text<const S: str>`. Each is applied with
+/// known arguments as well, where the instances end at an `N + N` out
+/// of range (GEN-8) or not within the bound (GEN-13); TYPE-10 as above
+/// for `Grow<-1>`.
 #[test]
 fn a_struct_that_holds_itself_with_growing_arguments_is_held_in_bounds() {
     let checked = module(concat!(
@@ -204,17 +206,23 @@ fn a_struct_that_holds_itself_with_growing_arguments_is_held_in_bounds() {
         "}\n",
         "const fn texts(t: Text<\"x\">) -> i64 => 0\n",
     ));
-    // TYPE-6 rejects `Twice`, which holds itself; the instances of
-    // `Grow` end at an `N + N` out of range (GEN-8), and those of `Pairs`
-    // and `Text` do not end within the bound (GEN-13).
+    // TYPE-6 rejects each struct's recursive field, which is given an
+    // argument built from a generic parameter, a new type at every
+    // step: `Twice<tuple<T, T>>`, `Grow<N + N>`, `Pairs<[N, N]>` and
+    // `Text<S + S>`. The instances of `Grow` end at an `N + N` out of
+    // range (GEN-8), and those of `Pairs` and `Text` do not end within
+    // the bound (GEN-13).
     assert_eq!(
         checked.summary(),
         [
+            "m.hgl:3:5 type/field.recursive TYPE-6",
             "m.hgl:7:5 type/field.recursive TYPE-6",
             "m.hgl:10:19 type/generic.argument_constant GEN-8",
             "m.hgl:11:20 type/generic.argument_constant GEN-8",
             "m.hgl:11:20 type/list.size TYPE-10",
+            "m.hgl:13:5 type/field.recursive TYPE-6",
             "m.hgl:15:20 type/generic.instance_limit GEN-13",
+            "m.hgl:17:5 type/field.recursive TYPE-6",
             "m.hgl:19:19 type/generic.instance_limit GEN-13",
         ]
     );

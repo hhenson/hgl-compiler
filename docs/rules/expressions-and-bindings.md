@@ -53,8 +53,9 @@ transpiler: partial
 - A field of an abstract struct is a place through its class's `_place_`
   function, which gives the value a copy of its own where another shares it
   (`hglrt::owned`).
-- Left: Unsupported assignment places include graph connection children
-  (EXPR-15). A connection local must be a `var` for whole reassignment.
+- Left: Unsupported assignment places include graph connection children other
+  than struct fields and tuple positions (EXPR-15). A connection local must be a
+  `var` for whole reassignment.
 
 ## EXPR-4
 
@@ -169,13 +170,14 @@ analyser: partial
 - In a trace, timed pairs have explicit publications. `_` is admitted in a dense
   trace and rejected in a timed trace or ordinary sequence (EXPR-8, TST-7).
 
-transpiler: partial
+transpiler: done
 
 - Writes list, set and dictionary literals, and sequence-of-pairs where a timed trace is
   expected.
 - A fixed list literal of connections wires each entry in order to its own list position.
 - A set retains a member once if two value-dependent entries turn out to be equal.
-- Left: Reports dictionary literals whose keys might coincide.
+- A dictionary literal whose keys the compiler cannot tell apart holds the value written
+  last for a key (`dict_of`'s `insert_or_assign`).
 
 ## EXPR-10
 
@@ -232,10 +234,15 @@ analyser: done
 
 - In a graph an assignment into a place of a `var` is read as one elsewhere is (EXPR-3), and is an assignment to the `var`: a connection stays one whatever its place is given, an ordinary value given a connection, indexed by one, or assigned in a branch selected at runtime is rejected (`binding.category`), and so is a `var` declared outside a loop that makes one child for each member (local `loop.carried`, #373)
 
-transpiler: planned
+transpiler: partial
 
-- Copy-on-write updates of fields and indexed places of a graph connection. Whole
+- C++: a field of a struct or a constant position of a tuple of a `var`
+  connection, at any depth, rebinds the `var` to a structural port of its other
+  children and the assigned one (`hglrt::replaced_field`); a compound assignment
+  reads the place first, and an earlier `let` keeps what it took (#944). Whole
   connection rebinding is under CTRL-14.
+- Left: a list's or a dictionary's element, an atomic struct's field, and a
+  place whose index is a connection are reported as not written.
 
 ## EXPR-16
 

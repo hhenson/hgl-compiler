@@ -16,6 +16,8 @@ mod build_reuse;
 mod common;
 #[path = "cpp/debug_tests.rs"]
 mod debug_tests;
+#[path = "cpp/dict_runtime_keys.rs"]
+mod dict_runtime_keys;
 #[path = "cpp/empty_tuples.rs"]
 mod empty_tuples;
 #[cfg(unix)]
@@ -29,6 +31,8 @@ mod nullable_default;
 mod nullable_dict;
 #[path = "cpp/nullable_equality.rs"]
 mod nullable_equality;
+#[path = "cpp/rebind_place.rs"]
+mod rebind_place;
 #[path = "cpp/recursive_nullable.rs"]
 mod recursive_nullable;
 #[path = "cpp/result_only.rs"]

@@ -144,6 +144,16 @@ TEST_CASE("a dictionary is made of its entries in the order written (EXPR-9)") {
     CHECK(book.size() == 2);
     CHECK(hglrt::entry_at(book, "a") == 1);
     CHECK(hglrt::entry_at(book, "b") == 2);
+    // Where the compiler does not see that two keys are one, the value
+    // written last is the one held: `[key: 1, "a": 2]` for a key that is
+    // "a" holds 2 under it.
+    const str key = "a";
+    const auto overwritten = hglrt::dict_of<str, i64>({{key, 1}, {"a", 2}});
+    CHECK(overwritten.size() == 1);
+    CHECK(hglrt::entry_at(overwritten, "a") == 2);
+    const auto repeated = hglrt::dict_of<str, i64>({{"a", 1}, {"a", 2}, {"a", 3}});
+    CHECK(repeated.size() == 1);
+    CHECK(hglrt::entry_at(repeated, "a") == 3);
 }
 
 TEST_CASE("a strict read of a key a dictionary has not fails with value.missing_key (ERR-6)") {
