@@ -116,6 +116,23 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
             .filter(|input| holds_or_report(program, &input.payload, input.at, diagnostics))
             .map(|input| input.at)
             .collect();
+        // TYPE-16/18: a forbidden application can nest, where its operand
+        // itself holds a Type (`delta<delta<Type>>`). The outermost
+        // application stands for the ones inside it, so one such nesting
+        // is reported once, at the operand as it is written.
+        let outermost: Vec<_> = rejected
+            .iter()
+            .filter(|at| {
+                !rejected.iter().any(|containing| {
+                    containing != *at
+                        && containing.file == at.file
+                        && containing.span.start <= at.span.start
+                        && at.span.end <= containing.span.end
+                })
+            })
+            .copied()
+            .collect();
+        rejected = outermost;
         for written in &module.written {
             let limits = std::cell::RefCell::new(Diagnostics::new());
             let forbidden = written.ty.any_part(
