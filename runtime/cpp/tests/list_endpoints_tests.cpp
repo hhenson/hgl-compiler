@@ -387,6 +387,92 @@ TEST_CASE(
     });
 }
 
+// ---- A fixed list of size zero (TYPE-10) ----------------------------------
+//
+// hgraph has no fixed `TSL` of size zero; the target writes one as the
+// growing list that holds no position, whose empty publication is hgraph's
+// (TIME-7) and whose value, delta and whole read are the fixed list's.
+
+using Empty = hgraph::TSL<hgraph::TS<i64>, 0>;
+
+/// What a reader saw of a zero-size fixed list at a wake.
+struct EmptySeen {
+    datetime at;
+    bool valid;
+    bool all_valid;
+    std::optional<std::array<i64, 0>> whole;
+    std::optional<list_delta<std::array<i64, 0>>> delta;
+
+    friend bool operator==(const EmptySeen&, const EmptySeen&) = default;
+};
+
+std::vector<EmptySeen> empty_seen;
+
+/// 0 publishes the empty list whole, 1 a delta that names no change, and
+/// any other step invalidates it (TIME-7, TYPE-16).
+struct WriteEmpty {
+    static constexpr auto name = "test::write_empty";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Empty> out_) {
+        switch (step.value()) {
+        case 0:
+            hglrt::publish(out_, std::array<i64, 0>{});
+            break;
+        case 1:
+            hglrt::publish(out_, list_delta<std::array<i64, 0>>{});
+            break;
+        default:
+            hglrt::fn_invalidate(out_);
+        }
+    }
+};
+
+/// What `ReadingsSeen` sees of a growing list, for the zero-size one.
+struct ReadEmpty {
+    static constexpr auto name = "test::read_empty";
+
+    static void eval(hgraph::In<"values", Empty, hgraph::InputValidity::Unchecked> values,
+                     hgraph::DateTime now) {
+        empty_seen.push_back(EmptySeen{
+            now, hglrt::fn_valid(values), hglrt::fn_all_valid(values),
+            hglrt::whole<Empty>::read(values),
+            hglrt::fn_modified(values) ? std::optional{hglrt::fn_delta_value(values)} : std::nullopt});
+    }
+};
+
+TEST_CASE("a fixed list of size zero is valid once published, and no tick after (TYPE-10, TIME-7)") {
+    const list_delta<std::array<i64, 0>> none{};
+    empty_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<ReadEmpty>(wiring,
+                                hgraph::wire<WriteEmpty>(wiring, replayed(wiring, Dense<i64>{0, 0, 9, 1})));
+    });
+    CHECK(empty_seen == std::vector<EmptySeen>{
+                           {start, true, true, std::array<i64, 0>{}, none},
+                           {start + 2us, false, false, std::nullopt, std::nullopt},
+                           {start + 3us, true, true, std::array<i64, 0>{}, none},
+                       });
+}
+
+/// A zero-size fixed list has no position to read, and is not valid before
+/// it publishes (EXPR-3, TIME-1).
+struct EmptyBounds {
+    static constexpr auto name = "test::empty_bounds";
+
+    static void eval(hgraph::In<"values", Empty, hgraph::InputValidity::Unchecked> values) {
+        CHECK(code_raised([&] { (void)hglrt::child(values, 0); }) == "value.index_out_of_range");
+        CHECK(code_raised([&] { (void)hglrt::child(values, -1); }) == "value.index_out_of_range");
+        CHECK(!hglrt::whole<Empty>::read(values).has_value());
+        CHECK(code_raised([&] { (void)hglrt::checked_whole(values); }) == "value.unset_read");
+    }
+};
+
+TEST_CASE("a zero-size fixed list has no position and is unset before publication (EXPR-3, TIME-1)") {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<EmptyBounds>(wiring, hglrt::never<Empty>(wiring));
+    });
+}
+
 std::vector<i64> spans;
 
 /// `fn span_of_pair(slot: i64, reading: i64) -> i64 { let pair =

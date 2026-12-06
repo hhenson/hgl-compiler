@@ -5,7 +5,11 @@
 //
 // A growing `list<V>` is hgraph's `TSL<S>`, of the size `unbounded_tsl_size`,
 // a child for each position, S the temporal form of V; a `list<V, N>` is
-// `TSL<S, N>`. A tuple's form is structs.h's.
+// `TSL<S, N>`. A `list<V, 0>` is hgraph's `TSL<S, 0>`, which hgraph's
+// registry refuses as a runtime schema (a fixed `TSL` must have a positive
+// size): it is written as the growing list that holds no position, with the
+// fixed list's empty value and delta (hgl-compiler#829, below). A tuple's
+// form is structs.h's.
 //
 // hgraph's `TSL` gives what TIME-7, TIME-9 and TYPE-16 say of a list,
 // and this library builds on it with no adaptation: an empty list published
@@ -43,6 +47,37 @@
 #include <type_traits>
 #include <utility>
 
+namespace hgraph {
+
+/// hgraph's `TSL` of a fixed size requires a positive extent
+/// (`validate_tsl_size`), so a zero-size fixed list has no runtime schema of
+/// its own. The target writes `TSL<C, 0>` for one, a C++ type that keeps the
+/// zero extent in its identity (TYPE-10), and hgraph sees it as the growing
+/// list that holds no position: the one shape hgraph has for an empty list
+/// (hgl-compiler#829). The list forms below give it the fixed list's value
+/// and delta.
+template <class C>
+struct schema_descriptor<TSL<C, 0>> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept
+    {
+        return schema_descriptor<C>::is_concrete();
+    }
+
+    [[nodiscard]] static const TSValueTypeMetaData* ts_meta()
+    {
+        if constexpr (is_concrete())
+        {
+            return TypeRegistry::instance().tsl(schema_descriptor<C>::ts_meta());
+        }
+        else
+        {
+            return nullptr;
+        }
+    }
+};
+
+} // namespace hgraph
+
 namespace hglrt {
 
 // ---- The shapes of the forms ------------------------------------------------
@@ -66,7 +101,7 @@ struct list_schema<hgraph::TSL<C, N>> : std::true_type {
 } // namespace detail
 
 /// A growing list's value is an `hglrt::list` of its element's, and a fixed
-/// one's a `std::array` (TYPE-10).
+/// one's a `std::array` (TYPE-10): a fixed list of size zero's the empty one.
 template <class C, auto N>
 struct schema_value<hgraph::TSL<C, N>> {
     using type =
@@ -391,6 +426,44 @@ struct publisher<hgraph::TSL<C, N>> {
     template <class P, class D>
     static void change_part(const P& part, const D& delta, std::source_location where) {
         publisher<C>::change(part, delta, where);
+    }
+};
+
+/// A fixed list of size zero (TYPE-10). hgraph has no fixed `TSL` of size
+/// zero (`ts_meta` above), so the list is the growing one that holds no
+/// position, and its empty publication is hgraph's: it makes a list that is
+/// not valid valid and ticks, and is no tick of a valid one (TIME-7, TST-9:
+/// "empty values are present publications"). It still keeps the fixed list's
+/// bounds: a delta that names a position, or moves the size, fails its
+/// publication (TYPE-16, EXPR-3).
+template <class C>
+struct publisher<hgraph::TSL<C, 0>> {
+    using L = std::array<schema_value_t<C>, 0>;
+
+    template <class O>
+    static void whole(const O& out, const L& value, std::source_location where) {
+        static_cast<void>(value);
+        publisher<hgraph::TSL<C>>::whole(out, list<schema_value_t<C>>{}, where);
+    }
+
+    template <class O>
+    static void change(const O& out, const delta_t<L>& delta, std::source_location where) {
+        for (const auto& [index, element] : delta.updated) {
+            static_cast<void>(element);
+            detail::check_index(index, 0, where);
+        }
+        for (const i64 index : delta.removed) {
+            detail::check_index(index, 0, where);
+        }
+        if (delta.size_modified.has_value()) {
+            const i64 written = *delta.size_modified;
+            if (written != 0) {
+                detail::refused_delta(
+                    std::format("a list of 0 keeps its size, which the delta moves to {}", written),
+                    where);
+            }
+        }
+        publisher<hgraph::TSL<C>>::change(out, delta_t<list<schema_value_t<C>>>{}, where);
     }
 };
 
