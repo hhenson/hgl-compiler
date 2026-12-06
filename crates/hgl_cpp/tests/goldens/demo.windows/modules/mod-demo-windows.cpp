@@ -182,7 +182,7 @@ namespace w_
 
 namespace n_::collect_any
 {
-// collect_any(reading: i64) -> rolling_window<i64, 3us, 0s> (node), module demo.windows, line 43
+// collect_any(reading: i64) -> rolling_window<i64, 3us, 0us> (node), module demo.windows, line 43
 struct impl_
 {
     static constexpr auto name = "demo.windows::collect_any";
@@ -205,7 +205,7 @@ struct impl_
 }  // namespace n_::collect_any
 namespace w_
 {
-// collect_any(reading: i64) -> rolling_window<i64, 3us, 0s> (node), module demo.windows, line 43
+// collect_any(reading: i64) -> rolling_window<i64, 3us, 0us> (node), module demo.windows, line 43
 ::hgraph::Port<::hgraph::TSWDuration<::hgraph::Int, 3, 0>> collect_any(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading)
 {
     return ::hgraph::wire<::hgl::demo::windows::m_::n_::collect_any::impl_>(wiring_, reading);
@@ -844,7 +844,7 @@ namespace w_
 
 namespace n_::total_at_tick
 {
-// total_at_tick(readings: rolling_window<i64, 3us, 0s>) -> i64 (node), module demo.windows, line 189
+// total_at_tick(readings: rolling_window<i64, 3us, 0us>) -> i64 (node), module demo.windows, line 189
 struct impl_
 {
     static constexpr auto name = "demo.windows::total_at_tick";
@@ -867,7 +867,7 @@ struct impl_
 }  // namespace n_::total_at_tick
 namespace w_
 {
-// total_at_tick(readings: rolling_window<i64, 3us, 0s>) -> i64 (node), module demo.windows, line 189
+// total_at_tick(readings: rolling_window<i64, 3us, 0us>) -> i64 (node), module demo.windows, line 189
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> total_at_tick(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSWDuration<::hgraph::Int, 3, 0>> readings)
 {
     return ::hgraph::wire<::hgl::demo::windows::m_::n_::total_at_tick::impl_>(wiring_, readings);
