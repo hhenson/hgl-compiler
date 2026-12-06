@@ -1,0 +1,7 @@
+module notes.nullable_equality
+
+fn same(a: i64?, b: i64?) -> bool => a == b
+
+test two_nullables_compare_whole {
+    assert eval same(a: [1, null, null], b: [1, _, null]) == [true, false, true]
+}
