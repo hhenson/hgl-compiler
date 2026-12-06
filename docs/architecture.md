@@ -1842,7 +1842,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | `is_active(data)`; `activate(data)`, `passivate(data)` (TIME-9, END-5) | The library's natives given the input's view, `::hglrt::fn_is_active(data)`, `::hglrt::fn_activate(data);`: hgraph's own subscription of that binding, which the input's declared activity starts from, and which the guards read as it is. Source checking rejects activity changes in `stop` as `input.lifecycle`: every input is passive there (TIME-5) |
 | A temporal value of an enum (TYPE-7, TYPE-16) | hgraph's `TS<Side>`, read, published, replayed, recorded and wired as a constant as a scalar is: its delta is itself |
 | `inject clock`, `logger`, `global_state`; a property of one (TIME-8, CAP-1) | The hook's hgraph view, a parameter of each hook that uses it, and the library's `::hglrt::Clock` made from it at the top of the hook; `clock.evaluation_time()` |
-| `get`, `has`, `put` on the store (CAP-6) | The library's natives, `::hglrt::put_GlobalState_str_V<T>(global_state, key, value)`; every ordinary value is held alike, a struct, a tuple, a set, a dictionary and a delta among them |
+| `get`, `has`, `put` on the store (CAP-6) | The library's natives, `::hglrt::put_GlobalState_str_V<T>(global_state, key, value)`; a bundled struct is held as its own nominal bundle value, and every other ordinary value in `detail::Stored<V>`, a tuple, a set, a dictionary and a delta among them |
 | A store key (TIME-8, CAP-6) | Every store operation hands its key on through `::hglrt::checked_store_key`, which fails with `store.reserved_key` on `"run.output"`; core's recorder alone writes that key. The check is written in the operation's own call, after its arguments: where another argument may fail or act, each is held first in the order written (EXPR-2). Earlier, a graph's call fails as it is built, and a node's static `prepare` checks the keys its configuration fixes, its own and those it hands helpers, as the SDK attaches it; a key a cycle changes is left to the operation |
 | `inject global_state` in a graph; a call on it (FN-9) | `const ::hglrt::GlobalState global_state{wiring_.global_state()};` in `compose`, the store of the wiring the graph is built on, which hgraph carries onto the graph it builds: each call runs once as the graph is built, in the order written, before any node starts (`apps`) |
 | `inject scheduler`, `inject alarm`; `schedule`, `un_schedule`, `reset` (TIME-8, CAP-4, CAP-5) | The hook's `::hgraph::NodeScheduler`, and the library's `::hglrt::Scheduler` or `::hglrt::Alarm` made from it with the hook it is made in, `::hglrt::Hook::evaluation`, in every `eval`; the library's natives (`emit/scheduling.rs`) |
@@ -2471,11 +2471,12 @@ in core's order. One that can fail takes the place it is called from, a defaulte
 where the generated code sets them with `#line`, which `describe` says;
 a place in the library itself or in a test's body, which the test host
 names by its statement, is no place of the program's and is not said.
-The run's store holds every value as itself, in the library's own
-`detail::Stored<V>`, which hgraph keeps whole as an atomic, one for
-each type: hgraph's own schema of a struct is a bundle, which it would
-keep field by field and give back as no struct, and a tuple, a set, a
-dictionary and a delta have none. hgraph keeps that place
+The run's store holds a bundled struct whose schema and fields hgraph
+packs whole as its own nominal bundle `hgraph::Value` (hgraph#1834),
+and every other ordinary value in the library's own `detail::Stored<V>`,
+which hgraph keeps whole as an atomic, one for each type: a tuple, a
+set, a dictionary and a delta still have no native C++ scalar schema in
+hgraph (hgraph#2000). hgraph keeps that place
 for a failure of `start` or `stop`, which it nests; one of an evaluation
 it throws again as a new `ExecutionFailure`, which has none. A zoned
 datetime moved by a duration takes its zone's offset from hgraph's
