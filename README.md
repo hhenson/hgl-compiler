@@ -32,6 +32,8 @@ touching the front end. The target, `hgraph`, writes C++ against the
 | Optimiser | planned |
 | Transpiler | hgraph: the program as C++ against hgraph's graph, node, type and runtime layers (`hgl emit`), built with hgraph's C++ SDK and run (`hgl test`, `hgl run`); it runs core's cases but those listed in `crates/hgl_hgraph/ci/unsupported_cases.toml` |
 
+Practical programs, each explained and run by the tests: [examples](examples/README.md).
+
 Design, crate layout and planned order: [docs/architecture.md](docs/architecture.md).
 Each rule and the stage that implements it: [docs/rules.md](docs/rules.md).
 

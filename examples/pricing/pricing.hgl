@@ -1,0 +1,67 @@
+/** A fair price from a two-sided quote: the mid, moved by a skew. */
+module examples.pricing
+
+/** The best bid and the best ask at one moment. */
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+/** The price halfway between the bid and the ask. */
+const fn mid_of(quote: Quote) -> f64 => (quote.bid + quote.ask) / 2.0
+
+/** The spread of a quote in basis points of its mid. */
+const fn spread_bps_of(quote: Quote) -> f64 => (quote.ask - quote.bid) / mid_of(quote) * 10000.0
+
+/** A price moved by `bps` basis points of itself. */
+const fn shifted(price: f64, bps: f64) -> f64 => price + price * bps / 10000.0
+
+/** A bid and an ask as one quote. */
+const fn quote_of(bid: f64, ask: f64) -> Quote => Quote(bid: bid, ask: ask)
+
+/** The fair price: the mid of the latest quote, moved by the skew. */
+export fn fair(bid: f64, ask: f64, skew_bps: f64) -> f64 {
+    let market = quote_of(bid, ask)
+    return shifted(mid_of(market), skew_bps)
+}
+
+/** The widest spread seen so far, in basis points, each time it grows. */
+export fn widest_spread_bps(bid: f64, ask: f64) -> f64 {
+    state widest: f64 = 0.0
+    when {
+        let spread = spread_bps_of(quote_of(bid, ask))
+        if spread > widest {
+            widest = spread
+            return widest
+        }
+    }
+}
+
+/** Each of `values` in turn, `every` apart. */
+export fn ticks(const values: list<f64>, const every: duration = 1s) -> f64 {
+    for value in values {
+        yield every: value
+    }
+}
+
+/** A replayed session: a bid each second, an ask every two, a fixed skew. */
+export fn session(const bids: list<f64>, const asks: list<f64>, const skew_bps: f64 = 0.0) -> f64 {
+    return fair(ticks(bids), ticks(asks, every: 2s), skew_bps)
+}
+
+test a_value_function_is_called_with_values {
+    assert mid_of(Quote(bid: 99.0, ask: 101.0)) == 100.0
+    assert shifted(100.0, bps: 50.0) == 100.5
+}
+
+test the_price_waits_for_both_sides {
+    assert eval fair(
+        bid:      [99.0,     _, 100.0,        _],
+        ask:      [   _, 101.0,     _,        _],
+        skew_bps: [ 0.0,     _,     _,     50.0],
+    ) ==          [   _, 100.0, 100.5, 101.0025]
+}
+
+test the_widest_spread_is_published_when_it_grows {
+    assert eval widest_spread_bps(bid: [99.0, 99.5, 98.0], ask: [101.0, 100.5, 102.0]) == [200.0, _, 400.0]
+}

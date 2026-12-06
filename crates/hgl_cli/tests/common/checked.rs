@@ -1,0 +1,823 @@
+//! Checked documents: Markdown that shows HGL, and the commands that run
+//! it with their output, kept true by the tests.
+//!
+//! A checked document is a Markdown file and the directory of `.hgl`
+//! sources it explains, a [`Checked`] pair. The document is its own
+//! declaration: there is no manifest and no file of expected output.
+//! `docs/examples.md` gives the contract for authors; in short:
+//!
+//! * a `console` fence holds `$ hgl ARGS` lines, each followed by the
+//!   standard output it prints, after a `? N` line where its exit status
+//!   is N and not 0. It is run in a copy of the source directory
+//!   ([`run_commands`]);
+//! * an `hgl` fence is consecutive lines of one of the sources
+//!   ([`shown_code`]);
+//! * a fence marked `no-run` is shown only;
+//! * a rule ID the text cites is defined in the pinned specification or
+//!   core, and links to the chapter that defines it ([`links`]);
+//! * an example's README has the sections `Problem`, `Features`, `How it
+//!   works` and `Run it`, and shows a successful run on a target
+//!   ([`example_sections`]);
+//! * `examples/README.md` links each example once, under a feature-area
+//!   heading ([`index`]).
+//!
+//! Every check gives the problems it found, each as `path:line: what`;
+//! none is a pass. `documents.rs` runs all but [`run_commands`] for
+//! every checked document, with `cargo test --workspace`;
+//! `hgraph/documents.rs` runs that, which needs hgraph's C++ SDK, one test
+//! for each document.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
+use walkdir::WalkDir;
+
+use super::rules::{rule_parts, rules_defined};
+use super::workspace;
+
+/// The sections of an example's README, in order: each a level-two
+/// heading.
+pub const EXAMPLE_SECTIONS: [&str; 4] = ["Problem", "Features", "How it works", "Run it"];
+
+/// A checked document: a Markdown file and the directory of `.hgl`
+/// sources it explains.
+///
+/// An example is `examples/NAME/README.md` with `examples/NAME`
+/// ([`Checked::example`]). A document elsewhere names its own
+/// directory, as release notes do: `docs/releases/VERSION.md` with
+/// `docs/releases/VERSION`.
+#[derive(Clone, Debug)]
+pub struct Checked {
+    /// The Markdown file.
+    pub document: PathBuf,
+    /// The directory of the sources it shows and runs.
+    pub sources: PathBuf,
+}
+
+impl Checked {
+    /// The pair of `document` and `sources`, each a path relative to the
+    /// workspace root or an absolute one.
+    pub fn new(document: impl AsRef<Path>, sources: impl AsRef<Path>) -> Checked {
+        // `join` keeps an absolute path as it is.
+        Checked {
+            document: workspace().join(document),
+            sources: workspace().join(sources),
+        }
+    }
+
+    /// The pair of an example directory: its `README.md` and itself.
+    pub fn example(directory: impl AsRef<Path>) -> Checked {
+        let directory = directory.as_ref();
+        Checked::new(directory.join("README.md"), directory)
+    }
+
+    /// The document as a path relative to the workspace, with `/`:
+    /// `examples/pricing/README.md`.
+    pub fn name(&self) -> String {
+        relative_name(&self.document)
+    }
+}
+
+/// Every checked document of the workspace: each example's README.
+pub fn checked_documents() -> Vec<Checked> {
+    example_directories().iter().map(Checked::example).collect()
+}
+
+/// The checked document whose [`Checked::name`] is `name`, with its
+/// sources: none where no checked document has that name.
+pub fn checked_document(name: &str) -> Option<Checked> {
+    checked_documents()
+        .into_iter()
+        .find(|checked| checked.name() == name)
+}
+
+/// The problems with the SDK tests of `documents`: each needs a test in
+/// `registered`, pairs of a test's name and the document it runs, and
+/// that test must be ignored, for the SDK job runs only the ignored
+/// tests. `ignored` is what the test program prints for `--list
+/// --ignored --format terse`: a line `path::name: test` for each.
+pub fn unregistered(
+    documents: &[Checked],
+    registered: &[(&str, &str)],
+    ignored: &str,
+) -> Vec<String> {
+    let is_ignored = |test: &str| {
+        ignored.lines().any(|line| {
+            line.strip_suffix(": test")
+                .is_some_and(|path| path == test || path.ends_with(&format!("::{test}")))
+        })
+    };
+    let mut problems = Vec::new();
+    for name in documents.iter().map(Checked::name) {
+        match registered.iter().find(|(_, document)| *document == name) {
+            None => problems.push(format!("{name}: no SDK test runs its commands")),
+            Some((test, _)) if !is_ignored(test) => problems.push(format!(
+                "{name}: its SDK test `{test}` is not ignored, and the SDK job runs only \
+                 ignored tests"
+            )),
+            Some(_) => {}
+        }
+    }
+    problems
+}
+
+/// The examples' index, `examples/README.md`.
+pub fn examples_index() -> PathBuf {
+    workspace().join("examples/README.md")
+}
+
+/// Each directory of `examples/`, in name order: one example each.
+pub fn example_directories() -> Vec<PathBuf> {
+    let root = workspace().join("examples");
+    let entries = fs::read_dir(&root)
+        .unwrap_or_else(|error| panic!("cannot list {}: {error}", root.display()));
+    let mut directories: Vec<PathBuf> = entries
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| path.is_dir())
+        .collect();
+    // read_dir promises no order; sorting keeps failure messages stable.
+    directories.sort();
+    directories
+}
+
+/// What a fence shows: its language, the first word of its info string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Language {
+    /// `hgl`: lines of a source file.
+    Hgl,
+    /// `console`: commands and their output.
+    Console,
+    /// Anything else, which is not checked.
+    Other,
+}
+
+/// A fenced code block of a document.
+#[derive(Debug)]
+struct Fence {
+    /// Its language.
+    language: Language,
+    /// The words of its info string after the language.
+    words: Vec<String>,
+    /// What it holds, a line break ending each line.
+    text: String,
+    /// The line of the document its first line is on.
+    line: usize,
+    /// The level-two heading it is under, if any.
+    section: Option<String>,
+}
+
+impl Fence {
+    /// Whether it is shown only: marked `no-run`.
+    fn shown_only(&self) -> bool {
+        self.words == ["no-run"]
+    }
+}
+
+/// A heading of a document.
+#[derive(Debug)]
+struct Heading {
+    /// 1 for `#`, 2 for `##`, and so on.
+    level: usize,
+    /// Its text.
+    text: String,
+    /// Its line.
+    line: usize,
+}
+
+/// A link of a document.
+#[derive(Debug)]
+struct Link {
+    /// Where it goes.
+    destination: String,
+    /// Its line.
+    line: usize,
+    /// The level-two heading it is under, if any.
+    section: Option<String>,
+}
+
+/// A word of a document's prose that has the form of a rule ID.
+#[derive(Debug)]
+struct Citation {
+    /// The word: `TYPE-11`.
+    rule: String,
+    /// Where the link it is part of goes, if it is part of one.
+    link: Option<String>,
+    /// Its line.
+    line: usize,
+}
+
+/// A document, read and parsed.
+#[derive(Debug)]
+pub struct Document {
+    /// The document as a path relative to the workspace, for messages.
+    name: String,
+    /// The directory it is in, against which its links resolve.
+    directory: PathBuf,
+    /// The directory of its sources.
+    sources: PathBuf,
+    fences: Vec<Fence>,
+    headings: Vec<Heading>,
+    links: Vec<Link>,
+    citations: Vec<Citation>,
+}
+
+impl Document {
+    /// Reads and parses the document of `checked`.
+    pub fn read(checked: &Checked) -> Document {
+        let text = read_text(&checked.document);
+        let mut document = Document {
+            name: relative_name(&checked.document),
+            directory: checked
+                .document
+                .parent()
+                .expect("a document is in a directory")
+                .to_path_buf(),
+            sources: checked.sources.clone(),
+            fences: Vec::new(),
+            headings: Vec::new(),
+            links: Vec::new(),
+            citations: Vec::new(),
+        };
+        document.parse(&text);
+        document
+    }
+
+    /// Collects the fences, headings, links and citations of `text`.
+    fn parse(&mut self, text: &str) {
+        let line_of = |offset: usize| text[..offset].matches('\n').count() + 1;
+        let mut section: Option<String> = None;
+        // What is being read: a heading's text, a fence, a link's target.
+        let mut heading: Option<(usize, String, usize)> = None;
+        let mut fence: Option<Fence> = None;
+        let mut link: Option<String> = None;
+        // `into_offset_iter` gives each event with the byte range it
+        // was read from, from which its line follows.
+        for (event, range) in Parser::new(text).into_offset_iter() {
+            let line = line_of(range.start);
+            match event {
+                Event::Start(Tag::Heading { level, .. }) => {
+                    heading = Some((heading_level(level), String::new(), line));
+                }
+                Event::End(TagEnd::Heading(_)) => {
+                    let (level, text, line) = heading.take().expect("a heading ends once begun");
+                    if level == 2 {
+                        section = Some(text.clone());
+                    }
+                    self.headings.push(Heading { level, text, line });
+                }
+                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+                    let mut words = info.split_whitespace().map(str::to_owned);
+                    let language = match words.next().as_deref() {
+                        Some("hgl") => Language::Hgl,
+                        Some("console") => Language::Console,
+                        _ => Language::Other,
+                    };
+                    fence = Some(Fence {
+                        language,
+                        words: words.collect(),
+                        text: String::new(),
+                        // The content starts on the line after the fence.
+                        line: line + 1,
+                        section: section.clone(),
+                    });
+                }
+                Event::End(TagEnd::CodeBlock) => {
+                    // An indented code block begins no fence and ends none.
+                    if let Some(fence) = fence.take() {
+                        self.fences.push(fence);
+                    }
+                }
+                Event::Start(Tag::Link { dest_url, .. }) => {
+                    self.links.push(Link {
+                        destination: dest_url.to_string(),
+                        line,
+                        section: section.clone(),
+                    });
+                    link = Some(dest_url.to_string());
+                }
+                Event::End(TagEnd::Link) => link = None,
+                Event::Text(words) | Event::Code(words) => {
+                    if let Some(fence) = &mut fence {
+                        fence.text.push_str(&words);
+                        continue;
+                    }
+                    if let Some((_, text, _)) = &mut heading {
+                        text.push_str(&words);
+                    }
+                    for rule in rule_shaped(&words) {
+                        self.citations.push(Citation {
+                            rule: rule.to_owned(),
+                            link: link.clone(),
+                            line,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The fences of a language that are checked: those with no word
+    /// after the language. One marked `no-run` is shown only, and one
+    /// with another word is a problem [`shown_code`] reports.
+    fn checked_fences(&self, language: Language) -> impl Iterator<Item = &Fence> {
+        self.fences
+            .iter()
+            .filter(move |fence| fence.language == language && fence.words.is_empty())
+    }
+
+    /// `name:line: message`.
+    fn at(&self, line: usize, message: impl std::fmt::Display) -> String {
+        format!("{}:{line}: {message}", self.name)
+    }
+}
+
+/// The level of a heading as a number.
+fn heading_level(level: HeadingLevel) -> usize {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
+    }
+}
+
+/// The words of `text` that have the form of a rule ID, `TYPE-11`.
+fn rule_shaped(text: &str) -> impl Iterator<Item = &str> {
+    // Cutting at every character that cannot be part of an ID leaves the
+    // IDs, and many other words, as whole pieces.
+    text.split(|character: char| !(character.is_ascii_alphanumeric() || character == '-'))
+        .filter(|piece| rule_parts(piece).is_some())
+}
+
+/// A file as text, with each line ending in `\n` alone: a checkout on
+/// Windows may end lines in `\r\n`.
+fn read_text(path: &Path) -> String {
+    fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+        .replace("\r\n", "\n")
+}
+
+/// A path as messages show it: relative to the workspace, with `/`.
+fn relative_name(path: &Path) -> String {
+    let Ok(relative) = path.strip_prefix(workspace()) else {
+        return path.display().to_string();
+    };
+    let parts: Vec<String> = relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.join("/")
+}
+
+/// Lines without the indentation they all share, blank lines as empty.
+fn without_common_indentation<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let indent = lines
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.len() - line.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    lines
+        .iter()
+        .map(|line| {
+            if line.trim().is_empty() {
+                ""
+            } else {
+                &line[indent..]
+            }
+        })
+        .collect()
+}
+
+/// Every `.hgl` file under `directory`, with its lines.
+fn source_files(directory: &Path) -> Vec<(PathBuf, String)> {
+    WalkDir::new(directory)
+        .sort_by_file_name()
+        .into_iter()
+        .map(|entry| entry.expect("a directory entry").into_path())
+        .filter(|path| path.extension().is_some_and(|found| found == "hgl"))
+        .map(|path| {
+            let text = read_text(&path);
+            (path, text)
+        })
+        .collect()
+}
+
+/// Item 3, shown code, and the words of every fence: an `hgl` fence not
+/// marked `no-run` is consecutive lines of one `.hgl` file of the
+/// sources, compared without the indentation they share; a fence of
+/// `hgl` or `console` has no word after its language but `no-run`.
+pub fn shown_code(document: &Document) -> Vec<String> {
+    let mut problems = Vec::new();
+    for fence in &document.fences {
+        if fence.language != Language::Other && !fence.words.is_empty() && !fence.shown_only() {
+            problems.push(document.at(
+                fence.line - 1,
+                format!(
+                    "a fence takes `no-run` and no other word after its language, not `{}`",
+                    fence.words.join(" ")
+                ),
+            ));
+        }
+    }
+    let sources = source_files(&document.sources);
+    for fence in document.checked_fences(Language::Hgl) {
+        let shown: Vec<&str> = fence.text.lines().collect();
+        let shown = without_common_indentation(&shown);
+        let found = sources.iter().any(|(_, text)| {
+            let lines: Vec<&str> = text.lines().collect();
+            lines
+                .windows(shown.len().max(1))
+                .any(|window| without_common_indentation(window) == shown)
+        });
+        if !found {
+            problems.push(document.at(
+                fence.line,
+                format!(
+                    "this `hgl` fence is not consecutive lines of a source in {}: put the \
+                     code in the sources, or, where the text says it is rejected, mark the \
+                     fence `hgl no-run`",
+                    relative_name(&document.sources)
+                ),
+            ));
+        }
+    }
+    problems
+}
+
+/// A command of a `console` fence: what follows `$ hgl`, the status it
+/// is to exit with, and what it is to print.
+#[derive(Debug)]
+pub struct Command {
+    /// The command as the document writes it, after `$ `.
+    pub text: String,
+    /// The arguments after `hgl`, split as a POSIX shell splits them.
+    pub arguments: Vec<String>,
+    /// The exit status: 0, or the N of a `? N` line.
+    pub status: i32,
+    /// Its standard output, exactly.
+    pub output: String,
+    /// The line of the document its `$` is on.
+    pub line: usize,
+    /// The level-two heading its fence is under, if any.
+    pub section: Option<String>,
+}
+
+impl Command {
+    /// Whether it runs the program on a target and succeeds: `hgl run`,
+    /// or `hgl test` with `--target` whose output shows at least one
+    /// executable case passed, exiting with 0. A request for help and a
+    /// debug build, which starts nothing, run no program, and a test run
+    /// that selects no executable case runs none.
+    pub fn runs_on_a_target(&self) -> bool {
+        let has = |option: &str| {
+            self.arguments
+                .iter()
+                .any(|argument| argument == option || argument.starts_with(&format!("{option}=")))
+        };
+        let runs = match self.arguments.first().map(String::as_str) {
+            Some("run") => true,
+            Some("test") => has("--target") && self.executable_cases_passed() > 0,
+            _ => false,
+        };
+        runs && self.status == 0 && !has("--help") && !has("-h") && !has("--debug-build")
+    }
+
+    /// How many executable cases the output it shows says passed: the N
+    /// of `hgl test`'s line `executable cases: N passed, ...`, or 0.
+    fn executable_cases_passed(&self) -> u64 {
+        self.output
+            .lines()
+            .filter_map(|line| line.strip_prefix("executable cases: "))
+            .filter_map(|counts| counts.split_once(" passed"))
+            .filter_map(|(passed, _)| passed.parse::<u64>().ok())
+            .sum()
+    }
+}
+
+/// Item 1's commands, read from each `console` fence not marked
+/// `no-run`, or the problems that make them unreadable: a line before
+/// the first `$`, a command that is not `hgl`, a `? N` with no number.
+pub fn commands(document: &Document) -> Result<Vec<Command>, Vec<String>> {
+    let mut commands = Vec::new();
+    let mut problems = Vec::new();
+    for fence in document.checked_fences(Language::Console) {
+        // The command whose output is being read.
+        let mut current: Option<Command> = None;
+        for (index, text) in fence.text.lines().enumerate() {
+            let line = fence.line + index;
+            if let Some(command) = text.strip_prefix("$ ") {
+                // `extend` with an `Option` adds the command there is.
+                commands.extend(current.take());
+                let words = shlex::split(command).unwrap_or_default();
+                let Some(("hgl", arguments)) = words
+                    .split_first()
+                    .map(|(program, arguments)| (program.as_str(), arguments))
+                else {
+                    problems
+                        .push(document.at(line, format!("`{command}` is not a command of `hgl`")));
+                    break;
+                };
+                current = Some(Command {
+                    text: command.to_owned(),
+                    arguments: arguments.to_vec(),
+                    status: 0,
+                    output: String::new(),
+                    line,
+                    section: fence.section.clone(),
+                });
+                continue;
+            }
+            let Some(command) = &mut current else {
+                problems.push(document.at(line, "a `console` fence begins with `$ hgl`"));
+                break;
+            };
+            if line == command.line + 1
+                && let Some(status) = text.strip_prefix("? ")
+            {
+                match status.parse() {
+                    Ok(status) => command.status = status,
+                    Err(_) => problems
+                        .push(document.at(line, format!("`? {status}` names no exit status"))),
+                }
+                continue;
+            }
+            command.output.push_str(text);
+            command.output.push('\n');
+        }
+        commands.extend(current);
+    }
+    if problems.is_empty() {
+        Ok(commands)
+    } else {
+        Err(problems)
+    }
+}
+
+/// Item 1: runs each command of the document's `console` fences with
+/// the built `hgl`, in a copy of its sources made in `scratch`, which
+/// should be empty: the sources themselves are not written. A command
+/// that exits with another status or prints other output than the
+/// document shows is a problem.
+pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
+    let commands = match commands(document) {
+        Ok(commands) => commands,
+        Err(problems) => return problems,
+    };
+    copy_directory(&document.sources, scratch);
+    let mut problems = Vec::new();
+    for command in commands {
+        // Cargo builds the binary before the test and puts its path in
+        // this environment variable at compile time.
+        let ran = Process::new(env!("CARGO_BIN_EXE_hgl"))
+            .args(&command.arguments)
+            .current_dir(scratch)
+            .output()
+            .expect("the hgl binary runs");
+        let output = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
+        if ran.status.code() != Some(command.status) {
+            problems.push(document.at(
+                command.line,
+                format!(
+                    "`{}` exited with {}, and the document shows {}\n{output}{}",
+                    command.text,
+                    ran.status,
+                    command.status,
+                    String::from_utf8_lossy(&ran.stderr)
+                ),
+            ));
+        }
+        if output != command.output {
+            problems.push(document.at(
+                command.line,
+                format!(
+                    "`{}` printed other output than the document shows\n\
+                     printed:\n{output}shown:\n{}",
+                    command.text, command.output
+                ),
+            ));
+        }
+    }
+    problems
+}
+
+/// Copies every file under `from` to the same place under `to`.
+fn copy_directory(from: &Path, to: &Path) {
+    for entry in WalkDir::new(from) {
+        let entry = entry.expect("a directory entry");
+        let target = to.join(entry.path().strip_prefix(from).expect("under the root"));
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(&target).expect("a directory of the copy");
+        } else {
+            fs::copy(entry.path(), &target).expect("a file of the copy");
+        }
+    }
+}
+
+/// Item 4, and the document's own links: each word of its prose that has
+/// the form of a rule ID of a family the pinned documents define is a
+/// rule they define, and is the text of a link to the chapter that
+/// defines it; each link to a path resolves.
+pub fn links(document: &Document) -> Vec<String> {
+    let defined = rules_defined();
+    let families: BTreeSet<&str> = defined
+        .keys()
+        .filter_map(|rule| rule_parts(rule).map(|(family, _)| family))
+        .collect();
+    let mut problems = Vec::new();
+    for citation in &document.citations {
+        let rule = &citation.rule;
+        let Some((family, _)) = rule_parts(rule) else {
+            continue;
+        };
+        if !families.contains(family) {
+            continue;
+        }
+        let Some(chapter) = defined.get(rule) else {
+            problems.push(document.at(
+                citation.line,
+                format!("{rule} is not a rule of the pinned specification or core"),
+            ));
+            continue;
+        };
+        let url = chapter_url(chapter);
+        match &citation.link {
+            Some(link) if *link == url => {}
+            Some(link) => problems.push(document.at(
+                citation.line,
+                format!("{rule} links to {link}, and is defined in {url}"),
+            )),
+            None => problems.push(document.at(
+                citation.line,
+                format!("{rule} is cited with no link: write [{rule}]({url})"),
+            )),
+        }
+    }
+    problems.extend(unresolved_links(document));
+    problems
+}
+
+/// Where the chapter `chapter`, a path under `spec/` of the workspace,
+/// is read on GitHub: `spec/hgl_spec/spec/language/types-and-values.md`
+/// is `https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md`.
+fn chapter_url(chapter: &Path) -> String {
+    let parts: Vec<String> = chapter
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    // `spec`, the repository, then the path within it.
+    let [_, repository, rest @ ..] = parts.as_slice() else {
+        panic!("{} is not under spec/", chapter.display());
+    };
+    format!(
+        "https://github.com/hhenson/{repository}/blob/main/{}",
+        rest.join("/")
+    )
+}
+
+/// The document's links to a path, relative to it, that names nothing.
+fn unresolved_links(document: &Document) -> Vec<String> {
+    document
+        .links
+        .iter()
+        .filter_map(|link| {
+            let path = local_path(&link.destination)?;
+            let target = document.directory.join(path);
+            (!target.exists()).then(|| {
+                document.at(
+                    link.line,
+                    format!("the link `{}` names nothing", link.destination),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The path of a link to a file or a directory relative to the
+/// document, without its `#fragment`; none for a URL or a fragment alone.
+fn local_path(destination: &str) -> Option<&str> {
+    let path = destination.split('#').next().unwrap_or_default();
+    let remote = path.contains("://") || path.starts_with("mailto:");
+    (!remote && !path.is_empty()).then_some(path)
+}
+
+/// Item 5: an example's README is a title, a level-one heading, and the
+/// level-two sections [`EXAMPLE_SECTIONS`], in order and no others; its
+/// `Run it` shows a command that runs on a target and succeeds
+/// ([`Command::runs_on_a_target`]).
+pub fn example_sections(document: &Document) -> Vec<String> {
+    let mut problems = Vec::new();
+    match document.headings.first() {
+        Some(title) if title.level == 1 => {}
+        _ => problems.push(document.at(1, "an example's README begins with its title, `# ...`")),
+    }
+    let sections: Vec<&str> = document
+        .headings
+        .iter()
+        .filter(|heading| heading.level == 2)
+        .map(|heading| heading.text.as_str())
+        .collect();
+    if sections != EXAMPLE_SECTIONS {
+        problems.push(document.at(
+            1,
+            format!(
+                "an example's sections are {EXAMPLE_SECTIONS:?}, and this one's are {sections:?}"
+            ),
+        ));
+    }
+    match commands(document) {
+        Ok(commands) => {
+            let shown = commands.iter().any(|command| {
+                command.section.as_deref() == Some("Run it") && command.runs_on_a_target()
+            });
+            if !shown {
+                problems.push(document.at(
+                    1,
+                    "`Run it` shows no command that runs on a target and succeeds: \
+                     `hgl run` or `hgl test --target hgraph`, exiting with 0",
+                ));
+            }
+        }
+        Err(found) => problems.extend(found),
+    }
+    problems
+}
+
+/// Item 6: the index, `index`, links each of `examples`, the example
+/// directories, once, under a level-two heading, a feature area; every
+/// link it has to a path resolves.
+pub fn index(index: &Path, examples: &[PathBuf]) -> Vec<String> {
+    let directory = index.parent().expect("the index is in a directory");
+    let document = Document::read(&Checked::new(index, directory));
+    let mut problems = unresolved_links(&document);
+    let mut listed: BTreeMap<PathBuf, usize> = BTreeMap::new();
+    for link in &document.links {
+        let Some(path) = local_path(&link.destination) else {
+            continue;
+        };
+        let Ok(target) = directory.join(path).canonicalize() else {
+            continue;
+        };
+        if !examples
+            .iter()
+            .any(|example| example.canonicalize().ok() == Some(target.clone()))
+        {
+            continue;
+        }
+        if link.section.is_none() {
+            problems.push(document.at(
+                link.line,
+                format!(
+                    "`{}` is not under a feature area's heading",
+                    link.destination
+                ),
+            ));
+        }
+        *listed.entry(target).or_default() += 1;
+    }
+    for example in examples {
+        let count = example
+            .canonicalize()
+            .ok()
+            .and_then(|example| listed.get(&example).copied())
+            .unwrap_or(0);
+        if count != 1 {
+            problems.push(document.at(
+                1,
+                format!(
+                    "{} is linked {count} times, and is to be linked once",
+                    relative_name(example)
+                ),
+            ));
+        }
+    }
+    problems
+}
+
+/// Whether `hgl test` accepts the document's sources: it exits 0, or 2
+/// where it ran no test, as with no target it runs none. A rejection
+/// case, `# expect-error`, is part of what it accepts.
+pub fn sources_accepted(checked: &Checked) -> Vec<String> {
+    let sources = checked.sources.display().to_string();
+    let ran = Process::new(env!("CARGO_BIN_EXE_hgl"))
+        .args(["test", &sources])
+        .output()
+        .expect("the hgl binary runs");
+    if matches!(ran.status.code(), Some(0 | 2)) {
+        Vec::new()
+    } else {
+        vec![format!(
+            "{}: `hgl test` rejects the sources ({})\n{}{}",
+            relative_name(&checked.sources),
+            ran.status,
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
+        )]
+    }
+}

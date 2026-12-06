@@ -20,6 +20,8 @@ mod common;
 mod debug_tests;
 #[path = "hgraph/dict_runtime_keys.rs"]
 mod dict_runtime_keys;
+#[path = "hgraph/documents.rs"]
+mod documents;
 #[path = "hgraph/empty_tuples.rs"]
 mod empty_tuples;
 #[cfg(unix)]

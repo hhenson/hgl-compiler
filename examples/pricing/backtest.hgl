@@ -1,0 +1,5 @@
+application examples.pricing.backtest
+
+use examples.pricing::{session}
+
+eval session(bids: [99.0, 99.5, 100.0, 100.5], asks: [101.0, 101.5])
