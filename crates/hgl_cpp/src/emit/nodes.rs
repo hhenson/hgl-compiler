@@ -95,6 +95,9 @@ pub(super) struct Context {
     pub(super) selected_empty: bool,
     /// Core's private recorder can write the key reserved for the run's result.
     pub(super) run_recorder: bool,
+    /// True where a deferred temporal child's result must terminate at a
+    /// child-owned output rather than pass a boundary port through (FN-9).
+    pub(super) owns_result: bool,
 }
 
 impl Context {
@@ -112,6 +115,7 @@ impl Context {
             timer: None,
             selected_empty: false,
             run_recorder: false,
+            owns_result: false,
         }
     }
 }

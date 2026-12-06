@@ -4798,6 +4798,36 @@ fn contextual_result_reads_run_on_the_sdk() {
     assert_eq!(stderr.lines().last(), Some(expected.as_str()), "{stderr}");
 }
 
+/// ERR-5, CTRL-2, FN-9: the selected temporal child evaluates its ordinary
+/// fallible binding at startup, and the unselected child never reads it.
+/// Pass-through, projected, forwarding and nested-switch results terminate
+/// at a child-owned node (#896 and review F1/F2).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn fallible_read_in_selected_child_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("fallible_selected_child");
+    let file = write(
+        &root,
+        "audit.raise_temporal_branch.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/audit.raise_temporal_branch.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// ERR-12 and FN-11: a null publication fails a required input
 /// before handler or lifted-call admission, including captured pack slots.
 #[test]
