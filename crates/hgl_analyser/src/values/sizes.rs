@@ -531,9 +531,8 @@ pub(super) fn call_sizes(
     }
 }
 
-/// The generic parameters of the callable at `callee` that an argument
-/// is given to place for place, before any type pack (GEN-2), with the
-/// types written in its body: a local's `list<i64, N - 3>`. The types of
+/// The generic parameters of the callable at `callee`, each where an
+/// instance's argument for it stands, with the types written in its body: a local's `list<i64, N - 3>`. The types of
 /// its signature are held at each call by [`call_sizes`].
 fn body_types(
     program: &Program,
@@ -543,10 +542,13 @@ fn body_types(
     let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
         return None;
     };
+    // An instance's generic arguments are aligned with every generic of
+    // the signature, a pack keeping a placeholder, so a value parameter
+    // declared after a pack, given by name or by default (GEN-8), has
+    // its own place as it does at the call (`call_sizes`).
     let own: Vec<Location> = signature
         .generics
         .iter()
-        .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
         .map(|generic| generic.at)
         .collect();
     if own.is_empty() {

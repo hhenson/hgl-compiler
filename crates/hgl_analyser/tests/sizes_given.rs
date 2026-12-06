@@ -329,3 +329,40 @@ fn an_instance_made_on_the_way_holds_its_body_sizes() {
         checked.report
     );
 }
+
+/// GEN-7 and TYPE-10 as above, for a value parameter declared after a
+/// type pack: GEN-8, a call "may supply the first of them" and give the
+/// rest by name, or leave one to its default (GEN-2). Its sizes in the
+/// body are held in the instance as a parameter's before the pack are.
+#[test]
+fn a_value_parameter_after_a_pack_holds_its_body_sizes() {
+    let checked = module(concat!(
+        "struct Fixed<const N: i64> { items: list<i64, N> }\n",
+        "const fn named<...Ts, const N: i64>(args: ...Ts) -> i64 {\n",
+        "    var a: list<i64, N - 3>\n",
+        "    return 0\n",
+        "}\n",
+        "const fn defaulted<...Ts, const N: i64 = -4>(args: ...Ts) -> i64 {\n",
+        "    var a: list<i64, N - 3>\n",
+        "    return 0\n",
+        "}\n",
+        "const fn boxed<...Ts, const N: i64>(args: ...Ts) -> i64 {\n",
+        "    var a: Fixed<N - 3>\n",
+        "    return 0\n",
+        "}\n",
+        "const fn by_name() -> i64 => named<i64>(1, N: 2)\n",
+        "const fn by_default() -> i64 => defaulted<i64>(1)\n",
+        "const fn in_struct() -> i64 => boxed<i64>(1, N: 2)\n",
+        "const fn admitted() -> i64 => named<i64>(1, N: 3) + boxed<i64>(1, N: 5)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:15:30 type/list.size TYPE-10",
+            "m.hgl:16:33 type/list.size TYPE-10",
+            "m.hgl:17:32 type/list.size TYPE-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
