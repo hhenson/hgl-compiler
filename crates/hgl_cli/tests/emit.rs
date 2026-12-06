@@ -6,7 +6,7 @@ use std::{fs, path::Path};
 
 use common::{argument, hgl, scratch, text, write};
 
-/// An accepted program is written for the cpp target, the one there
+/// An accepted program is written for the hgraph target, the one there
 /// is, where none is named: a header and a unit for each module, core's
 /// among them, and an entry unit for its tests.
 #[test]
@@ -28,7 +28,7 @@ fn an_accepted_program_is_written() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
-        format!("wrote 6 files for cpp to {}\n", argument(&out))
+        format!("wrote 6 files for hgraph to {}\n", argument(&out))
     );
     for file in [
         "modules/type-core.h",
@@ -75,13 +75,13 @@ fn a_nested_operator_result_is_written_from_a_fixed_input() {
 /// whose paths differ only in case, on Windows too.
 #[test]
 fn case_distinct_modules_have_distinct_files() {
-    let fixtures =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_cpp/tests/fixtures/module-stems/case");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../hgl_hgraph/tests/fixtures/module-stems/case");
     let out = scratch("case_distinct_modules").join("out");
     let output = hgl(&[
         "emit",
         "--target",
-        "cpp",
+        "hgraph",
         "--out",
         &argument(&out),
         &argument(&fixtures),
@@ -161,11 +161,11 @@ fn nothing_is_written_for_what_cannot_be() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         text(&output.stdout),
-        "nothing written: the cpp target does not write all of the program yet\n"
+        "nothing written: the hgraph target does not write all of the program yet\n"
     );
     assert!(
         text(&output.stderr).contains(
-            "error[build/target.unsupported]: the cpp target does not write a temporal value of `set<list<bool>>` yet"
+            "error[build/target.unsupported]: the hgraph target does not write a temporal value of `set<list<bool>>` yet"
         ),
         "{}",
         text(&output.stderr)
@@ -173,29 +173,29 @@ fn nothing_is_written_for_what_cannot_be() {
     assert!(!out.exists());
 }
 
-/// `--target` takes `cpp`, the one target: any other value, `hgraph`
-/// among them, is a usage error, status 2, that names the values it
+/// `--target` takes `hgraph`, the one target: any other value, `cpp`
+/// among them (no alias is kept), is a usage error, status 2, that names the values it
 /// takes, and nothing is read or written.
 #[test]
-fn a_target_other_than_cpp_is_refused() {
+fn a_target_other_than_hgraph_is_refused() {
     let directory = scratch("other_target");
     let source = write(&directory, "demo.hgl", "module demo\n");
     let out = directory.join("out");
     let written_to = argument(&out);
     for arguments in [
-        vec!["emit", &source, "--target", "hgraph", "--out", &written_to],
-        vec!["test", &source, "--target", "hgraph"],
-        vec!["run", &source, "--target", "hgraph"],
+        vec!["emit", &source, "--target", "cpp", "--out", &written_to],
+        vec!["test", &source, "--target", "cpp"],
+        vec!["run", &source, "--target", "cpp"],
     ] {
         let output = hgl(&arguments);
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");
         assert_eq!(text(&output.stdout), "", "{arguments:?}");
         let said = text(&output.stderr);
         assert!(
-            said.starts_with("error: invalid value 'hgraph' for '--target <TARGET>'\n"),
+            said.starts_with("error: invalid value 'cpp' for '--target <TARGET>'\n"),
             "{said}"
         );
-        assert!(said.contains("[possible values: cpp]"), "{said}");
+        assert!(said.contains("[possible values: hgraph]"), "{said}");
     }
     assert!(!out.exists());
 }

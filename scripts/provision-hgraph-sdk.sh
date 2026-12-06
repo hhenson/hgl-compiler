@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Builds hgraph's shared C++ SDK at a release tag and installs it into a
-# directory: the SDK that runtime/cpp (libhglrt) and the C++ target's
+# directory: the SDK that runtime/hgraph (libhglrt) and the hgraph target's
 # generated programs are built against (docs/architecture.md, "The C++
 # runtime library"). It is built without Arrow: hgraph's graph, node, type
 # and runtime layers, its runtime and wiring libraries, and nothing of its
-# standard library, which is all the C++ target takes from hgraph
-# (docs/cpp-target.md). It runs on Linux and on macOS, under bash 3.2 or
+# standard library, which is all the hgraph target takes from hgraph
+# (docs/hgraph-target.md). It runs on Linux and on macOS, under bash 3.2 or
 # later (macOS's own), and builds with the platform's compiler: GCC 15 or
 # later on Linux, Apple clang 21 or later on macOS.
 #

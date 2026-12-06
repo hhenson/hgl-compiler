@@ -301,7 +301,7 @@ fn a_type_of_the_same_name_is_another_type() {
 
 /// An application that needs a form the target does not write yet is
 /// not run, and says what it needs and where: status 2. The target is
-/// cpp, the one there is, where none is named.
+/// hgraph, the one there is, where none is named.
 #[test]
 fn an_application_the_target_cannot_write_is_not_run() {
     let root = scratch("blocked");
@@ -329,11 +329,11 @@ fn an_application_the_target_cannot_write_is_not_run() {
     assert_eq!(
         text(&output.stderr),
         format!(
-            "{file}:4:5: the cpp target does not write a handler that selects on a node's own window result yet\n"
+            "{file}:4:5: the hgraph target does not write a handler that selects on a node's own window result yet\n"
         )
     );
     assert_eq!(
         text(&output.stdout),
-        "not run: the cpp target does not write all that demo.app needs yet\n"
+        "not run: the hgraph target does not write all that demo.app needs yet\n"
     );
 }

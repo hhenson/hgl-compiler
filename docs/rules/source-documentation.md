@@ -88,7 +88,7 @@ analyser: done
 
 runner: done
 
-- Runnable examples are listed, selected and run through the named-test path on the C++ target
+- Runnable examples are listed, selected and run through the named-test path on the hgraph target
 - Examples are checked and run when their module's source is given (TST-14).
 
 docs: done

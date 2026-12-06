@@ -32,7 +32,7 @@
 //! | 1      | The source was rejected, a case failed, or the application's run failed; the reasons are on standard error. |
 //! | 2      | The command could not run: bad arguments, unreadable file, a selected test or an application that was not run. |
 //!
-//! On the C++ target, a real-time application run that stops cleanly after
+//! On the hgraph target, a real-time application run that stops cleanly after
 //! an interrupt exits with status 0 and prints the publications recorded
 //! before it stopped.
 //!
@@ -40,8 +40,8 @@
 //! exits with status 1 and a diagnostic like any other rejection.
 
 mod check_json;
-mod cpp;
 mod doc;
+mod hgraph;
 mod replace;
 #[cfg(all(test, unix))]
 #[path = "../tests/common/executable.rs"]
@@ -55,7 +55,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use cpp::CaseOutcome;
 use hgl_analyser::{Detail, ImportKind, ParsedFile, Program};
 use hgl_diagnostics::{Diagnostics, Severity, render};
 use hgl_lexer::{Token, TokenKind, lex, literal};
@@ -63,6 +62,7 @@ use hgl_parser::ast::{self, AstNode};
 use hgl_parser::{Entry, HasSpan, Limits};
 use hgl_runner::{CaseKind, Problem, Report, Selection};
 use hgl_source::{FileId, SourceMap};
+use hgraph::CaseOutcome;
 use replace::Replacement;
 use walkdir::WalkDir;
 
@@ -227,7 +227,7 @@ struct EmitArgs {
     roots: Vec<PathBuf>,
 
     /// The target to write for.
-    #[arg(long, value_enum, default_value_t = Target::Cpp)]
+    #[arg(long, value_enum, default_value_t = Target::Hgraph)]
     target: Target,
 
     /// The directory to write into. It is made when it is not there,
@@ -247,7 +247,7 @@ struct BuildArgs {
     roots: Vec<PathBuf>,
 
     /// The target to build for.
-    #[arg(long, value_enum, default_value_t = Target::Cpp)]
+    #[arg(long, value_enum, default_value_t = Target::Hgraph)]
     target: Target,
 
     /// Build the test executables as well.
@@ -310,7 +310,7 @@ struct RunArgs {
     application: Option<String>,
 
     /// The target to run it on.
-    #[arg(long, value_enum, default_value_t = Target::Cpp)]
+    #[arg(long, value_enum, default_value_t = Target::Hgraph)]
     target: Target,
 
     /// Replace an argument of the application's entry: `--arg upto=5`.
@@ -379,14 +379,14 @@ fn chosen_application(paths: &[&str], named: Option<&str>) -> Result<String, Exi
 }
 
 /// What `hgl emit` writes for, and `hgl test` and `hgl run` run on:
-/// a transpiler crate, `hgl_cpp`. `ValueEnum` makes the variant's name,
+/// a transpiler crate, `hgl_hgraph`. `ValueEnum` makes the variant's name,
 /// in lower case, the one value `--target` accepts; any other is
 /// refused as a usage error.
 #[derive(Clone, Copy, ValueEnum)]
 enum Target {
     /// C++ against hgraph's C++ API, built with the SDK that
     /// the bundle provides or `HGL_HGRAPH_SDK` and `HGL_HGRAPH_DEPS` name.
-    Cpp,
+    Hgraph,
 }
 
 /// The path of core's module (UNIT-11).
@@ -458,13 +458,13 @@ fn main() -> ExitCode {
         Command::Build(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
             on_stack_of(stack, move || match arguments.target {
-                Target::Cpp => cpp::build(&arguments),
+                Target::Hgraph => hgraph::build(&arguments),
             })
         }
         Command::Run(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
             on_stack_of(stack, move || match arguments.target {
-                Target::Cpp => cpp::run(&arguments),
+                Target::Hgraph => hgraph::run(&arguments),
             })
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -472,7 +472,7 @@ fn main() -> ExitCode {
             parent,
             program,
             arguments,
-        } => cpp::native_build_child(parent, &program, &arguments),
+        } => hgraph::native_build_child(parent, &program, &arguments),
     }
 }
 
@@ -1003,18 +1003,18 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
         return report(&sources, diagnostics);
     }
     let (name, files) = match arguments.target {
-        Target::Cpp => {
+        Target::Hgraph => {
             let file_name =
                 |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
-            let files = hgl_cpp::transpile(&program, &file_name, &mut diagnostics).files;
-            (hgl_cpp::TARGET, files)
+            let files = hgl_hgraph::transpile(&program, &file_name, &mut diagnostics).files;
+            (hgl_hgraph::TARGET, files)
         }
     };
     if diagnostics.has_errors() {
         println!("nothing written: the {name} target does not write all of the program yet");
         return report(&sources, diagnostics);
     }
-    match cpp::write(&files, &arguments.out) {
+    match hgraph::write(&files, &arguments.out) {
         Ok(()) => println!(
             "wrote {} for {name} to {}",
             count(files.len(), "file"),
@@ -1043,7 +1043,7 @@ struct PreparedProgram {
 fn prepare_program(
     inputs: &ProgramSources,
     limits: Limits,
-    replacements: &cpp::Replacements<'_>,
+    replacements: &hgraph::Replacements<'_>,
     running: bool,
     debug: bool,
     documentation_examples: bool,
@@ -1212,7 +1212,7 @@ fn prepare_program(
 /// FAILED   executable  examples.rejection::wrong
 ///     cases/rolling.hgl:31:5: the assertion does not hold
 /// not run  executable  examples.rejection::later
-///     cases/rolling.hgl:40:18: the cpp target does not write a temporal value of `set<list<bool>>` yet
+///     cases/rolling.hgl:40:18: the hgraph target does not write a temporal value of `set<list<bool>>` yet
 /// rejection cases: 1 passed, 1 failed
 /// executable cases: 1 passed, 1 failed, 1 not run
 /// ```
@@ -1239,8 +1239,8 @@ fn test(arguments: &TestArgs) -> ExitCode {
         integration_only: arguments.integration_only,
         source_files,
     };
-    if matches!(arguments.target, Some(Target::Cpp)) {
-        return cpp::test(arguments, &selection, paths.as_deref());
+    if matches!(arguments.target, Some(Target::Hgraph)) {
+        return hgraph::test(arguments, &selection, paths.as_deref());
     }
     let parsed = match paths {
         Some(paths) => ProgramSources::read_paths(&paths)

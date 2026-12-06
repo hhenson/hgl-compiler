@@ -6,7 +6,7 @@ const DISCOVERY: &str =
     "not run  executable  conformance::ready\nnot run  executable  conformance::pending\n";
 const PASSING: &str = "passed   executable  conformance::ready\n";
 const PENDING: &str = "not run  executable  conformance::pending\n";
-const REASON: &str = "    fixture.hgl:3:4: the cpp target does not write a graph switch yet\n";
+const REASON: &str = "    fixture.hgl:3:4: the hgraph target does not write a graph switch yet\n";
 const REJECTION: &str = "spec/hgl_core/tests/conformance/rejections/children.hgl:46 fn whole";
 const NOT_REJECTED: &str = "    expected phase/payload.unguarded on line 49 of spec/hgl_core/tests/conformance/rejections/children.hgl: not reported\n";
 
@@ -54,7 +54,7 @@ fn each_invocation_has_only_its_own_suite_root() {
             suite_args(root, suite, true),
             expected
                 .into_iter()
-                .chain(["--target".into(), "cpp".into()])
+                .chain(["--target".into(), "hgraph".into()])
                 .collect::<Vec<_>>(),
         );
     }
@@ -78,8 +78,8 @@ fn accepts_only_the_reviewed_case_and_source_located_reason() {
     assert!(problems(REASON, (1, 0, 1), 2).is_empty());
     for wrong in [
         "    the interpreter could not be started\n",
-        "    the cpp target does not write a graph switch yet\n",
-        "    fixture.hgl:3:4: the cpp target does not write another construct yet\n",
+        "    the hgraph target does not write a graph switch yet\n",
+        "    fixture.hgl:3:4: the hgraph target does not write another construct yet\n",
     ] {
         assert!(!problems(wrong, (1, 0, 1), 2).is_empty(), "{wrong}");
     }
@@ -201,9 +201,9 @@ fn a_listed_rejection_finds_a_const_function_by_its_name() {
 }
 
 #[test]
-fn accepts_the_cpp_targets_words_even_when_every_case_is_listed() {
+fn accepts_the_hgraph_targets_words_even_when_every_case_is_listed() {
     let rows = "not run  executable  conformance::pending\n";
-    let reason = "    fixture.hgl:3:4: the cpp target does not write an eval yet\n";
+    let reason = "    fixture.hgl:3:4: the hgraph target does not write an eval yet\n";
     let counts =
         "rejection cases: 0 passed, 0 failed\nexecutable cases: 0 passed, 0 failed, 1 not run\n";
     let inventory = Run {
@@ -224,7 +224,7 @@ fn accepts_the_cpp_targets_words_even_when_every_case_is_listed() {
 
     let other = Run {
         status: 2,
-        stdout: result.stdout.replace("cpp target", "other target"),
+        stdout: result.stdout.replace("hgraph target", "other target"),
     };
     assert!(
         !verify(&inventory, &other, &expected, &BTreeSet::new())
@@ -235,7 +235,7 @@ fn accepts_the_cpp_targets_words_even_when_every_case_is_listed() {
 }
 
 #[test]
-fn writes_only_cpp_gaps_and_preserves_rejection_comments() -> Result<()> {
+fn writes_only_hgraph_gaps_and_preserves_rejection_comments() -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let file = scratch.path().join("unsupported_cases.toml");
     let old = "# Header\n\n\"stale reason\" = [\"conformance::stale\"]\n\n# Rejection header\n[rejections]\n\"missing\" = [\"conformance::x::name\"]\n";

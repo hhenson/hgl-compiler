@@ -10,7 +10,7 @@ the workspace version and hgraph tag.
 | `macos-arm64` | Apple silicon macOS 26.0 or later | Apple clang 21 or later |
 | `linux-x86_64` | x86-64 Ubuntu 26.04 LTS, glibc 2.43 | Ubuntu's GCC 15 |
 
-Building and running HGL programs with the [C++ target](cpp-target.md)
+Building and running HGL programs with the [hgraph target](hgraph-target.md)
 also requires CMake and Ninja. Set `HGL_HGRAPH_SDK` or `HGL_HGRAPH_DEPS`
 to override the corresponding bundled prefix. The Linux bundle and
 generated programs use Ubuntu's system glibc and libstdc++. Ubuntu 24.04
@@ -74,7 +74,7 @@ Set the workspace version in `Cargo.toml` and update `Cargo.lock`. A push to
 `main` builds and verifies both bundles, each with its debug archive, and
 keeps each archive and SHA-256 file as a workflow artifact for 30 days. A fresh Ubuntu 26.04 runner
 checks the ELF files' glibc requirements against 2.43. Each platform runs
-the C++ target from a different unpack path with an empty build cache.
+the hgraph target from a different unpack path with an empty build cache.
 When `HGL_SELF_HOSTED_MACOS` is true, the C++ verification on macOS uses
 the release runner. A GitHub-hosted macOS runner independently runs
 `hgl --version` and `hgl check`. A job on each platform checks the debug
@@ -99,7 +99,7 @@ password in a dialog no one sees, and the job ends at its 30-minute
 limit. The debugged programs are this repository's own, signed ad hoc
 without the hardened runtime, so nothing else is needed. Dispatch
 **Release bundles** on a branch to rehearse these steps. If the self-hosted
-release runner is enabled, the dispatch also runs `cpp-macos` after the
+release runner is enabled, the dispatch also runs `hgraph-macos` after the
 macOS verification jobs. Publishing requires a version tag push.
 
 Push the bare workspace version as a tag, such as `2026.12.1`. The tag run
@@ -107,7 +107,7 @@ checks the version and publishes the four archives and their checksums.
 It reuses artifacts from a push to `main` for the same commit once all
 five release verifiers pass in the attempt that produced both live
 artifacts. Publication depends on those verifiers and can proceed while
-`cpp-macos` is pending or after it fails. If no run has both verified
+`hgraph-macos` is pending or after it fails. If no run has both verified
 artifacts available, the tag run builds and verifies both bundles.
 
 ## Update the Homebrew tap
@@ -151,7 +151,7 @@ artifacts available, the tag run builds and verifies both bundles.
    on the formula before landing the tap PR.
 
 Pouring the bottle needs Homebrew. Building or running an HGL program on
-the C++ target requires Apple Clang 21 or later, CMake and Ninja. The bottle
+the hgraph target requires Apple Clang 21 or later, CMake and Ninja. The bottle
 contains the SDK and its libraries. **Homebrew bottle** bottles `hgl` alone;
 `hgl-debug` installs from its archive, which needs no build.
 

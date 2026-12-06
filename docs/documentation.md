@@ -67,7 +67,7 @@ without a comment has `"documentation": null`.
 ## Runnable examples
 
 `hgl check` checks `hgl` fences under `Examples:` as named tests and
-reports errors on the original comment lines. `hgl test --target cpp`
+reports errors on the original comment lines. `hgl test --target hgraph`
 runs them alongside ordinary tests. A fence marked `hgl no-run` or
 outside `Examples:` is shown only. Backtick and tilde fences both work.
 These commands include examples from modules under the given source roots.

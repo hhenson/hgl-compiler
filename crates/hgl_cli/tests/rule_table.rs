@@ -33,7 +33,7 @@ const STAGES: [(&str, &[&str]); 10] = [
     ("formatter", &[]),
     ("analyser", &["hgl_analyser"]),
     ("optimiser", &["hgl_lower"]),
-    ("transpiler", &["hgl_lower", "hgl_cpp"]),
+    ("transpiler", &["hgl_lower", "hgl_hgraph"]),
     ("runner", &["hgl_runner"]),
     ("driver", &["hgl_cli"]),
     ("diagnostics", &["hgl_diagnostics"]),

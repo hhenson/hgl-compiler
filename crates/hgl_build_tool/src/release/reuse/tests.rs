@@ -67,7 +67,7 @@ fn workspace_test_does_not_gate_verification_reuse() {
         fixture.run["status"] = json!(status);
         fixture
             .jobs
-            .push(json!({ "name": "cpp-macos", "conclusion": outcome }));
+            .push(json!({ "name": "hgraph-macos", "conclusion": outcome }));
         assert_eq!(fixture.verified_run(), Some((2, 10, 11)));
         fixture.jobs.pop();
     }

@@ -181,7 +181,7 @@ transpiler: partial
   number of further drops.
 - Startup-only selected branches use the run's store when they are activated
   (FN-9, CRUN-7).
-- Left: The C++ target reports store access in connection-driven loop children
+- Left: The hgraph target reports store access in connection-driven loop children
   (CTRL-7, CAP-6, CRUN-7).
 
 ## TIME-9
