@@ -1605,7 +1605,7 @@ and exact; it is revisited if a suite grows large enough to notice.
 `hgl run ROOT... [--application PATH] [--arg NAME=VALUE]... [--config
 FIELD=VALUE]...` runs an application (UNIT-14) on the target, `hgraph`
 where `--target` names none: the program's one application, or the one
-named.
+named. The [examples](../examples/README.md) show runs with their output.
 
 What starts an application "supplies its run's configuration (RUN-6),
 and may replace an argument of its entry with a constant checked
@@ -2658,7 +2658,8 @@ the job the way the design needs is dropped.
 | `petgraph` | `hgl_analyser` | the graph of imports and the groups of modules in a cycle |
 | `stacker` | `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low |
 | `rowan` | `hgl_parser` | the lossless syntax tree: nodes, tokens, byte ranges, traversal |
-| `pulldown-cmark` | `hgl_parser`, `hgl_doc` | CommonMark fenced block ranges and HTML rendering of documentation comments |
+| `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings and links of a checked document ([examples](examples.md)) |
+| `shlex` | `hgl_cli`'s tests | a checked document's `$ hgl ...` line split into arguments as a POSIX shell splits it |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
 | `tempfile` | `hgl_cli`, `hgl_build_tool` | temporary build and release files, including staging beside a cache for atomic replacement |
 | `walkdir` | `hgl_cli`, `hgl_build_tool` | source discovery and release-tree inspection |

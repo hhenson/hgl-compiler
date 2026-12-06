@@ -33,6 +33,8 @@ hgl_runner = { path = "crates/hgl_runner" }
 hgl_hgraph = { path = "crates/hgl_hgraph" }
 clap = { version = "4.6", features = ["derive"] }
 regex = "1"
+# Splitting a command a checked document shows into words, as a shell does.
+shlex = "2"
 sha2 = "0.11"
 toml = "1"
 codespan-reporting = "0.13"

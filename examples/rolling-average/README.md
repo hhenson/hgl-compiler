@@ -1,0 +1,185 @@
+# Rolling average
+
+Moving averages of a stream of readings: over the last few readings, and
+over the last few seconds.
+
+## Problem
+
+A sensor's readings are noisy, and a reader wants them smoothed. Two
+averages are common: of the last N readings, which moves only when a
+reading arrives, and of the readings of the last T seconds, which also
+moves when an old reading ages out, whether or not a new one arrives. A
+reader may also want to know which reading left.
+
+## Features
+
+- Rolling windows of a tick count and of a duration
+  ([TYPE-11][types]).
+- A node that publishes to a window: each value it returns is an arrival
+  ([TYPE-11][types]).
+- A value function over a window's values, lifted, and given them only
+  once the window holds its minimum ([FN-12][functions]).
+- A loop over a list in a value function ([CTRL-12][control]).
+- The value that left a window, `removed_value`, read as a `result`
+  ([END-9][core-endpoints]).
+- Tests over dense and timed traces ([TST-6][tests], [TST-7][tests]).
+- An application whose output shows the windows' exits
+  ([RUN-3][execution]).
+
+## How it works
+
+`rolling_average.hgl` is the module `examples.rolling_average`;
+`replay.hgl` is an application that runs it.
+
+The mean is a value function. A `for` over a list runs its body for each
+element in order ([CTRL-12][control]):
+
+```hgl
+const fn mean_of(readings: list<f64>) -> f64 {
+    var sum = 0.0
+    var count = 0.0
+    for reading in readings {
+        sum += reading
+        count += 1.0
+    }
+    return sum / count
+}
+```
+
+A window is the result type of a node. Each value the node returns
+arrives at the window ([TYPE-11][types]):
+
+```hgl
+fn last_three(reading: f64) -> rolling_window<f64, 3, 2> {
+    when { return reading }
+}
+```
+
+`rolling_window<f64, 3, 2>` holds the last three readings: an arrival
+beyond three drops the oldest, and nothing else leaves it. Its minimum
+is two. A window is given to a lifted value function only once it holds
+its minimum ([FN-12][functions]), so `moving_average` waits for the
+second reading:
+
+```hgl
+export fn moving_average(reading: f64) -> f64 => mean_of(last_three(reading))
+```
+
+```hgl
+test the_average_waits_for_two_readings {
+    assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
+}
+```
+
+`removed_value` gives the value that left the window in this cycle, or
+an `err` in a cycle where none did ([END-9][core-endpoints]). It is read
+into a `result`, and `left` publishes only an `ok`:
+
+```hgl
+fn left(readings: rolling_window<f64, 3, 2>) -> f64 {
+    when {
+        let gone: result<f64, error> = removed_value(readings)
+        if is_ok(gone) { return gone.value }
+    }
+}
+```
+
+`dropped` gives `left` the window of the last three readings:
+
+```hgl
+export fn dropped(reading: f64) -> f64 => left(last_three(reading))
+```
+
+The fourth reading pushes out the first, and the fifth the second:
+
+```hgl
+test a_full_window_drops_its_oldest {
+    assert eval dropped(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, _, _, 1.0, 2.0]
+}
+```
+
+A window of a duration holds each value while its age is at most the
+maximum. `rolling_window<f64, 5s, 0s>` holds the readings of the last
+five seconds; with a minimum of `0s` the first reading is enough:
+
+```hgl
+fn last_5s(reading: f64) -> rolling_window<f64, 5s, 0s> {
+    when { return reading }
+}
+```
+
+A value that arrived at t is held at t + 5s, and leaves one smallest
+step later, one microsecond, whether or not a value arrives then. The
+window ticks for that exit, as for an arrival, and wakes its readers
+([TYPE-11][types]). So `timed_average` publishes at each arrival and at
+each exit. A timed trace writes each tick at its time from the start
+([TST-7][tests]):
+
+```hgl
+test a_reading_leaves_five_seconds_after_it_arrived {
+    assert eval timed_average(reading: [2s: 1.0, 4s: 3.0, 8s: 5.0]) == [
+        2s: 1.0,
+        4s: 2.0,
+        7s + 1us: 3.0,
+        8s: 4.0,
+        9s + 1us: 5.0,
+    ]
+}
+```
+
+At `7s + 1us` the reading of `2s` leaves, and the average is of `3.0`
+alone. At `9s + 1us` the reading of `4s` leaves. The reading of `8s`
+leaves at `13s + 1us` and empties the window; an empty window is not
+given to `mean_of` ([FN-12][functions]), so the trace ends at `9s + 1us`.
+
+The application replays four readings into the five-second average,
+one every two seconds. `ticks` is a source, as in the
+[pricing example](../pricing/):
+
+```hgl
+export fn sensor(const readings: list<f64>, const every: duration = 2s) -> f64 {
+    return timed_average(ticks(readings, every))
+}
+```
+
+```hgl
+eval sensor(readings: [1.0, 3.0, 5.0, 7.0])
+```
+
+## Run it
+
+From this directory, run the tests on the C++ target:
+
+```console
+$ hgl test . --target cpp
+passed   executable  examples.rolling_average::the_average_waits_for_two_readings
+passed   executable  examples.rolling_average::a_full_window_drops_its_oldest
+passed   executable  examples.rolling_average::a_reading_leaves_five_seconds_after_it_arrived
+rejection cases: 0 passed, 0 failed
+executable cases: 3 passed, 0 failed, 0 not run
+```
+
+Run the application, a simulation ([RUN-3][execution]). The run starts
+one microsecond after 1970-01-01T00:00:00Z, so the readings arrive at
+2.000001s, 4.000001s, 6.000001s and 8.000001s, and each leaves five
+seconds and one microsecond after it arrived: the lines at 7.000002s,
+9.000002s and 11.000002s are exits, and no reading arrives then.
+
+```console
+$ hgl run .
+1970-01-01T00:00:02.000001Z  1.0
+1970-01-01T00:00:04.000001Z  2.0
+1970-01-01T00:00:06.000001Z  3.0
+1970-01-01T00:00:07.000002Z  4.0
+1970-01-01T00:00:08.000001Z  5.0
+1970-01-01T00:00:09.000002Z  6.0
+1970-01-01T00:00:11.000002Z  7.0
+ran examples.rolling_average.replay on cpp: 7 publications
+```
+
+[types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
+[functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
+[control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
+[tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
+[execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
+[core-endpoints]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-endpoints.md

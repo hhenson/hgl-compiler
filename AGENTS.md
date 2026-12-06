@@ -22,6 +22,10 @@
   that implements it. Mark an entry `done` in the change that implements the
   rule and tests it, or `partial`, saying what is left, in one that
   implements some of it.
+- A change that adds a capability adds an example under `examples/`, or
+  extends one, where a practical one exists (#1216). An example's README
+  and release notes are checked documents: keep the contract in
+  `docs/examples.md`.
 - Document the code for a reader new to Rust: every crate and module says what
   it is for and where it sits in the pipeline; every public item has a doc
   comment; a non-obvious Rust idiom gets one explanatory line.

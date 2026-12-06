@@ -19,9 +19,14 @@
 //! own tests do that; this file only stops the table claiming a rule
 //! nothing mentions.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use common::rules::{rule_parts, rules_defined};
+use common::workspace;
 
 /// The stages an entry may name, each with the crates that implement it.
 ///
@@ -56,13 +61,6 @@ struct Row {
     at: String,
 }
 
-/// The workspace root.
-fn root() -> PathBuf {
-    // CARGO_MANIFEST_DIR is this crate's directory, set by Cargo when it
-    // compiles the test. The workspace root is two levels up.
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 /// Reads a file under the workspace root as text.
 fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| {
@@ -71,19 +69,6 @@ fn read(path: &Path) -> String {
             path.display()
         )
     })
-}
-
-/// Every file with the given extension directly inside `directory`.
-fn files_in(directory: &Path, extension: &str) -> Vec<PathBuf> {
-    let entries = fs::read_dir(directory)
-        .unwrap_or_else(|error| panic!("cannot list {}: {error}", directory.display()));
-    let mut files: Vec<PathBuf> = entries
-        .map(|entry| entry.expect("a directory entry").path())
-        .filter(|path| path.extension().is_some_and(|found| found == extension))
-        .collect();
-    // read_dir promises no order; sorting keeps failure messages stable.
-    files.sort();
-    files
 }
 
 /// Every `.rs` file under `directory`, at any depth.
@@ -106,19 +91,6 @@ fn rust_files_under(directory: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Splits a rule ID into its family and number: `LEX-8` gives `("LEX", 8)`.
-/// Text that is not a rule ID gives `None`.
-fn rule_parts(text: &str) -> Option<(&str, u32)> {
-    let (family, number) = text.split_once('-')?;
-    let is_family = !family.is_empty() && family.bytes().all(|byte| byte.is_ascii_uppercase());
-    let is_number = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
-    if is_family && is_number {
-        Some((family, number.parse().ok()?))
-    } else {
-        None
-    }
-}
-
 /// Every rule ID that appears anywhere in `text`, as in a comment that
 /// says "LEX-8: digits then letters are a duration".
 fn rules_mentioned(text: &str) -> BTreeSet<String> {
@@ -130,34 +102,11 @@ fn rules_mentioned(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The rules the pinned documents define. A definition is a list item that
-/// opens with the ID in bold: `- **LEX-8.** Nested generic closers ...`.
-fn rules_defined() -> BTreeSet<String> {
-    let root = root();
-    let mut documents = files_in(&root.join("spec/hgl_spec/spec/language"), "md");
-    documents.extend(files_in(&root.join("spec/hgl_core/spec"), "md"));
-
-    let mut defined = BTreeSet::new();
-    for document in documents {
-        for line in read(&document).lines() {
-            let rule = line
-                .strip_prefix("- **")
-                .and_then(|rest| rest.split_once(".**"))
-                .map(|(rule, _)| rule);
-            if let Some(rule) = rule.filter(|rule| rule_parts(rule).is_some()) {
-                defined.insert(rule.to_owned());
-            }
-        }
-    }
-    assert!(!defined.is_empty(), "no rule found in the pinned documents");
-    defined
-}
-
 /// The entries of every chapter file, in the order `docs/rules.md`
 /// lists the chapters: under each `## RULE` heading, the lines of the
 /// form `stage: state`.
 fn rows() -> Vec<Row> {
-    let index = read(&root().join("docs/rules.md"));
+    let index = read(&workspace().join("docs/rules.md"));
     // The chapters are the index's links `- [Title](rules/name.md)`.
     let chapters: Vec<&str> = index
         .lines()
@@ -172,7 +121,7 @@ fn rows() -> Vec<Row> {
     assert!(!chapters.is_empty(), "docs/rules.md lists no chapter");
     let mut rows = Vec::new();
     for chapter in chapters {
-        let text = read(&root().join("docs").join(chapter));
+        let text = read(&workspace().join("docs").join(chapter));
         let mut rule: Option<&str> = None;
         for (index, line) in text.lines().enumerate() {
             if let Some(heading) = line.strip_prefix("## ") {
@@ -201,7 +150,7 @@ fn rows() -> Vec<Row> {
 
 #[test]
 fn the_table_lists_exactly_the_rules_the_pinned_documents_define() {
-    let defined = rules_defined();
+    let defined: BTreeSet<String> = rules_defined().into_keys().collect();
     let listed: BTreeSet<String> = rows().into_iter().map(|row| row.rule).collect();
 
     // `difference` gives the members of one set missing from the other.
@@ -242,7 +191,7 @@ fn every_row_names_a_known_stage_and_state_once() {
 
 #[test]
 fn a_done_or_partial_row_names_a_rule_its_stage_cites() {
-    let root = root();
+    let root = workspace();
     for (stage, crates) in STAGES {
         // Every rule ID mentioned in the stage's source and tests.
         let mut cited = BTreeSet::new();

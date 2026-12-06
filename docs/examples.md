@@ -1,0 +1,101 @@
+# Checked documents
+
+An example's README, and release notes, show HGL, commands that run it,
+and what those commands print. A checked document is one whose shown code,
+commands and output the tests keep true. The [examples](../examples/README.md)
+are checked documents.
+
+## The pair
+
+A checked document is a Markdown file and the directory of `.hgl` sources
+it explains:
+
+| Document | Sources |
+| --- | --- |
+| `examples/NAME/README.md` | `examples/NAME/` |
+| `docs/releases/VERSION.md` | `docs/releases/VERSION/` |
+
+The examples are found by listing `examples/`. Another kind of document is
+added to `checked_documents` in `crates/hgl_cli/tests/common/checked.rs`
+as a `Checked::new(document, sources)` pair, and gets a test in
+`crates/hgl_cli/tests/cpp/documents.rs`.
+
+The document is the declaration. There is no manifest and no file of
+expected output.
+
+## What a document shows
+
+1. **Commands and output.** A `console` fence holds `$ hgl ARGS` lines,
+   each followed by the standard output it prints, exactly. A `? N` line
+   straight after the command says it exits with status N; with none, it
+   exits with 0. The arguments are split as a POSIX shell splits them.
+   Each command runs with the built `hgl`, in a copy of the source
+   directory: the checkout is not written.
+
+   ````markdown
+   ```console
+   $ hgl test .
+   ? 2
+   not run  executable  examples.pricing::the_price_waits_for_both_sides
+   ```
+   ````
+
+   A `console no-run` fence is shown only, for a run whose output is not
+   fixed, such as one in real time; the text says so.
+2. **Targets.** A document claims a target by showing a command that runs
+   on it: `hgl test . --target cpp`, or `hgl run .` with any
+   `--application`, `--arg` or `--config`. What is shown is run; what is
+   not shown is not claimed. There is one target, `cpp`. `eval` is no
+   second target: it is a simulation (`assert eval` in a test, an `eval`
+   application), and it runs on `cpp`.
+3. **Shown code.** An `hgl` fence is consecutive lines of one source file
+   of the directory, compared without the indentation they share. An
+   `hgl no-run` fence, the word SDOC-9's fences use, is shown only: for
+   code the text says is rejected, or that is not in the sources. A fence
+   of `hgl` or `console` takes no other word.
+4. **Rules.** Each rule ID the prose cites is defined in the pinned
+   specification or core, and is a link to the chapter that defines it:
+   `https://github.com/hhenson/hgl_spec/blob/main/spec/language/CHAPTER.md`,
+   or `https://github.com/hhenson/hgl_core/blob/main/spec/CHAPTER.md`. The
+   rules have no anchors of their own. A word of a family no rule has,
+   `UTF-8`, is no citation. A reference link, `[TYPE-11][types]` with
+   `[types]: https://...` at the end, keeps the prose readable. Each link
+   to a path resolves.
+5. **An example's README** is a title, `# Name`, and the sections
+   `Problem`, `Features`, `How it works` and `Run it`, in that order, each
+   a `##` heading, and no other `##` heading. `Run it` shows at least one
+   command that runs on a target.
+6. **The index**, `examples/README.md`, links every `examples/NAME/` once,
+   under a `##` heading that is its feature area, and each of its links
+   resolves.
+
+The sources of each document are accepted: `hgl test DIR` exits 0, or 2
+where it runs no test, as with no target it runs none. A rejection case
+(`# expect-error`) is part of what it accepts.
+
+## Where it is checked
+
+- `cargo test --workspace`, on every platform and with no C++ SDK:
+  `crates/hgl_cli/tests/documents.rs` checks items 2 to 6 and that the
+  sources are accepted, for every checked document, and that each has a
+  test on the SDK.
+- The SDK's ignored tests, `crates/hgl_cli/tests/cpp/documents.rs`, run
+  in CI's `cpp` jobs: item 1, one test for each document, so that a
+  failure names it. Run them locally with
+  `cargo test -p hgl_cli --test cpp documents -- --ignored`.
+
+Each item has a case of its own in `documents.rs` that fails: a wrong
+output line, a wrong status, a fence not in the sources, an unknown or
+unlinked rule, a missing heading, an unlisted directory.
+
+## Writing an example
+
+An example is a small program that solves a real problem, and the code a
+reader would copy: idiomatic HGL, the specification's own spelling, no
+workaround, and nothing internal. Where the C++ target does not write a
+form yet, the example uses one it does, and links the issue. Outputs are
+exact: pick inputs whose results print exactly, not ones that end in
+`...98`.
+
+A change that adds a capability adds an example or extends one, where a
+practical one exists, and links it from the release notes.
