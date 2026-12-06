@@ -1186,3 +1186,25 @@ fn a_dictionary_cell_supplies_a_generic_argument() {
         "the cell is read as a dictionary"
     );
 }
+
+/// TST-5 and NUM-1: where an eval's place does not say what a cell is,
+/// the cells do, "the one type they have". An empty dictionary cell a
+/// generic target leaves open, `dict<str, Unknown>`, has no member type
+/// to say, so it is no evidence; a later cell's member type is found
+/// all the same, in either order (#838).
+#[test]
+fn an_empty_dictionary_cell_does_not_hide_the_member_type() {
+    let checked = module(concat!(
+        "fn take_dict<V>(values: dict<str, V>) -> dict<str, V> => values\n",
+        "test record_dictionary {\n",
+        "    assert eval take_dict([[], [\"row\": 7]]) == [[], [\"row\": 7]]\n",
+        "    assert eval take_dict([[\"row\": 7], []]) == [[\"row\": 7], []]\n",
+        "    let empty_first = eval take_dict([[], [\"row\": 7]])\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        locals(&checked, "record_dictionary"),
+        ["empty_first: trace of delta<dict<str, i64>>"]
+    );
+}
