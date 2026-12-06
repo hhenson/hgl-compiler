@@ -5738,13 +5738,22 @@ fn callback_match(
 }
 
 /// A callback input's type variable also occurs in an ordinary parameter
-/// whose argument supplies its type, including inside a structured type.
+/// whose argument supplies its type, including inside a structured type
+/// and when the supplied argument widens into the candidate's nullable
+/// slot (GEN-5, #879): the callback takes the argument as supplied.
 fn callback_input_from_arguments(chosen: &Chosen, given: &[Given], input: &Type) -> bool {
     bare_parameter(input, &chosen.declared.generics).is_some()
         && given.iter().zip(&chosen.bound).any(|(argument, &place)| {
             !argument.by_function
-                && parameter_type(&chosen.taken, &chosen.type_packs, place)
-                    .is_some_and(|parameter| parameter == argument.ty())
+                && parameter_type(&chosen.taken, &chosen.type_packs, place).is_some_and(
+                    |parameter| {
+                        parameter == argument.ty()
+                            || matches!(
+                                parameter,
+                                Type::Nullable(inner) if inner.as_ref() == argument.ty()
+                            )
+                    },
+                )
                 && parameter_type(chosen.declared, &chosen.type_packs, place)
                     .is_some_and(|parameter| parameter.any_part(&|part| part == input, &|_| false))
         })
