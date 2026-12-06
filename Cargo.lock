@@ -402,7 +402,7 @@ dependencies = [
  "ctrlc",
  "dirs",
  "hgl_analyser",
- "hgl_cpp",
+ "hgl_hgraph",
  "hgl_diagnostics",
  "hgl_doc",
  "hgl_lexer",
@@ -419,7 +419,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "hgl_cpp"
+name = "hgl_hgraph"
 version = "2026.12.1"
 dependencies = [
  "hgl_analyser",

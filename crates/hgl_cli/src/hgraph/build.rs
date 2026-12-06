@@ -1,0 +1,648 @@
+//! The hgraph target's build of one program: the directory it is built
+//! in, the `build.ninja` written there, and `ninja` run on it.
+//!
+//! A program is built in a workspace of its own, kept between runs so
+//! that a second run compiles only what changed: the directory
+//! `--keep` names, or one under the cache named by a hash of the
+//! program's source roots. A run holds the workspace's lock from the
+//! moment it writes the program until the last executable it started
+//! has ended, so that two runs of one program take turns.
+//!
+//! What the target wrote is written into the workspace only where it
+//! differs from what is there, and so is `build.ninja`: a file
+//! unchanged keeps its time, and `ninja` compiles nothing for it. The
+//! build has one object for each module's unit and each entry unit,
+//! compiled with the precompiled header, one executable for each
+//! module with tests, `bin/<module>`, and one for each application,
+//! `run/<application-stem>` (UNIT-14), each linked from its entry and the
+//! units `hgl_hgraph` says it needs.
+//!
+//! The caller publishes a content stamp after Ninja succeeds. The stamp
+//! covers the objects and the executables needed to reuse the build.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use hgl_hgraph::{Executable, Output, application_stem};
+
+use super::{
+    DEBUG_SOURCES,
+    application::Stop,
+    sdk::{Description, last_lines},
+    stamp::Stamp,
+};
+
+/// Identifies the program manifest, including those written by older compilers.
+pub(super) const MANIFEST_HEADER: &str =
+    "# Written by hgl: the build of a program written by the hgraph target.";
+
+/// The file a workspace's lock is taken on.
+const LOCK: &str = ".hgl-lock";
+
+const PREPARING: u8 = 0;
+const WAITING: u8 = 1;
+const INTERRUPTED: u8 = 2;
+const FINISHED: u8 = 3;
+const INTERRUPTED_BUILD: &str = "the build was interrupted";
+
+/// A stop requested during a build. The process waits for its native
+/// child on the first request, before releasing the workspace lock.
+#[derive(Default)]
+pub(super) struct Interrupt(Arc<AtomicU8>);
+
+impl Interrupt {
+    /// The command's one handler routes a stop to its build until it can
+    /// publish a stamp, and to the application after that point.
+    pub(super) fn watch(stop: Option<Stop>) -> Result<Self, String> {
+        let interrupt = Self::default();
+        let signal = Arc::clone(&interrupt.0);
+        ctrlc::set_handler(move || {
+            let previous = signal.try_update(Ordering::SeqCst, Ordering::SeqCst, |state| {
+                matches!(state, PREPARING | WAITING).then_some(INTERRUPTED)
+            });
+            match previous {
+                Ok(WAITING) => {}
+                Err(FINISHED) => {
+                    if let Some(stop) = &stop {
+                        stop.ask();
+                    } else {
+                        std::process::exit(130);
+                    }
+                }
+                _ => {
+                    eprintln!("hgl: {INTERRUPTED_BUILD}");
+                    std::process::exit(i32::from(crate::EXIT_FAILED));
+                }
+            }
+        })
+        .map_err(|error| format!("the interrupt handler could not be started: {error}"))?;
+        Ok(interrupt)
+    }
+
+    /// Starts one native child and collects its output. Only this wait
+    /// gets a first request to finish before the driver stops.
+    pub(super) fn output(&self, command: &mut Command) -> io::Result<std::process::Output> {
+        self.0
+            .compare_exchange(PREPARING, WAITING, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| io::Error::new(io::ErrorKind::Interrupted, INTERRUPTED_BUILD))?;
+        let output = command.output();
+        let _ = self
+            .0
+            .compare_exchange(WAITING, PREPARING, Ordering::SeqCst, Ordering::SeqCst);
+        output
+    }
+
+    pub(super) fn check(&self) -> Result<(), String> {
+        if self.0.load(Ordering::SeqCst) == INTERRUPTED {
+            Err(INTERRUPTED_BUILD.to_string())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Allows publication only if no stop was requested during the build.
+    pub(super) fn finish(&self) -> Result<(), String> {
+        self.0
+            .compare_exchange(PREPARING, FINISHED, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| ())
+            .map_err(|_| INTERRUPTED_BUILD.to_string())
+    }
+}
+
+/// The variable that names the cache, where neither it nor the user's
+/// cache directory is the place.
+pub(super) const CACHE: &str = "HGL_NATIVE_CACHE";
+
+/// The variable that says how many jobs a C++ build runs at once, as
+/// CMake's own builds take it.
+pub(super) const JOBS: &str = "CMAKE_BUILD_PARALLEL_LEVEL";
+
+/// The directory everything the hgraph target makes is kept under: the one
+/// `HGL_NATIVE_CACHE` names, or `hgl/native` in the user's cache
+/// directory, as an absolute path. The paths a toolchain's description
+/// holds are under it, and `ninja` reads them from a workspace's
+/// directory: a relative one would be read from there.
+pub(super) fn cache() -> Result<PathBuf, String> {
+    let directory = match std::env::var_os(CACHE).filter(|named| !named.is_empty()) {
+        Some(named) => PathBuf::from(named),
+        None => dirs::cache_dir()
+            .map(|directory| directory.join("hgl").join("native"))
+            .ok_or_else(|| {
+                format!(
+                    "there is no cache directory for the user: set {CACHE} to a directory to build in"
+                )
+            })?,
+    };
+    std::path::absolute(&directory)
+        .map_err(|error| format!("{} cannot be made absolute: {error}", directory.display()))
+}
+
+/// Takes the lock of `directory`, waiting for the driver and any native
+/// jobs that inherited a copy of its lock.
+pub(super) fn lock(directory: &Path) -> Result<fs::File, String> {
+    let path = directory.join(LOCK);
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|error| format!("{} could not be opened: {error}", path.display()))?;
+    file.lock()
+        .map_err(|error| format!("{} could not be locked: {error}", path.display()))?;
+    Ok(file)
+}
+
+/// Writes `text` to `path`, making the directories on the way, where
+/// the file does not already hold it; a file that does keeps its time.
+/// The text is written beside it and then renamed onto it, so that
+/// nothing reads half of it.
+pub(super) fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
+    if fs::read(path).ok().as_deref() == Some(text.as_bytes()) {
+        return Ok(());
+    }
+    write_text(path, text)
+}
+
+fn write_text(path: &Path, text: &str) -> Result<(), String> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("{} could not be made: {error}", parent.display()))?;
+    let failed =
+        |error: std::io::Error| format!("{} could not be written: {error}", path.display());
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(failed)?;
+    temporary.write_all(text.as_bytes()).map_err(failed)?;
+    temporary
+        .persist(path)
+        .map_err(|error| failed(error.error))?;
+    Ok(())
+}
+
+/// `word` as one word of a POSIX shell's command line: as it is where
+/// it needs no quoting, and in `'...'` otherwise.
+pub(super) fn quoted(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "_@%+=:,./-".contains(character));
+    if plain {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+/// `text` as a value of a `ninja` variable: `$` is `ninja`'s escape.
+fn escaped(text: &str) -> String {
+    text.replace('$', "$$")
+}
+
+/// `path` as a path of a `ninja` build line, where a space, a `:` and a
+/// `$` are escaped.
+fn ninja_path(path: &str) -> String {
+    path.replace('$', "$$")
+        .replace(' ', "$ ")
+        .replace(':', "$:")
+}
+
+/// The directory a program is built in, and its lock, held while the
+/// value lives.
+pub(super) struct Workspace {
+    /// The directory.
+    pub(super) directory: PathBuf,
+    /// The lock, let go when it is dropped.
+    _lock: fs::File,
+}
+
+impl Workspace {
+    /// Opens a normal or debug workspace. A debug build with an
+    /// implicit path has its own directory under the cache.
+    pub(super) fn open(
+        keep: Option<&Path>,
+        roots: &[PathBuf],
+        cache: &Path,
+        debug: bool,
+    ) -> Result<Workspace, String> {
+        let directory = match keep {
+            Some(directory) => std::path::absolute(directory).map_err(|error| {
+                format!("{} cannot be made absolute: {error}", directory.display())
+            })?,
+            None => {
+                let mut hash = DefaultHasher::new();
+                for root in roots {
+                    fs::canonicalize(root)
+                        .unwrap_or_else(|_| root.clone())
+                        .hash(&mut hash);
+                }
+                cache
+                    .join(if debug { "debug-programs" } else { "programs" })
+                    .join(format!("{:016x}", hash.finish()))
+            }
+        };
+        fs::create_dir_all(&directory)
+            .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
+        let lock = lock(&directory)?;
+        Ok(Workspace {
+            directory,
+            _lock: lock,
+        })
+    }
+
+    /// The path of a built test executable given its artifact stem.
+    pub(super) fn test_executable(&self, stem: &str) -> PathBuf {
+        self.directory.join(test_target_stem(stem))
+    }
+
+    /// The executable of application `path` (UNIT-14).
+    pub(super) fn application(&self, path: &str) -> PathBuf {
+        self.directory.join(application_target(path))
+    }
+
+    /// Writes what the target wrote, `output`, and the `build.ninja`
+    /// that builds it with `description`, each where it changed.
+    pub(super) fn write(
+        &self,
+        output: &Output,
+        description: &Description,
+        tests: bool,
+    ) -> Result<(), String> {
+        for file in &output.files {
+            let path = file
+                .path
+                .split('/')
+                .fold(self.directory.clone(), |path, part| path.join(part));
+            // The build stamp requires a regular copy of the debug source.
+            // Rename over an old symlink without following its target.
+            if Path::new(&file.path).starts_with(DEBUG_SOURCES)
+                && fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink())
+            {
+                write_text(&path, &file.text)?;
+            } else {
+                write_if_changed(&path, &file.text)?;
+            }
+        }
+        write_if_changed(&self.manifest(), &ninja_file(output, description, tests))
+    }
+
+    /// The manifest Ninja uses for this workspace.
+    pub(super) fn manifest(&self) -> PathBuf {
+        self.directory.join("build.ninja")
+    }
+
+    /// Exports Ninja's compile rules for modules and entry units without
+    /// building anything. An unchanged database keeps its time.
+    pub(super) fn compile_commands(&self, ninja: &Path) -> Result<PathBuf, String> {
+        let commands = native_tool_command(ninja)
+            .arg("-C")
+            .arg(&self.directory)
+            .args(["-t", "compdb", "unit", "entry"])
+            .output()
+            .map_err(|error| {
+                format!("could not start Ninja for the compilation database: {error}")
+            })?;
+        if !commands.status.success() {
+            let stderr = String::from_utf8_lossy(&commands.stderr);
+            return Err(format!(
+                "Ninja could not describe the compile commands:\n{}",
+                last_lines(&stderr, 20)
+            ));
+        }
+        let database = String::from_utf8(commands.stdout)
+            .map_err(|error| format!("Ninja's compilation database is not UTF-8: {error}"))?;
+        let path = self.directory.join("compile_commands.json");
+        if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink()) {
+            write_text(&path, &database)?;
+        } else {
+            write_if_changed(&path, &database)?;
+        }
+        Ok(path)
+    }
+
+    /// Compiles the program's units, then links its applications and,
+    /// where asked for, its test executables. Returns every built path.
+    pub(super) fn build_program(
+        &self,
+        ninja: &Path,
+        output: &Output,
+        tests: bool,
+        jobs: Option<&str>,
+        previous: Option<&Stamp>,
+        interrupt: &Interrupt,
+    ) -> Result<Vec<String>, String> {
+        let mut targets: Vec<_> = output
+            .units
+            .iter()
+            .map(|unit| object(&unit.source))
+            .collect();
+        targets.extend(
+            output
+                .applications
+                .iter()
+                .filter(|application| application.source.is_some())
+                .map(|application| application_target(&application.path)),
+        );
+        if tests {
+            targets.extend(output.executables.iter().map(test_target));
+        }
+        let mut artifacts = targets.clone();
+        if tests {
+            artifacts.extend(
+                output
+                    .executables
+                    .iter()
+                    .map(|executable| object(&executable.source)),
+            );
+        }
+        artifacts.extend(
+            output
+                .applications
+                .iter()
+                .filter_map(|application| application.source.as_deref())
+                .map(object),
+        );
+        if !targets.is_empty() {
+            Stamp::remove_unverified(previous, self, &artifacts)?;
+            self.build_targets(ninja, &targets, jobs, interrupt)?;
+        }
+        Ok(artifacts)
+    }
+
+    /// Builds the selected test executables and their object dependencies.
+    /// The full manifest lets a later selection reuse the same files.
+    pub(super) fn build_debug_tests(
+        &self,
+        ninja: &Path,
+        output: &Output,
+        stems: &BTreeSet<&str>,
+        jobs: Option<&str>,
+        previous: Option<&Stamp>,
+        interrupt: &Interrupt,
+    ) -> Result<Vec<String>, String> {
+        let mut targets = Vec::new();
+        let mut artifacts = BTreeSet::new();
+        for executable in &output.executables {
+            if stems.contains(executable.stem.as_str()) {
+                let target = test_target(executable);
+                artifacts.insert(target.clone());
+                targets.push(target);
+                artifacts.insert(object(&executable.source));
+                artifacts.extend(
+                    executable
+                        .units
+                        .iter()
+                        .map(|&unit| object(&output.units[unit].source)),
+                );
+            }
+        }
+        if targets.len() != stems.len() {
+            return Err("the test build plan is missing a selected module".to_string());
+        }
+        let artifacts: Vec<_> = artifacts.into_iter().collect();
+        if !targets.is_empty() {
+            Stamp::remove_unverified(previous, self, &artifacts)?;
+            self.build_targets(ninja, &targets, jobs, interrupt)?;
+        }
+        Ok(artifacts)
+    }
+
+    /// Runs Ninja for every requested artifact. A failed build is never stamped.
+    fn build_targets(
+        &self,
+        ninja: &Path,
+        targets: &[String],
+        jobs: Option<&str>,
+        interrupt: &Interrupt,
+    ) -> Result<(), String> {
+        let mut command = native_command(ninja, &self._lock)?;
+        command.arg("-C").arg(&self.directory).arg("-k").arg("0");
+        if let Some(jobs) = jobs {
+            command.arg("-j").arg(jobs);
+        }
+        let finished = interrupt
+            .output(command.args(targets))
+            .map_err(|error| format!("`{}` could not be started: {error}", ninja.display()))?;
+        if finished.status.success() {
+            return Ok(());
+        }
+        let printed = String::from_utf8_lossy(&finished.stdout).into_owned()
+            + &String::from_utf8_lossy(&finished.stderr);
+        // What failed first and what the compiler said of it, without
+        // the command `ninja` prints on the line after.
+        let failure = match printed.find("FAILED:") {
+            Some(first) => {
+                let mut lines = printed[first..].lines();
+                let head = lines.next().unwrap_or_default().trim_end();
+                let said: Vec<&str> = lines.skip(1).take(20).collect();
+                format!("{head}\n{}", said.join("\n"))
+            }
+            None => last_lines(&printed, 20),
+        };
+        Err(format!("the build of its executable failed:\n{failure}"))
+    }
+}
+
+/// Use the SDK's include and link paths for every native build tool.
+pub(super) fn native_tool_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    for variable in [
+        "CPATH",
+        "C_INCLUDE_PATH",
+        "CPLUS_INCLUDE_PATH",
+        "OBJC_INCLUDE_PATH",
+        "OBJCPLUS_INCLUDE_PATH",
+        "LIBRARY_PATH",
+    ] {
+        command.env_remove(variable);
+    }
+    command
+}
+
+/// Carries the open build lock into the native launcher on stdin. The
+/// launcher makes a second copy for jobs whose builder replaces stdin.
+pub(super) fn native_command(program: &Path, lock: &fs::File) -> Result<Command, String> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut command = {
+        let hgl = std::env::current_exe().map_err(|error| format!("cannot find hgl: {error}"))?;
+        let mut command = native_tool_command(&hgl);
+        command
+            .arg("native-build-child")
+            .arg(std::process::id().to_string())
+            .arg(program)
+            .arg("--");
+        command
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let mut command = native_tool_command(program);
+    let inherited = lock
+        .try_clone()
+        .map_err(|error| format!("cannot share the build lock: {error}"))?;
+    command.stdin(Stdio::from(inherited));
+    Ok(command)
+}
+
+/// Gives a native tool and its jobs a shared copy of the build lock.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn native_build_child(
+    parent: u32,
+    program: &Path,
+    arguments: &[std::ffi::OsString],
+) -> std::process::ExitCode {
+    #[cfg(target_os = "linux")]
+    use nix::sys::{prctl, signal::Signal};
+    use nix::unistd::{dup, getppid};
+    use std::os::unix::process::CommandExt as _;
+
+    #[cfg(target_os = "linux")]
+    if let Err(error) = prctl::set_pdeathsig(Signal::SIGTERM) {
+        eprintln!("hgl: cannot set the build's parent-death signal: {error}");
+        return std::process::ExitCode::FAILURE;
+    }
+    // The original parent may have died while this helper was starting.
+    if u32::try_from(getppid().as_raw()) != Ok(parent) {
+        return std::process::ExitCode::FAILURE;
+    }
+    // dup leaves the copy open across exec. It is private to this launcher
+    // and still holds the lock when Ninja opens /dev/null over stdin.
+    let _held = match dup(io::stdin()) {
+        Ok(held) => held,
+        Err(error) => {
+            eprintln!("hgl: cannot pass the build lock to native jobs: {error}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let error = native_tool_command(program).args(arguments).exec();
+    eprintln!("hgl: `{}` could not be started: {error}", program.display());
+    std::process::ExitCode::FAILURE
+}
+
+/// The `build.ninja` of `output`, built with `description`.
+fn ninja_file(output: &Output, description: &Description, tests: bool) -> String {
+    let mut text = format!(
+        "{MANIFEST_HEADER}\n\
+         # It is written again whenever it changes.\n\
+         ninja_required_version = 1.10\n\n",
+    );
+    text.push_str(&format!("cxx = {}\n", escaped(&description.compiler)));
+    text.push_str(&format!(
+        "cflags = {}\n",
+        escaped(&description.compile.join(" "))
+    ));
+    text.push_str(&format!(
+        "pch = {}\n",
+        escaped(&quoted(&description.header))
+    ));
+    text.push_str(&format!(
+        "ldflags = {}\n\n",
+        escaped(&description.link.join(" "))
+    ));
+    text.push_str(
+        "# A module's unit, with the precompiled header of the\n\
+         # fixed include set.\n\
+         rule unit\n  command = $cxx $cflags -Winvalid-pch -include $pch -MD -MF $out.d -c $in -o $out\n  \
+         depfile = $out.d\n  deps = gcc\n  description = compile $in\n\n\
+         # An entry unit, which includes the test host's light header alone, or\n\
+         # an application's host's, and is compiled with no precompiled header.\n\
+         rule entry\n  command = $cxx $cflags -MD -MF $out.d -c $in -o $out\n  \
+         depfile = $out.d\n  deps = gcc\n  description = compile $in\n\n\
+         rule link\n  command = $cxx -o $out $in $ldflags\n  description = link $out\n\n",
+    );
+    for unit in &output.units {
+        text.push_str(&format!(
+            "build {}: unit {}\n",
+            ninja_path(&object(&unit.source)),
+            ninja_path(&unit.source)
+        ));
+    }
+    for executable in output.executables.iter().filter(|_| tests) {
+        text.push_str(&format!(
+            "build {}: entry {}\n",
+            ninja_path(&object(&executable.source)),
+            ninja_path(&executable.source)
+        ));
+        let mut objects = vec![ninja_path(&object(&executable.source))];
+        objects.extend(
+            executable
+                .units
+                .iter()
+                .map(|&unit| ninja_path(&object(&output.units[unit].source))),
+        );
+        text.push_str(&format!(
+            "build {}: link {}\n",
+            ninja_path(&test_target(executable)),
+            objects.join(" ")
+        ));
+    }
+    // UNIT-14: an application's executable, linked as a module's tests'
+    // is, from its entry unit and the units it needs.
+    for application in &output.applications {
+        let Some(source) = &application.source else {
+            continue;
+        };
+        text.push_str(&format!(
+            "build {}: entry {}\n",
+            ninja_path(&object(source)),
+            ninja_path(source)
+        ));
+        let mut objects = vec![ninja_path(&object(source))];
+        objects.extend(
+            application
+                .units
+                .iter()
+                .map(|&unit| ninja_path(&object(&output.units[unit].source))),
+        );
+        text.push_str(&format!(
+            "build {}: link {}\n",
+            ninja_path(&application_target(&application.path)),
+            objects.join(" ")
+        ));
+    }
+    text
+}
+
+/// The test executable's path, with the host's executable suffix where required.
+fn test_target(executable: &Executable) -> String {
+    test_target_stem(&executable.stem)
+}
+
+pub(super) fn test_target_stem(stem: &str) -> String {
+    format!("bin/{stem}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// The path, in the build, of the executable of application `path`:
+/// `run/app-demo-app`, with the host's executable suffix where required.
+pub(super) fn application_target(path: &str) -> String {
+    format!(
+        "run/{}{}",
+        application_stem(path),
+        std::env::consts::EXE_SUFFIX
+    )
+}
+
+/// The object a unit at `source` is compiled to, such as
+/// `obj/modules/mod-demo-calc.o` for `modules/mod-demo-calc.cpp`.
+fn object(source: &str) -> String {
+    format!("obj/{}.o", source.trim_end_matches(".cpp"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ninja_path, quoted};
+
+    #[test]
+    fn a_word_is_quoted_only_where_it_needs_to_be() {
+        assert_eq!(quoted("-DFMT_SHARED"), "-DFMT_SHARED");
+        assert_eq!(quoted("/a b"), "'/a b'");
+        assert_eq!(quoted("it's"), r"'it'\''s'");
+    }
+
+    #[test]
+    fn a_path_is_escaped_for_ninja() {
+        assert_eq!(ninja_path("bin/a b:c$"), "bin/a$ b$:c$$");
+    }
+}
