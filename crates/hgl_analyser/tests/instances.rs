@@ -1116,6 +1116,65 @@ fn a_call_in_an_instance_asks_for_a_whole_instance() {
     assert_eq!(called(&checked, &twice), ["fuse(i64, i64)"]);
 }
 
+/// GEN-7: "In the instance the call is of the type its selected
+/// candidate gives." A requirement with no result arrow, `pick(T)`,
+/// leaves its call's type open in the generic body; the instance's
+/// local is of the selected candidate's `i64` (#615, #939).
+#[test]
+fn a_required_call_is_of_its_selected_candidate_s_result() {
+    let checked = module(concat!(
+        "operator pick<T, O>(value: T) -> O\n",
+        "impl const fn pick(value: i64) -> i64 => value\n",
+        "const fn wrapper<T>(value: T) -> bool requires pick(T) {\n",
+        "    let ignored = pick(value)\n",
+        "    return true\n",
+        "}\n",
+        "const fn top() -> bool => wrapper(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let (taken, wrapper) = first_instance(&checked, "top");
+    assert_eq!(signature(&taken), "(value: i64) -> bool");
+    assert_eq!(called(&checked, &wrapper), ["pick(i64)"]);
+    let ignored: Vec<String> = wrapper
+        .locals
+        .iter()
+        .filter(|local| local.name == "ignored")
+        .map(|local| local.ty.to_string())
+        .collect();
+    assert_eq!(ignored, ["i64"]);
+}
+
+/// GEN-7: what the body does with a required call's result is checked
+/// in each instance with the selected candidate's result. `got + got`
+/// gives a `str` in `twice<bool>`, which `-> i64` does not take: the
+/// call that makes that instance rejects, with the code the body
+/// written out would have. `twice<i64>` holds.
+#[test]
+fn a_required_call_s_selected_result_is_checked_in_the_instance() {
+    let checked = module(concat!(
+        "operator pick<T, O>(value: T) -> O\n",
+        "impl const fn pick(value: i64) -> i64 => value\n",
+        "impl const fn pick(value: bool) -> str => \"b\"\n",
+        "const fn twice<T>(value: T) -> i64 requires pick(T) {\n",
+        "    let got = pick(value)\n",
+        "    return got + got\n",
+        "}\n",
+        "const fn good() -> i64 => twice(4)\n",
+        "const fn bad() -> i64 => twice(true)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:26 operator/operator.no_candidate OPS-1"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("GEN-7: in `twice<bool>`"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-13: a generic value parameter is a compile-time constant, and
 /// read as a value in an instance it is the constant the call gives:
 /// an integer, a duration, and a member of an enum (TYPE-7). One given

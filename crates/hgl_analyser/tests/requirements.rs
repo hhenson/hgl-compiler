@@ -5072,6 +5072,44 @@ fn a_guaranteed_candidate_still_answers_a_complete_result_requirement() {
     assert_eq!(answers(&checked, "calls"), ["deliver(i64)"]);
 }
 
+/// GEN-16: the result arrow is taken as written for every operator,
+/// Core's `convert` among them: a candidate that gives
+/// `result<str, error>` answers no `convert(T) -> str`, and the call
+/// rejects (`requires.unmet`). No rule special to `convert` decides it
+/// (#939, superseding the special case of #978; hgl_spec#306).
+#[test]
+fn a_fallible_conversion_answers_no_text_requirement() {
+    let checked = module(concat!(
+        "struct Token { id: i64 }\n",
+        "impl const fn convert(value: Token) -> result<str, error> => ok(\"word\")\n",
+        "const fn word<T>(value: T) -> str requires convert(T) -> str =>\n",
+        "    convert<str>(value)\n",
+        "const fn whole<T>(value: T) -> result<str, error>\n",
+        "    requires convert(T) -> result<str, error> => convert<result<str, error>>(value)\n",
+        "const fn calls() {\n",
+        "    let a = word(Token(id: 5))\n",
+        "    let b = whole(Token(id: 5))\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        ["constraint/requires.unmet"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains("the `requires` of `word` does not hold for this call"),
+        "{}",
+        checked.report
+    );
+}
+
 /// The `keyed` fragment of hgl-compiler#1150: GEN-10's `any` in its
 /// equality form, the `requires` standing on the operator declaration
 /// and restated by the native candidate. K names no parameter, so each

@@ -643,6 +643,7 @@ impl Program {
                 result: false,
             };
         }
+        let (at, placed_type) = (expression.at, expression.ty.clone());
         match &mut expression.kind {
             // GEN-13: a generic value parameter read as a value is the
             // constant the call gives it.
@@ -691,6 +692,17 @@ impl Program {
                             .and_then(|index| ordinary.clone().nth(index).map(|(slot, _)| slot));
                     }
                 }
+                // GEN-7: "In the instance the call is of the type its
+                // selected candidate gives". A required call was typed by
+                // its requirement, which may write no arrow or a wider
+                // one; where its candidate gives another type, the body
+                // is read again with that type in place.
+                if required.is_some()
+                    && let Some(actual) = self.candidate_result(callee)
+                    && actual != placed_type
+                {
+                    instance.changed_results.borrow_mut().push(at);
+                }
                 if let Some(configuration) = required {
                     if let Callee::Required {
                         configuration: unresolved,
@@ -716,6 +728,45 @@ impl Program {
             ExprKind::StaticCallable(callee) => self.place_target(callee, instance, functions),
             _ => {}
         }
+    }
+
+    /// The result type a candidate gives with its generic arguments and
+    /// packs in place: `None` for a callee that is no candidate, one
+    /// that gives no result, or one whose result is not fully known.
+    fn candidate_result(&self, callee: &Callee) -> Option<Type> {
+        let Callee::Candidate {
+            module,
+            declaration,
+            generics,
+            type_packs,
+            ..
+        } = callee
+        else {
+            return None;
+        };
+        let Some(Detail::Callable(signature)) = self.modules[*module].details.get(*declaration)
+        else {
+            return None;
+        };
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(generics)
+            .collect();
+        let packs = PackTypes::new(&signature.generics, type_packs);
+        let result = signature.result_at_call(generics)?;
+        let actual = self.resolve_instance_type(packs.project(result, &map).ok()?);
+        let open = actual.any_part(
+            &|part| {
+                matches!(
+                    part,
+                    Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                )
+            },
+            &|constant| constant.value.key().is_none(),
+        );
+        (!open).then_some(actual)
     }
 
     /// A GEN-16 call records public parameter indices. The chosen

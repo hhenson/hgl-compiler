@@ -761,6 +761,54 @@ fn a_direct_window_value_index_reads_the_held_list_on_the_sdk() {
     );
 }
 
+/// GEN-7: a call a requirement with no result arrow admits,
+/// `requires pick(T)`, is of its selected candidate's `i64` in the
+/// instance: the local it initialises is written and the test runs
+/// (#615, #939).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_required_call_takes_its_candidate_s_result_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("required_result");
+    let file = write(
+        &root,
+        "src/m.hgl",
+        concat!(
+            "module m\n",
+            "operator pick<T, O>(value: T) -> O\n",
+            "impl const fn pick(value: i64) -> i64 => value\n",
+            "const fn wrapper<T>(value: T) -> bool requires pick(T) {\n",
+            "    let ignored = pick(value)\n",
+            "    return true\n",
+            "}\n",
+            "const fn twice<T>(value: T) -> i64 requires pick(T) {\n",
+            "    let got = pick(value)\n",
+            "    return got + got\n",
+            "}\n",
+            "test observed {\n",
+            "    assert wrapper(1)\n",
+            "    assert twice(4) == 8\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  m::observed\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 1 passed, 0 failed, 0 not run\n"
+    );
+}
+
 /// TYPE-11: a rolling window of an enum and of an ordinary struct holds
 /// ordinary V values, oldest first, and publishes its arrivals as V
 /// (#964). A window of an enum is hgraph's `TSW` of the enum's C++ type,
