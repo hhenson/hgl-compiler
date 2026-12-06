@@ -183,9 +183,9 @@ fn a_target_other_than_hgraph_is_refused() {
     let out = directory.join("out");
     let written_to = argument(&out);
     for arguments in [
-        vec!["emit", &source, "--target", "hgraph", "--out", &written_to],
-        vec!["test", &source, "--target", "hgraph"],
-        vec!["run", &source, "--target", "hgraph"],
+        vec!["emit", &source, "--target", "cpp", "--out", &written_to],
+        vec!["test", &source, "--target", "cpp"],
+        vec!["run", &source, "--target", "cpp"],
     ] {
         let output = hgl(&arguments);
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");
