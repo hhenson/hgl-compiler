@@ -98,6 +98,26 @@ fn fixed(x: i64, const fs: list<i64, 2>) -> i64 {
     when { return x + fs[1] }
 }
 
+# Nodes given an error, a nullable error and a list of errors (FN-1, ERR-4, ERR-12).
+fn failed_label(x: i64, const failure: error) -> str {
+    when {
+        let code = failure.code
+        if code == null { return failure.message }
+        return code + ":" + failure.message
+    }
+}
+
+fn error_or(x: i64, const failure: error?) -> str {
+    when {
+        if failure == null { return "none" }
+        return failure.message
+    }
+}
+
+fn errors_first(x: i64, const failures: list<error>) -> str {
+    when { return failures[0].message }
+}
+
 # Two nodes of one input whose configurations differ, which stay two.
 fn both(x: i64) -> i64 {
     return shifted(x, (1, 2)) + shifted(x, (10, 20))
@@ -105,6 +125,17 @@ fn both(x: i64) -> i64 {
 
 fn holders(probe: bool) -> i64 {
     return first(probe, Holder(xs: [5], n: 1)) + first(probe, Holder(xs: [50], n: 10))
+}
+
+fn join_text(a: str, b: str) -> str {
+    when { return a + "|" + b }
+}
+
+fn error_codes(x: i64) -> str {
+    return join_text(
+        failed_label(x, error(message: "bad", code: "a")),
+        failed_label(x, error(message: "bad", code: "b")),
+    )
 }
 
 # Two opaque tuple configurations that differ by the sign of a zero alone
@@ -192,11 +223,17 @@ test nodes_are_given_any_value {
     assert eval tagged_first(x: [1], tagged: [Tagged(tags: [], n: 4)]) == [5]
     assert eval paired(x: [1], ts: [(5, 6)]) == [7]
     assert eval fixed(x: [1], fs: [5, 6]) == [7]
+    assert eval failed_label(x: [1], failure: error(message: "bad")) == ["bad"]
+    assert eval failed_label(x: [1], failure: error(message: "bad", code: "c")) == ["c:bad"]
+    assert eval error_or(x: [1], failure: error(message: "bad")) == ["bad"]
+    assert eval error_or(x: [1], failure: null) == ["none"]
+    assert eval errors_first(x: [1], failures: [error(message: "first", code: "c")]) == ["first"]
 }
 
 test configurations_that_differ_are_two_nodes {
     assert eval both(x: [1]) == [35]
     assert eval holders(probe: [true]) == [66]
+    assert eval error_codes(x: [1]) == ["a:bad|b:bad"]
     assert eval signs(x: [1.0]) == [true]
     assert eval native_signs(x: [1.0]) == [true]
     assert eval lifted_signs(x: [1.0]) == [true]

@@ -241,7 +241,7 @@ so their nodes use unique wiring.
 | [1837](https://github.com/hhenson/hgraph/issues/1837), [1835](https://github.com/hhenson/hgraph/issues/1835), [1836](https://github.com/hhenson/hgraph/issues/1836) | `add_node` keeps a builder's own scalars; `try_except_<G>` takes options for canonical errors; a `tenor` scalar | In use |
 | [1871](https://github.com/hhenson/hgraph/issues/1871) | `compiled::try_except_` in the front end for generated code | `capture` wires it; no header of `libhglrt` takes `graph_wiring.h`, which a test checks |
 | [1874](https://github.com/hhenson/hgraph/issues/1874) | A `std::optional<U>` member of a mapped aggregate for an `Optional<U>` field | An atomic struct that holds an optional field is written |
-| [1880](https://github.com/hhenson/hgraph/issues/1880) | `CanonicalError` hashes, so a node may be configured with one | An `error` configuration is held as `hglrt::configured<error>`, as any value hgraph has no scalar of its own for |
+| [1880](https://github.com/hhenson/hgraph/issues/1880) | `CanonicalError` hashes, so a node may be configured with one | An `error` configuration is held directly as `hgraph::Scalar<_, error>` (`emit/configuration.rs`) |
 | [1881](https://github.com/hhenson/hgraph/issues/1881) | A `REF<TS<Optional<T>>>` input bound to a `TS<T>` output through the widening | A connection of T given to a `ref` parameter of `T?` is written |
 | [1884](https://github.com/hhenson/hgraph/issues/1884) | In the evaluation a wake brings about, that wake is no longer pending | `libhglrt`'s scheduler is hgraph's, with no adaptation (CAP-4) |
 | [1885](https://github.com/hhenson/hgraph/issues/1885) | A switch's output is withdrawn when the selected branch has published nothing | Nothing here adapted it |
