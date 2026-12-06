@@ -71,8 +71,8 @@ expected output.
    `Problem`, `Features`, `How it works` and `Run it`, in that order, each
    a `##` heading, and no other `##` heading. `Run it` shows at least one
    command that runs on a target and exits with 0: `hgl run`, or `hgl test`
-   with `--target`, and not `--help` or `--debug-build`, which run no
-   program.
+   with `--target` whose output shows at least one executable case passed,
+   and not `--help` or `--debug-build`, which run no program.
 6. **The index**, `examples/README.md`, links every `examples/NAME/` once,
    under a `##` heading that is its feature area, and each of its links
    resolves.

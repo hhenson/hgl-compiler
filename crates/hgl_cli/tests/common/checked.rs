@@ -471,8 +471,10 @@ pub struct Command {
 
 impl Command {
     /// Whether it runs the program on a target and succeeds: `hgl run`,
-    /// or `hgl test` with `--target`, exiting with 0. A request for help
-    /// and a debug build, which starts nothing, run no program.
+    /// or `hgl test` with `--target` whose output shows at least one
+    /// executable case passed, exiting with 0. A request for help and a
+    /// debug build, which starts nothing, run no program, and a test run
+    /// that selects no executable case runs none.
     pub fn runs_on_a_target(&self) -> bool {
         let has = |option: &str| {
             self.arguments
@@ -481,10 +483,21 @@ impl Command {
         };
         let runs = match self.arguments.first().map(String::as_str) {
             Some("run") => true,
-            Some("test") => has("--target"),
+            Some("test") => has("--target") && self.executable_cases_passed() > 0,
             _ => false,
         };
         runs && self.status == 0 && !has("--help") && !has("-h") && !has("--debug-build")
+    }
+
+    /// How many executable cases the output it shows says passed: the N
+    /// of `hgl test`'s line `executable cases: N passed, ...`, or 0.
+    fn executable_cases_passed(&self) -> u64 {
+        self.output
+            .lines()
+            .filter_map(|line| line.strip_prefix("executable cases: "))
+            .filter_map(|counts| counts.split_once(" passed"))
+            .filter_map(|(passed, _)| passed.parse::<u64>().ok())
+            .sum()
     }
 }
 

@@ -304,14 +304,24 @@ fn a_missing_heading_fails() {
 
 #[test]
 fn a_readme_with_no_run_on_a_target_fails() {
-    let command = "$ hgl test . --target hgraph";
+    let shown = "$ hgl test . --target hgraph\n\
+                 passed   executable  demo::holds\n\
+                 rejection cases: 0 passed, 0 failed\n\
+                 executable cases: 1 passed, 0 failed, 0 not run\n";
     for (test, instead) in [
-        ("no-target", "$ hgl test ."),
-        ("help", "$ hgl run . --help"),
-        ("debug-build", "$ hgl run . --debug-build debug"),
-        ("expected-failure", "$ hgl run . --arg missing=1\n? 2"),
+        ("no-target", "$ hgl test .\n? 2\n"),
+        ("help", "$ hgl run . --help\n"),
+        ("debug-build", "$ hgl run . --debug-build debug\n"),
+        ("expected-failure", "$ hgl run . --arg missing=1\n? 2\n"),
+        // A target run that selects no case exits 0 and runs nothing.
+        (
+            "empty-selection",
+            "$ hgl test . --target hgraph --rejections-only\n\
+             no case was selected: this run shows nothing\n",
+        ),
     ] {
-        let document = case(test, &README.replace(command, instead));
+        assert!(README.contains(shown));
+        let document = case(test, &README.replace(shown, instead));
         assert_one(example_sections(&document), "`Run it` shows no command");
     }
 }
