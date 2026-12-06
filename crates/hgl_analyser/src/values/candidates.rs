@@ -5414,7 +5414,12 @@ impl<'a> RankingType<'a> {
             | Type::RollingWindow { value: inner, .. } => Some(inner.as_ref()),
             Type::Dict { key, value } => [key.as_ref(), value.as_ref()].get(index).copied(),
             Type::Result { value, error } => [value.as_ref(), error.as_ref()].get(index).copied(),
-            Type::Function(function) => function.parameters.get(index).map(|input| input.ty()),
+            // The inputs in order, then the result after the last input.
+            Type::Function(function) => match function.parameters.get(index) {
+                Some(input) => Some(input.ty()),
+                None if index == function.parameters.len() => function.result.as_ref(),
+                None => None,
+            },
             Type::Named { arguments, .. } => match arguments.get(index)? {
                 Argument::Type(argument) => Some(argument),
                 Argument::Constant(_) | Argument::NoResult => None,
@@ -5643,6 +5648,31 @@ fn specificity(left: RankingType<'_>, right: RankingType<'_>) -> Specific {
                 .fold(result, |order, (index, (l, r))| {
                     order.and(compare(l.ty(), r.ty(), index))
                 })
+        }
+        // GEN-12: two function types that agree in kind, arity and in
+        // whether they give a result are compared part by part: each
+        // input, then the result. So `fn(i64) -> R` is more specific
+        // than `fn(T) -> R`.
+        (Type::Function(l), Type::Function(r))
+            if l.value == r.value
+                && l.reference == r.reference
+                && l.named_pack.is_none()
+                && r.named_pack.is_none()
+                && l.parameters.len() == r.parameters.len()
+                && l.result.is_some() == r.result.is_some() =>
+        {
+            let inputs = l
+                .parameters
+                .iter()
+                .zip(&r.parameters)
+                .enumerate()
+                .map(|(index, (l, r))| compare(l.ty(), r.ty(), index));
+            let result = l
+                .result
+                .as_ref()
+                .zip(r.result.as_ref())
+                .map(|(l_result, r_result)| compare(l_result, r_result, l.parameters.len()));
+            all(&mut inputs.chain(result))
         }
         // Two types with no variable in them: one type, where both
         // candidates admit the call.
