@@ -16,7 +16,7 @@
 //! * a rule ID the text cites is defined in the pinned specification or
 //!   core, and links to the chapter that defines it ([`links`]);
 //! * an example's README has the sections `Problem`, `Features`, `How it
-//!   works` and `Run it`, and shows a run on a target
+//!   works` and `Run it`, and shows a successful run on a target
 //!   ([`example_sections`]);
 //! * `examples/README.md` links each example once, under a feature-area
 //!   heading ([`index`]).
@@ -94,25 +94,34 @@ pub fn checked_document(name: &str) -> Option<Checked> {
         .find(|checked| checked.name() == name)
 }
 
-/// The names of the `documents` whose commands no test in `tests`, the
-/// text of `hgraph/documents.rs`, runs: a test runs a document's commands
-/// with `commands_hold("NAME")`, written on lines that are not `//`
-/// comments.
-pub fn documents_without_a_test(tests: &str, documents: &[Checked]) -> Vec<String> {
-    // The code without its comments or whitespace, so that a call
-    // rustfmt splits over lines is still found, and a name a comment
-    // mentions is not.
-    let code: String = tests
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .flat_map(str::chars)
-        .filter(|character| !character.is_whitespace())
-        .collect();
-    documents
-        .iter()
-        .map(Checked::name)
-        .filter(|name| !code.contains(&format!("commands_hold(\"{name}\")")))
-        .collect()
+/// The problems with the SDK tests of `documents`: each needs a test in
+/// `registered`, pairs of a test's name and the document it runs, and
+/// that test must be ignored, for the SDK job runs only the ignored
+/// tests. `ignored` is what the test program prints for `--list
+/// --ignored --format terse`: a line `path::name: test` for each.
+pub fn unregistered(
+    documents: &[Checked],
+    registered: &[(&str, &str)],
+    ignored: &str,
+) -> Vec<String> {
+    let is_ignored = |test: &str| {
+        ignored.lines().any(|line| {
+            line.strip_suffix(": test")
+                .is_some_and(|path| path == test || path.ends_with(&format!("::{test}")))
+        })
+    };
+    let mut problems = Vec::new();
+    for name in documents.iter().map(Checked::name) {
+        match registered.iter().find(|(_, document)| *document == name) {
+            None => problems.push(format!("{name}: no SDK test runs its commands")),
+            Some((test, _)) if !is_ignored(test) => problems.push(format!(
+                "{name}: its SDK test `{test}` is not ignored, and the SDK job runs only \
+                 ignored tests"
+            )),
+            Some(_) => {}
+        }
+    }
+    problems
 }
 
 /// The examples' index, `examples/README.md`.
@@ -461,17 +470,21 @@ pub struct Command {
 }
 
 impl Command {
-    /// Whether it runs the program on a target: `hgl run`, or `hgl test`
-    /// with `--target`.
+    /// Whether it runs the program on a target and succeeds: `hgl run`,
+    /// or `hgl test` with `--target`, exiting with 0. A request for help
+    /// and a debug build, which starts nothing, run no program.
     pub fn runs_on_a_target(&self) -> bool {
-        match self.arguments.first().map(String::as_str) {
-            Some("run") => true,
-            Some("test") => self
-                .arguments
+        let has = |option: &str| {
+            self.arguments
                 .iter()
-                .any(|argument| argument == "--target" || argument.starts_with("--target=")),
+                .any(|argument| argument == option || argument.starts_with(&format!("{option}=")))
+        };
+        let runs = match self.arguments.first().map(String::as_str) {
+            Some("run") => true,
+            Some("test") => has("--target"),
             _ => false,
-        }
+        };
+        runs && self.status == 0 && !has("--help") && !has("-h") && !has("--debug-build")
     }
 }
 
@@ -683,8 +696,8 @@ fn local_path(destination: &str) -> Option<&str> {
 
 /// Item 5: an example's README is a title, a level-one heading, and the
 /// level-two sections [`EXAMPLE_SECTIONS`], in order and no others; its
-/// `Run it` shows a command that runs on a target, `hgl run` or `hgl
-/// test` with `--target`.
+/// `Run it` shows a command that runs on a target and succeeds
+/// ([`Command::runs_on_a_target`]).
 pub fn example_sections(document: &Document) -> Vec<String> {
     let mut problems = Vec::new();
     match document.headings.first() {
@@ -713,8 +726,8 @@ pub fn example_sections(document: &Document) -> Vec<String> {
             if !shown {
                 problems.push(document.at(
                     1,
-                    "`Run it` shows no command that runs on a target: \
-                     `hgl run` or `hgl test --target hgraph`",
+                    "`Run it` shows no command that runs on a target and succeeds: \
+                     `hgl run` or `hgl test --target hgraph`, exiting with 0",
                 ));
             }
         }

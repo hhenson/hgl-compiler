@@ -17,10 +17,10 @@ it explains:
 
 The examples are found by listing `examples/`. Another kind of document is
 added to `checked_documents` in `crates/hgl_cli/tests/common/checked.rs`
-as a `Checked::new(document, sources)` pair, and gets a test in
-`crates/hgl_cli/tests/hgraph/documents.rs` that calls
-`commands_hold("DOCUMENT")` with its path; the test takes the sources from
-the pair.
+as a `Checked::new(document, sources)` pair. Every checked document gets
+an entry `test_name: "DOCUMENT";` in the `sdk_tests!` list of
+`crates/hgl_cli/tests/hgraph/documents.rs`, which makes it an ignored test
+that runs the document's commands in a copy of the pair's sources.
 
 The document is the declaration. There is no manifest and no file of
 expected output.
@@ -38,7 +38,11 @@ expected output.
    ```console
    $ hgl test .
    ? 2
+   not run  executable  examples.pricing::a_value_function_is_called_with_values
    not run  executable  examples.pricing::the_price_waits_for_both_sides
+   not run  executable  examples.pricing::the_widest_spread_is_published_when_it_grows
+   rejection cases: 0 passed, 0 failed
+   executable cases: 3 not run: no target was given to run a test on
    ```
    ````
 
@@ -66,7 +70,9 @@ expected output.
 5. **An example's README** is a title, `# Name`, and the sections
    `Problem`, `Features`, `How it works` and `Run it`, in that order, each
    a `##` heading, and no other `##` heading. `Run it` shows at least one
-   command that runs on a target.
+   command that runs on a target and exits with 0: `hgl run`, or `hgl test`
+   with `--target`, and not `--help` or `--debug-build`, which run no
+   program.
 6. **The index**, `examples/README.md`, links every `examples/NAME/` once,
    under a `##` heading that is its feature area, and each of its links
    resolves.
@@ -79,8 +85,10 @@ where it runs no test, as with no target it runs none. A rejection case
 
 - `cargo test --workspace`, with no C++ SDK:
   `crates/hgl_cli/tests/documents.rs` checks items 2 to 6 and that the
-  sources are accepted, for every checked document, and that each has a
-  test on the SDK.
+  sources are accepted, for every checked document.
+  `every_checked_document_has_an_ignored_test`, in the `hgraph` test
+  program but not ignored, checks that each document has a test there that
+  the program lists as ignored.
 - The SDK's ignored tests, `crates/hgl_cli/tests/hgraph/documents.rs`, run
   in CI's `hgraph` jobs: item 1, one test for each document, so that a
   failure names it. Run them locally with
@@ -88,7 +96,9 @@ where it runs no test, as with no target it runs none. A rejection case
 
 Each item has a case of its own in `documents.rs` that fails: a wrong
 output line, a wrong status, a fence not in the sources, an unknown or
-unlinked rule, a missing heading, an unlisted directory.
+unlinked rule, a missing heading, a `Run it` with no successful run, an
+unlisted directory, and a document whose SDK test is missing or not
+ignored.
 
 ## Writing an example
 

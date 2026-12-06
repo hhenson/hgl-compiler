@@ -32,7 +32,9 @@ reader may also want to know which reading left.
 `replay.hgl` is an application that runs it.
 
 The mean is a value function. A `for` over a list runs its body for each
-element in order ([CTRL-12][control]):
+element in order ([CTRL-12][control]). Core gives no length of a list yet
+([hgl_core#238](https://github.com/hhenson/hgl_core/issues/238)), so the
+loop counts the readings as it sums them:
 
 ```hgl
 const fn mean_of(readings: list<f64>) -> f64 {
@@ -111,8 +113,8 @@ fn last_5s(reading: f64) -> rolling_window<f64, 5s, 0s> {
 A value that arrived at t is held at t + 5s, and leaves one smallest
 step later, one microsecond, whether or not a value arrives then. The
 window ticks for that exit, as for an arrival, and wakes its readers
-([TYPE-11][types]). So `timed_average` publishes at each arrival and at
-each exit. A timed trace writes each tick at its time from the start
+([TYPE-11][types]). So `timed_average` publishes at each arrival, and at
+each exit that leaves the window holding a value. A timed trace writes each tick at its time from the start
 ([TST-7][tests]):
 
 ```hgl

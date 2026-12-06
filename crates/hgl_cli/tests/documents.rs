@@ -12,9 +12,9 @@ use std::fs;
 use std::path::Path;
 
 use common::checked::{
-    Checked, Document, checked_document, checked_documents, commands, documents_without_a_test,
-    example_directories, example_sections, examples_index, index, links, run_commands, shown_code,
-    sources_accepted,
+    Checked, Document, checked_document, checked_documents, commands, example_directories,
+    example_sections, examples_index, index, links, run_commands, shown_code, sources_accepted,
+    unregistered,
 };
 use common::{scratch, workspace, write};
 
@@ -80,34 +80,27 @@ fn hgl_test_accepts_the_sources_of_every_document() {
     );
 }
 
-/// The commands a document shows are run by a test of its own in
-/// `hgraph/documents.rs`, which names the document. One with none would go
-/// unchecked.
+/// A document's commands run in an ignored test of
+/// `hgraph/documents.rs`, and `every_checked_document_has_an_ignored_test`
+/// there checks that each has one. These are that check's cases.
 #[test]
-fn every_document_has_a_test_on_the_sdk() {
-    let tests = fs::read_to_string(workspace().join("crates/hgl_cli/tests/hgraph/documents.rs"))
-        .expect("hgraph/documents.rs is readable");
-    let missing = documents_without_a_test(&tests, &checked_documents());
-    assert!(
-        missing.is_empty(),
-        "no test in tests/hgraph/documents.rs runs the commands of {missing:?}"
-    );
-}
-
-/// A name in a comment is no test; a call rustfmt splits over lines is.
-#[test]
-fn a_document_named_only_in_a_comment_has_no_test() {
+fn a_document_with_no_ignored_sdk_test_fails() {
     let pricing = [Checked::example(workspace().join("examples/pricing"))];
-    let commented = "//! As `commands_hold(\"examples/pricing/README.md\")` does.\n";
-    assert_eq!(
-        documents_without_a_test(commented, &pricing),
-        ["examples/pricing/README.md"]
+    let registered = [("pricing_runs", "examples/pricing/README.md")];
+    let listed = "documents::pricing_runs: test\nother: test\n";
+    assert_none(unregistered(&pricing, &registered, listed));
+    assert_one(
+        unregistered(&pricing, &[], listed),
+        "no SDK test runs its commands",
     );
-    let split =
-        "fn runs() {\n    commands_hold(\n        \"examples/pricing/README.md\"\n    );\n}\n";
-    assert_eq!(
-        documents_without_a_test(split, &pricing),
-        Vec::<String>::new()
+    // A test without `#[ignore]` is not in the list of ignored ones.
+    assert_one(
+        unregistered(&pricing, &registered, "other: test\n"),
+        "is not ignored",
+    );
+    assert_one(
+        unregistered(&pricing, &registered, "documents::not_pricing_runs: test\n"),
+        "is not ignored",
     );
 }
 
@@ -311,8 +304,16 @@ fn a_missing_heading_fails() {
 
 #[test]
 fn a_readme_with_no_run_on_a_target_fails() {
-    let document = case("no-target", &README.replace(" --target hgraph", ""));
-    assert_one(example_sections(&document), "`Run it` shows no command");
+    let command = "$ hgl test . --target hgraph";
+    for (test, instead) in [
+        ("no-target", "$ hgl test ."),
+        ("help", "$ hgl run . --help"),
+        ("debug-build", "$ hgl run . --debug-build debug"),
+        ("expected-failure", "$ hgl run . --arg missing=1\n? 2"),
+    ] {
+        let document = case(test, &README.replace(command, instead));
+        assert_one(example_sections(&document), "`Run it` shows no command");
+    }
 }
 
 /// Item 6.

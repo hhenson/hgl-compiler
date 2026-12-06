@@ -1,11 +1,18 @@
 //! The commands each checked document shows, run on the SDK.
 //!
-//! One test for each document, so that a failure names it and the
-//! documents share the job budget as the other cases do. Each test
-//! names its document by `Checked::name`, and `documents.rs` fails for a
-//! checked document that no test here names.
+//! One ignored test for each document, so that a failure names it and
+//! the documents share the job budget as the other cases do. The tests
+//! are made by `sdk_tests!` from one list, which also gives
+//! `REGISTERED`; `every_checked_document_has_an_ignored_test`, which is
+//! not ignored and so runs with `cargo test --workspace`, fails for a
+//! checked document with no test there, or with one this program does
+//! not list as ignored.
 
-use super::common::checked::{Document, checked_document, run_commands};
+use std::process::Command;
+
+use super::common::checked::{
+    Document, checked_document, checked_documents, run_commands, unregistered,
+};
 use super::{scratch, sdk_named};
 
 /// Runs the commands of the checked document named `document`, a path
@@ -23,14 +30,40 @@ fn commands_hold(document: &str) {
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
 
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn the_pricing_example_runs_as_shown() {
-    commands_hold("examples/pricing/README.md");
+/// Declares an ignored test for each `name: "document"` entry, which
+/// runs that document's commands, and `REGISTERED`, the list of entries.
+// `macro_rules!` writes the code once for each entry: `$( ... )*` repeats
+// its body, and `stringify!` gives an identifier's text.
+macro_rules! sdk_tests {
+    ($($test:ident: $document:literal;)*) => {
+        /// Each SDK test of this file, with the document it runs.
+        const REGISTERED: &[(&str, &str)] = &[$((stringify!($test), $document)),*];
+        $(
+            #[test]
+            #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+            fn $test() {
+                commands_hold($document);
+            }
+        )*
+    };
 }
 
+sdk_tests! {
+    the_pricing_example_runs_as_shown: "examples/pricing/README.md";
+    the_rolling_average_example_runs_as_shown: "examples/rolling-average/README.md";
+}
+
+/// Every checked document has a test here that this program lists as
+/// ignored, which is what the SDK job runs. The program is asked itself:
+/// a test program lists its tests for `--list`.
 #[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn the_rolling_average_example_runs_as_shown() {
-    commands_hold("examples/rolling-average/README.md");
+fn every_checked_document_has_an_ignored_test() {
+    let program = std::env::current_exe().expect("the test program's path");
+    let listed = Command::new(program)
+        .args(["--list", "--ignored", "--format", "terse"])
+        .output()
+        .expect("the test program lists its tests");
+    let ignored = String::from_utf8_lossy(&listed.stdout);
+    let problems = unregistered(&checked_documents(), REGISTERED, &ignored);
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
