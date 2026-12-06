@@ -1205,6 +1205,234 @@ TEST_CASE("KeyedEvaluation stays silent on scalar dictionary cancellation where 
     }
 }
 
+// ---- A set's direct replay vs KeyedEvaluation (TIME-7, END-3) ---------------
+
+enum class SetReplayCase {
+    UnheldAddRemove,
+    HeldRemoveRestore,
+    UnsetAddRemove,
+    WholeAfterDelta,
+};
+
+template <class Out>
+void emit_set_replay_case(SetReplayCase scenario, i64 step, Out& out) {
+    switch (scenario) {
+    case SetReplayCase::UnheldAddRemove:
+        if (step == 1) {
+            hglrt::keyed_publish(out, Members{5});
+        } else if (step == 2) {
+            hglrt::keyed_publish(out, MembersDelta{{8}, {}});
+            hglrt::keyed_publish(out, MembersDelta{{}, {8}});
+        }
+        break;
+    case SetReplayCase::HeldRemoveRestore:
+        if (step == 1) {
+            hglrt::keyed_publish(out, Members{5});
+        } else if (step == 2) {
+            hglrt::keyed_publish(out, MembersDelta{{}, {5}});
+            hglrt::keyed_publish(out, MembersDelta{{5}, {}});
+        }
+        break;
+    case SetReplayCase::UnsetAddRemove:
+        if (step == 1 || step == 2) {
+            hglrt::keyed_publish(out, MembersDelta{{8}, {}});
+            hglrt::keyed_publish(out, MembersDelta{{}, {8}});
+        }
+        break;
+    case SetReplayCase::WholeAfterDelta:
+        if (step == 1) {
+            hglrt::keyed_publish(out, Members{5});
+        } else if (step == 2) {
+            hglrt::keyed_publish(out, MembersDelta{{8}, {}});
+            hglrt::keyed_publish(out, Members{5});
+        }
+        break;
+    }
+}
+
+SetReplayCase active_set_replay_case = SetReplayCase::UnheldAddRemove;
+std::vector<Seen<Members, MembersDelta>> set_direct_seen;
+std::vector<Seen<Members, MembersDelta>> set_relay_seen;
+std::vector<bool> set_staged_modified;
+
+struct DirectSetReplayWriter {
+    static constexpr auto name = "test::direct_set_replay_writer";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<MembersSchema> out) {
+        emit_set_replay_case(active_set_replay_case, step.value(), out);
+    }
+};
+
+struct StagedSetReplayWriter {
+    static constexpr auto name = "test::staged_set_replay_writer";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<MembersSchema> out) {
+        hglrt::KeyedEvaluation<decltype(out)> staged{out};
+        staged.run([&](auto& out_) {
+            emit_set_replay_case(active_set_replay_case, step.value(), out_);
+            if (step.value() != 1) {
+                // TIME-7: an evaluation that leaves the set as it was marks
+                // nothing modified and stages no delta.
+                set_staged_modified.push_back(hglrt::fn_modified(out_));
+            }
+        });
+    }
+};
+
+struct SetReplayDirectWatcher {
+    static constexpr auto name = "test::set_replay_direct_watcher";
+
+    static void eval(hgraph::In<"members", MembersSchema, hgraph::InputValidity::Unchecked> members,
+                     hgraph::DateTime now) {
+        set_direct_seen.push_back(seen_of(now, members));
+    }
+};
+
+struct SetReplayDeltaRelay {
+    static constexpr auto name = "test::set_replay_delta_relay";
+
+    static void eval(hgraph::In<"members", MembersSchema> members, hgraph::Out<MembersSchema> out) {
+        hglrt::keyed_publish(out, hglrt::fn_delta_value(members));
+    }
+};
+
+struct SetReplayRelayWatcher {
+    static constexpr auto name = "test::set_replay_relay_watcher";
+
+    static void eval(hgraph::In<"members", MembersSchema, hgraph::InputValidity::Unchecked> members,
+                     hgraph::DateTime now) {
+        set_relay_seen.push_back(seen_of(now, members));
+    }
+};
+
+struct SetReplayObservations {
+    std::vector<Seen<Members, MembersDelta>> direct;
+    std::vector<Seen<Members, MembersDelta>> relay;
+
+    friend bool operator==(const SetReplayObservations&, const SetReplayObservations&) = default;
+};
+
+template <class Writer>
+SetReplayObservations run_set_replay(SetReplayCase scenario, const Dense<i64>& steps) {
+    active_set_replay_case = scenario;
+    set_direct_seen.clear();
+    set_relay_seen.clear();
+    set_staged_modified.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        const auto produced = hgraph::wire<Writer>(wiring, replayed(wiring, steps));
+        hgraph::wire<SetReplayDirectWatcher>(wiring, produced);
+        hgraph::wire<SetReplayRelayWatcher>(wiring, hgraph::wire<SetReplayDeltaRelay>(wiring, produced));
+    });
+    return {set_direct_seen, set_relay_seen};
+}
+
+TEST_CASE("KeyedEvaluation keeps a set whose evaluation leaves it unchanged silent (TIME-7)") {
+    // TIME-7: "Where the collection is already valid the delta that names no
+    // change is no tick: it marks nothing `modified`, wakes no subscriber,
+    // and a trace records nothing for it". Staging nets per-member deltas, so
+    // an addition and its removal, a withdrawal and its restore, and a whole
+    // write that restores the held membership leave the set untouched and
+    // wake neither a direct subscriber nor a delta relay.
+    {
+        const auto staged =
+            run_set_replay<StagedSetReplayWriter>(SetReplayCase::UnheldAddRemove, Dense<i64>{1, 2});
+        const std::vector<Seen<Members, MembersDelta>> silent{
+            {start, true, true, Members{5}, MembersDelta{{5}, {}}},
+        };
+        CHECK(staged.direct == silent);
+        CHECK(staged.relay == silent);
+        CHECK(set_staged_modified == std::vector<bool>{false});
+    }
+    {
+        const auto staged =
+            run_set_replay<StagedSetReplayWriter>(SetReplayCase::HeldRemoveRestore, Dense<i64>{1, 2});
+        const std::vector<Seen<Members, MembersDelta>> silent{
+            {start, true, true, Members{5}, MembersDelta{{5}, {}}},
+        };
+        CHECK(staged.direct == silent);
+        CHECK(staged.relay == silent);
+        CHECK(set_staged_modified == std::vector<bool>{false});
+    }
+    {
+        const auto staged =
+            run_set_replay<StagedSetReplayWriter>(SetReplayCase::UnsetAddRemove, Dense<i64>{1, 2});
+        const std::vector<Seen<Members, MembersDelta>> valid_empty_once{
+            {start, true, true, Members{}, MembersDelta{}},
+        };
+        CHECK(staged.direct == valid_empty_once);
+        CHECK(staged.relay == valid_empty_once);
+        CHECK(set_staged_modified == std::vector<bool>{false});
+    }
+    {
+        const auto staged =
+            run_set_replay<StagedSetReplayWriter>(SetReplayCase::WholeAfterDelta, Dense<i64>{1, 2});
+        const std::vector<Seen<Members, MembersDelta>> silent{
+            {start, true, true, Members{5}, MembersDelta{{5}, {}}},
+        };
+        CHECK(staged.direct == silent);
+        CHECK(staged.relay == silent);
+        CHECK(set_staged_modified == std::vector<bool>{false});
+    }
+}
+
+TEST_CASE("KeyedEvaluation stays silent on set cancellation where direct replay ticks an empty "
+          "delta (TIME-7)") {
+    // Remaining SDK difference on hgraph 0.9.34: direct replay still marks
+    // the set modified and wakes direct subscribers with an empty delta when
+    // same-cycle writes cancel, so KeyedEvaluation net staging stays required.
+    const auto expect_silent_staged = [](SetReplayCase scenario, const Dense<i64>& steps,
+                                         const std::vector<Seen<Members, MembersDelta>>& silent,
+                                         const std::vector<Seen<Members, MembersDelta>>& direct_ticks) {
+        const auto direct = run_set_replay<DirectSetReplayWriter>(scenario, steps);
+        const auto staged = run_set_replay<StagedSetReplayWriter>(scenario, steps);
+        CHECK(staged.direct == silent);
+        CHECK(staged.relay == silent);
+        CHECK(direct.direct == direct_ticks);
+        CHECK(direct.relay == silent);
+    };
+
+    {
+        const std::vector<Seen<Members, MembersDelta>> silent{
+            {start, true, true, Members{5}, MembersDelta{{5}, {}}},
+        };
+        expect_silent_staged(SetReplayCase::UnheldAddRemove, Dense<i64>{1, 2}, silent,
+                             std::vector<Seen<Members, MembersDelta>>{
+                                 {start, true, true, Members{5}, MembersDelta{{5}, {}}},
+                                 {start + 1us, true, true, Members{5}, MembersDelta{}},
+                             });
+    }
+    {
+        const std::vector<Seen<Members, MembersDelta>> silent{
+            {start, true, true, Members{5}, MembersDelta{{5}, {}}},
+        };
+        expect_silent_staged(SetReplayCase::HeldRemoveRestore, Dense<i64>{1, 2}, silent,
+                             std::vector<Seen<Members, MembersDelta>>{
+                                 {start, true, true, Members{5}, MembersDelta{{5}, {}}},
+                                 {start + 1us, true, true, Members{5}, MembersDelta{}},
+                             });
+    }
+    {
+        const std::vector<Seen<Members, MembersDelta>> valid_empty_once{
+            {start, true, true, Members{}, MembersDelta{}},
+        };
+        expect_silent_staged(SetReplayCase::UnsetAddRemove, Dense<i64>{1, 2}, valid_empty_once,
+                             std::vector<Seen<Members, MembersDelta>>{
+                                 {start, true, true, Members{}, MembersDelta{}},
+                                 {start + 1us, true, true, Members{}, MembersDelta{}},
+                             });
+    }
+    {
+        const std::vector<Seen<Members, MembersDelta>> silent{
+            {start, true, true, Members{5}, MembersDelta{{5}, {}}},
+        };
+        expect_silent_staged(SetReplayCase::WholeAfterDelta, Dense<i64>{1, 2}, silent,
+                             std::vector<Seen<Members, MembersDelta>>{
+                                 {start, true, true, Members{5}, MembersDelta{{5}, {}}},
+                                 {start + 1us, true, true, Members{5}, MembersDelta{}},
+                             });
+    }
+}
+
 // The generated code sets the HGL file and line at each read.
 void read_whole_book_at_hgl_source(const TupleBookInput& book) {
 #line 12 "demo/dictionary_reads.hgl"

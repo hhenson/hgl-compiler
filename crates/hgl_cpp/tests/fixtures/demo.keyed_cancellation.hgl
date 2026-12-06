@@ -512,3 +512,138 @@ test whole_nested_assignment_and_later_delta_apply_in_order {
             removed: [9]),
     ]
 }
+
+# TIME-7: a write in each of two handlers that together leave the collection
+# unchanged is no tick: nothing modified, no wake, nothing traced.
+fn two_handler_churn(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 1 { return [5: 1] }
+        if step == 2 { out = delta<dict<i64, i64>>(updated: [8: 1]) }
+    }
+    when {
+        if step == 2 { out = delta<dict<i64, i64>>(removed: [8]) }
+    }
+}
+
+fn two_handler_set_churn(step: i64) -> set<i64> {
+    inject out
+    when {
+        if step == 1 { return [5] }
+        if step == 2 { out = delta<set<i64>>(added: [8]) }
+    }
+    when {
+        if step == 2 { out = delta<set<i64>>(removed: [8]) }
+    }
+}
+
+fn observe_two_handler_churn(step: i64) -> bool => dictionary_wake(two_handler_churn(step))
+fn observe_two_handler_set_churn(step: i64) -> bool => set_wake(two_handler_set_churn(step))
+
+# TIME-7: a loop whose writes cancel in its one iteration stays silent.
+fn loop_churn(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 1 { return [5: 1] }
+        if step == 2 {
+            for key in [8] {
+                out = delta<dict<i64, i64>>(updated: [key: 1])
+                out = delta<dict<i64, i64>>(removed: [key])
+            }
+        }
+    }
+}
+
+fn loop_set_churn(step: i64) -> set<i64> {
+    inject out
+    when {
+        if step == 1 { return [5] }
+        if step == 2 {
+            for member in [8] {
+                out = delta<set<i64>>(added: [member])
+                out = delta<set<i64>>(removed: [member])
+            }
+        }
+    }
+}
+
+fn observe_loop_churn(step: i64) -> bool => dictionary_wake(loop_churn(step))
+fn observe_loop_set_churn(step: i64) -> bool => set_wake(loop_set_churn(step))
+
+# TIME-7: the removal first and the addition first are one silent pair.
+fn reverse_churn(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 1 { return [5: 1] }
+        if step == 2 {
+            out = delta<dict<i64, i64>>(removed: [8])
+            out = delta<dict<i64, i64>>(updated: [8: 1])
+            out = delta<dict<i64, i64>>(removed: [8])
+        }
+    }
+}
+
+fn reverse_set_churn(step: i64) -> set<i64> {
+    inject out
+    when {
+        if step == 1 { return [5] }
+        if step == 2 {
+            out = delta<set<i64>>(removed: [8])
+            out = delta<set<i64>>(added: [8])
+            out = delta<set<i64>>(removed: [8])
+        }
+    }
+}
+
+fn observe_reverse_churn(step: i64) -> bool => dictionary_wake(reverse_churn(step))
+fn observe_reverse_set_churn(step: i64) -> bool => set_wake(reverse_set_churn(step))
+
+# TIME-7: the producer sees no modification and no delta after the pair.
+fn loop_observes_out(step: i64) -> set<i64> {
+    inject out
+    when {
+        if step == 1 { return [5] }
+        for member in [8] {
+            out = delta<set<i64>>(added: [member])
+            out = delta<set<i64>>(removed: [member])
+        }
+        let after: delta<set<i64>>? = delta_value(out)
+        if modified(out) || after != null {
+            out = delta<set<i64>>(added: [99])
+        }
+    }
+}
+
+fn two_handler_observes_out(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 1 { return [5: 1] }
+        if step == 2 { out = delta<dict<i64, i64>>(updated: [8: 1]) }
+    }
+    when {
+        if step == 2 {
+            out = delta<dict<i64, i64>>(removed: [8])
+            let after: delta<dict<i64, i64>>? = delta_value(out)
+            if modified(out) || after != null {
+                out = delta<dict<i64, i64>>(updated: [99: 1])
+            }
+        }
+    }
+}
+
+test unchanged_evaluations_do_not_tick {
+    assert eval two_handler_churn(step: [1, 2]) == [[5: 1], _]
+    assert eval two_handler_set_churn(step: [1, 2]) == [[5], _]
+    assert eval loop_churn(step: [1, 2]) == [[5: 1], _]
+    assert eval loop_set_churn(step: [1, 2]) == [[5], _]
+    assert eval reverse_churn(step: [1, 2]) == [[5: 1], _]
+    assert eval reverse_set_churn(step: [1, 2]) == [[5], _]
+    assert eval observe_two_handler_churn(step: [1, 2]) == [true, _]
+    assert eval observe_two_handler_set_churn(step: [1, 2]) == [true, _]
+    assert eval observe_loop_churn(step: [1, 2]) == [true, _]
+    assert eval observe_loop_set_churn(step: [1, 2]) == [true, _]
+    assert eval observe_reverse_churn(step: [1, 2]) == [true, _]
+    assert eval observe_reverse_set_churn(step: [1, 2]) == [true, _]
+    assert eval loop_observes_out(step: [1, 2]) == [[5], _]
+    assert eval two_handler_observes_out(step: [1, 2]) == [[5: 1], _]
+}
