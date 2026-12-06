@@ -795,6 +795,47 @@ test t { eval hook(depth: 1) }
     );
 }
 
+/// TIME-8: a helper outside the cycle that formats its key is the run's on
+/// the cycle's route, though the formatting makes an instance for each key:
+/// the instance records no fixed proof of a key its route leaves to the
+/// run. A fixed route through the same helper still rejects in source at
+/// the call that fixes the key (GEN-7, CAP-6). #877.
+#[test]
+fn a_formatted_helper_outside_the_cycle_is_checked_per_route() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+const fn save(store: GlobalState, const key: str) -> str {
+    put(store, key, 7)
+    return format(key)
+}
+const fn swap(store: GlobalState, depth: i64, const key: str, const next: str) -> str {
+    if depth == 0 { return save(store, key) }
+    return swap(store, depth - 1, next, key)
+}
+fn hook(const depth: i64) {
+    inject global_state
+    when {}
+    stop { let text = swap(global_state, depth, "run.output", "user.next") }
+}
+fn direct() {
+    inject global_state
+    when {}
+    stop { let text = save(global_state, "run.output") }
+}
+test ok { eval hook(depth: 1) }
+test at_op { assert raises("store.reserved_key") { eval hook(depth: 2) } }
+test fixed { eval direct() }
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:18:23 injectable/store.reserved_key TIME-8"],
+        "{}",
+        checked.report
+    );
+}
+
 /// TIME-8: "Where a function calls itself, directly or through other
 /// functions, and the key can differ between the calls on the way round",
 /// the key is the run's. A candidate that calls its own operator closes

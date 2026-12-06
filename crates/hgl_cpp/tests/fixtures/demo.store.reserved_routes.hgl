@@ -253,3 +253,26 @@ test entry_literal_alias_expression_rejects_in_source {
     }
     eval entry_node()
 }
+
+# TIME-8: a helper outside the cycle that formats its key is the run's on
+# the cycle's route: the keys the cycle exchanges decide the check, at the
+# operation (#877).
+const fn formatted_save(store: GlobalState, const key: str) -> str {
+    put(store, key, 7)
+    return format(key)
+}
+const fn formatted_swap(store: GlobalState, depth: i64, const key: str, const next: str) -> str {
+    if depth == 0 { return formatted_save(store, key) }
+    return formatted_swap(store, depth - 1, next, key)
+}
+fn formatted_swap_hook(const depth: i64) {
+    inject global_state
+    when {}
+    stop { let text = formatted_swap(global_state, depth, "run.output", "user.next") }
+}
+test a_formatted_helper_cycle_key_that_stays_safe_runs {
+    eval formatted_swap_hook(depth: 1)
+}
+test a_formatted_helper_cycle_key_that_is_reserved_raises_at_the_operation {
+    assert raises("store.reserved_key") { eval formatted_swap_hook(depth: 2) }
+}
