@@ -16,7 +16,7 @@ fn size_at(sizes: atomic<Sizes>) -> i64 {
     when { return sizes.levels[1] }
 }
 
-test list_fields_cross_the_whole_value_boundary {
+test an_atomic_struct_holds_its_list_fields_whole {
     assert eval position(book: [Book(levels: [4, 5])]) == [5]
     assert eval size_at(sizes: [Sizes(levels: [7, 8, 9])]) == [8]
 }

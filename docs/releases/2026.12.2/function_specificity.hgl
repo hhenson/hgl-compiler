@@ -2,17 +2,17 @@ module notes.function_specificity
 
 fn plus_one(value: i64) -> i64 => value + 1
 
-operator m12<T, R>(f: fn(T) -> R, a: T) -> R
+operator transform<T, R>(callback: fn(T) -> R, value: T) -> R
 
-impl fn m12<R>(f: fn(i64) -> R, a: i64) -> R => f(a + 100)
+impl fn transform<R>(callback: fn(i64) -> R, value: i64) -> R => callback(value + 100)
 
-impl fn m12<T, R>(f: fn(T) -> R, a: T) -> R => f(a)
+impl fn transform<T, R>(callback: fn(T) -> R, value: T) -> R => callback(value)
 
-fn named(a: i64) -> i64 => m12(plus_one, a)
+fn named_callback_result(value: i64) -> i64 => transform(plus_one, value)
 
-fn anonymous(a: i64) -> i64 => m12(fn(x) -> i64 => x + 1, a)
+fn anonymous_callback_result(value: i64) -> i64 => transform(fn(x) -> i64 => x + 1, value)
 
 test a_concrete_callback_type_outranks_a_generic_one {
-    assert eval named(a: [1]) == [102]
-    assert eval anonymous(a: [3]) == [104]
+    assert eval named_callback_result(value: [1]) == [102]
+    assert eval anonymous_callback_result(value: [3]) == [104]
 }
