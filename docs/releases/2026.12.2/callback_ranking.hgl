@@ -1,0 +1,13 @@
+module notes.callback_ranking
+
+operator en<R, F>(f: fn(F) -> i64, x: R?) -> i64
+
+impl fn en<R>(f: fn(R) -> i64, x: R?) -> i64 => 3
+
+impl fn en<R>(f: fn(R?) -> i64, x: R?) -> i64 => f(x) + 100
+
+fn plain(x: i64) -> i64 => en(fn(v) => 3, x)
+
+test the_callback_that_does_not_widen_wins {
+    assert eval plain(x: [4]) == [3]
+}

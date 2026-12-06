@@ -1,0 +1,28 @@
+module notes.keyed_cancellation
+
+fn dictionary_churn(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 1 { return [5: 1] }
+        if step == 2 { out = delta<dict<i64, i64>>(updated: [8: 1]) }
+    }
+    when {
+        if step == 2 { out = delta<dict<i64, i64>>(removed: [8]) }
+    }
+}
+
+fn set_churn(step: i64) -> set<i64> {
+    inject out
+    when {
+        if step == 1 { return [5] }
+        if step == 2 { out = delta<set<i64>>(added: [8]) }
+    }
+    when {
+        if step == 2 { out = delta<set<i64>>(removed: [8]) }
+    }
+}
+
+test cancelling_writes_across_handlers_stay_silent {
+    assert eval dictionary_churn(step: [1, 2]) == [[5: 1], _]
+    assert eval set_churn(step: [1, 2]) == [[5], _]
+}

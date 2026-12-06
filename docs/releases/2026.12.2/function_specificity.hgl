@@ -1,0 +1,18 @@
+module notes.function_specificity
+
+fn plus_one(value: i64) -> i64 => value + 1
+
+operator m12<T, R>(f: fn(T) -> R, a: T) -> R
+
+impl fn m12<R>(f: fn(i64) -> R, a: i64) -> R => f(a + 100)
+
+impl fn m12<T, R>(f: fn(T) -> R, a: T) -> R => f(a)
+
+fn named(a: i64) -> i64 => m12(plus_one, a)
+
+fn anonymous(a: i64) -> i64 => m12(fn(x) -> i64 => x + 1, a)
+
+test a_concrete_callback_type_outranks_a_generic_one {
+    assert eval named(a: [1]) == [102]
+    assert eval anonymous(a: [3]) == [104]
+}

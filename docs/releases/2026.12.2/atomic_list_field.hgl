@@ -1,0 +1,22 @@
+module notes.atomic_list_field
+
+struct Book {
+    levels: list<i64, 2>
+}
+
+fn position(book: atomic<Book>) -> i64 {
+    when { return book.levels[1] }
+}
+
+struct Sizes {
+    levels: list<i64>
+}
+
+fn size_at(sizes: atomic<Sizes>) -> i64 {
+    when { return sizes.levels[1] }
+}
+
+test list_fields_cross_the_whole_value_boundary {
+    assert eval position(book: [Book(levels: [4, 5])]) == [5]
+    assert eval size_at(sizes: [Sizes(levels: [7, 8, 9])]) == [8]
+}
