@@ -68,7 +68,7 @@ parser: done
 
 - `eval_expression`: `eval`, a configuration in braces where one is written, and a call of a name (`run_target`); no call after the word is `syntax.expected_token`
 
-analyser: partial
+analyser: done
 
 - An eval calls a module function or a helper of the named test where it stands, the temporal definition where there are both (`eval.target`: an operator, a struct)
 - The call's arguments are bound as any call's are, its generic arguments among them: a `const` parameter takes configuration and every other a trace
@@ -78,11 +78,9 @@ analyser: partial
 - A generic target's parameters are found from the cells, or from a trace an eval gave; a tuple that names one, `tuple<T, T>`, has its cells read as any tuple's once they are found
 - A trace is an argument of the eval's call and of no call inside it, which takes a value there (`type.mismatch`)
 - Its configuration, `eval{length: 4s} target(...)`, is read before the call, each entry a field of core's `RunConfig` (RUN-6)
-- A typed struct cell or a growing-list cell can supply generic arguments of
-  the target.
-- Left: A dictionary cell written as pairs can lose its context before the
-  eval infers the member type. A written generic argument supplies that
-  context (#838).
+- A typed struct cell, a growing-list cell or a dictionary cell written as pairs
+  can supply generic arguments of the target: the declared dictionary gives the
+  cell its shape, and its entries say what the member type is (#838).
 
 transpiler: partial
 

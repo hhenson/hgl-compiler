@@ -1358,8 +1358,31 @@ impl<'a> Typer<'a> {
                 cell: Box::new(Type::Unknown),
                 style: None,
             };
+            // TST-5: a trace's cells take the declared shape of their
+            // place even while a generic parameter in it is unknown: a
+            // dictionary written as pairs is no list of abbreviated
+            // tuples where its place is a `dict<K, V>`, and its entries
+            // then say what the parameter is (#838).
+            let declared;
             let read_as = match pattern {
                 Type::Endpoint(_) => pattern,
+                Type::Trace { cell, .. }
+                    if matches!(**cell, Type::Dict { .. }) && mentions(cell, &unfound) =>
+                {
+                    let unknown_argument = Argument::Type(Type::Unknown);
+                    let map: Vec<(Location, &Argument)> = generics
+                        .iter()
+                        .zip(&found)
+                        .map(|(generic, argument)| {
+                            (generic.at, argument.as_ref().unwrap_or(&unknown_argument))
+                        })
+                        .collect();
+                    declared = Type::Trace {
+                        cell: Box::new(substitute_within(cell, &map)),
+                        style: None,
+                    };
+                    &declared
+                }
                 Type::Trace { .. } => &trace,
                 _ => &unknown,
             };
