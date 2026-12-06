@@ -503,7 +503,7 @@ fn empty_and_invalid_test_paths_are_reported_before_building() {
             "--test-path",
             &empty,
             "--target",
-            "cpp",
+            "hgraph",
             "--keep",
             &kept,
         ],
@@ -522,7 +522,7 @@ fn empty_and_invalid_test_paths_are_reported_before_building() {
             "--test-path",
             invalid,
             "--target",
-            "cpp",
+            "hgraph",
             "--keep",
             &kept,
         ]);
@@ -682,12 +682,12 @@ fn dependent_call_packs_reject_invalid_arguments() {
     let declarations = write(
         &root,
         "demo.packdepends.hgl",
-        include_str!("../../hgl_cpp/tests/fixtures/demo.packdepends.hgl"),
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.packdepends.hgl"),
     );
     let cases = write(
         &root,
         "demo.packdepends_rejections.hgl",
-        include_str!("../../hgl_cpp/tests/fixtures/demo.packdepends_rejections.hgl"),
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.packdepends_rejections.hgl"),
     );
     let output = hgl(&["test", &declarations, &cases, "--rejections-only"]);
     let stdout = text(&output.stdout);
@@ -720,7 +720,7 @@ fn ranges_and_list_comprehensions_reject_invalid_forms() {
     let file = write(
         &root,
         "demo.range_rejections.hgl",
-        include_str!("../../hgl_cpp/tests/fixtures/demo.range_rejections.hgl"),
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.range_rejections.hgl"),
     );
     let output = hgl(&["test", &file, "--rejections-only"]);
     let stdout = text(&output.stdout);
@@ -751,7 +751,7 @@ fn forwarded_packs_reject_invalid_arguments() {
     let file = write(
         &root,
         "demo.forwarded_packs_rejections.hgl",
-        include_str!("../../hgl_cpp/tests/fixtures/demo.forwarded_packs_rejections.hgl"),
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.forwarded_packs_rejections.hgl"),
     );
     let output = hgl(&["test", &file, "--rejections-only"]);
     let stdout = text(&output.stdout);
@@ -775,7 +775,7 @@ fn reflected_pack_followups_reject_invalid_calls() {
     let file = write(
         &root,
         "demo.reflected_pack_followups.hgl",
-        include_str!("../../hgl_cpp/tests/fixtures/demo.reflected_pack_followups.hgl"),
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.reflected_pack_followups.hgl"),
     );
     let output = hgl(&["test", &file, "--rejections-only"]);
     let stdout = text(&output.stdout);
@@ -799,7 +799,7 @@ fn a_missing_reflected_pack_member_is_reported() {
     let file = write(
         &root,
         "demo.packdepends_missing_member.hgl",
-        include_str!("../../hgl_cpp/tests/fixtures/demo.packdepends_missing_member.hgl"),
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.packdepends_missing_member.hgl"),
     );
     let output = hgl(&["check", &file, "--json"]);
     let stdout = text(&output.stdout);
@@ -819,7 +819,7 @@ fn any_and_operator_law_rejections_are_checked() {
     let file = write(
         &root,
         "demo.any_laws.hgl",
-        include_str!("../../hgl_cpp/tests/fixtures/demo.any_laws.hgl"),
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.any_laws.hgl"),
     );
     let output = hgl(&["test", &file, "--rejections-only"]);
     let stdout = text(&output.stdout);

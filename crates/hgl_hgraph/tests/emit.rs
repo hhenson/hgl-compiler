@@ -1,0 +1,5058 @@
+//! The hgraph target against small programs: the C++ it writes, what it
+//! reports for a form it does not write yet, and which tests can then
+//! still be run.
+//!
+//! The C++ written for a program is compared with the files under
+//! `tests/goldens/`, one directory for each program, holding each file
+//! the target writes at the path it writes it to. To write them again
+//! after a change to what the target writes, run
+//!
+//! ```text
+//! HGL_UPDATE_GOLDENS=1 cargo test -p hgl_hgraph --test emit
+//! ```
+//!
+//! and read the difference before it is committed. Building and running
+//! the C++ is the build driver's, and is tested with `hgl_cli`.
+
+use std::fmt::Write;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use hgl_analyser::{ParsedFile, analyse};
+use hgl_diagnostics::{Diagnostics, render};
+use hgl_hgraph::{Output, transpile_for};
+use hgl_lexer::{lex, literal};
+use hgl_parser::{Entry, Limits, parse};
+use hgl_source::SourceMap;
+
+/// What the target makes of a program.
+struct Emitted {
+    /// The program's files, to say where a place is.
+    sources: SourceMap,
+    /// The files written, and the program's tests.
+    output: Output,
+    /// What the target reported, each as `file:line:column message`.
+    reported: Vec<String>,
+}
+
+impl Emitted {
+    /// A place as `file:line:column`.
+    fn place(&self, at: hgl_diagnostics::Location) -> String {
+        let source = self.sources.file(at.file);
+        format!("{}:{}", source.name(), source.line_col(at.span.start))
+    }
+
+    /// What blocks the test named `name`, as `file:line:column
+    /// message`, or `None` for one that can be run.
+    fn blocked(&self, name: &str) -> Option<String> {
+        let test = self
+            .output
+            .tests
+            .iter()
+            .find(|test| test.name == name)
+            .unwrap_or_else(|| panic!("no test `{name}` was written"));
+        test.blocked
+            .as_ref()
+            .map(|diagnostic| format!("{} {}", self.place(diagnostic.primary), diagnostic.message))
+    }
+}
+
+/// Lexes, parses and analyses `files`, given as `(name, text)`, with
+/// the core the compiler is built with, and writes the program as C++
+/// for a runtime library that defines the natives [`provides`] names.
+/// The program must be one the front end and the analyser accept.
+fn emit(files: &[(&str, &str)]) -> Emitted {
+    emit_with(files, &provides)
+}
+
+/// [`emit`], for a runtime library that defines the natives `provides`
+/// names.
+fn emit_with(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool) -> Emitted {
+    emit_named(files, provides, false)
+}
+
+/// [`emit_with`], where `named` gives the target the files' names, so that
+/// it sets the HGL file and line of each statement with `#line`.
+fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bool) -> Emitted {
+    let mut sources = SourceMap::new();
+    let mut diagnostics = Diagnostics::new();
+    let mut parsed = Vec::new();
+    for (name, text) in files.iter().chain(&hgl_analyser::CORE_FILES) {
+        let file = sources.add(*name, *text).unwrap();
+        let tokens = lex(&sources, file, &mut diagnostics);
+        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
+        let tree = parse(
+            &sources,
+            file,
+            &tokens,
+            Entry::SourceFile,
+            Limits::default(),
+            &mut diagnostics,
+        );
+        parsed.push(ParsedFile::new(file, tree.syntax()));
+    }
+    let program = analyse(&parsed, &mut diagnostics);
+    assert!(
+        !diagnostics.has_errors(),
+        "the program is accepted:\n{}",
+        render::to_string(&sources, &diagnostics)
+    );
+    let before = diagnostics.len();
+    let file_name = |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
+    let file_name: Option<hgl_hgraph::FileName> = named.then_some(&file_name);
+    let output = transpile_for(&program, provides, file_name, &mut diagnostics);
+    let reported = diagnostics.as_slice()[before..]
+        .iter()
+        .map(|diagnostic| {
+            let source = sources.file(diagnostic.primary.file);
+            format!(
+                "{}:{} {}",
+                source.name(),
+                source.line_col(diagnostic.primary.span.start),
+                diagnostic.message
+            )
+        })
+        .collect();
+    Emitted {
+        sources,
+        output,
+        reported,
+    }
+}
+
+/// The natives of core these tests take the runtime library to define,
+/// by the names it gives them: the checked sum of two `i64` (NUM-2) and
+/// the equality of two `i64` within tolerances (NUM-4), which the
+/// library's first natives include.
+fn provides(name: &str) -> bool {
+    [
+        "add__i64_i64",
+        "eq__i64_i64_f64_f64",
+        // OPS-12: core's comparison defaults read an outcome through
+        // these (OPS-3, NUM-6).
+        "compare__T_T",
+        "fn_cmp_outcome_number",
+    ]
+    .contains(&name)
+}
+
+/// The directory of the goldens of the program `name`.
+fn goldens(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/goldens")
+        .join(name)
+}
+
+/// The files of `output` that are the program's own: core's module,
+/// which every program has, is left out, so that a golden does not
+/// change with core.
+fn own_files(output: &Output) -> Vec<&hgl_hgraph::File> {
+    output
+        .files
+        .iter()
+        .filter(|file| {
+            !matches!(
+                file.path.as_str(),
+                "modules/mod-core.h"
+                    | "modules/mod-core.cpp"
+                    | "modules/test-mod-core.cpp"
+                    | "modules/type-core.h"
+            )
+        })
+        .collect()
+}
+
+/// Compares every file `output` holds but core's with the goldens of
+/// `name`, file by file, and that no golden is left that the target no
+/// longer writes; or, with `HGL_UPDATE_GOLDENS` set, writes them.
+fn assert_goldens(name: &str, output: &Output) {
+    let directory = goldens(name);
+    let files = own_files(output);
+    if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {
+        fs::remove_dir_all(&directory).ok();
+        for file in &files {
+            let path = directory.join(&file.path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, &file.text).unwrap();
+        }
+        return;
+    }
+    let mut kept = Vec::new();
+    for entry in walk(&directory) {
+        let relative = entry
+            .strip_prefix(&directory)
+            .unwrap()
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        kept.push(relative);
+    }
+    kept.sort();
+    let mut written: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+    written.sort();
+    assert_eq!(
+        written, kept,
+        "the files written are the goldens' (HGL_UPDATE_GOLDENS=1 writes them again)"
+    );
+    for file in &files {
+        // Git may check text out with CRLF line ends on Windows.
+        let golden = fs::read_to_string(directory.join(&file.path))
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert_eq!(
+            file.text, golden,
+            "{} differs from its golden (HGL_UPDATE_GOLDENS=1 writes it again)",
+            file.path
+        );
+    }
+}
+
+/// Every file under `directory`, its subdirectories included.
+fn walk(directory: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir(directory) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// The smallest program written whole: a `const fn` over `i64` whose
+/// `+` is the runtime library's checked native (NUM-2), and tests that
+/// assert on what it gives (TST-4). Each statement of a test tells the
+/// library its line, which names the statement a failure is in.
+#[test]
+fn a_value_function_and_its_tests_are_written() {
+    let emitted = emit(&[("demo.calc.hgl", include_str!("fixtures/demo.calc.hgl"))]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.calc", &emitted.output);
+    assert_eq!(emitted.blocked("sums"), None);
+    assert_eq!(emitted.blocked("overflows"), None);
+    // One executable for the module, linked from its unit.
+    let output = &emitted.output;
+    assert_eq!(output.executables.len(), 1);
+    let executable = &output.executables[0];
+    assert_eq!(executable.source, "tests/test-demo-calc.cpp");
+    let units: Vec<&str> = executable
+        .units
+        .iter()
+        .map(|&unit| output.units[unit].source.as_str())
+        .collect();
+    assert_eq!(units, ["modules/mod-demo-calc.cpp"]);
+    // A failure at a line of the unit is traced to the statement of the
+    // test that line is in.
+    let unit = &output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-calc.cpp")
+        .unwrap()
+        .text;
+    let sums = output
+        .tests
+        .iter()
+        .find(|test| test.name == "sums")
+        .unwrap();
+    let marked: Vec<usize> = unit
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.contains("::hglrt::testing::statement()"))
+        .map(|(number, _)| number + 1)
+        .collect();
+    let lines: Vec<String> = marked
+        .iter()
+        .map(|&line| {
+            sums.statement_at(line)
+                .map_or("-".to_string(), |at| emitted.place(at))
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "demo.calc.hgl:12:5",
+            "demo.calc.hgl:13:9",
+            "demo.calc.hgl:14:5",
+            // The next test's statement is past the last of `sums`.
+            "demo.calc.hgl:14:5",
+        ]
+    );
+}
+
+/// A form the target does not write yet is reported where it is
+/// written. A test that reaches a missing native is blocked (NATIVE-7),
+/// and independent tests keep their own outcome (TST-14).
+#[test]
+fn a_form_not_written_yet_blocks_what_reaches_it() {
+    let emitted = emit(&[(
+        "demo.partial.hgl",
+        concat!(
+            "module demo.partial\n",
+            "\n",
+            "const fn total(a: i64, b: i64) -> i64 => a + b\n",
+            "const fn halved(a: i64) -> f64 => a / 2\n",
+            "const fn kept(a: i64) -> i64 {\n",
+            "    let half = halved(a)\n",
+            "    return a\n",
+            "}\n",
+            "\n",
+            "test written {\n",
+            "    assert total(1, 2) == 3\n",
+            "}\n",
+            "\n",
+            "test reaches_a_division {\n",
+            "    assert kept(1) == 1\n",
+            "}\n",
+        ),
+    )]);
+    // NUM-1: `/` of two `i64` is core's candidate `div_`, which the
+    // library these tests take does not define.
+    let division =
+        "demo.partial.hgl:4:35 the hgraph target does not write the candidate `div_(i64, i64)` yet";
+    assert_eq!(emitted.reported, [division]);
+    assert_eq!(emitted.blocked("written"), None);
+    assert_eq!(
+        emitted.blocked("reaches_a_division").as_deref(),
+        Some(division)
+    );
+    // The function that reaches the one not written is left out of the
+    // unit with it, and the test that reaches them is left out of the
+    // executable.
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-partial.cpp")
+        .unwrap()
+        .text;
+    assert!(unit.contains("::hgraph::Int total("), "{unit}");
+    assert!(!unit.contains("kept"), "{unit}");
+    assert!(!unit.contains("halved"), "{unit}");
+    assert!(!unit.contains("reaches_a_division"), "{unit}");
+}
+
+/// FN-1: "a `const` parameter takes what is fixed when the graph is
+/// built. In composition that is any ordinary value." A value hgraph has
+/// no scalar of its own type for, a tuple, a set, a dictionary, a struct,
+/// is held as `::hglrt::configured<T>`, given so where the node is wired
+/// and read as `held` in a hook; one it has, a scalar, an enum, a list or
+/// a nullable of a value the library names, as it is. A nullable one is tested against
+/// null, and read narrowed, as the optional its `hgraph::Scalar` holds
+/// (ERR-12). Everything is written, and each test can be run.
+#[test]
+fn configurations_are_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.configurations.hgl",
+            include_str!("fixtures/demo.configurations.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.configurations", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-configurations.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        "::hgraph::Scalar<\"by\", ::hglrt::configured<::std::tuple<::hgraph::Int, ::hgraph::Int>>> by",
+        "::hgraph::Scalar<\"members\", ::hglrt::configured<::hglrt::set<::hgraph::Int>>> members",
+        "::hgraph::Scalar<\"by\", ::std::optional<::hgraph::Int>> by",
+        "(!by.value().has_value())",
+        "(*by.value())",
+        "::std::get<0>(by.value().held)",
+        // A struct that holds a list is a nominal bundle (TYPE-9): a
+        // nullable and a list of one are held as they are.
+        "::hgraph::Scalar<\"h\", ::std::optional<::hgl::demo::configurations::m_::Holder>> h",
+        "::hgraph::Scalar<\"hs\", ::hglrt::list<::hgl::demo::configurations::m_::Holder>> hs",
+        "::hgraph::Scalar<\"t\", ::hglrt::configured<::std::optional<::hgl::demo::configurations::m_::Tagged>>> t",
+        "::hgraph::Scalar<\"tagged\", ::hglrt::configured<::hglrt::list<::hgl::demo::configurations::m_::Tagged>>> tagged",
+        "::hgraph::Scalar<\"ts\", ::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Int>>> ts",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+}
+
+/// Temporal code over the scalars, as the target writes it: a graph and
+/// its lifted calls (FN-6), a constant connection (FN-3), nodes with
+/// state, handlers tested in order and capabilities (TIME-3, TIME-6,
+/// CAP-2, CAP-3), a source (SOURCE-1), and the evals of them, dense and
+/// timed, compared, one of them given a configuration (TST-4 to TST-8, RUN-6,
+/// CRUN-2). Everything is written, and each test
+/// can be run, against the runtime library `hgl` carries.
+#[test]
+fn temporal_code_is_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.temporal.hgl",
+            include_str!("fixtures/demo.temporal.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.temporal", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    // CEVAL-1: core's `replay` and `record` are written in core's unit,
+    // an instance for each type an eval replays and records; the test's
+    // executable links it.
+    let core = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-core.cpp")
+        .unwrap()
+        .text;
+    for instance in [
+        "::hgraph::wire<::hgl::core::m_::n_::i_::replay::of_i64::impl_>",
+        "::hgraph::wire<::hgl::core::m_::n_::i_::record::of_i64::impl_>",
+        "::hgraph::wire<::hgl::core::m_::n_::i_::record::of_datetime::impl_>",
+    ] {
+        assert!(core.contains(instance), "{instance} in\n{core}");
+    }
+    // `replay<f64>` takes an opaque list of timestamp/value tuples; its
+    // value's zero sign is hidden from hgraph's comparison (NUM-2).
+    assert!(
+        core.contains("add_unique_node(typeid(::hgl::core::m_::n_::i_::replay::of_f64::impl_)")
+    );
+    assert!(!core.contains("::hgraph::wire<::hgl::core::m_::n_::i_::replay::of_f64::impl_>"));
+    // A temporal function's struct is `impl_`, in a namespace of the
+    // function's name: one named as a member of it, `name` or `compose`,
+    // is no member of the same name as its class.
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-temporal.cpp")
+        .unwrap()
+        .text;
+    for function in ["name", "compose"] {
+        assert!(
+            unit.contains(&format!("namespace n_::{function}\n{{\n// {function}(")),
+            "{function} in\n{unit}"
+        );
+        assert!(!unit.contains(&format!("struct {function}\n")), "{unit}");
+    }
+    let executable = &emitted.output.executables[0];
+    let units: Vec<&str> = executable
+        .units
+        .iter()
+        .map(|&unit| emitted.output.units[unit].source.as_str())
+        .collect();
+    assert!(units.contains(&"modules/mod-core.cpp"), "{units:?}");
+}
+
+/// Control flow over connections in a graph (`demo.control`): each
+/// branch of an `if` or a `switch` over a connection is a child graph,
+/// which hgraph's `compiled::switch_` runs while it is selected (CTRL-2,
+/// CTRL-13 to CTRL-15), taking the connections it reads of the graph
+/// around it whole (CTRL-7) and its ordinary values as configuration.
+#[test]
+fn control_flow_is_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.control.hgl",
+            include_str!("fixtures/demo.control.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.control", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-control.cpp")
+        .unwrap()
+        .text;
+    // CTRL-3: the branch of no `else` never ticks; CTRL-6: a `switch`
+    // with no `default` fails for a value no case has.
+    assert!(unit.contains("return ::hglrt::never<::hgraph::TS<::hgraph::Int>>(wiring_);"));
+    assert!(
+        unit.contains(
+            "::hglrt::unmatched<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>(wiring_, key_)"
+        )
+    );
+    // CTRL-3: "An outputless if has no synthetic result".
+    assert!(unit.contains("::hgraph::compiled::switch_sink_("));
+    // An ordinary value a branch reads is its configuration.
+    assert!(unit.contains("::hgraph::Scalar<\"factor\", ::hgraph::Int> factor"));
+}
+
+/// What the control family does not write yet is reported where it is
+/// written: a `return` under a branch selected at runtime in a loop
+/// unrolled while the graph is built, and branches that assign two
+/// `var`s.
+#[test]
+fn control_flow_not_written_yet_is_reported() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn first_open(open: bool, value: i64, const passes: list<i64>) -> i64 {\n",
+                "    for pass in passes {\n",
+                "        if open { return value }\n",
+                "    }\n",
+                "    return value\n",
+                "}\n",
+                "\n",
+                "fn both(open: bool, a: i64, b: i64) -> i64 {\n",
+                "    var x = a\n",
+                "    var y = b\n",
+                "    if open {\n",
+                "        x = b\n",
+                "        y = a\n",
+                "    }\n",
+                "    return x + y\n",
+                "}\n",
+                "\n",
+                "test a_loop { assert eval first_open(open: [true], value: [1], passes: [1]) == [1] }\n",
+                "\n",
+                "test two_vars { assert eval both(open: [true], a: [1], b: [2]) == [3] }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(
+        emitted.blocked("a_loop").as_deref(),
+        Some(
+            "m.hgl:5:9 the hgraph target does not write a `return` under a branch selected at runtime in a loop unrolled while the graph is built yet"
+        )
+    );
+    assert_eq!(
+        emitted.blocked("two_vars").as_deref(),
+        Some(
+            "m.hgl:13:5 the hgraph target does not write an `if` or a `switch` over a connection whose branches assign more than one `var` yet"
+        )
+    );
+}
+
+/// ERR-5, CTRL-2, FN-9: an ordinary fallible read is evaluated when its
+/// temporal child is selected. A failure escapes that phase, and a child
+/// that is never selected does not evaluate it (#896).
+#[test]
+fn a_fallible_read_in_a_selected_temporal_child_is_written() {
+    let emitted = emit_with(
+        &[(
+            "audit.raise_temporal_branch.hgl",
+            include_str!("fixtures/audit.raise_temporal_branch.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("audit.raise_temporal_branch", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+}
+
+/// FN-9: a child of a `switch` "is built then, and its calls are
+/// evaluated then". A branch with an ordinary value that may fail is
+/// composed when selected; one that is only a connection's work, a lifted
+/// call, is composed ahead of the run as before.
+#[test]
+fn a_value_that_may_fail_in_a_branch_is_deferred() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn scaled(open: bool, value: i64, const factor: i64) -> i64 {\n",
+                "    if open {\n",
+                "        let n = factor * 4611686018427387904\n",
+                "        return value + n\n",
+                "    }\n",
+                "    return value\n",
+                "}\n",
+                "\n",
+                "fn lifted(open: bool, value: i64, const factor: i64) -> i64 {\n",
+                "    if open { return value * factor }\n",
+                "    return value\n",
+                "}\n",
+                "\n",
+                "test scaled_once { assert eval scaled(open: [false], value: [1], factor: 2) == [1] }\n",
+                "\n",
+                "test lifted_once { assert eval lifted(open: [true], value: [1], factor: 2) == [2] }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("scaled_once"), None);
+    assert_eq!(emitted.blocked("lifted_once"), None);
+}
+
+/// FN-9: a graph a branch calls is composed with the selected branch, so
+/// an ordinary value that may fail there defers the branch through any
+/// depth of graphs. One in a node's body runs only when the node is
+/// evaluated and leaves the branch precompiled.
+#[test]
+fn a_value_that_may_fail_in_a_graph_a_branch_calls_is_deferred() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn divided(value: i64, const d: i64) -> i64 {\n",
+                "    let q = 1 // d\n",
+                "    return value + q\n",
+                "}\n",
+                "\n",
+                "fn relayed(value: i64, const d: i64) -> i64 {\n",
+                "    return divided(value, d: d)\n",
+                "}\n",
+                "\n",
+                "fn guarded(open: bool, value: i64) -> i64 {\n",
+                "    if open { return relayed(value, d: 0) }\n",
+                "    return value\n",
+                "}\n",
+                "\n",
+                "fn counted(value: i64, const d: i64) -> i64 {\n",
+                "    when { return value + 1 // d }\n",
+                "}\n",
+                "\n",
+                "fn evaluated(open: bool, value: i64) -> i64 {\n",
+                "    if open { return counted(value, d: 0) }\n",
+                "    return value\n",
+                "}\n",
+                "\n",
+                "test guarded_once { assert eval guarded(open: [false], value: [1]) == [1] }\n",
+                "\n",
+                "test evaluated_once { assert eval evaluated(open: [false], value: [1]) == [1] }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("guarded_once"), None);
+    assert_eq!(emitted.blocked("evaluated_once"), None);
+}
+
+/// FN-9, UNIT-7: a parameter a call in a branch leaves out is given its
+/// default as the call is composed. A default that may fail, of a node's
+/// `const` parameter or of a lifted call's, defers the branch to selection;
+/// a literal one leaves it precompiled.
+#[test]
+fn a_default_that_may_fail_in_a_branch_is_deferred() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "const fn inverse(n: i64) -> i64 => 1 // n\n",
+                "\n",
+                "const fn plus(value: i64, by: i64 = inverse(0)) -> i64 => value + by\n",
+                "\n",
+                "fn shifted(value: i64, const by: i64 = inverse(0)) -> i64 {\n",
+                "    when { return value + by }\n",
+                "}\n",
+                "\n",
+                "fn kept(value: i64, const by: i64 = 2) -> i64 {\n",
+                "    when { return value + by }\n",
+                "}\n",
+                "\n",
+                "fn noded(open: bool, value: i64) -> i64 {\n",
+                "    if open { return shifted(value) }\n",
+                "    return value\n",
+                "}\n",
+                "\n",
+                "fn lifted(open: bool, value: i64) -> i64 {\n",
+                "    if open { return plus(value) }\n",
+                "    return value\n",
+                "}\n",
+                "\n",
+                "fn literal(open: bool, value: i64) -> i64 {\n",
+                "    if open { return kept(value) }\n",
+                "    return value\n",
+                "}\n",
+                "\n",
+                "test noded_once { assert eval noded(open: [false], value: [1]) == [1] }\n",
+                "\n",
+                "test lifted_once { assert eval lifted(open: [false], value: [1]) == [1] }\n",
+                "\n",
+                "test literal_once { assert eval literal(open: [false], value: [1]) == [1] }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("noded_once"), None);
+    assert_eq!(emitted.blocked("lifted_once"), None);
+    assert_eq!(emitted.blocked("literal_once"), None);
+}
+
+/// FN-9: store reads that determine the branch wiring still need
+/// activation-time composition. A selected child's startup hook cannot
+/// supply the configuration of an already compiled graph.
+#[test]
+fn a_store_read_that_drives_branch_wiring_is_reported() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn stored(open: bool, value: i64) -> i64 {\n",
+                "    inject global_state\n",
+                "    if open {\n",
+                "        let scale: i64 = get(global_state, \"scale\")\n",
+                "        return value * scale\n",
+                "    }\n",
+                "    return value\n",
+                "}\n",
+                "\n",
+                "fn stored_with_alias(open: bool, value: i64) -> i64 {\n",
+                "    inject global_state\n",
+                "    let alias = global_state\n",
+                "    if open {\n",
+                "        let scale: i64 = get(global_state, \"scale\")\n",
+                "        put(alias, \"last\", scale)\n",
+                "        return value * scale\n",
+                "    }\n",
+                "    return value\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    let reason = "the hgraph target does not write a selected child's store when its reads determine wiring or its startup cannot be ordered yet";
+    for line in [5, 15] {
+        assert!(
+            emitted
+                .reported
+                .contains(&format!("m.hgl:{line}:5 {reason}")),
+            "{:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// The activity of a node's inputs (TIME-9, END-5) and the temporal form
+/// of an enum (TYPE-7, TYPE-16): `activate` and `passivate` in a handler,
+/// `is_active` in a handler's condition and in its body, of two bindings
+/// of one output, an enum published, read, replayed and wired as a
+/// constant. Everything is written, and each test can be run.
+#[test]
+fn activity_and_enums_are_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.activity.hgl",
+            include_str!("fixtures/demo.activity.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.activity", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-activity.cpp")
+        .unwrap()
+        .text;
+    // END-5: "Activity belongs to each input binding": the input's own
+    // hgraph view is changed and read.
+    for written in [
+        "::hglrt::fn_activate(data);",
+        "::hglrt::fn_passivate(data);",
+        "if (::hglrt::fn_modified(data) && ::hglrt::fn_is_active(data))",
+        "(::hglrt::fn_is_active(driving) && (!::hglrt::fn_is_active(sampled)))",
+        "::hgraph::In<\"mode\", ::hgraph::TS<::hgl::demo::activity::m_::Mode>> mode",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+    // The library names an enum through what the compiler writes beside
+    // it, in its module's types header, and registers it with hgraph so
+    // (`values.h`).
+    let header = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-demo-activity.h")
+        .unwrap()
+        .text;
+    assert!(
+        header.contains(
+            "return {\"demo.activity::Mode\", {{Mode::listen, \"listen\"}, {Mode::ignore, \"ignore\"}}};"
+        ),
+        "{header}"
+    );
+}
+
+/// TIME-5: an activity query remains metadata in stop. Activity
+/// mutations are source rejections, covered by endpoint_hooks.
+#[test]
+fn an_activity_query_in_stop_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "fn asking(value: i64) -> i64 {\n",
+                "    when { return value }\n",
+                "    stop { let active = is_active(value) }\n",
+                "}\n",
+                "test a_read {\n",
+                "    assert eval asking(value: [1]) == [1]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("a_read"), None);
+}
+
+/// The windows' family (TYPE-11; core's END-9): a window of a tick count
+/// is hgraph's `TSW` and one of a duration its `TSWDuration`; a window's
+/// value, its delta and `removed_value` are read through the runtime
+/// library's `windows.h`, each in the form its place takes (ERR-14); a
+/// lifted helper is given a window only where it is all valid (FN-12);
+/// and a trace of a window is one of its V, which core's `replay` and
+/// `record` of the window publish and record (TST-16).
+#[test]
+fn windows_are_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.windows.hgl",
+            include_str!("fixtures/demo.windows.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.windows", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-windows.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        "::hgraph::Out<::hgraph::TSW<::hgraph::Int, 3, 2>> out_",
+        "::hgraph::Out<::hgraph::TSWDuration<::hgraph::Int, 3, 1>> out_",
+        "arrival_.hold(::hglrt::checked_value(reading));",
+        "::hglrt::window_value_checked(readings)",
+        "::hglrt::fn_removed_value_checked(readings)",
+        "::hglrt::fn_delta_value_checked(readings)",
+        "::hglrt::fn_all_valid(readings)",
+        // FN-12: a lifted helper is given the window's `list<V>`, and is
+        // not called where the window is valid and not all valid.
+        "::hgraph::In<\"readings\", ::hgraph::TSW<::hgraph::Int, 3, 2>> readings",
+        "if (!::hglrt::fn_all_valid(readings))\n            {\n                return;\n            }\n            out_.set(::hgl::demo::windows::m_::total(::hglrt::window_value(readings)));",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+    // CEVAL-1, TST-16: core's `replay` of a window publishes each arrival,
+    // a V, and its `record` keeps a V for each tick that has a delta.
+    let core = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-core.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        "using yielded_type_ = ::hglrt::Yielded<::hgraph::Int>;\n    using body_type_ = ::hglrt::generator<yielded_type_>;\n\n    // The body (SOURCE-1), given its configuration by value.\n    static body_type_ body_([[maybe_unused]] ::hglrt::list<::std::tuple<::hgraph::DateTime, ::hgraph::Int>> items)",
+        "[&out_](::hgraph::Int value_) { ::hglrt::window_push(out_, value_); }",
+        "::hgraph::In<\"input\", ::hgraph::TSWDuration<::hgraph::Int, 3, 0>> input",
+    ] {
+        assert!(core.contains(written), "{written} in\n{core}");
+    }
+}
+
+/// FN-11, FN-12, TYPE-11: a window given to a lifted helper whose
+/// parameter has a default binds the default where the window is not
+/// valid, is given as the `list<V>` its read gives where it is all
+/// valid, and calls nothing where it is valid and not all valid.
+#[test]
+fn a_window_given_to_a_lifted_default_is_read_as_its_list() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "const fn total(values: list<i64> = [0]) -> i64 {\n",
+                "    var sum = 0\n",
+                "    for value in values {\n",
+                "        sum = sum + value\n",
+                "    }\n",
+                "    return sum\n",
+                "}\n",
+                "\n",
+                "fn kept(reading: i64) -> rolling_window<i64, 2> {\n",
+                "    when { return reading }\n",
+                "}\n",
+                "\n",
+                "fn totals(reading: i64) -> i64 {\n",
+                "    return total(kept(reading))\n",
+                "}\n",
+                "\n",
+                "test totalled {\n",
+                "    assert eval totals(reading: [1, 2, 3]) == [_, 3, 5]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("totalled"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        "::hgraph::In<\"values\", ::hgraph::TSW<::hgraph::Int, 2, 2>, ::hgraph::InputValidity::Unchecked> input_00_",
+        "if (::hglrt::fn_valid(input_00_) && !::hglrt::fn_all_valid(input_00_))",
+        "const ::hglrt::list<::hgraph::Int> values = ::hglrt::fn_valid(input_00_) ? ::hglrt::list<::hgraph::Int>{::hglrt::window_value(input_00_)} : ::hglrt::list<::hgraph::Int>{::hglrt::list<::hgraph::Int>{0}};",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+}
+
+/// TYPE-11, ERR-14: a direct index of a window's value read in a hook,
+/// `readings[0]`, indexes the ordinary `list<V>` the window read gives,
+/// no child of the endpoint (#899).
+#[test]
+fn a_direct_window_value_index_reads_the_held_list() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn oldest(readings: rolling_window<i64, 2>) -> i64 {\n",
+                "    when {\n",
+                "        if all_valid(readings) { return readings[0] }\n",
+                "    }\n",
+                "}\n",
+                "\n",
+                "test reads_the_oldest_held_value {\n",
+                "    assert eval oldest(readings: [3, 4, 5]) == [_, 3, 4]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("reads_the_oldest_held_value"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("out_.set(::hglrt::item(::hglrt::window_value(readings), 0));"),
+        "{unit}"
+    );
+    assert!(!unit.contains("::hglrt::child(readings"), "{unit}");
+}
+
+/// A window the target does not write yet is reported where its type is
+/// written, and blocks what reaches it: one of a nullable V, whose delta
+/// is the nullable's own (TYPE-11). Direct window invalidation is supported (END-4).
+#[test]
+fn a_window_not_written_yet_is_reported() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn kept(reading: f64) -> rolling_window<f64?, 3> {\n",
+                "    when { return reading }\n",
+                "}\n",
+                "\n",
+                "fn counted(readings: rolling_window<i64, 2>) -> i64 {\n",
+                "    when { return delta_value(readings) }\n",
+                "}\n",
+                "\n",
+                "test a_nullable_window {\n",
+                "    assert eval kept(reading: [1.0, 2.0]) == [1.0, 2.0]\n",
+                "}\n",
+                "\n",
+                "fn cleared(reading: i64) -> rolling_window<i64, 2> {\n",
+                "    inject out\n",
+                "    when { invalidate(out) }\n",
+                "}\n",
+                "\n",
+                "test a_window {\n",
+                "    assert eval counted(readings: [1, 2]) == [1, 2]\n",
+                "}\n",
+                "\n",
+                "test an_invalidated_window {\n",
+                "    assert eval cleared(reading: [1]) == []\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(
+        emitted.blocked("a_nullable_window").as_deref(),
+        Some("m.hgl:12:12 the hgraph target does not write the type `rolling_window<f64?, 3>` yet")
+    );
+    assert!(
+        emitted.reported.contains(
+            &"m.hgl:3:4 the hgraph target does not write a temporal value of `rolling_window<f64?, 3>` yet"
+                .to_string()
+        ),
+        "{:?}",
+        emitted.reported
+    );
+    assert_eq!(emitted.blocked("a_window"), None);
+    // END-4 of a window result.
+    assert_eq!(emitted.blocked("an_invalidated_window"), None);
+}
+
+/// What a node's `when` writes of its window result is held until its
+/// evaluation ends, and arrives once (END-5: "Further writes to the
+/// already modified endpoint in the same evaluation update its
+/// publication"; TYPE-11: "A window takes at most one value a cycle"): its
+/// handlers run inside `::hglrt::WindowArrival::run`, and each write holds
+/// its value. A write then `invalidate(out)` (END-4: "publish then
+/// invalidate leaves the endpoint invalid") discards the write.
+/// Metadata and delta observations use the held arrival (TIME-7).
+#[test]
+fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn twice(reading: i64) -> rolling_window<i64, 2> {\n",
+                "    inject out\n",
+                "    when {\n",
+                "        out = reading\n",
+                "        out = reading + 10\n",
+                "    }\n",
+                "}\n",
+                "\n",
+                "fn dropped(reading: i64) -> rolling_window<i64, 2> {\n",
+                "    inject out\n",
+                "    when {\n",
+                "        out = reading\n",
+                "        invalidate(out)\n",
+                "    }\n",
+                "}\n",
+                "\n",
+                "fn looked(reading: i64) -> rolling_window<i64, 2> {\n",
+                "    inject out\n",
+                "    when {\n",
+                "        out = reading\n",
+                "        let staged: result<i64, error> = delta_value(out)\n",
+                "        if valid(out) && modified(out) && last_modified(out) != null && is_ok(staged) {\n",
+                "            out = delta_value(out) + 1\n",
+                "        }\n",
+                "    }\n",
+                "}\n",
+                "\n",
+                "test written_twice {\n",
+                "    assert eval twice(reading: [1, 2]) == [11, 12]\n",
+                "}\n",
+                "\n",
+                "test written_then_invalidated {\n",
+                "    assert eval dropped(reading: [1]) == []\n",
+                "}\n",
+                "\n",
+                "test written_then_read {\n",
+                "    assert eval looked(reading: [1]) == [2]\n",
+                "}\n",
+                "\n",
+                "fn selected(reading: i64) -> rolling_window<i64, 2> {\n",
+                "    inject out\n",
+                "    when { out = reading }\n",
+                "    when valid(out, reading) { out = reading + 10 }\n",
+                "}\n",
+                "\n",
+                "fn followed(reading: i64) -> rolling_window<i64, 2> {\n",
+                "    inject out\n",
+                "    when { out = reading }\n",
+                "    when modified(out) { out = reading + 10 }\n",
+                "}\n",
+                "\n",
+                "test selected_by_its_validity {\n",
+                "    assert eval selected(reading: [1]) == [11]\n",
+                "}\n",
+                "\n",
+                "test selected_by_its_publication {\n",
+                "    assert eval followed(reading: [1]) == [11]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("written_twice"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        "::hglrt::WindowArrival<decltype(out_)> arrival_{out_};\n        arrival_.run([&] {\n",
+        "arrival_.hold(::hglrt::checked_value(reading));\n                arrival_.hold(::hglrt::add__i64_i64(::hglrt::checked_value(reading), 10));\n",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+    assert_eq!(emitted.blocked("written_then_invalidated"), None);
+    assert!(unit.contains("arrival_.invalidate();"), "{unit}");
+    assert_eq!(emitted.blocked("written_then_read"), None);
+    for native in [
+        "fn_valid",
+        "fn_modified",
+        "fn_last_modified",
+        "fn_delta_value",
+        "fn_delta_value_checked",
+    ] {
+        let read = format!("::hglrt::{native}(arrival_)");
+        assert!(unit.contains(&read), "{read} in\n{unit}");
+    }
+    assert!(!unit.contains("arrival_.observe()"), "{unit}");
+    // A handler's header that names the window result, whose guard is
+    // tested where the evaluation may hold a write of it.
+    assert_eq!(
+        emitted.blocked("selected_by_its_validity").as_deref(),
+        Some(
+            "m.hgl:45:5 the hgraph target does not write a handler that selects on a node's own window result yet"
+        )
+    );
+    assert_eq!(
+        emitted.blocked("selected_by_its_publication").as_deref(),
+        Some(
+            "m.hgl:51:5 the hgraph target does not write a handler that selects on a node's own window result yet"
+        )
+    );
+}
+
+/// FN-16, TIME-10: a `ref` parameter is hgraph's `REF` input and a `ref`
+/// result its `REF` output, which the wiring function gives as a
+/// connection of T; returning a whole `ref` parameter publishes what it
+/// designates; an input that is no `ref` parameter, designated, is given
+/// to the node again as a `REF` input it follows, and its state keeps
+/// which one the result follows. Everything is written, and each test can
+/// be run.
+#[test]
+fn references_are_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.references.hgl",
+            include_str!("fixtures/demo.references.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.references", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-references.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        // A `ref` parameter, passive where no handler subscribes to it,
+        // and required by no header that names no validity selector: one
+        // that holds no reference keeps no handler from running (FN-16,
+        // the owner's decision of 2026-11-21).
+        "::hgraph::In<\"low\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> low",
+        // A header that asks `valid(target)` requires it (TIME-3).
+        "::hgraph::In<\"take\", ::hgraph::TS<::hgraph::Bool>, ::hgraph::InputValidity::Unchecked> take, [[maybe_unused]] ::hgraph::In<\"target\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputActivity::Passive> target",
+        // FN-16: "Returning a whole `ref` parameter samples its current
+        // designation when the `return` executes".
+        "out_.set(::hglrt::designation(high));",
+        // "a `ref` result is a connection of T to whoever reads it".
+        "(wiring_, flag, low, high).as<::hgraph::TS<::hgraph::Int>>()",
+        // An input designated is given again, and followed.
+        "(wiring_, flag, low, high, low, high).as<::hgraph::TS<::hgraph::Int>>()",
+        "::hgraph::In<\"designated:low\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_",
+        "if (designates_ == 0 && designated_01_.modified())",
+        // FN-16: a position of a fixed list designated, `items[idx]`: each
+        // position given again, the index checked, and the one it names
+        // published.
+        "(wiring_, idx, items, ::hglrt::element_port(items, 0), ::hglrt::element_port(items, 1))",
+        "::hgraph::In<\"designated:items[1]\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_1_",
+        "= ::hglrt::designated_position(::hglrt::checked_value(idx), 2);",
+        "out_.set(::hglrt::designation_of(position_00_, designated_01_0_, designated_01_1_));",
+        // EXPR-7: a dictionary's entry selected in a graph, a node of its
+        // own whose result designates it, given as a connection of the
+        // entry; a value key a constant connection.
+        "::hgraph::In<\"dictionary\", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary",
+        "::hglrt::select_entry(dictionary, key, state_.modify(), out_);",
+        ".as<::hgraph::TS<::hgraph::Int>>())",
+        "::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{\"A\"})",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+}
+
+/// FN-16: a `ref` result designates a child of a `ref` parameter, a
+/// position of a tuple and of a growing list, as of an ordinary input:
+/// each is given to the node again, and none is reported.
+#[test]
+fn child_designations_are_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "struct Pair { left: i64\n right: i64 }\n",
+                "\n",
+                "fn route(idx: i64, ref items: list<i64, 3>) -> ref i64 {\n",
+                "    when modified(idx) { return items[idx] }\n",
+                "}\n",
+                "\n",
+                "fn ref_field(ref pair: Pair) -> ref i64 {\n",
+                "    when valid([]) { return pair.left }\n",
+                "}\n",
+                "\n",
+                "fn both(idx: i64, items: list<i64, 3>) -> ref list<i64, 3> {\n",
+                "    when modified(idx) { return items }\n",
+                "}\n",
+                "\n",
+                "fn mixed(idx: i64, items: list<i64, 3>) -> ref i64 {\n",
+                "    when modified(idx) { return items[idx] }\n",
+                "}\n",
+                "\n",
+                "fn tuple_position(data: tuple<i64, i64>) -> ref i64 {\n",
+                "    when valid([]) { return data[1] }\n",
+                "}\n",
+                "\n",
+                "fn growing(idx: i64, data: list<i64>) -> ref i64 {\n",
+                "    when modified(idx) { return data[idx] }\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        // A position of a `ref` list: each given again, as an input's is.
+        "::hgraph::In<\"designated:items[1]\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_1_",
+        // A field of a `ref` struct.
+        "::hgraph::In<\"designated:pair.0\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_00_f0_",
+        "::hglrt::field_port<0>(pair)",
+        // A position of a tuple, as a field is.
+        "::hgraph::In<\"designated:data.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_00_f1_",
+        "::hglrt::field_port<1>(data)",
+        // A position of a growing list, read when the `return` runs.
+        "::hgraph::In<\"designated:data[]\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_elem_",
+        "::hglrt::designate_element(designated_01_elem_, ::hglrt::checked_value(idx), state_.modify().designated_01_elem_, out_);",
+        "::hglrt::refresh_element_designation(designated_01_elem_, state_.modify().designated_01_elem_, out_);",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+}
+
+/// EXPR-7: a child of a fixed list selected by a live index,
+/// `values[index]`, is a node of its own (`element_port` of the index's
+/// port), which a reader follows as the index ticks (TIME-10). Where the
+/// list and the index may both fail, the list is wired first, held as a
+/// port (EXPR-2). A child of a growing list at a live index is the
+/// #1096 lane's, and stays reported.
+#[test]
+fn a_live_index_selects_a_fixed_lists_child() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn item(values: list<i64, 2>, index: i64) -> i64 => values[index]\n",
+                "\n",
+                "fn keep(values: list<i64, 2>) -> list<i64, 2> => values\n",
+                "\n",
+                "fn pick(index: i64) -> i64 => index\n",
+                "\n",
+                "fn held(values: list<i64, 2>, index: i64) -> i64 => keep(values)[pick(index)]\n",
+                "\n",
+                "fn grow(values: list<i64>, index: i64) -> i64 => values[index]\n",
+                "\n",
+                "test observed { assert eval item(values: [[4, 8], [5, 12]], index: [0, 1]) == [4, 12] }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:11:57 the hgraph target does not write a child of a connection at a connection yet"
+        ]
+    );
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        // The child wired as a node of its own at the live index.
+        "return ::hglrt::element_port(values, index);",
+        // The list wired first, held as a port, where either side may
+        // fail (EXPR-2).
+        "[&]() { const auto list_0",
+        "return ::hglrt::element_port(list_0",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+    // The test runs: the target writes the whole program's C++.
+    assert_eq!(emitted.blocked("observed"), None);
+}
+
+/// EXPR-15: "`point.x = price` rebinds `point` to a new connection". A
+/// field or a tuple position of a `var` connection, at any depth, is a new
+/// structural port that the `var` is given; the `let` taken before keeps
+/// the port it took (#944). A fixed list's element is not written yet.
+#[test]
+fn a_field_assignment_rebinds_the_var() {
+    let emitted = emit_with(
+        &[
+            (
+                "demo.rebind_place.hgl",
+                include_str!("fixtures/demo.rebind_place.hgl"),
+            ),
+            (
+                "m.hgl",
+                concat!(
+                    "module m\n",
+                    "\n",
+                    "fn changed(items: list<i64, 2>, second: i64) -> i64 {\n",
+                    "    var held = items\n",
+                    "    held[0] = second\n",
+                    "    return held[0]\n",
+                    "}\n",
+                ),
+            ),
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:5:5 the hgraph target does not write an assignment to this part of a connection yet"
+        ]
+    );
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-rebind_place.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        "const ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo::rebind_place::m_::Point>> alias = chosen;",
+        "chosen = ::hglrt::replaced_field<0>(chosen, second);",
+        // The innermost field is replaced first, in the port of its parent.
+        "moved = ::hglrt::replaced_field<0>(moved, ::hglrt::replaced_field<1>(::hglrt::field_port<0>(moved), height));",
+        "held = ::hglrt::replaced_field<1>(held, second);",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+    for test in [
+        "earlier_alias",
+        "nested_field",
+        "tuple_position",
+        "compound_and_constant",
+        "other_field_ticks",
+    ] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
+}
+
+/// FN-16, TIME-10: an ordinary struct input's field, nested field, or
+/// multiple fields designated by a `ref` result follow `hglrt::field_port`.
+#[test]
+fn struct_field_reference_designations_are_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Pair { left: i64\n right: i64 }\n",
+                "struct Outer { inner: Pair\n note: i64? }\n",
+                "fn pick(flag: bool, input: Pair) -> ref i64 {\n",
+                "    when valid(flag) {\n",
+                "        if flag { return input.left }\n",
+                "        return input.right\n",
+                "    }\n",
+                "}\n",
+                "fn deep(input: Outer) -> ref i64 {\n",
+                "    when valid([]) { return input.inner.right }\n",
+                "}\n",
+                "fn opt(input: Outer) -> ref i64? {\n",
+                "    when valid([]) { return input.note }\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        "::hgraph::In<\"designated:input.0\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_f0_",
+        "::hgraph::In<\"designated:input.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_f1_",
+        "::hglrt::field_port<0>(input), ::hglrt::field_port<1>(input)",
+        "::hgraph::In<\"designated:input.0.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_00_f0_1_",
+        "::hglrt::field_port<1>(::hglrt::field_port<0>(input))",
+        "::hgraph::In<\"designated:input.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>, ::hgraph::InputValidity::Unchecked> designated_00_f1_",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+}
+
+/// The run's store where a graph is built (FN-9) and where an application
+/// sets it (UNIT-14), and the applications themselves: each a function in
+/// its module's unit and an entry unit of its own, whose executable links
+/// what it calls (RUN-1, RUN-3).
+#[test]
+fn the_store_and_applications_are_written() {
+    let emitted = emit_with(
+        &[
+            ("demo.apps.hgl", include_str!("fixtures/demo.apps.hgl")),
+            (
+                "demo.apps.backtest.hgl",
+                include_str!("fixtures/demo.apps.backtest.hgl"),
+            ),
+            (
+                "demo.apps.live.hgl",
+                include_str!("fixtures/demo.apps.live.hgl"),
+            ),
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.apps", &emitted.output);
+    assert_eq!(
+        emitted.blocked("the_store_is_set_where_the_graph_is_built"),
+        None
+    );
+    let applications = &emitted.output.applications;
+    assert_eq!(applications.len(), 2);
+    for (application, (stem, real_time)) in applications.iter().zip([
+        ("app-demo-apps-backtest", false),
+        ("app-demo-apps-live", true),
+    ]) {
+        assert!(application.blocked.is_none(), "{}", application.path);
+        assert_eq!(application.real_time, real_time, "{}", application.path);
+        assert_eq!(application.source, Some(format!("applications/{stem}.cpp")));
+        // Linked from its own module's unit, the entry's and core's.
+        let units: Vec<&str> = application
+            .units
+            .iter()
+            .map(|&unit| emitted.output.units[unit].source.as_str())
+            .collect();
+        for unit in [
+            "modules/mod-core.cpp",
+            "modules/mod-demo-apps.cpp",
+            &format!("modules/mod-{}.cpp", stem.strip_prefix("app-").unwrap()),
+        ] {
+            assert!(units.contains(&unit), "{unit} in {units:?}");
+        }
+    }
+}
+
+/// UNIT-14, RUN-6, EXPR-2: an application's run configuration and its
+/// store are set first, in the order written; then its entry's arguments
+/// and the defaults of those it leaves out, each held in the order
+/// written, as its HGL type, where more than one may fail, and the run's
+/// bounds of its configuration, before the run.
+#[test]
+fn an_applications_parts_are_evaluated_in_the_order_written() {
+    let emitted = emit_with(
+        &[
+            ("demo.apps.hgl", include_str!("fixtures/demo.apps.hgl")),
+            (
+                "demo.apps.ordered.hgl",
+                concat!(
+                    "application demo.apps.ordered\n",
+                    "use demo.apps::{ticks}\n",
+                    "const step: i64 = 2\n",
+                    "inject run_config{length: step * 2s}\n",
+                    "inject global_state\n",
+                    "put(global_state, \"first\", 6 // step)\n",
+                    "eval ticks(values: [6 // step], every: step * 1s)\n",
+                ),
+            ),
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-apps-ordered.cpp")
+        .unwrap()
+        .text;
+    let at = |text: &str| {
+        unit.find(text)
+            .unwrap_or_else(|| panic!("{text} in\n{unit}"))
+    };
+    // The store's `put` holds its three arguments first: its key is
+    // checked where the call is evaluated (CAP-6).
+    let values = "const ::hglrt::list<::hgraph::Int> argument_03_ = ";
+    let every = "const ::hgraph::TimeDelta argument_04_ = ";
+    assert!(
+        at("::hglrt::application::Store store_;") < at("const ::hglrt::RunConfig run_config = ")
+    );
+    assert!(at("const ::hglrt::RunConfig run_config = ") < at("put_GlobalState_str_V"));
+    assert!(at("put_GlobalState_str_V") < at(values));
+    assert!(at(values) < at(every));
+    assert!(at(every) < at("const ::hglrt::testing::Bounds bounds_ = "));
+    // The entry, wired in the run, is given what was held.
+    assert!(
+        at("argument_05_ = argument_03_; const ::hgraph::TimeDelta argument_06_ = argument_04_;")
+            > at("bounds_ = ")
+    );
+}
+
+/// The fixtures of what the run's store holds (CAP-6): the module and its
+/// applications.
+const STORE: [(&str, &str); 4] = [
+    ("demo.store.hgl", include_str!("fixtures/demo.store.hgl")),
+    (
+        "demo.store.quotes.hgl",
+        include_str!("fixtures/demo.store.quotes.hgl"),
+    ),
+    (
+        "demo.store.failing.hgl",
+        include_str!("fixtures/demo.store.failing.hgl"),
+    ),
+    (
+        "demo.store.unbuilt.hgl",
+        include_str!("fixtures/demo.store.unbuilt.hgl"),
+    ),
+];
+
+/// CAP-6: every ordinary value is put in the run's store and got back as
+/// itself, in a node, where a graph is built and by an application: a
+/// struct, a tuple, a dictionary, a set and a delta among them, through the
+/// library's natives, whatever schema hgraph has of the value.
+#[test]
+fn every_ordinary_value_is_put_in_the_store() {
+    let emitted = emit_with(&STORE, &hgl_hgraph::runtime::provides);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.store", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    for application in &emitted.output.applications {
+        assert!(application.blocked.is_none(), "{}", application.path);
+    }
+}
+
+/// TIME-8: "Where a function calls itself ... and the key can differ
+/// between the calls on the way round ... the call that uses it fails ...
+/// as it is evaluated", and "a key handed round unchanged is as fixed as in
+/// a function that does not call itself" (CAP-6). Every store operation
+/// checks its key as it is evaluated, on every route; attachment checks,
+/// earlier, only the keys the node's configuration fixes.
+#[test]
+fn every_store_operation_checks_its_key_and_attachment_the_fixed_ones() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+const fn save(store: GlobalState, const key: str) { put(store, key, 7) }
+const fn middle(store: GlobalState, const name: str) { save(store, name) }
+const fn recur(store: GlobalState, depth: i64, const key: str) {
+    if depth == 0 { middle(store, key) }
+    else { recur(store, depth - 1, key + ".output") }
+}
+fn both(const key: str, const fixed: str) {
+    inject global_state
+    when {}
+    stop {
+        save(global_state, fixed)
+        middle(global_state, fixed)
+        recur(global_state, 1, key)
+        put(global_state, "user.literal", 1)
+    }
+}
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let module = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let piece = |name: &str| {
+        let start = module.find(name).unwrap_or_else(|| panic!("{name}"));
+        &module[start..start + module[start..].find("\n}\n").unwrap()]
+    };
+    // The helper checks its key wherever it is called from.
+    assert!(
+        piece("void save(").contains(
+            "put_GlobalState_str_V<::hgraph::Int>(store, ::hglrt::checked_store_key(key), 7)"
+        ),
+        "{module}"
+    );
+    // The store is handed on as it is, and carries no proof.
+    assert!(
+        piece("void recur(").contains("middle(store, key)"),
+        "{module}"
+    );
+    assert!(
+        piece("void middle(").contains("save(store, name)"),
+        "{module}"
+    );
+    let node = &module[module.find("namespace n_::both").unwrap()..];
+    assert!(
+        node.contains("const ::hglrt::GlobalState global_state{capability_"),
+        "{node}"
+    );
+    assert!(
+        !node.contains("global_state{capability_00_, true}"),
+        "{node}"
+    );
+    // A literal key is checked at its operation too.
+    assert!(
+        node.contains("::hglrt::checked_store_key(::hgraph::Str{\"user.literal\"})"),
+        "{node}"
+    );
+    // Attachment checks only the key fixed on every route, once.
+    assert_eq!(node.matches("prepare_store_key(").count(), 1, "{node}");
+    assert!(node.contains("{ return fixed; }"), "{node}");
+}
+
+/// Where the driver gives the files' names, each statement written outside
+/// a test, a constant's value and a handler's condition are preceded by
+/// the `#line` of their HGL file and line, so that a failure raised there
+/// names it; after each piece the unit numbers its lines as its own again,
+/// which a test's statements are told to the test host by.
+#[test]
+fn a_statement_names_its_hgl_file_and_line() {
+    let emitted = emit_named(
+        &[
+            ("demo.apps.hgl", include_str!("fixtures/demo.apps.hgl")),
+            (
+                "demo.apps.backtest.hgl",
+                include_str!("fixtures/demo.apps.backtest.hgl"),
+            ),
+        ],
+        &hgl_hgraph::runtime::provides,
+        true,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let text = |path: &str| {
+        &emitted
+            .output
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap()
+            .text
+    };
+    let module = text("modules/mod-demo-apps.cpp");
+    let lines: Vec<&str> = module.lines().collect();
+    // The graph `seeded`: its `put`, on line 26 of its file, set where it is
+    // built (FN-9).
+    let put = lines
+        .iter()
+        .position(|line| line.contains("put_GlobalState_str_V<::hgraph::Int>(global_state, ::hglrt::checked_store_key(::hgraph::Str{\"limit\"}), limit)"))
+        .expect("the graph's put is written");
+    assert_eq!(lines[put - 1], "#line 26 \"demo.apps.hgl\"");
+    // After each piece the unit's own numbering again, the line after the
+    // directive numbered as it is in the unit.
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(number) = line
+            .strip_prefix("#line ")
+            .and_then(|rest| rest.strip_suffix(" \"modules/mod-demo-apps.cpp\""))
+        {
+            assert_eq!(number.parse::<usize>().unwrap(), index + 2, "{line}");
+        }
+    }
+    assert!(module.contains("\"modules/mod-demo-apps.cpp\""));
+    // A test's statements are told to the test host by the unit's lines:
+    // none in its body sets an HGL line.
+    let test_unit = text("modules/test-mod-demo-apps.cpp");
+    let test = test_unit
+        .split("void the_store_is_set_where_the_graph_is_built()")
+        .nth(1)
+        .unwrap();
+    let body = &test[..test.find("\n}\n").unwrap()];
+    assert!(!body.contains("#line"), "{body}");
+    for &(line, _) in emitted.output.tests[0].statements() {
+        assert!(
+            test_unit
+                .lines()
+                .nth(line - 1)
+                .unwrap()
+                .contains("statement"),
+            "line {line} in {test_unit}"
+        );
+    }
+    // An application's store statements and its run statement.
+    let application = text("modules/mod-demo-apps-backtest.cpp");
+    let lines: Vec<&str> = application.lines().collect();
+    let stored = lines
+        .iter()
+        .position(|line| line.contains("put_GlobalState_str_V"))
+        .unwrap();
+    assert_eq!(lines[stored - 1], "#line 9 \"demo.apps.backtest.hgl\"");
+    let recorded = lines
+        .iter()
+        .position(|line| line.contains("record::of_i64(wiring_"))
+        .unwrap();
+    assert_eq!(lines[recorded - 1], "#line 12 \"demo.apps.backtest.hgl\"");
+    // A constant's value.
+    let constant = lines
+        .iter()
+        .position(|line| line.contains("static const ::hgraph::Int value = 2;"))
+        .unwrap();
+    assert_eq!(lines[constant - 1], "#line 5 \"demo.apps.backtest.hgl\"");
+    for mapped in [constant, recorded, stored] {
+        assert_eq!(
+            lines[mapped + 1],
+            format!(
+                "#line {} \"modules/mod-demo-apps-backtest.cpp\"",
+                mapped + 3
+            )
+        );
+    }
+}
+
+/// A node a test writes ahead of itself, an eval's lifted call of a value
+/// function (TST-8), sets the HGL lines of its statements; the test's own
+/// statements, which it tells the test host by their lines in the unit,
+/// are numbered as the unit's again after it.
+#[test]
+fn a_tests_lines_are_the_units_after_a_node_written_ahead_of_it() {
+    let emitted = emit_named(
+        &[(
+            "demo.ahead.hgl",
+            concat!(
+                "module demo.ahead\n",
+                "const fn scale(value: i64) -> i64 => value * 2\n",
+                "test a_failure_after_an_eval_of_a_value_function {\n",
+                "    assert eval scale(value: [1]) == [2]\n",
+                "    assert scale(1) == 3\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+        true,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-ahead.cpp")
+        .unwrap()
+        .text;
+    let lines: Vec<&str> = unit.lines().collect();
+    let test = lines
+        .iter()
+        .position(|line| *line == "void a_failure_after_an_eval_of_a_value_function()")
+        .unwrap();
+    // The node ahead of the test sets an HGL line; the last directive
+    // before the test numbers the unit's own lines again, so that the line
+    // each statement of the test tells the test host is its line in the
+    // unit, which the target recorded the statement at.
+    assert!(lines[..test].contains(&"#line 4 \"demo.ahead.hgl\""));
+    let last = lines[..test]
+        .iter()
+        .rposition(|line| line.starts_with("#line "))
+        .unwrap();
+    assert_eq!(
+        lines[last],
+        format!("#line {} \"modules/mod-demo-ahead.cpp\"", last + 2)
+    );
+    assert!(!lines[test..].iter().any(|line| line.starts_with("#line ")));
+}
+
+/// A node whose result is a window writes its handlers inside the
+/// evaluation that holds what they publish (`windows`), indented, and they
+/// set the HGL lines of their statements there too: the unit numbers its
+/// own lines again after the node, though it is the module's last
+/// declaration, so that a test written after it is told its lines in the
+/// unit.
+#[test]
+fn a_units_lines_are_its_own_again_after_a_window_node() {
+    let emitted = emit_named(
+        &[(
+            "demo.windowed.hgl",
+            concat!(
+                "module demo.windowed\n",
+                "fn collect(reading: i64) -> rolling_window<i64, 3, 2> {\n",
+                "    when { return reading }\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+        true,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-windowed.cpp")
+        .unwrap()
+        .text;
+    let lines: Vec<&str> = unit.lines().collect();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.trim_start() == "#line 3 \"demo.windowed.hgl\""),
+        "{unit}"
+    );
+    let last = lines
+        .iter()
+        .rposition(|line| line.trim_start().starts_with("#line "))
+        .unwrap();
+    assert_eq!(
+        lines[last],
+        format!("#line {} \"modules/mod-demo-windowed.cpp\"", last + 2),
+        "{unit}"
+    );
+}
+
+/// An application that needs a form the target does not write yet is
+/// written with no entry unit, and says what it lacks.
+#[test]
+fn an_application_that_needs_what_is_not_written_is_blocked() {
+    let emitted = emit_with(
+        &[(
+            "m.app.hgl",
+            concat!(
+                "application m.app\n",
+                "\n",
+                "fn first(values: list<i64>) -> list<i64> {\n",
+                "    when { return values }\n",
+                "}\n",
+                "\n",
+                "fn listed() -> list<i64> => first([1, 2])\n",
+                "\n",
+                "eval listed()\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    let application = &emitted.output.applications[0];
+    let blocked = application.blocked.as_ref().expect("it is blocked");
+    // The first form it reaches, in the entry or in core's `record` of
+    // its result.
+    assert_eq!(
+        blocked.message,
+        "the hgraph target does not write a constant connection of `list<i64>` yet"
+    );
+    assert_eq!(application.source, None);
+    assert!(
+        emitted
+            .output
+            .files
+            .iter()
+            .all(|file| !file.path.starts_with("applications/"))
+    );
+}
+
+/// Lifting and capture (`demo.lifting`): a lifted call whose input binds
+/// its parameter's default until it publishes (FN-6, FN-11), an outputless
+/// helper lifted to a sink, an eval of a value function (TST-8), captures
+/// of a node, a graph and a lifted call with their `.value` and `.error`
+/// (ERR-7), a write that stands before a failure (ERR-8), a `?` in a
+/// `when` (ERR-5), an error's context and its direct properties on a
+/// connection (ERR-4, FN-6).
+/// Everything is written, and each test can be run, against the runtime
+/// library `hgl` carries.
+#[test]
+fn lifting_code_is_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.lifting.hgl",
+            include_str!("fixtures/demo.lifting.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.lifting", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-lifting.cpp")
+        .unwrap()
+        .text;
+    // FN-11: an input whose parameter has a default is not required valid,
+    // and binds the default where it is not.
+    assert!(unit.contains("::hgraph::InputValidity::Unchecked> input_00_"));
+    assert!(unit.contains("::hglrt::fn_valid(input_00_) ? ::hgraph::Int{::hglrt::checked_value(input_00_)} : ::hgraph::Int{2}"));
+    // ERR-7: a capture is hgraph's `try_except_` of a graph of its own.
+    assert!(unit.contains("::hglrt::capture<captured_"));
+    // ERR-4, FN-6: a direct property of an error connection is a read
+    // node of its own, whose eval reads the payload and applies the
+    // part, failing on a read of a null context (ERR-12).
+    assert!(unit.contains("out_.set((::hglrt::checked_value(input_)).message);"));
+    assert!(unit.contains(
+        "out_.set((::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_value(input_)).context, ::std::source_location::current())).phase);"
+    ));
+}
+
+/// A capture whose configuration holds an `f64` is written (ERR-7): every
+/// boundary is a node of its own, hgraph's `compiled::try_except_`, which
+/// it interns with no other, so that two whose configurations are `0.0`
+/// and `-0.0` stay two. The SDK test of `demo.configurations` runs two such.
+#[test]
+fn a_capture_given_an_f64_configuration_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn shifted(value: f64, const by: f64) -> f64 {\n",
+                "    when { return value + by }\n",
+                "}\n",
+                "\n",
+                "fn captured(value: f64) -> f64 {\n",
+                "    return capture(shifted, value, -0.0).value\n",
+                "}\n",
+                "\n",
+                "test shifts {\n",
+                "    assert eval captured(value: [1.0]) == [1.0]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("shifts"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(unit.contains("::hglrt::capture<captured_"), "{unit}");
+}
+
+/// ERR-7, SET-1: a capture of the temporal key-set call is written, both
+/// of `keys` itself, a native candidate, and of an HGL graph that returns
+/// it (#897). Each child is a graph `try_except_` evaluates; the SDK test
+/// `capture_keys` runs both.
+#[test]
+fn a_capture_of_the_key_set_call_is_written() {
+    let emitted = emit_with(
+        &[(
+            "audit.capture_keys.hgl",
+            include_str!("fixtures/audit.capture_keys.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-audit-capture_keys.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("return ::hglrt::wire_keys_dict_K__V_(wiring_, input_00_);"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("::hgl::audit::capture_keys::m_::w_::wrapped(wiring_, input_"),
+        "{unit}"
+    );
+    assert_eq!(
+        unit.matches("::hglrt::capture<captured_").count(),
+        2,
+        "{unit}"
+    );
+}
+
+/// ERR-7: a capture of a native temporal function, or of a native
+/// candidate whose wiring the runtime does not provide, is reported, as a
+/// call of one is: no wiring is written for either to call.
+#[test]
+fn a_capture_of_an_unprovided_native_is_reported() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "native fn doubled(value: i64) -> i64\n",
+                "operator tripled<T>(value: T) -> T\n",
+                "native impl fn tripled(value: i64) -> i64\n",
+                "fn direct(value: i64) -> i64 {\n",
+                "    let caught = capture(doubled, value)\n",
+                "    return caught.value\n",
+                "}\n",
+                "fn chosen(value: i64) -> i64 {\n",
+                "    let caught = capture(tripled, value)\n",
+                "    return caught.value\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:6:18 the hgraph target does not write a `capture` of a call of this yet",
+            "m.hgl:10:18 the hgraph target does not write a `capture` of a call of this yet",
+        ]
+    );
+}
+
+/// TYPE-9: "Temporalization recursively maps tuples/structs to child
+/// fields, lists to child positions, dictionaries to keyed children": a
+/// form made of another family's forms, each part's form asked of its own
+/// family through the dispatch point (`temporal_schema_of`) and read and
+/// published through it (endpoints.h's `whole` and `publisher`). A list of
+/// tuples, growing and fixed; a tuple of a list; a dictionary of tuples; a
+/// struct with a list field: each as a node's input and result, and as a
+/// trace's cells, whole and as deltas. Everything is written.
+#[test]
+fn nested_forms_are_written() {
+    let emitted = emit_with(
+        &[("demo.nested.hgl", include_str!("fixtures/demo.nested.hgl"))],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.nested", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-nested.cpp")
+        .unwrap()
+        .text;
+    let pair = "::hgraph::UnNamedTSB<::hgraph::Field<\"0\", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<\"1\", ::hgraph::TS<::hgraph::Str>>>";
+    for written in [
+        // A list's element is the tuple's own form (`structs`).
+        format!("::hgraph::TSL<{pair}>"),
+        format!("::hgraph::TSL<{pair}, 2>"),
+        // A tuple's position is the list's own form (`lists`).
+        "::hgraph::UnNamedTSB<::hgraph::Field<\"0\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>, ::hgraph::Field<\"1\", ::hgraph::TS<::hgraph::Bool>>>".to_string(),
+        // A dictionary's entry is the tuple's own form.
+        format!("::hgraph::TSD<::hgraph::Str, {pair}>"),
+        // A struct's list field is the list's own form.
+        "::hgraph::Field<\"counts\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>".to_string(),
+    ] {
+        assert!(unit.contains(&written), "{written} in\n{unit}");
+    }
+    // The struct's nominal bundle holds the list field as the value hgraph
+    // holds that `TSL` as (structs.h, `list_value`).
+    let types = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-demo-nested.h")
+        .unwrap()
+        .text;
+    assert!(
+        types.contains("::hgraph::Field<\"counts\", ::hglrt::list_value<::hgraph::Int>>"),
+        "{types}"
+    );
+}
+
+/// A form made of others that the library does not read or publish as a
+/// part yet is reported by name, and nothing is miswritten: a list of
+/// sets, a dictionary of lists, a dictionary of structs and a tuple of
+/// a set. A tuple child of a list is now read in a hook (TIME-1).
+#[test]
+fn nested_forms_not_written_yet_are_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Quote {\n",
+            "    bid: i64\n",
+            "}\n",
+            "fn sets(values: list<set<i64>>) -> i64 {\n",
+            "    when { return 1 }\n",
+            "}\n",
+            "fn lists(book: dict<str, list<i64>>) -> i64 {\n",
+            "    when { return 1 }\n",
+            "}\n",
+            "fn quotes(book: dict<str, Quote>) -> i64 {\n",
+            "    when { return 1 }\n",
+            "}\n",
+            "fn tagged(tag: tuple<set<i64>, i64>) -> i64 {\n",
+            "    when { return 1 }\n",
+            "}\n",
+            "fn first(pairs: list<tuple<i64, str>>) -> tuple<i64, str> {\n",
+            "    when valid(pairs[0]) && all_valid(pairs[0]) { return pairs[0] }\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:5:9 the hgraph target does not write a temporal value of `list<set<i64>>` yet",
+            "m.hgl:8:10 the hgraph target does not write a temporal value of `dict<str, list<i64>>` yet",
+            "m.hgl:11:11 the hgraph target does not write a temporal value of `dict<str, Quote>` yet",
+            "m.hgl:14:11 the hgraph target does not write a temporal value of `tuple<set<i64>, i64>` yet",
+        ]
+    );
+}
+
+/// TYPE-14, TYPE-15: a nullable of a struct whose fields are scalars or
+/// enums is held whole, hgraph's `TS<Optional<Quote>>`, a published null
+/// among its publications (#965). One whose struct holds an optional, a
+/// struct or a list field is reported.
+#[test]
+fn a_nullable_struct_is_held_whole_and_one_with_a_compound_field_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Quote {\n",
+            "    amount: i64\n",
+            "}\n",
+            "struct Tagged {\n",
+            "    amount: i64\n",
+            "    tag: i64?\n",
+            "}\n",
+            "fn hold(value: Quote?) -> Quote? => value\n",
+            "fn held(value: Tagged?) -> Tagged? => value\n",
+            "fn make(value: i64) -> Quote {\n",
+            "    when { return Quote(amount: value) }\n",
+            "}\n",
+            "fn widen(value: i64) -> Quote? => hold(make(value))\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:10:9 the hgraph target does not write a temporal value of `Tagged?` yet",
+            "m.hgl:14:40 the hgraph target does not write a connection of `Quote` where `Quote?` is expected yet",
+        ],
+    );
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hgraph::TS<::hgraph::Optional<::hgl::m::m_::Quote>>"),
+        "{unit}"
+    );
+}
+
+/// TYPE-14: a dictionary's value that is a nullable of a scalar or an
+/// enum is its own form (`nullables`), hgraph's `TS<Optional<T>>` in the
+/// dictionary's `TSD`, as a list's nullable member's is: the dictionary
+/// of nullables is written whole, passed through a node and its eval
+/// compared, and none of its tests is blocked.
+#[test]
+fn a_nullable_dictionary_value_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "enum Side { buy, sell }\n",
+                "\n",
+                "fn pass_dict(a: dict<str, i64?>) -> dict<str, i64?> => a\n",
+                "\n",
+                "fn pass_enums(a: dict<str, Side?>) -> dict<str, Side?> => a\n",
+                "\n",
+                "test dict_of_nullable {\n",
+                "    assert eval pass_dict(a: [[\"x\": 1, \"y\": null]]) == [[\"x\": 1, \"y\": null]]\n",
+                "}\n",
+                "\n",
+                "test enum_of_nullable {\n",
+                "    assert eval pass_enums(a: [[\"x\": Side.buy, \"y\": null]]) == [[\"x\": Side.buy, \"y\": null]]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        "::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>",
+        "::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Optional<::hgl::m::m_::Side>>>",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+}
+
+/// The temporal forms of a list and of a tuple (`lists`): published whole
+/// and by delta, read whole and by child, a child wired, a list replayed
+/// and recorded, and the value an eval's result holds kept for a cell
+/// written whole (TST-5).
+#[test]
+fn list_code_is_written() {
+    let emitted = emit_with(
+        &[("demo.lists.hgl", include_str!("fixtures/demo.lists.hgl"))],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.lists", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let core = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-core.cpp")
+        .unwrap()
+        .text;
+    // TIME-7: core's `replay` of a list yields the delta of each cell,
+    // which the list's form publishes as that change (`sources`).
+    assert!(
+        core.contains("::hglrt::Yielded<::hglrt::list_delta<::hglrt::list<::hgraph::Int>>>"),
+        "{core}"
+    );
+}
+
+/// TYPE-10: explicit and omitted unbounded sizes select one emitted instance.
+#[test]
+fn growing_list_spellings_share_an_emitted_instance() {
+    let emitted = emit_with(
+        &[(
+            "demo.explicit_unbounded.hgl",
+            include_str!("fixtures/demo.explicit_unbounded.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let path = hgl_hgraph::header_path("demo.explicit_unbounded");
+    let header = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == path)
+        .unwrap()
+        .text;
+    let instances: Vec<_> = header
+        .lines()
+        .filter(|line| line.starts_with("// retain_values<V>"))
+        .collect();
+    assert_eq!(instances.len(), 1, "{instances:?}");
+    assert!(
+        instances[0].contains("instance `list_i64_`"),
+        "{instances:?}"
+    );
+}
+
+/// The timing the target writes (`emit/scheduling.rs`): nodes woken by a
+/// scheduler or an alarm, and sources with declarations and hooks, each
+/// as the goldens under `tests/goldens/demo.timing` have it. Each test of
+/// the program can be run, which `hgl_cli`'s tests do on the SDK.
+#[test]
+fn timing_is_written() {
+    let emitted = emit_with(
+        &[("demo.timing.hgl", include_str!("fixtures/demo.timing.hgl"))],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.timing", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-timing.cpp")
+        .unwrap()
+        .text;
+    // TIME-9: what woke a node is read once, as it is entered: the
+    // scheduler's due wake, or for an alarm that no input ticked.
+    assert!(unit.contains("const bool timer_woke_ = scheduler.is_scheduled_now();"));
+    assert!(unit.contains("const bool timer_woke_ = !(::hglrt::ticked(value));"));
+    // SOURCE-1, TIME-8: a source's body is lent each capability it reads
+    // for one resumption.
+    assert!(unit.contains("::hglrt::Lending<::hglrt::Clock>"));
+}
+
+/// The temporal form of a set and of a dictionary (TYPE-9): each
+/// published whole and as a delta (TIME-7), read whole and by its delta
+/// (TIME-1, END-3), `all_valid` of a dictionary (TIME-9), invalidation
+/// (END-4), a lifted call given one whole, and their traces, a cell
+/// written whole among them (TST-5, TST-9). Everything is written, and
+/// each test can be run.
+#[test]
+fn keyed_temporal_code_is_written() {
+    let emitted = emit_with(
+        &[("demo.keyed.hgl", include_str!("fixtures/demo.keyed.hgl"))],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.keyed", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    // CEVAL-1: core's `replay` of a set is a source whose body yields the
+    // set's delta, which the set's form publishes as that change (TIME-7).
+    let core = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-core.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        core.contains("using yielded_type_ = ::hglrt::Yielded<::hglrt::set_delta<::hgraph::Int>>;"),
+        "{core}"
+    );
+}
+
+/// An unsupported dictionary key blocks what reaches it. A guarded direct
+/// nested entry read, a constant set and a graph connection to a dictionary
+/// child are written (TIME-1, FN-3, EXPR-7).
+#[test]
+fn a_keyed_form_not_written_yet_is_reported() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "enum Side { buy, sell }\n",
+                "\n",
+                "fn sides(values: dict<Side, i64>) -> i64 {\n",
+                "    when { return 1 }\n",
+                "}\n",
+                "\n",
+                "fn constant_members() -> set<i64> => [1, 2]\n",
+                "\n",
+                "fn entry_a(book: dict<str, dict<str, i64>>) -> i64 {\n",
+                "    when { if valid(book[\"A\"][\"B\"]) { return book[\"A\"][\"B\"] } }\n",
+                "}\n",
+                "\n",
+                "fn child_a(book: dict<str, i64>) -> i64 => book[\"A\"]\n",
+                "\n",
+                "test enum_keys {\n",
+                "    assert eval sides(values: [[Side.buy: 1]]) == [1]\n",
+                "}\n",
+                "\n",
+                "test a_constant_set {\n",
+                "    assert eval constant_members() == [[1, 2]]\n",
+                "}\n",
+                "\n",
+                "test an_entry_of_an_entry {\n",
+                "    assert eval entry_a(book: [[\"A\": [\"B\": 1]]]) == [1]\n",
+                "}\n",
+                "\n",
+                "test a_child_in_a_graph {\n",
+                "    assert eval child_a(book: [[\"A\": 1]]) == [1]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(
+        emitted.blocked("enum_keys").as_deref(),
+        Some(
+            "m.hgl:18:31 the hgraph target does not write a temporal value of `dict<Side, i64>` yet"
+        )
+    );
+    assert_eq!(emitted.blocked("a_constant_set"), None);
+    assert_eq!(emitted.blocked("an_entry_of_an_entry"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hglrt::checked_whole(::hglrt::keyed_child(::hglrt::keyed_child(book,"),
+        "{unit}"
+    );
+    assert_eq!(emitted.blocked("a_child_in_a_graph"), None);
+}
+
+/// Nested output reads are not input children: both a named key and a key
+/// selected at runtime retain the unsupported output-read report (ERR-6).
+#[test]
+fn nested_dictionary_reads_of_out_are_reported() {
+    for read in ["out[\"A\"][\"B\"]", "out[\"A\"][key]"] {
+        let source = format!(
+            concat!(
+                "module m\n",
+                "fn output(key: str) -> dict<str, dict<str, i64>> {{\n",
+                "    inject out\n",
+                "    when valid(key) {{\n",
+                "        if valid(out) && {read} == 1 {{ return [\"A\": [\"B\": 2]] }}\n",
+                "        return [\"A\": [\"B\": 1]]\n",
+                "    }}\n",
+                "}}\n",
+                "test output_read {{\n",
+                "    assert eval output(key: [\"B\"]) == [[\"A\": [\"B\": 1]]]\n",
+                "}}\n",
+            ),
+            read = read,
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported.len(), 1, "{read}: {:?}", emitted.reported);
+        assert!(
+            emitted.reported[0].ends_with("the hgraph target does not write a read of `out` yet"),
+            "{read}: {:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// An instance that only a piece left out asks for is not written: an
+/// eval that reaches a form the target does not write asks for core's
+/// `replay` and `record` of its types, which are left out of core's unit
+/// with it, so that what is not written stops no other module's tests
+/// ("Assembly"). One a test that runs asks for is written.
+#[test]
+fn an_instance_only_a_piece_left_out_asks_for_is_not_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn later(a: duration) -> duration {\n",
+                "    when { return a + 1s }\n",
+                "}\n",
+                "\n",
+                "fn kept(a: i64) -> i64 {\n",
+                "    when { return a }\n",
+                "}\n",
+                "\n",
+                "test blocked {\n",
+                "    assert eval later(a: [1s]) == [2s]\n",
+                "}\n",
+                "\n",
+                "test runs {\n",
+                "    assert eval kept(a: [1]) == [1]\n",
+                "}\n",
+            ),
+        )],
+        &|name| name != "add__duration_duration" && hgl_hgraph::runtime::provides(name),
+    );
+    assert!(
+        emitted.blocked("blocked").is_some_and(|reason| reason
+            .ends_with("does not write the candidate `add_(duration, duration)` yet")),
+        "{:?}",
+        emitted.blocked("blocked")
+    );
+    assert_eq!(emitted.blocked("runs"), None);
+    let core = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-core.cpp")
+        .unwrap()
+        .text;
+    assert!(!core.contains("of_duration"), "{core}");
+    assert!(
+        core.contains("::hgraph::wire<::hgl::core::m_::n_::i_::record::of_i64::impl_>"),
+        "{core}"
+    );
+}
+
+/// EXPR-6 and ERR-12: a composed Boolean cannot guard the read of a
+/// nullable connection wired as an independent dependency.
+#[test]
+fn a_composed_nullable_guard_declines_the_independent_read() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+fn both(x: i64?) -> bool => x != null && x > 3
+fn either(x: i64?) -> bool => x == null || x > 3
+fn chained(enabled: bool, x: i64?) -> bool => enabled && null != x && x > 3
+fn grouped_both(enabled: bool, x: i64?) -> bool => (enabled && x != null) && x > 3
+fn grouped_either(enabled: bool, x: i64?) -> bool => (enabled || x == null) || x > 3
+fn grouped_other(enabled: bool, x: i64?, y: i64?) -> bool => (enabled && x != null) && y > 3
+fn mixed(enabled: bool, x: i64?) -> bool => (enabled || x != null) && x > 3
+fn different(x: i64?, y: i64?) -> bool => x != null && y > 3
+fn unguarded(x: i64?) -> bool => x == null && x > 3
+fn composed_if(x: i64?) -> bool => if x != null { x > 3 } else { false }
+const fn scalar_both(x: i64?) -> bool => x != null && x > 3
+const fn scalar_either(x: i64?) -> bool => x == null || x > 3
+fn lifted_value(x: i64?) -> bool => scalar_either(x)
+
+test and_chain { assert eval both(x: [null, 5, 2]) == [false, true, false] }
+test or_chain { assert eval either(x: [null, 5, 2]) == [true, true, false] }
+test pack_chain { assert eval chained(x: [null, 5, 2], enabled: [true, true, true]) == [false, true, false] }
+test grouped_and { assert eval grouped_both(x: [null, 5], enabled: [true, true]) == [false, true] }
+test grouped_or { assert eval grouped_either(x: [null, 5], enabled: [false, false]) == [true, true] }
+test grouped_unrelated { assert eval grouped_other(x: [null, 5], y: [5, 2], enabled: [true, true]) == [false, false] }
+test mixed_connectives { assert eval mixed(x: [5, 2], enabled: [true, true]) == [true, false] }
+test unrelated { assert eval different(x: [null, 5], y: [5, 2]) == [false, false] }
+test wrong_polarity { assert eval unguarded(x: [5, 2]) == [false, false] }
+test temporal_if { assert eval composed_if(x: [null, 5, 2]) == [false, true, false] }
+test scalar { assert !scalar_both(null) && scalar_either(null) }
+test lifted_scalar { assert eval lifted_value(x: [null, 5, 2]) == [true, true, false] }
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    for (test, operator) in [
+        ("and_chain", "&&"),
+        ("or_chain", "||"),
+        ("pack_chain", "&&"),
+        ("grouped_and", "&&"),
+        ("grouped_or", "||"),
+    ] {
+        let blocked = emitted
+            .blocked(test)
+            .expect("nullable graph guard is declined");
+        assert!(
+            blocked.ends_with(&format!(
+                "the hgraph target does not write a nullable payload read guarded by a composed `{operator}` yet"
+            )),
+            "{blocked}"
+        );
+    }
+    for test in [
+        "unrelated",
+        "grouped_unrelated",
+        "mixed_connectives",
+        "wrong_polarity",
+        "temporal_if",
+        "scalar",
+        "lifted_scalar",
+    ] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
+}
+
+/// TYPE-14, TYPE-15 and OPS-2: `==` and `!=` of two connections of one
+/// nullable type, written in a graph, are the lifted `eq_<T>` and `ne_<T>`
+/// (FN-6): `::hglrt::CompareNullable` compares them whole on each
+/// publication of either, and nothing is raised. The test that reaches
+/// them is run.
+#[test]
+fn two_nullable_connections_compare_whole_in_a_graph() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "fn same(a: i64?, b: i64?) -> bool => a == b\n",
+                "fn other(a: i64?, b: i64?) -> bool => a != b\n",
+                "\n",
+                "test nullable_is_whole {\n",
+                "    assert eval same(a: [1, null, null], b: [1, _, null]) == [true, false, true]\n",
+                "    assert eval other(a: [1, null, null], b: [1, _, null]) == [false, true, false]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("nullable_is_whole"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let schema = "::hgraph::TS<::hgraph::Optional<::hgraph::Int>>";
+    assert!(
+        unit.contains(&format!(
+            "::hgraph::wire<::hglrt::CompareNullable<{schema}, true>>(wiring_, a, b)"
+        )),
+        "{unit}"
+    );
+    assert!(
+        unit.contains(&format!(
+            "::hgraph::wire<::hglrt::CompareNullable<{schema}, false>>(wiring_, a, b)"
+        )),
+        "{unit}"
+    );
+}
+
+/// TYPE-14: a connection of T is one of `T?` where one is taken, through
+/// hgraph's own widening of its port (`Port::as`): given to a node's input,
+/// returned as a graph's result, and given to a `ref` parameter of `T?`,
+/// whose `REF` input designates the widened view (FN-16).
+#[test]
+fn a_connection_of_t_is_widened_where_a_nullable_is_taken() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn shown(x: i64?) -> bool {\n",
+                "    when { return valid(x) }\n",
+                "}\n",
+                "\n",
+                "fn widened(x: i64) -> bool => shown(x)\n",
+                "\n",
+                "fn widened_result(x: i64) -> i64? => x\n",
+                "\n",
+                "fn pick(flag: bool, ref low: i64?) -> ref i64? {\n",
+                "    when modified(flag) { return low }\n",
+                "}\n",
+                "\n",
+                "fn picked(flag: bool, low: i64) -> i64? => pick(flag, low)\n",
+                "\n",
+                "test widens {\n",
+                "    assert eval widened(x: [1]) == [true]\n",
+                "    assert eval widened_result(x: [1]) == [1]\n",
+                "}\n",
+                "\n",
+                "test designates {\n",
+                "    assert eval picked(flag: [true], low: [1]) == [1]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("widens"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hgl::m::m_::w_::shown(wiring_, (x).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>())"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("return (x).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();"),
+        "{unit}"
+    );
+    assert_eq!(emitted.blocked("designates"), None);
+    assert!(
+        unit.contains("::hgl::m::m_::w_::pick(wiring_, flag, (low).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>())"),
+        "{unit}"
+    );
+}
+
+/// A temporal form the target does not write yet is reported through the
+/// dispatch point, where it is written, and blocks what reaches it: a
+/// temporal value of a type no family writes. A test that reaches none is
+/// run.
+#[test]
+fn a_temporal_form_not_written_yet_is_reported() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn first(values: set<list<i64>>) -> i64 {\n",
+                "    when { return 1 }\n",
+                "}\n",
+                "\n",
+                "fn later(value: i64) -> i64 {\n",
+                "    inject scheduler\n",
+                "    start { schedule(scheduler, 0s) }\n",
+                "    when { return value }\n",
+                "}\n",
+                "\n",
+                "fn passed(value: i64) -> i64 {\n",
+                "    when { return delta_value(value) }\n",
+                "}\n",
+                "\n",
+                "test a_list {\n",
+                "    assert eval first(values: [[[1, 2]]]) == [1]\n",
+                "}\n",
+                "\n",
+                "test a_scheduler {\n",
+                "    assert eval later(value: [1]) == [1]\n",
+                "}\n",
+                "\n",
+                "test a_scalar {\n",
+                "    assert eval passed(value: [7, _, 7, 9]) == [7, _, 7, 9]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(
+        emitted.blocked("a_list").as_deref(),
+        Some(
+            "m.hgl:18:31 the hgraph target does not write a temporal value of `set<list<i64>>` yet"
+        )
+    );
+    // CAP-4: the scheduler is written (`scheduling`).
+    assert_eq!(emitted.blocked("a_scheduler"), None);
+    assert_eq!(emitted.blocked("a_scalar"), None);
+}
+
+/// TST-17: "An integration test may inject `run_config`, before its
+/// other statements: what runs the test supplies the configuration of
+/// its runs, and the braces give defaults". `hgl test` supplies nothing,
+/// so the capability is the braces' entries. RUN-6: "a field the
+/// statement does not name is the injected configuration's", read from
+/// it, and an entry the eval writes is its own. Core's CAP-7: a property
+/// is read as any capability's is.
+#[test]
+fn an_integration_tests_run_configuration_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn beats(const every: duration) -> i64 {\n",
+                "    cache count: i64 = 0\n",
+                "    while count < 5 {\n",
+                "        count += 1\n",
+                "        yield every: count\n",
+                "    }\n",
+                "}\n",
+                "\n",
+                "integration_test configured {\n",
+                "    inject run_config{length: 4s}\n",
+                "    let bound = run_config.length\n",
+                "    let seen = eval beats(every: 1s)\n",
+                "    let own = eval{length: 2s} beats(every: 1s)\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("configured"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let test = unit.split("void configured()").nth(1).unwrap();
+    for written in [
+        "[[maybe_unused]] const ::hglrt::RunConfig run_config = ::hglrt::RunConfig{::hglrt::RunConfig::Fields{.length = ::hgraph::TimeDelta{4000000}}};",
+        "const ::std::optional<::hgraph::TimeDelta> bound = (run_config).length();",
+        "::hglrt::testing::Bounds{.start = run_config.start(), .end = run_config.end(), .length = run_config.length()}",
+        "::hglrt::testing::Bounds{.start = run_config.start(), .end = run_config.end(), .length = ::hgraph::TimeDelta{2000000}}",
+    ] {
+        assert!(test.contains(written), "{written} in\n{test}");
+    }
+}
+
+/// EXPR-13: an eval's configuration, written before its call (RUN-6), is
+/// evaluated before the call, the defaults of the `const` parameters it
+/// leaves out among it: where they are held, the configuration is held
+/// before each default.
+#[test]
+fn an_evals_configuration_is_held_before_its_defaults() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "const fn one() -> i64 => 1\n",
+                "\n",
+                "const fn span() -> duration => 2us\n",
+                "\n",
+                "fn scaled(value: i64, const by: i64 = one()) -> i64 {\n",
+                "    when { return value * by }\n",
+                "}\n",
+                "\n",
+                "test bounded {\n",
+                "    assert eval{length: span()} scaled(value: [1, 2, 3]) == [1, 2]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("bounded"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let test = unit.split("void bounded()").nth(1).unwrap();
+    let default = test
+        .find("= ::hgl::m::m_::one();")
+        .expect("the default held");
+    let bounds = test
+        .find("= ::hglrt::testing::Bounds{.length = ::hgl::m::m_::span()};")
+        .expect("the configuration held");
+    assert!(bounds < default, "{test}");
+}
+
+/// SOURCE-1: "A `let` there holds a working value": a `let` of a block's
+/// value in a source's body is written, its block's own `return` left to
+/// the lambda it is written as.
+#[test]
+fn a_sources_value_block_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn counted(const n: i64) -> i64 {\n",
+                "    let next = {\n",
+                "        let one = 1\n",
+                "        n + one\n",
+                "    }\n",
+                "    yield 1us: next\n",
+                "}\n",
+                "\n",
+                "test counts {\n",
+                "    assert eval counted(n: 2) == [_, 3]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("counts"), None);
+}
+
+/// TIME-6, TIME-8: a node's capability is made in `start` before a
+/// `cache` initializer that reads it.
+#[test]
+fn a_capability_is_made_before_the_initializers_that_read_it() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn opened(value: i64) -> datetime {\n",
+                "    inject clock\n",
+                "    cache opening: datetime = clock.evaluation_time\n",
+                "    when { return opening }\n",
+                "}\n",
+                "\n",
+                "test opens {\n",
+                "    assert eval opened(value: [1]) == [earliest_start]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("opens"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let start = unit
+        .split("static void start(")
+        .nth(1)
+        .expect("the node's start");
+    let start = start.split("static void eval(").next().unwrap();
+    let made = start
+        .find("const ::hglrt::Clock clock")
+        .expect("the clock made");
+    let read = start
+        .find("opening = (clock).evaluation_time();")
+        .expect("the cache initialized");
+    assert!(made < read, "{start}");
+}
+
+/// FMT-9: a graph format call samples the injected clock only when requested.
+#[test]
+fn graph_format_reads_the_clock_once_for_repeated_places() {
+    for (pattern, expected, reads, marks) in [
+        ("{clock}", "7", 0, 0),
+        ("{*clock}", "*7", 0, 1),
+        (
+            "{clock} {engine_time:%S.6} {engine_time:%S.6}",
+            "7 00.000001 00.000001",
+            1,
+            0,
+        ),
+    ] {
+        let source = r#"module quote
+fn describe(value: i64) -> str => format{require_valid: false}("PATTERN", clock: value)
+test renders { assert eval describe(value: [7]) == ["EXPECTED"] }"#
+            .replace("PATTERN", pattern)
+            .replace("EXPECTED", expected);
+        let emitted = emit_with(&[("quote.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.blocked("renders"), None);
+        let unit = emitted
+            .output
+            .files
+            .iter()
+            .find(|file| file.path == "modules/mod-core.cpp")
+            .expect("the graph format node");
+        let render = unit
+            .text
+            .lines()
+            .find(|line| line.contains("format_text_") && line.contains("out_.set("))
+            .expect("the graph format return expression");
+        assert_eq!(
+            render.matches(".evaluation_time()").count(),
+            reads,
+            "{pattern}"
+        );
+        assert_eq!(render.matches("::hglrt::fn_modified(").count(), marks);
+        let valid = render.find("::hglrt::fn_valid(").expect("validity guard");
+        let read = render
+            .find("::hglrt::checked_whole(")
+            .expect("payload read");
+        assert!(valid < read, "{render}");
+        assert!(render.contains("const auto& format_argument"), "{render}");
+    }
+}
+
+/// TST-5, CEVAL-1: a temporal input given a stored eval trace is wired
+/// to the replay of its recording.
+#[test]
+fn a_trace_held_in_a_let_is_replayed_by_an_eval() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn pass(value: i64) -> i64 {\n",
+                "    when { return value }\n",
+                "}\n",
+                "\n",
+                "test again {\n",
+                "    let seen = eval pass(value: [1])\n",
+                "    assert eval pass(value: seen) == [1]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("again"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hglrt::testing::replay_items(seen, start_)"),
+        "{unit}"
+    );
+}
+
+/// A temporal call that leaves out `const` parameters (UNIT-8): where
+/// more than one default may fail, each is held in the order of the
+/// parameters (EXPR-2). Defaults may use their own statement blocks, and
+/// lifting binds defaults as configuration where the graph is built (FN-6).
+#[test]
+fn a_temporal_calls_defaults_are_held_in_order() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "const fn one() -> i64 => 1\n",
+                "\n",
+                "fn scaled(value: i64, const by: i64 = one(), const plus: i64 = one()) -> i64 {\n",
+                "    when { return value * by + plus }\n",
+                "}\n",
+                "\n",
+                "fn twice(value: i64) -> i64 => scaled(value)\n",
+                "\n",
+                "fn blocky(value: i64, const by: i64 = {\n",
+                "    let b = 2\n",
+                "    b + 1\n",
+                "}) -> i64 {\n",
+                "    when { return value * by }\n",
+                "}\n",
+                "\n",
+                "fn with_block(value: i64) -> i64 => blocky(value)\n",
+                "\n",
+                "const fn add(a: i64, b: i64 = 1) -> i64 => a + b\n",
+                "\n",
+                "fn lifted_default(value: i64) -> i64 => add(value)\n",
+                "\n",
+                "test ordered {\n",
+                "    assert eval twice(value: [1]) == [2]\n",
+                "}\n",
+                "\n",
+                "test block {\n",
+                "    assert eval with_block(value: [1]) == [3]\n",
+                "}\n",
+                "\n",
+                "test lifted {\n",
+                "    assert eval lifted_default(value: [1]) == [2]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("ordered"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    // Both defaults call `one`, and each may fail: each is held, `by`
+    // before `plus`, before the wiring function is called.
+    let twice = unit
+        .split("namespace n_::twice")
+        .nth(1)
+        .expect("the graph `twice`");
+    assert!(
+        twice.contains(
+            "[&] { const auto argument_00_ = value; const ::hgraph::Int argument_01_ = ::hgl::m::m_::one(); const ::hgraph::Int argument_02_ = ::hgl::m::m_::one(); return ::hgl::m::m_::w_::scaled(wiring_, argument_00_, argument_01_, argument_02_); }()"
+        ),
+        "{twice}"
+    );
+    assert_eq!(emitted.blocked("block"), None);
+    // The lifting family's (`a_lifted_calls_omitted_defaults_are_configuration`).
+    assert_eq!(emitted.blocked("lifted"), None);
+    assert!(
+        unit.contains("::hgraph::Scalar<\"b\", ::hgraph::Int> b"),
+        "{unit}"
+    );
+}
+
+/// FN-6: "scalar arguments and omitted defaults bind as configuration": a
+/// lifted call that leaves out a parameter gives the node its default as
+/// an `hgraph::Scalar`, evaluated where the graph is built (EXPR-14), after the
+/// arguments written and in the order of the parameters, each held first
+/// where more than one may fail (EXPR-2); one written `T?` with none is
+/// null in the node's call (UNIT-8). A statement block runs when its
+/// default is evaluated. An eval of a value function binds
+/// what it leaves out so too, and holds it before its run's
+/// configuration.
+#[test]
+fn a_lifted_calls_omitted_defaults_are_configuration() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "const fn one() -> i64 => 1\n",
+                "\n",
+                "const fn summed(a: i64, b: i64 = one(), c: i64 = one(), d: i64? = null, e: i64? = 4) -> i64 {\n",
+                "    if d != null || e == null { return a }\n",
+                "    return a + b + c + e\n",
+                "}\n",
+                "\n",
+                "fn lifted_twice(value: i64) -> i64 => summed(value)\n",
+                "\n",
+                "const fn blocky(a: i64, b: i64 = {\n",
+                "    let x = 2\n",
+                "    x + 1\n",
+                "}) -> i64 => a + b\n",
+                "\n",
+                "fn lifted_block(value: i64) -> i64 => blocky(value)\n",
+                "\n",
+                "test twice {\n",
+                "    assert eval lifted_twice(value: [1]) == [7]\n",
+                "}\n",
+                "\n",
+                "test block {\n",
+                "    assert eval lifted_block(value: [1]) == [4]\n",
+                "}\n",
+                "\n",
+                "test evaluated {\n",
+                "    assert eval{length: 5us} summed(a: [1, 2]) == [7, 8]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("twice"), None);
+    assert_eq!(emitted.blocked("evaluated"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let twice = unit
+        .split("namespace n_::lifted_twice")
+        .nth(1)
+        .expect("the graph `lifted_twice`");
+    // The node takes `b`, `c` and `e` as configuration, and the call in it
+    // gives `d` its null: hgraph holds no `std::optional` as configuration,
+    // and a null is the same wherever it is evaluated.
+    assert!(
+        twice.contains("::hgraph::Scalar<\"b\", ::hgraph::Int> b, [[maybe_unused]] ::hgraph::Scalar<\"c\", ::hgraph::Int> c, [[maybe_unused]] ::hgraph::Scalar<\"e\", ::hgraph::Int> e"),
+        "{twice}"
+    );
+    assert!(
+        twice.contains("::hgl::m::m_::summed(::hglrt::checked_value(a), b.value(), c.value(), ::std::nullopt, e.value())"),
+        "{twice}"
+    );
+    // Each default may fail: each is held, `b` before `c`, after the
+    // argument written, before the node is wired.
+    assert!(
+        twice.contains(
+            "[&] { const auto argument_01_ = value; const auto argument_02_ = static_cast<::hgraph::Int>(::hgl::m::m_::one()); const auto argument_03_ = static_cast<::hgraph::Int>(::hgl::m::m_::one()); const auto argument_04_ = static_cast<::hgraph::Int>(4); return ::hgraph::wire<lifted_00_>(wiring_, argument_01_, argument_02_, argument_03_, argument_04_); }()"
+        ),
+        "{twice}"
+    );
+    assert_eq!(emitted.blocked("block"), None);
+    // The eval holds the run's configuration, written before the call
+    // (RUN-6), and then the defaults, `b` before `c`, and gives them to
+    // the node.
+    let tests = unit
+        .split("void evaluated()")
+        .nth(1)
+        .expect("the test `evaluated`");
+    let b = tests.find("= ::hgl::m::m_::one();").expect("`b` held");
+    let bounds = tests.find("const auto bounds_").expect("the bounds held");
+    assert!(bounds < b, "{tests}");
+}
+
+/// FN-6: "scalar arguments and omitted defaults bind as configuration": a
+/// lifted call that leaves out a `T?` whose default may fail, a result
+/// read as its `T?`, an ordinary nullable-returning value function, or a
+/// statement block whose value is nullable, evaluates the default where
+/// the graph is built (EXPR-14) and holds the nullable it gives as the
+/// node's configuration, an `hgraph::Scalar` of the `std::optional`
+/// (FN-1, ERR-6), which the call in the node reads; a failure's null is
+/// the held value. An eval of a value function (TST-8) holds the default
+/// before its run's configuration and gives it to the node. A `T?` with
+/// no default is still null in the node's call (UNIT-8).
+#[test]
+fn a_lifted_calls_omitted_nullable_default_that_may_fail_is_configuration() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "const fn attempt() -> result<i64, error> => ok(7)\n",
+                "\n",
+                "const fn pick(x: i64, y: i64? = attempt()) -> i64 {\n",
+                "    if y == null { return x } else { return y }\n",
+                "}\n",
+                "\n",
+                "fn lifted(value: i64) -> i64 => pick(value)\n",
+                "\n",
+                "const fn maybe_seven() -> i64? => 7\n",
+                "\n",
+                "const fn chosen(x: i64, y: i64? = maybe_seven()) -> i64 {\n",
+                "    if y == null { return x } else { return y }\n",
+                "}\n",
+                "\n",
+                "fn lifted_nullable(value: i64) -> i64 => chosen(value)\n",
+                "\n",
+                "const fn blocky(a: i64, b: i64? = {\n",
+                "    let z: i64? = 7\n",
+                "    z\n",
+                "}) -> i64 {\n",
+                "    if b == null { return a } else { return b }\n",
+                "}\n",
+                "\n",
+                "fn lifted_block(value: i64) -> i64 => blocky(value)\n",
+                "\n",
+                "test lifted {\n",
+                "    assert eval lifted(value: [3]) == [7]\n",
+                "}\n",
+                "\n",
+                "test lifted_nullable {\n",
+                "    assert eval lifted_nullable(value: [3]) == [7]\n",
+                "}\n",
+                "\n",
+                "test lifted_block {\n",
+                "    assert eval lifted_block(value: [3]) == [7]\n",
+                "}\n",
+                "\n",
+                "test evaluated {\n",
+                "    assert eval{length: 5us} pick(x: [3, 4]) == [7, 7]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("lifted"), None);
+    assert_eq!(emitted.blocked("lifted_nullable"), None);
+    assert_eq!(emitted.blocked("lifted_block"), None);
+    assert_eq!(emitted.blocked("evaluated"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    // The node takes the omitted `y` as configuration, held as the
+    // `std::optional` the default gives, and the call in it reads its
+    // value.
+    assert!(
+        unit.contains("::hgraph::Scalar<\"y\", ::std::optional<::hgraph::Int>> y"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("::hgl::m::m_::pick(::hglrt::checked_value(x), y.value())"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("::hgl::m::m_::chosen(::hglrt::checked_value(x), y.value())"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("::hgl::m::m_::blocky(::hglrt::checked_value(a), b.value())"),
+        "{unit}"
+    );
+    // The default is evaluated where the graph is built: a result read as
+    // its `T?` (`result_or_null`), and an ordinary nullable helper called,
+    // each given as the node's configuration.
+    assert!(
+        unit.contains(
+            "::hgraph::wire<lifted_00_>(wiring_, value, static_cast<::std::optional<::hgraph::Int>>(::hglrt::result_or_null(::hgl::m::m_::attempt())))"
+        ),
+        "{unit}"
+    );
+    assert!(
+        unit.contains(
+            "::hgraph::wire<lifted_00_>(wiring_, value, static_cast<::std::optional<::hgraph::Int>>(::hgl::m::m_::maybe_seven()))"
+        ),
+        "{unit}"
+    );
+    assert!(
+        unit.contains(
+            "static_cast<::std::optional<::hgraph::Int>>([&]() -> ::std::optional<::hgraph::Int> {"
+        ),
+        "{unit}"
+    );
+    // The eval holds the default, before its run's configuration, and the
+    // node ahead of the test is given it.
+    let tests = unit
+        .split("void evaluated()")
+        .nth(1)
+        .expect("the test `evaluated`");
+    let held = tests
+        .find("const ::std::optional<::hgraph::Int> argument_03_ = ::hglrt::result_or_null(::hgl::m::m_::attempt());")
+        .expect("the default held");
+    let evaluate = tests
+        .find("::hglrt::testing::evaluate<::hgraph::Int>")
+        .expect("the run");
+    assert!(held < evaluate, "{tests}");
+    assert!(
+        tests.contains("::hgraph::wire<lifted_00_")
+            && tests
+                .contains("input_02_, static_cast<::std::optional<::hgraph::Int>>(argument_03_)"),
+        "{tests}"
+    );
+}
+
+/// TST-1 and FN-4: value and temporal helpers may share a name inside a
+/// test, and a different test can have its own functions of those names.
+#[test]
+fn named_test_helpers_have_test_local_cpp_names() {
+    let emitted = emit_with(
+        &[(
+            "core_conformance.named_test_helpers.hgl",
+            include_str!("fixtures/core_conformance.named_test_helpers.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let output = &emitted.output;
+    let tests: Vec<_> = output
+        .tests
+        .iter()
+        .map(|test| (test.identity(), test.integration, test.executable))
+        .collect();
+    assert_eq!(
+        tests,
+        [
+            ("core_conformance::first_helpers".to_owned(), false, Some(0)),
+            (
+                "core_conformance::second_helpers".to_owned(),
+                false,
+                Some(0)
+            ),
+            ("core_conformance::live_helper".to_owned(), true, Some(0)),
+        ]
+    );
+    let unit = &output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-core_conformance.cpp")
+        .unwrap()
+        .text;
+    for owner in [0, 1, 2] {
+        let helper = format!("t_::helpers_0{owner}_");
+        assert!(unit.contains(&format!("namespace {helper}")), "{unit}");
+        assert!(
+            unit.contains(&format!("::hgl::core_conformance::m_::{helper}::adjust(")),
+            "{unit}"
+        );
+        if owner < 2 {
+            assert!(
+                unit.contains(&format!(
+                    "::hgl::core_conformance::m_::w_::{helper}::adjust("
+                )),
+                "{unit}"
+            );
+            assert!(
+                unit.contains(&format!(
+                    "::hgl::core_conformance::m_::{helper}::i_::keep::of_i64("
+                )),
+                "{unit}"
+            );
+        }
+    }
+}
+
+/// A unit holds every function of its module that is written, and is
+/// linked whole. The test has a separate entry (TST-2) and links every
+/// unit its own calls into, even for callees the test never uses.
+#[test]
+fn an_executable_links_what_its_units_call() {
+    let emitted = emit(&[
+        (
+            "demo.b.hgl",
+            "module demo.b\nexport const fn one() -> i64 => 1\n",
+        ),
+        (
+            "demo.a.hgl",
+            concat!(
+                "module demo.a\n",
+                "use demo.b::{one}\n",
+                "const fn unused() -> i64 => one()\n",
+                "const fn yes() -> bool => true\n",
+                "test holds {\n",
+                "    assert yes()\n",
+                "}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let output = &emitted.output;
+    assert_eq!(output.executables.len(), 1);
+    let units: Vec<&str> = output.executables[0]
+        .units
+        .iter()
+        .map(|&unit| output.units[unit].source.as_str())
+        .collect();
+    assert_eq!(units, ["modules/mod-demo-a.cpp", "modules/mod-demo-b.cpp"]);
+}
+
+/// EXPR-2: arguments are evaluated in the order written, and then the
+/// defaults of those left out. C++ promises no order for a call's
+/// arguments, so where more than one may fail each is a statement of
+/// its own, in that order, before the call.
+#[test]
+fn arguments_that_may_fail_are_evaluated_in_order() {
+    let emitted = emit(&[(
+        "demo.order.hgl",
+        concat!(
+            "module demo.order\n",
+            "const fn one() -> i64 => 1\n",
+            "const fn pair(a: i64, b: i64 = one()) -> i64 => a\n",
+            "const fn ordered() -> i64 => pair(one())\n",
+            "const fn direct() -> i64 => pair(2)\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-order.cpp")
+        .unwrap()
+        .text;
+    let one = "::hgl::demo::order::m_::one()";
+    let pair = "::hgl::demo::order::m_::pair";
+    assert!(
+        unit.contains(&format!(
+            "return [&] {{ const ::hgraph::Int argument_00_ = {one}; \
+             const ::hgraph::Int argument_01_ = {one}; \
+             return {pair}(argument_00_, argument_01_); }}();"
+        )),
+        "{unit}"
+    );
+    // One argument that may fail, the default, needs no order.
+    assert!(
+        unit.contains(&format!("return {pair}(2, {one});")),
+        "{unit}"
+    );
+}
+
+/// The natives `demo.values` reaches: those of [`provides`], `i64`'s
+/// difference, product, negation and floor remainder (NUM-1, NUM-2),
+/// the order and the equality of one type (OPS-2), and `append`
+/// (LIST-1).
+fn provides_values(name: &str) -> bool {
+    provides(name)
+        || [
+            "sub__i64_i64",
+            "mul__i64_i64",
+            "neg__i64",
+            "mod__i64_i64",
+            "floordiv__i64_i64",
+            "lt__T_T",
+            "le__T_T",
+            "gt__T_T",
+            "eq__T_T",
+            "fn_append",
+        ]
+        .contains(&name)
+}
+
+/// UNIT-8 and GEN-2: an omitted ordinary default that names the callee's
+/// generic parameters, by a generic call or a generic value, is written
+/// for each instance with its arguments in place, also where the call is
+/// made inside an anonymous function (hgl-compiler#995).
+#[test]
+fn defaults_naming_generic_parameters_are_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.generic_call_defaults.hgl",
+            include_str!("fixtures/demo.generic_call_defaults.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for name in ["omitted", "skipped", "nested", "anonymous"] {
+        assert_eq!(emitted.blocked(name), None, "{name}");
+    }
+}
+
+/// Value code over the scalars and the plain composites, as the target
+/// writes it: constants (UNIT-13), an enum (TYPE-7), `if`, `switch`,
+/// `while` and `for` (CTRL-6, CTRL-10, CTRL-12), a place of a list
+/// (EXPR-3), defaults and a `T?` left out (UNIT-8), a generic function
+/// by instance (GEN-2), a tuple, a result and `?` (ERR-2, ERR-5), a
+/// `var` parameter (FN-15), and `assert raises` (TST-10). Everything is
+/// written, and each test can be run.
+#[test]
+fn value_code_is_written() {
+    let emitted = emit_with(
+        &[("demo.values.hgl", include_str!("fixtures/demo.values.hgl"))],
+        &provides_values,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.values", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+}
+
+/// The natives `demo.natives` reaches, by the names the runtime library
+/// gives them.
+fn provides_natives(name: &str) -> bool {
+    provides(name)
+        || [
+            "div__f64_f64",
+            "convert_i64",
+            "convert_f64_Rounding_i64_",
+            "eq__T_T",
+            "eq__f64_f64_f64_f64",
+        ]
+        .contains(&name)
+}
+
+/// Core's native candidates through the selected provider (NATIVE-4,
+/// NUM-8): a generic one's
+/// arguments are its template's, a zero policy (NUM-3) and the type of
+/// an equality (OPS-2); a candidate of `convert`, whose candidates are
+/// told apart by what they give (OPS-4), that takes the value alone is
+/// given that type first, and the one that takes options is given its
+/// `invalid` policy.
+#[test]
+fn natives_are_called_with_their_templates() {
+    let emitted = emit_with(
+        &[(
+            "demo.natives.hgl",
+            include_str!("fixtures/demo.natives.hgl"),
+        )],
+        &provides_natives,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.natives", &emitted.output);
+    assert_eq!(emitted.blocked("natives_are_called"), None);
+}
+
+/// ERR-5, EXPR-2: a raise inside an argument's block must follow the
+/// earlier argument's read and the statements in the block.
+#[test]
+fn a_propagation_in_a_later_arguments_block_is_written() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn checked(value: i64) -> result<i64, error> => ok(value)\n",
+            "const fn pick(a: i64, b: i64) -> i64 => a\n",
+            "const fn first() -> result<i64, error> {\n",
+            "    var x = 1\n",
+            "    return ok(pick(x, {\n",
+            "        x = 2\n",
+            "        checked(5)\n",
+            "    }))\n",
+            "}\n",
+        ),
+    )]);
+    assert_propagation(&emitted);
+}
+
+/// UNIT-13, EXPR-2: a constant's value is made where it is first read, so
+/// its failure precedes a contextual result read in a later argument.
+#[test]
+fn a_propagation_after_a_constant_read_is_written() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const broken: i64 = [1][2]\n",
+            "const fn checked(value: i64) -> result<i64, error> => ok(value)\n",
+            "const fn pick(a: i64, b: i64) -> i64 => a\n",
+            "const fn both() -> result<i64, error> => ok(pick(broken, checked(11)))\n",
+        ),
+    )]);
+    assert_propagation(&emitted);
+}
+
+/// EXPR-3, EXPR-13: a compound assignment reads its place first, and a
+/// read of a list's element may fail before the value is evaluated (EXPR-7).
+#[test]
+fn a_propagation_in_a_compound_assignment_to_an_element_is_written() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn checked(value: i64) -> result<i64, error> => ok(value)\n",
+            "const fn grown() -> result<list<i64>, error> {\n",
+            "    var items = [1]\n",
+            "    items[2] += checked(11)\n",
+            "    return ok(items)\n",
+            "}\n",
+        ),
+    )]);
+    assert_propagation(&emitted);
+}
+
+/// EXPR-2: a `var` argument's place is read first, and an element's
+/// lookup is checked before a later argument reads a result.
+#[test]
+fn a_propagation_after_a_var_place_is_written() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn checked(value: i64) -> result<i64, error> => ok(value)\n",
+            "const fn bump(var count: i64, by: i64) {\n",
+            "    count += by\n",
+            "}\n",
+            "const fn grown() -> result<list<i64>, error> {\n",
+            "    var items = [1]\n",
+            "    bump(items[2], checked(11))\n",
+            "    return ok(items)\n",
+            "}\n",
+        ),
+    )]);
+    assert_propagation(&emitted);
+}
+
+/// A contextual return is written at the read and caught by the value
+/// function's own result boundary (ERR-5).
+fn assert_propagation(emitted: &Emitted) {
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert!(emitted.output.files.iter().any(|file| {
+        file.text.contains("::hglrt::propagate(")
+            && file.text.contains("catch (const ::hglrt::return_error<")
+    }));
+}
+
+/// UNIT-12: a `switch` case binds in the block around the `switch`, and
+/// each case is a C++ block of its own: a binding of a case read after
+/// the `switch` is declared around it, and each case gives it its value
+/// where it binds it.
+#[test]
+fn a_case_binding_read_after_its_switch_is_hoisted() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "enum Side { buy, sell }\n",
+            "const fn chosen_of(side: Side) -> i64 {\n",
+            "    switch side {\n",
+            "        case .buy:\n",
+            "            let chosen = 1\n",
+            "        default:\n",
+            "            return 0\n",
+            "    }\n",
+            "    return chosen\n",
+            "}\n",
+        ),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(unit.contains("::hgraph::Int chosen{};"), "{unit}");
+    assert!(unit.contains("chosen = 1;"), "{unit}");
+    assert!(unit.contains("return chosen;"), "{unit}");
+}
+
+/// UNIT-12: a binding of a case of a `switch` nested in a case binds in
+/// the block around the outer `switch` too: the outer one declares it,
+/// and the inner one writes its binding as an assignment to it.
+#[test]
+fn a_nested_case_binding_read_after_its_switch_is_hoisted() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn chosen_of(a: i64, b: i64) -> i64 {\n",
+            "    switch a {\n",
+            "        case 1:\n",
+            "            switch b {\n",
+            "                case 2: let chosen = 3\n",
+            "                default: return 0\n",
+            "            }\n",
+            "        default:\n",
+            "            return 1\n",
+            "    }\n",
+            "    return chosen\n",
+            "}\n",
+        ),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    // The one declaration, around the outer `switch` ...
+    assert_eq!(unit.matches("::hgraph::Int chosen{};").count(), 1, "{unit}");
+    // ... and the inner case's binding as the assignment that is its
+    // value.
+    assert!(unit.contains("chosen = 3;"), "{unit}");
+    assert!(unit.contains("return chosen;"), "{unit}");
+}
+
+/// UNIT-13 and EXPR-5: a module constant can run statements in its
+/// checked initializer. Callable defaults keep their own locals (UNIT-7).
+#[test]
+fn statement_blocks_in_constants_and_callable_defaults_are_written() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const made: i64 = {\n",
+            "    let a = 20\n",
+            "    21\n",
+            "}\n",
+            "const fn offset(x: i64, by: i64 = {\n",
+            "    let b = 2\n",
+            "    b + 1\n",
+            "}) -> i64 => x + by\n",
+            "const fn used() -> i64 => offset(1)\n",
+            "const fn supplied() -> i64 => offset(1, 9)\n",
+        ),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    // UNIT-13: the block initializes the one stored constant value.
+    assert!(
+        unit.contains("static const ::hgraph::Int value ="),
+        "{unit}"
+    );
+    assert!(unit.contains("const ::hgraph::Int a = 20;"), "{unit}");
+    // Only the call that leaves `by` out evaluates the default block.
+    assert_eq!(
+        unit.matches("const ::hgraph::Int b = 2;").count(),
+        1,
+        "{unit}"
+    );
+    assert!(
+        unit.contains("return ::hgl::m::m_::offset(1, 9);"),
+        "{unit}"
+    );
+}
+
+/// A plain HGL name is written as it is, a GNU keyword or a header's macro
+/// among them; each file `#undef`s the names it writes after its last
+/// `#include`, and the standard's own words are escaped.
+#[test]
+fn names_a_platform_may_take_are_kept_and_undefined() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn issubnormal(typeof: i64) -> i64 => typeof\n",
+            "const fn errno(x: i64) -> i64 => issubnormal(x)\n",
+        ),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let header = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.h")
+        .expect("the module's header")
+        .text;
+    assert!(
+        header.contains("#include <hglrt/hglrt.h>\n\n// Names this file writes, which no macro of a header above takes.\n#undef issubnormal\n#undef m\n#undef typeof\n"),
+        "{header}"
+    );
+    assert!(
+        header.contains("::hgraph::Int issubnormal(::hgraph::Int typeof);"),
+        "{header}"
+    );
+    assert!(
+        header.contains("::hgraph::Int errno_(::hgraph::Int x);"),
+        "{header}"
+    );
+}
+
+/// FN-15, TYPE-4: an element of a `list<bool>` (`std::vector<bool>`, whose
+/// element is a bit proxy) given to a `var` parameter is staged in a local
+/// `bool`, passed by reference, and written back on normal return and failure.
+#[test]
+fn a_bit_given_to_a_var_parameter_copies_in_and_out() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn set_flag(var flag: bool) {\n",
+            "    flag = true\n",
+            "}\n",
+            "const fn flags_set() -> list<bool> {\n",
+            "    var flags = [false, false]\n",
+            "    set_flag(flags[1])\n",
+            "    return flags\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("const ::hgraph::Int index_00_ = 1;")
+            && unit.contains("::hgraph::Bool argument_01_ = ::hglrt::item(flags, index_00_);")
+            && unit.contains("::hglrt::item(flags, index_00_) = ::std::move(argument_01_);")
+            && unit.contains("try { ::hgl::m::m_::set_flag(argument_01_); } catch (...)"),
+        "{unit}"
+    );
+}
+
+/// FN-15: two `var` parameters bound to the same place run on distinct local
+/// copies and write each place back in parameter order, even when named
+/// arguments are written in reverse order.
+#[test]
+fn shared_var_places_write_back_in_parameter_order() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn both(var a: i64, var b: i64) {\n",
+            "    b = 22\n",
+            "    a = 11\n",
+            "}\n",
+            "const fn changed() -> i64 {\n",
+            "    var x = 0\n",
+            "    both(b: x, a: x)\n",
+            "    return x\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    // Named arguments evaluate in written order (`b` -> argument_00_, `a` -> argument_01_),
+    // pass in parameter order `(argument_01_, argument_00_)`, and write back in parameter order.
+    assert!(
+        unit.contains("::hgraph::Int argument_00_ = x; ::hgraph::Int argument_01_ = x;")
+            && unit.contains("x = ::std::move(argument_01_); x = ::std::move(argument_00_);")
+            && unit.contains("try { ::hgl::m::m_::both(argument_01_, argument_00_); } catch (...)"),
+        "{unit}"
+    );
+}
+
+/// FN-15, EXPR-2: a place held for a `var` parameter could be one that a
+/// later argument, running statements of its own, replaces or grows: the
+/// place's index is held in turn, and the place is taken where the call
+/// is made.
+#[test]
+fn a_place_beside_an_argument_that_runs_statements_is_taken_at_the_call() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn bump(var count: i64, by: i64) {\n",
+            "    count = by\n",
+            "}\n",
+            "const fn grown() -> i64 {\n",
+            "    var items = [10]\n",
+            "    bump(items[0], {\n",
+            "        items = [20, 30]\n",
+            "        1\n",
+            "    })\n",
+            "    return 0\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains(
+            "[&] { const ::hgraph::Int index_00_ = 0; const ::hgraph::Int argument_01_ = "
+        ) && unit.contains(
+            "return ::hgl::m::m_::bump(::hglrt::item(items, index_00_), argument_01_); }();"
+        ),
+        "{unit}"
+    );
+}
+
+/// The temporal forms of a struct, a tuple, an atomic struct and a
+/// nullable scalar, as the target writes them (TYPE-9, TYPE-15, TYPE-16,
+/// TIME-1, TIME-7, TIME-9, EXPR-7): a struct is hgraph's nominal bundle,
+/// whose whole value is the aggregate the value code writes; a field is a
+/// child of its own, in a hook and in a graph; a nullable is hgraph's
+/// `TS<Optional<T>>`. Everything is written, and each test can be run.
+#[test]
+fn temporal_structs_and_nullables_are_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.structs.hgl",
+            include_str!("fixtures/demo.structs.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.structs", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let file = |path: &str| {
+        emitted
+            .output
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap()
+            .text
+            .clone()
+    };
+    // TYPE-9: beside the aggregate, its nominal schema; a struct with an
+    // optional field has each field's own form.
+    let types = file("modules/type-demo-structs.h");
+    assert!(
+        types.contains("struct hgraph::native_bundle<::hgl::demo::structs::m_::MarketQuote>"),
+        "{types}"
+    );
+    let unit = file("modules/mod-demo-structs.cpp");
+    assert!(
+        unit.contains(
+            "::hgraph::Out<::hgraph::NativeTSB<::hgl::demo::structs::m_::MarketQuote>> out_"
+        ),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("::hgraph::Field<\"note\", ::hgraph::TS<::hgraph::Optional<::hgraph::Str>>>"),
+        "{unit}"
+    );
+    // EXPR-7: a field of a struct's connection is the child's own.
+    assert!(unit.contains("::hglrt::field_port<0>("), "{unit}");
+}
+
+/// Report temporal shapes still beyond the target: a struct whose field
+/// has a form the library does not read as a part (a set), a struct with an
+/// unsupported generic value argument kind (`str`), and a tuple with an
+/// atomic position.
+#[test]
+fn temporal_structs_not_written_yet_are_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Listed {\n",
+            "    values: set<i64>\n",
+            "}\n",
+            "struct Labeled<const tag: str> {\n",
+            "    value: i64\n",
+            "}\n",
+            "fn listed(value: Listed) -> i64 {\n",
+            "    when { return 1 }\n",
+            "}\n",
+            "fn labeled(value: Labeled<\"a\">) -> i64 {\n",
+            "    when { return 1 }\n",
+            "}\n",
+            "struct Plain {\n",
+            "    value: i64\n",
+            "}\n",
+            "fn paired(value: tuple<atomic<Plain>, i64>) -> i64 {\n",
+            "    when { return 1 }\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:5:8 the hgraph target does not write a generic parameter of this kind of a struct yet",
+            "m.hgl:8:11 the hgraph target does not write a temporal value of `Listed` yet",
+            "m.hgl:11:12 the hgraph target does not write a temporal value of `Labeled<\"a\">` yet",
+            "m.hgl:17:11 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>` yet",
+        ]
+    );
+}
+
+/// Schema identity includes the applied type and value arguments (TYPE-3), and
+/// the same schema is usable by both sides of a trace (TYPE-9, CEVAL-3, CEVAL-4).
+#[test]
+fn concrete_generic_structs_use_applied_bundle_schemas() {
+    let emitted = emit_with(
+        &[(
+            "demo.generic-struct-traces.hgl",
+            include_str!("fixtures/demo.generic-struct-traces.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let types = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-demo-generic_struct_traces.h")
+        .expect("generated types header")
+        .text;
+    assert!(types.contains("::hgraph::BundleArguments<::hglrt::bundle_value<T_p_>>"));
+    assert!(types.contains("::hglrt::nominal_struct_name<\"Bucket\", ::hglrt::value_arg<N_p_>>"));
+    assert!(types.contains(
+        "::hglrt::nominal_struct_name<\"Mixed\", ::hglrt::type_arg_slot, ::hglrt::value_arg<N_p_>>"
+    ));
+    assert!(
+        types.contains("::hglrt::nominal_struct_name<\"InferredSized\", ::hglrt::value_arg<N_p_>>")
+    );
+    assert!(types.contains(
+        "::hglrt::nominal_struct_name<\"InferredRow\", ::hglrt::type_arg_slot, ::hglrt::value_arg<N_p_>>"
+    ));
+}
+
+/// Structs, sets, dictionaries and deltas as values (TYPE-3 to TYPE-6,
+/// TYPE-14, TYPE-16, EXPR-3, ERR-6, CTRL-12), an enum's member made from a
+/// value (TYPE-7), a zone and a time in it (TYPE-2), a `T?` compared with
+/// a `T`, and a `var` place beside an argument that runs statements
+/// (FN-15), as the target writes them, with the runtime library's
+/// natives. Everything is written, and each test can be run. A struct is
+/// in its module's types header, after the structs it holds.
+#[test]
+fn composite_values_are_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.composites.hgl",
+            include_str!("fixtures/demo.composites.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.composites", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let types = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-demo-composites.h")
+        .unwrap()
+        .text;
+    // UNIT-6: `Line` is declared before `Point`, which it holds.
+    let point = types.find("\nstruct Point\n").unwrap();
+    let line = types.find("\nstruct Line\n").unwrap();
+    assert!(point < line, "{types}");
+}
+
+/// GEN-13 and FN-17: a field default's lambda keeps the struct's type
+/// arguments even if neither its parameter nor its result depends on them.
+#[test]
+fn generic_field_defaults_write_both_lambda_types() {
+    let emitted = emit_with(
+        &[(
+            "demo.field_defaults.hgl",
+            include_str!("fixtures/demo.field_defaults.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let module = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-field_defaults.cpp")
+        .unwrap();
+    for ty in ["Int", "Float"] {
+        let local = format!("::std::optional<::hgraph::{ty}> item = ::std::nullopt;");
+        assert!(module.text.contains(&local), "Missing lambda local {local}");
+    }
+}
+
+/// What the target does not write of the composites yet is reported
+/// where it is written, and nothing is miswritten: a struct that holds
+/// itself (TYPE-6) and an application of a generic struct that its C++
+/// template would not be. A field of an abstract struct assigned and a
+/// dictionary's entry given to a `var` parameter are written (EXPR-3,
+/// FN-15).
+#[test]
+fn composite_forms_not_written_yet_are_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Node {\n",
+            "    value: i64\n",
+            "    next: atomic<Node?> = null\n",
+            "}\n",
+            "struct Made {\n",
+            "    value: i64 = {\n",
+            "        let a = 20\n",
+            "        a + 1\n",
+            "    }\n",
+            "}\n",
+            "abstract struct Shape { id: i64 }\n",
+            "struct Round : Shape { radius: f64 }\n",
+            "const fn renumbered(shape: Shape) -> Shape {\n",
+            "    var changed = shape\n",
+            "    changed.id = 2\n",
+            "    return changed\n",
+            "}\n",
+            "const fn bump(var count: i64, by: i64) {\n",
+            "    count = by\n",
+            "}\n",
+            "const fn given(book: dict<str, i64>) -> dict<str, i64> {\n",
+            "    var changed = book\n",
+            "    bump(changed[\"a\"], 1)\n",
+            "    return changed\n",
+            "}\n",
+            "const fn made() -> i64 => Made().value\n",
+            "struct Maybe<T> { value: T? }\n",
+            "abstract struct Marker {}\n",
+            "struct Mark<T> : Marker { tag: list<T> = [] }\n",
+            "const fn read(box: Maybe<i64?>) -> i64? => box.value\n",
+            "const fn marked() -> Mark<delta<i64?>> => Mark<delta<i64?>>()\n",
+            "const fn whole(change: delta<Maybe<atomic<list<i64>>>>) -> bool => change.value == null\n",
+            "struct Snapshot<T> { value: atomic<T> }\n",
+            "struct Wrap<T> { inner: Maybe<T> }\n",
+            "abstract struct Root<T> { held: T }\n",
+            "abstract struct Mid<T> : Root<T?> {}\n",
+            "struct Tip : Mid<i64?> {}\n",
+            "const fn unwrapped(box: Wrap<i64?>) -> i64? => box.inner.value\n",
+            "const fn snapped(change: delta<Snapshot<list<i64>?>>) -> delta<atomic<list<i64>?>>? => change.value\n",
+            "const fn updates(change: delta<dict<str, atomic<list<i64>>>>) -> dict<str, list<i64>> => change.updated\n",
+            "const fn items(change: delta<list<atomic<list<i64>>>>) -> bool => true\n",
+            "struct Pages { lines: list<atomic<list<i64>>> }\n",
+            "struct Held { value: atomic<list<i64>> }\n",
+            "const fn kept(change: delta<dict<str, Held>>) -> bool => true\n",
+            "test noded {\n",
+            "    assert Node(value: 1).value == 1\n",
+            "}\n",
+        ),
+    )]);
+    let holds_itself = "m.hgl:2:8 the hgraph target does not write a struct that holds itself yet";
+    assert_eq!(
+        emitted.reported,
+        [
+            holds_itself,
+            // TYPE-14: `T?` of an `i64?` is an `i64?`, where the template's
+            // field would be an optional of one.
+            "m.hgl:31:15 the hgraph target does not write the type `Maybe<i64?>` yet",
+            // TYPE-16: an atomic's delta is the whole value, which the
+            // template, given the value the atomic holds, would not have.
+            "m.hgl:33:16 the hgraph target does not write the type `delta<Maybe<atomic<list<i64>>>>` yet",
+            // A parent written `Root<T?>`, its `T` given an `i64?`.
+            "m.hgl:38:8 the hgraph target does not write the type `Mid<i64?>` yet",
+            // A field that names `Maybe<T>`, given an `i64?`, is that
+            // application.
+            "m.hgl:39:20 the hgraph target does not write the type `Wrap<i64?>` yet",
+            // A nullable given a parameter an atomic holds: its delta's
+            // property is the atomic's optional delta, where the template's
+            // would be an optional of an optional (TYPE-16).
+            "m.hgl:40:18 the hgraph target does not write the type `delta<Snapshot<list<i64>?>>` yet",
+            // TYPE-16: the delta of a dictionary's value or a list's
+            // element that is an atomic is the whole value, where the library's, given the value the atomic
+            // holds, would be that value's delta. A struct's delta is the
+            // target's own.
+            "m.hgl:41:18 the hgraph target does not write the type `delta<dict<str, atomic<list<i64>>>>` yet",
+            "m.hgl:42:16 the hgraph target does not write the type `delta<list<atomic<list<i64>>>>` yet",
+            "m.hgl:43:16 the hgraph target does not write the type `delta<list<atomic<list<i64>>>>` yet",
+        ]
+    );
+    assert_eq!(emitted.blocked("noded").as_deref(), Some(holds_itself));
+}
+
+/// EXPR-3: a field of an abstract struct rooted in a `var` is a place,
+/// written through the class's `_place_` function, which gives the value
+/// a copy of its own where another shares it (`hglrt::owned`). FN-15: a
+/// dictionary's entry given to a `var` parameter is
+/// `hglrt::entry_at`, which fails where the key is not there; held
+/// beside an argument that runs statements, its key is held first. A
+/// field of an abstract struct beside an argument that reads its local
+/// runs on a copy written back. The programs are those of issue #943.
+#[test]
+fn abstract_fields_and_dictionary_entries_are_places() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "abstract struct Base { x: i64 }\n",
+            "struct Concrete : Base { y: i64 }\n",
+            "const fn bump(var item: i64) { item += 2 }\n",
+            "const fn set_read(var item: i64, seen: Base) { item = 9 }\n",
+            "const fn set_with(var item: i64, next: i64) { item = next }\n",
+            "const fn updated(input: Base) -> i64 {\n",
+            "    var value: Base = input\n",
+            "    value.x = 6\n",
+            "    set_read(value.x, value)\n",
+            "    return value.x\n",
+            "}\n",
+            "const fn entry() -> i64 {\n",
+            "    var values: dict<str, i64> = [\"k\": 4]\n",
+            "    values[\"new\"] = 8\n",
+            "    bump(values[\"k\"])\n",
+            "    set_with(values[\"k\"], {\n",
+            "        values[\"other\"] = 1\n",
+            "        3\n",
+            "    })\n",
+            "    return values[\"k\"]\n",
+            "}\n",
+            "test observed { assert updated(Concrete(x: 4, y: 5)) == 9 && entry() == 3 }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("observed"), None);
+    let types = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.ends_with("type-m.h"))
+        .expect("the module's types header is written");
+    for expected in [
+        "virtual ::hgraph::Int& x_place_() = 0;",
+        "::hgraph::Int& x_place_() override { return this->held_.x; }",
+        "::hgraph::Int& x_place_() { return ::hglrt::owned(held_).x_place_(); }",
+        "copy_() const override { return ::std::make_shared<as_>(this->held_); }",
+        "held_{::std::make_shared<as_<S>>(::std::move(value))}",
+    ] {
+        assert!(types.text.contains(expected), "{expected}:\n{}", types.text);
+    }
+    let module = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.ends_with("mod-m.cpp"))
+        .expect("the module's source is written");
+    for expected in [
+        "value.x_place_() = 6;",
+        // A copy, written back, beside an argument that reads `value`.
+        "::hgraph::Int argument_00_ = value.x_place_();",
+        "value.x_place_() = ::std::move(argument_00_);",
+        "::hgl::m::m_::bump(::hglrt::entry_at(values, ::hgraph::Str{\"k\"}));",
+        "const ::hgraph::Str key_",
+    ] {
+        assert!(
+            module.text.contains(expected),
+            "{expected}:\n{}",
+            module.text
+        );
+    }
+}
+
+/// TYPE-6: "A recursive optional field whose terminating default is
+/// null" is written: the field's payload is held indirectly
+/// (`hglrt::recursive`), which names the struct without needing it
+/// complete, and the struct has no delta or temporal bundle of its own.
+/// The program is the one of issue #960: it constructs one finite
+/// ordinary value, whose tail is null.
+#[test]
+fn a_nullable_recursive_struct_is_written_indirectly() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn has_end() -> bool => Link().tail == null\n",
+            "test native_case { assert has_end() }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("native_case"), None);
+    let types = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.ends_with("type-m.h"))
+        .expect("the module's types header is written");
+    assert!(
+        types.text.contains("::hglrt::recursive<"),
+        "the nullable field's payload is held indirectly:\n{}",
+        types.text
+    );
+    assert!(
+        !types.text.contains("(TYPE-16)"),
+        "a struct that holds itself has no delta of its own:\n{}",
+        types.text
+    );
+    // The library still names it and knows its nullable form (values.h):
+    // `text_of` writes a value of it, and `result_or_null` (ERR-15) takes
+    // a result's success to `recursive<Link>`.
+    assert!(
+        types.text.contains("struct hglrt::type_named<") && types.text.contains("delta = false"),
+        "the struct is named:\n{}",
+        types.text
+    );
+    assert!(
+        types
+            .text
+            .contains("using type = ::hglrt::recursive<::hgl::m::m_::Link>;\n};"),
+        "its nullable form is named:\n{}",
+        types.text
+    );
+}
+
+/// TYPE-6: a generic struct whose field is `T?`, applied to a struct
+/// that holds itself, would write the field as an optional of it, where
+/// every other place writes it indirectly (`hglrt::recursive`); the
+/// application is reported (ERR-15's `nullable_of` is no substitute for
+/// the field's own type).
+#[test]
+fn a_generic_struct_applied_to_a_recursive_struct_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "struct Maybe<T> { value: T? }\n",
+            "const fn same(m: Maybe<Link>) -> bool => m.value == Link().tail\n",
+            "test generic { assert same(Maybe<Link>(value: null)) }\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:4:15 the hgraph target does not write the type `Maybe<Link>` yet",
+            "m.hgl:5:28 the hgraph target does not write the type `Maybe<Link>` yet",
+            "m.hgl:5:23 the hgraph target does not write the type `Maybe<Link>` yet",
+        ]
+    );
+    assert_eq!(
+        emitted.blocked("generic").as_deref(),
+        Some("m.hgl:5:28 the hgraph target does not write the type `Maybe<Link>` yet")
+    );
+}
+
+/// ERR-15: a result read as its nullable form (`result_or_null`) is the
+/// payload's nullable: for a struct that holds itself, the struct's
+/// `hglrt::nullable_of` names it as `recursive`, the field's own type.
+#[test]
+fn a_result_of_a_recursive_struct_read_as_its_nullable_is_written() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn made() -> result<Link, error> => ok(Link())\n",
+            "const fn as_nullable() -> Link? => made()\n",
+            "const fn is_end() -> bool => as_nullable() == null\n",
+            "test checked { assert is_end() == false }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("checked"), None);
+    assert!(emitted.output.files.iter().any(|file| {
+        file.text.contains("::hglrt::result_or_null(") && file.text.contains("recursive<")
+    }));
+}
+
+/// TYPE-6: the delta of a struct that holds itself is no type of its
+/// own, and is reported where it is used.
+#[test]
+fn the_delta_of_a_recursive_struct_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "const fn d(change: delta<Link>) -> bool => true\n",
+            "test kept { assert d(delta<Link>()) && Link().tail == null }\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:3:12 the hgraph target does not write the type `delta<Link>` yet",
+            "m.hgl:4:22 the hgraph target does not write the type `delta<Link>` yet",
+            "m.hgl:4:20 the hgraph target does not write the type `delta<Link>` yet",
+        ]
+    );
+    assert_eq!(
+        emitted.blocked("kept").as_deref(),
+        Some("m.hgl:4:22 the hgraph target does not write the type `delta<Link>` yet")
+    );
+}
+
+/// EXPR-9: a dictionary literal whose keys may be one at run time is
+/// written, and a key written twice holds the value written last. The
+/// program is the issue's (#942): `[key: 1, "a": 2]` written with a
+/// parameter `key` that may be `"a"`, so both calls of it read 2.
+#[test]
+fn a_dictionary_literal_with_keys_that_may_be_one_is_written() {
+    let emitted = emit(&[(
+        "audit.dict_dynamic_collision.hgl",
+        include_str!("fixtures/audit.dict_dynamic_collision.hgl"),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("overwrite"), None);
+    let module = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-audit-dict_dynamic_collision.cpp")
+        .unwrap();
+    assert!(
+        module.text.contains(
+            "::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{key, 1}, {::hgraph::Str{\"a\"}, 2}})"
+        ),
+        "{}",
+        module.text
+    );
+}
+
+/// A module's struct that holds another module's, a struct with a generic
+/// parameter of another module's enum, and an instance of a generic
+/// function of the other module over a struct: each header includes
+/// the types header of the module whose types it names, and no types
+/// header includes a module's header (GEN-2, UNIT-6).
+#[test]
+fn a_struct_of_another_module_is_named_through_its_types_header() {
+    let emitted = emit(&[
+        (
+            "demo.b.hgl",
+            concat!(
+                "module demo.b\n",
+                "export struct Inner { value: i64 }\n",
+                "export enum Mood { calm, keen }\n",
+                "export const fn same<T>(value: T) -> T => value\n",
+            ),
+        ),
+        (
+            "demo.c.hgl",
+            concat!(
+                "module demo.c\n",
+                "use demo.b::{Mood}\n",
+                "struct Moody<const mood: Mood> { count: i64 = 0 }\n",
+                "const fn counted(moody: Moody<Mood.keen>) -> i64 => moody.count\n",
+            ),
+        ),
+        (
+            "demo.a.hgl",
+            concat!(
+                "module demo.a\n",
+                "use demo.b::{Inner, same}\n",
+                "struct Outer { inner: Inner }\n",
+                "const fn kept(outer: Outer) -> Outer => same(outer)\n",
+            ),
+        ),
+    ]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let file = |path: &str| {
+        &emitted
+            .output
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap_or_else(|| panic!("no {path}"))
+            .text
+    };
+    assert!(file("modules/type-demo-a.h").contains("#include \"type-demo-b.h\""));
+    assert!(file("modules/mod-demo-b.h").contains("#include \"type-demo-a.h\""));
+    assert!(file("modules/mod-demo-a.h").contains("#include \"type-demo-a.h\""));
+    assert!(!file("modules/type-demo-b.h").contains("type-demo-a.h"));
+    // A generic parameter of another module's enum.
+    assert!(file("modules/type-demo-c.h").contains("#include \"type-demo-b.h\""));
+}
+
+/// FN-17: the checker accepts the callable arguments. The target must
+/// finish when specializing a call keeps wrapping its current argument.
+#[test]
+fn growing_callable_specializations_are_reported_at_the_call() {
+    let cases = [
+        (
+            "grow",
+            "4:34",
+            concat!(
+                "module m\n",
+                "struct Harmless { a: i64 = grow(identity, 2) }\n",
+                "const fn grow(f: const fn(i64) -> i64, step: i64) -> i64 =>\n",
+                "    if step == 0 { f(1) } else { grow(fn(n) => f(n + 1), step - 1) }\n",
+                "const fn identity(value: i64) -> i64 => value\n",
+                "test growing { assert Harmless().a == 3 }\n",
+                "test independent { assert 2 + 2 == 4 }\n",
+            ),
+        ),
+        (
+            "first",
+            "5:34",
+            concat!(
+                "module m\n",
+                "const fn first(f: const fn(i64) -> i64, step: i64) -> i64 =>\n",
+                "    if step == 0 { f(1) } else { second(fn(n) => f(n + 1), step - 1) }\n",
+                "const fn second(f: const fn(i64) -> i64, step: i64) -> i64 =>\n",
+                "    if step == 0 { f(1) } else { first(fn(n) => f(n + 1), step - 1) }\n",
+                "const fn identity(value: i64) -> i64 => value\n",
+                "test growing { assert first(identity, 2) == 3 }\n",
+                "test independent { assert 2 + 2 == 4 }\n",
+            ),
+        ),
+    ];
+    for (function, at, source) in cases {
+        let emitted = emit_on_analysis_stack(source);
+        let expected = format!(
+            "m.hgl:{at} the hgraph target does not write a function argument to `{function}` with more than 64 deeper specializations on one call chain yet"
+        );
+        assert_eq!(emitted.reported, std::slice::from_ref(&expected));
+        assert_eq!(
+            emitted.blocked("growing").as_deref(),
+            Some(expected.as_str())
+        );
+        assert_eq!(emitted.blocked("independent"), None);
+    }
+}
+
+/// As in `hgl emit`, give nested and synthesized bodies the analyser's
+/// stack budget. The libtest worker's default stack is smaller.
+fn emit_on_analysis_stack(source: &str) -> Emitted {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(hgl_analyser::stack_size(Limits::default()))
+            .spawn_scoped(scope, || {
+                emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides)
+            })
+            .expect("allocate the compiler stack")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// FN-17: reusing `apply` across a chain allows 64 requests for deeper
+/// arguments and declines the next. A shorter chain checks key growth.
+#[test]
+fn callable_growth_limit_counts_requests_on_one_chain() {
+    for (wrappers, expected) in [
+        (10, None),
+        (66, None),
+        (
+            67,
+            Some(
+                "m.hgl:68:61 the hgraph target does not write a function argument to `apply` with more than 64 deeper specializations on one call chain yet",
+            ),
+        ),
+    ] {
+        let mut source = String::from(concat!(
+            "module m\n",
+            "const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)\n",
+        ));
+        for index in 1..wrappers {
+            let next = index + 1;
+            writeln!(
+                source,
+                "const fn w{index}(f: const fn(i64) -> i64, value: i64) -> i64 => apply(fn(n) => w{next}(fn(m) => f(m + 1), n), value)"
+            )
+            .unwrap();
+        }
+        writeln!(
+            source,
+            "const fn w{wrappers}(f: const fn(i64) -> i64, value: i64) -> i64 => apply(fn(n) => f(n + 1), value)\n\
+             const fn identity(value: i64) -> i64 => value\n\
+             test chain {{ assert w1(identity, 0) == {wrappers} }}"
+        )
+        .unwrap();
+        let emitted = emit_on_analysis_stack(&source);
+        assert_eq!(emitted.reported, expected.into_iter().collect::<Vec<_>>());
+        assert_eq!(emitted.blocked("chain").as_deref(), expected);
+        if wrappers == 10 {
+            let module = emitted
+                .output
+                .files
+                .iter()
+                .find(|file| file.path == "modules/mod-m.cpp")
+                .expect("the accepted wrapper chain is written");
+            // Escaping an already serialized child key at every layer
+            // makes its spelling, and the names derived from it, grow exponentially.
+            assert!(module.text.len() < 128 * 1024);
+        }
+    }
+}
+
+/// FN-17: every occurrence of the same named target costs space in a
+/// copied anonymous callback. One more block crosses the exact size limit.
+#[test]
+fn callable_size_limit_counts_repeated_targets() {
+    for (returned, expected) in [
+        ("{ f(v1) }", None),
+        (
+            "{ { f(v1) } }",
+            Some(
+                "m.hgl:9:12 the hgraph target does not write a function argument to `apply` whose specialization copies more than 200000 nodes yet",
+            ),
+        ),
+    ] {
+        let mut source = String::from(concat!(
+            "module m\n",
+            "const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 {\n",
+            "    let v0 = value\n",
+            "    let v1 = v0\n",
+        ));
+        writeln!(source, "    return {returned}\n}}").unwrap();
+        source.push_str(concat!(
+            "const fn identity(value: i64) -> i64 => value\n",
+            "test wide {\n",
+            "    assert apply(fn(x) {\n",
+        ));
+        for index in 1..=19_998 {
+            writeln!(source, "        let a{index} = identity(x)").unwrap();
+        }
+        source.push_str(concat!(
+            "        return a19998\n",
+            "    }, 3) == 3\n",
+            "}\n",
+        ));
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported, expected.into_iter().collect::<Vec<_>>());
+        assert_eq!(emitted.blocked("wide").as_deref(), expected);
+    }
+}
+
+/// FN-17: a static argument can be copied only if its insertion into the
+/// called body stays within the structural nesting limit.
+#[test]
+fn callable_depth_limit_counts_the_specialized_body() {
+    for (returned, expected) in [
+        ("{ f(value) }", None),
+        (
+            "{ { f(value) } }",
+            Some(
+                "m.hgl:171:62 the hgraph target does not write a function argument to `apply` with a specialized body deeper than 512 nodes yet",
+            ),
+        ),
+    ] {
+        let mut source = String::from("module m\n");
+        writeln!(
+            source,
+            "const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => {returned}"
+        )
+        .unwrap();
+        for index in 1..169 {
+            let next = index + 1;
+            writeln!(
+                source,
+                "const fn w{index}(f: const fn(i64) -> i64, value: i64) -> i64 => w{next}(fn(n) => f(n + 1), value)"
+            )
+            .unwrap();
+        }
+        source.push_str(concat!(
+            "const fn w169(f: const fn(i64) -> i64, value: i64) -> i64 => apply(fn(n) => f(n + 1), value)\n",
+            "const fn identity(value: i64) -> i64 => value\n",
+            "test chain { assert w1(identity, 0) == 169 }\n",
+        ));
+        let emitted = emit_on_analysis_stack(&source);
+        assert_eq!(emitted.reported, expected.into_iter().collect::<Vec<_>>());
+        assert_eq!(emitted.blocked("chain").as_deref(), expected);
+    }
+}
+
+/// FN-17: instancing a wide wrapper would copy the callback into each of
+/// its calls. Check the copy budget before creating another such instance.
+#[test]
+fn callable_size_limit_checks_wide_growth_before_copying() {
+    let mut source = String::from(concat!(
+        "module m\n",
+        "const fn grow(f: const fn(i64) -> i64, step: i64) -> i64 =>\n",
+        "    if step == 0 { f(1) } else { grow(fn(n) {\n",
+    ));
+    for index in 1..=127 {
+        writeln!(source, "        let a{index} = f(n)").unwrap();
+    }
+    source.push_str(concat!(
+        "        return a127\n",
+        "    }, step - 1) }\n",
+        "const fn identity(value: i64) -> i64 => value\n",
+        "test growing { assert grow(identity, 2) == 1 }\n",
+        "test independent { assert 2 + 2 == 4 }\n",
+    ));
+    let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+    let expected = "m.hgl:3:34 the hgraph target does not write a function argument to `grow` whose specialization copies more than 200000 nodes yet";
+    assert_eq!(emitted.reported, [expected]);
+    assert_eq!(emitted.blocked("growing").as_deref(), Some(expected));
+    assert_eq!(emitted.blocked("independent"), None);
+}
+
+/// TYPE-18, GEN-13: Type-valued generic struct arguments emit as structural
+/// `hglrt::type_tag` template arguments carrying canonical type identity,
+/// keeping identical types unified and distinct cross-module types separate.
+#[test]
+fn type_valued_generic_struct_arguments_emit_with_canonical_identity() {
+    let emitted = emit(&[
+        (
+            "a.hgl",
+            r#"
+module a
+export struct Quote { value: i64 }
+"#,
+        ),
+        (
+            "b.hgl",
+            r#"
+module b
+export struct Quote { value: i64 }
+"#,
+        ),
+        (
+            "m.hgl",
+            r#"
+module m
+use a as left
+use b as right
+
+struct Tagged<const Kind: Type> { value: i64 }
+struct Wrapped<const Kind: Type> { inner: Tagged<Kind> }
+const fn one() -> i64 => 1
+
+test tag {
+    let x = 1
+    let a = Tagged<type(1)>(value: 7)
+    let b: Tagged<type(x)> = a
+    let c: Tagged<type(one())>? = null
+    let d = Wrapped<type(x)>(inner: b)
+    let q1 = Tagged<type(left::Quote(value: 1))>(value: 1)
+    let q2 = Tagged<type(right::Quote(value: 1))>(value: 2)
+}
+"#,
+        ),
+    ]);
+    assert_eq!(emitted.blocked("tag"), None);
+    let types = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-m.h")
+        .expect("module types header")
+        .text;
+    assert!(
+        types.contains("template <auto Kind_p_>\nstruct Tagged"),
+        "{types}"
+    );
+    assert!(
+        types.contains("template <auto Kind_p_>\nstruct Wrapped"),
+        "{types}"
+    );
+    let body = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .expect("module implementation")
+        .text;
+    assert!(body.contains("::hglrt::type_tag{\"i64\"}"), "{body}");
+    // Cross-module same-named structs emit distinct declaration identities
+    // alongside their canonical spelling for display (TYPE-18, FMT-5).
+    assert!(body.contains("::hglrt::type_tag{\"declaration("), "{body}");
+    assert!(body.contains(", \"Quote\"}"), "{body}");
+}
+
+/// TYPE-18, Proposed: source connection checking awaits its diagnostic,
+/// but the target never writes a temporal Type or a value that holds one.
+#[test]
+fn type_connections_decline_on_the_target() {
+    let emitted = emit(&[(
+        "m.hgl",
+        r#"
+module m
+export fn descriptor(value: Type) -> Type => value
+export fn descriptors(value: list<Type>) -> list<Type> => value
+"#,
+    )]);
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|message| message.contains("temporal value of `Type`"))
+    );
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|message| message.contains("list<Type>"))
+    );
+}
+
+/// TYPE-18: primitive type-call operands whose old stubs have no type
+/// remain a clean target decline until #874 settles those spellings.
+#[test]
+fn type_queries_of_untyped_primitive_calls_decline_cleanly() {
+    for operand in ["str(1)", r#"bytes("a")"#, "any(1)"] {
+        let source = format!("module m\ntest query {{ assert type({operand}) == type(1) }}\n");
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        let blocked = emitted
+            .blocked("query")
+            .expect("the unresolved operand is declined");
+        assert!(
+            blocked.contains("a type value that is not resolved"),
+            "{operand}: {blocked}"
+        );
+    }
+}
+
+/// FN-8, FN-19, TIME-9: each native pack entry receives its own
+/// endpoint view, in binding order, even when the node admits invalid inputs.
+#[test]
+fn native_endpoint_packs_expand_to_views() {
+    let made = emit_with(
+        &[
+            (
+                "inspect.hgl",
+                r#"module core part inspection
+export native const fn inspect_views<...As, ...Ks>(
+    const label: str, args: ...endpoint<As>, kwargs: ...{endpoint<Ks>}) -> i64"#,
+            ),
+            (
+                "quote.hgl",
+                r#"module quote
+fn pass<...As, ...Ks>(args: ...As, kwargs: ...{Ks}) -> i64 {
+    when valid([]) { return inspect_views("quote", ...args, ...kwargs) }
+}
+fn quote(px: i64, bid: str) -> i64 => pass(px, 7.0, side: bid)
+test views { assert eval quote(px: [7], bid: ["bid"]) == [1] }"#,
+            ),
+        ],
+        &|name| name == "fn_inspect_views" || hgl_hgraph::runtime::provides(name),
+    );
+    assert_eq!(made.blocked("views"), None, "{:?}", made.reported);
+    let unit = made
+        .output
+        .files
+        .iter()
+        .find(|f| f.path == "modules/mod-quote.cpp")
+        .unwrap();
+    let call = unit
+        .text
+        .lines()
+        .find(|line| line.contains("::hglrt::fn_inspect_views("))
+        .unwrap();
+    for name in ["pack_0_0", "pack_0_1", "pack_1_0_side"] {
+        assert!(call.contains(name), "{call}");
+    }
+    assert!(!call.contains("checked_value"), "{call}");
+}
+
+/// EXPR-7, GEN-21, TIME-10: a constant index below zero on a growing
+/// list connection counts from the list's current end, and the child it
+/// names is followed as a connection is, a node of its own whose result
+/// designates it; a nonnegative constant stays a direct child selection,
+/// `element_port` of the position, as a fixed list's index stays.
+#[test]
+fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn last(values: list<i64>) -> i64 => values[-1]\n",
+                "fn second(values: list<i64>) -> i64 => values[1]\n",
+                "fn by_constant(values: list<i64>) -> i64 => values[offset]\n",
+                "const offset: i64 = -1\n",
+                "fn by_parameter(values: list<i64>, const n: i64) -> i64 => values[n]\n",
+                "fn fixed_last(values: list<i64, 3>) -> i64 => values[-1]\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for written in [
+        // The selection: a node of its own whose result designates the
+        // child the index counts from the current end, the list an input
+        // it observes and the index a constant connection (FN-3).
+        "::hgraph::In<\"list\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> list",
+        "::hgraph::In<\"index\", ::hgraph::TS<::hgraph::Int>> index",
+        "::hglrt::select_element(list, index, out_);",
+        "::hgraph::wire<selected_00_>(wiring_, values, ::hglrt::constant<::hgraph::Int>(wiring_, ::hglrt::neg__i64(1))).as<::hgraph::TS<::hgraph::Int>>()",
+        // A `const` parameter's value is not known where the graph is
+        // written, so its read is the selection too, the value wired as
+        // a constant connection (FN-3).
+        "::hglrt::constant<::hgraph::Int>(wiring_, n)).as<::hgraph::TS<::hgraph::Int>>()",
+        // A nonnegative constant is a direct child selection, no node
+        // (Core #209's control).
+        "::hglrt::element_port(values, 1)",
+        // A fixed list's index is unchanged: its positions are all known
+        // when the graph is wired.
+        "::hglrt::element_port(values, ::hglrt::neg__i64(1))",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+    // The literal, the module constant and the `const` parameter each
+    // make one selection.
+    assert_eq!(
+        unit.matches("::hglrt::select_element(").count(),
+        3,
+        "{unit}"
+    );
+}
+
+/// GEN-8: a standalone `instantiate` request materializes concrete matching
+/// operator candidates and value/temporal functions on the hgraph target without
+/// generating a call or an export, honors public `any` and fixed-list
+/// parameter admissions cleanly, and leaves open `_` parameters uninstantiated.
+#[test]
+fn instantiate_emits_materialized_candidates_without_calls_or_exports() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "operator choose<T>(value: T) -> i64\n",
+                "impl const fn choose<T>(value: T) -> i64 => 7\n",
+                "operator pair<T, U>(first: T, second: U) -> i64\n",
+                "impl const fn pair<T, U>(first: T, second: U) -> i64 => 1\n",
+                "operator choose_member<R>(value: any) -> R\n",
+                "impl const fn choose_member<T>(value: T) -> T => value\n",
+                "operator inspect_any<R>(value: any) -> i64\n",
+                "impl const fn inspect_any<T>(value: T) -> i64 => 7\n",
+                "operator energy<T, const N: i64>(values: list<T, N>) -> i64\n",
+                "impl const fn energy<U>(values: list<U>) -> i64 => 0\n",
+                "abstract struct Base { x: i64 }\n",
+                "struct Child : Base { y: i64 }\n",
+                "operator pick_base<T>(value: T, other: T) -> i64\n",
+                "impl const fn pick_base<U>(value: Base, other: U) -> i64 => 0\n",
+                "const fn direct<T>(value: T) -> T => value\n",
+                "fn direct<T>(value: T) -> T => value\n",
+                "instantiate choose<i64>, pair<i64, _>\n",
+                "instantiate choose_member<i64>, inspect_any<i64>\n",
+                "instantiate energy<i64, 2>\n",
+                "instantiate pick_base<Child>\n",
+                "instantiate direct<i64>\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let header = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.h")
+        .unwrap()
+        .text;
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for expected in [
+        "namespace c_::i_::choose_",
+        "namespace c_::i_::choose_member_",
+        "namespace c_::i_::energy_",
+        "namespace c_::i_::pick_base_",
+        "of_1m_1_1Child_",
+        "namespace i_::direct",
+        "namespace w_::i_::direct",
+        "namespace n_::i_::direct::of_i64",
+    ] {
+        assert!(
+            unit.contains(expected) || header.contains(expected),
+            "expected `{expected}` in emitted module:\n--- header ---\n{header}\n--- unit ---\n{unit}"
+        );
+    }
+    for omitted in ["pair", "inspect_any"] {
+        assert!(
+            !unit.contains(omitted) && !header.contains(omitted),
+            "open `{omitted}` must not materialize:\n{header}\n{unit}"
+        );
+    }
+}
+
+/// TYPE-16: `delta<atomic<W?>>` emits `hglrt::nullable_delta<W, W>`, and
+/// a struct's field or a tuple's position holds `std::optional` of that
+/// optional delta so a published null stays distinct from no change.
+/// List and dictionary deltas of atomic members stay declined for #1137.
+#[test]
+fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Quote { bid: i64 }\n",
+            "struct Page {\n",
+            "    lines: atomic<list<i64>?>\n",
+            "    quote: atomic<Quote?>\n",
+            "    title: str\n",
+            "}\n",
+            "const fn empty_own() -> delta<atomic<list<i64>?>> => delta<atomic<list<i64>?>>()\n",
+            "const fn full_own() -> delta<atomic<list<i64>?>> => delta<atomic<list<i64>?>>(value: [1, 2])\n",
+            "const fn read_own(change: delta<atomic<list<i64>?>>) -> list<i64>? => change.value\n",
+            "const fn page_null() -> delta<Page> => delta<Page>(lines: delta<atomic<list<i64>?>>())\n",
+            "const fn page_bare() -> delta<Page> => delta<Page>(lines: [1, 2], quote: Quote(bid: 7))\n",
+            "const fn tup_delta() -> delta<tuple<atomic<list<i64>?>, str>> => (delta<atomic<list<i64>?>>(), null)\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let types = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-m.h")
+        .unwrap()
+        .text;
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let list_opt =
+        "::hglrt::nullable_delta<::hglrt::list<::hgraph::Int>, ::hglrt::list<::hgraph::Int>>";
+    assert!(
+        types.contains(&format!("::std::optional<{list_opt}> lines;")),
+        "expected optional atomic delta field in d_::Page:\n{types}"
+    );
+    assert!(
+        types.contains("::std::optional<::hglrt::nullable_delta<::hgl::m::m_::Quote, ::hgl::m::m_::Quote>> quote;"),
+        "expected optional atomic struct delta field in d_::Page:\n{types}"
+    );
+    assert!(
+        unit.contains(&format!(
+            "::std::tuple<::std::optional<{list_opt}>, ::std::optional<::hgraph::Str>>"
+        )),
+        "expected tuple delta with optional atomic delta:\n{unit}"
+    );
+
+    // List and dictionary deltas with atomic members (directly or inside a
+    // tuple) stay declined until #1137.
+    let declined = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn list_atomic(change: delta<list<atomic<list<i64>?>>>) -> bool => true\n",
+            "const fn dict_atomic(change: delta<dict<str, atomic<list<i64>?>>>) -> bool => true\n",
+            "const fn list_tuple_atomic(change: delta<list<tuple<atomic<list<i64>?>, i64>>>) -> bool => true\n",
+        ),
+    )]);
+    assert_eq!(
+        declined.reported,
+        [
+            "m.hgl:2:22 the hgraph target does not write the type `delta<list<atomic<list<i64>?>>>` yet",
+            "m.hgl:3:22 the hgraph target does not write the type `delta<dict<str, atomic<list<i64>?>>>` yet",
+            "m.hgl:4:28 the hgraph target does not write the type `delta<list<tuple<atomic<list<i64>?>, i64>>>` yet",
+        ]
+    );
+}

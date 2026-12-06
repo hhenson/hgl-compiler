@@ -30,7 +30,7 @@ hgl_analyser = { path = "crates/hgl_analyser" }
 hgl_doc = { path = "crates/hgl_doc" }
 hgl_lower = { path = "crates/hgl_lower" }
 hgl_runner = { path = "crates/hgl_runner" }
-hgl_cpp = { path = "crates/hgl_cpp" }
+hgl_hgraph = { path = "crates/hgl_hgraph" }
 clap = { version = "4.6", features = ["derive"] }
 regex = "1"
 sha2 = "0.11"
@@ -45,7 +45,7 @@ stacker = "0.1"
 rowan = "0.17"
 tempfile = "3.27"
 walkdir = "2.5"
-# The user's cache directory, where the C++ target's builds are kept.
+# The user's cache directory, where the hgraph target's builds are kept.
 dirs = "7"
 # Programs on the PATH: the C++ compiler, `ninja`, `cmake`, `ld.lld`.
 which = "8"

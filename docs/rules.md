@@ -27,7 +27,7 @@ specification says which is which.
 | formatter | planned | Syntax tree to source text |
 | analyser | `hgl_analyser` | Names, types, phases and constants: every source rejection the parser cannot make |
 | optimiser | `hgl_lower::optimise` | Plans changes that preserve a program's result and evaluation order |
-| transpiler | `hgl_lower`, `hgl_cpp` | The generated program and the runtime it runs on. A rule here may need a change to the runtime, not to generated code |
+| transpiler | `hgl_lower`, `hgl_hgraph` | The generated program and the runtime it runs on. A rule here may need a change to the runtime, not to generated code |
 | runner | `hgl_runner` | `hgl test`: selects cases, matches `# expect-error`, runs eval |
 | driver | `hgl_cli` | The `hgl` command: source roots, target, entry and run configuration |
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
@@ -36,9 +36,9 @@ specification says which is which.
 The chapter entries cover C++ lowering, emission and runtime support.
 They identify the language forms the emitter reports as unsupported.
 Core cases skipped on that target are listed with their reasons in
-`crates/hgl_cpp/ci/unsupported_cases.toml`. The `hgl_build_tool check-core`
+`crates/hgl_hgraph/ci/unsupported_cases.toml`. The `hgl_build_tool check-core`
 command checks the list against the actual run
-([architecture](architecture.md#cpp)).
+([architecture](architecture.md#hgraph)).
 
 Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
@@ -85,11 +85,11 @@ shadowing (UNIT-10, UNIT-12).
 - [Source documentation](rules/source-documentation.md)
 - [Core](rules/core.md)
 
-## The C++ target's emitter
+## The hgraph target's emitter
 
-What `hgl_cpp` writes of value code, value functions and the tests of
+What `hgl_hgraph` writes of value code, value functions and the tests of
 them, and the rules it follows doing so. Core cases it skips are listed
-in `crates/hgl_cpp/ci/unsupported_cases.toml` ([architecture](architecture.md#cpp)).
+in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture.md#hgraph)).
 
 | What it writes | Rules |
 | --- | --- |
@@ -164,11 +164,11 @@ unsupported case blocks only the pieces that depend on it.
 | END-5 | Enforce the rule for changing input activity during stop. |
 | CTRL-3, CTRL-13 | Verify and preserve validity when a branch with no publication is selected. |
 
-## The C++ target's runtime library
+## The hgraph target's runtime library
 
-The runtime library `libhglrt` (`runtime/cpp`) supplies the following
+The runtime library `libhglrt` (`runtime/hgraph`) supplies the following
 operations. See the [chapter entries](#chapters) for each rule's status
-and [progress and acceptance](cpp-target.md#progress-and-acceptance) for
+and [progress and acceptance](hgraph-target.md#progress-and-acceptance) for
 the runtime case counts.
 
 | What | Rules or core declarations | Header | Tests |
@@ -200,7 +200,7 @@ the runtime case counts.
 | The branch of no `else`, a connection that never ticks; the branch of no `default`, which fails with the selector's value; a deferred child's pass-through or forwarding result given a child-owned terminal | CTRL-3, CTRL-6, CTRL-13, FN-9 | `control.h` | `control_tests.cpp` |
 | A nullable scalar's temporal form: its payload read checked, a published null; a nullable value held by hgraph as an atomic; `==` and `!=` of two connections of one nullable type compared whole | TYPE-14, TYPE-15, TIME-1, TIME-7, OPS-2 | `nullables.h` | `structs_tests.cpp` |
 | A struct's, a tuple's and an atomic struct's temporal forms: a child's view and connection, a whole read checked, `all_valid`, a publication whole and by a delta, the delta read, a field of an atomic struct, what a whole cell publishes and the text of a struct; one as a part of a list, and a list as a part of one, a list field carried whole across hgraph's value layer | TYPE-9, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-9 | `structs.h` | `structs_tests.cpp` |
-| A set's and a dictionary's temporal forms, hgraph's `TSS` and `TSD`: published whole and by a delta, an empty delta and a removal of what is not held no tick but where it makes one valid, two deltas in a cycle one change, an invalidation emptying it; read whole checked; an entry of a dictionary an endpoint whether or not it is held; a nullable value's entry, a held null among them; whole trace cells published as their change; their names and text | TYPE-9, TYPE-14, TYPE-16, TIME-1, TIME-2, TIME-7, TIME-9, END-4, END-5, ERR-14, TST-9 | `keyed.h` | `keyed_tests.cpp` |
+| A set's and a dictionary's temporal forms, hgraph's `TSS` and `TSD`: published whole and by a delta, an empty delta and a removal of what is not held no tick but where it makes one valid, two deltas in a cycle one change, a pair that cancels no tick where direct replay ticks an empty one, an invalidation emptying it; read whole checked; an entry of a dictionary an endpoint whether or not it is held; a nullable value's entry, a held null among them; whole trace cells published as their change; their names and text | TYPE-9, TYPE-14, TYPE-16, TIME-1, TIME-2, TIME-7, TIME-9, END-4, END-5, ERR-14, TST-9 | `keyed.h` | `keyed_tests.cpp` |
 | An enum as a value of the library and of the test host: its HGL name, its members' text, its schema with hgraph; core's `CmpResult`, `ZeroPolicy`, `Rounding`, `InvalidPolicy`, `LogLevel` | TYPE-7, TST-4, TST-5, OPS-3 | `values.h`, `traces.h` | `traces_tests.cpp` |
 | The timing of a source's `yield`, and its completion | SOURCE-2, SOURCE-3, SOURCE-4 | `sources.h` | `sources_tests.cpp` |
 | Whether an input ticked in an evaluation, published or lost its value, by which a node with a timer tells its wakes apart; a capability lent to a source's body for one resumption | TIME-3, TIME-9, END-4, SOURCE-1, TIME-8 | `timing.h` | `timing_tests.cpp` |

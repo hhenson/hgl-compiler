@@ -1,0 +1,23 @@
+# The cases of core's suites the hgraph target does not run yet: how its
+# progress is counted (docs/hgraph-target.md, "Progress and acceptance").
+# Each key completes the hgraph emitter's diagnostic "the hgraph target does not
+# write ... yet", and lists the cases not run for that form; a case is
+# allowed only for the listed reason, and one that runs fails the check
+# until it is taken off. `hgl_build_tool check-core --write-list` writes
+# the list from a run; read the difference before it is committed.
+
+# The pin to core main 0e486902 adds these cases: #228's nullable and
+# list result text on connections, and #230's list deltas of atomic
+# nullable members, whose C++ emission is the open gap #1137.
+"a temporal value of `list<result<i64, error>>`" = [
+    "core_conformance::result_list_text_on_connections",
+]
+"a temporal value of `result<i64, error>?`" = [
+    "core_conformance::null_result_text_on_connections",
+]
+"the type `delta<list<atomic<list<i64>?>>>`" = [
+    "core_conformance::delta_atomic_nullable_member_text",
+]
+
+# Rejection cases the compiler does not yet reject: none.
+[rejections]

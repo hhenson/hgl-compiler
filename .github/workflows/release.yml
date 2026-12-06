@@ -154,14 +154,14 @@ jobs:
           export HGL_NATIVE_CACHE="$scratch/native"
           hgl="$extracted/hgl"
           test "$("$hgl" --version)" = "hgl $version (hgraph $(cat HGRAPH_TAG))"
-          fixtures=crates/hgl_cpp/tests/fixtures
+          fixtures=crates/hgl_hgraph/tests/fixtures
           "$hgl" check "$fixtures/demo.apps.hgl"
-          tests=$("$hgl" test "$fixtures/demo.apps.hgl" --target cpp)
+          tests=$("$hgl" test "$fixtures/demo.apps.hgl" --target hgraph)
           printf '%s\n' "$tests"
           grep -x 'executable cases: 1 passed, 0 failed, 0 not run' <<<"$tests"
           app=$("$hgl" run "$fixtures/demo.apps.hgl" "$fixtures/demo.apps.backtest.hgl")
           printf '%s\n' "$app"
-          grep -x 'ran demo.apps.backtest on cpp: 2 publications' <<<"$app"
+          grep -x 'ran demo.apps.backtest on hgraph: 2 publications' <<<"$app"
 
   hosted-check:
     needs: bundle
@@ -184,7 +184,7 @@ jobs:
           tar -xzf "$name.tar.gz"
           hgl="$name/bin/hgl"
           test "$("$hgl" --version)" = "hgl $version (hgraph $(cat HGRAPH_TAG))"
-          "$hgl" check crates/hgl_cpp/tests/fixtures/demo.apps.hgl
+          "$hgl" check crates/hgl_hgraph/tests/fixtures/demo.apps.hgl
 
   # The hgl-debug archive as a user has it: unpacked into the release, a debug
   # build links its libraries, and lldb finds the lines of the engine's
@@ -210,7 +210,7 @@ jobs:
         run: scripts/check-debug-release.sh "$RUNNER_TEMP/artifact"
 
   # Keep the full deployment-target suite behind release packaging and verification.
-  cpp-macos:
+  hgraph-macos:
     needs: [verify, verify-debug]
     if: >-
       !cancelled() &&
@@ -242,7 +242,7 @@ jobs:
               printf '::add-mask::%s\n' "$(cd -- "$path" && pwd -P)"
             fi
           done
-          state="$RUNNER_TOOL_CACHE/hgl-cpp-macos"
+          state="$RUNNER_TOOL_CACHE/hgl-hgraph-macos"
           {
             echo "CARGO_HOME=$state/cargo"
             echo "RUSTUP_HOME=$state/rustup"
@@ -266,7 +266,7 @@ jobs:
           sdk_root=$(cd -- "$sdk_root" && pwd -P)
           printf '::add-mask::%s\n' "$sdk_root"
           tag=$(cat HGRAPH_TAG)
-          mkdir -p "$workspace/target/cpp-macos/tmp"
+          mkdir -p "$workspace/target/hgraph-macos/tmp"
           # The prefixes contain absolute paths. Include the workspace
           # and actual SDK and compiler so a cache can be used as built.
           fingerprint=$(
@@ -289,11 +289,11 @@ jobs:
             echo "CXX=$cxx"
             echo "CC=$cc"
             echo "SDKROOT=$sdk_root"
-            echo "HGL_HGRAPH_DEPS=$workspace/target/cpp-macos/deps"
-            echo "HGL_HGRAPH_SDK=$workspace/target/cpp-macos/sdk"
-            echo "HGL_NATIVE_CACHE=$workspace/target/cpp-macos/native-plain"
+            echo "HGL_HGRAPH_DEPS=$workspace/target/hgraph-macos/deps"
+            echo "HGL_HGRAPH_SDK=$workspace/target/hgraph-macos/sdk"
+            echo "HGL_NATIVE_CACHE=$workspace/target/hgraph-macos/native-plain"
             echo "CARGO_TARGET_DIR=$workspace/target"
-            echo "TMPDIR=$workspace/target/cpp-macos/tmp"
+            echo "TMPDIR=$workspace/target/hgraph-macos/tmp"
             # Use the pinned SDK and plain mode unless a step selects sanitizers.
             echo 'HGL_HGRAPH_SOURCE='
             echo 'HGL_HGRAPH_INSTALL_RPATH='
@@ -305,8 +305,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            target/cpp-macos/deps
-            target/cpp-macos/sdk
+            target/hgraph-macos/deps
+            target/hgraph-macos/sdk
           key: hgraph-sdk-noarrow-macos-${{ runner.arch }}-${{ steps.sdk.outputs.tag }}-${{ steps.sdk.outputs.toolchain }}-${{ env.MICROMAMBA_VERSION }}-${{ hashFiles('scripts/provision-hgraph-sdk.sh', 'scripts/hgraph-dependencies.sh') }}
 
       - name: Provision or verify the SDK
@@ -314,7 +314,7 @@ jobs:
           if [[ ! -d $HGL_HGRAPH_DEPS ]]; then
             # Install only the package manager binary. The provisioner
             # gives it a temporary home and stores packages in the job prefix.
-            mamba="$GITHUB_WORKSPACE/target/cpp-macos/micromamba"
+            mamba="$GITHUB_WORKSPACE/target/hgraph-macos/micromamba"
             curl --fail --silent --show-error --location \
               "https://github.com/mamba-org/micromamba-releases/releases/download/$MICROMAMBA_VERSION/micromamba-osx-arm64" \
               --output "$mamba"
@@ -331,20 +331,20 @@ jobs:
 
       - name: Run the C++ runtime tests
         run: |
-          cmake -S runtime/cpp -B target/cpp-macos/runtime-plain -G Ninja -DCMAKE_BUILD_TYPE=Debug
-          cmake --build target/cpp-macos/runtime-plain
-          ctest --test-dir target/cpp-macos/runtime-plain --output-on-failure
+          cmake -S runtime/hgraph -B target/hgraph-macos/runtime-plain -G Ninja -DCMAKE_BUILD_TYPE=Debug
+          cmake --build target/hgraph-macos/runtime-plain
+          ctest --test-dir target/hgraph-macos/runtime-plain --output-on-failure
 
       - name: Run the C++ runtime tests with sanitizers
         run: |
-          cmake -S runtime/cpp -B target/cpp-macos/runtime-sanitize -G Ninja \
+          cmake -S runtime/hgraph -B target/hgraph-macos/runtime-sanitize -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DHGLRT_SANITIZE=ON
-          cmake --build target/cpp-macos/runtime-sanitize
-          ctest --test-dir target/cpp-macos/runtime-sanitize --output-on-failure
+          cmake --build target/hgraph-macos/runtime-sanitize
+          ctest --test-dir target/hgraph-macos/runtime-sanitize --output-on-failure
 
       - name: Run the SDK and pinned core checks
         run: |
-          cargo test -p hgl_cli --locked --config "profile.dev.package.'*'.opt-level=3" --test cpp \
+          cargo test -p hgl_cli --locked --config "profile.dev.package.'*'.opt-level=3" --test hgraph \
             -- --ignored --test-threads=4
           cargo build --locked --config "profile.dev.package.'*'.opt-level=3" --bin hgl
           cargo run --locked --quiet -p hgl_build_tool -- check-core target/debug/hgl spec/hgl_core
@@ -352,9 +352,9 @@ jobs:
       - name: Run the SDK and pinned core checks with sanitizers
         env:
           HGL_CPP_FLAGS: -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined
-          HGL_NATIVE_CACHE: ${{ github.workspace }}/target/cpp-macos/native-sanitize
+          HGL_NATIVE_CACHE: ${{ github.workspace }}/target/hgraph-macos/native-sanitize
         run: |
-          cargo test -p hgl_cli --locked --config "profile.dev.package.'*'.opt-level=3" --test cpp \
+          cargo test -p hgl_cli --locked --config "profile.dev.package.'*'.opt-level=3" --test hgraph \
             -- --ignored --test-threads=4
           cargo run --locked --quiet -p hgl_build_tool -- check-core target/debug/hgl spec/hgl_core
 
@@ -435,14 +435,14 @@ jobs:
           export CXX=/usr/bin/g++-15 HGL_NATIVE_CACHE="$scratch/native"
           hgl="$extracted/hgl"
           test "$("$hgl" --version)" = "hgl $version (hgraph $(cat HGRAPH_TAG))"
-          fixtures=crates/hgl_cpp/tests/fixtures
+          fixtures=crates/hgl_hgraph/tests/fixtures
           "$hgl" check "$fixtures/demo.apps.hgl"
-          tests=$("$hgl" test "$fixtures/demo.apps.hgl" --target cpp)
+          tests=$("$hgl" test "$fixtures/demo.apps.hgl" --target hgraph)
           printf '%s\n' "$tests"
           grep -x 'executable cases: 1 passed, 0 failed, 0 not run' <<<"$tests"
           app=$("$hgl" run "$fixtures/demo.apps.hgl" "$fixtures/demo.apps.backtest.hgl")
           printf '%s\n' "$app"
-          grep -x 'ran demo.apps.backtest on cpp: 2 publications' <<<"$app"
+          grep -x 'ran demo.apps.backtest on hgraph: 2 publications' <<<"$app"
 
   # As verify-debug, on Linux with gdb, which also reads a core file.
   verify-debug-linux:

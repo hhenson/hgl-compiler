@@ -75,12 +75,12 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
 
 /// The rejection cases of core the compiler does not yet reject, each as
 /// `(file, declaration)`, the file under `tests/conformance/`: the
-/// `[rejections]` of `crates/hgl_cpp/ci/unsupported_cases.toml`, which
+/// `[rejections]` of `crates/hgl_hgraph/ci/unsupported_cases.toml`, which
 /// `hgl_build_tool check-core` reads too, so that the two agree. Each is
 /// listed under a reason that names the rule not yet built.
 fn unrejected() -> Vec<(String, String)> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../hgl_cpp/ci/unsupported_cases.toml");
+        .join("../hgl_hgraph/ci/unsupported_cases.toml");
     let text = std::fs::read_to_string(&path).expect("the list of unsupported cases");
     text.lines()
         // The table `[rejections]`, to the end of the file or the next.
