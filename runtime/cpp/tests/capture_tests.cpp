@@ -6,6 +6,8 @@
 
 #include <hglrt/capture.h>
 #include <hglrt/endpoints.h>
+#include <hglrt/key_sets.h>
+#include <hglrt/keyed.h>
 
 #include <doctest/doctest.h>
 #include <hgraph/types/generated.h>
@@ -187,6 +189,67 @@ TEST_CASE("a failure of a start escapes a capture (ERR-8)") {
     }
     REQUIRE(escaped.has_value());
     CHECK(escaped->code == "numeric.division_by_zero");
+}
+
+using Book = hglrt::dict<hglrt::str, i64>;
+using BookDelta = hglrt::dict_delta<hglrt::str, i64>;
+using BookSchema = hgraph::TSD<hglrt::str, hgraph::TS<i64>>;
+using KeysSchema = hgraph::TSS<hglrt::str>;
+
+/// 1 publishes `["a": 1]`, 2 updates `"a"`'s value alone, 3 adds `"b"`.
+struct WriteRows {
+    static constexpr auto name = "test::write_rows";
+
+    static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::Out<BookSchema> out) {
+        switch (command.value()) {
+        case 1:
+            hglrt::keyed_publish(out, Book{{"a", 1}});
+            break;
+        case 2:
+            hglrt::keyed_publish(out, BookDelta{{{"a", 2}}, {}});
+            break;
+        case 3:
+            hglrt::keyed_publish(out, BookDelta{{{"b", 3}}, {}});
+            break;
+        default:
+            break;
+        }
+    }
+};
+
+/// The graph the compiler writes for `capture(keys, rows)`: its output is
+/// the key set of the dictionary it is given (SET-1).
+struct CapturedKeys {
+    static constexpr auto name = "test::capture(keys)";
+
+    static hgraph::Port<KeysSchema> compose(hgraph::Wiring& wiring, hgraph::Port<BookSchema> rows) {
+        return hglrt::wire_keys_dict_K__V_(wiring, rows);
+    }
+};
+
+std::vector<std::tuple<datetime, hglrt::set<hglrt::str>>> keys_seen;
+
+/// Keeps the key set it is given, with when.
+struct KeepKeys {
+    static constexpr auto name = "test::keep_keys";
+
+    static void eval(hgraph::In<"keys", KeysSchema> keys, hgraph::DateTime now) {
+        keys_seen.emplace_back(now, hglrt::keyed_value(keys));
+    }
+};
+
+TEST_CASE("a capture of a dictionary's key set starts and publishes as the key set does (ERR-7, ERR-8, SET-1)") {
+    keys_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto rows = hgraph::wire<WriteRows>(wiring, replayed(wiring, Dense<i64>{1, 2, 3}));
+        const auto boundary = hglrt::capture<CapturedKeys>(wiring, rows);
+        hgraph::wire<KeepKeys>(wiring, hglrt::captured_value(boundary));
+    });
+    // SET-1: "An update to an entry's value alone is silent."
+    CHECK(keys_seen == std::vector<std::tuple<datetime, hglrt::set<hglrt::str>>>{
+                           {start, {"a"}},
+                           {start + 2us, {"a", "b"}},
+                       });
 }
 
 std::vector<hglrt::result<i64>> outcomes;

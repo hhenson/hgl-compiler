@@ -1973,6 +1973,79 @@ fn a_capture_given_an_f64_configuration_is_written() {
     assert!(unit.contains("::hglrt::capture<captured_"), "{unit}");
 }
 
+/// ERR-7, SET-1: a capture of the temporal key-set call is written, both
+/// of `keys` itself, a native candidate, and of an HGL graph that returns
+/// it (#897). Each child is a graph `try_except_` evaluates; the SDK test
+/// `capture_keys` runs both.
+#[test]
+fn a_capture_of_the_key_set_call_is_written() {
+    let emitted = emit_with(
+        &[(
+            "audit.capture_keys.hgl",
+            include_str!("fixtures/audit.capture_keys.hgl"),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-audit-capture_keys.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("return ::hglrt::wire_keys_dict_K__V_(wiring_, input_00_);"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("::hgl::audit::capture_keys::m_::w_::wrapped(wiring_, input_"),
+        "{unit}"
+    );
+    assert_eq!(
+        unit.matches("::hglrt::capture<captured_").count(),
+        2,
+        "{unit}"
+    );
+}
+
+/// ERR-7: a capture of a native temporal function, or of a native
+/// candidate whose wiring the runtime does not provide, is reported, as a
+/// call of one is: no wiring is written for either to call.
+#[test]
+fn a_capture_of_an_unprovided_native_is_reported() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "native fn doubled(value: i64) -> i64\n",
+                "operator tripled<T>(value: T) -> T\n",
+                "native impl fn tripled(value: i64) -> i64\n",
+                "fn direct(value: i64) -> i64 {\n",
+                "    let caught = capture(doubled, value)\n",
+                "    return caught.value\n",
+                "}\n",
+                "fn chosen(value: i64) -> i64 {\n",
+                "    let caught = capture(tripled, value)\n",
+                "    return caught.value\n",
+                "}\n",
+            ),
+        )],
+        &hgl_cpp::runtime::provides,
+    );
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:6:18 the cpp target does not write a `capture` of a call of this yet",
+            "m.hgl:10:18 the cpp target does not write a `capture` of a call of this yet",
+        ]
+    );
+}
+
 /// TYPE-9: "Temporalization recursively maps tuples/structs to child
 /// fields, lists to child positions, dictionaries to keyed children": a
 /// form made of another family's forms, each part's form asked of its own

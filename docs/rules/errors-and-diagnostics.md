@@ -114,14 +114,18 @@ analyser: partial
 transpiler: partial
 
 - Wires an error boundary around a resolved temporal function, a temporal
-  HGL operator candidate, or a lifted helper and exposes its value and error
-  connections.
+  HGL operator candidate, a temporal native candidate whose wiring the runtime
+  provides, or a lifted helper and exposes its value and error connections.
+- A child whose output is a dictionary's key set, direct `capture(keys, rows)`
+  or an HGL graph returning `keys(rows)`, publishes it from a node of its own,
+  so the child starts (#897).
 - Captures calls with fixed packs or inferred heterogeneous packs, and emits
   direct reads of the capture's fields.
 - Left: Capturing an unsupported target or unemitted callable instance (for
-  example, direct capture of temporal `reduce` or `keys`) is declined with
-  `target.unsupported`. A capture of an HGL graph returning those keys can fail
-  during start (#897). Temporal schemas follow TYPE-9.
+  example, direct capture of temporal `reduce` or `map`, a native temporal
+  function, or a native candidate with no provided wiring) is declined with
+  `target.unsupported`. A key set nested in a captured composite output is not
+  owned. Temporal schemas follow TYPE-9.
 
 ## ERR-8
 
@@ -129,8 +133,8 @@ transpiler: partial
 
 - The capture emits the original failure event and keeps the child live for later work.
   Start and stop failures escape; re-raising preserves the first provenance.
-- Left: Capture support follows the unsupported callable, instance and key-set
-  limits listed under ERR-7 (#897). Publication forms follow TYPE-9.
+- Left: Capture support follows the unsupported callable and instance limits
+  listed under ERR-7. Publication forms follow TYPE-9.
 
 ## ERR-9
 
