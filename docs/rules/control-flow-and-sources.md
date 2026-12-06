@@ -14,7 +14,7 @@ transpiler: partial
 
 - A temporal `if` or `switch` wires only the selected child to run. It starts a new
   child on selection changes and leaves outside producers running.
-- A window result starts with the newly selected child's samples (hgraph 0.9.34).
+- A window result starts with the newly selected child's samples (hgraph 0.9.35).
 - A child with fallible ordinary composition work is built when selected, and an
   unselected child does not evaluate that work (#896, FN-9, ERR-5). Pass-through,
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
