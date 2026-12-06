@@ -107,6 +107,8 @@ enum Part {
     Default(Declared, usize),
     /// A struct's declaration, including the types of its fields and parents.
     Struct(Declared),
+    /// The omitted generic value defaults of a struct declaration (GEN-2).
+    StructDefaults(Declared),
     /// The default of a field a struct writes, by its declared position.
     FieldDefault(Declared, usize),
 }
@@ -122,6 +124,7 @@ impl Part {
             | Part::BoundBody(declaration, _)
             | Part::Default(declaration, _)
             | Part::Struct(declaration)
+            | Part::StructDefaults(declaration)
             | Part::FieldDefault(declaration, _) => declaration,
         }
     }
@@ -500,7 +503,7 @@ fn named_constants(
             .filter(|&&declaration| {
                 bare_struct_generic_defaults(program, *bound, declaration).is_some()
             })
-            .map(|&declaration| Part::Struct((*bound, declaration)))
+            .map(|&declaration| Part::StructDefaults((*bound, declaration)))
             .collect();
         if constants.is_empty() && bare_structs.is_empty() {
             continue;
@@ -512,8 +515,16 @@ fn named_constants(
                     let span = written.span();
                     span.start <= used.at.span.start && used.at.span.end <= span.end
                 });
+            let in_struct_generic_defaults = matches!(part, Part::Struct(declared)
+                if bare_struct_generic_defaults(program, declared.0, declared.1).is_some())
+                && child(declaration_syntax, SyntaxKind::GenericParams).is_some_and(|params| {
+                    let span = params.span();
+                    span.start <= used.at.span.start && used.at.span.end <= span.end
+                });
             let source_part = if in_constant_type {
                 Part::ConstantType(part.declaration())
+            } else if in_struct_generic_defaults {
+                Part::StructDefaults(part.declaration())
             } else {
                 part
             };
@@ -659,6 +670,9 @@ fn parts_of(
                     })
                     .collect();
                 parts.push((Part::Struct(declared), parents));
+                if bare_struct_generic_defaults(program, index, position).is_some() {
+                    parts.push((Part::Struct(declared), vec![Part::StructDefaults(declared)]));
+                }
                 for (field, default) in defaults.iter().enumerate() {
                     if let Some(default) = default {
                         parts.push((
@@ -830,7 +844,10 @@ fn report_constants(program: &Program, graph: &DiGraph<Part, ()>, diagnostics: &
 /// dependencies independently of named-constant cycles (UNIT-13).
 fn report_defaults(program: &Program, graph: &DiGraph<Part, ()>, diagnostics: &mut Diagnostics) {
     let defaults = NodeFiltered::from_fn(graph, |part| {
-        !matches!(graph[part], Part::Constant(_) | Part::ConstantType(_))
+        !matches!(
+            graph[part],
+            Part::Constant(_) | Part::ConstantType(_) | Part::StructDefaults(_)
+        )
     });
     let mut findings = Vec::new();
     for group in kosaraju_scc(&defaults) {

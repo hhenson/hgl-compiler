@@ -2239,4 +2239,22 @@ const B: i64 = if A == type(1) { 0 } else { 1 }
         "{}",
         tuple_index_cycle.report
     );
+
+    // F3: a cold query of a bare generic struct constant reads only the struct
+    // identity and its omitted generic-default dependencies, not field types.
+    let field_type_size_no_cycle = check(&[(
+        "m.hgl",
+        r#"module m
+struct Box<const N: i64 = 2> { items: list<i64, SIZE> }
+const SIZE: i64 = if C == type(1) { 1 } else { 2 }
+const L: Box = Box(items: [10, 20])
+const C: Type = type(L)
+"#,
+    )]);
+    assert_eq!(
+        field_type_size_no_cycle.summary(),
+        Vec::<String>::new(),
+        "{}",
+        field_type_size_no_cycle.report
+    );
 }
