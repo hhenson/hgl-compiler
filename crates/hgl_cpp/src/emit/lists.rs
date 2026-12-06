@@ -6,7 +6,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | A temporal `list<V>` (TYPE-9, TYPE-10) | hgraph's growing `TSL<S>`, S the temporal form of V |
-//! | A temporal `list<V, N>` | `TSL<S, N>` |
+//! | A temporal `list<V, N>` | `TSL<S, N>`; of `N` zero, which hgraph's fixed `TSL` refuses, the growing `TSL<S>` that holds no position, its value and publications the fixed list's (`list_endpoints.h`, hgl-compiler#829) |
 //! | A read of one in a hook (TIME-1); what a lifted helper is given (FN-12) | `::hglrt::checked_whole(view)`: a growing list needs `valid`, a gap read as TIME-1's table has it; a fixed list needs `all_valid` |
 //! | `return value`, `out = value` (TIME-7) | `::hglrt::publish(view, value);`, a whole value or a delta, as its C++ type says |
 //! | `delta_value(view)` (END-3, TYPE-16) | `::hglrt::fn_delta_value(view)`, `fn_delta_value_checked` where its place takes a `result` (ERR-14), the delta read from hgraph's |
@@ -67,14 +67,17 @@ fn structural_list_port(schema: &str, children: &str) -> String {
 }
 
 /// The shape written by this family (TYPE-10): a growing list or a fixed
-/// list with a positive size, as hgraph's `TSL` requires.
+/// list of a nonnegative size. A fixed list of size zero is hgraph's growing
+/// `TSL`, which holds no position, with its own form in the runtime library
+/// (`list_endpoints.h`); hgraph's `TSL` of a fixed size requires a positive
+/// one (hgl-compiler#829).
 fn shape(ty: &Type) -> Option<Shape<'_>> {
     let Type::List { element, size } = ty else {
         return None;
     };
     match fixed_list_size(size.as_ref()).map(|size| &size.value) {
         None => Some(Shape::Growing(element)),
-        Some(ConstantValue::Int(count)) if *count > 0 => Some(Shape::Fixed(element, *count)),
+        Some(ConstantValue::Int(count)) if *count >= 0 => Some(Shape::Fixed(element, *count)),
         _ => None,
     }
 }
@@ -258,16 +261,39 @@ impl Emitter<'_> {
             )
         };
         let begin = std::mem::take(&mut scope.before).join("\n");
-        let entry = self.with_unrolled_bindings(&[binding], |emitter| {
-            emitter.comprehension_entry_port(scope, entry, element)
-        });
-        let before_entry = std::mem::replace(&mut scope.before, saved).join("\n");
+        // A comprehension of no position runs no entry and wires the empty
+        // fixed list as a constant: hgraph has no fixed `TSL` of size zero to
+        // take a structural port of no children (hgl-compiler#829). The
+        // sequence is still evaluated, as the loop header does.
+        let (before_entry, pushed) = if count == 0 {
+            scope.before = saved;
+            (String::new(), String::new())
+        } else {
+            let entry = self.with_unrolled_bindings(&[binding], |emitter| {
+                emitter.comprehension_entry_port(scope, entry, element)
+            });
+            let before_entry = std::mem::replace(&mut scope.before, saved).join("\n");
+            (
+                before_entry,
+                format!("{children}.push_back(({entry}).erased());"),
+            )
+        };
         scope.conditional -= 1;
         scope.acted = true;
         let check = check_extent(&children, count);
-        let port = structural_list_port(&schema, &children);
+        let port = if count == 0 {
+            let Some(written) = super::types::cpp_type(self.program, &value.ty) else {
+                return self.missing(value.at, &format!("the type `{}`", value.ty));
+            };
+            format!(
+                "::{}::constant<{written}, {schema}>({WIRING}, {written}{{}})",
+                runtime::NAMESPACE
+            )
+        } else {
+            structural_list_port(&schema, &children)
+        };
         format!(
-            "[&]() -> ::hgraph::Port<{schema}> {{\n{begin}\n::std::vector<::hgraph::WiringPortRef> {children};\n{children}.reserve({count});\n{header}\n{before_entry}\n{children}.push_back(({entry}).erased());\n}}\n{check}return {port};\n}}()"
+            "[&]() -> ::hgraph::Port<{schema}> {{\n{begin}\n::std::vector<::hgraph::WiringPortRef> {children};\n{children}.reserve({count});\n{header}\n{before_entry}\n{pushed}\n}}\n{check}return {port};\n}}()"
         )
     }
 
@@ -296,7 +322,20 @@ impl Emitter<'_> {
         scope.acted = true;
         let written = written.join("\n");
         let count = entries.len();
-        let port = structural_list_port(&schema, &children);
+        // An empty literal is the empty fixed list; as with a comprehension of
+        // no position, hgraph has no fixed `TSL` of size zero for a structural
+        // port, so it is wired as a constant (hgl-compiler#829).
+        let port = if count == 0 {
+            let Some(list) = super::types::cpp_type(self.program, &value.ty) else {
+                return self.missing(value.at, &format!("the type `{}`", value.ty));
+            };
+            format!(
+                "::{}::constant<{list}, {schema}>({WIRING}, {list}{{}})",
+                runtime::NAMESPACE
+            )
+        } else {
+            structural_list_port(&schema, &children)
+        };
         format!(
             "[&]() -> ::hgraph::Port<{schema}> {{\n::std::vector<::hgraph::WiringPortRef> {children};\n{children}.reserve({count});\n{written}\nreturn {port};\n}}()"
         )
