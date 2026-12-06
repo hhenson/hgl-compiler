@@ -51,6 +51,7 @@ macro_rules! sdk_tests {
 sdk_tests! {
     the_pricing_example_runs_as_shown: "examples/pricing/README.md";
     the_rolling_average_example_runs_as_shown: "examples/rolling-average/README.md";
+    the_generic_stats_example_runs_as_shown: "examples/generic-stats/README.md";
 }
 
 /// Every checked document has a test here that this program lists as
