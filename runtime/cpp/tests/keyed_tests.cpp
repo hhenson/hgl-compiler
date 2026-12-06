@@ -1308,8 +1308,6 @@ struct SetReplayRelayWatcher {
 struct SetReplayObservations {
     std::vector<Seen<Members, MembersDelta>> direct;
     std::vector<Seen<Members, MembersDelta>> relay;
-
-    friend bool operator==(const SetReplayObservations&, const SetReplayObservations&) = default;
 };
 
 template <class Writer>
