@@ -761,6 +761,54 @@ fn a_direct_window_value_index_reads_the_held_list_on_the_sdk() {
     );
 }
 
+/// GEN-7: a call a requirement with no result arrow admits,
+/// `requires pick(T)`, is of its selected candidate's `i64` in the
+/// instance: the local it initialises is written and the test runs
+/// (#615, #939).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_required_call_takes_its_candidate_s_result_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("required_result");
+    let file = write(
+        &root,
+        "src/m.hgl",
+        concat!(
+            "module m\n",
+            "operator pick<T, O>(value: T) -> O\n",
+            "impl const fn pick(value: i64) -> i64 => value\n",
+            "const fn wrapper<T>(value: T) -> bool requires pick(T) {\n",
+            "    let ignored = pick(value)\n",
+            "    return true\n",
+            "}\n",
+            "const fn twice<T>(value: T) -> i64 requires pick(T) {\n",
+            "    let got = pick(value)\n",
+            "    return got + got\n",
+            "}\n",
+            "test observed {\n",
+            "    assert wrapper(1)\n",
+            "    assert twice(4) == 8\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  m::observed\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 1 passed, 0 failed, 0 not run\n"
+    );
+}
+
 /// TYPE-11: a rolling window of an enum and of an ordinary struct holds
 /// ordinary V values, oldest first, and publishes its arrivals as V
 /// (#964). A window of an enum is hgraph's `TSW` of the enum's C++ type,
@@ -1517,6 +1565,31 @@ fn fixed_list_fields_run_on_the_sdk() {
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
         stdout.ends_with("executable cases: 6 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// TYPE-9: an atomic struct's whole value carries a list field across
+/// hgraph's value layer: a fixed list, a growing one, a list of structs, a
+/// nested one, a nullable element, a bool list and a zero-size list, each
+/// read at a position (#825).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn atomic_struct_list_fields_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("atomic-list-fields");
+    let file = write(
+        &root,
+        "demo.atomic_list_fields.hgl",
+        include_str!("../../hgl_cpp/tests/fixtures/demo.atomic_list_fields.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -5750,6 +5823,81 @@ fn a_nullables_delta_is_read_and_published() {
     );
     assert!(
         stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// TYPE-10: a fixed list of size zero is no hgraph `TSL`, whose fixed size
+/// must be positive (its registry refuses one of size zero), so the target
+/// writes its temporal form as a growing list that holds no position, with
+/// the fixed list's empty value and delta. hgl-compiler#829's repro replays
+/// `[]` into a temporal `list<i64, 0>`; a read, a whole and a delta
+/// publication, a graph's constant, a fixed map's result and a struct field
+/// of one all give and keep the empty list.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_zero_size_temporal_list_is_written_and_replayed() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("zero-size-list");
+    let file = write(
+        &root,
+        "src/demo.zero_size_list.hgl",
+        concat!(
+            "module demo.zero_size_list\n",
+            "struct Bag {\n",
+            "    items: list<i64, 0>\n",
+            "}\n",
+            "fn bypass(values: list<i64, 0>, tick: i64) -> i64 => tick\n",
+            "fn relay(values: list<i64, 0>) -> list<i64, 0> {\n",
+            "    when all_valid(values) { return values }\n",
+            "}\n",
+            "fn empty_out(tick: i64) -> list<i64, 0> {\n",
+            "    when { return [] }\n",
+            "}\n",
+            "fn unchanged(tick: i64) -> list<i64, 0> {\n",
+            "    when { return delta<list<i64, 0>>() }\n",
+            "}\n",
+            "fn constant_connection(tick: i64) -> list<i64, 0> {\n",
+            "    return relay([])\n",
+            "}\n",
+            "const fn double(value: i64) -> i64 => value * 2\n",
+            "fn doubled(values: list<i64, 0>) -> list<i64, 0> => map(double, values)\n",
+            "fn struct_round(bag: Bag, tick: i64) -> Bag {\n",
+            "    return bag\n",
+            "}\n",
+            "fn items_of(bag: Bag) -> list<i64, 0> {\n",
+            "    when all_valid(bag) && all_valid(bag.items) { return bag.items }\n",
+            "}\n",
+            "test empty_input {\n",
+            "    assert eval bypass(values: [[]], tick: [5]) == [5]\n",
+            "}\n",
+            "test reads_and_writes {\n",
+            "    assert eval relay(values: [[]]) == [[]]\n",
+            "    assert eval empty_out(tick: [1]) == [[]]\n",
+            "    assert eval unchanged(tick: [1]) == [[]]\n",
+            "}\n",
+            "test constants_and_map {\n",
+            "    assert eval constant_connection(tick: [1]) == [[]]\n",
+            "    assert eval doubled(values: [[]]) == [[]]\n",
+            "}\n",
+            "test struct_field {\n",
+            "    assert eval struct_round(bag: [Bag(items: [])], tick: [1]) == [Bag(items: [])]\n",
+            "    assert eval items_of(bag: [Bag(items: [])]) == [[]]\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "cpp"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

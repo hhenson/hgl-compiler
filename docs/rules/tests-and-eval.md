@@ -133,11 +133,11 @@ runner: planned
 transpiler: partial
 
 - Replays scalar false, zero and empty values as present and dispatches whole and delta
-  cells through their publication forms.
+  cells through their publication forms, a zero-size fixed list among them: its
+  empty cell replays to the growing list that holds no position (#829).
 - Reports trace literals or comparisons that reach emission without a harness
   context.
-- Left: Replay for temporal forms without a C++ representation (TYPE-9,
-  TYPE-10, #829).
+- Left: Replay for temporal forms without a C++ representation (TYPE-9).
 
 runner: planned
 

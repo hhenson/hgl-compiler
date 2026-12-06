@@ -618,7 +618,7 @@ transpiler: done
 
 ## CAP-6
 
-analyser: partial
+analyser: done
 
 - `get`, `has` and `put` on the global store, through core's candidates: the key a `str` that is a constant expression (`argument.constant`, FN-1), and `get` gives a `result<V, error>`, with V written by the caller or inferred from the place
 - A `"run.output"` key the text fixes is rejected (`store.reserved_key`):
@@ -630,11 +630,14 @@ analyser: partial
   source: one computed on the way round, exchanged with another `const`
   parameter in any function of the cycle, or given anew by a literal or a
   default. A cycle closed through an operator's candidates is one. No
-  instance is made for each key such a cycle reaches (TIME-8).
+  instance is made to check each key such a cycle reaches; an instance
+  another check needs still leaves the key to the run (TIME-8).
 - A known key is used with one type in a program. A `put` or a `get` of a
   different type than an earlier use is `store.key_type` (TIME-8).
-- Left: a helper outside the cycle that also formats its key is checked
-  in source for each key an instance of the cycle gives it (#877).
+- A helper outside the cycle given a changing key is the run's on that
+  route, even where it formats its key and an instance is made for each
+  key: the instance records no fixed proof of a key its route leaves to
+  the run (#877).
 - A key forwarded to multiple aliased `const` parameters remains fixed.
   Store-cycle classification follows the candidates each type instance
   selects, with symbolic keys; an unselected candidate closes no cycle.
@@ -856,7 +859,7 @@ transpiler: partial
 
 ## CRUN-8
 
-analyser: partial
+analyser: done
 
 - A `"run.output"` key the text fixes is rejected (`store.reserved_key`),
   including where a call supplies a fixed `const` argument or generic
@@ -865,7 +868,9 @@ analyser: partial
   in source, or at the build when a computation supplies the key (CAP-6).
 - Forwarding follows concrete instances: revisiting one declaration with
   different types on a finite route still checks the computed key at build.
-- Left: a helper outside a cycle that also formats its key (CAP-6, #877).
+- A helper outside a cycle that also formats its key is the run's on the
+  cycle's route; a fixed route through the same helper still rejects in
+  source (CAP-6, #877).
 
 transpiler: partial
 
@@ -965,8 +970,7 @@ transpiler: partial
 
 transpiler: partial
 
-- Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form.
-- The C++ target's existing [size-zero temporal list limit](https://github.com/hhenson/hgl-compiler/issues/829) applies to both fixed-size forms (TYPE-10).
+- Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form. A fixed list of size zero has no child to run, and both fixed-size forms give the empty list (#829).
 - The native keyed map holds published entries, including a child's first empty dictionary, and publishes a valid empty dictionary once if no child publishes. Lifecycle changes of an unpublished child leave an already valid result silent (TIME-7). A child failure propagates, and an entry is removed when its child stops.
 - Proposed. Invalidating a child result removes its entry until that child publishes again. Under explicit keys, a pass-through result withdraws when its split entry leaves, while the child remains alive (MAP-8).
 - The positional map over one split growing list gives a list entry for each child. A child that gives its input is forwarded by a node, as hgraph's list map takes no pass-through result. The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element (hgraph 0.9.34). The tick, validity and value rules are checked plain and sanitized on `demo.growing_map`.
