@@ -112,6 +112,31 @@ artifacts available, the tag run builds and verifies both bundles.
 
 ## Update the Homebrew tap
 
+The tag run does this itself once it has published the release
+(`scripts/release-tap.sh`, jobs `tap` and `tap-bottle` of **Release bundles**).
+It leaves the tap PR open for the operator to review and merge; it never
+merges. Which version the tap takes, a release now or a later one, is the
+operator's choice: it follows the tag that is pushed.
+
+- `tap` renders `Formula/hgl.rb` and `Formula/hgl-debug.rb` from the tap's
+  `main`: each archive URL and source SHA-256 of the release (checked against
+  the digest GitHub holds for the archive), no previous bottle stanza. It
+  commits both in one commit on `codex/hgl-VERSION` and opens the PR. A rerun
+  checks the PR found, open or merged, and opens none.
+- `tap-bottle` dispatches **Homebrew bottle** on `main` with publishing,
+  at that PR's head, waits for it, checks its artifact against the release's
+  bottle asset, and adds the stanza to the PR as a second commit. A rerun
+  reuses the successful run and adds the stanza once.
+
+The tap token is minted from a GitHub App installed on the tap alone, with
+contents and pull requests write. Configure it in this repository before the
+tag: the `TAP_APP_ID` variable (the App's id) and the `TAP_APP_PRIVATE_KEY`
+secret (its private key). Without them the `tap` job fails after the release
+is published; the manual steps below finish the tap.
+`scripts/check-release-tap.sh` checks the script offline and runs in CI.
+
+Manual steps, when the jobs did not finish:
+
 1. Once the compiler release is published, prepare a tap branch with the
    formula's new version and each platform's published archive URL and
    SHA-256. The Linux formula uses Ubuntu 26.04's GCC 15 and C++ runtime.

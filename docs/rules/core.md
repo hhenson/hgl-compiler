@@ -1113,7 +1113,7 @@ transpiler: partial
 - A Type value converts to its canonical diagnostic spelling, including fixed collection sizes, generic arguments and nullable suffixes (TYPE-18). Generic-type diagnostics share that one spelling: a constant argument is written by its canonical value, `W<300000000us>` for `W<5m>` and `Scaled<1.0>` for `Scaled<1>` of a `const k: f64`, with the source text where no value is known (#909).
 - Enum arguments display their declared enum name, independently of their qualified identity key.
 - Value defaults are written in Core's scalar forms. Ordinary Core HGL candidates assemble growing lists, fixed lists, sets, dictionaries and tuples in traversal order, select each member's conversion, quote and escape strings and render absent members as `null`. Tuple text preserves the singleton comma (EXPR-8).
-- Left: the empty tuple's text, `()`: Core declares no zero-member candidate yet (hgl_core#235).
+- The empty tuple's text is `()`, from Core's zero-member candidate (hgl_core#235).
 - Collection delta text is assembled by Core HGL bodies using the concrete Type-query constructor prefix (TYPE-16/18), omitting empty/null properties and preserving non-null sizes, iteration order, quoted strings and selected nested/member conversions. Ordinary HGL calls and loops lower these bodies.
 - Left: struct text candidates (#751).
 
@@ -1123,7 +1123,9 @@ transpiler: partial
 
 - A graph call with a temporal `i64`, `f64`, `bool` or `str` positional or named argument selects Core's HGL candidate by default, with `require_valid` true: it ticks in each cycle an argument ticks, once every argument is valid. The candidate observes input validity and tick state each cycle (GEN-5 ranks it above the value candidate where the call has a temporal argument).
 - Any other argument type lifts the native value formatter (FN-11), publishing text at every admitted evaluation, including an equal result.
-- Left: triggers, zero-argument graph-start publication and the other argument types (#434). The lifted value candidate binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
+- A call that gives `{trigger: beat}` selects Core's trigger candidate, which declares the option with no default (GEN-6): it ticks in each cycle the trigger ticks and in no other, with or without arguments, and not at graph start.
+- A call with no arguments and no trigger is all-scalar (FN-6): its constant text publishes once at graph start (FN-3).
+- Left: `{engine_time}` in a call with no temporal argument is declined by the C++ target, and the other argument types (#434). The lifted value candidate binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
 
 ## FMT-7
 
@@ -1137,7 +1139,9 @@ transpiler: partial
 
 - The lifted native value candidate formats a collection whole when it ticks. Explicit `Marked<T>` values retain the value formatter's existing tick-prefix support (FMT-7, FMT-9).
 - The HGL graph candidate, selected by default for scalar inputs, forwards positional and named input endpoints to the private renderer with the two text options. A wire-time scalar bound to a temporal input supplies a one-publication endpoint (FN-3).
-- Left: collection deltas, sampling and triggers (#434).
+- `sample` gives the nth text, the 2nth and so on, counting the texts `require_valid` admits, or the trigger's ticks with a trigger. A value below 1 is not rejected where the call is compiled: 0 fails the node as the program runs (`numeric.division_by_zero`), pending hhenson/hgl_core#239.
+- With a trigger, the arguments are passive inputs: a marked place marks one that published in the trigger's cycle, and `require_valid` holds the text until every argument is valid.
+- Left: `print_delta` and collection deltas, and the other argument types (#434).
 
 ## FMT-9
 
@@ -1152,7 +1156,7 @@ transpiler: partial
 
 - `{wall_time}` reads the process clock. A marked place writes the configured tick prefix when its argument ticked.
 - A lifted native format call reads `{engine_time}` from its node's output endpoint, once per call, with the checked pattern retained through lifting.
-- The private formatter reads the supplied clock's evaluation time once when the pattern requests it, and checks each requested endpoint before reading its payload. Only a marked place queries modification. An invalid input renders the configured replacement. Graph-start ticks and trigger-only publication remain open (#434).
+- The private formatter reads the supplied clock's evaluation time once when the pattern requests it, and checks each requested endpoint before reading its payload. Only a marked place queries modification. An invalid input renders the configured replacement. A trigger candidate renders only in its trigger's cycles.
 
 ## DBG-1
 

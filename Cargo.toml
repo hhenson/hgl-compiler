@@ -61,6 +61,8 @@ missing_docs = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+# Bound function length at today's worst offender (clippy.toml).
+too_many_lines = "warn"
 
 # Every build of the `dev` profile, which `cargo test` uses too, builds
 # the dependencies (every package that is not a workspace member) with

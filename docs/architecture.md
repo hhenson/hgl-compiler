@@ -2377,6 +2377,15 @@ before it is committed. Run the build tool's own tests with
 | Linux x86-64 | Hosted formatting, Clippy and Rust workspace tests | Hosted C++ job runs runtime CTests, SDK tests and pinned core cases, plain and sanitized |
 | macOS arm64 | Hosted Rust workspace tests | A maintainer dispatches **Release bundles** on the reviewed repository branch. Its `hgraph-macos` job runs the workspace tests and the same C++ checks on Apple silicon |
 
+The Rust workspace tests include the fixture gate of
+`crates/hgl_hgraph/tests/fixture_list.rs`: a `.hgl` file under `crates/`
+that holds `eval` or `run` must be on
+`crates/hgl_hgraph/ci/eval_run_fixtures.txt`, and a file on the list may
+not gain tests. Each line gives the file's test count, its kind
+(`compiler` or `golden`) and a reason;
+`scripts/gather-eval-run-fixtures.sh` regenerates the list. A behaviour or
+language test belongs in hgl_core's `tests/conformance`.
+
 **Release bundles** runs its `hgraph-macos` job after verifying the
 macOS packages, with the release deployment target. The job runs on pushes
 to `main` and on manual dispatches of branches in this repository when
