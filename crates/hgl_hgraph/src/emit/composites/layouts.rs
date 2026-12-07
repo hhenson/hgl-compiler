@@ -12,7 +12,7 @@ use hgl_lower::types::inherited;
 use crate::emit::Emitter;
 use crate::emit::expressions::integer_literal;
 use crate::emit::names::{self, identifier, module_namespace};
-use crate::emit::types::{cpp_type, cpp_type_in, enum_name};
+use crate::emit::types::{cpp_type, cpp_type_in, enum_member};
 use crate::emit::values::INDENT;
 use crate::runtime;
 
@@ -404,11 +404,7 @@ fn constant_argument(
         ConstantValue::Float(number) if number.is_finite() => Some(format!("({number:?})")),
         ConstantValue::Member(member) => {
             let (module, declaration) = member.of.as_ref()?.declared;
-            Some(format!(
-                "{}::{}",
-                enum_name(program, module, declaration),
-                identifier(&member.name)
-            ))
+            Some(enum_member(program, module, declaration, &member.name))
         }
         ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => {
             type_tag(value, queries)
@@ -934,7 +930,7 @@ impl Emitter<'_> {
         // library's, and a specialization's name takes no leading `::`.
         let hash_of = |of: &str| -> String {
             format!(
-                "{specialized}struct std::hash<{of}>\n{{\n{INDENT}::std::size_t operator()(const {of}& value) const {{ return ::{}::hash_of(value); }}\n}};\n",
+                "{specialized}struct std::hash<{of}>\n{{\n{INDENT}::std::size_t operator()(const {of}& value_) const {{ return ::{}::hash_of(value_); }}\n}};\n",
                 runtime::NAMESPACE
             )
         };
@@ -1065,13 +1061,13 @@ fn abstract_class(
     format!(
         "{template}class {name}\n{{\n  public:\n\
          {INDENT}struct of_ : ::{ns}::held_value\n{INDENT}{{\n{asked}{INDENT}}};\n\
-         {INDENT}template <class S>\n{INDENT}struct as_ final : ::{ns}::held_as<of_, S>\n{INDENT}{{\n\
-         {INDENT}{INDENT}using ::{ns}::held_as<of_, S>::held_as;\n{answered}{INDENT}}};\n\n\
+         {INDENT}template <class S_>\n{INDENT}struct as_ final : ::{ns}::held_as<of_, S_>\n{INDENT}{{\n\
+         {INDENT}{INDENT}using ::{ns}::held_as<of_, S_>::held_as;\n{answered}{INDENT}}};\n\n\
          {INDENT}{name}() = default;\n\
-         {INDENT}template <class S>\n{INDENT}{INDENT}requires ::{ns}::inherits<S, {name}>\n\
-         {INDENT}{name}(S value) : held_{{::std::make_shared<as_<S>>(::std::move(value))}}\n{INDENT}{{\n{INDENT}}}\n\n\
+         {INDENT}template <class S_>\n{INDENT}{INDENT}requires ::{ns}::inherits<S_, {name}>\n\
+         {INDENT}{name}(S_ value_) : held_{{::std::make_shared<as_<S_>>(::std::move(value_))}}\n{INDENT}{{\n{INDENT}}}\n\n\
          {read}\
-         {INDENT}friend bool operator==(const {name}& lhs, const {name}& rhs) {{ return lhs.held_->equal_(*rhs.held_); }}\n\n\
+         {INDENT}friend bool operator==(const {name}& lhs_, const {name}& rhs_) {{ return lhs_.held_->equal_(*rhs_.held_); }}\n\n\
          {INDENT}::std::shared_ptr<const of_> held_;\n}};\n"
     )
 }

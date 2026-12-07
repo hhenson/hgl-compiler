@@ -2,193 +2,168 @@
 #include "mod-demo-activity.h"
 #include "mod-core.h"
 
-// Names this file writes, which no macro of a header above takes.
-#undef Mode
-#undef a_passive_input_wakes_no_node
-#undef activity
-#undef activity_belongs_to_the_binding
-#undef an_enum_is_a_constant_connection
-#undef an_enum_is_published
-#undef bindings
-#undef core
-#undef data
-#undef demo
-#undef driving
-#undef gated
-#undef ignore
-#undef listen
-#undef listening
-#undef mode
-#undef mode_of
-#undef name
-#undef record
-#undef replay
-#undef same_twice
-#undef sampled
-#undef value
-
-namespace hgl::demo::activity::m_
+namespace hgl::demo_hgl::activity_hgl::m_
 {
 
-namespace n_::gated
+namespace n_::gated_hgl
 {
 // gated(mode: Mode, data: i64) -> i64 (node), module demo.activity, line 13
 struct impl_
 {
     static constexpr auto name = "demo.activity::gated";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"mode", ::hgraph::TS<::hgl::demo::activity::m_::Mode>> mode, [[maybe_unused]] ::hgraph::In<"data", ::hgraph::TS<::hgraph::Int>> data, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+    static void eval([[maybe_unused]] ::hgraph::In<"mode", ::hgraph::TS<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>> mode_hgl, [[maybe_unused]] ::hgraph::In<"data", ::hgraph::TS<::hgraph::Int>> data_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
         // when, line 14 (TIME-3)
-        if (::hglrt::fn_modified(mode))
+        if (::hglrt::fn_modified(mode_hgl))
         {
-            if (::hglrt::eq__T_T<::hgl::demo::activity::m_::Mode>(::hglrt::checked_value(mode), ::hgl::demo::activity::m_::Mode::listen))
+            if (::hglrt::eq__T_T<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>(::hglrt::checked_value(mode_hgl), ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl))
             {
-                ::hglrt::fn_activate(data);
+                ::hglrt::fn_activate(data_hgl);
             }
             else
             {
-                ::hglrt::fn_passivate(data);
+                ::hglrt::fn_passivate(data_hgl);
             }
         }
         // when, line 18 (TIME-3)
-        if (::hglrt::fn_modified(data) && ::hglrt::fn_is_active(data))
+        if (::hglrt::fn_modified(data_hgl) && ::hglrt::fn_is_active(data_hgl))
         {
-            out_.set(::hglrt::checked_value(data));
+            out_.set(::hglrt::checked_value(data_hgl));
             return;
         }
         // when, line 19 (TIME-3)
-        if (::hglrt::fn_modified(data))
+        if (::hglrt::fn_modified(data_hgl))
         {
-            out_.set(::hglrt::neg__i64(::hglrt::checked_value(data)));
+            out_.set(::hglrt::neg__i64(::hglrt::checked_value(data_hgl)));
             return;
         }
     }
 };
-}  // namespace n_::gated
+}  // namespace n_::gated_hgl
 namespace w_
 {
 // gated(mode: Mode, data: i64) -> i64 (node), module demo.activity, line 13
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> gated(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgl::demo::activity::m_::Mode>> mode, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> gated_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>> mode_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data_hgl)
 {
-    return ::hgraph::wire<::hgl::demo::activity::m_::n_::gated::impl_>(wiring_, mode, data);
+    return ::hgraph::wire<::hgl::demo_hgl::activity_hgl::m_::n_::gated_hgl::impl_>(wiring_, mode_hgl, data_hgl);
 }
 }  // namespace w_
 
-namespace n_::mode_of
+namespace n_::mode_of_hgl
 {
 // mode_of(value: i64) -> Mode (node), module demo.activity, line 23
 struct impl_
 {
     static constexpr auto name = "demo.activity::mode_of";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgl::demo::activity::m_::Mode>> out_)
+    static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>> out_)
     {
         // when, line 24 (TIME-3)
         {
-            if (::hgl::core::m_::c_::i_::gt_1_1T_1T_d61_::of_i64(::hglrt::checked_value(value), 0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_i64_hgl(::hglrt::checked_value(value_hgl), 0))
             {
-                out_.set(::hgl::demo::activity::m_::Mode::listen);
+                out_.set(::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl);
                 return;
             }
-            out_.set(::hgl::demo::activity::m_::Mode::ignore);
+            out_.set(::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::ignore_hgl);
             return;
         }
     }
 };
-}  // namespace n_::mode_of
+}  // namespace n_::mode_of_hgl
 namespace w_
 {
 // mode_of(value: i64) -> Mode (node), module demo.activity, line 23
-::hgraph::Port<::hgraph::TS<::hgl::demo::activity::m_::Mode>> mode_of(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value)
+::hgraph::Port<::hgraph::TS<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>> mode_of_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo::activity::m_::n_::mode_of::impl_>(wiring_, value);
+    return ::hgraph::wire<::hgl::demo_hgl::activity_hgl::m_::n_::mode_of_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
-namespace n_::bindings
+namespace n_::bindings_hgl
 {
 // bindings(driving: i64, sampled: i64) -> bool (node), module demo.activity, line 32
 struct impl_
 {
     static constexpr auto name = "demo.activity::bindings";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"driving", ::hgraph::TS<::hgraph::Int>> driving, [[maybe_unused]] ::hgraph::In<"sampled", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive> sampled, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
+    static void eval([[maybe_unused]] ::hgraph::In<"driving", ::hgraph::TS<::hgraph::Int>> driving_hgl, [[maybe_unused]] ::hgraph::In<"sampled", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive> sampled_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
         // when, line 33 (TIME-3)
-        if (::hglrt::fn_modified(driving))
+        if (::hglrt::fn_modified(driving_hgl))
         {
-            out_.set((::hglrt::fn_is_active(driving) && (!::hglrt::fn_is_active(sampled))));
+            out_.set((::hglrt::fn_is_active(driving_hgl) && (!::hglrt::fn_is_active(sampled_hgl))));
             return;
         }
     }
 };
-}  // namespace n_::bindings
+}  // namespace n_::bindings_hgl
 namespace w_
 {
 // bindings(driving: i64, sampled: i64) -> bool (node), module demo.activity, line 32
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> bindings(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> driving, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> sampled)
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> bindings_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> driving_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> sampled_hgl)
 {
-    return ::hgraph::wire<::hgl::demo::activity::m_::n_::bindings::impl_>(wiring_, driving, sampled);
+    return ::hgraph::wire<::hgl::demo_hgl::activity_hgl::m_::n_::bindings_hgl::impl_>(wiring_, driving_hgl, sampled_hgl);
 }
 }  // namespace w_
 
-namespace n_::same_twice
+namespace n_::same_twice_hgl
 {
 // same_twice(value: i64) -> bool (graph), module demo.activity, line 36
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
-        return ::hgl::demo::activity::m_::w_::bindings(wiring_, value, value);
+        return ::hgl::demo_hgl::activity_hgl::m_::w_::bindings_hgl(wiring_, value_hgl, value_hgl);
     }
 };
-}  // namespace n_::same_twice
+}  // namespace n_::same_twice_hgl
 namespace w_
 {
 // same_twice(value: i64) -> bool (graph), module demo.activity, line 36
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> same_twice(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value)
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> same_twice_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgl::demo::activity::m_::n_::same_twice::impl_::compose(wiring_, value);
+    return ::hgl::demo_hgl::activity_hgl::m_::n_::same_twice_hgl::impl_::compose(wiring_, value_hgl);
 }
 }  // namespace w_
 
-namespace n_::listening
+namespace n_::listening_hgl
 {
 // listening(data: i64) -> i64 (graph), module demo.activity, line 39
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data_hgl)
     {
-        return ::hgl::demo::activity::m_::w_::gated(wiring_, ::hglrt::constant<::hgl::demo::activity::m_::Mode>(wiring_, ::hgl::demo::activity::m_::Mode::listen), data);
+        return ::hgl::demo_hgl::activity_hgl::m_::w_::gated_hgl(wiring_, ::hglrt::constant<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>(wiring_, ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl), data_hgl);
     }
 };
-}  // namespace n_::listening
+}  // namespace n_::listening_hgl
 namespace w_
 {
 // listening(data: i64) -> i64 (graph), module demo.activity, line 39
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> listening(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> listening_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data_hgl)
 {
-    return ::hgl::demo::activity::m_::n_::listening::impl_::compose(wiring_, data);
+    return ::hgl::demo_hgl::activity_hgl::m_::n_::listening_hgl::impl_::compose(wiring_, data_hgl);
 }
 }  // namespace w_
 
-}  // namespace hgl::demo::activity::m_
+}  // namespace hgl::demo_hgl::activity_hgl::m_
 
-namespace hgl::demo::activity::m_::t_
+namespace hgl::demo_hgl::activity_hgl::m_::t_
 {
 
-void a_passive_input_wakes_no_node()
+void a_passive_input_wakes_no_node_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
         const auto left_06_ = [&]() {
-        const auto trace_00_ = ::hglrt::testing::Dense<::hgl::demo::activity::m_::Mode>{::hgl::demo::activity::m_::Mode::listen, ::hgl::demo::activity::m_::Mode::ignore, ::std::nullopt, ::hgl::demo::activity::m_::Mode::ignore, ::hgl::demo::activity::m_::Mode::listen, ::std::nullopt};
+        const auto trace_00_ = ::hglrt::testing::Dense<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>{::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl, ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::ignore_hgl, ::std::nullopt, ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::ignore_hgl, ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl, ::std::nullopt};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, 2, 3, ::std::nullopt, 4};
         return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TS<::hgl::demo::activity::m_::Mode>> input_01_ = ::hgl::core::m_::w_::i_::replay::of_1demo_1activity_1_1Mode_(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
-        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_03_ = ::hgl::core::m_::w_::i_::replay::of_i64(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
-        ::hgl::core::m_::w_::i_::record::of_i64(wiring_, [&] { const auto argument_04_ = input_01_; const auto argument_05_ = input_03_; return ::hgl::demo::activity::m_::w_::gated(wiring_, argument_04_, argument_05_); }(), ::hgraph::Str{::hglrt::testing::run_output});
+        const ::hgraph::Port<::hgraph::TS<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1demo_1activity_1_1Mode_1hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, [&] { const auto argument_04_ = input_01_; const auto argument_05_ = input_03_; return ::hgl::demo_hgl::activity_hgl::m_::w_::gated_hgl(wiring_, argument_04_, argument_05_); }(), ::hgraph::Str{::hglrt::testing::run_output});
     });
     }();
         const auto right_07_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, ::std::nullopt, ::hglrt::neg__i64(3), ::std::nullopt, 4};
@@ -196,43 +171,43 @@ void a_passive_input_wakes_no_node()
     }();
 }
 
-void an_enum_is_published()
+void an_enum_is_published_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_01_ = ::hglrt::testing::evaluate<::hgl::demo::activity::m_::Mode>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_00_ = ::hgl::core::m_::w_::i_::replay::of_i64(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{1, ::hglrt::neg__i64(1), 2}, start_));
-        ::hgl::core::m_::w_::i_::record::of_1demo_1activity_1_1Mode_(wiring_, ::hgl::demo::activity::m_::w_::mode_of(wiring_, input_00_), ::hgraph::Str{::hglrt::testing::run_output});
+        const auto left_01_ = ::hglrt::testing::evaluate<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{1, ::hglrt::neg__i64(1), 2}, start_));
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1demo_1activity_1_1Mode_1hgl(wiring_, ::hgl::demo_hgl::activity_hgl::m_::w_::mode_of_hgl(wiring_, input_00_), ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_02_ = ::hglrt::testing::Dense<::hgl::demo::activity::m_::Mode>{::hgl::demo::activity::m_::Mode::listen, ::hgl::demo::activity::m_::Mode::ignore, ::hgl::demo::activity::m_::Mode::listen};
+        const auto right_02_ = ::hglrt::testing::Dense<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>{::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl, ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::ignore_hgl, ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl};
         ::hglrt::testing::expect_same(left_01_, right_02_);
     }();
 }
 
-void activity_belongs_to_the_binding()
+void activity_belongs_to_the_binding_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
         const auto left_01_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_00_ = ::hgl::core::m_::w_::i_::replay::of_i64(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{7, ::std::nullopt, 7}, start_));
-        ::hgl::core::m_::w_::i_::record::of_bool(wiring_, ::hgl::demo::activity::m_::w_::same_twice(wiring_, input_00_), ::hgraph::Str{::hglrt::testing::run_output});
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{7, ::std::nullopt, 7}, start_));
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, ::hgl::demo_hgl::activity_hgl::m_::w_::same_twice_hgl(wiring_, input_00_), ::hgraph::Str{::hglrt::testing::run_output});
     });
         const auto right_02_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, true};
         ::hglrt::testing::expect_same(left_01_, right_02_);
     }();
 }
 
-void an_enum_is_a_constant_connection()
+void an_enum_is_a_constant_connection_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
         const auto left_01_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_00_ = ::hgl::core::m_::w_::i_::replay::of_i64(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{1, 2}, start_));
-        ::hgl::core::m_::w_::i_::record::of_i64(wiring_, ::hgl::demo::activity::m_::w_::listening(wiring_, input_00_), ::hgraph::Str{::hglrt::testing::run_output});
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{1, 2}, start_));
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, ::hgl::demo_hgl::activity_hgl::m_::w_::listening_hgl(wiring_, input_00_), ::hgraph::Str{::hglrt::testing::run_output});
     });
         const auto right_02_ = ::hglrt::testing::Dense<::hgraph::Int>{1, 2};
         ::hglrt::testing::expect_same(left_01_, right_02_);
     }();
 }
 
-}  // namespace hgl::demo::activity::m_::t_
+}  // namespace hgl::demo_hgl::activity_hgl::m_::t_

@@ -250,9 +250,11 @@ impl Emitter<'_> {
                     return "0".to_string();
                 };
                 parent_arguments[join] = Some(ParentArgument::Scalar(ty.clone()));
+                let left = names::identifier("left");
+                let outer = names::identifier("outer");
                 format!(
-                    "map_argument_{join}_ == {ty}::left ? ::hglrt::MapKeyJoin::Left : \
-                     map_argument_{join}_ == {ty}::outer ? ::hglrt::MapKeyJoin::Outer : \
+                    "map_argument_{join}_ == {ty}::{left} ? ::hglrt::MapKeyJoin::Left : \
+                     map_argument_{join}_ == {ty}::{outer} ? ::hglrt::MapKeyJoin::Outer : \
                      ::hglrt::MapKeyJoin::Inner"
                 )
             } else {

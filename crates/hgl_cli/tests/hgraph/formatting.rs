@@ -352,7 +352,7 @@ test t {
     assert_eq!(
         module
             .lines()
-            .filter(|line| *line == "namespace i_::show")
+            .filter(|line| *line == "namespace i_::show_hgl")
             .count(),
         2,
         "{module}"
@@ -783,7 +783,7 @@ test t {
     let instances = |name: &str| {
         module
             .lines()
-            .filter(|line| *line == format!("namespace i_::{name}"))
+            .filter(|line| *line == format!("namespace i_::{name}_hgl"))
             .count()
     };
     // FN-17: what a function parameter is given is read when it runs.

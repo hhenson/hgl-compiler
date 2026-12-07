@@ -3,515 +3,457 @@
 
 #include <hglrt/hglrt.h>
 
-// Names this file writes, which no macro of a header above takes.
-#undef Base
-#undef Book
-#undef Box
-#undef Empty
-#undef Filled
-#undef Flags
-#undef Holder
-#undef Line
-#undef Memo
-#undef Noted
-#undef Outcome
-#undef Pair
-#undef Point
-#undef Reading
-#undef Round
-#undef Shape
-#undef Shelf
-#undef Side
-#undef Sided
-#undef Sized
-#undef Slot
-#undef Stocked
-#undef Tag
-#undef Tagged
-#undef book
-#undef buy
-#undef composites
-#undef count
-#undef demo
-#undef end
-#undef first
-#undef held
-#undef id
-#undef items
-#undef kept
-#undef level
-#undef lhs
-#undef members
-#undef name
-#undef note
-#undef on
-#undef owner
-#undef points
-#undef prices
-#undef radius
-#undef rank
-#undef rhs
-#undef sell
-#undef side
-#undef start
-#undef std
-#undef tag
-#undef tags
-#undef value
-#undef x
-#undef y
-
-namespace hgl::demo::composites::m_
+namespace hgl::demo_hgl::composites_hgl::m_
 {
 
 // enum Side (TYPE-7)
-enum class Side
+enum class Side_hgl
 {
-    buy,
-    sell,
+    buy_hgl,
+    sell_hgl,
 };
-constexpr ::hglrt::EnumNames<Side, 2> hgl_enum(Side) noexcept
+constexpr ::hglrt::EnumNames<Side_hgl, 2> hgl_enum(Side_hgl) noexcept
 {
-    return {"demo.composites::Side", {{Side::buy, "buy"}, {Side::sell, "sell"}}, {0, 5}};
+    return {"demo.composites::Side", {{Side_hgl::buy_hgl, "buy"}, {Side_hgl::sell_hgl, "sell"}}, {0, 5}};
 }
 
-struct Point;
-struct Line;
-struct Tag;
-struct Book;
+struct Point_hgl;
+struct Line_hgl;
+struct Tag_hgl;
+struct Book_hgl;
 template <class T_p_>
-struct Box;
-struct Empty;
-template <::hgl::demo::composites::m_::Side side_p_>
-struct Sided;
-struct Outcome;
-struct Flags;
-class Base;
-class Shape;
-struct Round;
+struct Box_hgl;
+struct Empty_hgl;
+template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
+struct Sided_hgl;
+struct Outcome_hgl;
+struct Flags_hgl;
+class Base_hgl;
+class Shape_hgl;
+struct Round_hgl;
 template <class T_p_>
-struct Tagged;
-class Noted;
-struct Memo;
+struct Tagged_hgl;
+class Noted_hgl;
+struct Memo_hgl;
 template <class T_p_>
-class Holder;
+class Holder_hgl;
 template <::hgraph::Int n_p_>
-class Sized;
-struct Pair;
-struct std;
-struct Stocked;
+class Sized_hgl;
+struct Pair_hgl;
+struct std_hgl;
+struct Stocked_hgl;
 template <class T_p_>
-struct Shelf;
+struct Shelf_hgl;
 template <class T_p_>
-class Slot;
-struct Filled;
-struct Reading;
+class Slot_hgl;
+struct Filled_hgl;
+struct Reading_hgl;
 namespace d_
 {
-struct Point;
-struct Line;
-struct Tag;
-struct Book;
+struct Point_hgl;
+struct Line_hgl;
+struct Tag_hgl;
+struct Book_hgl;
 template <class T_p_>
-struct Box;
-struct Empty;
-template <::hgl::demo::composites::m_::Side side_p_>
-struct Sided;
-struct Outcome;
-struct Flags;
-struct Base;
-struct Shape;
-struct Round;
+struct Box_hgl;
+struct Empty_hgl;
+template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
+struct Sided_hgl;
+struct Outcome_hgl;
+struct Flags_hgl;
+struct Base_hgl;
+struct Shape_hgl;
+struct Round_hgl;
 template <class T_p_>
-struct Tagged;
-struct Noted;
-struct Memo;
+struct Tagged_hgl;
+struct Noted_hgl;
+struct Memo_hgl;
 template <class T_p_>
-struct Holder;
+struct Holder_hgl;
 template <::hgraph::Int n_p_>
-struct Sized;
-struct Pair;
-struct std;
-struct Stocked;
+struct Sized_hgl;
+struct Pair_hgl;
+struct std_hgl;
+struct Stocked_hgl;
 template <class T_p_>
-struct Shelf;
+struct Shelf_hgl;
 template <class T_p_>
-struct Slot;
-struct Filled;
-struct Reading;
+struct Slot_hgl;
+struct Filled_hgl;
+struct Reading_hgl;
 }  // namespace d_
-}  // namespace hgl::demo::composites::m_
+}  // namespace hgl::demo_hgl::composites_hgl::m_
 
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Point>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Point;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Point_hgl;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Line>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Line_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Line;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Line_hgl;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Tag>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Tag_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Tag;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Tag_hgl;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Book>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Book_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Book;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Book_hgl;
 };
 template <class T_p_>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Box<T_p_>>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Box_hgl<T_p_>>
 {
-    using type = ::hgl::demo::composites::m_::d_::Box<T_p_>;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Box_hgl<T_p_>;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Empty>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Empty;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Empty_hgl;
 };
-template <::hgl::demo::composites::m_::Side side_p_>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Sided<side_p_>>
+template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Sided_hgl<side_p_>>
 {
-    using type = ::hgl::demo::composites::m_::d_::Sided<side_p_>;
-};
-template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Outcome>
-{
-    using type = ::hgl::demo::composites::m_::d_::Outcome;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Sided_hgl<side_p_>;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Flags>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Flags;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Outcome_hgl;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Base>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Flags_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Base;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Flags_hgl;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Shape>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Base_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Shape;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Round>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Round;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Shape_hgl;
 };
 template <>
-struct hglrt::parents<::hgl::demo::composites::m_::Round>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>
 {
-    using type = ::std::tuple<::hgl::demo::composites::m_::Shape, ::hgl::demo::composites::m_::Base>;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Round_hgl;
+};
+template <>
+struct hglrt::parents<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>
+{
+    using type = ::std::tuple<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl, ::hgl::demo_hgl::composites_hgl::m_::Base_hgl>;
 };
 template <class T_p_>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Tagged<T_p_>>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>>
 {
-    using type = ::hgl::demo::composites::m_::d_::Tagged<T_p_>;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Tagged_hgl<T_p_>;
 };
 template <class T_p_>
-struct hglrt::parents<::hgl::demo::composites::m_::Tagged<T_p_>>
+struct hglrt::parents<::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>>
 {
-    using type = ::std::tuple<::hgl::demo::composites::m_::Shape, ::hgl::demo::composites::m_::Base>;
+    using type = ::std::tuple<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl, ::hgl::demo_hgl::composites_hgl::m_::Base_hgl>;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Noted>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Noted_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Noted;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Noted_hgl;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Memo>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Memo_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Memo;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Memo_hgl;
 };
 template <>
-struct hglrt::parents<::hgl::demo::composites::m_::Memo>
+struct hglrt::parents<::hgl::demo_hgl::composites_hgl::m_::Memo_hgl>
 {
-    using type = ::std::tuple<::hgl::demo::composites::m_::Noted>;
+    using type = ::std::tuple<::hgl::demo_hgl::composites_hgl::m_::Noted_hgl>;
 };
 template <class T_p_>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Holder<T_p_>>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<T_p_>>
 {
-    using type = ::hgl::demo::composites::m_::d_::Holder<T_p_>;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>;
 };
 template <::hgraph::Int n_p_>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Sized<n_p_>>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Sized_hgl<n_p_>>
 {
-    using type = ::hgl::demo::composites::m_::d_::Sized<n_p_>;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Sized_hgl<n_p_>;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Pair>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Pair_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Pair;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Pair_hgl;
 };
 template <>
-struct hglrt::parents<::hgl::demo::composites::m_::Pair>
+struct hglrt::parents<::hgl::demo_hgl::composites_hgl::m_::Pair_hgl>
 {
-    using type = ::std::tuple<::hgl::demo::composites::m_::Sized<2>, ::hgl::demo::composites::m_::Holder<::std::array<::hgraph::Int, 2>>>;
+    using type = ::std::tuple<::hgl::demo_hgl::composites_hgl::m_::Sized_hgl<2>, ::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<::std::array<::hgraph::Int, 2>>>;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::std>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::std_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::std;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::std_hgl;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Stocked>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Stocked_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Stocked;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Stocked_hgl;
 };
 template <class T_p_>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Shelf<T_p_>>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Shelf_hgl<T_p_>>
 {
-    using type = ::hgl::demo::composites::m_::d_::Shelf<T_p_>;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Shelf_hgl<T_p_>;
 };
 template <class T_p_>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Slot<T_p_>>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<T_p_>>
 {
-    using type = ::hgl::demo::composites::m_::d_::Slot<T_p_>;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Slot_hgl<T_p_>;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Filled>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Filled;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Filled_hgl;
 };
 template <>
-struct hglrt::parents<::hgl::demo::composites::m_::Filled>
+struct hglrt::parents<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>
 {
-    using type = ::std::tuple<::hgl::demo::composites::m_::Slot<::hglrt::list<::hgraph::Int>>>;
+    using type = ::std::tuple<::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<::hglrt::list<::hgraph::Int>>>;
 };
 template <>
-struct hglrt::delta_of<::hgl::demo::composites::m_::Reading>
+struct hglrt::delta_of<::hgl::demo_hgl::composites_hgl::m_::Reading_hgl>
 {
-    using type = ::hgl::demo::composites::m_::d_::Reading;
+    using type = ::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl;
 };
 
-namespace hgl::demo::composites::m_
+namespace hgl::demo_hgl::composites_hgl::m_
 {
 
 // struct Point (TYPE-3), module demo.composites, line 17
-struct Point
+struct Point_hgl
 {
-    ::hgraph::Float x;
-    ::hgraph::Float y;
+    ::hgraph::Float x_hgl;
+    ::hgraph::Float y_hgl;
 
-    friend bool operator==(const struct Point&, const struct Point&) = default;
+    friend bool operator==(const struct Point_hgl&, const struct Point_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Point> (TYPE-16)
-struct Point
+struct Point_hgl
 {
-    ::std::optional<::hgraph::Float> x;
-    ::std::optional<::hgraph::Float> y;
+    ::std::optional<::hgraph::Float> x_hgl;
+    ::std::optional<::hgraph::Float> y_hgl;
 
-    friend bool operator==(const struct Point&, const struct Point&) = default;
+    friend bool operator==(const struct Point_hgl&, const struct Point_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Line (TYPE-3), module demo.composites, line 10
-struct Line
+struct Line_hgl
 {
-    ::hgl::demo::composites::m_::Point start;
-    ::hgl::demo::composites::m_::Point end;
-    ::hgraph::Int class_;
-    ::std::optional<::hgraph::Str> note;
+    ::hgl::demo_hgl::composites_hgl::m_::Point_hgl start_hgl;
+    ::hgl::demo_hgl::composites_hgl::m_::Point_hgl end_hgl;
+    ::hgraph::Int class_hgl;
+    ::std::optional<::hgraph::Str> note_hgl;
 
-    friend bool operator==(const struct Line&, const struct Line&) = default;
+    friend bool operator==(const struct Line_hgl&, const struct Line_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Line> (TYPE-16)
-struct Line
+struct Line_hgl
 {
-    ::std::optional<::hgl::demo::composites::m_::d_::Point> start;
-    ::std::optional<::hgl::demo::composites::m_::d_::Point> end;
-    ::std::optional<::hgraph::Int> class_;
-    ::std::optional<::hglrt::nullable_delta<::hgraph::Str, ::hgraph::Str>> note;
+    ::std::optional<::hgl::demo_hgl::composites_hgl::m_::d_::Point_hgl> start_hgl;
+    ::std::optional<::hgl::demo_hgl::composites_hgl::m_::d_::Point_hgl> end_hgl;
+    ::std::optional<::hgraph::Int> class_hgl;
+    ::std::optional<::hglrt::nullable_delta<::hgraph::Str, ::hgraph::Str>> note_hgl;
 
-    friend bool operator==(const struct Line&, const struct Line&) = default;
+    friend bool operator==(const struct Line_hgl&, const struct Line_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Tag (TYPE-3), module demo.composites, line 22
-struct Tag
+struct Tag_hgl
 {
-    ::hgraph::Str name;
-    ::hgraph::Int rank;
+    ::hgraph::Str name_hgl;
+    ::hgraph::Int rank_hgl;
 
-    friend bool operator==(const struct Tag&, const struct Tag&) = default;
+    friend bool operator==(const struct Tag_hgl&, const struct Tag_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Tag> (TYPE-16)
-struct Tag
+struct Tag_hgl
 {
-    ::std::optional<::hgraph::Str> name;
-    ::std::optional<::hgraph::Int> rank;
+    ::std::optional<::hgraph::Str> name_hgl;
+    ::std::optional<::hgraph::Int> rank_hgl;
 
-    friend bool operator==(const struct Tag&, const struct Tag&) = default;
+    friend bool operator==(const struct Tag_hgl&, const struct Tag_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Book (TYPE-3), module demo.composites, line 27
-struct Book
+struct Book_hgl
 {
-    ::hgraph::Str owner;
-    ::hglrt::set<::hgraph::Str> tags;
-    ::hglrt::dict<::hgraph::Str, ::hgraph::Int> prices;
-    ::std::optional<::hgl::demo::composites::m_::Side> side;
-    ::hglrt::list<::hgl::demo::composites::m_::Point> points;
+    ::hgraph::Str owner_hgl;
+    ::hglrt::set<::hgraph::Str> tags_hgl;
+    ::hglrt::dict<::hgraph::Str, ::hgraph::Int> prices_hgl;
+    ::std::optional<::hgl::demo_hgl::composites_hgl::m_::Side_hgl> side_hgl;
+    ::hglrt::list<::hgl::demo_hgl::composites_hgl::m_::Point_hgl> points_hgl;
 
-    friend bool operator==(const struct Book&, const struct Book&) = default;
+    friend bool operator==(const struct Book_hgl&, const struct Book_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Book> (TYPE-16)
-struct Book
+struct Book_hgl
 {
-    ::std::optional<::hgraph::Str> owner;
-    ::std::optional<::hglrt::set_delta<::hgraph::Str>> tags;
-    ::std::optional<::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>> prices;
-    ::std::optional<::hglrt::nullable_delta<::hgl::demo::composites::m_::Side, ::hgl::demo::composites::m_::Side>> side;
-    ::std::optional<::hglrt::list_delta<::hglrt::list<::hgl::demo::composites::m_::Point>>> points;
+    ::std::optional<::hgraph::Str> owner_hgl;
+    ::std::optional<::hglrt::set_delta<::hgraph::Str>> tags_hgl;
+    ::std::optional<::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>> prices_hgl;
+    ::std::optional<::hglrt::nullable_delta<::hgl::demo_hgl::composites_hgl::m_::Side_hgl, ::hgl::demo_hgl::composites_hgl::m_::Side_hgl>> side_hgl;
+    ::std::optional<::hglrt::list_delta<::hglrt::list<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>>> points_hgl;
 
-    friend bool operator==(const struct Book&, const struct Book&) = default;
+    friend bool operator==(const struct Book_hgl&, const struct Book_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Box (TYPE-3), module demo.composites, line 35
 template <class T_p_>
-struct Box
+struct Box_hgl
 {
-    T_p_ value;
-    ::hgraph::Int count;
+    T_p_ value_hgl;
+    ::hgraph::Int count_hgl;
 
-    friend bool operator==(const struct Box&, const struct Box&) = default;
+    friend bool operator==(const struct Box_hgl&, const struct Box_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Box> (TYPE-16)
 template <class T_p_>
-struct Box
+struct Box_hgl
 {
-    ::std::optional<::hglrt::delta_t<T_p_>> value;
-    ::std::optional<::hgraph::Int> count;
+    ::std::optional<::hglrt::delta_t<T_p_>> value_hgl;
+    ::std::optional<::hgraph::Int> count_hgl;
 
-    friend bool operator==(const struct Box&, const struct Box&) = default;
+    friend bool operator==(const struct Box_hgl&, const struct Box_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Empty (TYPE-3), module demo.composites, line 40
-struct Empty
+struct Empty_hgl
 {
-    friend bool operator==(const struct Empty&, const struct Empty&) = default;
+    friend bool operator==(const struct Empty_hgl&, const struct Empty_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Empty> (TYPE-16)
-struct Empty
+struct Empty_hgl
 {
-    friend bool operator==(const struct Empty&, const struct Empty&) = default;
+    friend bool operator==(const struct Empty_hgl&, const struct Empty_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Sided (TYPE-3), module demo.composites, line 43
-template <::hgl::demo::composites::m_::Side side_p_>
-struct Sided
+template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
+struct Sided_hgl
 {
-    ::hgraph::Int count;
+    ::hgraph::Int count_hgl;
 
-    friend bool operator==(const struct Sided&, const struct Sided&) = default;
+    friend bool operator==(const struct Sided_hgl&, const struct Sided_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Sided> (TYPE-16)
-template <::hgl::demo::composites::m_::Side side_p_>
-struct Sided
+template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
+struct Sided_hgl
 {
-    ::std::optional<::hgraph::Int> count;
+    ::std::optional<::hgraph::Int> count_hgl;
 
-    friend bool operator==(const struct Sided&, const struct Sided&) = default;
+    friend bool operator==(const struct Sided_hgl&, const struct Sided_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Outcome (TYPE-3), module demo.composites, line 48
-struct Outcome
+struct Outcome_hgl
 {
-    ::std::expected<::hgraph::Int, ::hgraph::Str> kept;
+    ::std::expected<::hgraph::Int, ::hgraph::Str> kept_hgl;
 
-    friend bool operator==(const struct Outcome&, const struct Outcome&) = default;
+    friend bool operator==(const struct Outcome_hgl&, const struct Outcome_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Outcome> (TYPE-16)
-struct Outcome
+struct Outcome_hgl
 {
-    ::std::optional<::std::expected<::hgraph::Int, ::hgraph::Str>> kept;
+    ::std::optional<::std::expected<::hgraph::Int, ::hgraph::Str>> kept_hgl;
 
-    friend bool operator==(const struct Outcome&, const struct Outcome&) = default;
+    friend bool operator==(const struct Outcome_hgl&, const struct Outcome_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Flags (TYPE-3), module demo.composites, line 52
-struct Flags
+struct Flags_hgl
 {
-    ::hglrt::list<::hgraph::Bool> on;
-    ::hgraph::Bool first;
+    ::hglrt::list<::hgraph::Bool> on_hgl;
+    ::hgraph::Bool first_hgl;
 
-    friend bool operator==(const struct Flags&, const struct Flags&) = default;
+    friend bool operator==(const struct Flags_hgl&, const struct Flags_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Flags> (TYPE-16)
-struct Flags
+struct Flags_hgl
 {
-    ::std::optional<::hglrt::list_delta<::hglrt::list<::hgraph::Bool>>> on;
-    ::std::optional<::hgraph::Bool> first;
+    ::std::optional<::hglrt::list_delta<::hglrt::list<::hgraph::Bool>>> on_hgl;
+    ::std::optional<::hgraph::Bool> first_hgl;
 
-    friend bool operator==(const struct Flags&, const struct Flags&) = default;
+    friend bool operator==(const struct Flags_hgl&, const struct Flags_hgl&) = default;
 };
 }  // namespace d_
 
 // abstract struct Base (TYPE-3), module demo.composites, line 59
-class Base
+class Base_hgl
 {
   public:
     struct of_ : ::hglrt::held_value
     {
-        [[nodiscard]] virtual const ::hgraph::Int& id() const = 0;
-        [[nodiscard]] virtual ::hgraph::Int& id_place_() = 0;
+        [[nodiscard]] virtual const ::hgraph::Int& id_hgl() const = 0;
+        [[nodiscard]] virtual ::hgraph::Int& id_hgl_place_() = 0;
     };
-    template <class S>
-    struct as_ final : ::hglrt::held_as<of_, S>
+    template <class S_>
+    struct as_ final : ::hglrt::held_as<of_, S_>
     {
-        using ::hglrt::held_as<of_, S>::held_as;
-        [[nodiscard]] const ::hgraph::Int& id() const override { return this->held_.id; }
-        [[nodiscard]] ::hgraph::Int& id_place_() override { return this->held_.id; }
+        using ::hglrt::held_as<of_, S_>::held_as;
+        [[nodiscard]] const ::hgraph::Int& id_hgl() const override { return this->held_.id_hgl; }
+        [[nodiscard]] ::hgraph::Int& id_hgl_place_() override { return this->held_.id_hgl; }
         [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
     };
 
-    Base() = default;
-    template <class S>
-        requires ::hglrt::inherits<S, Base>
-    Base(S value) : held_{::std::make_shared<as_<S>>(::std::move(value))}
+    Base_hgl() = default;
+    template <class S_>
+        requires ::hglrt::inherits<S_, Base_hgl>
+    Base_hgl(S_ value_) : held_{::std::make_shared<as_<S_>>(::std::move(value_))}
     {
     }
 
-    [[nodiscard]] const ::hgraph::Int& id() const { return held_->id(); }
-    [[nodiscard]] ::hgraph::Int& id_place_() { return ::hglrt::owned(held_).id_place_(); }
-    friend bool operator==(const Base& lhs, const Base& rhs) { return lhs.held_->equal_(*rhs.held_); }
+    [[nodiscard]] const ::hgraph::Int& id_hgl() const { return held_->id_hgl(); }
+    [[nodiscard]] ::hgraph::Int& id_hgl_place_() { return ::hglrt::owned(held_).id_hgl_place_(); }
+    friend bool operator==(const Base_hgl& lhs_, const Base_hgl& rhs_) { return lhs_.held_->equal_(*rhs_.held_); }
 
     ::std::shared_ptr<const of_> held_;
 };
@@ -519,51 +461,51 @@ class Base
 namespace d_
 {
 // delta<Base> (TYPE-16)
-struct Base
+struct Base_hgl
 {
-    ::std::optional<::hgraph::Int> id;
+    ::std::optional<::hgraph::Int> id_hgl;
 
-    friend bool operator==(const struct Base&, const struct Base&) = default;
+    friend bool operator==(const struct Base_hgl&, const struct Base_hgl&) = default;
 };
 }  // namespace d_
 
 // abstract struct Shape (TYPE-3), module demo.composites, line 63
-class Shape
+class Shape_hgl
 {
   public:
     struct of_ : ::hglrt::held_value
     {
-        [[nodiscard]] virtual const ::hgraph::Int& id() const = 0;
-        [[nodiscard]] virtual ::hgraph::Int& id_place_() = 0;
-        [[nodiscard]] virtual const ::hgraph::Str& name() const = 0;
-        [[nodiscard]] virtual ::hgraph::Str& name_place_() = 0;
-        [[nodiscard]] virtual ::hgl::demo::composites::m_::Base as_0_() const = 0;
+        [[nodiscard]] virtual const ::hgraph::Int& id_hgl() const = 0;
+        [[nodiscard]] virtual ::hgraph::Int& id_hgl_place_() = 0;
+        [[nodiscard]] virtual const ::hgraph::Str& name_hgl() const = 0;
+        [[nodiscard]] virtual ::hgraph::Str& name_hgl_place_() = 0;
+        [[nodiscard]] virtual ::hgl::demo_hgl::composites_hgl::m_::Base_hgl as_0_() const = 0;
     };
-    template <class S>
-    struct as_ final : ::hglrt::held_as<of_, S>
+    template <class S_>
+    struct as_ final : ::hglrt::held_as<of_, S_>
     {
-        using ::hglrt::held_as<of_, S>::held_as;
-        [[nodiscard]] const ::hgraph::Int& id() const override { return this->held_.id; }
-        [[nodiscard]] ::hgraph::Int& id_place_() override { return this->held_.id; }
-        [[nodiscard]] const ::hgraph::Str& name() const override { return this->held_.name; }
-        [[nodiscard]] ::hgraph::Str& name_place_() override { return this->held_.name; }
+        using ::hglrt::held_as<of_, S_>::held_as;
+        [[nodiscard]] const ::hgraph::Int& id_hgl() const override { return this->held_.id_hgl; }
+        [[nodiscard]] ::hgraph::Int& id_hgl_place_() override { return this->held_.id_hgl; }
+        [[nodiscard]] const ::hgraph::Str& name_hgl() const override { return this->held_.name_hgl; }
+        [[nodiscard]] ::hgraph::Str& name_hgl_place_() override { return this->held_.name_hgl; }
         [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
-        [[nodiscard]] ::hgl::demo::composites::m_::Base as_0_() const override { return ::hgl::demo::composites::m_::Base(this->held_); }
+        [[nodiscard]] ::hgl::demo_hgl::composites_hgl::m_::Base_hgl as_0_() const override { return ::hgl::demo_hgl::composites_hgl::m_::Base_hgl(this->held_); }
     };
 
-    Shape() = default;
-    template <class S>
-        requires ::hglrt::inherits<S, Shape>
-    Shape(S value) : held_{::std::make_shared<as_<S>>(::std::move(value))}
+    Shape_hgl() = default;
+    template <class S_>
+        requires ::hglrt::inherits<S_, Shape_hgl>
+    Shape_hgl(S_ value_) : held_{::std::make_shared<as_<S_>>(::std::move(value_))}
     {
     }
 
-    [[nodiscard]] const ::hgraph::Int& id() const { return held_->id(); }
-    [[nodiscard]] ::hgraph::Int& id_place_() { return ::hglrt::owned(held_).id_place_(); }
-    [[nodiscard]] const ::hgraph::Str& name() const { return held_->name(); }
-    [[nodiscard]] ::hgraph::Str& name_place_() { return ::hglrt::owned(held_).name_place_(); }
-    operator ::hgl::demo::composites::m_::Base() const { return held_->as_0_(); }
-    friend bool operator==(const Shape& lhs, const Shape& rhs) { return lhs.held_->equal_(*rhs.held_); }
+    [[nodiscard]] const ::hgraph::Int& id_hgl() const { return held_->id_hgl(); }
+    [[nodiscard]] ::hgraph::Int& id_hgl_place_() { return ::hglrt::owned(held_).id_hgl_place_(); }
+    [[nodiscard]] const ::hgraph::Str& name_hgl() const { return held_->name_hgl(); }
+    [[nodiscard]] ::hgraph::Str& name_hgl_place_() { return ::hglrt::owned(held_).name_hgl_place_(); }
+    operator ::hgl::demo_hgl::composites_hgl::m_::Base_hgl() const { return held_->as_0_(); }
+    friend bool operator==(const Shape_hgl& lhs_, const Shape_hgl& rhs_) { return lhs_.held_->equal_(*rhs_.held_); }
 
     ::std::shared_ptr<const of_> held_;
 };
@@ -571,91 +513,91 @@ class Shape
 namespace d_
 {
 // delta<Shape> (TYPE-16)
-struct Shape
+struct Shape_hgl
 {
-    ::std::optional<::hgraph::Int> id;
-    ::std::optional<::hgraph::Str> name;
+    ::std::optional<::hgraph::Int> id_hgl;
+    ::std::optional<::hgraph::Str> name_hgl;
 
-    friend bool operator==(const struct Shape&, const struct Shape&) = default;
+    friend bool operator==(const struct Shape_hgl&, const struct Shape_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Round (TYPE-3), module demo.composites, line 67
-struct Round
+struct Round_hgl
 {
-    ::hgraph::Int id;
-    ::hgraph::Str name;
-    ::hgraph::Float radius;
+    ::hgraph::Int id_hgl;
+    ::hgraph::Str name_hgl;
+    ::hgraph::Float radius_hgl;
 
-    friend bool operator==(const struct Round&, const struct Round&) = default;
+    friend bool operator==(const struct Round_hgl&, const struct Round_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Round> (TYPE-16)
-struct Round
+struct Round_hgl
 {
-    ::std::optional<::hgraph::Int> id;
-    ::std::optional<::hgraph::Str> name;
-    ::std::optional<::hgraph::Float> radius;
+    ::std::optional<::hgraph::Int> id_hgl;
+    ::std::optional<::hgraph::Str> name_hgl;
+    ::std::optional<::hgraph::Float> radius_hgl;
 
-    friend bool operator==(const struct Round&, const struct Round&) = default;
+    friend bool operator==(const struct Round_hgl&, const struct Round_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Tagged (TYPE-3), module demo.composites, line 71
 template <class T_p_>
-struct Tagged
+struct Tagged_hgl
 {
-    ::hgraph::Int id;
-    ::hgraph::Str name;
-    T_p_ tag;
+    ::hgraph::Int id_hgl;
+    ::hgraph::Str name_hgl;
+    T_p_ tag_hgl;
 
-    friend bool operator==(const struct Tagged&, const struct Tagged&) = default;
+    friend bool operator==(const struct Tagged_hgl&, const struct Tagged_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Tagged> (TYPE-16)
 template <class T_p_>
-struct Tagged
+struct Tagged_hgl
 {
-    ::std::optional<::hgraph::Int> id;
-    ::std::optional<::hgraph::Str> name;
-    ::std::optional<::hglrt::delta_t<T_p_>> tag;
+    ::std::optional<::hgraph::Int> id_hgl;
+    ::std::optional<::hgraph::Str> name_hgl;
+    ::std::optional<::hglrt::delta_t<T_p_>> tag_hgl;
 
-    friend bool operator==(const struct Tagged&, const struct Tagged&) = default;
+    friend bool operator==(const struct Tagged_hgl&, const struct Tagged_hgl&) = default;
 };
 }  // namespace d_
 
 // abstract struct Noted (TYPE-3), module demo.composites, line 76
-class Noted
+class Noted_hgl
 {
   public:
     struct of_ : ::hglrt::held_value
     {
-        [[nodiscard]] virtual const ::std::optional<::hgraph::Str>& note() const = 0;
-        [[nodiscard]] virtual ::std::optional<::hgraph::Str>& note_place_() = 0;
+        [[nodiscard]] virtual const ::std::optional<::hgraph::Str>& note_hgl() const = 0;
+        [[nodiscard]] virtual ::std::optional<::hgraph::Str>& note_hgl_place_() = 0;
     };
-    template <class S>
-    struct as_ final : ::hglrt::held_as<of_, S>
+    template <class S_>
+    struct as_ final : ::hglrt::held_as<of_, S_>
     {
-        using ::hglrt::held_as<of_, S>::held_as;
-        [[nodiscard]] const ::std::optional<::hgraph::Str>& note() const override { return this->held_.note; }
-        [[nodiscard]] ::std::optional<::hgraph::Str>& note_place_() override { return this->held_.note; }
+        using ::hglrt::held_as<of_, S_>::held_as;
+        [[nodiscard]] const ::std::optional<::hgraph::Str>& note_hgl() const override { return this->held_.note_hgl; }
+        [[nodiscard]] ::std::optional<::hgraph::Str>& note_hgl_place_() override { return this->held_.note_hgl; }
         [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
     };
 
-    Noted() = default;
-    template <class S>
-        requires ::hglrt::inherits<S, Noted>
-    Noted(S value) : held_{::std::make_shared<as_<S>>(::std::move(value))}
+    Noted_hgl() = default;
+    template <class S_>
+        requires ::hglrt::inherits<S_, Noted_hgl>
+    Noted_hgl(S_ value_) : held_{::std::make_shared<as_<S_>>(::std::move(value_))}
     {
     }
 
-    [[nodiscard]] const ::std::optional<::hgraph::Str>& note() const { return held_->note(); }
-    [[nodiscard]] ::std::optional<::hgraph::Str>& note_place_() { return ::hglrt::owned(held_).note_place_(); }
-    friend bool operator==(const Noted& lhs, const Noted& rhs) { return lhs.held_->equal_(*rhs.held_); }
+    [[nodiscard]] const ::std::optional<::hgraph::Str>& note_hgl() const { return held_->note_hgl(); }
+    [[nodiscard]] ::std::optional<::hgraph::Str>& note_hgl_place_() { return ::hglrt::owned(held_).note_hgl_place_(); }
+    friend bool operator==(const Noted_hgl& lhs_, const Noted_hgl& rhs_) { return lhs_.held_->equal_(*rhs_.held_); }
 
     ::std::shared_ptr<const of_> held_;
 };
@@ -663,62 +605,62 @@ class Noted
 namespace d_
 {
 // delta<Noted> (TYPE-16)
-struct Noted
+struct Noted_hgl
 {
-    ::std::optional<::hglrt::nullable_delta<::hgraph::Str, ::hgraph::Str>> note;
+    ::std::optional<::hglrt::nullable_delta<::hgraph::Str, ::hgraph::Str>> note_hgl;
 
-    friend bool operator==(const struct Noted&, const struct Noted&) = default;
+    friend bool operator==(const struct Noted_hgl&, const struct Noted_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Memo (TYPE-3), module demo.composites, line 80
-struct Memo
+struct Memo_hgl
 {
-    ::std::optional<::hgraph::Str> note;
+    ::std::optional<::hgraph::Str> note_hgl;
 
-    friend bool operator==(const struct Memo&, const struct Memo&) = default;
+    friend bool operator==(const struct Memo_hgl&, const struct Memo_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Memo> (TYPE-16)
-struct Memo
+struct Memo_hgl
 {
-    ::std::optional<::hglrt::nullable_delta<::hgraph::Str, ::hgraph::Str>> note;
+    ::std::optional<::hglrt::nullable_delta<::hgraph::Str, ::hgraph::Str>> note_hgl;
 
-    friend bool operator==(const struct Memo&, const struct Memo&) = default;
+    friend bool operator==(const struct Memo_hgl&, const struct Memo_hgl&) = default;
 };
 }  // namespace d_
 
 // abstract struct Holder (TYPE-3), module demo.composites, line 83
 template <class T_p_>
-class Holder
+class Holder_hgl
 {
   public:
     struct of_ : ::hglrt::held_value
     {
-        [[nodiscard]] virtual const T_p_& value() const = 0;
-        [[nodiscard]] virtual T_p_& value_place_() = 0;
+        [[nodiscard]] virtual const T_p_& value_hgl() const = 0;
+        [[nodiscard]] virtual T_p_& value_hgl_place_() = 0;
     };
-    template <class S>
-    struct as_ final : ::hglrt::held_as<of_, S>
+    template <class S_>
+    struct as_ final : ::hglrt::held_as<of_, S_>
     {
-        using ::hglrt::held_as<of_, S>::held_as;
-        [[nodiscard]] const T_p_& value() const override { return this->held_.value; }
-        [[nodiscard]] T_p_& value_place_() override { return this->held_.value; }
+        using ::hglrt::held_as<of_, S_>::held_as;
+        [[nodiscard]] const T_p_& value_hgl() const override { return this->held_.value_hgl; }
+        [[nodiscard]] T_p_& value_hgl_place_() override { return this->held_.value_hgl; }
         [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
     };
 
-    Holder() = default;
-    template <class S>
-        requires ::hglrt::inherits<S, Holder>
-    Holder(S value) : held_{::std::make_shared<as_<S>>(::std::move(value))}
+    Holder_hgl() = default;
+    template <class S_>
+        requires ::hglrt::inherits<S_, Holder_hgl>
+    Holder_hgl(S_ value_) : held_{::std::make_shared<as_<S_>>(::std::move(value_))}
     {
     }
 
-    [[nodiscard]] const T_p_& value() const { return held_->value(); }
-    [[nodiscard]] T_p_& value_place_() { return ::hglrt::owned(held_).value_place_(); }
-    friend bool operator==(const Holder& lhs, const Holder& rhs) { return lhs.held_->equal_(*rhs.held_); }
+    [[nodiscard]] const T_p_& value_hgl() const { return held_->value_hgl(); }
+    [[nodiscard]] T_p_& value_hgl_place_() { return ::hglrt::owned(held_).value_hgl_place_(); }
+    friend bool operator==(const Holder_hgl& lhs_, const Holder_hgl& rhs_) { return lhs_.held_->equal_(*rhs_.held_); }
 
     ::std::shared_ptr<const of_> held_;
 };
@@ -727,46 +669,46 @@ namespace d_
 {
 // delta<Holder> (TYPE-16)
 template <class T_p_>
-struct Holder
+struct Holder_hgl
 {
-    ::std::optional<::hglrt::delta_t<T_p_>> value;
+    ::std::optional<::hglrt::delta_t<T_p_>> value_hgl;
 
-    friend bool operator==(const struct Holder&, const struct Holder&) = default;
+    friend bool operator==(const struct Holder_hgl&, const struct Holder_hgl&) = default;
 };
 }  // namespace d_
 
 // abstract struct Sized (TYPE-3), module demo.composites, line 87
 template <::hgraph::Int n_p_>
-class Sized
+class Sized_hgl
 {
   public:
     struct of_ : ::hglrt::held_value
     {
-        [[nodiscard]] virtual const ::std::array<::hgraph::Int, n_p_>& value() const = 0;
-        [[nodiscard]] virtual ::std::array<::hgraph::Int, n_p_>& value_place_() = 0;
-        [[nodiscard]] virtual ::hgl::demo::composites::m_::Holder<::std::array<::hgraph::Int, n_p_>> as_0_() const = 0;
+        [[nodiscard]] virtual const ::std::array<::hgraph::Int, n_p_>& value_hgl() const = 0;
+        [[nodiscard]] virtual ::std::array<::hgraph::Int, n_p_>& value_hgl_place_() = 0;
+        [[nodiscard]] virtual ::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<::std::array<::hgraph::Int, n_p_>> as_0_() const = 0;
     };
-    template <class S>
-    struct as_ final : ::hglrt::held_as<of_, S>
+    template <class S_>
+    struct as_ final : ::hglrt::held_as<of_, S_>
     {
-        using ::hglrt::held_as<of_, S>::held_as;
-        [[nodiscard]] const ::std::array<::hgraph::Int, n_p_>& value() const override { return this->held_.value; }
-        [[nodiscard]] ::std::array<::hgraph::Int, n_p_>& value_place_() override { return this->held_.value; }
+        using ::hglrt::held_as<of_, S_>::held_as;
+        [[nodiscard]] const ::std::array<::hgraph::Int, n_p_>& value_hgl() const override { return this->held_.value_hgl; }
+        [[nodiscard]] ::std::array<::hgraph::Int, n_p_>& value_hgl_place_() override { return this->held_.value_hgl; }
         [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
-        [[nodiscard]] ::hgl::demo::composites::m_::Holder<::std::array<::hgraph::Int, n_p_>> as_0_() const override { return ::hgl::demo::composites::m_::Holder<::std::array<::hgraph::Int, n_p_>>(this->held_); }
+        [[nodiscard]] ::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<::std::array<::hgraph::Int, n_p_>> as_0_() const override { return ::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<::std::array<::hgraph::Int, n_p_>>(this->held_); }
     };
 
-    Sized() = default;
-    template <class S>
-        requires ::hglrt::inherits<S, Sized>
-    Sized(S value) : held_{::std::make_shared<as_<S>>(::std::move(value))}
+    Sized_hgl() = default;
+    template <class S_>
+        requires ::hglrt::inherits<S_, Sized_hgl>
+    Sized_hgl(S_ value_) : held_{::std::make_shared<as_<S_>>(::std::move(value_))}
     {
     }
 
-    [[nodiscard]] const ::std::array<::hgraph::Int, n_p_>& value() const { return held_->value(); }
-    [[nodiscard]] ::std::array<::hgraph::Int, n_p_>& value_place_() { return ::hglrt::owned(held_).value_place_(); }
-    operator ::hgl::demo::composites::m_::Holder<::std::array<::hgraph::Int, n_p_>>() const { return held_->as_0_(); }
-    friend bool operator==(const Sized& lhs, const Sized& rhs) { return lhs.held_->equal_(*rhs.held_); }
+    [[nodiscard]] const ::std::array<::hgraph::Int, n_p_>& value_hgl() const { return held_->value_hgl(); }
+    [[nodiscard]] ::std::array<::hgraph::Int, n_p_>& value_hgl_place_() { return ::hglrt::owned(held_).value_hgl_place_(); }
+    operator ::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<::std::array<::hgraph::Int, n_p_>>() const { return held_->as_0_(); }
+    friend bool operator==(const Sized_hgl& lhs_, const Sized_hgl& rhs_) { return lhs_.held_->equal_(*rhs_.held_); }
 
     ::std::shared_ptr<const of_> held_;
 };
@@ -775,127 +717,127 @@ namespace d_
 {
 // delta<Sized> (TYPE-16)
 template <::hgraph::Int n_p_>
-struct Sized
+struct Sized_hgl
 {
-    ::std::optional<::hglrt::list_delta<::std::array<::hgraph::Int, n_p_>>> value;
+    ::std::optional<::hglrt::list_delta<::std::array<::hgraph::Int, n_p_>>> value_hgl;
 
-    friend bool operator==(const struct Sized&, const struct Sized&) = default;
+    friend bool operator==(const struct Sized_hgl&, const struct Sized_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Pair (TYPE-3), module demo.composites, line 89
-struct Pair
+struct Pair_hgl
 {
-    ::std::array<::hgraph::Int, 2> value;
+    ::std::array<::hgraph::Int, 2> value_hgl;
 
-    friend bool operator==(const struct Pair&, const struct Pair&) = default;
+    friend bool operator==(const struct Pair_hgl&, const struct Pair_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Pair> (TYPE-16)
-struct Pair
+struct Pair_hgl
 {
-    ::std::optional<::hglrt::list_delta<::std::array<::hgraph::Int, 2>>> value;
+    ::std::optional<::hglrt::list_delta<::std::array<::hgraph::Int, 2>>> value_hgl;
 
-    friend bool operator==(const struct Pair&, const struct Pair&) = default;
+    friend bool operator==(const struct Pair_hgl&, const struct Pair_hgl&) = default;
 };
 }  // namespace d_
 
 // struct std (TYPE-3), module demo.composites, line 95
-struct std
+struct std_hgl
 {
-    ::hgraph::Int x;
+    ::hgraph::Int x_hgl;
 
-    friend bool operator==(const struct std&, const struct std&) = default;
+    friend bool operator==(const struct std_hgl&, const struct std_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<std> (TYPE-16)
-struct std
+struct std_hgl
 {
-    ::std::optional<::hgraph::Int> x;
+    ::std::optional<::hgraph::Int> x_hgl;
 
-    friend bool operator==(const struct std&, const struct std&) = default;
+    friend bool operator==(const struct std_hgl&, const struct std_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Stocked (TYPE-3), module demo.composites, line 102
-struct Stocked
+struct Stocked_hgl
 {
-    ::std::optional<::hglrt::list<::hgraph::Int>> items;
-    ::std::optional<::hglrt::set<::hgraph::Str>> tags;
-    ::std::optional<::hglrt::dict<::hgraph::Str, ::hgraph::Int>> book;
-    ::std::optional<::hglrt::list<::hgraph::Int>> kept;
+    ::std::optional<::hglrt::list<::hgraph::Int>> items_hgl;
+    ::std::optional<::hglrt::set<::hgraph::Str>> tags_hgl;
+    ::std::optional<::hglrt::dict<::hgraph::Str, ::hgraph::Int>> book_hgl;
+    ::std::optional<::hglrt::list<::hgraph::Int>> kept_hgl;
 
-    friend bool operator==(const struct Stocked&, const struct Stocked&) = default;
+    friend bool operator==(const struct Stocked_hgl&, const struct Stocked_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Stocked> (TYPE-16)
-struct Stocked
+struct Stocked_hgl
 {
-    ::std::optional<::hglrt::nullable_delta<::hglrt::list<::hgraph::Int>, ::hglrt::list_delta<::hglrt::list<::hgraph::Int>>>> items;
-    ::std::optional<::hglrt::nullable_delta<::hglrt::set<::hgraph::Str>, ::hglrt::set_delta<::hgraph::Str>>> tags;
-    ::std::optional<::hglrt::nullable_delta<::hglrt::dict<::hgraph::Str, ::hgraph::Int>, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>>> book;
-    ::std::optional<::hglrt::list<::hgraph::Int>> kept;
+    ::std::optional<::hglrt::nullable_delta<::hglrt::list<::hgraph::Int>, ::hglrt::list_delta<::hglrt::list<::hgraph::Int>>>> items_hgl;
+    ::std::optional<::hglrt::nullable_delta<::hglrt::set<::hgraph::Str>, ::hglrt::set_delta<::hgraph::Str>>> tags_hgl;
+    ::std::optional<::hglrt::nullable_delta<::hglrt::dict<::hgraph::Str, ::hgraph::Int>, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>>> book_hgl;
+    ::std::optional<::hglrt::list<::hgraph::Int>> kept_hgl;
 
-    friend bool operator==(const struct Stocked&, const struct Stocked&) = default;
+    friend bool operator==(const struct Stocked_hgl&, const struct Stocked_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Shelf (TYPE-3), module demo.composites, line 109
 template <class T_p_>
-struct Shelf
+struct Shelf_hgl
 {
-    ::std::optional<::hglrt::list<T_p_>> items;
+    ::std::optional<::hglrt::list<T_p_>> items_hgl;
 
-    friend bool operator==(const struct Shelf&, const struct Shelf&) = default;
+    friend bool operator==(const struct Shelf_hgl&, const struct Shelf_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Shelf> (TYPE-16)
 template <class T_p_>
-struct Shelf
+struct Shelf_hgl
 {
-    ::std::optional<::hglrt::nullable_delta<::hglrt::list<T_p_>, ::hglrt::list_delta<::hglrt::list<T_p_>>>> items;
+    ::std::optional<::hglrt::nullable_delta<::hglrt::list<T_p_>, ::hglrt::list_delta<::hglrt::list<T_p_>>>> items_hgl;
 
-    friend bool operator==(const struct Shelf&, const struct Shelf&) = default;
+    friend bool operator==(const struct Shelf_hgl&, const struct Shelf_hgl&) = default;
 };
 }  // namespace d_
 
 // abstract struct Slot (TYPE-3), module demo.composites, line 113
 template <class T_p_>
-class Slot
+class Slot_hgl
 {
   public:
     struct of_ : ::hglrt::held_value
     {
-        [[nodiscard]] virtual const ::std::optional<T_p_>& held() const = 0;
-        [[nodiscard]] virtual ::std::optional<T_p_>& held_place_() = 0;
+        [[nodiscard]] virtual const ::std::optional<T_p_>& held_hgl() const = 0;
+        [[nodiscard]] virtual ::std::optional<T_p_>& held_hgl_place_() = 0;
     };
-    template <class S>
-    struct as_ final : ::hglrt::held_as<of_, S>
+    template <class S_>
+    struct as_ final : ::hglrt::held_as<of_, S_>
     {
-        using ::hglrt::held_as<of_, S>::held_as;
-        [[nodiscard]] const ::std::optional<T_p_>& held() const override { return this->held_.held; }
-        [[nodiscard]] ::std::optional<T_p_>& held_place_() override { return this->held_.held; }
+        using ::hglrt::held_as<of_, S_>::held_as;
+        [[nodiscard]] const ::std::optional<T_p_>& held_hgl() const override { return this->held_.held_hgl; }
+        [[nodiscard]] ::std::optional<T_p_>& held_hgl_place_() override { return this->held_.held_hgl; }
         [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
     };
 
-    Slot() = default;
-    template <class S>
-        requires ::hglrt::inherits<S, Slot>
-    Slot(S value) : held_{::std::make_shared<as_<S>>(::std::move(value))}
+    Slot_hgl() = default;
+    template <class S_>
+        requires ::hglrt::inherits<S_, Slot_hgl>
+    Slot_hgl(S_ value_) : held_{::std::make_shared<as_<S_>>(::std::move(value_))}
     {
     }
 
-    [[nodiscard]] const ::std::optional<T_p_>& held() const { return held_->held(); }
-    [[nodiscard]] ::std::optional<T_p_>& held_place_() { return ::hglrt::owned(held_).held_place_(); }
-    friend bool operator==(const Slot& lhs, const Slot& rhs) { return lhs.held_->equal_(*rhs.held_); }
+    [[nodiscard]] const ::std::optional<T_p_>& held_hgl() const { return held_->held_hgl(); }
+    [[nodiscard]] ::std::optional<T_p_>& held_hgl_place_() { return ::hglrt::owned(held_).held_hgl_place_(); }
+    friend bool operator==(const Slot_hgl& lhs_, const Slot_hgl& rhs_) { return lhs_.held_->equal_(*rhs_.held_); }
 
     ::std::shared_ptr<const of_> held_;
 };
@@ -904,772 +846,772 @@ namespace d_
 {
 // delta<Slot> (TYPE-16)
 template <class T_p_>
-struct Slot
+struct Slot_hgl
 {
-    ::std::optional<::hglrt::nullable_delta<T_p_, ::hglrt::delta_t<T_p_>>> held;
+    ::std::optional<::hglrt::nullable_delta<T_p_, ::hglrt::delta_t<T_p_>>> held_hgl;
 
-    friend bool operator==(const struct Slot&, const struct Slot&) = default;
+    friend bool operator==(const struct Slot_hgl&, const struct Slot_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Filled (TYPE-3), module demo.composites, line 117
-struct Filled
+struct Filled_hgl
 {
-    ::std::optional<::hglrt::list<::hgraph::Int>> held;
+    ::std::optional<::hglrt::list<::hgraph::Int>> held_hgl;
 
-    friend bool operator==(const struct Filled&, const struct Filled&) = default;
+    friend bool operator==(const struct Filled_hgl&, const struct Filled_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Filled> (TYPE-16)
-struct Filled
+struct Filled_hgl
 {
-    ::std::optional<::hglrt::nullable_delta<::hglrt::list<::hgraph::Int>, ::hglrt::list_delta<::hglrt::list<::hgraph::Int>>>> held;
+    ::std::optional<::hglrt::nullable_delta<::hglrt::list<::hgraph::Int>, ::hglrt::list_delta<::hglrt::list<::hgraph::Int>>>> held_hgl;
 
-    friend bool operator==(const struct Filled&, const struct Filled&) = default;
+    friend bool operator==(const struct Filled_hgl&, const struct Filled_hgl&) = default;
 };
 }  // namespace d_
 
 // struct Reading (TYPE-3), module demo.composites, line 123
-struct Reading
+struct Reading_hgl
 {
-    ::std::optional<::hgraph::Int> level;
+    ::std::optional<::hgraph::Int> level_hgl;
 
-    friend bool operator==(const struct Reading&, const struct Reading&) = default;
+    friend bool operator==(const struct Reading_hgl&, const struct Reading_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Reading> (TYPE-16)
-struct Reading
+struct Reading_hgl
 {
-    ::std::optional<::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>> level;
+    ::std::optional<::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>> level_hgl;
 
-    friend bool operator==(const struct Reading&, const struct Reading&) = default;
+    friend bool operator==(const struct Reading_hgl&, const struct Reading_hgl&) = default;
 };
 }  // namespace d_
 
-}  // namespace hgl::demo::composites::m_
+}  // namespace hgl::demo_hgl::composites_hgl::m_
 
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::Point>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Point::x, &::hgl::demo::composites::m_::Point::y};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Point_hgl::x_hgl, &::hgl::demo_hgl::composites_hgl::m_::Point_hgl::y_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Point>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Point_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Point::x, &::hgl::demo::composites::m_::d_::Point::y};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Point_hgl::x_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Point_hgl::y_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Point>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Point& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Point_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Point>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Point_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Point& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Point_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `Point` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
-struct hgraph::native_bundle<::hgl::demo::composites::m_::Point>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>
 {
     using schema = ::hgraph::NominalBundle<"demo.composites", "Point", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"x", ::hgraph::Float>, ::hgraph::Field<"y", ::hgraph::Float>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::composites::m_::Point>::members;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>::members;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::Point>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>
 {
     static constexpr ::std::string_view name = "demo.composites::Point";
     static constexpr ::std::array<::std::string_view, 2> fields{"x", "y"};
     static constexpr bool delta = false;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::d_::Point>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Point_hgl>
 {
     static constexpr ::std::string_view name = "delta<demo.composites::Point>";
     static constexpr ::std::array<::std::string_view, 2> fields{"x", "y"};
     static constexpr bool delta = true;
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::Line>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Line_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Line::start, &::hgl::demo::composites::m_::Line::end, &::hgl::demo::composites::m_::Line::class_, &::hgl::demo::composites::m_::Line::note};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Line_hgl::start_hgl, &::hgl::demo_hgl::composites_hgl::m_::Line_hgl::end_hgl, &::hgl::demo_hgl::composites_hgl::m_::Line_hgl::class_hgl, &::hgl::demo_hgl::composites_hgl::m_::Line_hgl::note_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Line>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Line_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Line::start, &::hgl::demo::composites::m_::d_::Line::end, &::hgl::demo::composites::m_::d_::Line::class_, &::hgl::demo::composites::m_::d_::Line::note};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Line_hgl::start_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Line_hgl::end_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Line_hgl::class_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Line_hgl::note_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Line>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Line_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Line& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Line_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Line>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Line_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Line& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Line_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `Line` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
-struct hgraph::native_bundle<::hgl::demo::composites::m_::Line>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Line_hgl>
 {
-    using schema = ::hgraph::NominalBundle<"demo.composites", "Line", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"start", ::hgraph::native_bundle<::hgl::demo::composites::m_::Point>::schema>, ::hgraph::Field<"end", ::hgraph::native_bundle<::hgl::demo::composites::m_::Point>::schema>, ::hgraph::Field<"class", ::hgraph::Int>, ::hgraph::Field<"note", ::hgraph::Optional<::hgraph::Str>>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::composites::m_::Line>::members;
+    using schema = ::hgraph::NominalBundle<"demo.composites", "Line", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"start", ::hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>::schema>, ::hgraph::Field<"end", ::hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>::schema>, ::hgraph::Field<"class", ::hgraph::Int>, ::hgraph::Field<"note", ::hgraph::Optional<::hgraph::Str>>>;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Line_hgl>::members;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::Line>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Line_hgl>
 {
     static constexpr ::std::string_view name = "demo.composites::Line";
     static constexpr ::std::array<::std::string_view, 4> fields{"start", "end", "class", "note"};
     static constexpr bool delta = false;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::d_::Line>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Line_hgl>
 {
     static constexpr ::std::string_view name = "delta<demo.composites::Line>";
     static constexpr ::std::array<::std::string_view, 4> fields{"start", "end", "class", "note"};
     static constexpr bool delta = true;
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::Tag>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Tag_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Tag::name, &::hgl::demo::composites::m_::Tag::rank};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Tag_hgl::name_hgl, &::hgl::demo_hgl::composites_hgl::m_::Tag_hgl::rank_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Tag>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Tag_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Tag::name, &::hgl::demo::composites::m_::d_::Tag::rank};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Tag_hgl::name_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Tag_hgl::rank_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Tag>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Tag_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Tag& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Tag_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Tag>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Tag_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Tag& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Tag_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `Tag` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
-struct hgraph::native_bundle<::hgl::demo::composites::m_::Tag>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Tag_hgl>
 {
     using schema = ::hgraph::NominalBundle<"demo.composites", "Tag", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"name", ::hgraph::Str>, ::hgraph::Field<"rank", ::hgraph::Int>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::composites::m_::Tag>::members;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Tag_hgl>::members;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::Tag>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Tag_hgl>
 {
     static constexpr ::std::string_view name = "demo.composites::Tag";
     static constexpr ::std::array<::std::string_view, 2> fields{"name", "rank"};
     static constexpr bool delta = false;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::d_::Tag>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Tag_hgl>
 {
     static constexpr ::std::string_view name = "delta<demo.composites::Tag>";
     static constexpr ::std::array<::std::string_view, 2> fields{"name", "rank"};
     static constexpr bool delta = true;
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::Book>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Book_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Book::owner, &::hgl::demo::composites::m_::Book::tags, &::hgl::demo::composites::m_::Book::prices, &::hgl::demo::composites::m_::Book::side, &::hgl::demo::composites::m_::Book::points};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Book_hgl::owner_hgl, &::hgl::demo_hgl::composites_hgl::m_::Book_hgl::tags_hgl, &::hgl::demo_hgl::composites_hgl::m_::Book_hgl::prices_hgl, &::hgl::demo_hgl::composites_hgl::m_::Book_hgl::side_hgl, &::hgl::demo_hgl::composites_hgl::m_::Book_hgl::points_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Book>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Book_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Book::owner, &::hgl::demo::composites::m_::d_::Book::tags, &::hgl::demo::composites::m_::d_::Book::prices, &::hgl::demo::composites::m_::d_::Book::side, &::hgl::demo::composites::m_::d_::Book::points};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Book_hgl::owner_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Book_hgl::tags_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Book_hgl::prices_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Book_hgl::side_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Book_hgl::points_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Book>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Book_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Book& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Book_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Book>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Book_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Book& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Book_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <class T_p_>
-struct hglrt::fields<::hgl::demo::composites::m_::Box<T_p_>>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Box_hgl<T_p_>>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Box<T_p_>::value, &::hgl::demo::composites::m_::Box<T_p_>::count};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Box_hgl<T_p_>::value_hgl, &::hgl::demo_hgl::composites_hgl::m_::Box_hgl<T_p_>::count_hgl};
 };
 template <class T_p_>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Box<T_p_>>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Box_hgl<T_p_>>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Box<T_p_>::value, &::hgl::demo::composites::m_::d_::Box<T_p_>::count};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Box_hgl<T_p_>::value_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Box_hgl<T_p_>::count_hgl};
 };
 template <class T_p_>
-struct std::hash<::hgl::demo::composites::m_::Box<T_p_>>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Box_hgl<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Box<T_p_>& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Box_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <class T_p_>
-struct std::hash<::hgl::demo::composites::m_::d_::Box<T_p_>>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Box_hgl<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Box<T_p_>& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Box_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `Box` as hgraph's nominal bundle, its fields as `fields` names them.
 template <class T_p_>
-struct hgraph::native_bundle<::hgl::demo::composites::m_::Box<T_p_>>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Box_hgl<T_p_>>
 {
     using schema = ::hgraph::NominalBundle<"demo.composites", "Box", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<::hglrt::bundle_value<T_p_>>, ::hgraph::Field<"value", ::hglrt::bundle_value<T_p_>>, ::hgraph::Field<"count", ::hglrt::bundle_value<::hgraph::Int>>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::composites::m_::Box<T_p_>>::members;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Box_hgl<T_p_>>::members;
 };
 template <class T_p_>
-struct hglrt::type_named<::hgl::demo::composites::m_::Box<T_p_>>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Box_hgl<T_p_>>
 {
     static ::std::string name() { return ::hglrt::applied_struct_name<T_p_>("demo.composites::Box"); }
     static constexpr ::std::array<::std::string_view, 2> fields{"value", "count"};
     static constexpr bool delta = false;
 };
 template <class T_p_>
-struct hglrt::type_named<::hgl::demo::composites::m_::d_::Box<T_p_>>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Box_hgl<T_p_>>
 {
     static ::std::string name() { return "delta<" + ::hglrt::applied_struct_name<T_p_>("demo.composites::Box") + ">"; }
     static constexpr ::std::array<::std::string_view, 2> fields{"value", "count"};
     static constexpr bool delta = true;
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::Empty>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>
 {
     static constexpr auto members = ::std::tuple{};
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Empty>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Empty_hgl>
 {
     static constexpr auto members = ::std::tuple{};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Empty>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Empty& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Empty_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Empty>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Empty_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Empty& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Empty_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
-template <::hgl::demo::composites::m_::Side side_p_>
-struct hglrt::fields<::hgl::demo::composites::m_::Sided<side_p_>>
+template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Sided_hgl<side_p_>>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Sided<side_p_>::count};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Sided_hgl<side_p_>::count_hgl};
 };
-template <::hgl::demo::composites::m_::Side side_p_>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Sided<side_p_>>
+template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Sided_hgl<side_p_>>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Sided<side_p_>::count};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Sided_hgl<side_p_>::count_hgl};
 };
-template <::hgl::demo::composites::m_::Side side_p_>
-struct std::hash<::hgl::demo::composites::m_::Sided<side_p_>>
+template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Sided_hgl<side_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Sided<side_p_>& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Sided_hgl<side_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
-template <::hgl::demo::composites::m_::Side side_p_>
-struct std::hash<::hgl::demo::composites::m_::d_::Sided<side_p_>>
+template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Sided_hgl<side_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Sided<side_p_>& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Sided_hgl<side_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `Sided` as hgraph's nominal bundle, its fields as `fields` names them.
-template <::hgl::demo::composites::m_::Side side_p_>
-struct hgraph::native_bundle<::hgl::demo::composites::m_::Sided<side_p_>>
+template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Sided_hgl<side_p_>>
 {
     using schema = ::hgraph::NominalBundle<"demo.composites", ::hglrt::nominal_struct_name<"Sided", ::hglrt::value_arg<side_p_>>, false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"count", ::hglrt::bundle_value<::hgraph::Int>>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::composites::m_::Sided<side_p_>>::members;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Sided_hgl<side_p_>>::members;
 };
-template <::hgl::demo::composites::m_::Side side_p_>
-struct hglrt::type_named<::hgl::demo::composites::m_::Sided<side_p_>>
+template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Sided_hgl<side_p_>>
 {
     static ::std::string name() { return ::hglrt::applied_struct_name<::hglrt::value_arg<side_p_>>("demo.composites::Sided"); }
     static constexpr ::std::array<::std::string_view, 1> fields{"count"};
     static constexpr bool delta = false;
 };
-template <::hgl::demo::composites::m_::Side side_p_>
-struct hglrt::type_named<::hgl::demo::composites::m_::d_::Sided<side_p_>>
+template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Sided_hgl<side_p_>>
 {
     static ::std::string name() { return "delta<" + ::hglrt::applied_struct_name<::hglrt::value_arg<side_p_>>("demo.composites::Sided") + ">"; }
     static constexpr ::std::array<::std::string_view, 1> fields{"count"};
     static constexpr bool delta = true;
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::Outcome>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Outcome::kept};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl::kept_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Outcome>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Outcome_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Outcome::kept};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Outcome_hgl::kept_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Outcome>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Outcome& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Outcome>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Outcome_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Outcome& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Outcome_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::Flags>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Flags_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Flags::on, &::hgl::demo::composites::m_::Flags::first};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Flags_hgl::on_hgl, &::hgl::demo_hgl::composites_hgl::m_::Flags_hgl::first_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Flags>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Flags_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Flags::on, &::hgl::demo::composites::m_::d_::Flags::first};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Flags_hgl::on_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Flags_hgl::first_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Flags>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Flags_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Flags& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Flags_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Flags>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Flags_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Flags& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Flags_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `Flags` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
-struct hgraph::native_bundle<::hgl::demo::composites::m_::Flags>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Flags_hgl>
 {
     using schema = ::hgraph::NominalBundle<"demo.composites", "Flags", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"on", ::hglrt::list_value<::hgraph::Bool>>, ::hgraph::Field<"first", ::hgraph::Bool>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::composites::m_::Flags>::members;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Flags_hgl>::members;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::Flags>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Flags_hgl>
 {
     static constexpr ::std::string_view name = "demo.composites::Flags";
     static constexpr ::std::array<::std::string_view, 2> fields{"on", "first"};
     static constexpr bool delta = false;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::d_::Flags>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Flags_hgl>
 {
     static constexpr ::std::string_view name = "delta<demo.composites::Flags>";
     static constexpr ::std::array<::std::string_view, 2> fields{"on", "first"};
     static constexpr bool delta = true;
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Base>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Base::id};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl::id_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Base>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Base_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Base& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Base_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Base>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Base& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Shape>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Shape_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Shape::id, &::hgl::demo::composites::m_::d_::Shape::name};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Shape_hgl::id_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Shape_hgl::name_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Shape>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Shape& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Shape_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Shape>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Shape_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Shape& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Shape_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::Round>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Round::id, &::hgl::demo::composites::m_::Round::name, &::hgl::demo::composites::m_::Round::radius};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Round_hgl::id_hgl, &::hgl::demo_hgl::composites_hgl::m_::Round_hgl::name_hgl, &::hgl::demo_hgl::composites_hgl::m_::Round_hgl::radius_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Round>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Round_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Round::id, &::hgl::demo::composites::m_::d_::Round::name, &::hgl::demo::composites::m_::d_::Round::radius};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Round_hgl::id_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Round_hgl::name_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Round_hgl::radius_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Round>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Round& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Round_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Round>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Round_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Round& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Round_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `Round` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
-struct hgraph::native_bundle<::hgl::demo::composites::m_::Round>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>
 {
     using schema = ::hgraph::NominalBundle<"demo.composites", "Round", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"id", ::hgraph::Int>, ::hgraph::Field<"name", ::hgraph::Str>, ::hgraph::Field<"radius", ::hgraph::Float>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::composites::m_::Round>::members;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>::members;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::Round>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>
 {
     static constexpr ::std::string_view name = "demo.composites::Round";
     static constexpr ::std::array<::std::string_view, 3> fields{"id", "name", "radius"};
     static constexpr bool delta = false;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::d_::Round>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Round_hgl>
 {
     static constexpr ::std::string_view name = "delta<demo.composites::Round>";
     static constexpr ::std::array<::std::string_view, 3> fields{"id", "name", "radius"};
     static constexpr bool delta = true;
 };
 template <class T_p_>
-struct hglrt::fields<::hgl::demo::composites::m_::Tagged<T_p_>>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Tagged<T_p_>::id, &::hgl::demo::composites::m_::Tagged<T_p_>::name, &::hgl::demo::composites::m_::Tagged<T_p_>::tag};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>::id_hgl, &::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>::name_hgl, &::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>::tag_hgl};
 };
 template <class T_p_>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Tagged<T_p_>>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Tagged_hgl<T_p_>>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Tagged<T_p_>::id, &::hgl::demo::composites::m_::d_::Tagged<T_p_>::name, &::hgl::demo::composites::m_::d_::Tagged<T_p_>::tag};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Tagged_hgl<T_p_>::id_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Tagged_hgl<T_p_>::name_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Tagged_hgl<T_p_>::tag_hgl};
 };
 template <class T_p_>
-struct std::hash<::hgl::demo::composites::m_::Tagged<T_p_>>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Tagged<T_p_>& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <class T_p_>
-struct std::hash<::hgl::demo::composites::m_::d_::Tagged<T_p_>>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Tagged_hgl<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Tagged<T_p_>& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Tagged_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `Tagged` as hgraph's nominal bundle, its fields as `fields` names them.
 template <class T_p_>
-struct hgraph::native_bundle<::hgl::demo::composites::m_::Tagged<T_p_>>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>>
 {
     using schema = ::hgraph::NominalBundle<"demo.composites", "Tagged", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<::hglrt::bundle_value<T_p_>>, ::hgraph::Field<"id", ::hglrt::bundle_value<::hgraph::Int>>, ::hgraph::Field<"name", ::hglrt::bundle_value<::hgraph::Str>>, ::hgraph::Field<"tag", ::hglrt::bundle_value<T_p_>>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::composites::m_::Tagged<T_p_>>::members;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>>::members;
 };
 template <class T_p_>
-struct hglrt::type_named<::hgl::demo::composites::m_::Tagged<T_p_>>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>>
 {
     static ::std::string name() { return ::hglrt::applied_struct_name<T_p_>("demo.composites::Tagged"); }
     static constexpr ::std::array<::std::string_view, 3> fields{"id", "name", "tag"};
     static constexpr bool delta = false;
 };
 template <class T_p_>
-struct hglrt::type_named<::hgl::demo::composites::m_::d_::Tagged<T_p_>>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Tagged_hgl<T_p_>>
 {
     static ::std::string name() { return "delta<" + ::hglrt::applied_struct_name<T_p_>("demo.composites::Tagged") + ">"; }
     static constexpr ::std::array<::std::string_view, 3> fields{"id", "name", "tag"};
     static constexpr bool delta = true;
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Noted>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Noted_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Noted::note};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Noted_hgl::note_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Noted>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Noted_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Noted& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Noted_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Noted>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Noted_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Noted& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Noted_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::Memo>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Memo_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Memo::note};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Memo_hgl::note_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Memo>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Memo_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Memo::note};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Memo_hgl::note_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Memo>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Memo_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Memo& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Memo_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Memo>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Memo_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Memo& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Memo_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `Memo` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
-struct hgraph::native_bundle<::hgl::demo::composites::m_::Memo>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Memo_hgl>
 {
     using schema = ::hgraph::NominalBundle<"demo.composites", "Memo", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"note", ::hgraph::Optional<::hgraph::Str>>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::composites::m_::Memo>::members;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Memo_hgl>::members;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::Memo>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Memo_hgl>
 {
     static constexpr ::std::string_view name = "demo.composites::Memo";
     static constexpr ::std::array<::std::string_view, 1> fields{"note"};
     static constexpr bool delta = false;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::d_::Memo>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Memo_hgl>
 {
     static constexpr ::std::string_view name = "delta<demo.composites::Memo>";
     static constexpr ::std::array<::std::string_view, 1> fields{"note"};
     static constexpr bool delta = true;
 };
 template <class T_p_>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Holder<T_p_>>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Holder<T_p_>::value};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>::value_hgl};
 };
 template <class T_p_>
-struct std::hash<::hgl::demo::composites::m_::Holder<T_p_>>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Holder<T_p_>& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <class T_p_>
-struct std::hash<::hgl::demo::composites::m_::d_::Holder<T_p_>>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Holder<T_p_>& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <::hgraph::Int n_p_>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Sized<n_p_>>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Sized_hgl<n_p_>>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Sized<n_p_>::value};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Sized_hgl<n_p_>::value_hgl};
 };
 template <::hgraph::Int n_p_>
-struct std::hash<::hgl::demo::composites::m_::Sized<n_p_>>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Sized_hgl<n_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Sized<n_p_>& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Sized_hgl<n_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <::hgraph::Int n_p_>
-struct std::hash<::hgl::demo::composites::m_::d_::Sized<n_p_>>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Sized_hgl<n_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Sized<n_p_>& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Sized_hgl<n_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::Pair>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Pair_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Pair::value};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Pair_hgl::value_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Pair>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Pair_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Pair::value};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Pair_hgl::value_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Pair>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Pair_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Pair& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Pair_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Pair>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Pair_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Pair& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Pair_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `Pair` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
-struct hgraph::native_bundle<::hgl::demo::composites::m_::Pair>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Pair_hgl>
 {
     using schema = ::hgraph::NominalBundle<"demo.composites", "Pair", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"value", ::hglrt::list_value<::hgraph::Int, 2>>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::composites::m_::Pair>::members;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Pair_hgl>::members;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::Pair>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Pair_hgl>
 {
     static constexpr ::std::string_view name = "demo.composites::Pair";
     static constexpr ::std::array<::std::string_view, 1> fields{"value"};
     static constexpr bool delta = false;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::d_::Pair>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Pair_hgl>
 {
     static constexpr ::std::string_view name = "delta<demo.composites::Pair>";
     static constexpr ::std::array<::std::string_view, 1> fields{"value"};
     static constexpr bool delta = true;
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::std>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::std_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::std::x};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::std_hgl::x_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::std>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::std_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::std::x};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::std_hgl::x_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::std>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::std_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::std& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::std_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::std>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::std_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::std& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::std_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `std` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
-struct hgraph::native_bundle<::hgl::demo::composites::m_::std>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::std_hgl>
 {
     using schema = ::hgraph::NominalBundle<"demo.composites", "std", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"x", ::hgraph::Int>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::composites::m_::std>::members;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::std_hgl>::members;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::std>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::std_hgl>
 {
     static constexpr ::std::string_view name = "demo.composites::std";
     static constexpr ::std::array<::std::string_view, 1> fields{"x"};
     static constexpr bool delta = false;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::d_::std>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::std_hgl>
 {
     static constexpr ::std::string_view name = "delta<demo.composites::std>";
     static constexpr ::std::array<::std::string_view, 1> fields{"x"};
     static constexpr bool delta = true;
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::Stocked>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Stocked_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Stocked::items, &::hgl::demo::composites::m_::Stocked::tags, &::hgl::demo::composites::m_::Stocked::book, &::hgl::demo::composites::m_::Stocked::kept};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Stocked_hgl::items_hgl, &::hgl::demo_hgl::composites_hgl::m_::Stocked_hgl::tags_hgl, &::hgl::demo_hgl::composites_hgl::m_::Stocked_hgl::book_hgl, &::hgl::demo_hgl::composites_hgl::m_::Stocked_hgl::kept_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Stocked>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Stocked_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Stocked::items, &::hgl::demo::composites::m_::d_::Stocked::tags, &::hgl::demo::composites::m_::d_::Stocked::book, &::hgl::demo::composites::m_::d_::Stocked::kept};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Stocked_hgl::items_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Stocked_hgl::tags_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Stocked_hgl::book_hgl, &::hgl::demo_hgl::composites_hgl::m_::d_::Stocked_hgl::kept_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Stocked>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Stocked_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Stocked& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Stocked_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Stocked>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Stocked_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Stocked& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Stocked_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <class T_p_>
-struct hglrt::fields<::hgl::demo::composites::m_::Shelf<T_p_>>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Shelf_hgl<T_p_>>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Shelf<T_p_>::items};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Shelf_hgl<T_p_>::items_hgl};
 };
 template <class T_p_>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Shelf<T_p_>>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Shelf_hgl<T_p_>>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Shelf<T_p_>::items};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Shelf_hgl<T_p_>::items_hgl};
 };
 template <class T_p_>
-struct std::hash<::hgl::demo::composites::m_::Shelf<T_p_>>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Shelf_hgl<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Shelf<T_p_>& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Shelf_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <class T_p_>
-struct std::hash<::hgl::demo::composites::m_::d_::Shelf<T_p_>>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Shelf_hgl<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Shelf<T_p_>& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Shelf_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `Shelf` as hgraph's nominal bundle, its fields as `fields` names them.
 template <class T_p_>
-struct hgraph::native_bundle<::hgl::demo::composites::m_::Shelf<T_p_>>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Shelf_hgl<T_p_>>
 {
     using schema = ::hgraph::NominalBundle<"demo.composites", "Shelf", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<::hglrt::bundle_value<T_p_>>, ::hgraph::Field<"items", ::hglrt::bundle_value<::std::optional<::hglrt::list<T_p_>>>>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::composites::m_::Shelf<T_p_>>::members;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Shelf_hgl<T_p_>>::members;
 };
 template <class T_p_>
-struct hglrt::type_named<::hgl::demo::composites::m_::Shelf<T_p_>>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Shelf_hgl<T_p_>>
 {
     static ::std::string name() { return ::hglrt::applied_struct_name<T_p_>("demo.composites::Shelf"); }
     static constexpr ::std::array<::std::string_view, 1> fields{"items"};
     static constexpr bool delta = false;
 };
 template <class T_p_>
-struct hglrt::type_named<::hgl::demo::composites::m_::d_::Shelf<T_p_>>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Shelf_hgl<T_p_>>
 {
     static ::std::string name() { return "delta<" + ::hglrt::applied_struct_name<T_p_>("demo.composites::Shelf") + ">"; }
     static constexpr ::std::array<::std::string_view, 1> fields{"items"};
     static constexpr bool delta = true;
 };
 template <class T_p_>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Slot<T_p_>>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Slot_hgl<T_p_>>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Slot<T_p_>::held};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Slot_hgl<T_p_>::held_hgl};
 };
 template <class T_p_>
-struct std::hash<::hgl::demo::composites::m_::Slot<T_p_>>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Slot<T_p_>& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <class T_p_>
-struct std::hash<::hgl::demo::composites::m_::d_::Slot<T_p_>>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Slot_hgl<T_p_>>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Slot<T_p_>& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Slot_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::Filled>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Filled::held};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Filled_hgl::held_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Filled>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Filled_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Filled::held};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Filled_hgl::held_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Filled>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Filled& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Filled_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Filled>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Filled_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Filled& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Filled_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::Reading>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Reading_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::Reading::level};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Reading_hgl::level_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::composites::m_::d_::Reading>
+struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::composites::m_::d_::Reading::level};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl::level_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::Reading>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::Reading_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::Reading& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::Reading_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::composites::m_::d_::Reading>
+struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::composites::m_::d_::Reading& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `Reading` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
-struct hgraph::native_bundle<::hgl::demo::composites::m_::Reading>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Reading_hgl>
 {
     using schema = ::hgraph::NominalBundle<"demo.composites", "Reading", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"level", ::hgraph::Optional<::hgraph::Int>>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::composites::m_::Reading>::members;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Reading_hgl>::members;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::Reading>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Reading_hgl>
 {
     static constexpr ::std::string_view name = "demo.composites::Reading";
     static constexpr ::std::array<::std::string_view, 1> fields{"level"};
     static constexpr bool delta = false;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::composites::m_::d_::Reading>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl>
 {
     static constexpr ::std::string_view name = "delta<demo.composites::Reading>";
     static constexpr ::std::array<::std::string_view, 1> fields{"level"};

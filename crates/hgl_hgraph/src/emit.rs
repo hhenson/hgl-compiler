@@ -80,9 +80,7 @@ mod windows;
 
 pub(crate) use apps::APPLICATION;
 pub(crate) use composites::Layout;
-pub(crate) use names::{
-    module_namespace, program_names, string, test_identifier, test_namespace, testing,
-};
+pub(crate) use names::{module_namespace, string, test_identifier, test_namespace, testing};
 
 /// What writing a module gave.
 pub(crate) struct Written {

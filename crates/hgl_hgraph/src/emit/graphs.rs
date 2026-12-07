@@ -502,7 +502,7 @@ impl Emitter<'_> {
                     return self.missing(argument.value.at, &format!("the type `{list_type}`"));
                 };
                 input = format!(
-                    "[](const auto& entries) {{ return {ty}(entries.begin(), entries.end()); }}({input})"
+                    "[](const auto& entries_) {{ return {ty}(entries_.begin(), entries_.end()); }}({input})"
                 );
             }
             // TYPE-12: observe the producer's publications without reading
