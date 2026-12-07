@@ -162,7 +162,6 @@ pub(crate) fn module(
         provides,
         position: positions.source,
         debugger: positions.debugger,
-        lines: Vec::new(),
         instances,
         readers,
         diagnostics,
@@ -227,9 +226,6 @@ struct Emitter<'a> {
     position: Option<crate::SourcePosition<'a>>,
     /// Whether to add HGL positions for debugger stepping.
     debugger: bool,
-    /// Where each line starts in each file a directive was written for: a
-    /// place in the file, by which it is told apart, and the offsets.
-    lines: Vec<(Location, Vec<usize>)>,
     /// The instances of generic declarations the program asks for.
     instances: &'a Instances,
     /// Schema variants for contextual reads in a node.
@@ -359,22 +355,9 @@ impl Emitter<'_> {
     }
 
     /// The line, counted from 1, that `at` is on in its file, read from the
-    /// text of a declaration, a test or a statement of an application in
-    /// that file, one of which holds every place a statement is written at.
-    fn hgl_line(&mut self, at: Location) -> Option<usize> {
-        let starts = match self.lines.iter().position(|(seen, _)| seen.file == at.file) {
-            Some(known) => &self.lines[known].1,
-            None => {
-                let text = file_text(self.program, at)?;
-                let starts: Vec<usize> = std::iter::once(0)
-                    .chain(text.match_indices('\n').map(|(offset, _)| offset + 1))
-                    .collect();
-                self.lines.push((at, starts));
-                &self.lines[self.lines.len() - 1].1
-            }
-        };
-        let offset = at.span.start as usize;
-        Some(starts.partition_point(|&start| start <= offset))
+    /// analysed program's `hgl_source` line table.
+    fn hgl_line(&self, at: Location) -> Option<usize> {
+        self.program.line_of(at)
     }
 
     /// Ends the piece being written, and gives it.
@@ -446,33 +429,4 @@ pub(crate) fn restore_after(text: &mut String, written: &str) {
     }
     text.push_str(RESTORE);
     text.push('\n');
-}
-
-/// The text of the file `at` is in: the root of the syntax tree of a
-/// declaration, a test, a store statement or a run statement written in
-/// it. `None` where none of the program's is.
-fn file_text(program: &Program, at: Location) -> Option<String> {
-    let node = program.modules.iter().find_map(|module| {
-        let declarations = module
-            .declarations
-            .iter()
-            .map(|declaration| (declaration.at, &declaration.syntax));
-        let tests = module.tests.iter().map(|test| (test.at, &test.syntax));
-        let store = module
-            .store
-            .iter()
-            .map(|statement| (statement.at, &statement.syntax));
-        let run = module
-            .run
-            .iter()
-            .map(|statement| (statement.at, &statement.syntax));
-        declarations
-            .chain(tests)
-            .chain(store)
-            .chain(run)
-            .find(|(place, _)| place.file == at.file)
-            .map(|(_, syntax)| syntax.clone())
-    })?;
-    let root = node.ancestors().last().unwrap_or(node);
-    Some(root.text().to_string())
 }

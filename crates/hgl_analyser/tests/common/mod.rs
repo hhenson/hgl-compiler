@@ -138,7 +138,7 @@ pub fn check_with(files: &[(&str, &str)], omit: impl Fn(&str, &str) -> Vec<Span>
         );
         parsed.push(ParsedFile {
             omit: omit(name, text),
-            ..ParsedFile::new(file, tree.syntax())
+            ..ParsedFile::new(file, tree.syntax()).with_source(sources.file(file).clone())
         });
     }
     let front_end_errors = diagnostics.len();

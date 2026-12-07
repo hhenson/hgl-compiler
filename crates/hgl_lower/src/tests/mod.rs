@@ -28,7 +28,7 @@ fn program(files: &[(&str, &str)]) -> Program {
             Limits::default(),
             &mut diagnostics,
         );
-        parsed.push(ParsedFile::new(file, tree.syntax()));
+        parsed.push(ParsedFile::new(file, tree.syntax()).with_source(sources.file(file).clone()));
     }
     let program = analyse(&parsed, &mut diagnostics);
     assert!(

@@ -3,12 +3,13 @@
 //! These are plain records. The analyser fills them in; nothing here
 //! checks a rule.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_parser::ast::{AstNode, SourceFile};
 use hgl_parser::{HasSpan, SyntaxNode};
-use hgl_source::FileId;
+use hgl_source::{FileId, Span};
 
 use crate::declared::names_one_of;
 use crate::hir::{Body, DefaultExpr, Run};
@@ -43,6 +44,8 @@ pub struct Program {
     /// The modules. A module's position here is how other records refer
     /// to it ([`Import::module`], [`OperatorRef::module`]).
     pub modules: Vec<Module>,
+    /// Source text and line tables of every analysed file, keyed by [`FileId`].
+    pub(crate) sources: BTreeMap<FileId, Arc<hgl_source::SourceFile>>,
     /// Ordinary const slots observed by compile-time checks, by declaration.
     pub(crate) const_demands: crate::const_inputs::Demands,
     /// Store keys that read a const binding changed in a recursive call:
@@ -83,6 +86,30 @@ impl Program {
         self.modules
             .iter()
             .position(|module| module.path == Program::CORE)
+    }
+
+    /// The source file (text and line table) for `file`, when `file` was
+    /// among the analysed inputs.
+    pub fn source(&self, file: FileId) -> Option<&hgl_source::SourceFile> {
+        self.sources.get(&file).map(Arc::as_ref)
+    }
+
+    /// The one-based line number of `at` in its source file, read from its
+    /// [`hgl_source::SourceFile`] line table.
+    pub fn line_of(&self, at: Location) -> Option<usize> {
+        self.source(at.file)
+            .map(|file| file.line_number(at.span.start))
+    }
+
+    /// The full source text of `file`, when `file` was among the analysed
+    /// inputs.
+    pub fn source_text(&self, file: FileId) -> Option<&str> {
+        self.source(file).map(hgl_source::SourceFile::text)
+    }
+
+    /// The source text covered by `at`, read from its [`hgl_source::SourceFile`].
+    pub fn slice(&self, at: Location) -> Option<&str> {
+        self.source(at.file).map(|file| file.slice(at.span))
     }
 
     /// The type of the capability `inject` names, when core declares
@@ -651,10 +678,21 @@ pub struct Declaration {
     /// The position of its file in [`Module::files`].
     pub file: usize,
     /// The declaration's syntax tree.
-    pub syntax: SyntaxNode,
+    pub(crate) syntax: SyntaxNode,
 }
 
 impl Declaration {
+    /// The byte span the whole declaration covers in its source file.
+    pub fn span(&self) -> Span {
+        self.syntax.span()
+    }
+
+    /// The declaration's syntax tree, exposed for documentation extraction
+    /// until signature rendering moves into the analyser.
+    pub fn syntax_node(&self) -> &SyntaxNode {
+        &self.syntax
+    }
+
     /// An implementation inherits the public operator's configuration defaults
     /// (GEN-6). Only their defining declaration owns the open generic calls.
     pub fn declares_default(&self, default: &DefaultExpr) -> bool {
@@ -714,9 +752,22 @@ pub struct Test {
     /// The position of its file in [`Module::files`].
     pub file: usize,
     /// The test's syntax tree.
-    pub syntax: SyntaxNode,
+    pub(crate) syntax: SyntaxNode,
     /// Names private to this test, as positions in the module's declarations.
     pub(crate) scope: HashMap<String, Vec<usize>>,
+}
+
+impl Test {
+    /// The byte span the whole test covers in its source file.
+    pub fn span(&self) -> Span {
+        self.syntax.span()
+    }
+
+    /// The test's syntax tree, exposed for documentation extraction until
+    /// signature rendering moves into the analyser.
+    pub fn syntax_node(&self) -> &SyntaxNode {
+        &self.syntax
+    }
 }
 
 /// A statement an application sets its run's store with, as it is
@@ -728,7 +779,19 @@ pub struct StoreStatement {
     /// The position of its file in [`Module::files`].
     pub file: usize,
     /// The statement's syntax tree: a `StoreStmt`.
-    pub syntax: SyntaxNode,
+    pub(crate) syntax: SyntaxNode,
+}
+
+impl StoreStatement {
+    /// The byte span the statement covers in its source file.
+    pub fn span(&self) -> Span {
+        self.syntax.span()
+    }
+
+    /// The statement's syntax tree, exposed for CLI configuration replacement.
+    pub fn syntax_node(&self) -> &SyntaxNode {
+        &self.syntax
+    }
 }
 
 /// An application's run statement, as it is written.
@@ -739,7 +802,14 @@ pub struct RunStatement {
     /// The position of its file in [`Module::files`].
     pub file: usize,
     /// The statement's syntax tree: a `RunStmt`.
-    pub syntax: SyntaxNode,
+    pub(crate) syntax: SyntaxNode,
+}
+
+impl RunStatement {
+    /// The byte span the statement covers in its source file.
+    pub fn span(&self) -> Span {
+        self.syntax.span()
+    }
 }
 
 /// One use of a name, and what it is bound to.

@@ -89,7 +89,7 @@ fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bo
             Limits::default(),
             &mut diagnostics,
         );
-        parsed.push(ParsedFile::new(file, tree.syntax()));
+        parsed.push(ParsedFile::new(file, tree.syntax()).with_source(sources.file(file).clone()));
     }
     let program = analyse(&parsed, &mut diagnostics);
     assert!(

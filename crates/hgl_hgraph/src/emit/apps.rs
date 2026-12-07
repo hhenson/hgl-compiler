@@ -265,7 +265,11 @@ impl Emitter<'_> {
             Some(directive) => super::stamped(&directive, &entry),
             None => entry,
         };
-        let line = run_line(declared).unwrap_or_else(|| self.line_of(run.at));
+        let run_at = declared
+            .run
+            .as_ref()
+            .map_or(run.at, |statement| statement.at);
+        let line = self.program.line_of(run_at).unwrap_or(0);
         let line = self
             .position
             .and_then(|source| source(run.at, line))
@@ -314,23 +318,6 @@ fn left_defaults<'p>(
             },
         )
         .collect()
-}
-
-/// The line, counted from 1, the run statement of the application
-/// `declared` starts on, from the text of its file, which may hold no
-/// declaration to count it from.
-fn run_line(declared: &hgl_analyser::Module) -> Option<usize> {
-    let run = declared.run.as_ref()?;
-    let root = run.syntax.ancestors().last()?;
-    let text = root.text().to_string();
-    let before = (run.at.span.start as usize).min(text.len());
-    Some(
-        text.as_bytes()[..before]
-            .iter()
-            .filter(|byte| **byte == b'\n')
-            .count()
-            + 1,
-    )
 }
 
 /// The store's family: `inject global_state` where a graph is built,
