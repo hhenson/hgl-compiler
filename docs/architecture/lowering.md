@@ -1,0 +1,33 @@
+# Lowering
+
+`hgl_lower` says what follows from the language's rules alone, before
+any target writes a program. It depends on `hgl_analyser` and
+`hgl_diagnostics`. Each module reads the analysed body, and the optimiser
+returns plans that preserve its places and source spans. The first pass
+uses the checked Core string operator and the body's local declarations.
+Further passes belong beside it in `hgl_lower::optimise`.
+
+| Module | What it decides | Rules |
+| --- | --- | --- |
+| `copies` | Where a value is copied: which `let`s and loops take a copy, what a name refers into, whether what a call gives is its own; which structs are values (`by_value`) | the owner's rule (compiler issue 151), FN-13, FN-15 |
+| `instances`, `canonical`, `packs` | Which instances a program asks for, including generic value functions and packed calls. A pack's captured types and keys identify its instance, and each capture becomes an individual parameter. Ordinary const inputs identify the instance where a compile-time check reads them. For a deferred candidate or a call that forwards packs, the compiler follows the call with the instance's types and entries in place to discover that demand. The analyser and lowering use the same normalized value key. These modules also describe what an eval's run and an application's run are wired with. | FN-1, FN-8, GEN-2, GEN-10, GEN-13, GEN-16, CEVAL-1, CRUN-8 |
+| `pieces` | What a piece a target writes reaches (`Reach`), and whether a test or an application reaches a form the target does not write (`blocked`) | |
+| `graphs` | What a child graph of a graph's `if`, `switch` or `for` takes, the value of a `switch` label, the `var`s a branch assigns, which paths return | CTRL-6, CTRL-7, CTRL-11, CTRL-14 |
+| `types` | A struct's fields and descendants, whether a struct has none, and which values are read whole only where they are all valid | TYPE-3, TYPE-4, TYPE-9, TIME-1 |
+| `nodes` | A `when`'s subscriptions and requirements, what a node's handlers ask together, its timer, which inputs a `ref` result designates and how | TIME-3, TIME-4, TIME-9, FN-16 |
+| `optimise` | Which `str` assignments append in place, and which concatenations are written as ordered append pieces | TYPE-1, EXPR-3 |
+| `calls` | What a parameter left out is given, and a field's default | UNIT-7, UNIT-8, TYPE-5 |
+
+The analyser exports what it works out and a target would otherwise
+work out again: which declarations are sources (`Module::is_source`,
+SOURCE-1), an integration test's limit (`INTEGRATION_LIMIT`, TST-17),
+whether each expression is a connection or an ordinary value
+(`hir::Expr::category`, FN-3), and whether each call is lifted (the
+`lifted` of `hir::ExprKind::Call`, FN-6). The last two are written on
+every expression once its body is read, from the one rule the typing
+pass reads by (`values::lifting::category`), and again on an instance's
+body (`Program::instance`), where each operation the declaration
+requires is the call of its candidate and what it gives is settled.
+A lifted call's arguments that are connections are its node's inputs,
+and the rest its configuration. The targets read them (compiler issue
+270).

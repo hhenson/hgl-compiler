@@ -122,7 +122,7 @@ jobs:
     # against hgraph's C++ SDK and its unit tests run, and the hgraph target
     # on the SDK: the tests that build and run what it writes, and core's
     # cases. All of it plain and again under the address and
-    # undefined-behaviour sanitizers (docs/architecture.md, "The C++
+    # undefined-behaviour sanitizers (docs/architecture/hgraph.md, "The C++
     # runtime library"). Ubuntu 26.04's image has GCC 15, which the SDK
     # needs.
     #

@@ -2354,7 +2354,7 @@ fn each_name_in_a_list_is_judged_on_its_own() {
 fn tokens_that_read_both_ways_are_marked_undecided() {
     // GEN-14 decides by what the name is, which the analyser knows. The
     // parser records its guess, the constructor, in a node of its own
-    // (owner decision of 2026-11-13, `docs/architecture.md`).
+    // (owner decision of 2026-11-13, `docs/architecture/parser.md`).
     assert_eq!(
         statements("a<b>(c)"),
         "ExprStmt[UndecidedConstructor[\"a\" GenericArgs[\"<\" NamedType[\"b\"] \">\"] \

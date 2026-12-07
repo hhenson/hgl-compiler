@@ -1,0 +1,91 @@
+# Test runner
+
+`hgl test` runs the cases of a program (TST-12 to TST-15). The runner is
+not a stage: it drives the stages. A case is one of two kinds:
+
+| Kind | What it is | State |
+| --- | --- | --- |
+| Rejection | An import, declaration or named test expected to be rejected, marked with `# expect-error(category, "code")` | checked |
+| Executable | A named test | run on the target `--target` names; listed and reported `not run` with none |
+
+A rejection case is checked in four steps (TST-13):
+
+1. Every `# expect-error` comment is read. It applies to the next line
+   that is not an annotation.
+2. The *owner* of each is found: the import, declaration or named test
+   whose lines include that line. The `module` line, a blank or comment
+   line, and the `test {` and `}` lines of an unnamed context have no
+   owner. An item owns a case only when its lines are its own: one that
+   shares a line with another item, the `module` line or a context's
+   brace owns none, and that line has no owner.
+3. The program is analysed with every owner left out. This *surviving*
+   source must be accepted.
+4. For each owner the program is analysed again with that owner alone
+   put back. Its errors and its annotations must match one to one, by
+   category, code, file and line.
+
+An annotation finds its owner by line. An error of the lexer or parser is
+an owner's only when it is inside the owner: within its node, or just
+after its last token for something missing there. A line is too coarse
+for that: text the parser could place nowhere may stand after an item on
+its line, and is still there with the item left out. Every other such
+error is the surviving source's.
+
+An error at the end of the file is on the file's last line (TST-13). It
+belongs to the item that ends the file, which also owns that line; the
+comments after an item the end of the file cut short are inside it. When
+an unnamed test context or unplaced text ends the file, nothing owns the
+line and the error is the surviving source's, whichever item's line the
+file ends on.
+
+Invalid metadata, an annotation with no owner, an unknown selector and an
+error in the surviving source stop the run before any case (TST-14). A
+case that does not match fails alone.
+
+The runner knows no target. It hands the selected tests, each named
+`module.path::name`, and the surviving source's analysed program to an
+`Executor`, which says what became of each. `hgl test --target hgraph`
+gives it one made of the hgraph target and its build driver; without
+`--target` it is given none, and every test is `not run`.
+
+An integration test is left out of a run (TST-17): it is no case of the
+run, and is not listed. `--integration` asks for them all, and `--test`
+with its name asks for that one. `--integration-only` selects integration
+tests and their rejection cases. It excludes standalone rejection cases
+and cannot be combined with `--integration`.
+
+Repeat `--test-path PATH` to select cases in several files or directories.
+A directory includes its subdirectories. Each path must exist within the
+source roots. The path and name filters combine when both are supplied.
+Declaration- and import-owned cases are independent of the name filter
+and are subject to the path filter. `--rejections-only` checks the
+rejection cases selected by the other filters.
+
+The runner still checks all sources given as roots, including dependencies
+outside the selected paths. A native build's inventory records the file of
+every case. Changing the selection reuses the same workspace build. A path
+selection with no cases reports that no case was selected and prints zero
+counts for rejection and executable cases.
+
+| Outcome of a test | When |
+| --- | --- |
+| `passed` | It ran to its end |
+| `FAILED` | An assertion did not hold or an error escaped. The line under it says which statement of the test, and what the host said |
+| `not run` | No target was named; the target does not write a form the test needs, which the line under it names; or the host did not run it to an end. Such a test shows nothing (TST-14) |
+
+Only a catalogued category and code can be expected (TST-12).
+`hgl_diagnostics::catalogue` lists them, and a test compares the list
+with the pinned chapter. Every code of the lexer and the analyser is one,
+so a case can expect a name or module rejection as it can a lexical one.
+The parser's code for its own nesting limit is local and can be expected
+by no case. Nor can an error that no item owns: a repeated documentation
+comment, or a second unnamed file of a module.
+
+| Exit status of `hgl test` | When |
+| --- | --- |
+| 0 | Every selected case passed, or none was selected, which the output says |
+| 1 | A case failed, or the run was stopped |
+| 2 | Nothing failed and a selected test was not run. `--rejections-only` selects no test |
+
+The program is analysed once more for each rejection case. That is simple
+and exact; it is revisited if a suite grows large enough to notice.
