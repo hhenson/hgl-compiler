@@ -31,7 +31,7 @@ is the release's, `hgl-VERSION-PLATFORM`. It holds:
   `libexec/hgraph-debug/licenses` and hgraph's in the SDK. fmt and spdlog
   name a debug build's libraries `libfmtd` and `libspdlogd`, as they do. A
   debug build of a program (`hgl run --debug-build`) links these, and says
-  so ([architecture](architecture.md), "The build driver").
+  so ([architecture](architecture/hgraph.md#the-build-driver), "The build driver").
 - The symbol files of the release's own libraries, beside each: on Linux
   `lib/.debug/LIBRARY.debug`, which the library's debug link names and gdb
   and lldb look for there; on macOS `LIBRARY.dSYM`, matched by UUID. With

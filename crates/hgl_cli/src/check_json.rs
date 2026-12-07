@@ -1,6 +1,6 @@
 //! The report `hgl check --json` writes for an editor: every diagnostic
 //! of the program, as one JSON object on standard output.
-//! `docs/architecture.md` describes the format.
+//! `docs/architecture/analyser.md` describes the format.
 //!
 //! It comes after the analyser, and changes nothing the stages found.
 //! The stages keep a place as a byte range of a file; an editor counts

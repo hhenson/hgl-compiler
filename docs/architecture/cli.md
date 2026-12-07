@@ -1,0 +1,162 @@
+# CLI
+
+## Running an application
+
+`hgl run ROOT... [--application PATH] [--arg NAME=VALUE]... [--config
+FIELD=VALUE]...` runs an application (UNIT-14) on the target, `hgraph`
+where `--target` names none: the program's one application, or the one
+named. The [examples](../../examples/README.md) show runs with their output.
+
+What starts an application "supplies its run's configuration (RUN-6),
+and may replace an argument of its entry with a constant checked
+against the type it replaces: what the application writes is the
+default" (RUN-2). `hgl run` is what starts it, and this is the command
+line it gives for both: "Compiler/runner documentation specifies CLI
+options" (the program-execution chapter's core boundary):
+
+| Option | What it gives |
+| --- | --- |
+| `--arg NAME=VALUE` | The argument `NAME` of the entry, in place of the application's |
+| `--config start=VALUE`, `--config end=VALUE`, `--config length=VALUE` | That field of the run's configuration, core's `RunConfig`'s, over the default the application's `inject run_config{...}` gives it. An `end` given takes out a default `length`, and a `length` a default `end` (RUN-6: "An `end` or a `length` that what starts an application gives replaces a default of either"); both given are the run's, which refuses them (`run.end_and_length`) |
+
+The value is HGL, one expression on one line. `hgl_cli`'s `replace`
+puts it, in parentheses, in the application's text: an argument in the
+run statement, in place of the value the application wrote for that
+parameter or by name where it wrote none; a field in the braces of the
+application's `inject run_config`, in place of its default or after
+them, or in an `inject run_config{...}` written before the run
+statement where the application has none. The program is then read
+and checked again as if the application had written that, so the
+analyser holds each to every rule it holds what is written to, and no
+stage knows of replacements. `run_config` then reads the configuration
+as supplied (RUN-6).
+
+```text
+inject run_config{length: 3s}                  the application
+eval counted(upto: 3)
+--arg upto=5 --config end=@2026-01-02T00:00:00Z
+inject run_config{end: (@2026-01-02T00:00:00Z)}
+eval counted(upto: (5))
+```
+
+A name the entry or the configuration has not, a name given twice, and
+a value that is not one expression are refused before the second read.
+The value is read as it is put, between its parentheses, where `.buy`
+is a member of the enum the place expects; `3, 4` and `3) + (4` are not
+one expression there. An error of the second read is reported in the
+application's file, with the statement as it was checked. The type a
+replacement is checked against is the one it replaces. The generic
+arguments an entry's call infers, `<i64>` for `echo(value: 3)`, are
+written after the entry's name for the second read, so a replacement
+is read as the argument it replaces was expected: `.sell` is a member
+of the enum the call made `T`, `3` is the `f64` it made it, and
+`"text"` is no `i64`. They are written as a message writes a type,
+which the application's file may have no name for: they are left out
+where the application, with them written and nothing replaced, does not
+read as it did. In either case, where the call with the replacements is
+of another entry than the application's, or of the same one with other
+generic arguments, the program is rejected.
+
+The target writes the application and runs it once: the hgraph target
+builds its executable and reads what became of the run from the results
+it writes ([The build driver](hgraph.md#the-build-driver)).
+
+```text
+1970-01-01T00:00:01.000001Z  2
+1970-01-01T00:00:02.000001Z  4
+ran demo.ticks.backtest on hgraph: 2 publications
+```
+
+The run's output goes to standard output, a line for each publication:
+its instant and what was published, written as HGL writes a value where
+it has a way to. What the program logs and hgraph prints goes to standard
+error, as the run goes.
+
+The target executable writes `debug_print` lines to its own stream.
+`hgl run` and `hgl test` read publications and test outcomes from separate records.
+
+`eval` is a simulation, and `run` is in real time (RUN-3). An interrupt
+of `hgl run`, or a request for it to end, is the host's stop of a run in
+real time: `hgl` takes it and passes it on to the run, which ends as it
+does at its end, every node stopped, and what was recorded up to then is
+printed. A signal sent to `hgl` alone reaches the run all the same, and
+`hgl` outlives it to print the output. A stop of a simulation, and a
+second one of any run, end the run at once with no output.
+
+| Exit status of `hgl run` | When |
+| --- | --- |
+| 0 | The run ended |
+| 1 | The program is rejected, as written or with the replacements given, or the run failed |
+| 2 | No application was chosen, a replacement names nothing or is not one expression, the target does not write all it needs, or the host did not run it |
+
+Not written: outside events in real time, and a view of the output
+while the run goes.
+
+## Finding source files
+
+The compiler is given one or more source roots. It reads every `.hgl` file
+under them and groups the files by the `module` line each declares; a file
+headed `application name` is a unit of its own (UNIT-14). File and
+directory names carry no meaning to the compiler; keeping one module's files
+together is a convention for readers. The language does not define a file
+layout, so this is a compiler rule (owner decision, 2026-11-13).
+
+`hgl check` does this. A root is a directory, searched with its
+subdirectories, or a single file. Linked directories are followed. A file
+reached twice is read once. A module that an import names must be under
+one of the roots given: nothing is searched for elsewhere.
+
+Core's module is the exception. Core is the part of the language every
+program has, and every module binds its public declarations with no
+`use` (UNIT-11). So a program is always checked with core's module, and
+no option leaves it out:
+
+| The source roots | Core's module |
+| --- | --- |
+| Hold no `module core` | The compiler supplies its own: the files of the `spec/hgl_core` pin, built into `hgl` when it is compiled |
+| Hold a `module core` | That one. This is how core itself is checked |
+
+A module the compiler supplied is not counted in `hgl check`'s summary
+or listed by `--modules`; a diagnostic in it names its file as
+`<core>/...`. It is read under the default limits whatever
+`--nesting-limit` and `--tree-depth-limit` say: those are for the
+program's own source.
+
+The files are `hgl_analyser::CORE_FILES`. The analyser reads only what
+it is given, so whoever calls it parses these with the program's files
+and passes them along: `hgl` does, and so does the helper the
+analyser's own tests check a program with, so a test's program has
+core as every program does. A test holds the list to the pin: a pin
+that adds a file to core fails it until the list has the file.
+
+## Native application debug launch
+
+`hgl build --debug --application NAME --out DIR --format json ROOT...`
+builds native symbols with HGL source mappings and reports the selected
+application's launch. With an implicit workspace, the debug build uses
+`debug-programs/<hash>` under the cache. Its stamp includes the absolute
+HGL source paths used by the debugger.
+
+The build's version 1 JSON reports the launch as `debugLaunch`. The debugger
+starts its absolute `executable` with its `arguments`, `workingDirectory`
+and `environment` overrides. Its `hgraph` gives the libraries the build
+links: `libraries` (`debug` or `optimised`, as [The build driver](hgraph.md#the-build-driver)
+chooses them), and the absolute `sdk` and `dependencies` prefixes.
+When the selected debug package supplies engine source, `sourceMap` maps
+`/hgl-release/hgraph` to its absolute `hgraph-source` directory. This field
+is shared by application and test launches, and is omitted without those sources.
+Standard error says the same in a line before the build, `hgl: a debug
+build, with hgraph's debug libraries in DIR, named by HGL_HGRAPH_DEBUG`,
+or for the optimised ones why no debug ones were taken. A client
+creates its own session directory to keep that image for the duration
+of the debug session. The legacy `hgl run --application NAME
+--debug-build DIR ROOT...` spelling creates a fresh session under DIR
+and reports the launch fields at the top level with `version: 1`. The debugger's
+console mirrors the results protocol. After the run
+returns it prints the recorded publications. The debugger owns process termination and may close stdin.
+Ordinary application runs keep their host stop pipe. HGL statements use the
+existing C++ `#line` mappings with absolute application and module paths.
+After each mapped statement, generated code uses its own C++ file and line.
+Bundled core uses display names such as `<core>/core/core.hgl`.
+With `--arg` or `--config`, breakpoints use the original file and line. A
+configuration inserted by the driver has only a generated C++ location.

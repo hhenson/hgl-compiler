@@ -320,7 +320,7 @@ impl Emitter<'_> {
     /// The `#line` directive that gives what follows it the HGL file and
     /// line of `at`, on a line of its own: a failure the C++ raises there
     /// names that place, as the runtime library's `std::source_location`
-    /// gives it (`docs/architecture.md`, "The C++ runtime library").
+    /// gives it (`docs/architecture/hgraph.md`, "The C++ runtime library").
     /// `assemble` gives what follows each piece its own file and line
     /// again. `None` where the driver gave no file names, or `at` is in no
     /// file of the program.

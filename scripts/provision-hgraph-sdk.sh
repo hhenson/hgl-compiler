@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds hgraph's shared C++ SDK at a release tag and installs it into a
 # directory: the SDK that runtime/hgraph (libhglrt) and the hgraph target's
-# generated programs are built against (docs/architecture.md, "The C++
+# generated programs are built against (docs/architecture/hgraph.md, "The C++
 # runtime library"). It is built without Arrow: hgraph's graph, node, type
 # and runtime layers, its runtime and wiring libraries, and nothing of its
 # standard library, which is all the hgraph target takes from hgraph
@@ -50,7 +50,7 @@
 #   HGL_HGRAPH_BUILD_TYPE  `Release` (the default), or `Debug`: no
 #                      optimisation and debug information, the build `hgl`
 #                      uses for a debug build where it is given one
-#                      (docs/architecture.md, "The build driver"). Name the
+#                      (docs/architecture/hgraph.md, "The build driver"). Name the
 #                      source with HGL_HGRAPH_SOURCE for a debugger to show
 #                      it: a clone of the script's own is removed.
 #   HGL_BUILD_JOBS     how many jobs the build runs at once (default: every
