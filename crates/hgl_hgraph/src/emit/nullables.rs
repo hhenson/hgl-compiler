@@ -96,21 +96,31 @@ fn payload(emitter: &mut Emitter, ty: &Type) -> Option<String> {
 /// value) are declined. Results are memoized by concrete struct type so shared
 /// nested types are visited once per distinct type rather than once per field.
 fn nullable_struct_fields(program: &Program, ty: &Type) -> bool {
-    nullable_struct_fields_cached(program, ty, &mut Vec::new())
+    let mut expansions = 0;
+    nullable_struct_fields_cached(program, ty, &mut Vec::new(), &mut expansions, None)
 }
 
+/// Counts each `fields_of` expansion in `expansions` and stops early once
+/// `limit` is exceeded so unit tests can assert exact memoization without
+/// running an exponential walk on regression.
 fn nullable_struct_fields_cached(
     program: &Program,
     ty: &Type,
     checked: &mut Vec<(Type, bool)>,
+    expansions: &mut usize,
+    limit: Option<usize>,
 ) -> bool {
     if let Some((_, supported)) = checked.iter().find(|(known, _)| known == ty) {
         return *supported;
     }
+    *expansions += 1;
+    if limit.is_some_and(|max| *expansions > max) {
+        return false;
+    }
     let supported = fields_of(program, ty).is_some_and(|fields| {
         fields
             .iter()
-            .all(|(_, field)| nullable_struct_field(program, field, checked))
+            .all(|(_, field)| nullable_struct_field(program, field, checked, expansions, limit))
     });
     checked.push((ty.clone(), supported));
     supported
@@ -118,13 +128,19 @@ fn nullable_struct_fields_cached(
 
 /// True where one field of a bundled struct is supported inside a nullable
 /// struct (`TS<Optional<S>>`).
-fn nullable_struct_field(program: &Program, ty: &Type, checked: &mut Vec<(Type, bool)>) -> bool {
+fn nullable_struct_field(
+    program: &Program,
+    ty: &Type,
+    checked: &mut Vec<(Type, bool)>,
+    expansions: &mut usize,
+    limit: Option<usize>,
+) -> bool {
     match ty {
         Type::Scalar(_) => true,
         Type::Named {
             kind: NamedKind::Struct,
             ..
-        } => nullable_struct_fields_cached(program, ty, checked),
+        } => nullable_struct_fields_cached(program, ty, checked, expansions, limit),
         Type::Named { .. } => structs_enumeration(program, ty),
         Type::Nullable(inner) => {
             matches!(**inner, Type::Scalar(_)) || structs_enumeration(program, inner)
@@ -136,7 +152,7 @@ fn nullable_struct_field(program: &Program, ty: &Type, checked: &mut Vec<(Type, 
                     kind: NamedKind::Struct,
                     ..
                 }
-            ) && nullable_struct_fields_cached(program, inner, checked)
+            ) && nullable_struct_fields_cached(program, inner, checked, expansions, limit)
         }
         _ => false,
     }
@@ -383,5 +399,82 @@ impl Family for Nullables {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_analyser::{NamedKind, ParsedFile, Type, analyse};
+    use hgl_diagnostics::{Diagnostics, render};
+    use hgl_lexer::lex;
+    use hgl_parser::{Entry, Limits, parse};
+    use hgl_source::SourceMap;
+
+    use super::nullable_struct_fields_cached;
+
+    /// TYPE-14: one top-level nullable field check over a shared nested struct
+    /// DAG expands each distinct struct at most once (9 expansions for
+    /// `Level0`..`Level8`); a 10th expansion fails immediately (#1234).
+    #[test]
+    fn shared_nested_structs_expand_once_per_distinct_type() {
+        let mut source = String::from("module m\nstruct Level0 {\n    v: i64\n    tag: i64?\n}\n");
+        for level in 1..=8 {
+            let prev = level - 1;
+            source.push_str(&format!(
+                "struct Level{level} {{\n    a: Level{prev}\n    b: Level{prev}\n    c: Level{prev}\n    d: Level{prev}\n    e: Level{prev}\n    f: Level{prev}\n}}\n"
+            ));
+        }
+
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", &source).expect("add m.hgl");
+        let mut diagnostics = Diagnostics::new();
+        let tokens = lex(&sources, file, &mut diagnostics);
+        let parsed = parse(
+            &sources,
+            file,
+            &tokens,
+            Entry::SourceFile,
+            Limits::default(),
+            &mut diagnostics,
+        );
+        let program = analyse(&[ParsedFile::new(file, parsed.syntax())], &mut diagnostics);
+        assert!(
+            !diagnostics.has_errors(),
+            "{}",
+            render::to_string(&sources, &diagnostics)
+        );
+
+        let (module_id, module) = program
+            .modules
+            .iter()
+            .enumerate()
+            .find(|(_, module)| module.path == "m")
+            .expect("module m");
+        let level8_id = module
+            .declarations
+            .iter()
+            .position(|decl| decl.name == "Level8")
+            .expect("struct Level8");
+        let level8 = Type::Named {
+            module: module_id,
+            declaration: level8_id,
+            name: "Level8".to_string(),
+            arguments: Vec::new(),
+            kind: NamedKind::Struct,
+        };
+
+        let mut expansions = 0;
+        let supported = nullable_struct_fields_cached(
+            &program,
+            &level8,
+            &mut Vec::new(),
+            &mut expansions,
+            Some(9),
+        );
+        assert!(
+            supported,
+            "expected Level8 to be supported within 9 expansions (got {expansions})"
+        );
+        assert_eq!(expansions, 9);
     }
 }
