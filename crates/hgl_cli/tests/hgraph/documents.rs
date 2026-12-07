@@ -51,6 +51,7 @@ macro_rules! sdk_tests {
 sdk_tests! {
     the_pricing_example_runs_as_shown: "examples/pricing/README.md";
     the_rolling_average_example_runs_as_shown: "examples/rolling-average/README.md";
+    the_positions_example_runs_as_shown: "examples/positions/README.md";
     the_2026_12_1_release_note_runs_as_shown: "docs/releases/2026.12.1.md";
     the_2026_12_2_release_note_runs_as_shown: "docs/releases/2026.12.2.md";
 }
