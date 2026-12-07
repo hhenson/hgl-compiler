@@ -139,3 +139,118 @@ test aliases_share_the_run_store_within_one_child {
     assert eval selected_read_and_write_aliases(enabled: [false, true, true, false, true],
         pulse: [0, 0, 0, 0, 0]) == [0, 1, 1, 1, 2]
 }
+
+fn add_configured(pulse: i64, const extra: i64) -> i64 {
+    when { return pulse + extra }
+}
+
+# FN-9, CRUN-7: the read chooses the selected child's wiring on each
+# activation. Unselected and unchanged branches do not increment visits.
+fn wiring_from_store(enabled: bool, pulse: i64) -> i64 {
+    inject global_state
+    put(global_state, "visits", 0)
+    if enabled {
+        let visits: i64 = get(global_state, "visits")
+        put(global_state, "visits", visits + 1)
+        if visits == 0 { add_configured(pulse, 100) } else { add_configured(pulse, 200) }
+    } else { read_now(pulse) }
+}
+
+test store_read_selects_wiring_on_each_activation {
+    assert eval wiring_from_store(enabled: [false, true, true, false, true],
+        pulse: [0, 0, 0, 0, 0]) == [0, 100, 100, 1, 200]
+}
+
+# FN-9: store calls inside a graph composed by a selected child use the
+# same live store, even when the surrounding branch captures no store.
+fn increment_when_composed(pulse: i64) -> i64 {
+    inject global_state
+    let visits: i64 = get(global_state, "visits")
+    put(global_state, "visits", visits + 1)
+    add_configured(pulse, visits)
+}
+
+fn selected_graph_call(enabled: bool, pulse: i64) -> i64 {
+    inject global_state
+    put(global_state, "visits", 0)
+    if enabled { increment_when_composed(pulse) } else { read_now(pulse) }
+}
+
+test selected_graph_call_composes_on_the_live_store {
+    assert eval selected_graph_call(enabled: [false, true, true, false, true],
+        pulse: [0, 0, 0, 0, 0]) == [0, 0, 0, 1, 1]
+}
+
+fn apply_graph(step: fn(i64) -> i64, pulse: i64) -> i64 => step(pulse)
+fn packed_graph<...Args>(args: ...Args) -> i64 => increment_when_composed(...args)
+
+operator touch<T>(value: T) -> T
+impl fn touch(value: i64) -> i64 => increment_when_composed(value)
+fn wrap_generic<T>(value: T) -> T requires T in {i64} => touch(value)
+
+# FN-9, GEN-2, FN-14, FN-17: each lowered callback and candidate is
+# inspected independently; the first specialization does not use the store.
+fn selected_callbacks(enabled: bool, pulse: i64, const which: i64) -> i64 {
+    if enabled {
+        if which == 0 {
+            let ignored = apply_graph(read_now, pulse)
+            apply_graph(increment_when_composed, pulse)
+        } else if which == 1 {
+            wrap_generic(pulse)
+        } else if which == 2 {
+            apply_graph(fn(x: i64) -> i64 {
+                inject global_state
+                let visits: i64 = get(global_state, "visits")
+                put(global_state, "visits", visits + 1)
+                return add_configured(x, visits)
+            }, pulse)
+        } else {
+            packed_graph(pulse)
+        }
+    } else { read_now(pulse) }
+}
+
+fn seeded_callbacks(enabled: bool, pulse: i64, const which: i64) -> i64 {
+    inject global_state
+    put(global_state, "visits", 0)
+    return selected_callbacks(enabled, pulse, which)
+}
+
+test selected_lowered_graphs_compose_on_the_live_store {
+    assert eval seeded_callbacks(enabled: [false, true, true, false, true],
+        pulse: [0, 0, 0, 0, 0], which: 0) == [0, 0, 0, 1, 1]
+    assert eval seeded_callbacks(enabled: [false, true, true, false, true],
+        pulse: [0, 0, 0, 0, 0], which: 1) == [0, 0, 0, 1, 1]
+    assert eval seeded_callbacks(enabled: [false, true, true, false, true],
+        pulse: [0, 0, 0, 0, 0], which: 2) == [0, 0, 0, 1, 1]
+    assert eval seeded_callbacks(enabled: [false, true, true, false, true],
+        pulse: [0, 0, 0, 0, 0], which: 3) == [0, 0, 0, 1, 1]
+}
+
+# FN-9, ERR-5: failure in a specialized callback is delayed until selection.
+fn failing_graph(pulse: i64) -> i64 {
+    let n = 1 // 0
+    return add_configured(pulse, n)
+}
+fn selected_fallible_callback(enabled: bool, pulse: i64) -> i64 {
+    if enabled { apply_graph(failing_graph, pulse) } else { pulse }
+}
+test specialized_failure_waits_for_selection {
+    assert eval selected_fallible_callback(enabled: [false], pulse: [1]) == [1]
+    assert raises("numeric.division_by_zero") {
+        eval selected_fallible_callback(enabled: [false, true], pulse: [1, 1])
+    }
+}
+
+# TST-1, FN-9: the test's graph instance follows its selected callback.
+test selected_test_scoped_graph {
+    fn selected(enabled: bool, pulse: i64) -> i64 {
+        if enabled { apply_graph(increment_when_composed, pulse) } else { read_now(pulse) }
+    }
+    fn seeded(enabled: bool, pulse: i64) -> i64 {
+        inject global_state
+        put(global_state, "visits", 0)
+        return selected(enabled, pulse)
+    }
+    assert eval seeded(enabled: [false, true, false, true], pulse: [0, 0, 0, 0]) == [0, 0, 1, 1]
+}

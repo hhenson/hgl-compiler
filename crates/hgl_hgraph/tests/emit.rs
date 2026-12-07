@@ -715,50 +715,116 @@ fn a_default_that_may_fail_in_a_branch_is_deferred() {
     assert_eq!(emitted.blocked("literal_once"), None);
 }
 
-/// FN-9: store reads that determine the branch wiring still need
-/// activation-time composition. A selected child's startup hook cannot
-/// supply the configuration of an already compiled graph.
+/// FN-9, CRUN-7: a selected child can use a live store read to choose
+/// its wiring, including through a captured alias.
 #[test]
-fn a_store_read_that_drives_branch_wiring_is_reported() {
+fn a_store_read_that_drives_branch_wiring_is_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.store.child_start.hgl",
+            include_str!("fixtures/demo.store.child_start.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.store.child_start", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+}
+
+/// FN-9: mapping children still lack live composition (hgraph#2007), so
+/// neither store access nor fallible ordinary work may run at root wiring.
+#[test]
+fn mapping_children_still_reject_store_and_fallible_composition() {
     let emitted = emit_with(
         &[(
             "m.hgl",
             concat!(
                 "module m\n",
-                "\n",
-                "fn stored(open: bool, value: i64) -> i64 {\n",
-                "    inject global_state\n",
-                "    if open {\n",
-                "        let scale: i64 = get(global_state, \"scale\")\n",
-                "        return value * scale\n",
-                "    }\n",
-                "    return value\n",
+                "fn child_sink(item: i64) { inject global_state\n put(global_state, \"visit\", 1) }\n",
+                "fn apply_sink(step: fn(i64), item: i64) { step(item) }\n",
+                "fn child_map(item: i64) -> i64 { inject global_state\n put(global_state, \"visit\", 1)\n return item }\n",
+                "fn mapped(items: list<i64>) -> list<i64> => map(child_map, items)\n",
+                "fn mapped_dict(items: dict<str, i64>) -> dict<str, i64> => map(child_map, items)\n",
+                "fn apply_graph(step: fn(i64) -> i64, x: i64) -> i64 => step(x)\n",
+                "fn mapped_anonymous(items: list<i64>) -> list<i64> => map(fn(x: i64) -> i64 { return apply_graph(child_map, x) }, items)\n",
+                "fn indirect(items: list<i64>, pulse: i64) -> i64 {\n",
+                "    for item in items { apply_sink(child_sink, item) }\n",
+                "    return pulse\n",
                 "}\n",
-                "\n",
-                "fn stored_with_alias(open: bool, value: i64) -> i64 {\n",
+                "fn local_injection(items: list<i64>, pulse: i64) -> i64 {\n",
+                "    for item in items { inject global_state }\n",
+                "    return pulse\n",
+                "}\n",
+                "fn fallible_sink(item: i64) { let n = 1 // 0 }\n",
+                "fn indirect_failure(items: list<i64>, pulse: i64) -> i64 {\n",
+                "    for item in items { apply_sink(fallible_sink, item) }\n",
+                "    return pulse\n",
+                "}\n",
+                "fn anonymous_sink(items: list<i64>, pulse: i64) -> i64 {\n",
+                "    for item in items { apply_sink(fn(x: i64) { inject global_state\n put(global_state, \"visit\", 1) }, item) }\n",
+                "    return pulse\n",
+                "}\n",
+                "test empty_indirect { assert eval indirect(items: [[]], pulse: [1]) == [1] }\n",
+                "test empty_map { assert eval mapped(items: [[]]) == [[]] }\n",
+                "test empty_map_dict { assert eval mapped_dict(items: [{:}]) == [{:}] }\n",
+                "test empty_map_anonymous { assert eval mapped_anonymous(items: [[]]) == [[]] }\n",
+                "fn stored(items: list<i64>, pulse: i64) -> i64 {\n",
                 "    inject global_state\n",
-                "    let alias = global_state\n",
-                "    if open {\n",
-                "        let scale: i64 = get(global_state, \"scale\")\n",
-                "        put(alias, \"last\", scale)\n",
-                "        return value * scale\n",
-                "    }\n",
-                "    return value\n",
+                "    for item in items { put(global_state, \"visit\", 1) }\n",
+                "    return pulse\n",
+                "}\n",
+                "fn fallible(items: list<i64>, pulse: i64, const divisor: i64) -> i64 {\n",
+                "    for item in items { let n = 1 // divisor }\n",
+                "    return pulse\n",
                 "}\n",
             ),
         )],
         &hgl_hgraph::runtime::provides,
     );
-    let reason = "the hgraph target does not write a selected child's store when its reads determine wiring or its startup cannot be ordered yet";
-    for line in [5, 15] {
-        assert!(
-            emitted
-                .reported
-                .contains(&format!("m.hgl:{line}:5 {reason}")),
-            "{:?}",
-            emitted.reported
-        );
-    }
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .filter(|message| message.contains("the store in a loop's body"))
+            .count()
+            == 4,
+        "{:?}",
+        emitted.reported
+    );
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|message| message.contains("the store in a mapping callback")),
+        "{:?}",
+        emitted.reported
+    );
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|message| message
+                .contains("an ordinary value that may fail computed in a loop's body")),
+        "{:?}",
+        emitted.reported
+    );
+    assert!(emitted.blocked("empty_indirect").is_some());
+    assert!(emitted.blocked("empty_map").is_some());
+    assert!(emitted.blocked("empty_map_dict").is_some());
+    assert!(emitted.blocked("empty_map_anonymous").is_some());
+    assert_eq!(
+        emitted
+            .reported
+            .iter()
+            .filter(|message| message
+                .contains("an ordinary value that may fail computed in a loop's body"))
+            .count(),
+        2,
+        "{:?}",
+        emitted.reported
+    );
 }
 
 /// The activity of a node's inputs (TIME-9, END-5) and the temporal form

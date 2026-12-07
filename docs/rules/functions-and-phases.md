@@ -135,15 +135,13 @@ transpiler: partial
 
 - Executes the root graph's native store calls at construction in source order. Nodes
   and sources bind their admitted capabilities in the corresponding hooks.
-- Runs a selected branch's ordinary store prefix in source order before
-  its directly wired scalar node starts, including on re-entry. Captured
-  connections and write-only branches also admit the prefix.
-  Captured aliases in these prefixes share the run store.
+- Composes a selected switch branch on the live run store before its nodes
+  start, including on re-entry; captured aliases share that store (CRUN-7).
 - Composes a selected branch with fallible ordinary work at selection, including
   fallible work in a graph it calls and in an omitted parameter default (ERR-5, CTRL-2).
   Its result passes through a child-owned node where it would otherwise be a boundary
   pass-through or an unpreserved forwarding terminal.
-- Left: A selected child's store reads that determine wiring, startup with multiple user nodes, and store operations in graph loops are declined (#541). Store timing for a member of a mapping operator remains proposed under FN-9.
+- Left: Store operations in graph loops are declined (hgraph#2007). Store timing for a member of a mapping operator remains proposed under FN-9.
 
 ## FN-10
 

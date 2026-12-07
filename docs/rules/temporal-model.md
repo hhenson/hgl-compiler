@@ -180,7 +180,7 @@ transpiler: partial
   for an equal-time request in `start`. The first drop warns once per node
   with its display name and the requested time. At stop, the node logs the
   number of further drops.
-- Startup-only selected branches use the run's store when they are activated
+- Selected branches compose on the live run store when they are activated
   (FN-9, CRUN-7).
 - Left: The hgraph target reports store access in connection-driven loop children
   (CTRL-7, CAP-6, CRUN-7).

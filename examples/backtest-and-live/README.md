@@ -89,10 +89,19 @@ constant throughout it ([CAP-3][core-capabilities],
 ([FMT-1][core-formatting], [FMT-2][core-formatting],
 [FMT-5][core-formatting], [FMT-6][core-formatting]).
 
-This example reads `global_state` in a node that is present from the
-start. Reading the run's store from a child graph selected while the
-program runs is left out because the hgraph target does not yet support it
-(hgl-compiler#541).
+A selected child can read the same run store when it is built
+([FN-9][functions], [CRUN-7][core-execution]). This helper reads the skew
+only while quoting is enabled; the read configures the selected branch:
+
+```hgl
+fn enabled_quote(enabled: bool, price: f64) -> f64 {
+    inject global_state
+    if enabled {
+        let skew: f64 = get(global_state, "skew_bps")
+        shifted(price, skew)
+    } else { price }
+}
+```
 
 `session` is the entry: a graph ([FN-2][functions]) whose parameters are
 all `const` ([RUN-1][execution]). `shifted` is lifted onto the price
@@ -216,8 +225,9 @@ passed   executable  examples.backtest_and_live::a_skew_moves_a_price
 passed   executable  examples.backtest_and_live::the_blotter_stamps_each_price_with_venue_and_time
 passed   executable  examples.backtest_and_live::a_run_length_cuts_off_ticks_at_the_end
 passed   executable  examples.backtest_and_live::an_empty_store_fails_at_start
+passed   executable  examples.backtest_and_live::a_selected_quote_reads_the_run_store
 rejection cases: 0 passed, 0 failed
-executable cases: 4 passed, 0 failed, 0 not run
+executable cases: 5 passed, 0 failed, 0 not run
 ```
 
 Because this directory contains two applications, pass `--application` to
