@@ -118,9 +118,13 @@ fn remember_range_aliases(
 
 impl Flow<'_, '_> {
     fn known(&self) -> ImmediateValues<'_> {
-        ImmediateValues::new(self.typer.program, &self.typer.instance, &self.bindings)
-            .with_ranges(&self.ranges, &self.range_aliases)
-            .with_call_categories(&self.call_categories)
+        ImmediateValues::new(
+            self.typer.env.program,
+            self.typer.env.instance(),
+            &self.bindings,
+        )
+        .with_ranges(&self.ranges, &self.range_aliases)
+        .with_call_categories(&self.call_categories)
     }
 
     fn category(&self, value: &Expr) -> ValueCategory {

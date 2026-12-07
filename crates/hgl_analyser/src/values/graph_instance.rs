@@ -198,26 +198,31 @@ impl GraphDestinations {
             None
         };
         let selecting = RefCell::new(Vec::new());
-        let mut typer = Typer::bare(
-            program,
-            owner,
-            &owner.declarations[declaration],
-            reading.as_ref().unwrap_or(signature),
-            Tables {
-                bindings: &bindings,
-                written: &written,
-                calls: &calls,
-                selecting: &selecting,
+        let found = Tables {
+            bindings: &bindings,
+            written: &written,
+            calls: &calls,
+            selecting: &selecting,
+        };
+        let env = super::Env {
+            inputs: super::InstanceInputs {
+                arguments: self.replay_source.then(|| {
+                    map.iter()
+                        .map(|(at, argument)| (*at, (*argument).clone()))
+                        .collect()
+                }),
+                ..Default::default()
             },
-            diagnostics,
-        );
-        typer.test_candidates = test_candidates.or(typer.test_candidates);
-        if self.replay_source {
-            typer.instance = map
-                .iter()
-                .map(|(at, argument)| (*at, (*argument).clone()))
-                .collect();
-        }
+            ..super::Env::new(
+                program,
+                owner,
+                &owner.declarations[declaration],
+                reading.as_ref().unwrap_or(signature),
+                found,
+            )
+            .with_test_candidates(test_candidates)
+        };
+        let mut typer = Typer::from_env(env, found.selecting, diagnostics);
         typer.modes.graph = true;
         record_with(program, body, true, Some(&mut typer), Some(place_required));
         typer.locals.clone_from(&body.locals);
@@ -262,7 +267,7 @@ impl GraphDestinations {
             NodeMut::Statement(Stmt::Return {
                 value: Some(value), ..
             }) => {
-                let Some(expected) = &typer.signature.result else {
+                let Some(expected) = &typer.env.signature.result else {
                     return;
                 };
                 (value, expected.clone(), "the function's result", true)
@@ -479,7 +484,7 @@ impl GraphDestinations {
                 ty: Type::Delta(of),
                 ..
             }) => {
-                let Some(properties) = typer.program.delta_properties(of) else {
+                let Some(properties) = typer.env.program.delta_properties(of) else {
                     return;
                 };
                 for argument in arguments {
@@ -745,11 +750,11 @@ impl GraphDestinations {
         else {
             return;
         };
-        let Detail::Struct(structure) = &typer.program.modules[*module].details[*declaration]
+        let Detail::Struct(structure) = &typer.env.program.modules[*module].details[*declaration]
         else {
             return;
         };
-        let Some(types) = typer.program.field_types(ty) else {
+        let Some(types) = typer.env.program.field_types(ty) else {
             return;
         };
         let before = typer.diagnostics.len();
@@ -803,7 +808,7 @@ impl GraphDestinations {
             let template = match callee {
                 Callee::Anonymous(function) => &function.template,
                 Callee::Parameter { parameter, .. } => {
-                    let Some(slot) = typer.signature.parameters.get(*parameter) else {
+                    let Some(slot) = typer.env.signature.parameters.get(*parameter) else {
                         return;
                     };
                     let Type::Function(template) = &slot.ty else {
@@ -828,7 +833,7 @@ impl GraphDestinations {
             }
             return;
         };
-        let owner = &typer.program.modules[module];
+        let owner = &typer.env.program.modules[module];
         let Detail::Callable(signature) = &owner.details[declaration] else {
             return;
         };
@@ -1041,7 +1046,7 @@ fn check_control(
     hir::walk_statement_nodes(statements, &mut |node| {
         match node {
             Node::Expression(Expr { kind, at, .. }) => {
-                if let Some(selected) = Selected::of(typer.program, kind) {
+                if let Some(selected) = Selected::of(typer.env.program, kind) {
                     for (local, written, inside) in typer.places_given(&selected) {
                         scopes.check_write(
                             typer,
@@ -1090,11 +1095,11 @@ fn check_control(
         }
     });
     if needs_continuation
-        && let Some(result) = &typer.signature.result
+        && let Some(result) = &typer.env.signature.result
         && !open(result)
     {
-        let at = typer.declaration.at;
-        let name = format!("`{}`", typer.declaration.name);
+        let at = typer.env.declaration.at;
+        let name = format!("`{}`", typer.env.declaration.name);
         typer.diagnostics.emit(missing_return(at, &name, result));
     }
 }

@@ -118,7 +118,7 @@ impl<'a> Typer<'a> {
             self.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_MISSING,
-                Location::new(self.file, form.span()),
+                Location::new(self.env.file, form.span()),
                 format!("`{}` is given nothing: it takes one value", form.text()),
                 rule,
             ));
@@ -128,7 +128,7 @@ impl<'a> Typer<'a> {
             self.diagnostics.emit(error(
                 Category::Name,
                 codes::ARGUMENT_UNKNOWN,
-                Location::new(self.file, label.span()),
+                Location::new(self.env.file, label.span()),
                 format!(
                     "`{}` takes its value by position, and `{}` names no parameter of it",
                     form.text(),
@@ -177,7 +177,7 @@ impl<'a> Typer<'a> {
                     error(
                         Category::Type,
                         codes::RESULT_CONTEXT_TYPE,
-                        Location::new(self.file, name.span()),
+                        Location::new(self.env.file, name.span()),
                         format!(
                             "`{}` takes both its types from the `result<T, E>` its place \
                              expects, and this place expects none",
@@ -435,7 +435,7 @@ impl<'a> Typer<'a> {
                     self.diagnostics.emit(error(
                         Category::Name,
                         codes::ARGUMENT_UNKNOWN,
-                        Location::new(self.file, label.span()),
+                        Location::new(self.env.file, label.span()),
                         format!("`error` takes `message` and `code`, and no `{other}`"),
                         "ERR-4",
                     ));
@@ -447,7 +447,7 @@ impl<'a> Typer<'a> {
                 self.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
-                    Location::new(self.file, label.span()),
+                    Location::new(self.env.file, label.span()),
                     format!("`{}` is given twice", label.text()),
                     "ERR-4",
                 ));
@@ -469,7 +469,7 @@ impl<'a> Typer<'a> {
             self.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_MISSING,
-                Location::new(self.file, word.span()),
+                Location::new(self.env.file, word.span()),
                 "`error` is given no `message`: an error owns one".to_string(),
                 "ERR-4",
             ));
@@ -493,11 +493,13 @@ impl<'a> Typer<'a> {
         // The primary location is the call: `capture` to its `)`.
         let at = list
             .parent()
-            .map_or(Location::new(self.file, name.span()), |call| self.at(&call));
+            .map_or(Location::new(self.env.file, name.span()), |call| {
+                self.at(&call)
+            });
         if !self.modes.graph {
             // TST-3: a test's statements outside an `eval` or a `run`
             // are value code.
-            let place = if self.modes.testing() {
+            let place = if self.env.testing() {
                 "a test, outside an `eval` or a `run`"
             } else if self.modes.value_code {
                 "an application's statement"
@@ -654,7 +656,7 @@ impl<'a> Typer<'a> {
         name: &SyntaxToken,
         output: CapturedOutput,
     ) -> (ExprKind, Type) {
-        let at = Location::new(self.file, name.span());
+        let at = Location::new(self.env.file, name.span());
         let (failure, ty) = match (name.text(), output) {
             ("error", _) => (true, Type::Error),
             ("value", CapturedOutput::Of(ty)) => (false, ty),

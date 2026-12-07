@@ -138,7 +138,7 @@ impl<'a> Typer<'a> {
             else {
                 continue;
             };
-            let unit = &self.program.modules[module];
+            let unit = &self.env.program.modules[module];
             let preferred = if expected.value {
                 Role::Value
             } else {
@@ -239,7 +239,7 @@ impl<'a> Typer<'a> {
                 return Some((callee, actual.as_ref().clone()));
             }
             if let Some((module, declarations)) = self.declarations(&name) {
-                let program = self.program;
+                let program = self.env.program;
                 if let Some(declaration) = declarations.iter().copied().find(|&index| {
                     program.modules[module].declarations[index].kind
                         == crate::program::DeclarationKind::Operator
@@ -297,7 +297,7 @@ impl<'a> Typer<'a> {
         (module, declaration): (usize, usize),
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> Option<(Callee, FunctionType)> {
-        let program = self.program;
+        let program = self.env.program;
         let unit = &program.modules[module];
         let Detail::Callable(signature) = unit.details.get(declaration)? else {
             return None;
@@ -423,7 +423,7 @@ impl<'a> Typer<'a> {
             requirements,
             defer_pack_members: false,
             contextual: Vec::new(),
-            test_candidates: self.test_candidates,
+            test_candidates: self.env.test_candidates,
         };
         Some((callee, actual))
     }
@@ -435,7 +435,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> Option<(Callee, FunctionType)> {
-        let unit = &self.program.modules[operator.module];
+        let unit = &self.env.program.modules[operator.module];
         let Detail::Callable(public) = &unit.details[operator.declaration] else {
             return None;
         };
@@ -610,7 +610,7 @@ impl<'a> Typer<'a> {
             let module = chosen.module;
             let declaration = chosen.declaration;
             let taken = chosen.signature();
-            let value = self.program.modules[module].declarations[declaration]
+            let value = self.env.program.modules[module].declarations[declaration]
                 .kind
                 .role()
                 == Some(Role::Value);
@@ -641,7 +641,7 @@ impl<'a> Typer<'a> {
                 generics: chosen.generics,
                 type_packs: chosen.type_packs,
                 requirements,
-                test_candidates: self.test_candidates,
+                test_candidates: self.env.test_candidates,
             };
             return Some((callee, actual));
         }
@@ -714,7 +714,7 @@ impl<'a> Typer<'a> {
         let mut requested_values = Vec::new();
         if let Some(explicit) = explicit {
             let declared =
-                &self.program.modules[operator.module].declarations[operator.declaration];
+                &self.env.program.modules[operator.module].declarations[operator.declaration];
             let map: Vec<_> = public
                 .generics
                 .iter()
@@ -838,7 +838,7 @@ impl<'a> Typer<'a> {
         (operator, bindings): (OperatorRef, &ReferenceBindings<'a>),
         (template, given): (&FunctionType, &[Given]),
     ) -> Option<OperatorReference<'a>> {
-        let module = &self.program.modules[operator.module];
+        let module = &self.env.program.modules[operator.module];
         let Detail::Callable(public) = &module.details[operator.declaration] else {
             return None;
         };
@@ -955,7 +955,7 @@ impl<'a> Typer<'a> {
         for captured in super::inference::tuple_pack_bindings(
             &signature.generics,
             &mut found,
-            &self.signature.generics,
+            &self.env.signature.generics,
         ) {
             if !self.check_tuple_pack(
                 self.at(node),
@@ -1136,7 +1136,7 @@ impl<'a> Typer<'a> {
             if let ExprKind::Call { callee, .. } = &value.kind {
                 temporal |= matches!(callee, Callee::Parameter { temporal: true, .. })
                     || callee.declaration().is_some_and(|(module, declaration)| {
-                        self.program.modules[module].declarations[declaration]
+                        self.env.program.modules[module].declarations[declaration]
                             .kind
                             .role()
                             == Some(Role::Temporal)
@@ -1154,11 +1154,12 @@ impl<'a> Typer<'a> {
     /// stand-in body is read instead (a test's, an application's).
     fn declaration_phase(&self) -> Option<Phase> {
         let position = self
+            .env
             .module
             .declarations
             .iter()
-            .position(|declaration| std::ptr::eq(declaration, self.declaration))?;
-        self.module.phases[position]
+            .position(|declaration| std::ptr::eq(declaration, self.env.declaration))?;
+        self.env.module.phases[position]
     }
 
     /// FN-9: "A value function injects none", and FN-17 gives an
@@ -1206,7 +1207,7 @@ impl<'a> Typer<'a> {
             && (self.modes.graph || self.declaration_phase() == Some(Phase::Graph))
             && self.declaration_phase() != Some(Phase::Node)
             && !matches!(
-                self.declaration.kind,
+                self.env.declaration.kind,
                 DeclarationKind::Function(Role::Value)
                     | DeclarationKind::Implementation(Role::Value, _)
                     | DeclarationKind::NativeImplementation(Role::Value)
@@ -1250,7 +1251,7 @@ impl<'a> Typer<'a> {
             self.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
-                Location::new(self.file, name.span()),
+                Location::new(self.env.file, name.span()),
                 format!("the function type gives no type to `{}`", name.text()),
                 "FN-17",
             ));
@@ -1313,7 +1314,7 @@ impl<'a> Typer<'a> {
             captures,
             pack_captures,
         } = definition?;
-        super::record(self.program, &mut body, !template.value);
+        super::record(self.env.program, &mut body, !template.value);
         if result.as_ref().is_some_and(|ty| !whole(ty)) {
             // FN-17 and GEN-2: known inputs can settle the body's
             // result, even if the enclosing call still needs that type.
@@ -1369,7 +1370,7 @@ impl<'a> Typer<'a> {
         index: usize,
         template: &FunctionType,
     ) -> (ExprKind, Type) {
-        let at = Location::new(self.file, name.span());
+        let at = Location::new(self.env.file, name.span());
         if !self.modes.graph && !template.value {
             self.diagnostics.emit(error(
                 Category::FunctionKind,
@@ -1384,7 +1385,12 @@ impl<'a> Typer<'a> {
             return call;
         }
         if spread_operands(list).next().is_some()
-            && let Some((_, target)) = self.pack_functions.iter().find(|(slot, _)| *slot == index)
+            && let Some((_, target)) = self
+                .env
+                .inputs
+                .pack_functions
+                .iter()
+                .find(|(slot, _)| *slot == index)
         {
             return self.call_forwarded_parameter(name, list, target.clone(), template);
         }
@@ -1453,7 +1459,7 @@ impl<'a> Typer<'a> {
             {
                 self.diagnostics.emit(unknown(
                     given.text(),
-                    Location::new(self.file, given.span()),
+                    Location::new(self.env.file, given.span()),
                 ));
             }
         }
@@ -1472,7 +1478,7 @@ impl<'a> Typer<'a> {
             self.diagnostics.emit(unknown(&key, at));
             return (ExprKind::Unread, Type::Unknown);
         }
-        let program = self.program;
+        let program = self.env.program;
         let (signature, value) = if let Some((module, declaration)) = target.declaration() {
             let owner = &program.modules[module];
             let Detail::Callable(declared) = &owner.details[declaration] else {
@@ -1795,7 +1801,11 @@ impl ReferenceShape {
         for (input, actual) in arguments.clone() {
             infer(input, actual, &signature.generics, &mut found);
         }
-        let packs = tuple_pack_bindings(&signature.generics, &mut found, &typer.signature.generics);
+        let packs = tuple_pack_bindings(
+            &signature.generics,
+            &mut found,
+            &typer.env.signature.generics,
+        );
         let packs = PackTypes::new(&signature.generics, &packs);
         let map: Vec<_> = signature
             .generics
@@ -1992,7 +2002,7 @@ fn reflected_arguments<'a>(
                 || Ok(ReflectedResultEvidence::default()),
                 |evidence| {
                     evidence.trial_result(
-                        typer.program,
+                        typer.env.program,
                         trial.iter().flatten().copied(),
                         include_requirements,
                     )
@@ -2140,7 +2150,7 @@ fn reflected_arguments<'a>(
         || Ok(ReflectedResultEvidence::default()),
         |evidence| {
             evidence.trial_result(
-                typer.program,
+                typer.env.program,
                 readings.iter().copied(),
                 include_requirements,
             )

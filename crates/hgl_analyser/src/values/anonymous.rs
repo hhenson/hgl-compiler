@@ -26,41 +26,23 @@ mod flow;
 /// Ordinary fixed values known by an immediate call, by their lexical local.
 pub(super) type ImmediateBindings = Vec<(LocalId, Rc<Expr>)>;
 
-/// What belongs to the anonymous function currently being checked.
-#[derive(Clone)]
+/// The fixed signature and lexical boundary of an anonymous body.
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Anonymous {
     /// The result the body must give, if any.
     pub(super) result: Option<Type>,
     /// FN-17: infer whether a complete, unwritten result exists.
     pub(super) infer_result: bool,
-    /// Known ordinary values of a direct call's inputs and immutable locals.
-    pub(super) immediate_values: Option<ImmediateBindings>,
     /// The first of its own locals. Earlier locals would be captures.
     pub(super) first_local: LocalId,
+}
+
+/// The values and calls learned while reading an anonymous body.
+pub(super) struct AnonymousFlow {
+    /// Known ordinary values of a direct call's inputs and immutable locals.
+    pub(super) immediate_values: Option<ImmediateBindings>,
     /// Direct calls whose category can be revisited along a reached path.
     pub(super) immediate_calls: Vec<(Location, Rc<flow::ImmediateCall>)>,
-}
-
-impl std::fmt::Debug for Anonymous {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Anonymous")
-            .field("result", &self.result)
-            .field("infer_result", &self.infer_result)
-            .field("immediate_values", &self.immediate_values)
-            .field("first_local", &self.first_local)
-            .finish_non_exhaustive()
-    }
-}
-
-impl PartialEq for Anonymous {
-    fn eq(&self, other: &Self) -> bool {
-        // Recorded bodies are output of a read, rather than its scope.
-        self.result == other.result
-            && self.infer_result == other.infer_result
-            && self.immediate_values == other.immediate_values
-            && self.first_local == other.first_local
-    }
 }
 
 pub(super) struct AnonymousDefinition {
@@ -80,14 +62,15 @@ impl Typer<'_> {
             return;
         }
         let known = match self
-            .anonymous
+            .anonymous_flow
             .as_mut()
             .and_then(|scope| scope.immediate_values.as_mut())
         {
             Some(known) => Some(known),
             None => {
                 self.graph_immediate_values.get_or_init(|| {
-                    self.declaration
+                    self.env
+                        .declaration
                         .syntax
                         .descendants()
                         .any(|node| {
@@ -105,7 +88,7 @@ impl Typer<'_> {
         };
         if let Some(known) = known
             && let Some(value) =
-                ImmediateValues::new(self.program, &self.instance, known).read(value)
+                ImmediateValues::new(self.env.program, self.env.instance(), known).read(value)
         {
             known.push((local, Rc::new(value)));
         }
@@ -113,7 +96,8 @@ impl Typer<'_> {
 
     /// A name from an enclosing scope is captured (FN-14).
     pub(super) fn is_capture(&self, local: LocalId) -> bool {
-        self.anonymous
+        self.env
+            .anonymous
             .as_ref()
             .is_some_and(|scope| local < scope.first_local)
     }
@@ -142,13 +126,14 @@ impl Typer<'_> {
         let resolved = self.written_type_at(written.span().start);
         let ty = resolved.as_deref().unwrap_or(&Type::Unknown);
         let ty = self.project_pack_pass_type(ty, self.at(&written));
-        if self.instance.is_empty() {
+        if self.env.instance().is_empty() {
             return Some(ty);
         }
         // GEN-7: a callback tested in a concrete instance reads its
         // written annotations with the enclosing instance's types.
         let map: Vec<_> = self
-            .instance
+            .env
+            .instance()
             .iter()
             .map(|(at, argument)| (*at, argument))
             .collect();
@@ -210,7 +195,7 @@ impl Typer<'_> {
             .filter(|_| self.modes.graph && !self.modes.type_query)
             .map(|(_, arguments)| {
                 let mut known = self
-                    .anonymous
+                    .anonymous_flow
                     .as_ref()
                     .and_then(|outer| outer.immediate_values.as_ref())
                     .or_else(|| self.graph_immediate_values.get().and_then(Option::as_ref))
@@ -219,7 +204,7 @@ impl Typer<'_> {
                 for argument in arguments {
                     if let Some(parameter) = argument.parameter
                         && let Some(value) =
-                            ImmediateValues::new(self.program, &self.instance, &known)
+                            ImmediateValues::new(self.env.program, self.env.instance(), &known)
                                 .read(&argument.value)
                     {
                         known.push((first_local + parameter, Rc::new(value)));
@@ -227,114 +212,123 @@ impl Typer<'_> {
                 }
                 known
             });
-        let outer = self.anonymous.replace(Anonymous {
-            result: result.cloned(),
-            infer_result,
+        let env = super::Env {
+            anonymous: Some(Anonymous {
+                result: result.cloned(),
+                infer_result,
+                first_local,
+            }),
+            ..(*self.env).clone()
+        };
+        let outer_flow = self.anonymous_flow.replace(AnonymousFlow {
             immediate_values,
-            first_local,
             immediate_calls: Vec::new(),
         });
+        let outer_knows_values = outer_flow
+            .as_ref()
+            .is_some_and(|scope| scope.immediate_values.is_some());
         let temporal = self.temporal.take();
         let dynamic = self.dynamic.take();
-        self.must_return = false;
-        self.returned = false;
-        self.unsure = false;
-        let count = parameters.len();
-        for (name, ty) in parameters {
-            let at = Location::new(self.file, name.span());
-            let local = self.declare(
-                name.text(),
-                at,
-                LocalKind::Parameter,
-                ty.unwrap_or(Type::Unknown),
-                true,
+        let (output, needs_pack_inputs, live_result, nested_call) = self.with_env(env, |typer| {
+            typer.must_return = false;
+            typer.returned = false;
+            typer.unsure = false;
+            let count = parameters.len();
+            for (name, ty) in parameters {
+                let at = Location::new(typer.env.file, name.span());
+                let local = typer.declare(
+                    name.text(),
+                    at,
+                    LocalKind::Parameter,
+                    ty.unwrap_or(Type::Unknown),
+                    true,
+                );
+                if specialization == Some(true) {
+                    typer.locals[local].category = ValueCategory::Connection;
+                }
+            }
+            let mut statements = typer.check_body(
+                function,
+                result,
+                typer.at(function),
+                "this anonymous function",
             );
-            if specialization == Some(true) {
-                self.locals[local].category = ValueCategory::Connection;
+            let live_result = typer.modes.graph
+                && !typer.modes.type_query
+                && typer
+                    .anonymous_flow
+                    .as_ref()
+                    .zip(statements.as_deref())
+                    .is_some_and(|(scope, body)| {
+                        scope.immediate_values.as_deref().is_some_and(|known| {
+                            flow::result_is_live(typer, body, known, &scope.immediate_calls)
+                        })
+                    });
+            typer.check_keyed_captures(keyed, mark.capture_key_reads);
+            if record_keys {
+                typer.capture_key_reads = None;
             }
-        }
-        let mut statements = self.check_body(
-            function,
-            result,
-            self.at(function),
-            "this anonymous function",
-        );
-        let live_result = self.modes.graph
-            && !self.modes.type_query
-            && self
-                .anonymous
-                .as_ref()
-                .zip(statements.as_deref())
-                .is_some_and(|(scope, body)| {
-                    scope.immediate_values.as_deref().is_some_and(|known| {
-                        flow::result_is_live(self, body, known, &scope.immediate_calls)
-                    })
-                });
-        self.check_keyed_captures(keyed, mark.capture_key_reads);
-        if record_keys {
-            self.capture_key_reads = None;
-        }
-        let needs_pack_inputs = specialization.is_none()
-            && statements
-                .as_deref()
-                .is_some_and(super::forwarded_packs::statements_need_pack_inputs);
-        // UNIT-8: the typed call keeps no callee, so keep the body for
-        // the cycle check. A dependency in an arm that never runs counts.
-        if let Some((at, _)) = direct_call
-            && let Some(sink) = self.direct_anonymous
-            && let Some(statements) = &statements
-        {
-            let known = DirectAnonymous {
-                at,
-                statements: statements.clone(),
-            };
-            let mut kept = sink.borrow_mut();
-            if !kept.contains(&known) {
-                kept.push(known);
-            }
-        }
-        let nested_call = direct_call
-            .filter(|_| {
-                !needs_pack_inputs
-                    && self.modes.graph
-                    && !self.modes.type_query
-                    && outer
-                        .as_ref()
-                        .is_some_and(|scope| scope.immediate_values.is_some())
-            })
-            .and_then(|(at, _)| {
-                let body = flow::ImmediateCall {
-                    first_local,
-                    locals: self.locals.clone(),
-                    statements: statements.take()?,
-                    calls: std::mem::take(&mut self.anonymous.as_mut()?.immediate_calls),
+            let needs_pack_inputs = specialization.is_none()
+                && statements
+                    .as_deref()
+                    .is_some_and(super::forwarded_packs::statements_need_pack_inputs);
+            // UNIT-8: the typed call keeps no callee, so keep the body for
+            // the cycle check. A dependency in an arm that never runs counts.
+            if let Some((at, _)) = direct_call
+                && let Some(sink) = typer.direct_anonymous
+                && let Some(statements) = &statements
+            {
+                let known = DirectAnonymous {
+                    at,
+                    statements: statements.clone(),
                 };
-                Some((at, Rc::new(body)))
-            });
-        let output = specialization.and(statements).map(|statements| {
-            // GEN-7: a deferred selection survives closing over its
-            // lexical scope. Diagnostics still use the local IDs from
-            // the first reading, before close renumbers them.
-            let mut selections = self.selecting.borrow_mut();
-            let unresolved = selections[mark.selecting..]
-                .iter_mut()
-                .filter(|call| call.scope.is_none());
-            let mut scope = None;
-            for call in unresolved {
-                call.scope = Some(std::sync::Arc::clone(
-                    scope.get_or_insert_with(|| self.locals.clone().into()),
-                ));
+                let mut kept = sink.borrow_mut();
+                if !kept.contains(&known) {
+                    kept.push(known);
+                }
             }
-            mark.selecting = selections.len();
-            let body = Body {
-                locals: self.locals.clone(),
-                statements,
-            };
-            close(body, first_local, count, specialization == Some(false))
+            let nested_call = direct_call
+                .filter(|_| {
+                    !needs_pack_inputs
+                        && typer.modes.graph
+                        && !typer.modes.type_query
+                        && outer_knows_values
+                })
+                .and_then(|(at, _)| {
+                    let body = flow::ImmediateCall {
+                        first_local,
+                        locals: typer.locals.clone(),
+                        statements: statements.take()?,
+                        calls: std::mem::take(&mut typer.anonymous_flow.as_mut()?.immediate_calls),
+                    };
+                    Some((at, Rc::new(body)))
+                });
+            let output = specialization.and(statements).map(|statements| {
+                // GEN-7: a deferred selection survives closing over its
+                // lexical scope. Diagnostics still use the local IDs from
+                // the first reading, before close renumbers them.
+                let mut selections = typer.selecting.borrow_mut();
+                let unresolved = selections[mark.selecting..]
+                    .iter_mut()
+                    .filter(|call| call.scope.is_none());
+                let mut scope = None;
+                for call in unresolved {
+                    call.scope = Some(std::sync::Arc::clone(
+                        scope.get_or_insert_with(|| typer.locals.clone().into()),
+                    ));
+                }
+                mark.selecting = selections.len();
+                let body = Body {
+                    locals: typer.locals.clone(),
+                    statements,
+                };
+                close(body, first_local, count, specialization == Some(false))
+            });
+            typer.restore_read(&mark, false);
+            (output, needs_pack_inputs, live_result, nested_call)
         });
-        self.restore_read(&mark, false);
-        self.anonymous = outer;
-        if let Some((call, scope)) = nested_call.zip(self.anonymous.as_mut()) {
+        self.anonymous_flow = outer_flow;
+        if let Some((call, scope)) = nested_call.zip(self.anonymous_flow.as_mut()) {
             scope.immediate_calls.push(call);
         }
         self.temporal = temporal;

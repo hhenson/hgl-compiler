@@ -234,16 +234,16 @@ impl<'a> Typer<'a> {
     pub(super) fn raise_here(&self) -> Raise {
         // ERR-5: failure propagation targets the function doing the
         // read, including one written inside a hook or a source.
-        if let Some(scope) = &self.anonymous {
+        if let Some(scope) = &self.env.anonymous {
             return match &scope.result {
                 Some(Type::Result { .. }) => Raise::Return,
                 _ => Raise::Execution,
             };
         }
-        if self.modes.testing() {
+        if self.env.testing() {
             return Raise::Test;
         }
-        if self.modes.applying() || self.modes.value_code && !self.modes.graph {
+        if self.env.applying() || self.modes.value_code && !self.modes.graph {
             return Raise::Application;
         }
         if self.modes.graph {
@@ -262,8 +262,8 @@ impl<'a> Typer<'a> {
         if self.modes.generating {
             return Raise::Source;
         }
-        let value_function = self.declaration.kind.role() == Some(Role::Value);
-        match &self.signature.result {
+        let value_function = self.env.declaration.kind.role() == Some(Role::Value);
+        match &self.env.signature.result {
             Some(Type::Result { .. }) if value_function => Raise::Return,
             _ => Raise::Execution,
         }
@@ -286,7 +286,7 @@ impl<'a> Typer<'a> {
         let Type::Result { error: failure, .. } = &result.ty else {
             return;
         };
-        let anonymous = context.map_or(self.anonymous.is_some(), |context| context.anonymous);
+        let anonymous = context.map_or(self.env.anonymous.is_some(), |context| context.anonymous);
         let (allowed, place) = match (raise, self.result_in(context)) {
             (_, Some(result)) if anonymous && open(result) => return,
             (Raise::Return, Some(result @ Type::Result { error: own, .. })) => {
@@ -296,7 +296,7 @@ impl<'a> Typer<'a> {
                 let who = if anonymous {
                     "the anonymous function".to_string()
                 } else {
-                    format!("`{}`", self.declaration.name)
+                    format!("`{}`", self.env.declaration.name)
                 };
                 (
                     (**own).clone(),

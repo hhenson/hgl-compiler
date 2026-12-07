@@ -727,6 +727,11 @@ It is the module `values` (`crates/hgl_analyser/src/values.rs`): its
 `fit`, `results`, `evals`, `node`, `endpoints`, `children`,
 `capabilities` and `sizes`.
 
+`Env` supplies the lexical tables, body kind and instance inputs by shared
+reference. An anonymous body or membership trial uses its own environment.
+The reader keeps the mutable state of the read, including the values and
+calls learned inside a direct anonymous call.
+
 The pass is built form by form. So far it reads:
 
 | Form | Rule | What is done |

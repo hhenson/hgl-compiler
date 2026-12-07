@@ -439,7 +439,7 @@ impl Typer<'_> {
         (slots, map, defaulted): (&[Slot<'_>], &[(Location, &GenericArgument)], &[usize]),
         (assigned, values): (&mut [Assigned], &mut [Option<Expr>]),
     ) -> Vec<TypePackArgument> {
-        let program = self.program;
+        let program = self.env.program;
         let (module, _, signature) = callable;
         let declared = &program.modules[module];
         // The computed entries can still fill this callback's inputs.
@@ -573,7 +573,7 @@ impl Typer<'_> {
                             .map(|(offset, _)| {
                                 let entry = &assigned[*offset];
                                 let at = Location::new(
-                                    self.file,
+                                    self.env.file,
                                     entry
                                         .name
                                         .as_ref()
@@ -622,7 +622,7 @@ impl Typer<'_> {
         arguments: &[GenericArgument],
         packs: &[TypePackArgument],
     ) {
-        let unit = &self.program.modules[module];
+        let unit = &self.env.program.modules[module];
         let Detail::Callable(signature) = &unit.details[declaration] else {
             return;
         };
@@ -699,9 +699,9 @@ impl Typer<'_> {
         supplied: &[(Location, Option<&str>)],
         fault: &Fault,
     ) {
-        let call = Location::new(self.file, name.span());
+        let call = Location::new(self.env.file, name.span());
         let closing = Location::new(
-            self.file,
+            self.env.file,
             hgl_source::Span::new(list.span().end - 1, list.span().end),
         );
         let at = |index: usize| supplied[index].0;

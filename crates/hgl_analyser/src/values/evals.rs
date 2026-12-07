@@ -9,7 +9,6 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::expressions::written_null;
 use super::fit::{open, whole};
-use super::modes::BodyKind;
 use super::{BOOL, Called, Typer};
 use crate::declared::names_parameter;
 use crate::hir::{
@@ -56,16 +55,11 @@ impl<'a> Typer<'a> {
     /// takes is read as composition is (`Typer::eval`). TST-17: an
     /// integration test "may inject `run_config`, before its other
     /// statements ... Its value code may read `run_config` then".
-    pub(super) fn test(mut self, integration: bool) -> Option<Body> {
-        child(&self.declaration.syntax, SyntaxKind::Block)?;
+    pub(super) fn test(mut self) -> Option<Body> {
+        child(&self.env.declaration.syntax, SyntaxKind::Block)?;
         self.modes.graph = false;
-        self.modes.body = if integration {
-            BodyKind::IntegrationTest
-        } else {
-            BodyKind::Test
-        };
         self.modes.value_code = true;
-        let statements = self.read_statements(test_statements(&self.declaration.syntax));
+        let statements = self.read_statements(test_statements(&self.env.declaration.syntax));
         Some(Body {
             locals: self.locals,
             statements,
@@ -87,7 +81,6 @@ impl<'a> Typer<'a> {
     /// is where a node uses a capability before its graph runs: with
     /// no parameter and no input, each is value code.
     pub(super) fn store(mut self, written: &[StoreStatement]) -> Option<Body> {
-        self.modes.body = BodyKind::ApplicationStore;
         // UNIT-14: "Those statements ... are value code", whose operators
         // select among all candidates (GEN-5).
         self.modes.value_code = true;
@@ -118,7 +111,7 @@ impl<'a> Typer<'a> {
                         self.diagnostics.emit(error(
                             Category::Phase,
                             codes::APPLICATION_STATEMENT,
-                            Location::new(self.file, name.span()),
+                            Location::new(self.env.file, name.span()),
                             format!(
                                 "an application injects `run_config` and `global_state`, and \
                                  not `{}`",
@@ -224,8 +217,8 @@ impl<'a> Typer<'a> {
         let Some((module, declaration)) = callee.declaration() else {
             return false;
         };
-        let put = Some(module) == self.program.core()
-            && self.program.modules[module].declarations[declaration].name == "put";
+        let put = Some(module) == self.env.program.core()
+            && self.env.program.modules[module].declarations[declaration].name == "put";
         // The store is `put`'s first parameter, wherever its argument
         // is written: `put(key: "limit", store: global_state, value: 3)`.
         let on_store = arguments
@@ -417,10 +410,10 @@ impl<'a> Typer<'a> {
     pub(super) fn eval(&mut self, node: &SyntaxNode) -> (ExprKind, Type) {
         let at = self.at(node);
         let real_time = node.kind() == SyntaxKind::RunExpr;
-        if real_time && !self.modes.integration() {
+        if real_time && !self.env.integration() {
             // "the word": the first token of the form.
             let word = match node.first_token() {
-                Some(word) => Location::new(self.file, word.span()),
+                Some(word) => Location::new(self.env.file, word.span()),
                 None => at,
             };
             self.diagnostics.emit(
@@ -477,7 +470,7 @@ impl<'a> Typer<'a> {
         // target of an `eval`": an eval lifts a value function (TST-8),
         // and that one is not lifted.
         if let Some(Detail::Callable(signature)) =
-            self.program.modules[module].details.get(declaration)
+            self.env.program.modules[module].details.get(declaration)
             && signature.parameters.iter().any(|parameter| parameter.var)
         {
             self.diagnostics.emit(error(
@@ -543,7 +536,7 @@ impl<'a> Typer<'a> {
             _ => &[],
         };
         let has_result = matches!(
-            self.program.modules[module].details.get(declaration),
+            self.env.program.modules[module].details.get(declaration),
             Some(Detail::Callable(signature)) if signature.result_at_call(generics).is_some()
         );
         let call = Expr {
@@ -615,7 +608,7 @@ impl<'a> Typer<'a> {
     /// `run_config` ... a field the statement does not name is the
     /// injected configuration's." `None` anywhere else.
     fn injected_run_config(&self) -> Option<LocalId> {
-        if !self.modes.integration() {
+        if !self.env.integration() {
             return None;
         }
         self.locals
@@ -633,6 +626,7 @@ impl<'a> Typer<'a> {
         let generic = match target.kind() {
             SyntaxKind::TypedConstructor => true,
             SyntaxKind::UndecidedConstructor => self
+                .env
                 .module
                 .decisions
                 .iter()
@@ -663,7 +657,7 @@ impl<'a> Typer<'a> {
                 Some(Called {
                     name,
                     arguments,
-                    generics: self.calls.get(&(self.file, start)).copied(),
+                    generics: self.env.calls.get(&(self.env.file, start)).copied(),
                 })
             }
             _ => None,
@@ -676,7 +670,7 @@ impl<'a> Typer<'a> {
     fn evaluated(&self, name: &SyntaxToken) -> Option<(usize, usize)> {
         let (module, declarations) = self.declarations(name)?;
         let kind_of =
-            |declaration: usize| self.program.modules[module].declarations[declaration].kind;
+            |declaration: usize| self.env.program.modules[module].declarations[declaration].kind;
         let of_role = |role: Role| {
             declarations.iter().copied().find(|&declaration| {
                 matches!(
@@ -696,8 +690,9 @@ impl<'a> Typer<'a> {
     fn unbound(&self, called: Option<&Called<'a>>) -> bool {
         called.is_some_and(|called| {
             !self
+                .env
                 .bindings
-                .contains_key(&(self.file, called.name.span().start))
+                .contains_key(&(self.env.file, called.name.span().start))
         })
     }
 
@@ -738,12 +733,12 @@ impl<'a> Typer<'a> {
                 true,
             );
         }
-        let form = self.declaration.syntax.children().next()?;
+        let form = self.env.declaration.syntax.children().next()?;
         let at = self.at(&form);
         let real_time = form.kind() == SyntaxKind::RunExpr;
         if let Some(braces) = child(&form, SyntaxKind::OperatorConfig) {
             let brace = match braces.first_token() {
-                Some(brace) => Location::new(self.file, brace.span()),
+                Some(brace) => Location::new(self.env.file, brace.span()),
                 None => self.at(&braces),
             };
             self.diagnostics.emit(
@@ -771,7 +766,7 @@ impl<'a> Typer<'a> {
         // "An entry is a temporal function with no temporal
         // parameters." A signature not read is not judged.
         let entry = function.filter(|&(module, declaration)| {
-            let module = &self.program.modules[module];
+            let module = &self.env.program.modules[module];
             let temporal = module.declarations[declaration].kind.role() == Some(Role::Temporal);
             let inputs = match module.details.get(declaration) {
                 Some(Detail::Callable(signature)) => signature

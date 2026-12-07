@@ -154,11 +154,16 @@ impl Typer<'_> {
     fn open_callback_captures(&self) -> Vec<OpenCapture> {
         let mut classes = HashMap::new();
         let mut open = Vec::new();
-        for (slot, parameter) in self.signature.parameters.iter().enumerate() {
+        for (slot, parameter) in self.env.signature.parameters.iter().enumerate() {
             if !matches!(&parameter.ty, Type::Function(f) if f.value) {
                 continue;
             }
-            let target = self.pack_functions.iter().find(|(id, _)| *id == slot);
+            let target = self
+                .env
+                .inputs
+                .pack_functions
+                .iter()
+                .find(|(id, _)| *id == slot);
             let mut used = Vec::new();
             match target {
                 None => used.push(slot),
@@ -204,7 +209,7 @@ impl Typer<'_> {
         if open.is_empty() {
             return false;
         }
-        self.callback_captures = vec![ValueCategory::Value; self.signature.parameters.len()];
+        self.callback_captures = vec![ValueCategory::Value; self.env.signature.parameters.len()];
         for callback in open {
             self.callback_captures[callback.slot] = ValueCategory::Unsettled;
         }
@@ -217,7 +222,7 @@ impl Typer<'_> {
         assigned: &[Option<ValueCategory>],
         callbacks: &[OpenCapture],
     ) -> Diagnostics {
-        let mut captures = vec![ValueCategory::Value; self.signature.parameters.len()];
+        let mut captures = vec![ValueCategory::Value; self.env.signature.parameters.len()];
         for callback in callbacks {
             captures[callback.slot] = callback
                 .classes
@@ -243,31 +248,27 @@ impl Typer<'_> {
     ) -> (Option<crate::hir::Body>, Diagnostics) {
         let selecting = RefCell::new(Vec::new());
         let mut reports = Diagnostics::new();
-        let mut trial = Typer::with_test_candidates(
-            self.program,
-            self.module,
-            self.declaration,
-            self.signature,
-            Tables {
-                selecting: &selecting,
-                ..found
-            },
-            &mut reports,
-            self.test_candidates,
-        );
-        // Keep the actual inputs of a partially bound instance, changing
-        // only captures whose caller still supplied another open formal.
-        trial.absent_type_uses = self.absent_type_uses;
-        trial.guarded_pack_faults = self.guarded_pack_faults;
-        trial.instance.clone_from(&self.instance);
-        trial.const_inputs.clone_from(&self.const_inputs);
-        trial.pack_inputs = self.pack_inputs;
-        trial.pack_functions.clone_from(&self.pack_functions);
-        trial.callback_captures = captures;
         let unsettled = HashSet::new();
+        // Keep the actual inputs, changing only the information about
+        // callbacks whose caller still supplied an open formal.
+        let env = super::Env {
+            inputs: super::InstanceInputs {
+                unsettled_results: independent.then_some(&unsettled),
+                ..self.env.inputs.clone()
+            },
+            ..super::Env::new(
+                self.env.program,
+                self.env.module,
+                self.env.declaration,
+                self.env.signature,
+                found,
+            )
+            .with_test_candidates(self.env.test_candidates)
+        };
+        let mut trial = Typer::read(env, &selecting, &mut reports);
+        trial.callback_captures = captures;
         if independent {
             trial.selected_pack_branches = self.selected_pack_branches;
-            trial.unsettled_results = Some(&unsettled);
         }
         let (body, _) = trial.graph();
         (body, reports)
@@ -276,8 +277,8 @@ impl Typer<'_> {
     /// Select the owning statement, including the surrounding control flow
     /// when a branch or iteration can depend on the same callback.
     fn report_scope(&self, at: Location) -> SyntaxNode {
-        let root = &self.declaration.syntax;
-        if self.file == at.file {
+        let root = &self.env.declaration.syntax;
+        if self.env.file == at.file {
             for node in root.descendants() {
                 if matches!(
                     node.kind(),
@@ -316,7 +317,7 @@ impl Typer<'_> {
                 .filter_map(|part| part.into_token())
             {
                 let Some(Binding::Local { at, kind }) =
-                    self.bindings.get(&(self.file, token.span().start))
+                    self.env.bindings.get(&(self.env.file, token.span().start))
                 else {
                     continue;
                 };
@@ -329,7 +330,7 @@ impl Typer<'_> {
                 } else if matches!(kind, LocalKind::Let | LocalKind::Var | LocalKind::Iteration) {
                     pending.push(self.report_scope(*at));
                     if *kind == LocalKind::Var && variables.insert(*at) {
-                        for usage in &self.module.uses {
+                        for usage in &self.env.module.uses {
                             if matches!(usage.binding, Binding::Local { at: target, .. } if target == *at)
                             {
                                 pending.push(self.report_scope(usage.at));

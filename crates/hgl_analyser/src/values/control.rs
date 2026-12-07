@@ -829,7 +829,7 @@ impl<'a> Typer<'a> {
             None => {
                 let keyword = tokens(node)
                     .next()
-                    .map_or(at, |keyword| Location::new(self.file, keyword.span()));
+                    .map_or(at, |keyword| Location::new(self.env.file, keyword.span()));
                 self.diagnostics.emit(error(
                     Category::Phase,
                     codes::WHILE_CONDITION,
@@ -910,7 +910,7 @@ impl<'a> Typer<'a> {
                 ..
             } = &sequence.ty
             && let Some(Detail::Struct(layout)) =
-                self.program.modules[*module].details.get(*declaration)
+                self.env.program.modules[*module].details.get(*declaration)
         {
             return self.field_loop(node, sequence, &names, &layout.members);
         }
@@ -923,15 +923,18 @@ impl<'a> Typer<'a> {
                 sequence.ty,
                 Type::Parameter { .. } | Type::PackMember { .. }
             )
-            && super::requirements::category_holds(self.program, &sequence.ty, SyntaxKind::KwStruct)
-                == Some(true)
+            && super::requirements::category_holds(
+                self.env.program,
+                &sequence.ty,
+                SyntaxKind::KwStruct,
+            ) == Some(true)
         {
             if let Some(deferred) = self.generic_field_loop {
                 deferred.set(true);
             }
             let mut types = vec![Type::Scalar(Scalar::Str)];
             if let Some(value) = names.get(1) {
-                let at = Location::new(self.file, value.span());
+                let at = Location::new(self.env.file, value.span());
                 types.push(Type::Parameter {
                     name: value.text().to_string(),
                     at,
@@ -955,7 +958,7 @@ impl<'a> Typer<'a> {
             .iter()
             .zip(types)
             .map(|(name, ty)| {
-                let at = Location::new(self.file, name.span());
+                let at = Location::new(self.env.file, name.span());
                 self.declare(name.text(), at, LocalKind::Iteration, ty, true)
             })
             .collect();
@@ -1045,7 +1048,7 @@ impl<'a> Typer<'a> {
                 category: ValueCategory::Unsettled,
             });
         };
-        let name_at = Location::new(self.file, name.span());
+        let name_at = Location::new(self.env.file, name.span());
         let mut passes = Vec::new();
         for key in pack.keys.iter().cloned() {
             let Some(argument) = super::forwarded_packs::pack_key_argument(&key) else {
@@ -1098,7 +1101,7 @@ impl<'a> Typer<'a> {
             value: Some(sequence),
         }];
         let name = &names[0];
-        let name_at = Location::new(self.file, name.span());
+        let name_at = Location::new(self.env.file, name.span());
         let type_queries = self.type_query_locations.len();
         // A written type inside the loop may differ in every pass.
         // Each HIR binding keeps its own type. The module's written
@@ -1123,7 +1126,7 @@ impl<'a> Typer<'a> {
                 }),
             }];
             if let Some(value) = names.get(1) {
-                let value_at = Location::new(self.file, value.span());
+                let value_at = Location::new(self.env.file, value.span());
                 let (kind, ty) = self.member_value(base.clone(), &field.name, value_at, false);
                 let local = self.declare(
                     value.text(),
@@ -1256,7 +1259,7 @@ impl<'a> Typer<'a> {
         let (item_category, _) = bound_by_loop(over, &sequence.ty, 1);
         let binding = self.declare(
             name.text(),
-            Location::new(self.file, name.span()),
+            Location::new(self.env.file, name.span()),
             LocalKind::Iteration,
             binding_ty,
             true,
@@ -1430,7 +1433,7 @@ impl<'a> Typer<'a> {
         else {
             return None;
         };
-        match self.program.modules[*module].details.get(*declaration) {
+        match self.env.program.modules[*module].details.get(*declaration) {
             Some(Detail::Enum(read)) => Some(read.members.len()),
             _ => None,
         }
@@ -1558,7 +1561,7 @@ impl<'a> Typer<'a> {
                     let case_type = if of == Type::Unknown { &label.ty } else { &of };
                     let value = constant
                         .as_ref()
-                        .and_then(|constant| self::label(self.program, constant, case_type));
+                        .and_then(|constant| self::label(self.env.program, constant, case_type));
                     if let Some(constant) = constant {
                         match seen
                             .iter()

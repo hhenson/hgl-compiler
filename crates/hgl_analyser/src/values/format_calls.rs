@@ -84,7 +84,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                     text: None,
                     ..
                 } = &value.kind
-                    && let Some(renderer) = formatting::renderer(typer.program, callee)
+                    && let Some(renderer) = formatting::renderer(typer.env.program, callee)
                     && let Some(pattern) =
                         formatting::argument(renderer.signature, arguments, "fmt_str")
                     && ready.contains(&pattern.value.at)
@@ -209,7 +209,7 @@ impl Typer<'_> {
             return;
         };
         *planned = None;
-        let Some(renderer) = formatting::renderer(self.program, callee) else {
+        let Some(renderer) = formatting::renderer(self.env.program, callee) else {
             return;
         };
         let Some(pattern) = formatting::argument(renderer.signature, arguments, "fmt_str") else {
@@ -218,26 +218,31 @@ impl Typer<'_> {
         if pattern.value.ty == Type::Unknown || matches!(pattern.value.kind, ExprKind::Unread) {
             return;
         }
-        let text =
-            match formatting::structural_pattern_in(self.program, &pattern.value, &self.instance) {
-                Err(PatternFault::Unread) => self
-                    .node_at(pattern.value.at)
-                    .ok_or(PatternFault::Unread)
-                    .and_then(|source| {
-                        self.fold_source_pattern(
-                            &source,
-                            PATTERN_DECLARATIONS,
-                            &mut PatternMemo::default(),
-                        )
-                    }),
-                known => known,
-            };
+        let text = match formatting::structural_pattern_in(
+            self.env.program,
+            &pattern.value,
+            self.env.instance(),
+        ) {
+            Err(PatternFault::Unread) => self
+                .node_at(pattern.value.at)
+                .ok_or(PatternFault::Unread)
+                .and_then(|source| {
+                    self.fold_source_pattern(
+                        &source,
+                        PATTERN_DECLARATIONS,
+                        &mut PatternMemo::default(),
+                    )
+                }),
+            known => known,
+        };
         // Preserve every established source fold and its limits before
         // extending an unread module pattern through typed helpers.
         let text = match text {
-            Err(PatternFault::Unread) => {
-                formatting::module_helper_pattern_in(self.program, &pattern.value, &self.instance)
-            }
+            Err(PatternFault::Unread) => formatting::module_helper_pattern_in(
+                self.env.program,
+                &pattern.value,
+                self.env.instance(),
+            ),
             known => known,
         };
         let text = match text {
@@ -249,7 +254,8 @@ impl Typer<'_> {
                     module_constant |= matches!(value.kind, ExprKind::Constant { .. });
                 });
                 if module_constant && self.is_fixed(&pattern.value, &[]) {
-                    self.program
+                    self.env
+                        .program
                         .unplanned_module_patterns
                         .borrow_mut()
                         .entry(pattern.value.at)
@@ -328,7 +334,7 @@ impl Typer<'_> {
             };
             let payload = match ty {
                 Type::Endpoint(payload) => Some(payload.as_ref()),
-                ordinary => formatting::marked_payload(self.program, ordinary),
+                ordinary => formatting::marked_payload(self.env.program, ordinary),
             };
             let effective = payload.unwrap_or(ty);
             let text_type = not_null(Some(effective)).unwrap_or(effective);
@@ -520,7 +526,7 @@ impl Typer<'_> {
         let [declaration] = declarations else {
             return Err(Unread);
         };
-        if self.program.modules[module].declarations[*declaration].kind != kind {
+        if self.env.program.modules[module].declarations[*declaration].kind != kind {
             return Err(Unread);
         }
         memo.declaration((module, *declaration), remaining, |memo, next| {
@@ -537,7 +543,7 @@ impl Typer<'_> {
     ) -> PatternText {
         use PatternFault::Unread;
 
-        let unit = &self.program.modules[module];
+        let unit = &self.env.program.modules[module];
         let owner = &unit.declarations[declaration];
         let text = Type::Scalar(Scalar::Str);
         let empty = Signature {
@@ -582,7 +588,7 @@ impl Typer<'_> {
         let selecting = RefCell::new(Vec::new());
         let mut diagnostics = Diagnostics::new();
         let typer = Typer::bare(
-            self.program,
+            self.env.program,
             unit,
             owner,
             signature,
@@ -603,7 +609,8 @@ impl Typer<'_> {
         let written = self.node_at(at).ok_or(Unconverted::NoCandidate)?;
         let callee = self.text_converter(written, ty)?;
         let (module, declaration) = callee.declaration().ok_or(Unconverted::NoCandidate)?;
-        let Detail::Callable(signature) = &self.program.modules[module].details[declaration] else {
+        let Detail::Callable(signature) = &self.env.program.modules[module].details[declaration]
+        else {
             return Err(Unconverted::NoCandidate);
         };
         let parameter = signature

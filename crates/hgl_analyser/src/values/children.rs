@@ -283,13 +283,15 @@ impl Typer<'_> {
         }
         match key {
             Some(key) => self
+                .env
+                .inputs
                 .pack_inputs
                 .as_ref()?
                 .values
                 .iter()
                 .find(|entry| entry.parameter == pack && entry.key == *key)
                 .map(|entry| &entry.ty),
-            None => Some(&self.signature.parameters.get(pack)?.ty),
+            None => Some(&self.env.signature.parameters.get(pack)?.ty),
         }
     }
 
@@ -307,7 +309,7 @@ impl Typer<'_> {
     /// The selected pack entry whose fitted type must supply the projection's
     /// shape (FN-19, GEN-7).
     pub(super) fn deferred_pack_selection(&self, value: &Expr) -> Option<PackEndpointSelection> {
-        if self.pack_inputs.is_some() || value.ty != Type::Unknown {
+        if self.env.inputs.pack_inputs.is_some() || value.ty != Type::Unknown {
             return None;
         }
         let mut root = value;
@@ -332,6 +334,7 @@ impl Typer<'_> {
                 Type::Endpoint(payload) if is_atomic_field(payload)
             ),
             ExprKind::Field { base, member } => self
+                .env
                 .program
                 .field_types(&base.ty)
                 .and_then(|fields| fields.get(*member).cloned())
@@ -364,6 +367,7 @@ impl Typer<'_> {
                 Type::Endpoint(payload) if window(payload)
             ),
             ExprKind::Field { base, member } => self
+                .env
                 .program
                 .field_types(&base.ty)
                 .and_then(|fields| fields.get(*member).cloned())
@@ -462,7 +466,7 @@ impl Typer<'_> {
         };
         let written = self.syntax_of(index)?;
         let value = self.read_constant(&written, Some(&key)).ok()?;
-        match super::label(self.program, &value, &key)? {
+        match super::label(self.env.program, &value, &key)? {
             LabelValue::Int(value) => Some(Step::Position(value)),
             key if matches!(of, Type::Dict { .. }) => Some(Step::Key(key)),
             _ => None,
@@ -492,7 +496,7 @@ impl Typer<'_> {
                     return false;
                 };
                 let Some(Detail::Struct(read)) =
-                    self.program.modules[*module].details.get(*declaration)
+                    self.env.program.modules[*module].details.get(*declaration)
                 else {
                     return false;
                 };
@@ -627,7 +631,7 @@ impl Typer<'_> {
         }
         // GEN-7: all_valid of an entry whose key needs the instance can
         // admit its immediate child. Recheck the actual key in the instance.
-        if self.pack_inputs.is_none()
+        if self.env.inputs.pack_inputs.is_none()
             && path.entry.is_some()
             && path.steps.len() == 1
             && self.present.contains(&Fact::DeferredPackGuard {
@@ -757,7 +761,7 @@ impl Typer<'_> {
                              element, a field or an entry of a list, a tuple, a struct or a \
                              dictionary",
                             operation.name(),
-                            self.declaration.name
+                            self.env.declaration.name
                         ),
                         "TIME-9",
                     )

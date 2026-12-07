@@ -134,7 +134,7 @@ impl<'a> Typer<'a> {
         at: Location,
         of: &Type,
     ) -> (ExprKind, Type) {
-        let Some(properties) = self.program.delta_properties(of) else {
+        let Some(properties) = self.env.program.delta_properties(of) else {
             return (ExprKind::Unread, Type::Unknown);
         };
         let member = properties.iter().position(|(property, _)| property == name);
@@ -182,7 +182,7 @@ impl<'a> Typer<'a> {
         // The delta is recorded where the constructor starts.
         let written = self.written_type_at(node.span().start);
         let properties = match written.as_deref() {
-            Some(Type::Delta(of)) => self.program.delta_properties(of),
+            Some(Type::Delta(of)) => self.env.program.delta_properties(of),
             _ => None,
         };
         if let Some(ty) = written.as_deref()
@@ -202,7 +202,7 @@ impl<'a> Typer<'a> {
         // cannot be used, so no argument is fitted against them: a type
         // mismatch there would cascade from that rejection (ERR-9).
         let forbidden = matches!(&ty, Type::Delta(of)
-            if self.program.holds_type_value(of) == Ok(true));
+            if self.env.program.holds_type_value(of) == Ok(true));
         let mut given = vec![false; properties.len()];
         let mut arguments = Vec::new();
         // Each property given, with its value as written and its type,
@@ -222,7 +222,7 @@ impl<'a> Typer<'a> {
                         error(
                             Category::Name,
                             codes::DELTA_ARGUMENT_NAME,
-                            Location::new(self.file, name.span()),
+                            Location::new(self.env.file, name.span()),
                             format!("`{ty}` has no property `{}`", name.text()),
                             "TYPE-16",
                         )
@@ -242,7 +242,7 @@ impl<'a> Typer<'a> {
                 self.diagnostics.emit(error(
                     Category::Name,
                     codes::DELTA_DUPLICATE_ARGUMENT,
-                    Location::new(self.file, name.span()),
+                    Location::new(self.env.file, name.span()),
                     format!("`{}` is given twice", name.text()),
                     "TYPE-16",
                 ));
@@ -280,13 +280,13 @@ impl<'a> Typer<'a> {
             .filter_map(|(name, _)| name)
             .collect();
         let places = if names.is_empty() {
-            vec![(Location::new(self.file, node.span()), None)]
+            vec![(Location::new(self.env.file, node.span()), None)]
         } else {
             names
                 .iter()
                 .map(|name| {
                     (
-                        Location::new(self.file, name.span()),
+                        Location::new(self.env.file, name.span()),
                         Some(name.text().to_string()),
                     )
                 })

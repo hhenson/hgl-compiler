@@ -54,7 +54,7 @@ impl<'a> Typer<'a> {
     /// (CTRL-1 to CTRL-8), and are not read.
     pub(super) fn graph(&mut self) -> (Option<Body>, Option<GraphReturnCheck>) {
         self.modes.graph = true;
-        for (local, parameter) in self.signature.parameters.iter().enumerate() {
+        for (local, parameter) in self.env.signature.parameters.iter().enumerate() {
             self.locals[local].category =
                 if parameter.constant || matches!(parameter.ty, Type::Function(_)) {
                     ValueCategory::Value
@@ -68,7 +68,8 @@ impl<'a> Typer<'a> {
         let check_return = body
             .as_ref()
             .filter(|_| {
-                self.signature
+                self.env
+                    .signature
                     .result
                     .as_ref()
                     .is_some_and(|result| !open(result))
@@ -90,10 +91,10 @@ impl<'a> Typer<'a> {
     }
 
     fn function_body(&mut self) -> Option<Body> {
-        let syntax = &self.declaration.syntax;
-        let result = self.signature.result.clone();
-        let at = self.declaration.at;
-        let name = format!("`{}`", self.declaration.name);
+        let syntax = &self.env.declaration.syntax;
+        let result = self.env.signature.result.clone();
+        let at = self.env.declaration.at;
+        let name = format!("`{}`", self.env.declaration.name);
         let statements = self.check_body(syntax, result.as_ref(), at, &name)?;
         Some(Body {
             locals: std::mem::take(&mut self.locals),
@@ -131,7 +132,7 @@ impl<'a> Typer<'a> {
             && !open(result)
             && !self.returned
             && !self.unsure
-            && (self.anonymous.is_some() || !self.modes.graph || self.must_return)
+            && (self.env.anonymous.is_some() || !self.modes.graph || self.must_return)
         {
             self.diagnostics.emit(missing_return(at, name, result));
         }
@@ -148,6 +149,7 @@ impl<'a> Typer<'a> {
             return Stmt::Expr(value);
         };
         let value_use = if self
+            .env
             .anonymous
             .as_ref()
             .is_some_and(|scope| scope.infer_result)
@@ -225,7 +227,7 @@ impl<'a> Typer<'a> {
             // FN-9: "A graph injects `global_state` and no other, and
             // uses it where the graph is built". An `inject` of any
             // other capability has made the body a node's (FN-2).
-            SyntaxKind::InjectDecl if self.modes.graph && !self.modes.testing() => {
+            SyntaxKind::InjectDecl if self.modes.graph && !self.env.testing() => {
                 let mut bound = self.inject(node);
                 if bound.is_empty() {
                     self.unread(node)
@@ -236,7 +238,7 @@ impl<'a> Typer<'a> {
             // TST-17: an integration test "may inject `run_config`,
             // before its other statements". Where that has no place, and
             // any other capability in a test, the phase pass reports.
-            SyntaxKind::InjectDecl if self.modes.integration() => {
+            SyntaxKind::InjectDecl if self.env.integration() => {
                 let mut bound = self.inject(node);
                 match bound.iter().position(|statement| {
                     matches!(statement, Stmt::Inject { local, .. }
@@ -248,16 +250,16 @@ impl<'a> Typer<'a> {
             }
             SyntaxKind::AssignStmt => self.assignment(node),
             // An `assert` is a statement of a test's own (TST-3).
-            SyntaxKind::AssertStmt if self.modes.testing() => self.assertion(node),
+            SyntaxKind::AssertStmt if self.env.testing() => self.assertion(node),
             // TST-3: a test "cannot itself declare state/cache, inject,
             // lifecycle hooks, when, yield, or return". The phase pass
             // reports a `return` there, and it is not read.
-            SyntaxKind::ReturnStmt if self.modes.testing() && self.anonymous.is_none() => {
+            SyntaxKind::ReturnStmt if self.env.testing() && self.env.anonymous.is_none() => {
                 self.unread(node)
             }
             // A `yield` is a statement of a source's own (SOURCE-1). In
             // a hook it is reported by the phase pass, and not read.
-            SyntaxKind::YieldStmt if self.modes.generating && self.anonymous.is_none() => {
+            SyntaxKind::YieldStmt if self.modes.generating && self.env.anonymous.is_none() => {
                 // SOURCE-4: "A valued return and yield inside a value
                 // expression reject."
                 if self.modes.valued > 0 {
@@ -277,7 +279,7 @@ impl<'a> Typer<'a> {
             // source ... A valued return ... reject[s]": a source writes
             // its output with `yield` (SOURCE-1). The value is read for
             // what it reports itself.
-            SyntaxKind::ReturnStmt if self.modes.generating && self.anonymous.is_none() => {
+            SyntaxKind::ReturnStmt if self.modes.generating && self.env.anonymous.is_none() => {
                 let value = node
                     .children()
                     .next()
@@ -307,7 +309,7 @@ impl<'a> Typer<'a> {
                 // the evaluation and publishes nothing itself".
                 if let (None, Some(result)) = (&value, self.result_type())
                     && !open(result)
-                    && (self.anonymous.is_some() || self.modes.hook.is_none())
+                    && (self.env.anonymous.is_some() || self.modes.hook.is_none())
                 {
                     self.diagnostics.emit(error(
                         Category::Type,
@@ -332,7 +334,7 @@ impl<'a> Typer<'a> {
                 // `start` nor `stop`."
                 if let (Some(value), Some(hook @ (Hook::Start | Hook::Stop))) =
                     (&value, self.modes.hook)
-                    && self.anonymous.is_none()
+                    && self.env.anonymous.is_none()
                 {
                     self.out_lifecycle(
                         value.at,
@@ -383,15 +385,15 @@ impl<'a> Typer<'a> {
         let result = self.result_type().cloned();
         // FN-16: a `return` to a `ref` result designates what it names.
         if let Some(result) = &result
-            && self.anonymous.is_none()
-            && self.signature.reference
+            && self.env.anonymous.is_none()
+            && self.env.signature.reference
             && self.modes.hook.is_some()
         {
             return self.designation(node, result);
         }
         // TIME-7: "A runtime return publishes to its result."
         if let Some(result) = &result
-            && self.anonymous.is_none()
+            && self.env.anonymous.is_none()
             && (self.modes.hook.is_some() || self.modes.generating)
         {
             return self.published(node, result, "the function's result");
@@ -499,14 +501,14 @@ impl<'a> Typer<'a> {
             (None, Some(value)) => value.ty.clone(),
             (None, None) => Type::Unknown,
         };
-        let at = Location::new(self.file, name.span());
+        let at = Location::new(self.env.file, name.span());
         // CTRL-11: "A `var` whose type is written `T?` is null where it
         // is declared with no value ... it is assigned from there".
         let assigned = value.is_some() || matches!(ty, Type::Nullable(_));
         let local = self.declare(name.text(), at, kind, ty, assigned);
         if annotation.is_none()
-            && !self.signature.generics.is_empty()
-            && self.instance.is_empty()
+            && !self.env.signature.generics.is_empty()
+            && self.env.instance().is_empty()
             && let Some(projected) = value
                 .as_ref()
                 .and_then(|value| self.provisional_type(value, selections_before))
@@ -525,7 +527,7 @@ impl<'a> Typer<'a> {
             .as_ref()
             .and_then(|value| captured_binding(kind, value))
         {
-            let output = captured_output(self.program, call);
+            let output = captured_output(self.env.program, call);
             self.captures.insert(local, output);
         }
         // EXPR-3: "Initialization fixes a binding's value/connection
@@ -574,7 +576,7 @@ impl<'a> Typer<'a> {
         let operator_at = tokens(node)
             .find(|token| compound(token.kind()).is_some())
             .map_or(self.at(node), |token| {
-                Location::new(self.file, token.span())
+                Location::new(self.env.file, token.span())
             });
         let at = self.at(node);
         let target = self.locals[local].ty.clone();
@@ -623,7 +625,7 @@ impl<'a> Typer<'a> {
         let value = match operator {
             // FN-16, proposed: "`out = items[idx]` designates as `return
             // items[idx]` does".
-            None if is_out && self.signature.reference => self.designation(&value, &target),
+            None if is_out && self.env.signature.reference => self.designation(&value, &target),
             // TIME-7: an assignment to `out` publishes to the result.
             None if is_out => self.published(&value, &target, "the node's result"),
             None => {
@@ -734,7 +736,7 @@ impl<'a> Typer<'a> {
         let operator = tokens(node).find_map(|token| compound(token.kind()));
         let operator_at = tokens(node)
             .find(|token| compound(token.kind()).is_some())
-            .map_or(at, |token| Location::new(self.file, token.span()));
+            .map_or(at, |token| Location::new(self.env.file, token.span()));
         // TIME-7: "`out` is read in a `when` and in `stop`, and written
         // only in a `when`". In `start` reading the place reports it.
         let is_out = Some(local) == self.out;
@@ -751,7 +753,7 @@ impl<'a> Typer<'a> {
         // of a `ref` result is an endpoint, and a read of it is
         // `ref.read`, which is not reported again here (ERR-9). `stop`
         // and `start` write no `out` at all (`out.lifecycle`).
-        if is_out && self.signature.reference && self.modes.hook == Some(Hook::When) {
+        if is_out && self.env.signature.reference && self.modes.hook == Some(Hook::When) {
             self.diagnostics.emit(
                 error(
                     Category::Name,
@@ -946,7 +948,7 @@ impl<'a> Typer<'a> {
                 declaration,
                 ..
             } => {
-                self.program.modules[*module].declarations[*declaration].kind
+                self.env.program.modules[*module].declarations[*declaration].kind
                     == DeclarationKind::NativeType
             }
             _ => false,

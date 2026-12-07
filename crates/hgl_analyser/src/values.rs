@@ -35,6 +35,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_parser::{HasSpan, SyntaxNode, SyntaxToken};
@@ -46,10 +47,11 @@ use crate::program::{
     Program, Role,
 };
 use crate::types::{Argument, CallArguments, Detail, Scalar, Signature, Type};
-use anonymous::{Anonymous, ImmediateBindings};
+use anonymous::{Anonymous, AnonymousFlow, ImmediateBindings};
 use control::label;
 use dependent_packs::MemberFault;
 use endpoints::endpoint_argument;
+use env::{BodyKind, Env, InstanceInputs};
 use modes::Modes;
 
 pub(crate) use candidates::{Selecting, select_in_instance};
@@ -89,6 +91,7 @@ mod dependent_packs;
 pub(crate) use dependent_packs::PackTypes;
 // The endpoint operations and an `endpoint<T>` parameter's argument (TIME-9).
 mod endpoints;
+mod env;
 pub(crate) use endpoints::node_endpoint_reads;
 // A test's block, `assert`, `eval` and traces; a run statement and the store (TST-3, RUN-1).
 mod evals;
@@ -393,9 +396,18 @@ pub(crate) fn check(
             let mut stand_in =
                 Declaration::stand_in(&test.name, test.at, test.file, &test.syntax, true);
             stand_in.test_owner = Some(owner);
-            let body = Typer::new(program, module, &stand_in, &empty, found, diagnostics)
+            let body_kind = if test.integration {
+                BodyKind::IntegrationTest
+            } else {
+                BodyKind::Test
+            };
+            let env = Env {
+                body: body_kind,
+                ..Env::new(program, module, &stand_in, &empty, found)
+            };
+            let body = Typer::read(env, found.selecting, diagnostics)
                 .record_resolved_written(&resolved_written)
-                .test(test.integration);
+                .test();
             test_bodies.push(body);
         }
         // UNIT-14: the statements an application sets its run's store
@@ -404,7 +416,11 @@ pub(crate) fn check(
         let mut store_body = module.store.first().and_then(|first| {
             let stand_in =
                 Declaration::stand_in("store", first.at, first.file, &first.syntax, false);
-            Typer::new(program, module, &stand_in, &empty, found, diagnostics)
+            let env = Env {
+                body: BodyKind::ApplicationStore,
+                ..Env::new(program, module, &stand_in, &empty, found)
+            };
+            Typer::read(env, found.selecting, diagnostics)
                 .record_resolved_written(&resolved_written)
                 .store(&module.store)
         });
@@ -758,22 +774,7 @@ pub(crate) fn reread_instance_body(
         calls: &calls,
         selecting: &selecting,
     };
-    let mut typer = Typer::with_test_candidates(
-        program,
-        owner,
-        declared,
-        &reading,
-        found,
-        diagnostics,
-        inputs.test_candidates,
-    );
-    typer.absent_type_uses = Some(&absent_type_uses);
-    typer.guarded_pack_faults = Some(&guarded_pack_faults);
-    typer.instance = map
-        .iter()
-        .map(|(at, argument)| (*at, (*argument).clone()))
-        .collect();
-    typer.const_inputs = inputs
+    let const_inputs: Vec<_> = inputs
         .constants
         .iter()
         .filter_map(|input| {
@@ -783,11 +784,23 @@ pub(crate) fn reread_instance_body(
             ))
         })
         .collect();
-    typer.pack_inputs = inputs.pack_inputs.map(|values| PackInputs {
-        values,
-        types: &pack_types,
-    });
-    typer.pack_functions = inputs.functions.to_vec();
+    let env = Env {
+        inputs: InstanceInputs {
+            arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
+            absent_type_uses: Some(&absent_type_uses),
+            guarded_pack_faults: Some(&guarded_pack_faults),
+            const_inputs: &const_inputs,
+            pack_inputs: inputs.pack_inputs.map(|values| PackInputs {
+                values,
+                types: &pack_types,
+            }),
+            pack_functions: inputs.functions,
+            ..InstanceInputs::default()
+        },
+        ..Env::new(program, owner, declared, &reading, found)
+            .with_test_candidates(inputs.test_candidates)
+    };
+    let mut typer = Typer::read(env, found.selecting, diagnostics);
     let selected = RefCell::new(Vec::new());
     typer.selected_pack_branches = Some(&selected);
     // FN-17, GEN-17: a concrete pack may reveal a pair that the source
@@ -835,21 +848,26 @@ fn independent_source_body(
     let (bindings, written, calls) = tables(module);
     let mut diagnostics = Diagnostics::new();
     let selecting = RefCell::new(Vec::new());
-    let mut typer = Typer::new(
-        program,
-        module,
-        &module.declarations[position],
-        signature,
-        Tables {
-            bindings: &bindings,
-            written: &written,
-            calls: &calls,
-            selecting: &selecting,
+    let found = Tables {
+        bindings: &bindings,
+        written: &written,
+        calls: &calls,
+        selecting: &selecting,
+    };
+    let env = Env {
+        inputs: InstanceInputs {
+            unsettled_results: Some(unsettled),
+            ..InstanceInputs::default()
         },
-        &mut diagnostics,
-    );
-    typer.unsettled_results = Some(unsettled);
-    typer.body_at_phase(module.phases[position])
+        ..Env::new(
+            program,
+            module,
+            &module.declarations[position],
+            signature,
+            found,
+        )
+    };
+    Typer::read(env, found.selecting, &mut diagnostics).body_at_phase(module.phases[position])
 }
 
 /// The call an eval or a run statement takes (TST-5, RUN-1).
@@ -900,31 +918,17 @@ struct Tables<'a> {
 
 /// Reads one value function.
 struct Typer<'a> {
+    /// The fixed context shared by this read and its helpers.
+    env: Rc<Env<'a>>,
+    /// Immediate-call values and observations local to an anonymous body.
+    anonymous_flow: Option<AnonymousFlow>,
     /// The kind of body and the context of the current read.
     modes: Modes,
-    program: &'a Program,
-    /// The module the function is declared in.
-    module: &'a Module,
-    /// The file the function is written in.
-    file: FileId,
-    declaration: &'a Declaration,
-    signature: &'a Signature,
-    /// Absent while reading the enclosing declaration itself.
-    anonymous: Option<Anonymous>,
     /// Known immutable graph bindings needed by direct anonymous calls.
     /// Initialized only for a graph that writes such a call.
     graph_immediate_values: OnceCell<Option<ImmediateBindings>>,
-    bindings: &'a HashMap<(FileId, u32), &'a Binding>,
-    written: &'a HashMap<(FileId, u32), &'a Type>,
-    /// Locations where the instance has no type for a written generic.
-    absent_type_uses: Option<&'a HashMap<(FileId, u32), Location>>,
-    /// Written pack lookups reported only when their guard selects them (CTRL-16).
-    guarded_pack_faults: Option<&'a GuardedPackFaults>,
     /// The committed pack branches a concrete body actually read (CTRL-16).
     selected_pack_branches: Option<&'a RefCell<Vec<Location>>>,
-    /// The generic arguments each call writes, by where its callee
-    /// starts (GEN-8).
-    calls: &'a HashMap<(FileId, u32), &'a CallArguments>,
     /// The parameters and locals found so far.
     locals: Vec<Local>,
     /// Operand categories learned while probing one pair's arguments.
@@ -941,8 +945,6 @@ struct Typer<'a> {
     /// Set during a tentative role probe when a short-circuited inner pair
     /// selected its temporal definition; rolled back with [`Mark`].
     probe_saw_temporal: bool,
-    /// Call results unavailable when reading a body for independent calls.
-    unsettled_results: Option<&'a HashSet<Location>>,
     /// The local each declaration is, by where its name is declared.
     declared: HashMap<Location, LocalId>,
     /// For each local, whether every path to here has given it a value
@@ -1099,8 +1101,6 @@ struct Typer<'a> {
     /// them. A chain of symbols asks for the same operator's at every
     /// link.
     candidates: HashMap<(usize, usize, bool), Vec<Candidate<'a>>>,
-    /// Which module's test-only candidates this reading can see (TST-1).
-    test_candidates: Option<crate::TestCandidateScope>,
     /// The values of the module constants this function's constants
     /// have named (UNIT-13): a constant named twice is read once.
     constants: crate::constant::Constants,
@@ -1122,22 +1122,11 @@ struct Typer<'a> {
     direct_anonymous: Option<&'a RefCell<Vec<DirectAnonymous>>>,
     /// See [`Tables::selecting`].
     selecting: &'a RefCell<Vec<Selecting>>,
-    /// What each generic parameter of the declaration being read stands
-    /// for, where a call in its body is selected for one instance of it
-    /// ([`candidates::Selecting`]): where each is declared, with its
-    /// argument. Empty otherwise.
-    instance: Vec<(Location, crate::types::Argument)>,
-    /// Known const parameter values in this reread, by lexical binding.
-    const_inputs: Vec<(Location, Expr)>,
-    /// Concrete value and type pack entries of the enclosing instance.
-    pack_inputs: Option<PackInputs<'a>>,
     /// UNIT-7 names visited in a committed reading during the lexical default audit.
     default_name_visits: Option<Vec<Location>>,
     /// For a possible capability capture, whether a braced literal was read
     /// with a struct schema. Tentative argument readings are rolled back.
     capture_key_reads: Option<Vec<(Location, bool)>>,
-    /// Compile-time callbacks available to forwarded calls.
-    pack_functions: Vec<(usize, hir::Callee)>,
     /// Active computed-pack passes, from the outermost to the current one.
     pack_passes: Vec<(String, hir::PackKey)>,
     /// CTRL-16 field names in the currently expanded struct loop passes.
@@ -1212,30 +1201,34 @@ impl<'a> Typer<'a> {
         tables: Tables<'a>,
         diagnostics: &'a mut Diagnostics,
     ) -> Typer<'a> {
-        Self::with_test_candidates(
-            program,
-            module,
-            declaration,
-            signature,
-            tables,
-            diagnostics,
-            None,
-        )
+        let mut typer = Self::bare(program, module, declaration, signature, tables, diagnostics);
+        typer.prepare_body();
+        typer
     }
 
-    /// Begin a lexical reading with the candidates of the calling test in scope.
-    fn with_test_candidates(
-        program: &'a Program,
-        module: &'a Module,
-        declaration: &'a Declaration,
-        signature: &'a Signature,
-        tables: Tables<'a>,
+    /// Reads a body after the lexical parameter and application checks.
+    fn read(
+        env: Env<'a>,
+        selecting: &'a RefCell<Vec<Selecting>>,
         diagnostics: &'a mut Diagnostics,
-        test_candidates: Option<crate::TestCandidateScope>,
     ) -> Typer<'a> {
-        let mut typer = Typer::bare(program, module, declaration, signature, tables, diagnostics);
-        typer.test_candidates = test_candidates.or(typer.test_candidates);
-        for parameter in &signature.parameters {
+        let mut typer = Self::from_env(
+            Env {
+                body: BodyKind::Ordinary,
+                inputs: InstanceInputs::default(),
+                ..env.clone()
+            },
+            selecting,
+            diagnostics,
+        );
+        typer.prepare_body();
+        // Header checks use the lexical types. The body gets its fixed inputs afterwards.
+        typer.env = Rc::new(env);
+        typer
+    }
+
+    fn prepare_body(&mut self) {
+        for parameter in &self.env.signature.parameters {
             // What a pack holds is for the pass that reads calls.
             let ty = match parameter.pack {
                 Some(_) => Type::Unknown,
@@ -1248,11 +1241,10 @@ impl<'a> Typer<'a> {
             } else {
                 LocalKind::Parameter
             };
-            typer.declare(&parameter.name, parameter.at, kind, ty, true);
+            self.declare(&parameter.name, parameter.at, kind, ty, true);
         }
-        typer.bound = typer.bindings();
-        typer.applications();
-        typer
+        self.bound = self.bindings();
+        self.applications();
     }
 
     /// A reader that has declared nothing and checked nothing: for what
@@ -1266,20 +1258,25 @@ impl<'a> Typer<'a> {
         tables: Tables<'a>,
         diagnostics: &'a mut Diagnostics,
     ) -> Typer<'a> {
+        Self::from_env(
+            Env::new(program, module, declaration, signature, tables),
+            tables.selecting,
+            diagnostics,
+        )
+    }
+
+    /// Starts a reading with an explicit environment and no local declarations.
+    fn from_env(
+        env: Env<'a>,
+        selecting: &'a RefCell<Vec<Selecting>>,
+        diagnostics: &'a mut Diagnostics,
+    ) -> Typer<'a> {
+        let declaration = env.declaration;
         Typer {
-            program,
-            module,
-            file: module.files[declaration.file].file,
-            declaration,
-            signature,
-            anonymous: None,
+            env: Rc::new(env),
+            anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
-            bindings: tables.bindings,
-            written: tables.written,
-            absent_type_uses: None,
-            guarded_pack_faults: None,
             selected_pack_branches: None,
-            calls: tables.calls,
             locals: Vec::new(),
             pair_phases: None,
             unsettled_callback_pair: false,
@@ -1287,7 +1284,6 @@ impl<'a> Typer<'a> {
             callback_captures: Vec::new(),
             probing_pair_role: 0,
             probe_saw_temporal: false,
-            unsettled_results: None,
             declared: HashMap::new(),
             assigned: Vec::new(),
             rereads: allowance(&declaration.syntax),
@@ -1326,10 +1322,6 @@ impl<'a> Typer<'a> {
             flip_run: None,
             identities: HashMap::new(),
             candidates: HashMap::new(),
-            test_candidates: declaration
-                .test_only
-                .then(|| crate::TestCandidateScope::of(program, module))
-                .flatten(),
             constants: Default::default(),
             type_query_locations: Vec::new(),
             generic_field_loop: None,
@@ -1337,13 +1329,9 @@ impl<'a> Typer<'a> {
             resolved_written: None,
             inferred_key_exprs: None,
             direct_anonymous: None,
-            selecting: tables.selecting,
-            instance: Vec::new(),
-            const_inputs: Vec::new(),
-            pack_inputs: None,
+            selecting,
             default_name_visits: None,
             capture_key_reads: None,
-            pack_functions: Vec::new(),
             pack_passes: Vec::new(),
             field_passes: Vec::new(),
             field_items: Vec::new(),
@@ -1369,37 +1357,38 @@ impl<'a> Typer<'a> {
 
     /// A type annotation or an explicitly typed constructor in a body.
     fn written_type_at(&mut self, start: u32) -> Option<Cow<'a, Type>> {
-        let written = self.written.get(&(self.file, start)).copied()?;
+        let written = self.env.written.get(&(self.env.file, start)).copied()?;
         self.check_written_type(start);
-        if self.instance.is_empty() && !self.modes.lexical_default_dependencies {
+        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
             self.check_written_size_expressions_at(start);
         }
         if !crate::constant::type_has_deferred_query(written) {
             return Some(Cow::Borrowed(written));
         }
         let at = self
+            .env
             .module
             .written
             .iter()
-            .find(|entry| entry.at.file == self.file && entry.at.span.start == start)
+            .find(|entry| entry.at.file == self.env.file && entry.at.span.start == start)
             .map_or_else(
-                || Location::new(self.file, hgl_source::Span::new(start, start)),
+                || Location::new(self.env.file, hgl_source::Span::new(start, start)),
                 |entry| entry.at,
             );
         let resolved = self.resolve_deferred_in_type(at, written);
         if let Some(target) = self.resolved_written {
             target
                 .borrow_mut()
-                .push(((self.file, start), resolved.clone()));
+                .push(((self.env.file, start), resolved.clone()));
         }
         Some(Cow::Owned(resolved))
     }
 
     /// The explicit generic arguments of a call or callable reference.
     fn call_arguments_at(&mut self, start: u32) -> Option<&'a CallArguments> {
-        let call = self.calls.get(&(self.file, start)).copied()?;
+        let call = self.env.calls.get(&(self.env.file, start)).copied()?;
         self.check_written_type(start);
-        if self.instance.is_empty() && !self.modes.lexical_default_dependencies {
+        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
             for (location, argument) in &call.arguments {
                 if matches!(argument, Argument::Type(_))
                     && let Some(node) = self.node_at(*location)
@@ -1415,14 +1404,18 @@ impl<'a> Typer<'a> {
     /// selected branch of a concrete pack condition (GEN-1, CTRL-16).
     fn check_written_type(&mut self, start: u32) {
         if let Some((at, fault)) = self
+            .env
+            .inputs
             .guarded_pack_faults
-            .and_then(|uses| uses.get(&(self.file, start)))
+            .and_then(|uses| uses.get(&(self.env.file, start)))
         {
             self.pack_member_fault(*at, fault);
         }
         if let Some(at) = self
+            .env
+            .inputs
             .absent_type_uses
-            .and_then(|uses| uses.get(&(self.file, start)))
+            .and_then(|uses| uses.get(&(self.env.file, start)))
         {
             self.diagnostics.emit(absent_type_argument(*at));
         }
@@ -1431,7 +1424,7 @@ impl<'a> Typer<'a> {
     fn body_at_phase(mut self, phase: Option<Phase>) -> Option<hir::Body> {
         match phase {
             Some(Phase::Graph) => self.graph().0,
-            Some(Phase::Node) if crate::phases::is_source(self.declaration) => self.source(),
+            Some(Phase::Node) if crate::phases::is_source(self.env.declaration) => self.source(),
             Some(Phase::Node) => self.node(),
             _ => self.body(),
         }
@@ -1440,14 +1433,14 @@ impl<'a> Typer<'a> {
     /// The current function's result, which is the anonymous function's
     /// while reading its body (FN-7, CTRL-5).
     fn result_type(&self) -> Option<&Type> {
-        self.anonymous.as_ref().map_or_else(
-            || self.signature.result.as_ref(),
+        self.env.anonymous.as_ref().map_or_else(
+            || self.env.signature.result.as_ref(),
             |scope| scope.result.as_ref(),
         )
     }
 
     fn at(&self, node: &SyntaxNode) -> Location {
-        Location::new(self.file, node.span())
+        Location::new(self.env.file, node.span())
     }
 
     /// The expression of the declaration being read that `expression`
@@ -1458,10 +1451,11 @@ impl<'a> Typer<'a> {
 
     /// The outermost node of the declaration being read written at `at`.
     fn node_at(&self, at: Location) -> Option<SyntaxNode> {
-        if at.file != self.file {
+        if at.file != self.env.file {
             return None;
         }
-        self.declaration
+        self.env
+            .declaration
             .syntax
             .descendants()
             .find(|node| node.span() == at.span)
@@ -1532,7 +1526,7 @@ impl<'a> Typer<'a> {
             generic_field_loop: self.generic_field_loop.is_some_and(Cell::get),
             deferred_type_fit: self.deferred_type_fit.is_some_and(Cell::get),
             immediate_calls: self
-                .anonymous
+                .anonymous_flow
                 .as_ref()
                 .map_or(0, |scope| scope.immediate_calls.len()),
             unsettled_callback_pair: self.unsettled_callback_pair,
@@ -1641,7 +1635,7 @@ impl<'a> Typer<'a> {
         // A call the reading put to be selected for each instance goes
         // with it: the reading that stands puts its own.
         self.selecting.borrow_mut().truncate(mark.selecting);
-        if let Some(scope) = self.anonymous.as_mut() {
+        if let Some(scope) = self.anonymous_flow.as_mut() {
             scope.immediate_calls.truncate(mark.immediate_calls);
         }
         // Declarations made by the reading go with it. Unless flow is kept,
@@ -1657,7 +1651,7 @@ impl<'a> Typer<'a> {
             self.bound_packs.retain(|local, _| *local < mark.locals);
             self.captures.retain(|local, _| *local < mark.locals);
             if let Some(known) = self
-                .anonymous
+                .anonymous_flow
                 .as_mut()
                 .and_then(|scope| scope.immediate_values.as_mut())
             {
@@ -1865,9 +1859,9 @@ struct Mark {
 /// re-read budget intentionally survive speculative readings.
 #[cfg(debug_assertions)]
 struct RollbackState {
-    anonymous: Option<Anonymous>,
+    env: usize,
+    anonymous_immediate_values: Option<ImmediateBindings>,
     anonymous_immediate_calls: Option<Vec<(Location, usize)>>,
-    instance: Vec<(Location, Argument)>,
     modes: Modes,
     locals: Vec<Local>,
     declared: HashMap<Location, LocalId>,
@@ -1928,15 +1922,18 @@ struct RollbackState {
 impl RollbackState {
     fn of(typer: &Typer<'_>) -> Self {
         Self {
-            anonymous: typer.anonymous.clone(),
-            anonymous_immediate_calls: typer.anonymous.as_ref().map(|scope| {
+            env: Rc::as_ptr(&typer.env) as usize,
+            anonymous_immediate_values: typer
+                .anonymous_flow
+                .as_ref()
+                .and_then(|scope| scope.immediate_values.clone()),
+            anonymous_immediate_calls: typer.anonymous_flow.as_ref().map(|scope| {
                 scope
                     .immediate_calls
                     .iter()
                     .map(|(at, call)| (*at, std::rc::Rc::as_ptr(call) as usize))
                     .collect()
             }),
-            instance: typer.instance.clone(),
             modes: typer.modes.clone(),
             locals: typer.locals.clone(),
             declared: typer.declared.clone(),
@@ -2017,9 +2014,9 @@ impl RollbackState {
             };
         }
         unchanged!(
-            anonymous,
+            env,
+            anonymous_immediate_values,
             anonymous_immediate_calls,
-            instance,
             modes,
             declared,
             temporal,
@@ -2119,7 +2116,7 @@ impl RollbackState {
         assert!(
             changed.is_empty(),
             "a taken-back reading changed non-cache state at {:?}: {changed:?}",
-            typer.declaration.at,
+            typer.env.declaration.at,
         );
     }
 }

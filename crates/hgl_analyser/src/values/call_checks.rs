@@ -55,7 +55,7 @@ impl<'a> Typer<'a> {
         // A call of a function or a candidate: an operation a
         // declaration requires has no candidate here, and a call that
         // is not read no parameters to judge.
-        let Some(selected) = Selected::of(self.program, kind) else {
+        let Some(selected) = Selected::of(self.env.program, kind) else {
             self.store_call(kind, connected);
             return;
         };
@@ -97,13 +97,13 @@ impl<'a> Typer<'a> {
         let Some(signature) = signature else {
             return;
         };
-        let declared = &self.program.modules[module].declarations[declaration];
+        let declared = &self.env.program.modules[module].declarations[declaration];
         if declared.name != "map"
             || !matches!(
                 declared.kind,
                 DeclarationKind::NativeCandidate(Role::Temporal, _)
             )
-            || Some(module) != self.program.core()
+            || Some(module) != self.env.program.core()
             || !matches!(
                 signature.result,
                 Some(Type::Dict { .. } | Type::List { size: None, .. })
@@ -162,7 +162,8 @@ impl<'a> Typer<'a> {
         selected: &Selected,
         connected: impl Fn(&Self, &Expr) -> bool,
     ) {
-        let declared = &self.program.modules[selected.module].declarations[selected.declaration];
+        let declared =
+            &self.env.program.modules[selected.module].declarations[selected.declaration];
         let Some(signature) = selected.signature else {
             return;
         };
@@ -219,7 +220,7 @@ impl<'a> Typer<'a> {
         let Some(signature) = selected.signature else {
             return;
         };
-        let program = self.program;
+        let program = self.env.program;
         if Some(module) != program.core()
             || program.modules[module].declarations[declaration].name != "schedule"
         {
@@ -251,9 +252,10 @@ impl<'a> Typer<'a> {
         // The expression as it is written: the innermost node of the
         // argument's span, and not the argument that holds it.
         let at = given.value.at;
-        let written = (at.file == self.file)
+        let written = (at.file == self.env.file)
             .then(|| {
-                self.declaration
+                self.env
+                    .declaration
                     .syntax
                     .descendants()
                     .filter(|node| node.span() == at.span)
@@ -296,7 +298,7 @@ impl<'a> Typer<'a> {
     /// has no value. The instance reports only arguments that became
     /// connections there, leaving the source's direct checks in place.
     pub(super) fn store_call(&mut self, kind: &ExprKind, connected: impl Fn(&Self, &Expr) -> bool) {
-        if !self.modes.graph || self.modes.testing() {
+        if !self.modes.graph || self.env.testing() {
             return;
         }
         let ExprKind::Call { arguments, .. } = kind else {
@@ -347,7 +349,7 @@ impl<'a> Typer<'a> {
             arguments,
             ..
         } = selected;
-        let program = self.program;
+        let program = self.env.program;
         let Some(signature) = selected.signature else {
             return Vec::new();
         };
@@ -520,11 +522,11 @@ impl<'a> Typer<'a> {
         let Some(signature) = selected.signature else {
             return;
         };
-        let Some(store) = self.program.capability_type("global_state") else {
+        let Some(store) = self.env.program.capability_type("global_state") else {
             return;
         };
         // An operation of the store is core's, and takes the store.
-        if Some(module) != self.program.core()
+        if Some(module) != self.env.program.core()
             || !signature
                 .parameters
                 .iter()
@@ -541,7 +543,7 @@ impl<'a> Typer<'a> {
                     .is_some_and(|parameter| parameter.constant && parameter.name == "key")
             })
             .filter(|argument| {
-                crate::const_inputs::known_store_key(self.program, &argument.value).as_deref()
+                crate::const_inputs::known_store_key(self.env.program, &argument.value).as_deref()
                     == Some(RUN_OUTPUT_KEY)
             })
             .map(|argument| argument.value.at)
@@ -583,7 +585,7 @@ impl<'a> Typer<'a> {
         } = selected;
         // FN-1: a value function, or a value candidate.
         let value = matches!(
-            self.program.modules[module].declarations[declaration]
+            self.env.program.modules[module].declarations[declaration]
                 .kind
                 .role(),
             Some(Role::Value)
@@ -684,6 +686,7 @@ impl<'a> Typer<'a> {
             if let ExprKind::Local(local) = read.kind {
                 return range_bindings.contains(&local)
                     || self
+                        .env
                         .signature
                         .parameters
                         .get(local)
@@ -691,13 +694,15 @@ impl<'a> Typer<'a> {
             }
             // A reread substitutes the aggregate at the const parameter's
             // use. Its lexical binding still identifies that fixed base.
-            !self.const_inputs.is_empty()
+            !self.env.inputs.const_inputs.is_empty()
                 && self
                     .syntax_of(read)
                     .filter(|node| node.kind() == SyntaxKind::NameExpr)
                     .and_then(|node| self.local_of(&node))
                     .is_some_and(|local| {
-                        self.const_inputs
+                        self.env
+                            .inputs
+                            .const_inputs
                             .iter()
                             .any(|(parameter, _)| *parameter == self.locals[local].at)
                     })

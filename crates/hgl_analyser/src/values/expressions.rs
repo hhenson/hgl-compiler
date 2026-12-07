@@ -103,6 +103,8 @@ impl<'a> Typer<'a> {
         }
         self.expressing -= 1;
         if self
+            .env
+            .inputs
             .unsettled_results
             .is_some_and(|calls| calls.contains(&value.at))
         {
@@ -164,129 +166,129 @@ impl<'a> Typer<'a> {
             return self.read_literal_part(node, &lifted, fit);
         }
         let at = self.at(node);
-        let (kind, ty) = match node.kind() {
-            SyntaxKind::Literal => self.literal(node, expected),
-            SyntaxKind::TypeOfExpr => {
-                let (ty, _) = self.type_query_operand(node);
-                (
-                    ExprKind::Literal(Value::Type(Box::new(ty))),
-                    Type::TypeValue,
-                )
-            }
-            SyntaxKind::NameExpr => return self.name(node),
-            // "Parentheses select grouping" (EXPR-1): the expression
-            // inside, where it stands.
-            SyntaxKind::ParenExpr => {
-                if let Some(inner) = node.children().next() {
-                    return self.expression_with_fit(&inner, expected, value_use, fit);
+        let (kind, ty) =
+            match node.kind() {
+                SyntaxKind::Literal => self.literal(node, expected),
+                SyntaxKind::TypeOfExpr => {
+                    let (ty, _) = self.type_query_operand(node);
+                    (
+                        ExprKind::Literal(Value::Type(Box::new(ty))),
+                        Type::TypeValue,
+                    )
                 }
-                (ExprKind::Unread, Type::Unknown)
-            }
-            SyntaxKind::TupleExpr | SyntaxKind::SequencePair => self.tuple(node, expected, fit),
-            SyntaxKind::SequenceExpr => self.sequence(node, expected, fit),
-            SyntaxKind::SetExpr => {
-                let context =
-                    not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || open(ty));
-                let (kind, ty) = self.sequence(node, context, fit);
-                let ty = match ty {
-                    Type::List { element, .. } => {
-                        let set = Type::Set(element);
-                        self.check_collection_constants(node.children(), &set);
-                        self.check_inferred_key(&set, at);
-                        set
+                SyntaxKind::NameExpr => return self.name(node),
+                // "Parentheses select grouping" (EXPR-1): the expression
+                // inside, where it stands.
+                SyntaxKind::ParenExpr => {
+                    if let Some(inner) = node.children().next() {
+                        return self.expression_with_fit(&inner, expected, value_use, fit);
                     }
-                    other => other,
-                };
-                (kind, ty)
-            }
-            SyntaxKind::KeyedExpr => self.keyed_literal(node, not_null(expected), fit),
-            SyntaxKind::ListComprehension => self.list_comprehension(node, expected, fit),
-            SyntaxKind::PackComprehension => {
-                self.check_pack_comprehension(node);
-                (ExprKind::Unread, Type::Unknown)
-            }
-            SyntaxKind::PackKeyMembership => self.pack_key_membership(node),
-            SyntaxKind::UnaryExpr => self.unary(node, expected),
-            SyntaxKind::BinaryExpr => self.binary(node, expected),
-            SyntaxKind::CallExpr => self.call(node, expected, value_use.is_used(), fit),
-            SyntaxKind::TypedConstructor => self.typed_constructor(node, expected),
-            SyntaxKind::DeltaConstructor => self.delta_constructor(node),
-            SyntaxKind::UndecidedConstructor => {
-                // GEN-14: the resolver decided what the node is. One
-                // that is comparisons is for a later part.
-                let constructor = self
-                    .module
-                    .decisions
-                    .iter()
-                    .any(|decision| decision.at == at && decision.constructor == Some(true));
-                if constructor {
-                    self.typed_constructor(node, expected)
-                } else {
                     (ExprKind::Unread, Type::Unknown)
                 }
-            }
-            SyntaxKind::MemberExpr => self.member(node),
-            SyntaxKind::TypeCall => self.type_call(node),
-            // The body has its own scope and result (FN-7, FN-14).
-            // The function itself has no general callable type.
-            SyntaxKind::FnExpr => {
-                let parameters = self.anonymous_parameters(node);
-                let result = child(node, SyntaxKind::ReturnType)
-                    .and_then(|annotation| self.anonymous_type(&annotation))
-                    .unwrap_or(Type::Unknown);
-                self.anonymous_body(node, parameters, &result);
-                (ExprKind::Unread, Type::Unknown)
-            }
-            SyntaxKind::ImpliedMember => self.implied_member(node, expected),
-            SyntaxKind::IndexExpr => self.index(node),
-            // TST-3: "Eval traces are test-local values." An `eval`
-            // anywhere but in a named test is not read.
-            SyntaxKind::EvalExpr if self.modes.testing() => self.eval(node),
-            // TST-17: "beside `eval` it writes `run call` (RUN-3),
-            // whose value is the run's output as an eval's is."
-            SyntaxKind::RunExpr if self.modes.testing() => self.eval(node),
-            // A block or an `if` whose value is used.
-            SyntaxKind::Block | SyntaxKind::IfExpr => {
-                let (value, outcome) = self.flow_with_fit(node, expected, value_use, fit);
-                // CTRL-10: "A block whose last statement is an
-                // expression has that expression's value and type; any
-                // other block has none."
-                if value_use == ValueUse::Required && matches!(outcome, Outcome::Nothing) {
-                    self.diagnostics.emit(error(
-                        Category::Type,
-                        codes::TYPE_MISMATCH,
-                        at,
-                        "this has no value: a block's value is its last statement, when that \
-                         is an expression"
-                            .to_string(),
-                        "CTRL-10",
-                    ));
-                }
-                // TYPE-14: what is null alone is of the type its place
-                // expects, and rejects where nothing gives it one.
-                if matches!(outcome, Outcome::Null) {
-                    let mut value = value;
-                    match expected {
-                        Some(expected) if !open(expected) => {
-                            value.ty = nullable(expected.clone());
+                SyntaxKind::TupleExpr | SyntaxKind::SequencePair => self.tuple(node, expected, fit),
+                SyntaxKind::SequenceExpr => self.sequence(node, expected, fit),
+                SyntaxKind::SetExpr => {
+                    let context =
+                        not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || open(ty));
+                    let (kind, ty) = self.sequence(node, context, fit);
+                    let ty = match ty {
+                        Type::List { element, .. } => {
+                            let set = Type::Set(element);
+                            self.check_collection_constants(node.children(), &set);
+                            self.check_inferred_key(&set, at);
+                            set
                         }
-                        Some(_) => {}
-                        None => self.diagnostics.emit(error(
+                        other => other,
+                    };
+                    (kind, ty)
+                }
+                SyntaxKind::KeyedExpr => self.keyed_literal(node, not_null(expected), fit),
+                SyntaxKind::ListComprehension => self.list_comprehension(node, expected, fit),
+                SyntaxKind::PackComprehension => {
+                    self.check_pack_comprehension(node);
+                    (ExprKind::Unread, Type::Unknown)
+                }
+                SyntaxKind::PackKeyMembership => self.pack_key_membership(node),
+                SyntaxKind::UnaryExpr => self.unary(node, expected),
+                SyntaxKind::BinaryExpr => self.binary(node, expected),
+                SyntaxKind::CallExpr => self.call(node, expected, value_use.is_used(), fit),
+                SyntaxKind::TypedConstructor => self.typed_constructor(node, expected),
+                SyntaxKind::DeltaConstructor => self.delta_constructor(node),
+                SyntaxKind::UndecidedConstructor => {
+                    // GEN-14: the resolver decided what the node is. One
+                    // that is comparisons is for a later part.
+                    let constructor =
+                        self.env.module.decisions.iter().any(|decision| {
+                            decision.at == at && decision.constructor == Some(true)
+                        });
+                    if constructor {
+                        self.typed_constructor(node, expected)
+                    } else {
+                        (ExprKind::Unread, Type::Unknown)
+                    }
+                }
+                SyntaxKind::MemberExpr => self.member(node),
+                SyntaxKind::TypeCall => self.type_call(node),
+                // The body has its own scope and result (FN-7, FN-14).
+                // The function itself has no general callable type.
+                SyntaxKind::FnExpr => {
+                    let parameters = self.anonymous_parameters(node);
+                    let result = child(node, SyntaxKind::ReturnType)
+                        .and_then(|annotation| self.anonymous_type(&annotation))
+                        .unwrap_or(Type::Unknown);
+                    self.anonymous_body(node, parameters, &result);
+                    (ExprKind::Unread, Type::Unknown)
+                }
+                SyntaxKind::ImpliedMember => self.implied_member(node, expected),
+                SyntaxKind::IndexExpr => self.index(node),
+                // TST-3: "Eval traces are test-local values." An `eval`
+                // anywhere but in a named test is not read.
+                SyntaxKind::EvalExpr if self.env.testing() => self.eval(node),
+                // TST-17: "beside `eval` it writes `run call` (RUN-3),
+                // whose value is the run's output as an eval's is."
+                SyntaxKind::RunExpr if self.env.testing() => self.eval(node),
+                // A block or an `if` whose value is used.
+                SyntaxKind::Block | SyntaxKind::IfExpr => {
+                    let (value, outcome) = self.flow_with_fit(node, expected, value_use, fit);
+                    // CTRL-10: "A block whose last statement is an
+                    // expression has that expression's value and type; any
+                    // other block has none."
+                    if value_use == ValueUse::Required && matches!(outcome, Outcome::Nothing) {
+                        self.diagnostics.emit(error(
                             Category::Type,
-                            codes::NULL_CONTEXT,
+                            codes::TYPE_MISMATCH,
                             at,
-                            "this is null when its condition does not hold, and nothing here \
-                             gives that a type: write the type"
+                            "this has no value: a block's value is its last statement, when that \
+                         is an expression"
                                 .to_string(),
-                            "TYPE-14",
-                        )),
+                            "CTRL-10",
+                        ));
+                    }
+                    // TYPE-14: what is null alone is of the type its place
+                    // expects, and rejects where nothing gives it one.
+                    if matches!(outcome, Outcome::Null) {
+                        let mut value = value;
+                        match expected {
+                            Some(expected) if !open(expected) => {
+                                value.ty = nullable(expected.clone());
+                            }
+                            Some(_) => {}
+                            None => self.diagnostics.emit(error(
+                                Category::Type,
+                                codes::NULL_CONTEXT,
+                                at,
+                                "this is null when its condition does not hold, and nothing here \
+                             gives that a type: write the type"
+                                    .to_string(),
+                                "TYPE-14",
+                            )),
+                        }
+                        return value;
                     }
                     return value;
                 }
-                return value;
-            }
-            _ => (ExprKind::Unread, Type::Unknown),
-        };
+                _ => (ExprKind::Unread, Type::Unknown),
+            };
         if matches!(kind, ExprKind::Unread) && node.kind() != SyntaxKind::FnExpr {
             self.forget();
         }
@@ -353,15 +355,16 @@ impl<'a> Typer<'a> {
             crate::constant::QueryType::Reported
         } else if !querying
             && selects
-            && self.instance.is_empty()
-            && self.pack_inputs.is_none()
-            && !self.signature.generics.is_empty()
+            && self.env.instance().is_empty()
+            && self.env.inputs.pack_inputs.is_none()
+            && !self.env.signature.generics.is_empty()
         {
             // GEN-7, TYPE-18: an open generic body's provisional operator
             // result cannot settle a Type-valued argument or its requirements.
             // Reread the cold operand with the concrete body and its locals.
             crate::constant::QueryType::InstanceDependent(
-                self.signature
+                self.env
+                    .signature
                     .generics
                     .iter()
                     .map(super::type_queries::query_binding)
@@ -370,9 +373,9 @@ impl<'a> Typer<'a> {
         } else if has_unknown {
             if self.diagnostics.has_errors() {
                 crate::constant::QueryType::Reported
-            } else if !self.signature.generics.is_empty()
-                && self.instance.is_empty()
-                && self.pack_inputs.is_none()
+            } else if !self.env.signature.generics.is_empty()
+                && self.env.instance().is_empty()
+                && self.env.inputs.pack_inputs.is_none()
             {
                 // TYPE-18, GEN-8: the operand of a cold query in a generic
                 // body may select its result only in the concrete instance.
@@ -490,7 +493,7 @@ impl<'a> Typer<'a> {
     /// pass has read.
     pub(super) fn local_of(&self, node: &SyntaxNode) -> Option<LocalId> {
         let name = name_token(node)?;
-        match self.bindings.get(&(self.file, name.span().start))? {
+        match self.env.bindings.get(&(self.env.file, name.span().start))? {
             // FN-14 and ERR-9: a forbidden capture was already reported
             // by the resolver, so it supplies no type to this use.
             Binding::Local { at, kind } => self.declared.get(at).copied().filter(|&local| {
@@ -506,7 +509,7 @@ impl<'a> Typer<'a> {
     fn name(&mut self, node: &SyntaxNode) -> Expr {
         let at = self.at(node);
         if crate::syntax::is_keyed_field_name(node)
-            && let Some(reports) = self.module.contextual_type_reports.get(&at)
+            && let Some(reports) = self.env.module.contextual_type_reports.get(&at)
         {
             for report in reports {
                 self.diagnostics.emit(report.clone());
@@ -543,7 +546,7 @@ impl<'a> Typer<'a> {
         // UNIT-13: "A constant is read by its name wherever an ordinary
         // value is." Its type is the one it is written with.
         if let Some((module, &[declaration])) = self.declarations(&name) {
-            let owner = &self.program.modules[module];
+            let owner = &self.env.program.modules[module];
             if let Some(Detail::Constant(ty)) = owner.details.get(declaration) {
                 return Expr {
                     kind: ExprKind::Constant {
@@ -575,7 +578,7 @@ impl<'a> Typer<'a> {
             }
         }
         let Some(Binding::Local { at: declared, kind }) =
-            self.bindings.get(&(self.file, name.span().start))
+            self.env.bindings.get(&(self.env.file, name.span().start))
         else {
             return unread;
         };
@@ -600,6 +603,7 @@ impl<'a> Typer<'a> {
             return unread;
         }
         let Some(generic) = self
+            .env
             .signature
             .generics
             .iter()
@@ -622,7 +626,8 @@ impl<'a> Typer<'a> {
         };
         Expr {
             kind: self
-                .instance
+                .env
+                .instance()
                 .iter()
                 .find_map(|(parameter, argument)| {
                     // A contextual argument reread in an instance can
@@ -630,7 +635,7 @@ impl<'a> Typer<'a> {
                     if parameter == declared
                         && let Argument::Constant(given) = argument
                     {
-                        self.program.constant(&given.value, &ty, at)
+                        self.env.program.constant(&given.value, &ty, at)
                     } else {
                         None
                     }
@@ -730,7 +735,7 @@ impl<'a> Typer<'a> {
         // FN-16, proposed: "a read of its value rejects", of `out` of a
         // `ref` result, a part of it among them.
         if Some(local) == self.out
-            && self.signature.reference
+            && self.env.signature.reference
             && self.reads_children()
             && self.modes.naming != Some(at)
         {
@@ -803,7 +808,12 @@ impl<'a> Typer<'a> {
         // GEN-3, GEN-7: while one member of a stated membership is tried,
         // a read sees the member where its type names a generic parameter.
         let ty = if self.modes.trying_member {
-            let map: Vec<_> = self.instance.iter().map(|(at, arg)| (*at, arg)).collect();
+            let map: Vec<_> = self
+                .env
+                .instance()
+                .iter()
+                .map(|(at, arg)| (*at, arg))
+                .collect();
             crate::declared::substitute_within(&ty, &map)
         } else {
             ty
@@ -812,7 +822,7 @@ impl<'a> Typer<'a> {
             .field_passes
             .iter()
             .find(|(binding, _)| *binding == self.locals[local].at)
-            && let Some(kind) = self.program.constant(&value.value, &ty, at)
+            && let Some(kind) = self.env.program.constant(&value.value, &ty, at)
         {
             return Expr {
                 kind,
@@ -822,6 +832,8 @@ impl<'a> Typer<'a> {
             };
         }
         if let Some((_, value)) = self
+            .env
+            .inputs
             .const_inputs
             .iter()
             .find(|(parameter, _)| *parameter == self.locals[local].at)
@@ -925,14 +937,15 @@ impl<'a> Typer<'a> {
     /// that are not `const` (FN-1). A parameter's local has its
     /// position among the parameters.
     pub(super) fn temporal_inputs(&self) -> Vec<LocalId> {
-        (0..self.signature.parameters.len())
+        (0..self.env.signature.parameters.len())
             .filter(|&local| self.is_temporal_input(local))
             .collect()
     }
 
     /// True when `local` is a temporal input of a temporal function.
     pub(super) fn is_temporal_input(&self, local: LocalId) -> bool {
-        self.signature
+        self.env
+            .signature
             .parameters
             .get(local)
             .is_some_and(|parameter| {
@@ -958,10 +971,10 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         if let Some(reads) = &mut self.capture_key_reads {
-            reads.push((Location::new(self.file, node.span()), schema.is_some()));
+            reads.push((Location::new(self.env.file, node.span()), schema.is_some()));
         }
         if let Some((module, declaration, arguments)) = schema {
-            let declared = &self.program.modules[*module].declarations[*declaration];
+            let declared = &self.env.program.modules[*module].declarations[*declaration];
             if let Some(name) = tokens(&declared.syntax).find(|token| token.text() == declared.name)
             {
                 return self.construct(
@@ -1016,7 +1029,7 @@ impl<'a> Typer<'a> {
     }
 
     fn check_inferred_key(&mut self, ty: &Type, at: Location) {
-        if crate::key_types::check_inferred_key(self.program, ty, at, self.diagnostics)
+        if crate::key_types::check_inferred_key(self.env.program, ty, at, self.diagnostics)
             && let Some(target) = self.inferred_key_exprs
         {
             target.borrow_mut().push(at);

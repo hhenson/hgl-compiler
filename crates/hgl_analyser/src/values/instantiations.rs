@@ -148,7 +148,7 @@ fn resolve_arguments(
                 ConstantValue::DeferredTypeQuery(query_at) => {
                     let resolved = find_node_at(module, *query_at)
                         .and_then(|node| {
-                            match super::query_type(typer.program, query_at.file, &node) {
+                            match super::query_type(typer.env.program, query_at.file, &node) {
                                 QueryType::Resolved(ty) => Some(ConstantValue::Type(Box::new(ty))),
                                 _ => None,
                             }
@@ -228,7 +228,7 @@ fn materialize_function(
     signature: &Signature,
     arguments: &[Argument],
 ) -> Option<InstantiationRequest> {
-    let program = typer.program;
+    let program = typer.env.program;
     if signature.generics.is_empty()
         || program.modules[callee.0].bodies.get(callee.1)?.is_none()
         || !supports_standalone_instance(signature)
@@ -308,7 +308,7 @@ fn materialize_operator(
     public: &Signature,
     arguments: &[Argument],
 ) -> Vec<InstantiationRequest> {
-    let program = typer.program;
+    let program = typer.env.program;
     if public
         .generics
         .iter()
