@@ -1,0 +1,14 @@
+module notes.nullable_default
+
+const fn house_limit() -> i64? => 1000
+
+const fn capped(quantity: i64, limit: i64? = house_limit()) -> i64 {
+    if limit == null { return quantity }
+    return if quantity > limit { limit } else { quantity }
+}
+
+fn orders(quantity: i64) -> i64 => capped(quantity)
+
+test an_omitted_nullable_default_is_wired {
+    assert eval orders([500, 2500]) == [500, 1000]
+}

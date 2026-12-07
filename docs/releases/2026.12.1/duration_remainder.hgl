@@ -1,0 +1,9 @@
+module notes.duration_remainder
+
+const fn into_bucket(elapsed: duration, bucket: duration) -> duration => elapsed % bucket
+
+test a_duration_remainder {
+    assert into_bucket(17m, 5m) == 2m
+    assert 90s % 1m == 30s
+    assert -1s % 1m == 59s
+}

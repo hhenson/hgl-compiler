@@ -1,0 +1,18 @@
+module notes.nullable_dict
+
+const fn quoted(bids: dict<str, f64?>) -> i64 {
+    var count = 0
+    for symbol, bid in bids {
+        if bid != null { count = count + 1 }
+    }
+    return count
+}
+
+fn with_a_bid(bids: dict<str, f64?>) -> i64 => quoted(bids)
+
+test a_null_bid_is_an_entry_of_its_own {
+    assert eval with_a_bid(bids: [
+        ["AAPL": 189.5, "MSFT": null],
+        ["AAPL": 189.5, "MSFT": 402.0],
+    ]) == [1, 2]
+}

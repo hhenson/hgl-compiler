@@ -1,0 +1,141 @@
+/** An order's status, driven by its events: filled, cancelled or expired. */
+module examples.order_lifecycle
+
+/** Where an order stands. */
+export enum Status { open, part_filled, filled, cancelled, expired }
+
+/** What can happen to an order. */
+export enum Action { fill, cancel }
+
+/** One event of an order: a fill of `quantity`, or a cancel, which has none. */
+export struct Event {
+    action: Action
+    quantity: i64 = 0
+}
+
+/** Whether an order in this status takes no more events. */
+const fn is_closed(status: Status) -> bool {
+    switch status {
+        case .open: return false
+        case .part_filled: return false
+        case .filled: return true
+        case .cancelled: return true
+        case .expired: return true
+    }
+}
+
+/**
+ * The status of an order for `quantity`, published each time it changes.
+ * An order not filled or cancelled `good_for` after it starts expires.
+ */
+export fn status_of(const quantity: i64, event: atomic<Event>, const good_for: duration = 5s) -> Status {
+    inject scheduler
+    state status: Status = .open
+    state remaining: i64 = quantity
+    start { schedule(scheduler, good_for) }
+    when scheduled() {
+        if !is_closed(status) {
+            status = .expired
+            return status
+        }
+    }
+    when modified(event) {
+        if is_closed(status) { return }
+        var next = status
+        switch event.action {
+            case .fill:
+                remaining -= event.quantity
+                next = if remaining <= 0 { .filled } else { .part_filled }
+            case .cancel:
+                next = .cancelled
+        }
+        if next != status {
+            status = next
+            return status
+        }
+    }
+}
+
+/** The quantity filled so far, published at each fill. */
+export fn filled(event: atomic<Event>) -> i64 {
+    state total: i64 = 0
+    when {
+        if event.action == .fill {
+            total += event.quantity
+            return total
+        }
+    }
+}
+
+/** A line of text for an order's status: each status is a child graph of its own. */
+export fn describe(status: Status, filled: i64) -> str {
+    switch status {
+        case .open: return "open"
+        case .part_filled: return format("part filled: {}", filled)
+        case .filled: return "filled"
+        case .cancelled: return "cancelled"
+        case .expired: return "expired"
+    }
+}
+
+/** One order's events, each `after` the one before it, the first after the start. */
+export fn script(const events: list<tuple<duration, Event>>) -> atomic<Event> {
+    for entry in events {
+        yield entry[0]: entry[1]
+    }
+}
+
+/** What an order of `quantity` reports as a script of its events plays. */
+export fn order(const quantity: i64, const events: list<tuple<duration, Event>>) -> str {
+    let event = script(events)
+    return describe(status_of(quantity, event), filled(event))
+}
+
+test a_filled_order_takes_no_more_events {
+    assert is_closed(.filled)
+    assert !is_closed(.part_filled)
+}
+
+test an_order_fills_in_parts {
+    assert eval status_of(quantity: 100, event: [
+        Event(action: .fill, quantity: 40),
+        Event(action: .fill, quantity: 10),
+        Event(action: .fill, quantity: 50),
+        Event(action: .cancel),
+    ]) == [Status.part_filled, _, Status.filled, _]
+}
+
+test an_unfinished_order_expires {
+    assert eval status_of(quantity: 100, event: [1s: Event(action: .fill, quantity: 40)]) ==
+        [1s: Status.part_filled, 5s: Status.expired]
+}
+
+test an_order_with_no_event_expires {
+    assert eval status_of(quantity: 100, event: [6s: Event(action: .fill, quantity: 100)]) == [5s: Status.expired]
+}
+
+test a_fill_as_the_order_expires_is_too_late {
+    assert eval status_of(quantity: 100, event: [5s: Event(action: .fill, quantity: 100)]) == [5s: Status.expired]
+}
+
+test a_cancelled_order_does_not_expire {
+    assert eval status_of(quantity: 100, event: [1s: Event(action: .cancel)]) == [1s: Status.cancelled]
+}
+
+test the_text_follows_the_status {
+    assert eval describe(
+        status: [Status.part_filled,                  _, Status.filled],
+        filled: [                40,                 50,           100],
+    ) ==        [ "part filled: 40", "part filled: 50",      "filled"]
+}
+
+test each_event_plays_after_the_one_before {
+    assert eval order(quantity: 100, events: [
+        (1s, Event(action: .fill, quantity: 40)),
+        (2s, Event(action: .fill, quantity: 60)),
+    ]) == [1s: "part filled: 40", 3s: "filled"]
+}
+
+test a_cancel_needs_no_fill {
+    assert eval order(quantity: 100, events: [(1s, Event(action: .cancel))]) == [1s: "cancelled"]
+}
