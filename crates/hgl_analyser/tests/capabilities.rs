@@ -1512,3 +1512,43 @@ const fn make<...A>(clock: Clock, items: ...A) -> i64 {
         checked.report
     );
 }
+
+/// TIME-8 and EXPR-9: a speculative sequence reading takes back an alias
+/// assigned to a local that was declared before the reading.
+#[test]
+fn a_discarded_sequence_reading_restores_an_existing_capability_alias() {
+    let checked = module(
+        r#"const fn switch_clock(c1: Clock, c2: Clock) {
+    var moving = c1
+    let values = [
+        { 1 },
+        {
+            moving = c2
+            2.0
+        },
+    ]
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TIME-8, EXPR-3 and GEN-5: a clean by-place reading keeps its flow, including
+/// an existing local's capability alias, for the arguments that follow it.
+#[test]
+fn a_retried_operator_argument_keeps_an_existing_capability_alias() {
+    let checked = module(
+        r#"operator pick<T>(value: T, text: str) -> T
+impl const fn pick<T>(value: T, text: str) -> T => value
+const fn keep_clock(c1: Clock, c2: Clock) -> i64 {
+    var moving = c1
+    let chosen = pick({
+        moving = c2
+        1
+    }, "ok")
+    return chosen
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

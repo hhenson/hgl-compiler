@@ -3906,7 +3906,7 @@ fn indexes_a_bound_name(module: &crate::Module, file: FileId, operand: &SyntaxNo
 }
 
 /// What answers a requirement: see [`Typer::answered`].
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Answered {
     /// Nothing: no one value candidate takes the types supplied, or
     /// gives what the arrow states.
@@ -3953,8 +3953,8 @@ const RED_ZONE: usize = 256 * 1024;
 /// some dozens of levels.
 const STACK_GROWTH: usize = 4 * 1024 * 1024;
 
-/// A named operator requirement being tested (GEN-16), one step of the
-/// requirements a test has come through.
+/// A named operator requirement being tested (GEN-16), one step of the requirements a test has come through.
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Testing {
     /// The operator it names.
     operator: OperatorRef,
@@ -4012,7 +4012,7 @@ pub(super) enum Step {
 /// The requirement the whole test began at, kept with the nodes its
 /// operands are written as, so [`Typer::flip_check`] can run the test
 /// again each way (GEN-10, GEN-16).
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct SpecRoot {
     /// The operator it names.
     pub(super) operator: OperatorRef,
@@ -4031,7 +4031,7 @@ pub(super) struct SpecRoot {
 /// GEN-16): a test that comes back to a candidate whose `requires` it
 /// is already testing with the same types, with a requirement tested on
 /// the way.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct FlipRecord {
     /// The repeated requirement.
     pub(super) key: Tested,
@@ -4053,7 +4053,7 @@ pub(super) struct FlipRecord {
 /// requirement, so it is left out there. Kept to name the candidate and
 /// the requirements that came back to it in the rejection the test
 /// reports ([`Typer::cycle_note`]); nothing is reported of its own.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct LeftOut {
     /// The repeated requirement.
     pub(super) key: Tested,

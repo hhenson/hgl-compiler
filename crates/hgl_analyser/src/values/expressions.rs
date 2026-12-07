@@ -323,11 +323,7 @@ impl<'a> Typer<'a> {
             return (ty, known);
         }
         let mark = self.mark();
-        // A cold block may assign an existing local, including
-        // its graph category or capability alias (TYPE-18).
-        let locals = self.locals.clone();
-        let aliases = self.aliases.clone();
-        let returns = (self.must_return, self.returning_tails.clone());
+        // A cold block may assign an existing local or its capability alias (TYPE-18).
         let lifecycle = (self.hook, self.initializing, self.caching);
         let querying = self.type_query;
         let enclosing_selection = std::mem::take(&mut self.nested_query_selects);
@@ -353,10 +349,7 @@ impl<'a> Typer<'a> {
         self.nested_query_selects = enclosing_selection || (querying && selects);
         // TYPE-18 evaluates nothing of the operand. Its local
         // effects and deferred calls do not belong to the body.
-        self.restore_read(mark, false);
-        self.locals = locals;
-        self.aliases = aliases;
-        (self.must_return, self.returning_tails) = returns;
+        self.restore_read(&mark, false);
         (self.hook, self.initializing, self.caching) = lifecycle;
         self.type_query = querying;
         let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);

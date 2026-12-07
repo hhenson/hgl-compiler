@@ -57,7 +57,7 @@ impl<'a> Typer<'a> {
                     let mark = self.mark();
                     let value = self.expression(&identity, Some(expected));
                     self.fit(value, expected, "the identity's domain");
-                    self.restore_read(mark, false);
+                    self.restore_read(&mark, false);
                 }
             }
         }

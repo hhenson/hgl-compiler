@@ -250,7 +250,7 @@ impl Diagnostic {
 ///
 /// A stage receives `&mut Diagnostics` (a mutable reference, like a non-const
 /// `Diagnostics&` in C++) and calls [`Diagnostics::emit`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Diagnostics {
     items: Vec<Diagnostic>,
     pending_warnings: Vec<Diagnostic>,

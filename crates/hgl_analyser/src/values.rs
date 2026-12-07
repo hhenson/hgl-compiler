@@ -1593,9 +1593,16 @@ impl<'a> Typer<'a> {
             diagnostics: self.diagnostics.len(),
             warnings: self.diagnostics.warning_mark(),
             locals: self.locals.len(),
+            local_values: self.locals.clone(),
+            declared: self.declared.clone(),
+            aliases: self.aliases.clone(),
             assigned: self.assigned.clone(),
             returned: self.returned,
             unsure: self.unsure,
+            must_return: self.must_return,
+            returning_tails: self.returning_tails.clone(),
+            driven: self.driven,
+            undriven: self.undriven.clone(),
             present: self.present.len(),
             selecting: self.selecting.borrow().len(),
             type_queries: self.type_query_locations.len(),
@@ -1617,17 +1624,26 @@ impl<'a> Typer<'a> {
             inferred_key_exprs: self
                 .inferred_key_exprs
                 .map_or(0, |target| target.borrow().len()),
+            direct_anonymous: self
+                .direct_anonymous
+                .map_or(0, |target| target.borrow().len()),
             default_name_visits: self.default_name_visits.as_ref().map_or(0, Vec::len),
             capture_key_reads: self.capture_key_reads.as_ref().map_or(0, Vec::len),
             probe_saw_temporal: self.probe_saw_temporal,
             cycles: self.cycles,
+            spec_root: self.spec_root.clone(),
+            flip_records: self.flip_records.clone(),
+            left_out: self.left_out.clone(),
+            past_requiring: self.past_requiring,
+            #[cfg(debug_assertions)]
+            rollback: Box::new(RollbackState::of(self)),
         }
     }
 
-    /// Takes back what has been read since `mark`: what it reported and
-    /// the locals it declared, which the reading that stands declares
-    /// again. Unless `keep_flow`, also what it assigned and whether it
-    /// returned (CTRL-11, CTRL-5). True when it had reported nothing.
+    /// Takes back what has been read since `mark`: what it reported and the
+    /// locals it declared. Unless `keep_flow`, also changes to locals already
+    /// present, their capability aliases, and assignment/return flow (TIME-8,
+    /// CTRL-11, CTRL-5). True when it had reported nothing.
     ///
     /// A block is an expression (CTRL-10), so reading an expression may
     /// declare a local, assign one, or return. An expression read twice,
@@ -1674,7 +1690,12 @@ impl<'a> Typer<'a> {
         if let Some(target) = self.inferred_key_exprs {
             target.borrow_mut().truncate(mark.inferred_key_exprs);
         }
-        self.restore_read(mark, keep_flow);
+        if let Some(target) = self.direct_anonymous {
+            target.borrow_mut().truncate(mark.direct_anonymous);
+        }
+        self.restore_read(&mark, keep_flow);
+        #[cfg(debug_assertions)]
+        mark.rollback.check(self, keep_flow);
         clean
     }
 
@@ -1694,19 +1715,17 @@ impl<'a> Typer<'a> {
 
     /// Restores the surrounding scope after an anonymous function's
     /// body or a tentative read, keeping the current diagnostics.
-    fn restore_read(&mut self, mark: Mark, keep_flow: bool) {
+    fn restore_read(&mut self, mark: &Mark, keep_flow: bool) {
         // A call the reading put to be selected for each instance goes
         // with it: the reading that stands puts its own.
         self.selecting.borrow_mut().truncate(mark.selecting);
         if let Some(scope) = self.anonymous.as_mut() {
             scope.immediate_calls.truncate(mark.immediate_calls);
         }
-        // A reading that declared nothing has nothing of its own in the
-        // tables of locals, and they are not walked: a reading taken
-        // back costs what was read, not what the function holds.
+        // Declarations made by the reading go with it. Unless flow is kept,
+        // saved values and aliases also restore locals declared before it.
         if self.locals.len() > mark.locals {
             self.locals.truncate(mark.locals);
-            self.declared.retain(|_, local| *local < mark.locals);
             // What was noted of a local that is taken back goes with it:
             // its number is given to the next local declared.
             self.aliases.retain(|local, _| *local < mark.locals);
@@ -1730,15 +1749,27 @@ impl<'a> Typer<'a> {
                 known.retain(|(local, _)| *local < mark.locals);
             }
         }
+        self.declared.clone_from(&mark.declared);
         self.present.truncate(mark.present);
         if keep_flow {
+            self.aliases.retain(|local, _| *local < mark.locals);
             self.assigned.truncate(mark.locals);
         } else {
-            self.assigned = mark.assigned;
+            self.locals.clone_from(&mark.local_values);
+            self.aliases.clone_from(&mark.aliases);
+            self.assigned = mark.assigned.clone();
             self.returned = mark.returned;
             self.unsure = mark.unsure;
+            self.must_return = mark.must_return;
+            self.returning_tails = mark.returning_tails.clone();
             self.probe_saw_temporal = mark.probe_saw_temporal;
         }
+        self.driven = mark.driven;
+        self.undriven = mark.undriven.clone();
+        self.spec_root = mark.spec_root.clone();
+        self.flip_records = mark.flip_records.clone();
+        self.left_out = mark.left_out.clone();
+        self.past_requiring = mark.past_requiring;
         // A cycle a taken-back reading found is no cycle of the reading
         // that stands, whatever the reading keeps of its flow.
         self.cycles = mark.cycles;
@@ -1844,12 +1875,26 @@ struct Mark {
     diagnostics: usize,
     /// How many locals there are.
     locals: usize,
+    /// The locals' types and categories as well as their number.
+    local_values: Vec<Local>,
+    /// The complete local lookup, including entries written before this reading.
+    declared: HashMap<Location, LocalId>,
+    /// Capability aliases, including assignments to locals declared before this reading (TIME-8).
+    aliases: HashMap<LocalId, LocalId>,
     /// What is assigned.
     assigned: Vec<bool>,
     /// Whether every path has returned.
     returned: bool,
     /// Whether a statement not read has been met.
     unsure: bool,
+    /// Whether a runtime-selected branch has returned (CTRL-14).
+    must_return: bool,
+    /// The conditional tails whose enum coverage remains to be proved.
+    returning_tails: HashMap<Location, Vec<Location>>,
+    /// Whether the node's scheduler or alarm has been used (TIME-3).
+    driven: bool,
+    /// The selectors whose activation still needs an explanation (TIME-3).
+    undriven: Vec<Location>,
     /// How many bindings are proved not null.
     present: usize,
     /// How many calls are put to be selected for each instance.
@@ -1871,6 +1916,8 @@ struct Mark {
     /// How many body-level resolved written types have been recorded.
     resolved_written: usize,
     inferred_key_exprs: usize,
+    /// How many direct anonymous bodies the cycle check has kept (UNIT-8).
+    direct_anonymous: usize,
     default_name_visits: usize,
     capture_key_reads: usize,
     /// Whether the active role probe already observed a temporal pair call.
@@ -1878,6 +1925,335 @@ struct Mark {
     /// How many requirement tests have come back to themselves under
     /// a negation ([`Typer::cycles`]).
     cycles: u32,
+    /// The requirement at which the active whole test began (GEN-10, GEN-16).
+    spec_root: Option<requirements::SpecRoot>,
+    /// Repeats kept for the two-way whole-test check (GEN-10, GEN-16).
+    flip_records: Vec<requirements::FlipRecord>,
+    /// Repeats left out of a rejected whole test (GEN-16).
+    left_out: Vec<requirements::LeftOut>,
+    /// Requirement tests already charged against the bound (GEN-13).
+    past_requiring: u32,
+    /// All other non-cache state, retained only where debug assertions run.
+    #[cfg(debug_assertions)]
+    rollback: Box<RollbackState>,
+}
+
+/// Every non-cache field whose value a taken-back reading must leave alone,
+/// apart from the flow deliberately retained by `keep_flow`. Caches and the
+/// re-read budget intentionally survive speculative readings.
+#[cfg(debug_assertions)]
+struct RollbackState {
+    anonymous: Option<Anonymous>,
+    anonymous_immediate_calls: Option<Vec<(Location, usize)>>,
+    instance: Vec<(Location, Argument)>,
+    graph: bool,
+    hook: Option<Hook>,
+    designating: Option<Location>,
+    probing_logic: bool,
+    type_query: bool,
+    binding_child: Option<Location>,
+    testing: bool,
+    value_code: bool,
+    integration: bool,
+    applying: bool,
+    generating: bool,
+    valued: u32,
+    callable: Option<SyntaxNode>,
+    evaluating: bool,
+    initializing: bool,
+    caching: bool,
+    naming: Option<Location>,
+    trying_member: bool,
+    lexical_default_dependencies: bool,
+    locals: Vec<Local>,
+    declared: HashMap<Location, LocalId>,
+    assigned: Vec<bool>,
+    returned: bool,
+    unsure: bool,
+    temporal: Option<usize>,
+    must_return: bool,
+    returning_tails: HashMap<Location, Vec<Location>>,
+    dynamic: Option<usize>,
+    unrolled_range_bindings: Vec<LocalId>,
+    out: Option<LocalId>,
+    present: Vec<Fact>,
+    provisional_locals: HashMap<LocalId, Type>,
+    aliases: HashMap<LocalId, LocalId>,
+    bound_children: HashMap<LocalId, children::ChildOrigin>,
+    captures: HashMap<LocalId, CapturedOutput>,
+    driven: bool,
+    undriven: Vec<Location>,
+    pack_passes: Vec<(String, hir::PackKey)>,
+    field_passes: Vec<(Location, Argument)>,
+    field_items: Vec<(Location, String, Type)>,
+    bound_packs: HashMap<LocalId, forwarded_packs::BoundPack>,
+    bound: Vec<(Location, Argument)>,
+    under_test: Vec<requirements::Tested>,
+    admission_answered: Option<Vec<(requirements::Tested, requirements::Answered)>>,
+    past_requiring: u32,
+    requirements_testing: Vec<requirements::Testing>,
+    test_root: Option<Location>,
+    cycles: u32,
+    answering: bool,
+    spec_root: Option<requirements::SpecRoot>,
+    flip_records: Vec<requirements::FlipRecord>,
+    left_out: Vec<requirements::LeftOut>,
+    speculating: bool,
+    flip_verdict: Option<(requirements::Tested, bool)>,
+    flip_run: Option<Vec<(Vec<requirements::Tested>, Option<bool>)>>,
+    pair_phases: Option<calls::PairPhases>,
+    unsettled_callback_pair: bool,
+    callback_captures: Vec<ValueCategory>,
+    probing_pair_role: u32,
+    probe_saw_temporal: bool,
+    selected_pack_branches: Option<Vec<Location>>,
+    unsettled_list_size: bool,
+    nested_query_selects: bool,
+    generic_field_loop: Option<bool>,
+    deferred_type_fit: Option<bool>,
+    resolved_written: Option<ResolvedWritten>,
+    inferred_key_exprs: Option<Vec<Location>>,
+    direct_anonymous: Option<Vec<DirectAnonymous>>,
+    selecting: Vec<Selecting>,
+    default_name_visits: Option<Vec<Location>>,
+    capture_key_reads: Option<Vec<(Location, bool)>>,
+    diagnostics: Diagnostics,
+}
+
+#[cfg(debug_assertions)]
+impl RollbackState {
+    fn of(typer: &Typer<'_>) -> Self {
+        Self {
+            anonymous: typer.anonymous.clone(),
+            anonymous_immediate_calls: typer.anonymous.as_ref().map(|scope| {
+                scope
+                    .immediate_calls
+                    .iter()
+                    .map(|(at, call)| (*at, std::rc::Rc::as_ptr(call) as usize))
+                    .collect()
+            }),
+            instance: typer.instance.clone(),
+            graph: typer.graph,
+            hook: typer.hook,
+            designating: typer.designating,
+            probing_logic: typer.probing_logic,
+            type_query: typer.type_query,
+            binding_child: typer.binding_child,
+            testing: typer.testing,
+            value_code: typer.value_code,
+            integration: typer.integration,
+            applying: typer.applying,
+            generating: typer.generating,
+            valued: typer.valued,
+            callable: typer.callable.clone(),
+            evaluating: typer.evaluating,
+            initializing: typer.initializing,
+            caching: typer.caching,
+            naming: typer.naming,
+            trying_member: typer.trying_member,
+            lexical_default_dependencies: typer.lexical_default_dependencies,
+            locals: typer.locals.clone(),
+            declared: typer.declared.clone(),
+            assigned: typer.assigned.clone(),
+            returned: typer.returned,
+            unsure: typer.unsure,
+            temporal: typer.temporal,
+            must_return: typer.must_return,
+            returning_tails: typer.returning_tails.clone(),
+            dynamic: typer.dynamic,
+            unrolled_range_bindings: typer.unrolled_range_bindings.clone(),
+            out: typer.out,
+            present: typer.present.clone(),
+            provisional_locals: typer.provisional_locals.clone(),
+            aliases: typer.aliases.clone(),
+            bound_children: typer.bound_children.clone(),
+            captures: typer.captures.clone(),
+            driven: typer.driven,
+            undriven: typer.undriven.clone(),
+            pack_passes: typer.pack_passes.clone(),
+            field_passes: typer.field_passes.clone(),
+            field_items: typer.field_items.clone(),
+            bound_packs: typer.bound_packs.clone(),
+            bound: typer.bound.clone(),
+            under_test: typer.under_test.clone(),
+            admission_answered: typer.admission_answered.clone(),
+            past_requiring: typer.past_requiring,
+            requirements_testing: typer.requirements_testing.clone(),
+            test_root: typer.test_root,
+            cycles: typer.cycles,
+            answering: typer.answering,
+            spec_root: typer.spec_root.clone(),
+            flip_records: typer.flip_records.clone(),
+            left_out: typer.left_out.clone(),
+            speculating: typer.speculating,
+            flip_verdict: typer.flip_verdict.clone(),
+            flip_run: typer.flip_run.clone(),
+            pair_phases: typer.pair_phases.clone(),
+            unsettled_callback_pair: typer.unsettled_callback_pair,
+            callback_captures: typer.callback_captures.clone(),
+            probing_pair_role: typer.probing_pair_role,
+            probe_saw_temporal: typer.probe_saw_temporal,
+            selected_pack_branches: typer
+                .selected_pack_branches
+                .map(|selected| selected.borrow().clone()),
+            unsettled_list_size: typer.unsettled_list_size,
+            nested_query_selects: typer.nested_query_selects,
+            generic_field_loop: typer.generic_field_loop.map(Cell::get),
+            deferred_type_fit: typer.deferred_type_fit.map(Cell::get),
+            resolved_written: typer
+                .resolved_written
+                .map(|resolved| resolved.borrow().clone()),
+            inferred_key_exprs: typer
+                .inferred_key_exprs
+                .map(|inferred| inferred.borrow().clone()),
+            direct_anonymous: typer.direct_anonymous.map(|direct| direct.borrow().clone()),
+            selecting: typer.selecting.borrow().clone(),
+            default_name_visits: typer.default_name_visits.clone(),
+            capture_key_reads: typer.capture_key_reads.clone(),
+            diagnostics: typer.diagnostics.clone(),
+        }
+    }
+
+    fn check(&self, typer: &Typer<'_>, keep_flow: bool) {
+        let current = Self::of(typer);
+        let mut changed = Vec::new();
+        // HGL type equality is not reflexive for unevaluated constants. Where
+        // equality fails, compare representations to separate that from a leak.
+        macro_rules! unchanged {
+            ($($field:ident),* $(,)?) => {
+                $(
+                    if self.$field != current.$field
+                        && format!("{:?}", self.$field) != format!("{:?}", current.$field)
+                    {
+                        changed.push(stringify!($field));
+                    }
+                )*
+            };
+        }
+        unchanged!(
+            anonymous,
+            anonymous_immediate_calls,
+            instance,
+            graph,
+            hook,
+            designating,
+            probing_logic,
+            type_query,
+            binding_child,
+            testing,
+            value_code,
+            integration,
+            applying,
+            generating,
+            valued,
+            callable,
+            evaluating,
+            initializing,
+            caching,
+            naming,
+            trying_member,
+            lexical_default_dependencies,
+            declared,
+            temporal,
+            dynamic,
+            unrolled_range_bindings,
+            out,
+            present,
+            provisional_locals,
+            bound_children,
+            captures,
+            driven,
+            undriven,
+            pack_passes,
+            field_passes,
+            field_items,
+            bound_packs,
+            bound,
+            under_test,
+            admission_answered,
+            past_requiring,
+            requirements_testing,
+            test_root,
+            cycles,
+            answering,
+            spec_root,
+            flip_records,
+            left_out,
+            speculating,
+            flip_verdict,
+            flip_run,
+            pair_phases,
+            unsettled_callback_pair,
+            callback_captures,
+            probing_pair_role,
+            selected_pack_branches,
+            unsettled_list_size,
+            nested_query_selects,
+            generic_field_loop,
+            deferred_type_fit,
+            resolved_written,
+            inferred_key_exprs,
+            direct_anonymous,
+            selecting,
+            default_name_visits,
+            capture_key_reads,
+        );
+        if !keep_flow {
+            unchanged!(
+                locals,
+                aliases,
+                assigned,
+                returned,
+                unsure,
+                must_return,
+                returning_tails,
+                probe_saw_temporal,
+            );
+        } else {
+            let local_identity_changed = self.locals.len() != current.locals.len()
+                || self
+                    .locals
+                    .iter()
+                    .zip(&current.locals)
+                    .any(|(before, after)| {
+                        before.name != after.name
+                            || before.at != after.at
+                            || before.kind != after.kind
+                            || (before.ty != after.ty
+                                && format!("{:?}", before.ty) != format!("{:?}", after.ty))
+                    });
+            if local_identity_changed {
+                changed.push("locals");
+            }
+            if current
+                .aliases
+                .keys()
+                .any(|local| *local >= self.locals.len())
+            {
+                changed.push("aliases");
+            }
+        }
+        // EXPR-5's reading.limit report deliberately survives its rollback.
+        let mut expected_diagnostics = self.diagnostics.clone();
+        for diagnostic in current
+            .diagnostics
+            .as_slice()
+            .iter()
+            .skip(expected_diagnostics.len())
+        {
+            if diagnostic.code == hgl_diagnostics::Code::Local(crate::codes::local::READING_LIMIT) {
+                expected_diagnostics.emit(diagnostic.clone());
+            }
+        }
+        if expected_diagnostics != current.diagnostics {
+            changed.push("diagnostics");
+        }
+        assert!(
+            changed.is_empty(),
+            "a taken-back reading changed non-cache state at {:?}: {changed:?}",
+            typer.declaration.at,
+        );
+    }
 }
 
 /// A value candidate of an operator: the positions of its module and of

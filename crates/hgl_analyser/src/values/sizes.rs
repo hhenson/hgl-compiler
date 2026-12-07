@@ -348,7 +348,7 @@ impl Typer<'_> {
         if let Some(target) = self.resolved_written {
             target.borrow_mut().truncate(mark.resolved_written);
         }
-        self.restore_read(mark, false);
+        self.restore_read(&mark, false);
         if !clean {
             return None;
         }

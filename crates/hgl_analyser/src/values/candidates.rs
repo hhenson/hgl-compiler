@@ -3636,7 +3636,7 @@ pub(super) enum AtInstance<'a> {
 /// an applicable generic candidate or a stated membership authorises.
 /// Each instance selects its own with its types ([`Typer::select_per_instance`];
 /// GEN-3, GEN-7: "Each instance then selects its own candidate").
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Selecting {
     /// Where the call is written, matching the corresponding body expression.
     pub(crate) at: Location,
@@ -3685,7 +3685,7 @@ impl Selecting {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct InstanceTagTest {
     success: bool,
     at: Location,
@@ -3780,7 +3780,7 @@ fn selected_call_at(value: &Expr) -> Option<Location> {
 }
 
 /// The source place of a provisional call, including its failure scope.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct InstanceResultRead {
     /// The nullable type and its destination, or a comparison with null.
     expected: Option<(Type, String)>,
@@ -4138,7 +4138,7 @@ struct Found {
 }
 
 /// One argument of an operator's call, before a candidate is selected.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Given {
     /// How it is written: in a position, or by a name. Which parameter
     /// of a candidate that is, is the candidate's to say (GEN-6).
@@ -4168,7 +4168,7 @@ pub(super) struct Given {
 }
 
 /// Context from the enclosing operator for an independent bare callback trial.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct DependentCallback {
     /// The public callback template, with the ordinary enclosing inputs resolved.
     pub(super) template: FunctionType,
@@ -4231,7 +4231,7 @@ impl Given {
 }
 
 /// How a call writes an argument.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Key {
     /// With no name: the place it stands in, from 0.
     Position(usize),

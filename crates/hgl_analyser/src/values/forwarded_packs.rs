@@ -96,6 +96,7 @@ pub(super) struct ForwardedArgument {
 }
 
 /// The compile-time shape of a pack bound by `let` (FN-19).
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum BoundPack {
     /// This binding awaits the instance or a condition's constant value.
     Deferred,
