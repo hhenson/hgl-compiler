@@ -14,7 +14,7 @@ use super::control::{
     bound_by_loop, fixed_list_extent, iterates, iteration_types, no_else_type, while_connection,
 };
 use super::expressions::sequence_element;
-use super::fit::{open, whole};
+use super::fit::{field_value_type, open, whole};
 use super::forms::received_type;
 use super::members::{index_result, indexed_payload};
 use super::results::{captured_binding, captured_output};
@@ -1449,7 +1449,14 @@ fn settled_type(
         ExprKind::Field { base, member } => match &base.ty {
             Type::Atomic(of) => Type::atomic(program.field_types(of)?.get(*member)?.clone()),
             Type::Delta(of) => program.delta_properties(of)?.into_iter().nth(*member)?.1,
-            ty => program.field_types(ty)?.get(*member)?.clone(),
+            ty => {
+                let field = program.field_types(ty)?.get(*member)?.clone();
+                if base.category == ValueCategory::Value {
+                    field_value_type(&field)
+                } else {
+                    field
+                }
+            }
         },
         _ => return None,
     };

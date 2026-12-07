@@ -5069,3 +5069,87 @@ fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
         ]
     );
 }
+
+/// TYPE-4, TYPE-5, TYPE-6, TYPE-9: constructors and keyed literals for structs
+/// with composite `atomic<...>` fields emit their ordinary payload values;
+/// recursive structs through `atomic<Node?>` or `atomic<list<Tree>>` remain
+/// reported by the target's TYPE-6 layout limit.
+#[test]
+fn composite_atomic_field_constructors_emit_and_recursive_layouts_stay_reported() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Lines {\n",
+                "    lines: atomic<list<i64>>\n",
+                "}\n",
+                "struct Opt {\n",
+                "    lines: atomic<list<i64>?>\n",
+                "}\n",
+                "const fn l1() -> Lines => Lines(lines: [1, 2])\n",
+                "const fn o1() -> Opt => Opt(lines: [1, 2])\n",
+                "const fn o2() -> Opt => Opt(lines: null)\n",
+                "const fn o4(given: list<i64>?) -> Opt => Opt(lines: given)\n",
+                "const fn ko1() -> Opt => {lines: [1, 2]}\n",
+                "test reads {\n",
+                "    assert l1().lines == [1, 2]\n",
+                "    assert o1().lines == [1, 2]\n",
+                "    assert o2().lines == null\n",
+                "    assert o4(null).lines == null\n",
+                "    assert o4([3, 4]).lines == [3, 4]\n",
+                "    assert ko1().lines == [1, 2]\n",
+                "}\n",
+            ),
+        )],
+        &|name| name.starts_with("eq_"),
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hgl::m::m_::Lines{::hglrt::list<::hgraph::Int>{1, 2}}"),
+        "expected Lines constructor:\n{unit}"
+    );
+    assert!(
+        unit.contains("::hgl::m::m_::Opt{::std::nullopt}"),
+        "expected Opt null constructor:\n{unit}"
+    );
+
+    let recursive = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Node {\n",
+                "    value: i64\n",
+                "    next: atomic<Node?> = null\n",
+                "}\n",
+                "struct Tree {\n",
+                "    children: atomic<list<Tree>> = []\n",
+                "}\n",
+                "const fn n1() -> Node => Node(value: 1, next: null)\n",
+                "const fn n2() -> Node => Node(value: 1, next: Node(value: 2))\n",
+                "const fn t1() -> Tree => Tree(children: [Tree()])\n",
+                "test recursive_reads {\n",
+                "    assert n2().next.value == 2\n",
+                "    assert n1().next == null\n",
+                "    assert t1().children == [Tree()]\n",
+                "}\n",
+            ),
+        )],
+        &|name| name.starts_with("eq_"),
+    );
+    assert_eq!(
+        recursive.reported,
+        [
+            "m.hgl:2:8 the hgraph target does not write a struct that holds itself yet",
+            "m.hgl:6:8 the hgraph target does not write a struct that holds itself yet",
+        ]
+    );
+}

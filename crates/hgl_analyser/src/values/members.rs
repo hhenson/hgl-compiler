@@ -11,7 +11,7 @@ use hgl_source::{FileId, Span};
 
 use super::constants::constant_text;
 use super::dependent_packs::MemberFault;
-use super::fit::{hook_payload_type, not_null, open, whole};
+use super::fit::{field_value_type, hook_payload_type, not_null, open, whole};
 use super::forms::received_type;
 use super::forwarded_packs::BoundPack;
 use super::inference::{fixed, placed, type_pack};
@@ -500,6 +500,10 @@ impl<'a> Typer<'a> {
                 }
                 _ => Type::atomic(ty),
             }
+        } else if self.ordinary_field_read(&base) {
+            // TYPE-4, TYPE-9: on an ordinary struct value, an `atomic<V>`
+            // field holds the ordinary value `V` (and `atomic<V>?` holds `V?`).
+            field_value_type(&ty)
         } else {
             ty
         };
@@ -508,6 +512,18 @@ impl<'a> Typer<'a> {
             member,
         };
         (kind, ty)
+    }
+
+    /// True when reading a field of `base` reads an ordinary struct value
+    /// rather than a temporal connection or a hook's input/`out` endpoint.
+    fn ordinary_field_read(&self, base: &Expr) -> bool {
+        if self.hook.is_some() {
+            self.steps_of(base).is_none() && !self.rooted_at_out(base)
+        } else if !self.graph || self.testing {
+            true
+        } else {
+            self.category(base) == ValueCategory::Value
+        }
     }
 
     /// The member `name` of the enum `declaration` of `module`.

@@ -67,6 +67,7 @@ analyser: partial
 
 - A field's type, and so its optionality, agrees between a struct and its parents, and between parents; `name = value` overrides a parent's field; one member to a name; a default of null only on an optional field
 - A default is read as a value of what its field's type publishes: the field's type, an `atomic<...>` of a composite's whole payload (TYPE-9) or a window's arrival, or the delta of one for a window of nullable values (TYPE-11, TIME-7); `name = value` as one of the parent's field (`type.mismatch`). It is kept for the stages after, `Module::defaults`; each field a struct has says which default a construction takes
+- Reading a composite `atomic<V>` or `atomic<V>?` field of an ordinary struct value yields its payload (`V` or `V?`), while a temporal connection and hook endpoint operations keep the field's `atomic<...>` boundary (TYPE-9, TIME-9).
 - Left: A generic field's incompatible specialized default can pass (#728).
 
 ## TYPE-5
@@ -75,6 +76,7 @@ analyser: partial
 
 - Constructors in value functions, graph composition and node hooks name the
   supplied fields. A graph also rejects a positional constructor argument.
+- Constructors and keyed literals take an ordinary value of `V` for a field of `atomic<V>` (and `null` for `atomic<W?>` or `atomic<V>?`), in value code, hooks and graphs (TYPE-4, TYPE-6, TYPE-9, FN-3). A non-optional `atomic<V>` field rejects `null` (TYPE-14), and in a graph a structural connection given to an `atomic<...>` field rejects with `type.mismatch` (EXPR-5).
 - A known concrete struct type admits a nonempty keyed literal with bare field names. Required fields, defaults and source evaluation order follow the named constructor. Field names alone cannot select a schema.
 - A comparison's other whole operand supplies a keyed literal's struct when every admitted candidate that determines its place agrees. A candidate whose place still contains an unbound generic supplies no schema, including under core's OPS-12 defaults; a differing concrete struct still leaves the literal untyped (EXPR-10).
 - Once an inferred graph construction has concrete field types, its implied enum members, empty collections and null literals use those types, including in block tails (GEN-2, CTRL-10, TYPE-7, TYPE-14, EXPR-9).
