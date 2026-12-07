@@ -50,6 +50,9 @@ analyser: done
 - In a graph a `return` with a value in a branch selected at runtime needs the continuation to return (CTRL-14)
 - In a hook, a return leaves the continuation and its assignment checks to the
   paths that reach it. C++ continuation limits are tracked under CTRL-13 and CTRL-14.
+- A speculative reading restores its return and assignment flow through `Mark`;
+  a runtime-branch return and its outstanding tail checks cannot leak into the
+  reading that stands (CTRL-14).
 
 ## CTRL-6
 

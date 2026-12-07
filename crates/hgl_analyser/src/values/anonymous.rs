@@ -41,6 +41,18 @@ pub(super) struct Anonymous {
     pub(super) immediate_calls: Vec<(Location, Rc<flow::ImmediateCall>)>,
 }
 
+impl std::fmt::Debug for Anonymous {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Anonymous")
+            .field("result", &self.result)
+            .field("infer_result", &self.infer_result)
+            .field("immediate_values", &self.immediate_values)
+            .field("first_local", &self.first_local)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PartialEq for Anonymous {
     fn eq(&self, other: &Self) -> bool {
         // Recorded bodies are output of a read, rather than its scope.
@@ -225,7 +237,7 @@ impl Typer<'_> {
         });
         let temporal = self.temporal.take();
         let dynamic = self.dynamic.take();
-        let must_return = std::mem::take(&mut self.must_return);
+        self.must_return = false;
         self.returned = false;
         self.unsure = false;
         let count = parameters.len();
@@ -321,14 +333,13 @@ impl Typer<'_> {
             };
             close(body, first_local, count, specialization == Some(false))
         });
-        self.restore_read(mark, false);
+        self.restore_read(&mark, false);
         self.anonymous = outer;
         if let Some((call, scope)) = nested_call.zip(self.anonymous.as_mut()) {
             scope.immediate_calls.push(call);
         }
         self.temporal = temporal;
         self.dynamic = dynamic;
-        self.must_return = must_return;
         (output, needs_pack_inputs, live_result)
     }
 

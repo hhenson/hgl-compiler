@@ -48,6 +48,7 @@ type PairResults<T> = HashMap<Location, Vec<(PairScope, Option<Type>, T)>>;
 
 /// One pair call, including its tentative and committed readings.
 /// Descendant probes can reuse categories in the same lexical scope.
+#[derive(Clone)]
 pub(super) struct PairPhases {
     scope: Location,
     call: SyntaxNode,
@@ -57,6 +58,23 @@ pub(super) struct PairPhases {
     /// pair. A discarded reading has no flow or bindings to replay.
     independent_value_results: PairResults<Option<Type>>,
     local_reads: OnceCell<HashMap<Location, Vec<u32>>>,
+}
+
+// Rollback compares the selection context, not the memoized probe answers.
+impl PartialEq for PairPhases {
+    fn eq(&self, other: &Self) -> bool {
+        self.scope == other.scope && self.call == other.call
+    }
+}
+
+impl std::fmt::Debug for PairPhases {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PairPhases")
+            .field("scope", &self.scope)
+            .field("call", &self.call.span())
+            .finish_non_exhaustive()
+    }
 }
 
 impl PairPhases {
@@ -118,6 +136,7 @@ impl PairPhases {
 /// The state a phase read starts with. A repeated read can be in a
 /// different block, branch, or candidate trial, with different local
 /// types, assignments or proof of presence.
+#[derive(Clone)]
 struct PairScope {
     locals: Vec<Local>,
     assigned: Vec<bool>,
@@ -142,7 +161,7 @@ struct PairScope {
 
 /// Reading a callback, a pack pass, or an eval can change the context of
 /// nested expressions without changing their written location.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct PairEvaluation {
     graph: bool,
     testing: bool,
@@ -1072,9 +1091,6 @@ impl<'a> Typer<'a> {
         tests::PHASE_PROBES.with(|count| count.set(count.get() + 1));
         let scope = cache.map(|_| PairScope::of(self));
         let mark = self.mark();
-        let categories: Vec<_> = self.locals.iter().map(|local| local.category).collect();
-        let must_return = self.must_return;
-        let returning_tails = self.returning_tails.clone();
         let callbacks = self.pair_callback_templates(name, list, module, (value, temporal));
         let mut all_fn_args_probed = true;
         let mut category = if self.pack_inputs.is_none() && spread_operands(list).next().is_some() {
@@ -1109,11 +1125,6 @@ impl<'a> Typer<'a> {
         }
         self.probing_pair_role -= 1;
         self.take_back(mark, false);
-        for (local, category) in self.locals.iter_mut().zip(categories) {
-            local.category = category;
-        }
-        self.must_return = must_return;
-        self.returning_tails = returning_tails;
         // A probe can be unresolved or report a diagnostic the selected
         // signature must read for itself. Reuse only its category, and
         // never reuse a result cut short by the reading allowance.
@@ -1390,14 +1401,8 @@ impl<'a> Typer<'a> {
         }
         let scope = PairScope::of(self);
         let mark = self.mark();
-        let locals = self.locals.clone();
-        let must_return = self.must_return;
-        let tails = self.returning_tails.clone();
         let (_, result) = self.call_function(name, list, (module, declaration), expected, generics);
         let clean = self.take_back(mark, false);
-        self.locals = locals;
-        self.must_return = must_return;
-        self.returning_tails = tails;
         let result = clean.then_some(result);
         if let Some(phases) = &mut self.pair_phases {
             let entries = phases.independent_value_results.entry(site).or_default();

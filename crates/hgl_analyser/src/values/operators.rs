@@ -66,7 +66,7 @@ enum OperatorRead<'a> {
 
 /// The source settings needed to check the public signature after a candidate
 /// has independently determined a bare callback's type (GEN-4, GEN-17).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct ReflectedCall {
     name: SyntaxToken,
     list: SyntaxNode,
