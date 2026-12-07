@@ -20,6 +20,21 @@ struct Noted {
     note: str?
 }
 
+struct Scale {
+    factor: f64
+    label: str
+}
+
+struct NestedScale {
+    scale: Scale
+    weights: list<f64>
+}
+
+struct TaggedScale {
+    tags: set<i64>
+    factor: f64
+}
+
 # Sources given a set and a dictionary.
 fn from_members(const members: set<i64>) -> i64 {
     for member in members {
@@ -73,6 +88,10 @@ fn tagged_or(x: i64, const t: Tagged?) -> i64 {
         if t != null { return x + t.n }
         return x
     }
+}
+
+fn tagged_value(x: i64, const t: Tagged) -> i64 {
+    when { return x + t.n }
 }
 
 fn tagged_first(x: i64, const tagged: list<Tagged>) -> i64 {
@@ -157,6 +176,45 @@ fn over(x: f64, const by: f64) -> bool {
 # Native Float configurations preserve the zero signs in ordinary wiring.
 fn native_signs(x: f64) -> bool => differ(over(x, 0.0), over(x, -0.0))
 
+# Bundled structs are held as hgraph nominal bundles and preserve float zero
+# signs in ordinary wiring (FN-1, NUM-2, hgraph#1834).
+fn scaled(x: f64, const s: Scale) -> bool {
+    when { return x /{zero: .ieee} s.factor > 0.0 }
+}
+
+fn bundle_signs(x: f64) -> bool =>
+    differ(scaled(x, Scale(factor: 0.0, label: "z")), scaled(x, Scale(factor: -0.0, label: "z")))
+
+fn nested_scaled(x: f64, const s: NestedScale) -> bool {
+    when { return x /{zero: .ieee} s.weights[0] > 0.0 }
+}
+
+fn nested_bundle_signs(x: f64) -> bool =>
+    differ(
+        nested_scaled(x, NestedScale(scale: Scale(factor: 1.0, label: "z"), weights: [0.0])),
+        nested_scaled(x, NestedScale(scale: Scale(factor: 1.0, label: "z"), weights: [-0.0])),
+    )
+
+const fn scaled_value(x: f64, s: Scale) -> bool => x /{zero: .ieee} s.factor > 0.0
+
+fn lifted_bundle_signs(x: f64) -> bool =>
+    differ(
+        scaled_value(x, Scale(factor: -0.0, label: "z")),
+        scaled_value(x, Scale(factor: 0.0, label: "z")),
+    )
+
+# Non-bundled structs stay opaque (`configured<T>`) and keep unique wiring when
+# holding an `f64` (NUM-2).
+fn tagged_scaled(x: f64, const s: TaggedScale) -> bool {
+    when { return x /{zero: .ieee} s.factor > 0.0 }
+}
+
+fn tagged_signs(x: f64) -> bool =>
+    differ(
+        tagged_scaled(x, TaggedScale(tags: [1], factor: 0.0)),
+        tagged_scaled(x, TaggedScale(tags: [1], factor: -0.0)),
+    )
+
 const fn over_value(x: f64, by: f64) -> bool => x /{zero: .ieee} by > 0.0
 
 fn lifted_signs(x: f64) -> bool => differ(over_value(x, -0.0), over_value(x, 0.0))
@@ -220,6 +278,7 @@ test nodes_are_given_any_value {
     assert eval held_first(x: [1], hs: [Holder(xs: [], n: 4)]) == [5]
     assert eval tagged_or(x: [1], t: Tagged(tags: [1], n: 2)) == [3]
     assert eval tagged_or(x: [1], t: null) == [1]
+    assert eval tagged_value(x: [1], t: Tagged(tags: [1], n: 4)) == [5]
     assert eval tagged_first(x: [1], tagged: [Tagged(tags: [], n: 4)]) == [5]
     assert eval paired(x: [1], ts: [(5, 6)]) == [7]
     assert eval fixed(x: [1], fs: [5, 6]) == [7]
@@ -236,6 +295,10 @@ test configurations_that_differ_are_two_nodes {
     assert eval error_codes(x: [1]) == ["a:bad|b:bad"]
     assert eval signs(x: [1.0]) == [true]
     assert eval native_signs(x: [1.0]) == [true]
+    assert eval bundle_signs(x: [1.0]) == [true]
+    assert eval nested_bundle_signs(x: [1.0]) == [true]
+    assert eval lifted_bundle_signs(x: [1.0]) == [true]
+    assert eval tagged_signs(x: [1.0]) == [true]
     assert eval lifted_signs(x: [1.0]) == [true]
     assert eval captured_signs(x: [1.0]) == [true]
 }

@@ -491,11 +491,11 @@ struct impl_
 {
     static constexpr auto name = "demo.nested::counted";
 
-    static void eval([[maybe_unused]] ::hgraph::Scalar<"basket", ::hglrt::configured<::hgl::demo::nested::m_::Basket>> basket, [[maybe_unused]] ::hgraph::In<"tick", ::hgraph::TS<::hgraph::Int>> tick, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+    static void eval([[maybe_unused]] ::hgraph::Scalar<"basket", ::hgl::demo::nested::m_::Basket> basket, [[maybe_unused]] ::hgraph::In<"tick", ::hgraph::TS<::hgraph::Int>> tick, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
         // when, line 201 (TIME-3)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(tick), ::hgl::demo::nested::m_::total(basket.value().held)));
+            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(tick), ::hgl::demo::nested::m_::total(basket.value())));
             return;
         }
     }
@@ -506,7 +506,7 @@ namespace w_
 // counted(const basket: Basket, tick: i64) -> i64 (node), module demo.nested, line 200
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> counted(::hgraph::Wiring& wiring_, const ::hgl::demo::nested::m_::Basket& basket, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> tick)
 {
-    return ::hgraph::wire<::hgl::demo::nested::m_::n_::counted::impl_>(wiring_, ::hglrt::configured<::hgl::demo::nested::m_::Basket>{basket}, tick);
+    return ::hgraph::wire<::hgl::demo::nested::m_::n_::counted::impl_>(wiring_, basket, tick);
 }
 }  // namespace w_
 
