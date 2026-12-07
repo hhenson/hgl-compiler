@@ -1,0 +1,14 @@
+module notes.ref_child
+
+fn selected(index: i64, prices: list<f64>) -> ref f64 {
+    when modified(index) { return prices[index] }
+}
+
+fn watched(index: i64, prices: list<f64>) -> f64 => selected(index, prices)
+
+test a_list_position_is_followed_as_the_list_grows {
+    assert eval watched(
+        index:  [1,     _,             _],
+        prices: [[9.5], [9.5, 10.0],   [9.5, 10.5]],
+    ) ==        [_,     10.0,          10.5]
+}

@@ -1,0 +1,17 @@
+module notes.zones
+
+fn latest(at: zoned_time) -> zoned_time {
+    when { return at }
+}
+
+fn recent(zone: timezone) -> rolling_window<timezone, 2> {
+    when { return zone }
+}
+
+test a_zoned_time_connection_replays {
+    assert eval latest(at: [@09:30[UTC], @10:45[Europe/London]]) == [@09:30[UTC], @10:45[Europe/London]]
+}
+
+test a_timezone_window_holds_its_arrivals {
+    assert eval recent(zone: [@[UTC], @[Europe/London]]) == [@[UTC], @[Europe/London]]
+}

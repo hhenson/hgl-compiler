@@ -1,0 +1,96 @@
+/** Running statistics written once for any type that adds and orders. */
+module examples.generic_stats
+
+/** An amount of money in one currency, in minor units. */
+export struct Money {
+    currency: str
+    minor: i64
+}
+
+/** Addition of two amounts in the same currency. */
+impl const fn add_(lhs: Money, rhs: Money) -> Money =>
+    Money(currency: lhs.currency, minor: lhs.minor + rhs.minor)
+
+/** Order on amounts by their minor units. */
+impl const fn lt_(lhs: Money, rhs: Money) -> bool => lhs.minor < rhs.minor
+
+/** The larger of two values of any type that has `<`. */
+export const fn larger<T>(a: T, b: T) -> T requires lt_(T, T) -> bool =>
+    if a < b { b } else { a }
+
+/** What a running summary has seen so far. */
+export struct Summary<T> {
+    count: i64
+    total: T
+    largest: T
+}
+
+/** The count, total and largest of the values seen so far. */
+export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>>
+    requires add_(T, T) -> T && lt_(T, T) -> bool
+{
+    state seen: Summary<T>? = null
+    when {
+        let before = seen
+        let next = if before == null {
+            Summary(count: 1, total: value, largest: value)
+        } else {
+            Summary(
+                count: before.count + 1,
+                total: before.total + value,
+                largest: larger(before.largest, value),
+            )
+        }
+        seen = next
+        return next
+    }
+}
+
+/** The mean of a fixed-size list of readings. */
+export const fn mean<const N: i64>(values: list<f64, N>) -> f64 requires N != 0 {
+    var total: f64 = 0.0
+    for value in values {
+        total += value
+    }
+    return total / N
+}
+
+test money_uses_its_own_operator_candidates {
+    let small = Money(currency: "GBP", minor: 150)
+    let large = Money(currency: "GBP", minor: 250)
+    assert small + large == Money(currency: "GBP", minor: 400)
+    assert small < large
+    assert larger(small, large) == large
+}
+
+test summary_runs_for_numbers {
+    assert eval summary(value: [2, _, 1, 5]) == [
+        Summary(count: 1, total: 2, largest: 2),
+        _,
+        Summary(count: 2, total: 3, largest: 2),
+        Summary(count: 3, total: 8, largest: 5),
+    ]
+    assert eval summary(value: [1.5, 0.5, 2.5]) == [
+        Summary(count: 1, total: 1.5, largest: 1.5),
+        Summary(count: 2, total: 2.0, largest: 1.5),
+        Summary(count: 3, total: 4.5, largest: 2.5),
+    ]
+}
+
+test summary_runs_for_money {
+    let a = Money(currency: "GBP", minor: 150)
+    let b = Money(currency: "GBP", minor: 100)
+    let c = Money(currency: "GBP", minor: 250)
+    assert eval summary<Money>(value: [a, b, c]) == [
+        Summary(count: 1, total: Money(currency: "GBP", minor: 150), largest: a),
+        Summary(count: 2, total: Money(currency: "GBP", minor: 250), largest: a),
+        Summary(count: 3, total: Money(currency: "GBP", minor: 500), largest: c),
+    ]
+}
+
+test mean_of_fixed_size_lists {
+    let pair: list<f64, 2> = [2.0, 5.0]
+    let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    assert mean(pair) == 3.5
+    assert mean(trio) == 3.0
+}

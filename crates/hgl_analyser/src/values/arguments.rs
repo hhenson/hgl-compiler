@@ -11,7 +11,7 @@ use hgl_source::Span;
 use super::Typer;
 use super::evals::{holds_trace, publications};
 use super::expressions::ExpressionFit;
-use super::fit::{fixed_list_for_unsized, whole};
+use super::fit::{field_value_type, fixed_list_for_unsized, is_atomic_field, whole};
 use super::inference::{Inferred, Places, fixed, infer, mentions, placed};
 use crate::declared::is_optional;
 use crate::hir::{self, EndpointOperation, Expr, ExprKind, Value};
@@ -382,6 +382,9 @@ impl<'a> Typer<'a> {
             if !whole(&field.value.ty) {
                 return None;
             }
+            let field_pattern = (!self.composes(&field.value) && is_atomic_field(pattern))
+                .then(|| field_value_type(pattern));
+            let pattern = field_pattern.as_ref().unwrap_or(pattern);
             let actual = self.inference_input(pattern, &field.value.ty, generics, &found, None);
             infer(pattern, actual, generics, &mut found);
         }
@@ -846,7 +849,38 @@ impl<'a> Typer<'a> {
                 _,
             )) => self.function_argument(node, template),
             Some((slot, traced)) => {
-                let value = self.expression(node, Some(&slot.ty));
+                let value = if takes == Takes::Fields && is_atomic_field(&slot.ty) {
+                    let ordinary = field_value_type(&slot.ty);
+                    // TYPE-4, TYPE-5, TYPE-9, FN-3: an `atomic<V>` field
+                    // takes an ordinary value of `V` (and `null` for
+                    // `atomic<W?>`), as its default does. In a graph, a
+                    // block or `if` may instead yield an atomic connection
+                    // matching `slot.ty`; try that reading first when
+                    // rereading is permitted.
+                    if self.graph
+                        && !self.testing
+                        && self.hook.is_none()
+                        && matches!(
+                            crate::syntax::ungrouped(node.clone()).kind(),
+                            SyntaxKind::Block | SyntaxKind::IfExpr
+                        )
+                        && self.may_reread()
+                    {
+                        let mark = self.mark();
+                        let reported = self.diagnostics.len();
+                        let candidate = self.expression(node, Some(&slot.ty));
+                        if self.diagnostics.len() == reported && self.composes(&candidate) {
+                            candidate
+                        } else {
+                            self.take_back(mark, false);
+                            self.expression(node, Some(&ordinary))
+                        }
+                    } else {
+                        self.expression(node, Some(&ordinary))
+                    }
+                } else {
+                    self.expression(node, Some(&slot.ty))
+                };
                 self.fit_argument(value, slot, traced, takes)
             }
             None => self.expression(node, Some(&Type::Unknown)),
@@ -900,6 +934,13 @@ impl<'a> Typer<'a> {
             let place = format!("the {} `{}`", takes.noun(), slot.name);
             if takes == Takes::Parameters {
                 self.fit_input(value, &slot.ty, &place)
+            } else if !self.composes(&value) && is_atomic_field(&slot.ty) {
+                // TYPE-4, TYPE-5, TYPE-9, FN-3: an ordinary value given to
+                // an `atomic<V>` field fits its payload `V` (and `V?` for
+                // `atomic<V>?`), as its default does. A connection stays
+                // held to the declared `atomic<...>` boundary (EXPR-5).
+                let expected = field_value_type(&slot.ty);
+                self.fit(value, &expected, &place)
             } else {
                 self.fit(value, &slot.ty, &place)
             }

@@ -1,0 +1,165 @@
+/** Incoming order checks: refusals as data, as null, as a failure, and captured. */
+module examples.order_validation
+
+/** An order as it arrives. */
+export struct Order {
+    id: str
+    instrument: str
+    quantity: i64
+    limit: f64
+}
+
+/** The size of one lot of each instrument we trade. */
+const lots: dict<str, i64> = ["AAPL": 100, "MSFT": 50]
+
+/** The number of lots an order is for, or why it is refused. */
+export const fn checked(order: Order) -> result<i64, error> {
+    let lot: i64 = get(lots, order.instrument)
+    if order.quantity <= 0 {
+        return err(error(message: "quantity must be positive", code: "order.quantity"))
+    }
+    if order.quantity % lot != 0 {
+        return err(error(message: "quantity must be whole lots", code: "order.lot"))
+    }
+    if order.limit <= 0.0 {
+        return err(error(message: "limit must be positive", code: "order.limit"))
+    }
+    return ok(order.quantity // lot)
+}
+
+/** Each outcome as data: a refusal is published as an `err` and fails nothing. */
+export fn outcomes(order: atomic<Order>) -> result<i64, error> => checked(order)
+
+/** The lots of each accepted order, and null for one refused. */
+export fn lots_or_null(order: atomic<Order>) -> i64? => checked(order)
+
+/** The lots of each accepted order; a refusal fails the node. */
+export fn accepted(order: atomic<Order>) -> i64 => checked(order)
+
+/** The code of an error, or `"uncoded"` where none was set. */
+const fn code_of(refusal: error) -> str {
+    let code = refusal.code
+    if code == null { return "uncoded" }
+    return code
+}
+
+/** A one-line summary of an order's outcome. */
+const fn describe(order: Order, outcome: result<i64, error>) -> str {
+    if is_ok(outcome) {
+        return format("{}: accepted {} lots", order.id, outcome.value)
+    }
+    return format("{}: refused: {}", order.id, outcome.error.message)
+}
+
+/** Each order's outcome formatted as a line of text. */
+export fn described(order: atomic<Order>) -> str => describe(order, outcomes(order))
+
+/** The lots of each accepted order, with refusals stopped at a capture boundary. */
+export fn accepted_lots(order: atomic<Order>) -> i64 {
+    let gate = capture(accepted, order)
+    return gate.value
+}
+
+/** The code of each refusal stopped at the capture boundary. */
+export fn refusals(order: atomic<Order>) -> str {
+    let gate = capture(accepted, order)
+    return code_of(gate.error)
+}
+
+/** Formats whichever side of a capture boundary ticked in the cycle. */
+fn report(lots: i64, refusal: error) -> str {
+    when modified(lots) && valid(lots) { return format("accepted {} lots", lots) }
+    when modified(refusal) && valid(refusal) { return format("refused: {}", code_of(refusal)) }
+}
+
+/** Both sides of one capture boundary read together: accepted lots and refusal codes. */
+export fn gated(order: atomic<Order>) -> str {
+    let gate = capture(accepted, order)
+    return report(gate.value, gate.error)
+}
+
+/** Each of `orders` in turn, `every` apart. */
+export fn feed(const orders: list<Order>, const every: duration = 1s) -> atomic<Order> {
+    for order in orders {
+        yield every: order
+    }
+}
+
+/** A replayed intake stream through the capture boundary. */
+export fn intake(const orders: list<Order>, const every: duration = 1s) -> str =>
+    gated(feed(orders, every))
+
+test a_refusal_is_a_value {
+    let good = Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5)
+    let odd = Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5)
+    let bad_limit = Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 0.0)
+    assert is_ok(checked(good))
+    assert is_err(checked(odd))
+    let size: i64 = checked(good)
+    assert size == 3
+    let none: i64? = checked(odd)
+    assert none == null
+    assert describe(good, checked(good)) == "a1: accepted 3 lots"
+    assert describe(odd, checked(odd)) == "a2: refused: quantity must be whole lots"
+    assert describe(bad_limit, checked(bad_limit)) == "a3: refused: limit must be positive"
+    assert code_of(error(message: "no code")) == "uncoded"
+}
+
+test outcomes_are_published_as_data {
+    assert eval described(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        Order(id: "a3", instrument: "MSFT", quantity: 0, limit: 1.0),
+        Order(id: "a4", instrument: "TSLA", quantity: 100, limit: 2.5),
+    ]) == [
+        "a1: accepted 3 lots",
+        "a2: refused: quantity must be whole lots",
+        "a3: refused: quantity must be positive",
+        "a4: refused: the dictionary has no value for the key",
+    ]
+}
+
+test a_nullable_read_publishes_null {
+    assert eval lots_or_null(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
+    ]) == [3, null, 2]
+}
+
+test an_unknown_instrument_fails_the_run {
+    assert raises("value.missing_key") {
+        eval accepted(order: [Order(id: "a4", instrument: "TSLA", quantity: 100, limit: 2.5)])
+    }
+}
+
+test a_capture_keeps_the_stream_alive {
+    assert eval accepted_lots(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
+    ]) == [3, _, 2]
+}
+
+test a_capture_reports_each_refusal {
+    assert eval refusals(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
+        Order(id: "a4", instrument: "TSLA", quantity: 100, limit: 2.5),
+    ]) == [_, "order.lot", _, "value.missing_key"]
+}
+
+test a_capture_reads_both_sides_together {
+    assert eval gated(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
+        Order(id: "a4", instrument: "TSLA", quantity: 100, limit: 2.5),
+    ]) == [
+        "accepted 3 lots",
+        "refused: order.lot",
+        "accepted 2 lots",
+        "refused: value.missing_key",
+    ]
+}

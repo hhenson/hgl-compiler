@@ -1,0 +1,16 @@
+module notes.list_index
+
+fn on_venue(prices: list<f64, 3>, venue: i64) -> f64 => prices[venue]
+
+fn latest(prices: list<f64>) -> f64 => prices[-1]
+
+test a_live_index_follows_its_ticks {
+    assert eval on_venue(
+        prices: [[10.0, 10.5, 11.0], _],
+        venue:  [0, 2],
+    ) == [10.0, 11.0]
+}
+
+test a_negative_index_counts_from_the_end {
+    assert eval latest(prices: [[10.0], [10.0, 10.5]]) == [10.0, 10.5]
+}

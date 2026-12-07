@@ -1,0 +1,311 @@
+# Positions
+
+The net position and the exposure in each instrument, kept current from a
+stream of fills and a stream of prices.
+
+## Problem
+
+A trading desk is filled in many instruments, one fill at a time. For each
+instrument it wants the net position, the sum of what it bought less what
+it sold, and the exposure, that position at the instrument's current
+price. An instrument has an exposure only while it has both a position
+and a price: when its price is withdrawn it leaves the book, and it comes
+back, with the same position, when a price returns. A reader downstream
+should see only what changed, the one instrument a fill or a price moved,
+and not the whole book each time.
+
+## Features
+
+- A struct taken as one event, `atomic<Fill>` ([TYPE-3][types],
+  [TYPE-9][types]).
+- A dictionary written one entry at a time with a delta,
+  `delta<dict<str, i64>>(updated: ...)` ([TYPE-16][types],
+  [TIME-7][temporal]).
+- A child graph for each key with `map`, each with its own `state`
+  ([MAP-1][core-mapping], [MAP-2][core-mapping], [MAP-7][core-mapping],
+  [TIME-5][temporal], [TIME-6][temporal]).
+- Two dictionaries joined by key with `map` over a value function: a key
+  is in the result only while both have it ([FN-6][functions],
+  [FN-17][functions], [MAP-5][core-mapping], [MAP-10][core-mapping]).
+- The set of a dictionary's keys with `keys` ([SET-1][core-mapping]).
+- Tests that compare whole values and the deltas a reader sees
+  ([TST-5][tests], [TST-6][tests]).
+- Sources that replay fills and price changes, and an application that
+  runs them as a simulation ([SOURCE-1][sources], [SOURCE-2][sources],
+  [UNIT-14][units], [RUN-1][execution], [RUN-3][execution]).
+
+## How it works
+
+`positions.hgl` is the module `examples.positions`; `trading_day.hgl` is
+an application that runs it.
+
+A fill names an instrument and a signed quantity: positive bought,
+negative sold. Market prices come on their own stream, so the fill does
+not carry one:
+
+```hgl
+export struct Fill {
+    instrument: str
+    quantity: i64
+}
+```
+
+A struct on a connection is otherwise a struct of connections, one for
+each field, each ticking on its own. A fill is one event, and
+`atomic<Fill>` keeps it whole: each fill arrives as a complete `Fill`
+([TYPE-9][types]).
+
+Each fill changes one instrument. `quantities` publishes the fill's
+quantity under its instrument, as a `dict<str, i64>`. A `when` with no
+selector wakes on every input ([TIME-3][temporal]). It returns a delta,
+`delta<dict<str, i64>>(updated: ...)`, the change to the dictionary,
+built by naming its properties ([TYPE-16][types]). A delta returned is
+published as that change, so the entries of other instruments are kept
+and do not tick ([TIME-7][temporal]):
+
+```hgl
+export fn quantities(fill: atomic<Fill>) -> dict<str, i64> {
+    when { return delta<dict<str, i64>>(updated: [fill.instrument: fill.quantity]) }
+}
+```
+
+`net` is the position of one instrument: a node whose `state` keeps the
+running sum from one evaluation to the next ([TIME-5][temporal],
+[TIME-6][temporal]):
+
+```hgl
+fn net(quantity: i64) -> i64 {
+    state position: i64 = 0
+    when {
+        position += quantity
+        return position
+    }
+}
+```
+
+`map` runs `net` once for each instrument, as a child graph of its own
+([MAP-1][core-mapping]). The dictionary is split: each child reads the
+entry of its own key ([MAP-2][core-mapping]). A child starts when its key
+first appears, and its `state` is its own ([MAP-7][core-mapping]), so
+each instrument has its own sum:
+
+```hgl
+export fn positions(fill: atomic<Fill>) -> dict<str, i64> => map(net, quantities(fill))
+```
+
+The result is the positions, whole, after each fill. The fourth fill is
+the same as the third, and it is counted again: the entry of
+`quantities` ticks on each fill, whether or not its value is new:
+
+```hgl
+test a_position_nets_its_fills {
+    assert eval positions(fill: [
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: 50),
+        Fill(instrument: "AAPL", quantity: -40),
+        Fill(instrument: "AAPL", quantity: -40),
+    ]) == [
+        ["AAPL": 100],
+        ["AAPL": 100, "MSFT": 50],
+        ["AAPL": 60, "MSFT": 50],
+        ["AAPL": 20, "MSFT": 50],
+    ]
+}
+```
+
+That is the value a reader holds. What a reader is given each cycle is
+the change: a cell written as a delta is compared with what its cycle
+published, and one written as a value with what the result then holds
+([TST-5][tests]). A fill changes one entry, and the others are not
+published again:
+
+```hgl
+test a_fill_changes_one_entry {
+    assert eval positions(fill: [
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: 50),
+        Fill(instrument: "AAPL", quantity: -40),
+    ]) == [
+        delta<dict<str, i64>>(updated: ["AAPL": 100]),
+        delta<dict<str, i64>>(updated: ["MSFT": 50]),
+        delta<dict<str, i64>>(updated: ["AAPL": 60]),
+    ]
+}
+```
+
+The exposure of one position is plain arithmetic, a value function. An
+`i64` times an `f64` is an `f64` ([NUM-1][core-numeric]):
+
+```hgl
+const fn exposure(position: i64, price: f64) -> f64 => position * price
+```
+
+`map` takes `exposure` by name ([FN-17][functions]) and joins the
+positions and the prices by key. The key set is the keys both
+dictionaries have ([MAP-5][core-mapping]). Each child is `exposure`
+lifted onto its own position and price ([FN-6][functions]):
+
+```hgl
+export fn exposures(fill: atomic<Fill>, prices: dict<str, f64>) -> dict<str, f64> =>
+    map(exposure, positions(fill), prices)
+```
+
+An instrument with a position and no price has no child, and nothing is
+published for it. In the second cycle MSFT is filled but has no price;
+in the third its price arrives:
+
+```hgl
+test exposure_needs_a_position_and_a_price {
+    assert eval exposures(
+        fill: [Fill(instrument: "AAPL", quantity: 100), Fill(instrument: "MSFT", quantity: 50), _],
+        prices: [["AAPL": 10.0], _, ["AAPL": 10.0, "MSFT": 20.5]],
+    ) == [["AAPL": 1000.0], _, ["AAPL": 1000.0, "MSFT": 1025.0]]
+}
+```
+
+When a price is withdrawn, its key leaves the join, its child stops, and
+its entry is removed from the result in the same cycle
+([MAP-7][core-mapping], [MAP-10][core-mapping]). When the price returns,
+the key enters the join again, with a new child. The position is unchanged: it is held by the
+children of `positions`, which still has the key. An input cell may be a
+delta too, here one that removes a key:
+
+```hgl
+test an_instrument_without_a_price_leaves_the_book {
+    assert eval exposures(
+        fill: [Fill(instrument: "AAPL", quantity: 100), Fill(instrument: "MSFT", quantity: 50), _, _],
+        prices: [
+            ["AAPL": 10.0, "MSFT": 20.0],
+            _,
+            delta<dict<str, f64>>(removed: ["MSFT"]),
+            delta<dict<str, f64>>(updated: ["MSFT": 21.0]),
+        ],
+    ) == [
+        delta<dict<str, f64>>(updated: ["AAPL": 1000.0]),
+        delta<dict<str, f64>>(updated: ["MSFT": 1000.0]),
+        delta<dict<str, f64>>(removed: ["MSFT"]),
+        delta<dict<str, f64>>(updated: ["MSFT": 1050.0]),
+    ]
+}
+```
+
+`keys` gives the set of the instruments filled ([SET-1][core-mapping]):
+
+```hgl
+export fn instruments(fill: atomic<Fill>) -> set<str> => keys(positions(fill))
+```
+
+The set changes when a key is added or removed, and not when an entry's
+value changes. Selling out of MSFT leaves its position at zero, and the
+key in the dictionary, so the third fill adds no tick:
+
+```hgl
+test the_instruments_change_only_when_one_arrives {
+    assert eval instruments(fill: [
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: 50),
+        Fill(instrument: "MSFT", quantity: -50),
+    ]) == [["AAPL"], ["AAPL", "MSFT"], _]
+}
+```
+
+The book has no total. Summing a dictionary's entries is
+`reduce(add_, exposures, 0.0)`, which the hgraph target does not write
+yet (hgl-compiler#370).
+
+Two sources replay the streams, one value a second apart
+([SOURCE-1][sources], [SOURCE-2][sources]). The price feed yields
+changes, each a `delta<dict<str, f64>>`, and a `yield`, as a `return`
+does, publishes a delta as that change ([TIME-7][temporal]):
+
+```hgl
+export fn fill_feed(const fills: list<Fill>, const every: duration = 1s) -> atomic<Fill> {
+    for fill in fills {
+        yield every: fill
+    }
+}
+```
+
+```hgl
+export fn price_feed(const changes: list<delta<dict<str, f64>>>, const every: duration = 1s) -> dict<str, f64> {
+    for change in changes {
+        yield every: change
+    }
+}
+```
+
+`desk` takes only `const` parameters, so it can be the entry of a run
+([RUN-1][execution]):
+
+```hgl
+export fn desk(const fills: list<Fill>, const prices: list<delta<dict<str, f64>>>) -> dict<str, f64> {
+    return exposures(fill_feed(fills), price_feed(prices))
+}
+```
+
+The application runs it as a simulation: `eval` runs the cycles one
+after another in logical time, without waiting ([UNIT-14][units],
+[RUN-3][execution]):
+
+```hgl
+eval desk(
+    fills: [
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: 50),
+        Fill(instrument: "AAPL", quantity: -40),
+    ],
+    prices: [
+        delta<dict<str, f64>>(updated: ["AAPL": 10.0, "MSFT": 20.0]),
+        delta<dict<str, f64>>(updated: ["AAPL": 10.5]),
+        delta<dict<str, f64>>(removed: ["MSFT"]),
+        delta<dict<str, f64>>(updated: ["MSFT": 21.0]),
+    ],
+)
+```
+
+## Run it
+
+From this directory, run the tests on the hgraph target:
+
+```console
+$ hgl test . --target hgraph
+passed   executable  examples.positions::a_position_nets_its_fills
+passed   executable  examples.positions::a_fill_changes_one_entry
+passed   executable  examples.positions::exposure_needs_a_position_and_a_price
+passed   executable  examples.positions::an_instrument_without_a_price_leaves_the_book
+passed   executable  examples.positions::the_instruments_change_only_when_one_arrives
+rejection cases: 0 passed, 0 failed
+executable cases: 5 passed, 0 failed, 0 not run
+```
+
+Run the application. It prints each publication of the entry's result
+with its time: for a dictionary, the delta of the cycle, what a reader is
+given ([CRUN-8][core-execution]). The run begins one microsecond after
+1970-01-01T00:00:00Z ([CRUN-2][core-execution], [CRUN-3][core-execution]),
+and each feed yields its first value a second later:
+
+```console
+$ hgl run .
+1970-01-01T00:00:01.000001Z  delta<dict<str, f64>>(updated: ["AAPL": 1000.0], removed: [])
+1970-01-01T00:00:02.000001Z  delta<dict<str, f64>>(updated: ["AAPL": 1050.0, "MSFT": 1000.0], removed: [])
+1970-01-01T00:00:03.000001Z  delta<dict<str, f64>>(updated: ["AAPL": 630.0], removed: ["MSFT"])
+1970-01-01T00:00:04.000001Z  delta<dict<str, f64>>(updated: ["MSFT": 1050.0], removed: [])
+ran examples.positions.trading_day on hgraph: 4 publications
+```
+
+At the first second AAPL is bought at 10.0. At the second its price
+moves to 10.5, and MSFT is bought at 20.0. At the third, AAPL is sold
+down to 60, and MSFT's price is withdrawn, so MSFT leaves the book. At
+the fourth MSFT's price returns at 21.0, and its exposure is that of the
+position it kept.
+
+[types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
+[functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
+[temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
+[sources]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
+[tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
+[units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
+[execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
+[core-mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
+[core-numeric]: https://github.com/hhenson/hgl_core/blob/main/spec/numeric-operators.md
+[core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md

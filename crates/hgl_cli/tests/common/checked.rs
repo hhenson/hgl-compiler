@@ -81,9 +81,34 @@ impl Checked {
     }
 }
 
-/// Every checked document of the workspace: each example's README.
+/// Every checked document of the workspace: each example's README and
+/// each release note.
 pub fn checked_documents() -> Vec<Checked> {
-    example_directories().iter().map(Checked::example).collect()
+    let mut documents: Vec<Checked> = example_directories().iter().map(Checked::example).collect();
+    documents.extend(release_notes());
+    documents
+}
+
+/// Each release note, `docs/releases/VERSION.md`, with its programs in
+/// `docs/releases/VERSION/`, in name order (docs/releases.md).
+pub fn release_notes() -> Vec<Checked> {
+    let root = workspace().join("docs/releases");
+    let entries = fs::read_dir(&root)
+        .unwrap_or_else(|error| panic!("cannot list {}: {error}", root.display()));
+    let mut notes: Vec<PathBuf> = entries
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
+        .collect();
+    // read_dir promises no order; sorting keeps failure messages stable.
+    notes.sort();
+    notes
+        .into_iter()
+        .map(|note| {
+            // `with_extension("")` drops `.md`: the note's directory.
+            let sources = note.with_extension("");
+            Checked::new(note, sources)
+        })
+        .collect()
 }
 
 /// The checked document whose [`Checked::name`] is `name`, with its
