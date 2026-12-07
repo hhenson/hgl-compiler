@@ -95,7 +95,7 @@ crates/hgl_hgraph/tests/fixtures/demo.reference_invalid.hgl	4	compiler	baseline 
 crates/hgl_hgraph/tests/fixtures/demo.references.hgl	15	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.reflected_eval_inputs.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.signals.hgl	5	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.store.child_start.hgl	7	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.store.child_start.hgl	9	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.store.failing.hgl	0	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.store.generic_keys.hgl	4	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.store.hgl	3	compiler	baseline 2026-12-06

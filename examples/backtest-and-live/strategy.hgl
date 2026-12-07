@@ -58,3 +58,21 @@ test an_empty_store_fails_at_start {
         eval session(prices: [100.0])
     }
 }
+
+/** Read the current skew when quoting is enabled (FN-9, CRUN-7). */
+fn enabled_quote(enabled: bool, price: f64) -> f64 {
+    inject global_state
+    if enabled {
+        let skew: f64 = get(global_state, "skew_bps")
+        shifted(price, skew)
+    } else { price }
+}
+
+test a_selected_quote_reads_the_run_store {
+    fn configured(enabled: bool, price: f64) -> f64 {
+        inject global_state
+        put(global_state, "skew_bps", 50.0)
+        return enabled_quote(enabled, price)
+    }
+    assert eval configured(enabled: [false, true, false], price: [100.0, 100.0, 100.0]) == [100.0, 100.5, 100.0]
+}

@@ -736,10 +736,9 @@ transpiler: partial
   is built, and a node's keys its configuration fixes, its own and those it
   hands helpers, when the SDK attaches it, before any start hook. A key
   that can differ between the calls of a cycle is left to the operation.
-- A selected branch may use the surrounding store and its captured aliases
-  during its startup prefix (FN-9, CRUN-7).
-- Left: store-dependent child wiring and startup outside the supported
-  branch form (#541).
+- A selected switch child composes on the live run store, including captured
+  aliases and reads that determine its wiring (FN-9, CRUN-7).
+- Left: store access in a mapping loop child (hgraph#2007).
 
 ## CAP-7
 
@@ -919,11 +918,9 @@ transpiler: partial
 
 - Creates one store for a run, populated by the application before graph construction,
   and executes its wiring-time store calls in order.
-- Executes the ordinary store prefix of a selected branch before its
-  directly wired scalar node starts. Every activation uses the same run
-  store (FN-9, CAP-6).
-- Left: store-dependent child wiring and startup outside that branch
-  form (#541).
+- Composes each selected switch child on the live run store before its
+  nodes start, including on re-entry (FN-9, CAP-6).
+- Left: store access in a mapping loop child (hgraph#2007).
 
 ## CRUN-8
 

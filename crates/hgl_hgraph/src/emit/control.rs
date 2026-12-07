@@ -8,7 +8,7 @@
 //!
 //! | HGL | C++ |
 //! | --- | --- |
-//! | `if open { price }`, `switch route { case "left": ... }` over a connection | a struct `switch_00_` in the graph's struct, a child graph `branch_00_` in it for each branch, and its static `wire_`, which wires them with hgraph's `compiled::switch_` on the condition or the selector: `switch_00_::wire_(wiring_, open, price)`; a branch with fallible ordinary composition work is compiled by its `compose` callback when selected, the others by `compile_subgraph` before the run |
+//! | `if open { price }`, `switch route { case "left": ... }` over a connection | a struct `switch_00_` in the graph's struct, a child graph `branch_00_` in it for each branch, and its static `wire_`, which wires them with hgraph's `compiled::switch_` on the condition or the selector: `switch_00_::wire_(wiring_, open, price)`; a branch with store access or fallible ordinary composition work is compiled by its `compose` callback when selected, the others by `compile_subgraph` before the run |
 //! | A connection a branch reads of the graph around it (CTRL-7: "Captured temporal connections are bound whole") | an input of every branch, in the order of the locals, given to `switch_` |
 //! | An ordinary value a branch reads | an `hgraph::Scalar` of every branch, given to `compile_subgraph` |
 //! | An `if` with no `else` whose value is used (CTRL-3, CTRL-13) | the branch of `false` gives `::hglrt::never<S>(wiring_)`, a connection that never ticks |
@@ -44,7 +44,7 @@
 //! (hgraph's `compiled::map_` makes children for the keys of a dictionary
 //! or the positions of a list, and takes no set of keys alone), a loop's
 //! key read other than as the argument of a temporal parameter, the
-//! store read in a branch or a loop's body (hgraph builds a child graph
+//! store read in a loop's body (hgraph builds a mapping child graph
 //! on a wiring of its own, which neither sees nor sets the root's store),
 //! an ordinary value that may fail computed in a loop's child, in a graph
 //! called there at any depth, or as the default of a parameter a call there
@@ -56,7 +56,7 @@
 //! declared before it.
 
 use hgl_analyser::hir::{
-    Case, Expr, ExprKind, IfInference, Node, Stmt, ValueCategory, walk_statement_nodes,
+    Case, Expr, ExprKind, IfInference, Local, Node, Stmt, ValueCategory, walk_statement_nodes,
 };
 use hgl_analyser::{Detail, LocalKind, Phase, Program, Type};
 use hgl_diagnostics::Location;
@@ -74,7 +74,6 @@ use super::graphs::WIRING;
 use super::names::{self, identifier};
 use super::nodes::{Context, Kind, Role};
 use super::statements::Scope;
-use super::store_start::StoreStart;
 use super::values::INDENT;
 use crate::runtime;
 
@@ -112,48 +111,6 @@ struct Branch {
     statements: Vec<Stmt>,
     /// What it gives after them.
     tail: Tail,
-}
-
-impl Branch {
-    /// Separate a selected child's store operations from wiring (FN-9).
-    /// A use outside the prefix leaves the whole branch unsupported.
-    fn store_start(&self, program: &Program, stores: &[usize]) -> Result<Option<StoreStart>, ()> {
-        let (prefix, result, ordered) = match (&self.tail, self.statements.split_last()) {
-            (Tail::Value(value), _) => (self.statements.as_slice(), Some(value.as_ref()), true),
-            (
-                Tail::Returns,
-                Some((
-                    Stmt::Return {
-                        value: Some(value), ..
-                    },
-                    prefix,
-                )),
-            ) => (prefix, Some(value), true),
-            (Tail::Nothing | Tail::Outputless, _) => (self.statements.as_slice(), None, true),
-            _ => (self.statements.as_slice(), None, false),
-        };
-        let mut read = Vec::new();
-        let mut declared = Vec::new();
-        let mut note = |node| named_in(node, &mut read, &mut declared);
-        walk_statement_nodes(&self.statements, &mut note);
-        if let Some(value) = result {
-            value.walk_nodes(&mut note);
-        }
-        let stores: Vec<_> = stores
-            .iter()
-            .copied()
-            .filter(|store| read.contains(store))
-            .collect();
-        if stores.is_empty() {
-            return Ok(None);
-        }
-        if !ordered {
-            return Err(());
-        }
-        StoreStart::of(program, stores, prefix, result)
-            .map(Some)
-            .ok_or(())
-    }
 }
 
 /// What selects a branch.
@@ -1405,37 +1362,33 @@ impl Emitter<'_> {
             .copied()
             .filter(|&local| store_type.as_ref() == Some(&locals[local].ty))
             .collect();
-        let mut startups = vec![None; branches.len()];
-        if !stores.is_empty() {
-            for (branch, startup) in branches.iter().zip(&mut startups) {
-                let Ok(plan) = branch.store_start(program, &stores) else {
-                    self.unsupported(
-                        at,
-                        "a selected child's store when its reads determine wiring or its startup cannot be ordered",
-                    );
-                    return None;
-                };
-                *startup = plan;
-            }
-            configured.retain(|local| !stores.contains(local));
-        }
+        configured.retain(|local| !stores.contains(local));
         if self.reads_a_capability(scope, &configured, at) {
             return None;
         }
-        // ERR-5, CTRL-2, FN-9: only a branch with fallible composition work
-        // needs hgraph's selection-time composer; a lifted call's work stays
-        // in its node and does not defer the branch.
+        // FN-9, CRUN-7: a child that uses the run store is composed on
+        // selection, before its nodes start, against that run's live store.
+        // ERR-5 also defers fallible ordinary composition work.
         let mut deferred = Vec::with_capacity(branches.len());
-        for (branch, startup) in branches.iter().zip(&startups) {
+        for branch in branches {
             let tails: Vec<&Expr> = match &branch.tail {
                 Tail::Value(value) => vec![&**value],
                 _ => Vec::new(),
             };
-            let prefix = startup.as_ref().map_or(0, |plan| plan.count);
+            let mut read = Vec::new();
+            let mut declared = Vec::new();
+            let mut visit = |node| named_in(node, &mut read, &mut declared);
+            walk_statement_nodes(&branch.statements, &mut visit);
+            for tail in &tails {
+                tail.walk_nodes(&mut visit);
+            }
+            let uses_store = stores.iter().any(|store| read.contains(store))
+                || composes_store(program, locals, &branch.statements, &tails, &mut Vec::new());
             let mut composed = Vec::new();
             deferred.push(
-                computed_while_built(program, &branch.statements[prefix..], &tails, &mut composed)
-                    .is_some(),
+                uses_store
+                    || computed_while_built(program, &branch.statements, &tails, &mut composed)
+                        .is_some(),
             );
         }
         // What each is in the C++ written: the key's schema and type, each
@@ -1472,9 +1425,7 @@ impl Emitter<'_> {
         let mut structs = String::new();
         let mut compiled = Vec::new();
         let mut fallback = None;
-        for (position, ((branch, startup), deferred)) in
-            branches.iter().zip(startups).zip(deferred).enumerate()
-        {
+        for (position, (branch, deferred)) in branches.iter().zip(deferred).enumerate() {
             let graph = names::temporary("branch", position);
             let mut parameters = vec![format!("[[maybe_unused]] ::hgraph::Wiring& {WIRING}")];
             let takes_key = matches!(branch.key, Key::Unmatched);
@@ -1492,10 +1443,10 @@ impl Emitter<'_> {
                     names::string(&locals[*local].name)
                 ));
             }
-            let mut body = self.branch_body(
+            let body = self.branch_body(
                 scope,
                 branch,
-                startup.as_ref().map_or(0, |plan| plan.count),
+                &stores,
                 &inputs,
                 &configured,
                 deferred,
@@ -1503,23 +1454,6 @@ impl Emitter<'_> {
                 (&key_type, &output),
                 at,
             )?;
-            let mut starter = String::new();
-            if let Some(plan) = startup {
-                let (definition, wired) =
-                    plan.emit(self, scope, &branch.statements[..plan.count], &configured)?;
-                starter = definition;
-                let indent = INDENT.repeat(3);
-                body = if plan.rank_result {
-                    format!(
-                        "{indent}const auto store_start_port_ = {wired};\n\
-                         {indent}const auto child_result_ = [&]() -> {returns}\n{indent}{{\n{body}{indent}}}();\n\
-                         {indent}{WIRING}.add_rank_dependency(child_result_.node(), store_start_port_.node());\n\
-                         {indent}return child_result_;\n",
-                    )
-                } else {
-                    format!("{indent}{wired};\n{body}")
-                };
-            }
             let comment = match &branch.key {
                 Key::Label(label, None) => {
                     format!("The branch selected while the condition is `{label}`.")
@@ -1536,7 +1470,7 @@ impl Emitter<'_> {
             };
             structs.push_str(&format!(
                 "{INDENT}// {comment}\n{INDENT}struct {graph}\n{INDENT}{{\n\
-                 {INDENT}{INDENT}static constexpr auto name = {label};\n{starter}\
+                 {INDENT}{INDENT}static constexpr auto name = {label};\n\
                  {INDENT}{INDENT}static {returns} compose({})\n{INDENT}{INDENT}{{\n{body}{INDENT}{INDENT}}}\n{INDENT}}};\n\n",
                 parameters.join(", ")
             ));
@@ -1669,7 +1603,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         branch: &Branch,
-        prefix: usize,
+        stores: &[usize],
         inputs: &[usize],
         configured: &[usize],
         deferred: bool,
@@ -1691,9 +1625,16 @@ impl Emitter<'_> {
                 ),
             });
         }
-        let mut all = branch.statements[prefix..].to_vec();
+        let mut all = branch.statements.clone();
         let mut text = String::new();
         let mut bound: Vec<usize> = inputs.iter().chain(configured).copied().collect();
+        if deferred {
+            for &store in stores {
+                let name = identifier(&locals[store].name);
+                text.push_str(&format!("{indent}[[maybe_unused]] const ::hglrt::GlobalState {name}{{{WIRING}.global_state()}};\n"));
+                bound.push(store);
+            }
+        }
         match &branch.tail {
             Tail::Value(value) => all.push(Stmt::Return {
                 value: Some((**value).clone()),
@@ -1762,6 +1703,62 @@ impl Emitter<'_> {
         }
         Some(text)
     }
+}
+
+/// FN-9, CRUN-7: store operations in a graph called by the child also
+/// happen as that child is composed. Follow graph calls, but not node
+/// bodies, whose store operations run in their hooks. The visited set
+/// stops recursive graph calls from being inspected repeatedly.
+fn composes_store(
+    program: &Program,
+    locals: &[Local],
+    statements: &[Stmt],
+    tails: &[&Expr],
+    visited: &mut Vec<(usize, usize)>,
+) -> bool {
+    let store = program.capability_type("global_state");
+    let mut found = false;
+    let mut graphs = Vec::new();
+    let mut visit = |node: Node| match node {
+        Node::Statement(Stmt::Inject { local, .. }) => {
+            found |= store.as_ref() == Some(&locals[*local].ty);
+        }
+        Node::Expression(Expr {
+            kind: ExprKind::Call { callee, .. },
+            ..
+        }) => {
+            if let Some((module, declaration)) = callee.declaration()
+                && program.modules[module]
+                    .phases
+                    .get(declaration)
+                    .copied()
+                    .flatten()
+                    == Some(Phase::Graph)
+            {
+                graphs.push((module, declaration));
+            }
+        }
+        _ => {}
+    };
+    walk_statement_nodes(statements, &mut visit);
+    for tail in tails {
+        tail.walk_nodes(&mut visit);
+    }
+    if found {
+        return true;
+    }
+    for (module, declaration) in graphs {
+        if visited.contains(&(module, declaration)) {
+            continue;
+        }
+        visited.push((module, declaration));
+        if let Some(Some(body)) = program.modules[module].bodies.get(declaration)
+            && composes_store(program, &body.locals, &body.statements, &[], visited)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Where composing `statements` and `tails` computes an ordinary value

@@ -139,3 +139,44 @@ test aliases_share_the_run_store_within_one_child {
     assert eval selected_read_and_write_aliases(enabled: [false, true, true, false, true],
         pulse: [0, 0, 0, 0, 0]) == [0, 1, 1, 1, 2]
 }
+
+fn add_configured(pulse: i64, const extra: i64) -> i64 {
+    when { return pulse + extra }
+}
+
+# FN-9, CRUN-7: the read chooses the selected child's wiring on each
+# activation. Unselected and unchanged branches do not increment visits.
+fn wiring_from_store(enabled: bool, pulse: i64) -> i64 {
+    inject global_state
+    put(global_state, "visits", 0)
+    if enabled {
+        let visits: i64 = get(global_state, "visits")
+        put(global_state, "visits", visits + 1)
+        if visits == 0 { add_configured(pulse, 100) } else { add_configured(pulse, 200) }
+    } else { read_now(pulse) }
+}
+
+test store_read_selects_wiring_on_each_activation {
+    assert eval wiring_from_store(enabled: [false, true, true, false, true],
+        pulse: [0, 0, 0, 0, 0]) == [0, 100, 100, 1, 200]
+}
+
+# FN-9: store calls inside a graph composed by a selected child use the
+# same live store, even when the surrounding branch captures no store.
+fn increment_when_composed(pulse: i64) -> i64 {
+    inject global_state
+    let visits: i64 = get(global_state, "visits")
+    put(global_state, "visits", visits + 1)
+    add_configured(pulse, visits)
+}
+
+fn selected_graph_call(enabled: bool, pulse: i64) -> i64 {
+    inject global_state
+    put(global_state, "visits", 0)
+    if enabled { increment_when_composed(pulse) } else { read_now(pulse) }
+}
+
+test selected_graph_call_composes_on_the_live_store {
+    assert eval selected_graph_call(enabled: [false, true, true, false, true],
+        pulse: [0, 0, 0, 0, 0]) == [0, 0, 0, 1, 1]
+}

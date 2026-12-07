@@ -715,50 +715,63 @@ fn a_default_that_may_fail_in_a_branch_is_deferred() {
     assert_eq!(emitted.blocked("literal_once"), None);
 }
 
-/// FN-9: store reads that determine the branch wiring still need
-/// activation-time composition. A selected child's startup hook cannot
-/// supply the configuration of an already compiled graph.
+/// FN-9, CRUN-7: a selected child can use a live store read to choose
+/// its wiring, including through a captured alias.
 #[test]
-fn a_store_read_that_drives_branch_wiring_is_reported() {
+fn a_store_read_that_drives_branch_wiring_is_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.store.child_start.hgl",
+            include_str!("fixtures/demo.store.child_start.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.store.child_start", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+}
+
+/// FN-9: mapping children still lack live composition (hgraph#2007), so
+/// neither store access nor fallible ordinary work may run at root wiring.
+#[test]
+fn mapping_children_still_reject_store_and_fallible_composition() {
     let emitted = emit_with(
         &[(
             "m.hgl",
             concat!(
                 "module m\n",
-                "\n",
-                "fn stored(open: bool, value: i64) -> i64 {\n",
+                "fn stored(items: list<i64>, pulse: i64) -> i64 {\n",
                 "    inject global_state\n",
-                "    if open {\n",
-                "        let scale: i64 = get(global_state, \"scale\")\n",
-                "        return value * scale\n",
-                "    }\n",
-                "    return value\n",
+                "    for item in items { put(global_state, \"visit\", 1) }\n",
+                "    return pulse\n",
                 "}\n",
-                "\n",
-                "fn stored_with_alias(open: bool, value: i64) -> i64 {\n",
-                "    inject global_state\n",
-                "    let alias = global_state\n",
-                "    if open {\n",
-                "        let scale: i64 = get(global_state, \"scale\")\n",
-                "        put(alias, \"last\", scale)\n",
-                "        return value * scale\n",
-                "    }\n",
-                "    return value\n",
+                "fn fallible(items: list<i64>, pulse: i64, const divisor: i64) -> i64 {\n",
+                "    for item in items { let n = 1 // divisor }\n",
+                "    return pulse\n",
                 "}\n",
             ),
         )],
         &hgl_hgraph::runtime::provides,
     );
-    let reason = "the hgraph target does not write a selected child's store when its reads determine wiring or its startup cannot be ordered yet";
-    for line in [5, 15] {
-        assert!(
-            emitted
-                .reported
-                .contains(&format!("m.hgl:{line}:5 {reason}")),
-            "{:?}",
-            emitted.reported
-        );
-    }
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|message| message.contains("the store in a branch or a loop's body")),
+        "{:?}",
+        emitted.reported
+    );
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|message| message
+                .contains("an ordinary value that may fail computed in a loop's body")),
+        "{:?}",
+        emitted.reported
+    );
 }
 
 /// The activity of a node's inputs (TIME-9, END-5) and the temporal form
