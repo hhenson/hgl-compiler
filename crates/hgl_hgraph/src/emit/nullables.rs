@@ -9,7 +9,7 @@
 //! | A read of its payload in a hook (TIME-1) | `::hglrt::nullable_value(view)`, a `std::optional<T>`, checked when it runs |
 //! | A read of it where a test against null has proved it is not null (ERR-12) | `::hglrt::nullable_payload(view)`, the T |
 //! | `value == null`, `value != null` of it (ERR-12) | whether that read holds nothing, or something |
-//! | A temporal value of `S?`, S a bundled struct whose fields (at any depth) are scalars, enums, optionals, nested structs or atomic structs (TYPE-14, TYPE-15) | hgraph's `TS<Optional<S>>`, one endpoint whose published null holds nothing; its delta is the whole struct told as the struct's delta with every field, and a delta published to it is applied to what it held; a cell of its trace is a `Cell<std::optional<S>>`, the optional written whole |
+//! | A temporal value of `S?`, S a bundled struct whose fields (at any depth) are scalars, enums, optional scalars or enums, nested structs or atomic structs (TYPE-14, TYPE-15) | hgraph's `TS<Optional<S>>`, one endpoint whose published null holds nothing; its delta is the whole struct told as the struct's delta with every field, and a delta published to it is applied to what it held; a cell of its trace is a `Cell<std::optional<S>>`, the optional written whole |
 //! | A scalar connection compared with null in a graph (TYPE-14, TYPE-15) | `::hglrt::CompareNull` publishes a Boolean on each input publication |
 //! | `==`, `!=` of two connections of one nullable type in a graph (OPS-2, TYPE-14, TYPE-15) | `::hglrt::CompareNullable` compares them whole on each publication of either, the lifted `eq_<T>` and `ne_<T>` (FN-6) |
 //! | A connection refined to its payload in a graph (ERR-12) | `::hglrt::ProjectNullablePayload` reads the optional port and publishes its present value |
@@ -17,7 +17,8 @@
 //! | `delta_value(view)` (END-3, ERR-14) | `::hglrt::fn_delta_value(view)`, the optional that is `delta<T?>`, or `fn_delta_value_checked` where its place takes a `result` |
 //! | A cell of a trace of it (TST-5) | a `std::optional<T>`: a nullable publishes whole, a published null among it; a cell written as its delta, the optional the delta holds |
 //!
-//! A nullable of a struct with a list field (at any depth), a
+//! A nullable of a struct with an optional struct field or a list field (at
+//! any depth, including behind an atomic field), a
 //! refined read of one in a graph, a nullable of any other type, and a
 //! nullable where a connection is expected (FN-3), are not this family's,
 //! and are reported. A `T?` of
@@ -88,26 +89,42 @@ fn payload(emitter: &mut Emitter, ty: &Type) -> Option<String> {
 
 /// True where every field of the bundled struct `ty`, at any depth, is
 /// supported inside a nullable struct (`TS<Optional<S>>`): scalars, enums,
-/// optionals of them, nested structs, and atomic structs. List fields are
-/// declined because `hglrt::detail::apply_part` does not apply `list_delta`
-/// to a held struct value.
+/// optional scalars or enums, nested structs, and atomic structs. Optional
+/// struct fields (not yet admitted by `structs::bundle_field`) and list fields
+/// (at any depth, including behind an atomic field, because
+/// `hglrt::detail::apply_part` does not apply `list_delta` to a held struct
+/// value) are declined. Results are memoized by concrete struct type so shared
+/// nested types are visited once per distinct type rather than once per field.
 fn nullable_struct_fields(program: &Program, ty: &Type) -> bool {
-    fields_of(program, ty).is_some_and(|fields| {
+    nullable_struct_fields_cached(program, ty, &mut Vec::new())
+}
+
+fn nullable_struct_fields_cached(
+    program: &Program,
+    ty: &Type,
+    checked: &mut Vec<(Type, bool)>,
+) -> bool {
+    if let Some((_, supported)) = checked.iter().find(|(known, _)| known == ty) {
+        return *supported;
+    }
+    let supported = fields_of(program, ty).is_some_and(|fields| {
         fields
             .iter()
-            .all(|(_, field)| nullable_struct_field(program, field))
-    })
+            .all(|(_, field)| nullable_struct_field(program, field, checked))
+    });
+    checked.push((ty.clone(), supported));
+    supported
 }
 
 /// True where one field of a bundled struct is supported inside a nullable
 /// struct (`TS<Optional<S>>`).
-fn nullable_struct_field(program: &Program, ty: &Type) -> bool {
+fn nullable_struct_field(program: &Program, ty: &Type, checked: &mut Vec<(Type, bool)>) -> bool {
     match ty {
         Type::Scalar(_) => true,
         Type::Named {
             kind: NamedKind::Struct,
             ..
-        } => nullable_struct_fields(program, ty),
+        } => nullable_struct_fields_cached(program, ty, checked),
         Type::Named { .. } => structs_enumeration(program, ty),
         Type::Nullable(inner) => {
             matches!(**inner, Type::Scalar(_)) || structs_enumeration(program, inner)
@@ -119,7 +136,7 @@ fn nullable_struct_field(program: &Program, ty: &Type) -> bool {
                     kind: NamedKind::Struct,
                     ..
                 }
-            ) && nullable_struct_fields(program, inner)
+            ) && nullable_struct_fields_cached(program, inner, checked)
         }
         _ => false,
     }

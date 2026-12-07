@@ -183,7 +183,9 @@ transpiler: partial
   argument kinds (such as `str`, non-finite `f64`, or packs),
   bundles with unsupported field or type argument schemas, list parts that are
   sets, dictionaries, windows or atomic structs, nullable
-  aggregate connections but a struct of scalars and enums (TYPE-14, #965), non-scalar temporal keys, and dictionary values outside
+  aggregate connections outside a bundled struct whose fields (at any depth) are
+  scalars, enums, optional scalars or enums, nested structs or atomic structs
+  (TYPE-14, #965, #1234), non-scalar temporal keys, and dictionary values outside
   scalars, sets, dictionaries and tuples of supported keyed forms. The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
@@ -308,14 +310,15 @@ transpiler: partial
   lifts T to a supported `T?` connection. A refined read in a temporal branch
   uses a connection of the payload's type (ERR-12).
 - Writes a nullable of a bundled struct whose fields (at any depth) are
-  scalars, enums, optionals, nested structs or atomic structs as one endpoint,
-  `TS<Optional<S>>`, that replays, records, reads, tests against null, applies
-  partial field deltas and refines in a hook (#965, #1234).
-- Left: a nullable of a struct with a list field (at any depth), a refined
-  read of one in a graph, and a connection of a struct given where its `S?` is
-  expected (hgraph widens only a `TS` source) are declined. Lifting T to `T?`
-  is for a scalar and an enum. See TYPE-3 for generic applications that would
-  nest nullability.
+  scalars, enums, optional scalars or enums, nested structs or atomic structs as
+  one endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against
+  null, applies partial field deltas and refines in a hook (#965, #1234).
+- Left: a nullable of a struct with an optional struct field (deferred in
+  `bundle_field` and `nullable_struct_field`) or a list field (at any depth,
+  including behind an atomic field), a refined read of one in a graph, and a
+  connection of a struct given where its `S?` is expected (hgraph widens only a
+  `TS` source) are declined. Lifting T to `T?` is for a scalar and an enum. See
+  TYPE-3 for generic applications that would nest nullability.
 
 ## TYPE-15
 
@@ -340,11 +343,12 @@ transpiler: partial
   lifted `eq_<T>` does.
 - Keeps a published null of a nullable struct, `Quote?`, apart from silence: it
   replays and records a present value, a null, and a present value again.
-- Left: a nullable of a struct with a list field (at any depth), a graph's
-  null test of a `Quote?` connection and its comparison of two are declined
-  (#965, #1234). A partial delta published to a null or invalid `Quote?` takes
-  C++ zero for the fields it leaves out, and an empty one still ticks
-  it (TIME-7). Unsupported optional field forms follow TYPE-9.
+- Left: a nullable of a struct with an optional struct field or a list field
+  (at any depth, including behind an atomic field), a graph's null test of a
+  `Quote?` connection and its comparison of two are declined (#965, #1234). A
+  partial delta published to a null or invalid `Quote?` takes C++ zero for the
+  fields it leaves out, and an empty one still ticks it (TIME-7). Unsupported
+  optional field forms follow TYPE-9.
 
 ## TYPE-16
 

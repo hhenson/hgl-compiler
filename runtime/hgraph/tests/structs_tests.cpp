@@ -721,12 +721,6 @@ TEST_CASE("a nullable struct with optional fields publishes whole, null and part
         hgraph::wire<WatchNullableTagged>(
             wiring, hgraph::wire<DriveNullableTagged>(wiring, replayed(wiring, Dense<i64>{1, 2, 3, 4, 5, 6})));
     });
-    const auto whole_as_delta = [](const std::optional<t::Tagged>& v) {
-        if (!v.has_value()) {
-            return hglrt::delta_t<std::optional<t::Tagged>>{};
-        }
-        return hglrt::delta_t<std::optional<t::Tagged>>{hglrt::testing::detail::whole_delta(*v, 0)};
-    };
     const std::vector<std::optional<t::Tagged>> expected = {
         t::Tagged{10, 42, hglrt::str{"hi"}},
         t::Tagged{10, std::nullopt, hglrt::str{"hi"}},
@@ -735,11 +729,48 @@ TEST_CASE("a nullable struct with optional fields publishes whole, null and part
         t::Tagged{20, std::nullopt, std::nullopt},
         t::Tagged{20, 7, std::nullopt},
     };
+    const std::vector<hglrt::delta_t<std::optional<t::Tagged>>> expected_deltas = {
+        hglrt::delta_t<std::optional<t::Tagged>>{t::d_::Tagged{
+            .bid = 10,
+            .tag = hglrt::nullable_delta<i64, i64>{42},
+            .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{hglrt::str{"hi"}},
+        }},
+        hglrt::delta_t<std::optional<t::Tagged>>{t::d_::Tagged{
+            .bid = 10,
+            .tag = hglrt::nullable_delta<i64, i64>{},
+            .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{hglrt::str{"hi"}},
+        }},
+        hglrt::delta_t<std::optional<t::Tagged>>{t::d_::Tagged{
+            .bid = 10,
+            .tag = hglrt::nullable_delta<i64, i64>{},
+            .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{hglrt::str{"bye"}},
+        }},
+        hglrt::delta_t<std::optional<t::Tagged>>{},
+        hglrt::delta_t<std::optional<t::Tagged>>{t::d_::Tagged{
+            .bid = 20,
+            .tag = hglrt::nullable_delta<i64, i64>{},
+            .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{},
+        }},
+        hglrt::delta_t<std::optional<t::Tagged>>{t::d_::Tagged{
+            .bid = 20,
+            .tag = hglrt::nullable_delta<i64, i64>{7},
+            .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{},
+        }},
+    };
     REQUIRE(nullable_tagged_seen.size() == expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i) {
         CHECK(nullable_tagged_seen[i].first == expected[i]);
-        CHECK(nullable_tagged_seen[i].second == whole_as_delta(expected[i]));
+        CHECK(nullable_tagged_seen[i].second == expected_deltas[i]);
     }
+    // Directly assert the null-reset tick's delta shape: outer `tag` property
+    // is engaged and carries an empty `nullable_delta` (explicit published null).
+    REQUIRE(nullable_tagged_seen[1].second.value.has_value());
+    CHECK(nullable_tagged_seen[1].second.value->bid == 10);
+    REQUIRE(nullable_tagged_seen[1].second.value->tag.has_value());
+    CHECK_FALSE(nullable_tagged_seen[1].second.value->tag->value.has_value());
+    REQUIRE(nullable_tagged_seen[1].second.value->label.has_value());
+    CHECK(nullable_tagged_seen[1].second.value->label->value == hglrt::str{"hi"});
+    CHECK_FALSE(nullable_tagged_seen[3].second.value.has_value());
 }
 
 /// Publishes whole values, nested partial deltas and nulls to `TS<Optional<NestedTagged>>`.
@@ -782,13 +813,14 @@ struct DriveNullableNested {
     }
 };
 
-std::vector<std::optional<t::NestedTagged>> nullable_nested_seen;
+std::vector<std::pair<std::optional<t::NestedTagged>, hglrt::delta_t<std::optional<t::NestedTagged>>>>
+    nullable_nested_seen;
 
 struct WatchNullableNested {
     static constexpr auto name = "test::watch_nullable_nested";
 
     static void eval(hgraph::In<"value", NullableNestedTS> value) {
-        nullable_nested_seen.push_back(hglrt::nullable_value(value));
+        nullable_nested_seen.emplace_back(hglrt::nullable_value(value), hglrt::fn_delta_value(value));
     }
 };
 
@@ -814,13 +846,14 @@ struct DriveNullableEnvelope {
     }
 };
 
-std::vector<std::optional<t::Envelope>> nullable_envelope_seen;
+std::vector<std::pair<std::optional<t::Envelope>, hglrt::delta_t<std::optional<t::Envelope>>>>
+    nullable_envelope_seen;
 
 struct WatchNullableEnvelope {
     static constexpr auto name = "test::watch_nullable_envelope";
 
     static void eval(hgraph::In<"value", NullableEnvelopeTS> value) {
-        nullable_envelope_seen.push_back(hglrt::nullable_value(value));
+        nullable_envelope_seen.emplace_back(hglrt::nullable_value(value), hglrt::fn_delta_value(value));
     }
 };
 
@@ -830,27 +863,53 @@ TEST_CASE("a nullable struct with nested or atomic struct fields publishes whole
         hgraph::wire<WatchNullableNested>(
             wiring, hgraph::wire<DriveNullableNested>(wiring, replayed(wiring, Dense<i64>{1, 2, 3, 4, 5})));
     });
-    CHECK(nullable_nested_seen ==
-          std::vector<std::optional<t::NestedTagged>>{
-              t::NestedTagged{1, t::Tagged{10, 42, hglrt::str{"a"}}, hglrt::str{"outer"}},
-              t::NestedTagged{1, t::Tagged{11, std::nullopt, hglrt::str{"a"}}, hglrt::str{"outer"}},
-              t::NestedTagged{1, t::Tagged{11, std::nullopt, hglrt::str{"b"}}, std::nullopt},
-              std::nullopt,
-              t::NestedTagged{2, t::Tagged{20, std::nullopt, std::nullopt}, std::nullopt},
-          });
+    const std::vector<std::optional<t::NestedTagged>> expected_nested = {
+        t::NestedTagged{1, t::Tagged{10, 42, hglrt::str{"a"}}, hglrt::str{"outer"}},
+        t::NestedTagged{1, t::Tagged{11, std::nullopt, hglrt::str{"a"}}, hglrt::str{"outer"}},
+        t::NestedTagged{1, t::Tagged{11, std::nullopt, hglrt::str{"b"}}, std::nullopt},
+        std::nullopt,
+        t::NestedTagged{2, t::Tagged{20, std::nullopt, std::nullopt}, std::nullopt},
+    };
+    REQUIRE(nullable_nested_seen.size() == expected_nested.size());
+    for (std::size_t i = 0; i < expected_nested.size(); ++i) {
+        CHECK(nullable_nested_seen[i].first == expected_nested[i]);
+    }
+    // Directly assert one fully populated nested delta (tick 1: partial inner
+    // update with inner `tag` reset to null while outer fields stay intact).
+    const auto& nested_delta = nullable_nested_seen[1].second;
+    REQUIRE(nested_delta.value.has_value());
+    CHECK(nested_delta.value->id == 1);
+    REQUIRE(nested_delta.value->inner.has_value());
+    CHECK(nested_delta.value->inner->bid == 11);
+    REQUIRE(nested_delta.value->inner->tag.has_value());
+    CHECK_FALSE(nested_delta.value->inner->tag->value.has_value());
+    REQUIRE(nested_delta.value->inner->label.has_value());
+    CHECK(nested_delta.value->inner->label->value == hglrt::str{"a"});
+    REQUIRE(nested_delta.value->note.has_value());
+    CHECK(nested_delta.value->note->value == hglrt::str{"outer"});
+    CHECK_FALSE(nullable_nested_seen[3].second.value.has_value());
 
     nullable_envelope_seen.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         hgraph::wire<WatchNullableEnvelope>(
             wiring, hgraph::wire<DriveNullableEnvelope>(wiring, replayed(wiring, Dense<i64>{1, 2, 3, 4})));
     });
-    CHECK(nullable_envelope_seen ==
-          std::vector<std::optional<t::Envelope>>{
-              t::Envelope{t::Quote{1, 2}, 5},
-              t::Envelope{t::Quote{9, 10}, 5},
-              std::nullopt,
-              t::Envelope{t::Quote{3, 4}, 6},
-          });
+    const std::vector<std::optional<t::Envelope>> expected_envelope = {
+        t::Envelope{t::Quote{1, 2}, 5},
+        t::Envelope{t::Quote{9, 10}, 5},
+        std::nullopt,
+        t::Envelope{t::Quote{3, 4}, 6},
+    };
+    REQUIRE(nullable_envelope_seen.size() == expected_envelope.size());
+    for (std::size_t i = 0; i < expected_envelope.size(); ++i) {
+        CHECK(nullable_envelope_seen[i].first == expected_envelope[i]);
+    }
+    // Directly assert the whole atomic field payload in the recorded delta.
+    const auto& envelope_delta = nullable_envelope_seen[1].second;
+    REQUIRE(envelope_delta.value.has_value());
+    CHECK(envelope_delta.value->quote == t::Quote{9, 10});
+    CHECK(envelope_delta.value->size == 5);
+    CHECK_FALSE(nullable_envelope_seen[2].second.value.has_value());
 }
 
 template <auto Kind>
