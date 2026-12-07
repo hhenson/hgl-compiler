@@ -1,0 +1,70 @@
+/** Moving averages of a stream of readings: over a count of readings and over a span of time. */
+module examples.rolling_average
+
+/** The mean of `readings`. */
+const fn mean_of(readings: list<f64>) -> f64 {
+    var sum = 0.0
+    var count = 0.0
+    for reading in readings {
+        sum += reading
+        count += 1.0
+    }
+    return sum / count
+}
+
+/** The last three readings, read once there are two. */
+fn last_three(reading: f64) -> rolling_window<f64, 3, 2> {
+    when { return reading }
+}
+
+/** The readings of the last five seconds. */
+fn last_5s(reading: f64) -> rolling_window<f64, 5s, 0s> {
+    when { return reading }
+}
+
+/** The mean of the last three readings, from the second reading on. */
+export fn moving_average(reading: f64) -> f64 => mean_of(last_three(reading))
+
+/** The mean of the readings of the last five seconds. */
+export fn timed_average(reading: f64) -> f64 => mean_of(last_5s(reading))
+
+/** The reading that an arrival pushed out of the window. */
+fn left(readings: rolling_window<f64, 3, 2>) -> f64 {
+    when {
+        let gone: result<f64, error> = removed_value(readings)
+        if is_ok(gone) { return gone.value }
+    }
+}
+
+/** Each reading as it leaves the last three. */
+export fn dropped(reading: f64) -> f64 => left(last_three(reading))
+
+/** Each of `values` in turn, `every` apart. */
+export fn ticks(const values: list<f64>, const every: duration = 2s) -> f64 {
+    for value in values {
+        yield every: value
+    }
+}
+
+/** The five-second average of replayed readings. */
+export fn sensor(const readings: list<f64>, const every: duration = 2s) -> f64 {
+    return timed_average(ticks(readings, every))
+}
+
+test the_average_waits_for_two_readings {
+    assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
+}
+
+test a_full_window_drops_its_oldest {
+    assert eval dropped(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, _, _, 1.0, 2.0]
+}
+
+test a_reading_leaves_five_seconds_after_it_arrived {
+    assert eval timed_average(reading: [2s: 1.0, 4s: 3.0, 8s: 5.0]) == [
+        2s: 1.0,
+        4s: 2.0,
+        7s + 1us: 3.0,
+        8s: 4.0,
+        9s + 1us: 5.0,
+    ]
+}

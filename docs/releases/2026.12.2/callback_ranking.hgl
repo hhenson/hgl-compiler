@@ -1,0 +1,14 @@
+module notes.callback_ranking
+
+operator apply_or_zero<R, F>(callback: fn(F) -> i64, value: R?) -> i64
+
+impl fn apply_or_zero<R>(callback: fn(R) -> i64, value: R?) -> i64 =>
+    if value == null { 0 } else { callback(value) }
+
+impl fn apply_or_zero<R>(callback: fn(R?) -> i64, value: R?) -> i64 => callback(value) + 100
+
+fn doubled_or_zero(value: i64) -> i64 => apply_or_zero(fn(number) => number * 2, value)
+
+test the_callback_that_does_not_widen_wins {
+    assert eval doubled_or_zero(value: [4]) == [8]
+}

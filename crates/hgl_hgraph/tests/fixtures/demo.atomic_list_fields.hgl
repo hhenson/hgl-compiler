@@ -1,0 +1,112 @@
+module demo.atomic_list_fields
+
+# TYPE-9: an atomic struct is one endpoint whose value is the whole struct,
+# and a list field of it is an ordinary list: hgraph's value layer carries
+# the aggregate across and hglrt packs and reads the field through the
+# list's own form (#825).
+
+struct Book {
+    levels: list<i64, 2>
+}
+
+fn position(book: atomic<Book>) -> i64 {
+    when { return book.levels[1] }
+}
+
+# The issue's program: a fixed-list field, read at a position.
+test a_fixed_list_field_is_read {
+    assert eval position(book: [Book(levels: [4, 5])]) == [5]
+}
+
+struct Sizes {
+    levels: list<i64>
+}
+
+fn size_at(sizes: atomic<Sizes>) -> i64 {
+    when { return sizes.levels[1] }
+}
+
+# A growing list field crosses the whole-value boundary too.
+test a_growing_list_field_is_read {
+    assert eval size_at(sizes: [Sizes(levels: [7, 8, 9])]) == [8]
+}
+
+struct Level {
+    price: i64
+    size: i64
+}
+
+struct BookLevels {
+    levels: list<Level, 2>
+}
+
+fn price_at(book: atomic<BookLevels>) -> i64 {
+    when { return book.levels[1].price }
+}
+
+# A fixed list of structs: each element a bundle of its own in the field's
+# value schema.
+test a_struct_list_field_is_read {
+    assert eval price_at(book: [BookLevels(levels: [
+        Level(price: 1, size: 10),
+        Level(price: 2, size: 20),
+    ])]) == [2]
+}
+
+struct Grid {
+    cells: list<list<i64, 2>, 2>
+}
+
+fn cell_at(grid: atomic<Grid>) -> i64 {
+    when { return grid.cells[1][0] }
+}
+
+# A fixed list of fixed lists.
+test a_nested_list_field_is_read {
+    assert eval cell_at(grid: [Grid(cells: [[1, 2], [3, 4]])]) == [3]
+}
+
+struct Moods {
+    levels: list<i64?, 2>
+}
+
+fn nullable_at(moods: atomic<Moods>) -> i64? {
+    when { return moods.levels[1] }
+}
+
+# A nullable element of a list field, held as hgraph's optional.
+test a_nullable_list_element_is_read {
+    assert eval nullable_at(moods: [Moods(levels: [null, 6])]) == [6]
+}
+
+struct Flags {
+    fixed: list<bool, 2>
+    growing: list<bool>
+}
+
+fn second_flag(flags: atomic<Flags>) -> bool {
+    when { return flags.growing[1] }
+}
+
+# A bool list is a bit-packed vector, whose element the packing and reading
+# bind as a `bool` on every standard library.
+test a_bool_list_field_is_read {
+    assert eval second_flag(flags: [
+        Flags(fixed: [true, false], growing: [false, true, false]),
+    ]) == [true]
+}
+
+struct Empties {
+    none: list<i64, 0>
+    some: i64
+}
+
+fn some_at(empties: atomic<Empties>) -> i64 {
+    when { return empties.some }
+}
+
+# TYPE-10: a fixed list of size zero is held as the growing list it is
+# written as, and crosses the whole-value boundary with the others.
+test a_zero_size_list_field_is_read {
+    assert eval some_at(empties: [Empties(none: [], some: 3)]) == [3]
+}

@@ -168,7 +168,10 @@ analyser: partial
 transpiler: partial
 
 - Writes structural temporal lists, tuples, structs, sets and dictionaries, including
-  atomic struct connections, and maps supported children to endpoints.
+  atomic struct connections, and maps supported children to endpoints. An atomic
+  struct's whole value carries a list field, fixed or growing, across hgraph's value
+  layer as the bundle's `list_value` schema, packed and read through the list's own
+  value.
 - Boolean membership reads typed SDK proxies as Boolean values, including temporal
   set inputs/results and a dictionary's Boolean key set (TIME-1, SET-1).
 - Gives concrete struct applications with supported type and value arguments (`i64`,
@@ -209,12 +212,18 @@ analyser: partial
 
 transpiler: partial
 
-- Writes growing lists (`list<T>` and `list<T, unbounded>`) and positive fixed-size
-  lists in value code and as connections. A zero-size list works in value code.
+- Writes growing lists (`list<T>` and `list<T, unbounded>`) and fixed-size
+  lists from size zero up, in value code and as connections. A zero-size fixed
+  list's temporal form is hgraph's growing `TSL`, which holds no position: its
+  value is the empty `std::array`, and its whole and delta publications are
+  the fixed list's (hgraph's own `TSL` registry refuses a fixed size of zero;
+  #829). A comprehension or map whose fixed result has no position is wired as
+  a constant.
 - A fixed-size list given to an unsized parameter is copied into a growing
   list (`emit::calls`), in a lifted call with a default too (`emit::lifting`).
-- Left: Zero-size list connections are declined (#829). Temporal element forms
-  follow TYPE-9.
+- Left: A zero-size fixed list in a form the target does not write yet follows
+  that form's limit, and a live designation of a position of one is reported
+  (it has no position). Temporal element forms follow TYPE-9.
 
 ## TYPE-11
 
@@ -254,6 +263,7 @@ analyser: done
 
 - `ref` is no type but a mark of a node's parameter and result, whose type is the T after it (FN-16); a graph gives a `ref` parameter of T a connection of T
 - A `signal` parameter marked `ref` is `ref.position` (FN-16)
+- In a graph a temporal operator candidate's `signal` parameter, an option among them, takes a connection of any type, as a function's does: it is matched and bound so (GEN-5, GEN-6)
 - `rolling_window`, `atomic` and `signal` kept out of keys, payloads, window values, constant configuration and value functions; `signal` only as a temporal function's input; `endpoint<T>` only as the whole type of a native value function's parameter (`endpoint.position`)
 - A borrowed endpoint default is checked as an endpoint binding and rejects an ordinary value (TIME-9, UNIT-8).
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.

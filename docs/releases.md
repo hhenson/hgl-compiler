@@ -10,7 +10,7 @@ the workspace version and hgraph tag.
 | `macos-arm64` | Apple silicon macOS 26.0 or later | Apple clang 21 or later |
 | `linux-x86_64` | x86-64 Ubuntu 26.04 LTS, glibc 2.43 | Ubuntu's GCC 15 |
 
-Building and running HGL programs with the [C++ target](cpp-target.md)
+Building and running HGL programs with the [hgraph target](hgraph-target.md)
 also requires CMake and Ninja. Set `HGL_HGRAPH_SDK` or `HGL_HGRAPH_DEPS`
 to override the corresponding bundled prefix. The Linux bundle and
 generated programs use Ubuntu's system glibc and libstdc++. Ubuntu 24.04
@@ -68,13 +68,30 @@ the archive), the symbol files 68.1 MB unpacked (64.5 MB in the archive),
 of which hgraph's runtime library's is 52.2 MB. The two could be two
 packages.
 
+## Release notes
+
+Each release has a note, `docs/releases/VERSION.md`, which says what a
+user can write with it that they could not before. It opens with a short
+summary, then has one section for each new capability: the rules it
+implements, a small program that uses it, the command that runs it and the
+command's output. Fixes that add no capability close the note in a short
+list. Each program is a module of its own in `docs/releases/VERSION/`. The
+note is a [checked document](examples.md) of that directory: the code it
+shows is theirs, the commands it shows print the output it shows, and the
+rules it cites exist. Its commands run in an SDK test, an entry of
+`sdk_tests!` in `crates/hgl_cli/tests/hgraph/documents.rs`, which the
+note's change adds. The note is also the release's GitHub body
+(`scripts/release-body.sh`), with GitHub's list of merged pull requests
+after it under "All changes", so its links are absolute.
+
 ## Cut a release
 
-Set the workspace version in `Cargo.toml` and update `Cargo.lock`. A push to
+Write the release note and set the workspace version in `Cargo.toml`, and
+update `Cargo.lock`. A push to
 `main` builds and verifies both bundles, each with its debug archive, and
 keeps each archive and SHA-256 file as a workflow artifact for 30 days. A fresh Ubuntu 26.04 runner
 checks the ELF files' glibc requirements against 2.43. Each platform runs
-the C++ target from a different unpack path with an empty build cache.
+the hgraph target from a different unpack path with an empty build cache.
 When `HGL_SELF_HOSTED_MACOS` is true, the C++ verification on macOS uses
 the release runner. A GitHub-hosted macOS runner independently runs
 `hgl --version` and `hgl check`. A job on each platform checks the debug
@@ -99,18 +116,51 @@ password in a dialog no one sees, and the job ends at its 30-minute
 limit. The debugged programs are this repository's own, signed ad hoc
 without the hardened runtime, so nothing else is needed. Dispatch
 **Release bundles** on a branch to rehearse these steps. If the self-hosted
-release runner is enabled, the dispatch also runs `cpp-macos` after the
+release runner is enabled, the dispatch also runs `hgraph-macos` after the
 macOS verification jobs. Publishing requires a version tag push.
 
 Push the bare workspace version as a tag, such as `2026.12.1`. The tag run
-checks the version and publishes the four archives and their checksums.
+checks the version, stops if the version has no release note, and
+publishes the four archives and their checksums under the note.
 It reuses artifacts from a push to `main` for the same commit once all
 five release verifiers pass in the attempt that produced both live
 artifacts. Publication depends on those verifiers and can proceed while
-`cpp-macos` is pending or after it fails. If no run has both verified
+`hgraph-macos` is pending or after it fails. If no run has both verified
 artifacts available, the tag run builds and verifies both bundles.
 
 ## Update the Homebrew tap
+
+The tag run does this itself once it has published the release
+(`scripts/release-tap.sh`, jobs `tap` and `tap-bottle` of **Release bundles**).
+It leaves the tap PR open for the operator to review and merge; it never
+merges. Which version the tap takes, a release now or a later one, is the
+operator's choice: it follows the tag that is pushed.
+
+- `tap` renders `Formula/hgl.rb` and `Formula/hgl-debug.rb` from the tap's
+  `main`: each archive URL and source SHA-256 of the release (checked against
+  the digest GitHub holds for the archive), no previous bottle stanza. It
+  commits both in one commit on `codex/hgl-VERSION` and opens the PR. A rerun
+  checks the PR found, open or merged, and opens none.
+- `tap-bottle` dispatches **Homebrew bottle** on `main` with publishing,
+  at that PR's head, waits for it, checks its artifact against the release's
+  bottle asset, and adds the stanza to the PR as a second commit. A rerun
+  reuses the successful run and adds the stanza once.
+
+The tap token is minted from a GitHub App installed on the tap alone, with
+contents and pull requests write. Configure it in this repository before the
+tag: the `TAP_APP_ID` variable (the App's id) and the `TAP_APP_PRIVATE_KEY`
+secret (its private key). Without them the `tap` job fails after the release
+is published; the manual steps below finish the tap.
+`scripts/check-release-tap.sh` checks the script offline and runs in CI.
+**Tap token check** (`.github/workflows/tap-token-check.yml`) mints the same
+token and reads the tap with it, writing nothing: dispatch it once to prove the
+App id and key before a tag.
+
+```sh
+gh workflow run tap-token-check.yml --repo hhenson/hgl-compiler --ref main
+```
+
+Manual steps, when the jobs did not finish:
 
 1. Once the compiler release is published, prepare a tap branch with the
    formula's new version and each platform's published archive URL and
@@ -151,7 +201,7 @@ artifacts available, the tag run builds and verifies both bundles.
    on the formula before landing the tap PR.
 
 Pouring the bottle needs Homebrew. Building or running an HGL program on
-the C++ target requires Apple Clang 21 or later, CMake and Ninja. The bottle
+the hgraph target requires Apple Clang 21 or later, CMake and Ninja. The bottle
 contains the SDK and its libraries. **Homebrew bottle** bottles `hgl` alone;
 `hgl-debug` installs from its archive, which needs no build.
 

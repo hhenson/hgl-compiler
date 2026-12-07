@@ -355,6 +355,14 @@ impl Program {
                 let given = arguments
                     .iter()
                     .find(|argument| argument.parameter == Some(slot));
+                // TIME-8: a key a cycle changes is the run's, on this route.
+                // An instance reifies the value as a literal without
+                // recording the route that made it, so withhold the fixed
+                // proof below even when the value must still be read.
+                let runtime_given = given.is_some_and(|given| {
+                    self.runtime_store_keys.contains(&given.value.at)
+                        && !self.proven_store_input(&given.value)
+                });
                 let mut generics: Vec<_> = signature
                     .generics
                     .iter()
@@ -362,11 +370,7 @@ impl Program {
                     .map(|(parameter, value)| (parameter.at, value))
                     .collect();
                 let value = if let Some(given) = given {
-                    // TIME-8: a key a cycle changes is the run's, on this route.
-                    if demand == Demand::StoreKey
-                        && self.runtime_store_keys.contains(&given.value.at)
-                        && !self.proven_store_input(&given.value)
-                    {
+                    if demand == Demand::StoreKey && runtime_given {
                         return Err(Unread);
                     }
                     reader.read_input(&given.value, INPUT_DEPTH, &[])?
@@ -413,9 +417,13 @@ impl Program {
                 {
                     return Err(ReaderLimit);
                 }
-                let store_fixed = store_route
-                    .as_ref()
-                    .is_some_and(|route| route.fixed.contains(&slot));
+                // TIME-8: an input the call's text fixes keeps its proof
+                // even where no route proof was needed; one at a location
+                // a cycle changes is the run's on this route.
+                let store_fixed = !runtime_given
+                    && store_route
+                        .as_ref()
+                        .is_none_or(|route| route.fixed.contains(&slot));
                 if store_fixed {
                     // Source instance identity includes the proof, not just the
                     // string: another route may read that string only at runtime.
@@ -2499,10 +2507,34 @@ pub(crate) fn demands(
     // A separate compile-time check can still need the initial input:
     // an instance made for it is given no key a cycle changes, at an
     // operation or in the argument that hands it to a helper (TIME-8).
+    //
+    // A helper outside the cycle given such a key is the run's on that
+    // route too: follow the argument supply edges back from the cycle's
+    // slots, so a store read in the helper is left to the run as well.
+    let mut runtime_slots = changing.clone();
+    loop {
+        let mut grew = false;
+        for (&(called, position), callers) in &uses {
+            if runtime_slots.contains(&(called, position)) {
+                continue;
+            }
+            if callers
+                .iter()
+                .any(|&(caller, _)| runtime_slots.contains(&caller))
+            {
+                runtime_slots.insert((called, position));
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    let runtime_slot = |slot: &Slot| runtime_slots.contains(slot);
     let runtime_store_keys = store_reads
         .into_iter()
         .chain(store_arguments)
-        .filter_map(|(at, slots)| slots.iter().any(changes_in_cycle).then_some(at))
+        .filter_map(|(at, slots)| slots.iter().any(runtime_slot).then_some(at))
         .collect();
     (required, runtime_store_keys, generic_reads, changing)
 }

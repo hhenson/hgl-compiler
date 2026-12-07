@@ -1,0 +1,10 @@
+module notes.runtime_keys
+
+const fn rates(base: str, quote: str, rate: f64) -> dict<str, f64> {
+    return [base: 1.0, quote: rate]
+}
+
+test keys_known_only_at_run_time {
+    assert rates("EUR", "USD", 1.08) == ["EUR": 1.0, "USD": 1.08]
+    assert rates("EUR", "EUR", 1.0) == ["EUR": 1.0]
+}

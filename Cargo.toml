@@ -7,7 +7,7 @@ members = ["crates/*"]
 
 # Values each crate inherits with `field.workspace = true`.
 [workspace.package]
-version = "2026.12.1"
+version = "2026.12.2"
 edition = "2024"
 # No `rust-version` (minimum supported Rust): the project follows the
 # current stable release, pinned in rust-toolchain.toml.
@@ -30,9 +30,11 @@ hgl_analyser = { path = "crates/hgl_analyser" }
 hgl_doc = { path = "crates/hgl_doc" }
 hgl_lower = { path = "crates/hgl_lower" }
 hgl_runner = { path = "crates/hgl_runner" }
-hgl_cpp = { path = "crates/hgl_cpp" }
+hgl_hgraph = { path = "crates/hgl_hgraph" }
 clap = { version = "4.6", features = ["derive"] }
 regex = "1"
+# Splitting a command a checked document shows into words, as a shell does.
+shlex = "2"
 sha2 = "0.11"
 toml = "1"
 codespan-reporting = "0.13"
@@ -45,7 +47,7 @@ stacker = "0.1"
 rowan = "0.17"
 tempfile = "3.27"
 walkdir = "2.5"
-# The user's cache directory, where the C++ target's builds are kept.
+# The user's cache directory, where the hgraph target's builds are kept.
 dirs = "7"
 # Programs on the PATH: the C++ compiler, `ninja`, `cmake`, `ld.lld`.
 which = "8"
@@ -61,6 +63,8 @@ missing_docs = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+# Bound function length at today's worst offender (clippy.toml).
+too_many_lines = "warn"
 
 # Every build of the `dev` profile, which `cargo test` uses too, builds
 # the dependencies (every package that is not a workspace member) with

@@ -1,0 +1,30 @@
+module notes.struct_fields
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+struct Order {
+    price: f64
+    size: i64
+}
+
+operator scaled<T>(value: T) -> f64
+impl const fn scaled(value: f64) -> f64 => value
+impl const fn scaled(value: i64) -> f64 => convert<f64>(value)
+
+const fn total<S>(row: S) -> f64
+    requires S in struct && each T in field_types(S) { scaled(T) -> f64 }
+{
+    var sum = 0.0
+    for name, value in row {
+        sum += scaled(value)
+    }
+    return sum
+}
+
+test every_field_has_a_candidate {
+    assert total(Quote(bid: 99.5, ask: 100.5)) == 200.0
+    assert total(Order(price: 10.0, size: 3)) == 13.0
+}

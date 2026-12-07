@@ -1,0 +1,13 @@
+module notes.growing_map
+
+fn in_cents(dollars: i64) -> i64 => dollars * 100
+
+fn all_in_cents(amounts: list<i64>) -> list<i64> => map(in_cents, amounts)
+
+test each_position_is_a_child_of_its_own {
+    assert eval all_in_cents(amounts: [[5], [5, 12], [7]]) == [
+        [500],
+        [500, 1200],
+        [700],
+    ]
+}

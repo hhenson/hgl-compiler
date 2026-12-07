@@ -369,7 +369,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hgl_analyser"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "hgl_diagnostics",
  "hgl_lexer",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_build_tool"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "clap",
  "regex",
@@ -395,32 +395,57 @@ dependencies = [
 
 [[package]]
 name = "hgl_cli"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "blake3",
  "clap",
  "ctrlc",
  "dirs",
  "hgl_analyser",
- "hgl_cpp",
  "hgl_diagnostics",
  "hgl_doc",
+ "hgl_hgraph",
  "hgl_lexer",
  "hgl_parser",
  "hgl_runner",
  "hgl_source",
  "nix",
  "object 0.41.0",
+ "pulldown-cmark",
  "serde",
  "serde_json",
+ "shlex",
  "tempfile",
  "walkdir",
  "which",
 ]
 
 [[package]]
-name = "hgl_cpp"
-version = "2026.12.1"
+name = "hgl_diagnostics"
+version = "2026.12.2"
+dependencies = [
+ "codespan-reporting",
+ "hgl_source",
+]
+
+[[package]]
+name = "hgl_doc"
+version = "2026.12.2"
+dependencies = [
+ "blake3",
+ "hgl_analyser",
+ "hgl_diagnostics",
+ "hgl_lexer",
+ "hgl_parser",
+ "hgl_source",
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hgl_hgraph"
+version = "2026.12.2"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
@@ -431,31 +456,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "hgl_diagnostics"
-version = "2026.12.1"
-dependencies = [
- "codespan-reporting",
- "hgl_source",
-]
-
-[[package]]
-name = "hgl_doc"
-version = "2026.12.1"
-dependencies = [
- "blake3",
- "hgl_analyser",
- "hgl_diagnostics",
- "hgl_lexer",
- "hgl_parser",
- "hgl_source",
- "pulldown-cmark",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "hgl_lexer"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "hgl_diagnostics",
  "hgl_source",
@@ -463,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_lower"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
@@ -474,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_parser"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "hgl_diagnostics",
  "hgl_lexer",
@@ -485,7 +487,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_runner"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
@@ -497,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_source"
-version = "2026.12.1"
+version = "2026.12.2"
 
 [[package]]
 name = "hybrid-array"

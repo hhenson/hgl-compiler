@@ -1072,12 +1072,16 @@ impl<'a> Typer<'a> {
             Some((key, value)) => (key, value),
             None => (&unknown, &unknown),
         };
+        let mut key_null = false;
+        let mut value_null = false;
         let entries: Vec<(Expr, Expr)> = items
             .iter()
             .filter(|item| item.kind() == SyntaxKind::SequencePair)
             .filter_map(|pair| {
                 let mut parts = pair.children();
                 let (key, value) = (parts.next()?, parts.next()?);
+                key_null |= branch_is_null(&key);
+                value_null |= branch_is_null(&value);
                 let key = self.read_literal_part(&key, key_type, fit);
                 let value = self.read_literal_part(&value, value_type, fit);
                 Some(if sides.is_some() {
@@ -1099,6 +1103,29 @@ impl<'a> Typer<'a> {
             );
         }
         let ty = match (expected, &sides) {
+            // TST-5 and EXPR-9: a column the place leaves open takes its
+            // type from the entries, as one written with no place does
+            // (`keyed_literal`): an eval cell of a generic target's
+            // `dict<str, V>` says what `V` is from its values (#838).
+            (Some(Type::Dict { .. }), Some((key, value))) => {
+                let side = |declared: &Type, column: &[&Expr], has_null: bool| {
+                    if whole(declared) {
+                        return declared.clone();
+                    }
+                    let known: Vec<&Type> = column
+                        .iter()
+                        .map(|entry| &entry.ty)
+                        .filter(|ty| whole(ty))
+                        .collect();
+                    sequence_element(&known, has_null).unwrap_or_else(|| declared.clone())
+                };
+                let keys: Vec<&Expr> = entries.iter().map(|(key, _)| key).collect();
+                let values: Vec<&Expr> = entries.iter().map(|(_, value)| value).collect();
+                Type::Dict {
+                    key: Box::new(side(key, &keys, key_null)),
+                    value: Box::new(side(value, &values, value_null)),
+                }
+            }
             (Some(expected), Some(_)) => expected.clone(),
             // A place whose type is known and is no dictionary is given
             // a dictionary of what is not known, which it reports as

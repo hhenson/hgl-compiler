@@ -1,0 +1,41 @@
+name: Tap token check
+
+# Proves the tap App's key and id before a release tag does: mints the token
+# Release mints for the tap (scripts/tap-app-token.sh) and reads the tap with
+# it. Writes nothing, opens no pull request and prints no token. Dispatch once:
+#
+#   gh workflow run tap-token-check.yml --repo hhenson/hgl-compiler --ref main
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TAP_REPO: hhenson/homebrew-hgraph
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Mint a token for the tap alone
+        id: tap-token
+        env:
+          TAP_APP_ID: ${{ vars.TAP_APP_ID }}
+          TAP_APP_PRIVATE_KEY: ${{ secrets.TAP_APP_PRIVATE_KEY }}
+        run: scripts/tap-app-token.sh
+      - name: Read the tap with it
+        env:
+          GH_TOKEN: ${{ steps.tap-token.outputs.token }}
+        run: |
+          # Reads only: the repository, its main and the formulas Release rewrites.
+          gh api "repos/$TAP_REPO" --jq '"Tap: \(.full_name), default branch \(.default_branch)"'
+          main=$(gh api "repos/$TAP_REPO/git/ref/heads/main" --jq .object.sha)
+          echo "main: $main"
+          for formula in hgl hgl-debug; do
+            gh api "repos/$TAP_REPO/contents/Formula/$formula.rb?ref=$main" --jq '"Read \(.path)"'
+          done
+          echo 'The tap App token is valid and reads the tap.'

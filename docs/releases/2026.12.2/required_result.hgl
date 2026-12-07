@@ -1,0 +1,20 @@
+module notes.required_result
+
+operator pick<T, O>(value: T) -> O
+
+impl const fn pick(value: i64) -> i64 => value
+
+const fn wrapper<T>(value: T) -> bool requires pick(T) {
+    let ignored = pick(value)
+    return true
+}
+
+const fn twice<T>(value: T) -> i64 requires pick(T) {
+    let got = pick(value)
+    return got + got
+}
+
+test a_required_call_has_its_selected_candidates_result {
+    assert wrapper(1)
+    assert twice(4) == 8
+}

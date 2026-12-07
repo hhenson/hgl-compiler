@@ -27,7 +27,7 @@ specification says which is which.
 | formatter | planned | Syntax tree to source text |
 | analyser | `hgl_analyser` | Names, types, phases and constants: every source rejection the parser cannot make |
 | optimiser | `hgl_lower::optimise` | Plans changes that preserve a program's result and evaluation order |
-| transpiler | `hgl_lower`, `hgl_cpp` | The generated program and the runtime it runs on. A rule here may need a change to the runtime, not to generated code |
+| transpiler | `hgl_lower`, `hgl_hgraph` | The generated program and the runtime it runs on. A rule here may need a change to the runtime, not to generated code |
 | runner | `hgl_runner` | `hgl test`: selects cases, matches `# expect-error`, runs eval |
 | driver | `hgl_cli` | The `hgl` command: source roots, target, entry and run configuration |
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
@@ -36,9 +36,9 @@ specification says which is which.
 The chapter entries cover C++ lowering, emission and runtime support.
 They identify the language forms the emitter reports as unsupported.
 Core cases skipped on that target are listed with their reasons in
-`crates/hgl_cpp/ci/unsupported_cases.toml`. The `hgl_build_tool check-core`
+`crates/hgl_hgraph/ci/unsupported_cases.toml`. The `hgl_build_tool check-core`
 command checks the list against the actual run
-([architecture](architecture.md#cpp)).
+([architecture](architecture.md#hgraph)).
 
 Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
@@ -85,11 +85,11 @@ shadowing (UNIT-10, UNIT-12).
 - [Source documentation](rules/source-documentation.md)
 - [Core](rules/core.md)
 
-## The C++ target's emitter
+## The hgraph target's emitter
 
-What `hgl_cpp` writes of value code, value functions and the tests of
+What `hgl_hgraph` writes of value code, value functions and the tests of
 them, and the rules it follows doing so. Core cases it skips are listed
-in `crates/hgl_cpp/ci/unsupported_cases.toml` ([architecture](architecture.md#cpp)).
+in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture.md#hgraph)).
 
 | What it writes | Rules |
 | --- | --- |
@@ -124,7 +124,7 @@ in `crates/hgl_cpp/ci/unsupported_cases.toml` ([architecture](architecture.md#cp
 | `inject scheduler` and `inject alarm` in a node; `schedule`, `un_schedule`, `reset`; what woke the node, which decides the handlers it runs; `scheduled()` and `modified([])` read as a `bool` | TIME-3, TIME-8, TIME-9, CAP-4, CAP-5 |
 | A graph; a value where a connection is expected; a lifted call, an input that binds its default or null where it is not valid, a parameter left out bound as configuration, a sink | FN-2, FN-3, FN-6, FN-11 |
 | `eval`, dense and timed traces, their comparison, a `let` of one, a trace given to a `const fn`; an eval of a value function | TST-4 to TST-8, TST-16 |
-| `capture`, its `.value` and `.error`; an `error` and a `result` as temporal values and in a trace; `?` in a `when`; an error's `.context` | ERR-2, ERR-4, ERR-5, ERR-7, ERR-8, TST-5 |
+| `capture`, its `.value` and `.error`; an `error` and a `result` as temporal values and in a trace; `?` in a `when`; an error's `.message`, `.code` and `.context`, on a value and on a connection | ERR-2, ERR-4, ERR-5, ERR-7, ERR-8, FN-6, TST-5 |
 | A connection of T where one of `T?` is taken | TYPE-14, FN-11 |
 | A temporal candidate of an operator | GEN-4, OPS-9 |
 | A run's configuration: an eval's entries in braces, and in an integration test the `run_config` it injects for the fields an eval leaves out; an application's `inject run_config`, which gives its run's bounds; a property of `run_config` | RUN-6, RUN-1, CRUN-2, CAP-7 |
@@ -135,7 +135,7 @@ in `crates/hgl_cpp/ci/unsupported_cases.toml` ([architecture](architecture.md#cp
 | A child of a growing list selected by a constant index below zero in a graph, or by an index whose value is no constant the emitter can read, a `const` parameter among them: a node whose `REF` result designates the child the index names, counted from the list's current end, which its reader observes as the list changes, and none while the list does not reach the position; a nonnegative constant is a direct child selection | EXPR-7, TIME-10, TIME-1 |
 | `inject global_state` in a graph, and `get`, `has`, `put` on it where the graph is built, once each, in the order written | FN-9, CAP-6, CRUN-7 |
 | An application: its statements setting the run's store before its run statement, in the order written; its run statement, `eval` in simulation and `run` in real time, with the entry's arguments held in the order written and the bounds of its `run_config`; its entry unit and executable | UNIT-14, RUN-1, RUN-3, RUN-6, EXPR-2 |
-| `if` and `switch` over a connection in a graph: each branch a child graph of hgraph's `switch_`, taking what it reads whole; its value, the `var` it assigns, or a `return` and what follows; no `else`, no `default` | CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13, CTRL-14, CTRL-15 |
+| `if` and `switch` over a connection in a graph: each branch a child graph of hgraph's `switch_`, taking what it reads whole; fallible ordinary composition deferred until selection, with pass-through and forwarding results given a child-owned terminal; its value, the `var` it assigns, or a `return` and what follows; no `else`, no `default` | CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13, CTRL-14, CTRL-15, FN-9, ERR-5 |
 | A `var` of a connection; an `if` over an ordinary value that gives a connection | CTRL-1, CTRL-13, CTRL-14 |
 | `for` over a connection of a dictionary or a list, a child graph of hgraph's `map_` for each member; over a fixed list, the body for each position | CTRL-7, CTRL-15 |
 | A temporal struct, tuple and atomic struct: a field and a position a child of its own, read, given to an endpoint operation and written in a `when` (`out.bid = value`), and its connection in a graph; a whole read, `all_valid` one level deep with an optional child aside, a publication whole and by a delta, `delta_value`, trace cells | TYPE-9, TYPE-15, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-5 |
@@ -164,11 +164,11 @@ unsupported case blocks only the pieces that depend on it.
 | END-5 | Enforce the rule for changing input activity during stop. |
 | CTRL-3, CTRL-13 | Verify and preserve validity when a branch with no publication is selected. |
 
-## The C++ target's runtime library
+## The hgraph target's runtime library
 
-The runtime library `libhglrt` (`runtime/cpp`) supplies the following
+The runtime library `libhglrt` (`runtime/hgraph`) supplies the following
 operations. See the [chapter entries](#chapters) for each rule's status
-and [progress and acceptance](cpp-target.md#progress-and-acceptance) for
+and [progress and acceptance](hgraph-target.md#progress-and-acceptance) for
 the runtime case counts.
 
 | What | Rules or core declarations | Header | Tests |
@@ -197,10 +197,10 @@ the runtime case counts.
 | A value wired as a constant connection | FN-3 | `sources.h` | `sources_tests.cpp` |
 | A capture, hgraph's `try_except_` of the graph of a captured call with canonical errors: its value, and its error ticked with each failure and where it failed; a failure of `start` escaping it; a child's key-set output published by a node of its own; a `result` published whole | ERR-2, ERR-4, ERR-7, ERR-8, SET-1 | `capture.h`, `key_sets.h` | `capture_tests.cpp` |
 | What a `ref` parameter designates: the reference its `REF` input holds, present from the start where it is given a connection, or none, which an ordinary reader of the result it is published to observes; a position of a fixed list designated, the index checked, `value.index_out_of_range` outside it; a dictionary's entry selected by key, what its reader observes as the key and the membership change | FN-16, TIME-10, END-10, EXPR-3, EXPR-7 | `references.h` | `references_tests.cpp` |
-| The branch of no `else`, a connection that never ticks; the branch of no `default`, which fails with the selector's value | CTRL-3, CTRL-6, CTRL-13 | `control.h` | `control_tests.cpp` |
+| The branch of no `else`, a connection that never ticks; the branch of no `default`, which fails with the selector's value; a deferred child's pass-through or forwarding result given a child-owned terminal | CTRL-3, CTRL-6, CTRL-13, FN-9 | `control.h` | `control_tests.cpp` |
 | A nullable scalar's temporal form: its payload read checked, a published null; a nullable value held by hgraph as an atomic; `==` and `!=` of two connections of one nullable type compared whole | TYPE-14, TYPE-15, TIME-1, TIME-7, OPS-2 | `nullables.h` | `structs_tests.cpp` |
-| A struct's, a tuple's and an atomic struct's temporal forms: a child's view and connection, a whole read checked, `all_valid`, a publication whole and by a delta, the delta read, a field of an atomic struct, what a whole cell publishes and the text of a struct; one as a part of a list, and a list as a part of one | TYPE-9, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-9 | `structs.h` | `structs_tests.cpp` |
-| A set's and a dictionary's temporal forms, hgraph's `TSS` and `TSD`: published whole and by a delta, an empty delta and a removal of what is not held no tick but where it makes one valid, two deltas in a cycle one change, an invalidation emptying it; read whole checked; an entry of a dictionary an endpoint whether or not it is held; a nullable value's entry, a held null among them; whole trace cells published as their change; their names and text | TYPE-9, TYPE-14, TYPE-16, TIME-1, TIME-2, TIME-7, TIME-9, END-4, END-5, ERR-14, TST-9 | `keyed.h` | `keyed_tests.cpp` |
+| A struct's, a tuple's and an atomic struct's temporal forms: a child's view and connection, a whole read checked, `all_valid`, a publication whole and by a delta, the delta read, a field of an atomic struct, what a whole cell publishes and the text of a struct; one as a part of a list, and a list as a part of one, a list field carried whole across hgraph's value layer | TYPE-9, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-9 | `structs.h` | `structs_tests.cpp` |
+| A set's and a dictionary's temporal forms, hgraph's `TSS` and `TSD`: published whole and by a delta, an empty delta and a removal of what is not held no tick but where it makes one valid, two deltas in a cycle one change, a pair that cancels no tick where direct replay ticks an empty one, an invalidation emptying it; read whole checked; an entry of a dictionary an endpoint whether or not it is held; a nullable value's entry, a held null among them; whole trace cells published as their change; their names and text | TYPE-9, TYPE-14, TYPE-16, TIME-1, TIME-2, TIME-7, TIME-9, END-4, END-5, ERR-14, TST-9 | `keyed.h` | `keyed_tests.cpp` |
 | An enum as a value of the library and of the test host: its HGL name, its members' text, its schema with hgraph; core's `CmpResult`, `ZeroPolicy`, `Rounding`, `InvalidPolicy`, `LogLevel` | TYPE-7, TST-4, TST-5, OPS-3 | `values.h`, `traces.h` | `traces_tests.cpp` |
 | The timing of a source's `yield`, and its completion | SOURCE-2, SOURCE-3, SOURCE-4 | `sources.h` | `sources_tests.cpp` |
 | Whether an input ticked in an evaluation, published or lost its value, by which a node with a timer tells its wakes apart; a capability lent to a source's body for one resumption | TIME-3, TIME-9, END-4, SOURCE-1, TIME-8 | `timing.h` | `timing_tests.cpp` |

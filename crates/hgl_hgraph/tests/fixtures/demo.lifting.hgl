@@ -1,0 +1,318 @@
+module demo.lifting
+
+# The lifted calls and captures the hgraph target writes, with the temporal
+# forms of `error` and `result` and raises in a `when`. Its goldens are
+# under `tests/goldens/demo.lifting`.
+
+# A value function with a default, lifted over its inputs (FN-6, FN-11).
+const fn scaled(value: i64, factor: i64 = 2, offset: i64 = 0) -> i64 =>
+    value * factor + offset
+
+# A value function with configuration, given in an eval (TST-8).
+const fn multiplied(value: i64, const factor: i64) -> i64 => value * factor
+
+# A graph whose lifted call gives a connection to a parameter with a
+# default, and leaves another out.
+fn scaled_by(value: i64, factor: i64) -> i64 {
+    return scaled(value, factor)
+}
+
+# An outputless helper, which lifts to a sink (FN-6): it fails where it is
+# given zero.
+const fn check(value: i64) {
+    let quotient = 1 // value
+}
+
+fn checked(value: i64) {
+    check(value)
+}
+
+# The error a capture of the sink publishes (ERR-7), described.
+fn describe(failure: error, sample: i64) -> str {
+    when modified(sample) && valid([]) {
+        if valid(failure) {
+            let code = failure.code
+            if code == null { return "uncoded" }
+            if modified(failure) { return code }
+            return "retained"
+        }
+        return "clear"
+    }
+}
+
+fn checked_errors(value: i64) -> str {
+    let boundary = capture(check, value)
+    return describe(boundary.error, value)
+}
+
+# A node that fails on a negative input by taking a failed result's value (ERR-5), and returns its
+# outcome as data too.
+const fn attempt(value: i64) -> result<i64, error> {
+    if value < 0 { return err(error(message: "negative input", code: "numeric.out_of_range")) }
+    return ok(value * 10)
+}
+
+fn raised(value: i64) -> i64 {
+    when { return attempt(value) }
+}
+
+fn returned(value: i64) -> result<i64, error> {
+    when { return attempt(value) }
+}
+
+fn outcome(taken: result<i64, error>) -> str {
+    when {
+        if is_err(taken) { return taken.error.message }
+        return "ok"
+    }
+}
+
+fn outcomes(value: i64) -> str {
+    return outcome(returned(value))
+}
+
+# A capture of a node given configuration, and of a graph (ERR-7).
+fn shifted(value: i64, const by: i64) -> i64 {
+    when { return attempt(value) + by }
+}
+
+fn shifted_values(value: i64) -> i64 {
+    let boundary = capture(shifted, value, 5)
+    return boundary.value
+}
+
+fn guarded(value: i64) -> i64 {
+    return raised(value)
+}
+
+fn guarded_values(value: i64) -> i64 {
+    return capture(guarded, value).value
+}
+
+# ERR-8: "Earlier writes remain visible": what the node published before
+# it failed stands.
+fn write_then_fail(value: i64) -> i64 {
+    inject out
+    when {
+        out = value
+        let tenfold: i64 = attempt(value)
+        out = tenfold
+    }
+}
+
+fn written_values(value: i64) -> i64 {
+    let boundary = capture(write_then_fail, value)
+    return boundary.value
+}
+
+# ERR-8: a retained error raised again keeps where it first
+# failed: its node, phase and time.
+fn raise_again(first: error, repeat: bool) -> error {
+    when modified(first) && valid(first) { return first }
+    when modified(repeat) && valid(first) {
+        let failure: result<error, error> = err(first)
+        return failure
+    }
+}
+
+fn handled(value: i64, repeat: bool) -> error {
+    let inner = capture(raised, value)
+    return raise_again(inner.error, repeat)
+}
+
+fn kept_time(first: error, repeated: error) -> datetime {
+    when modified(repeated) && valid(first, repeated) {
+        let original = first.context
+        let again = repeated.context
+        if original == null || again == null { return never }
+        if original.node != again.node || original.phase != again.phase { return never }
+        return again.evaluation_time
+    }
+}
+
+fn provenance(value: i64, repeat: bool) -> datetime {
+    let outer = capture(handled, value, repeat)
+    return kept_time(outer.value, outer.error)
+}
+
+test a_default_binds_until_its_input_publishes {
+    assert eval scaled_by(value: [1, _, 3], factor: [_, 4, _]) == [2, 4, 12]
+    assert eval scaled(value: [1, 2], factor: [_, 3], offset: [1]) == [3, 7]
+    assert eval scaled(value: [1, 2]) == [2, 4]
+}
+
+test an_evals_configuration_is_evaluated_once {
+    var count = 0
+    assert eval multiplied(value: [1, 2], factor: {
+        count += 1
+        count + 2
+    }) == [3, 6]
+    assert count == 1
+}
+
+test a_sink_fails_and_a_capture_of_it_publishes_the_error {
+    eval checked(value: [1, 2])
+    assert raises("numeric.division_by_zero") {
+        eval checked(value: [1, 0])
+    }
+    assert eval checked_errors(value: [1, 0, 2]) == ["clear", "numeric.division_by_zero", "retained"]
+}
+
+test a_failure_and_a_returned_error_are_told_apart {
+    assert eval outcomes(value: [1, -1]) == ["ok", "negative input"]
+    assert raises("numeric.out_of_range") {
+        eval raised(value: [1, -1])
+    }
+}
+
+test a_capture_keeps_the_child_live {
+    assert eval shifted_values(value: [1, -1, 2]) == [15, _, 25]
+    assert eval guarded_values(value: [1, -1, 2]) == [10, _, 20]
+}
+
+test an_earlier_write_stands {
+    assert eval written_values(value: [1, -2, 3]) == [10, -2, 30]
+}
+
+# A trace of `result` and of `error` (TST-5): each cell compared by its own
+# equality, which excludes an error's provenance (ERR-2, ERR-4).
+fn errors_of(value: i64) -> error {
+    let boundary = capture(raised, value)
+    return boundary.error
+}
+
+test results_and_errors_are_traces {
+    assert eval returned(value: [1, -1]) ==
+        [ok(10), err(error(message: "negative input", code: "numeric.out_of_range"))]
+    assert eval errors_of(value: [1, -1]) ==
+        [_, error(message: "negative input", code: "numeric.out_of_range")]
+}
+
+# ERR-4, FN-6: a direct property of an error connection, read as a node
+# of its own; a part read through a null context fails the node (ERR-12).
+fn message_of(value: i64) -> str {
+    return errors_of(value).message
+}
+
+fn code_of(value: i64) -> str? {
+    return errors_of(value).code
+}
+
+fn phase_of(value: i64) -> str {
+    return errors_of(value).context.phase
+}
+
+fn node_of(value: i64) -> str {
+    return errors_of(value).context.node
+}
+
+fn timed_of(value: i64) -> datetime {
+    return errors_of(value).context.evaluation_time
+}
+
+fn constructed(value: i64) -> error {
+    when { return error(message: "constructed", code: "made.up") }
+}
+
+fn phase_of_constructed(value: i64) -> str {
+    return constructed(value).context.phase
+}
+
+test direct_error_properties {
+    assert eval message_of(value: [1, -1]) == [_, "negative input"]
+    assert eval code_of(value: [1, -1]) == [_, "numeric.out_of_range"]
+    assert eval phase_of(value: [1, -1]) == [_, "evaluate"]
+    assert raises("value.null") {
+        eval phase_of_constructed(value: [1])
+    }
+}
+
+# TYPE-14: "A T is a value where a `T?` is expected": a connection of
+# `i64` given where one of `i64?` is taken, to a lifted call's parameter,
+# to a node's input, and as a graph's result.
+const fn or_zero(a: i64, b: i64?) -> i64 {
+    let x = b
+    if x == null { return a }
+    return a + x
+}
+
+fn or_zero_of(a: i64, b: i64) -> i64 => or_zero(a, b)
+
+fn shown(x: i64?) -> str {
+    when {
+        let v = x
+        if v == null { return "null" }
+        return convert<str>(v)
+    }
+}
+
+fn relayed(x: i64) -> i64 {
+    when { return x }
+}
+
+fn shown_of(x: i64) -> str => shown(relayed(x))
+
+fn shown_five(flag: bool) -> str => shown(5)
+
+fn widened_result(x: i64) -> i64? => x
+
+fn widened_node_result(x: i64) -> i64? {
+    let y = relayed(x)
+    return y
+}
+
+fn produced(command: i64) -> i64 {
+    inject out
+    when {
+        if command != 0 { return command }
+        invalidate(out)
+    }
+}
+
+fn validity(x: i64?) -> bool {
+    when valid([]) { return valid(x) }
+}
+
+fn widened_validity(command: i64) -> bool => validity(produced(command))
+
+fn branch_widened(flag: bool, x: i64, y: i64) -> i64? {
+    if flag { return x }
+    return y
+}
+
+fn captured_shown(x: i64) -> str {
+    let boundary = capture(shown, x)
+    return boundary.value
+}
+
+# A connection of `i64` given to a `ref` parameter of `i64?` (FN-16): the
+# node designates the producer's endpoint, whose values, invalidation and
+# recovery its reader then follows.
+fn pick(flag: bool, ref low: i64?) -> ref i64? {
+    when modified(flag) { return low }
+}
+
+fn picked(flag: bool, low: i64) -> i64? => pick(flag, low)
+
+fn picked_validity(flag: bool, command: i64) -> bool => validity(pick(flag, produced(command)))
+
+fn captured_pick(flag: bool, low: i64) -> str => shown(capture(pick, flag, low).value)
+
+test a_connection_of_i64_is_one_of_i64_nullable {
+    assert eval or_zero_of(a: [1, _, 2], b: [_, 10, _]) == [1, 11, 12]
+    assert eval shown_of(x: [1, 2]) == ["1", "2"]
+    assert eval shown_five(flag: [true]) == ["5"]
+    assert eval widened_result(x: [1, 2]) == [1, 2]
+    assert eval widened_node_result(x: [1, 2]) == [1, 2]
+    assert eval widened_validity(command: [1, 0, 2]) == [true, false, true]
+    assert eval branch_widened(flag: [true, false], x: [1, _], y: [2, _]) == [1, 2]
+    assert eval captured_shown(x: [3]) == ["3"]
+    assert eval picked(flag: [true], low: [1, 2]) == [1, 2]
+    assert eval picked_validity(flag: [true], command: [1, 0, 2]) == [true, false, true]
+    assert eval captured_pick(flag: [true], low: [1, 2]) == ["1", "2"]
+}
+
+test a_raised_error_keeps_its_provenance {
+    let first = earliest_start + 1us
+    assert eval provenance(value: [8, -1], repeat: [_, _, _, true]) == [_, _, _, first]
+}

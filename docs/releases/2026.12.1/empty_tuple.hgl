@@ -1,0 +1,14 @@
+module notes.empty_tuple
+
+struct Event {
+    name: str
+    payload: tuple<> = ()
+}
+
+test the_empty_tuple_is_a_value {
+    let none: tuple<> = ()
+    assert none == ()
+    assert Event(name: "tick").payload == ()
+    let seen: dict<tuple<>, str> = [(): "once"]
+    assert seen[()] == "once"
+}

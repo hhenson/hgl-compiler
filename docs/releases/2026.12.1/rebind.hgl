@@ -1,0 +1,19 @@
+module notes.rebind
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+fn with_bid(quote: Quote, bid: f64) -> Quote {
+    var adjusted = quote
+    adjusted.bid = bid
+    return adjusted
+}
+
+test a_field_assignment_rebinds_the_connection {
+    assert eval with_bid(
+        quote: [Quote(bid: 99.0, ask: 101.0), Quote(bid: 98.0, ask: 102.0)],
+        bid:   [100.0, _],
+    ) == [Quote(bid: 100.0, ask: 101.0), Quote(bid: 100.0, ask: 102.0)]
+}

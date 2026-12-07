@@ -1,0 +1,15 @@
+module notes.nested_dict
+
+fn position(books: dict<str, dict<str, i64>>, account: str, symbol: str) -> i64 {
+    when valid(account, symbol) {
+        if valid(books[account][symbol]) { return books[account][symbol] }
+    }
+}
+
+test a_guarded_nested_entry_is_read {
+    assert eval position(
+        books:   [["fund": ["AAPL": 100]], _, ["fund": ["AAPL": 150]]],
+        account: ["fund", _, _],
+        symbol:  ["AAPL", "MSFT", "AAPL"],
+    ) == [100, _, 150]
+}

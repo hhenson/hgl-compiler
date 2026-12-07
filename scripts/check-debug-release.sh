@@ -52,7 +52,7 @@ build_tool=(cargo run --locked --quiet -p hgl_build_tool --)
 version=$("${build_tool[@]}" version)
 name=hgl-$version-$platform
 debug_name=hgl-debug-$version-$platform
-fixtures=$PWD/crates/hgl_cpp/tests/fixtures
+fixtures=$PWD/crates/hgl_hgraph/tests/fixtures
 program=("$fixtures/demo.apps.hgl" "$fixtures/demo.apps.backtest.hgl")
 fmt_function=fmt::v${fmt_major}::assert_fail
 

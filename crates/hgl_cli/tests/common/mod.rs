@@ -9,9 +9,19 @@
 // every unused one would be a warning in that file's build.
 #![allow(dead_code)]
 
+pub mod checked;
+pub mod rules;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+/// The workspace root, the directory of the top `Cargo.toml`.
+pub fn workspace() -> PathBuf {
+    // CARGO_MANIFEST_DIR is this crate's directory, set by Cargo when it
+    // compiles the test. The workspace root is two levels up.
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
 
 /// Runs `hgl` with `arguments` and waits for it to finish.
 pub fn hgl(arguments: &[&str]) -> Output {

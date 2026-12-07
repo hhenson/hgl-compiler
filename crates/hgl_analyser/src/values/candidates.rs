@@ -1955,6 +1955,10 @@ impl<'a> Typer<'a> {
                     // TYPE-9: so is one over an atomic, given its complete
                     // ordinary payload (`lifted_atomic`).
                     input
+                } else if !value_candidate {
+                    // TYPE-12: a temporal candidate's `signal` place takes
+                    // any connection (`candidate_argument_admits`).
+                    self.fit_input(input, ty, &place)
                 } else {
                     self.fit(input, ty, &place)
                 };
@@ -2525,6 +2529,16 @@ impl<'a> Typer<'a> {
                 // time value. Generic value parameters (`Place::Generic`) keep
                 // exact size identity.
                 self.admits(ty, given.ty())
+                    // TYPE-12: "`signal` is a complete temporal input
+                    // constraint with no readable payload", so in a graph
+                    // a temporal candidate's `signal` place, an option
+                    // among them, takes any connection, as a function's
+                    // does (`fit_input`).
+                    || !value_candidate
+                        && self.composes(&given.value)
+                        && crate::signals::crosses(ty, given.ty(), &|expected, ty| {
+                            self.admits(expected, ty)
+                        })
                     || (value_candidate
                         || constant && self.category(&given.value) == hir::ValueCategory::Value)
                         && place.parameter().is_some()
@@ -5414,7 +5428,12 @@ impl<'a> RankingType<'a> {
             | Type::RollingWindow { value: inner, .. } => Some(inner.as_ref()),
             Type::Dict { key, value } => [key.as_ref(), value.as_ref()].get(index).copied(),
             Type::Result { value, error } => [value.as_ref(), error.as_ref()].get(index).copied(),
-            Type::Function(function) => function.parameters.get(index).map(|input| input.ty()),
+            // The inputs in order, then the result after the last input.
+            Type::Function(function) => match function.parameters.get(index) {
+                Some(input) => Some(input.ty()),
+                None if index == function.parameters.len() => function.result.as_ref(),
+                None => None,
+            },
             Type::Named { arguments, .. } => match arguments.get(index)? {
                 Argument::Type(argument) => Some(argument),
                 Argument::Constant(_) | Argument::NoResult => None,
@@ -5644,6 +5663,31 @@ fn specificity(left: RankingType<'_>, right: RankingType<'_>) -> Specific {
                     order.and(compare(l.ty(), r.ty(), index))
                 })
         }
+        // GEN-12: two function types that agree in kind, arity and in
+        // whether they give a result are compared part by part: each
+        // input, then the result. So `fn(i64) -> R` is more specific
+        // than `fn(T) -> R`.
+        (Type::Function(l), Type::Function(r))
+            if l.value == r.value
+                && l.reference == r.reference
+                && l.named_pack.is_none()
+                && r.named_pack.is_none()
+                && l.parameters.len() == r.parameters.len()
+                && l.result.is_some() == r.result.is_some() =>
+        {
+            let inputs = l
+                .parameters
+                .iter()
+                .zip(&r.parameters)
+                .enumerate()
+                .map(|(index, (l, r))| compare(l.ty(), r.ty(), index));
+            let result = l
+                .result
+                .as_ref()
+                .zip(r.result.as_ref())
+                .map(|(l_result, r_result)| compare(l_result, r_result, l.parameters.len()));
+            all(&mut inputs.chain(result))
+        }
         // Two types with no variable in them: one type, where both
         // candidates admit the call.
         (left, right) if left == right => Specific::Same,
@@ -5738,13 +5782,22 @@ fn callback_match(
 }
 
 /// A callback input's type variable also occurs in an ordinary parameter
-/// whose argument supplies its type, including inside a structured type.
+/// whose argument supplies its type, including inside a structured type
+/// and when the supplied argument widens into the candidate's nullable
+/// slot (GEN-5, #879): the callback takes the argument as supplied.
 fn callback_input_from_arguments(chosen: &Chosen, given: &[Given], input: &Type) -> bool {
     bare_parameter(input, &chosen.declared.generics).is_some()
         && given.iter().zip(&chosen.bound).any(|(argument, &place)| {
             !argument.by_function
-                && parameter_type(&chosen.taken, &chosen.type_packs, place)
-                    .is_some_and(|parameter| parameter == argument.ty())
+                && parameter_type(&chosen.taken, &chosen.type_packs, place).is_some_and(
+                    |parameter| {
+                        parameter == argument.ty()
+                            || matches!(
+                                parameter,
+                                Type::Nullable(inner) if inner.as_ref() == argument.ty()
+                            )
+                    },
+                )
                 && parameter_type(chosen.declared, &chosen.type_packs, place)
                     .is_some_and(|parameter| parameter.any_part(&|part| part == input, &|_| false))
         })

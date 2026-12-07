@@ -7,6 +7,7 @@ use std::process::{Command, ExitCode, Output};
 use clap::{Parser, Subcommand, ValueEnum};
 
 mod core_gate;
+mod file_length;
 mod launch;
 mod release;
 
@@ -31,7 +32,7 @@ impl Target {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum CoreTarget {
-    Cpp,
+    Hgraph,
 }
 
 #[derive(Parser)]
@@ -47,10 +48,17 @@ enum Mode {
     CheckCore {
         hgl: PathBuf,
         core: PathBuf,
-        #[arg(long, value_enum, default_value = "cpp")]
+        #[arg(long, value_enum, default_value = "hgraph")]
         target: CoreTarget,
         #[arg(long)]
         write_list: bool,
+    },
+    /// Verify every Rust source file under `crates/` stays within the line limit.
+    CheckFileLength {
+        #[arg(long, default_value = "crates")]
+        root: PathBuf,
+        #[arg(long, default_value_t = file_length::MAX_FILE_LINES)]
+        max_lines: usize,
     },
     /// Print the workspace version.
     Version,
@@ -119,10 +127,13 @@ fn run(mode: Mode) -> Result<bool> {
         Mode::CheckCore {
             hgl,
             core,
-            target: CoreTarget::Cpp,
+            target: CoreTarget::Hgraph,
             write_list,
         } => {
             return core_gate::check(&hgl, &core, write_list);
+        }
+        Mode::CheckFileLength { root, max_lines } => {
+            return file_length::check(&root, max_lines);
         }
         Mode::Version => println!("{}", release::version()?),
         Mode::NativeKey { target } => println!("{}", release::native_key(target)?),

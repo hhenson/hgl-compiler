@@ -64,11 +64,11 @@ analyser: done
 
 transpiler: partial
 
-- Emits error construction, message and code reads, equality and nullable provenance.
-  The runtime retains the first failure location on propagation.
-- Left: Direct reads such as `failure.message` and `failure.context.phase` on a connection
-  are declined in a graph. A lifted value helper can read the properties (#895).
-  Construction provenance is tracked under CRUN-6 (#816).
+- Emits error construction, message and code reads, equality and nullable provenance,
+  and a direct property read of an error connection: a node of its own, the value
+  read lifted over the connection, which fails on a read of a null context (FN-6,
+  ERR-12). The runtime retains the first failure location on propagation.
+- Left: Construction provenance is tracked under CRUN-6 (#816).
 
 ## ERR-5
 
@@ -83,8 +83,9 @@ transpiler: partial
   raises the error at the HGL read.
 - Writes propagation in a `while` condition, an omitted callable default and a value
   expression block, as well as in an ordinary graph-building branch.
-- Left: A fallible ordinary value in a child selected at runtime is declined
-  because the target would compute it when building the surrounding graph (CTRL-2, FN-9, #896).
+- Composes a temporal child with fallible ordinary work when it is selected, so its
+  failure is raised in that phase and an unselected child never evaluates it (CTRL-2,
+  FN-9, #896). A pass-through or forwarding result is given a child-owned terminal.
 
 ## ERR-6
 

@@ -3,6 +3,38 @@
 `spec/hgl_core/spec`. Required constants are evaluated by the analyser under
 the same numeric rules the transpiler entries give.
 
+## CORE-1
+
+docs: unscheduled
+
+## CORE-2
+
+docs: unscheduled
+
+## CORE-3
+
+docs: unscheduled
+
+## CORE-4
+
+docs: unscheduled
+
+## CORE-5
+
+docs: unscheduled
+
+## CORE-6
+
+docs: unscheduled
+
+## CORE-7
+
+docs: unscheduled
+
+## CORE-8
+
+docs: unscheduled
+
 ## NUM-1
 
 analyser: done
@@ -300,6 +332,42 @@ transpiler: done
 
 - Uses a mutable place for list natives and uses retained copies where needed to
   preserve their earlier values (FN-13).
+
+## IDX-1
+
+analyser: unscheduled
+
+transpiler: unscheduled
+
+## IDX-2
+
+analyser: unscheduled
+
+transpiler: unscheduled
+
+## IDX-3
+
+analyser: unscheduled
+
+transpiler: unscheduled
+
+## IDX-4
+
+analyser: unscheduled
+
+transpiler: unscheduled
+
+## IDX-5
+
+analyser: unscheduled
+
+transpiler: unscheduled
+
+## IDX-6
+
+analyser: unscheduled
+
+transpiler: unscheduled
 
 ## TEN-1
 
@@ -618,7 +686,7 @@ transpiler: done
 
 ## CAP-6
 
-analyser: partial
+analyser: done
 
 - `get`, `has` and `put` on the global store, through core's candidates: the key a `str` that is a constant expression (`argument.constant`, FN-1), and `get` gives a `result<V, error>`, with V written by the caller or inferred from the place
 - A `"run.output"` key the text fixes is rejected (`store.reserved_key`):
@@ -630,11 +698,14 @@ analyser: partial
   source: one computed on the way round, exchanged with another `const`
   parameter in any function of the cycle, or given anew by a literal or a
   default. A cycle closed through an operator's candidates is one. No
-  instance is made for each key such a cycle reaches (TIME-8).
+  instance is made to check each key such a cycle reaches; an instance
+  another check needs still leaves the key to the run (TIME-8).
 - A known key is used with one type in a program. A `put` or a `get` of a
   different type than an earlier use is `store.key_type` (TIME-8).
-- Left: a helper outside the cycle that also formats its key is checked
-  in source for each key an instance of the cycle gives it (#877).
+- A helper outside the cycle given a changing key is the run's on that
+  route, even where it formats its key and an instance is made for each
+  key: the instance records no fixed proof of a key its route leaves to
+  the run (#877).
 - A key forwarded to multiple aliased `const` parameters remains fixed.
   Store-cycle classification follows the candidates each type instance
   selects, with symbolic keys; an unselected candidate closes no cycle.
@@ -856,7 +927,7 @@ transpiler: partial
 
 ## CRUN-8
 
-analyser: partial
+analyser: done
 
 - A `"run.output"` key the text fixes is rejected (`store.reserved_key`),
   including where a call supplies a fixed `const` argument or generic
@@ -865,7 +936,9 @@ analyser: partial
   in source, or at the build when a computation supplies the key (CAP-6).
 - Forwarding follows concrete instances: revisiting one declaration with
   different types on a finite route still checks the computed key at build.
-- Left: a helper outside a cycle that also formats its key (CAP-6, #877).
+- A helper outside a cycle that also formats its key is the run's on the
+  cycle's route; a fixed route through the same helper still rejects in
+  source (CAP-6, #877).
 
 transpiler: partial
 
@@ -965,11 +1038,10 @@ transpiler: partial
 
 transpiler: partial
 
-- Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form.
-- The C++ target's existing [size-zero temporal list limit](https://github.com/hhenson/hgl-compiler/issues/829) applies to both fixed-size forms (TYPE-10).
+- Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form. A fixed list of size zero has no child to run, and both fixed-size forms give the empty list (#829).
 - The native keyed map holds published entries, including a child's first empty dictionary, and publishes a valid empty dictionary once if no child publishes. Lifecycle changes of an unpublished child leave an already valid result silent (TIME-7). A child failure propagates, and an entry is removed when its child stops.
 - Proposed. Invalidating a child result removes its entry until that child publishes again. Under explicit keys, a pass-through result withdraws when its split entry leaves, while the child remains alive (MAP-8).
-- The positional map over one split growing list gives a list entry for each child. A child that gives its input is forwarded by a node, as hgraph's list map takes no pass-through result. The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element (hgraph 0.9.34). The tick, validity and value rules are checked plain and sanitized on `demo.growing_map`.
+- The positional map over one split growing list gives a list entry for each child. A child that gives its input is forwarded by a node, as hgraph's list map takes no pass-through result. The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element (hgraph 0.9.35). The tick, validity and value rules are checked plain and sanitized on `demo.growing_map`.
 - Left: other native result shapes (#370).
 
 ## RED-1
@@ -1058,7 +1130,7 @@ analyser: partial
 - Direct native calls take a constant `str` pattern followed by positional and named packs. A generic value pattern and dependent argument types are checked together at their concrete call.
 - An enclosing function can pass or capture an ordinary `const` parameter as the pattern. A generic value body carries the demand through deferred operator selection to the concrete call (FN-1, #695, #704).
 - A `const` parameter given beside forwarded packs, `format(fmt_str, ...args, ...kwargs)`, through forwarding calls, generic relays given a pack entry, and candidates an instance selects, is an input of each instance whose body reads it at compile time, and is read there with the entries (FN-19, #706). So is one an enclosing value function, node, graph, option or operator candidate gives with its own `const`.
-- Left: the graph and diagnostic candidates (#368, #434). The C++ target declines a graph that gives its own `const` parameter to a value call as the pattern (#745). A pattern in a `let`-bound anonymous function is not checked, forwarded or not (#750).
+- Left: the graph and diagnostic candidates (#368, #434). The hgraph target declines a graph that gives its own `const` parameter to a value call as the pattern (#745). A pattern in a `let`-bound anonymous function is not checked, forwarded or not (#750).
 
 ## FMT-2
 
@@ -1071,7 +1143,7 @@ analyser: done
 analyser: partial
 
 - A direct value call is checked for braces, missing and unused arguments, and specifiers. A dependent string is checked in its concrete instance. Diagnostics use `format.syntax`, `format.argument`, `format.unused` and `format.specifier`.
-- The current compile-time pattern reader builds up to 64 KiB of text per result. The C++ target declines calls whose patterns exceed that support limit (#695).
+- The current compile-time pattern reader builds up to 64 KiB of text per result. The hgraph target declines calls whose patterns exceed that support limit (#695).
 - The analyser checks demanded const inputs and concrete argument conversions after selecting the value candidate. GEN-7 reports failures that depend on the instance at its outside call. Lowering uses the same concrete values to select the checked body.
 - A pattern reached through forwarded calls is checked in the instance the entries make, and a failure is reported at the call outside every generic body that makes it, with the code of the same direct call (GEN-7, #706).
 - The same conditional demand reaches calls through a named operator requirement and an indexed pack entry (#710, #755). A selected candidate that only returns the pattern at run time does not require its compile-time value.
@@ -1087,7 +1159,7 @@ analyser: partial
 
 transpiler: partial
 
-- The C++ target gives primitive fields to pinned fmt with compiled specifiers. It emits checked chrono directives with fractional truncation on `%S`, `%T` and `%[S]`, duration totals and padding on the whole field.
+- The hgraph target gives primitive fields to pinned fmt with compiled specifiers. It emits checked chrono directives with fractional truncation on `%S`, `%T` and `%[S]`, duration totals and padding on the whole field.
 - Boolean width and alignment without the zero flag use the pinned fmt formatter.
 - A `str` at `{:?}` uses the same HGL literal writer as a string inside a collection (FMT-5).
 - Plain string fields measure width and precision in Unicode code points. A default `f64` field applies its sign and layout to its FMT-5 text, including with zero or absent width. Both NaN signs start from `nan` (OPS-6).
@@ -1109,7 +1181,7 @@ transpiler: partial
 - A Type value converts to its canonical diagnostic spelling, including fixed collection sizes, generic arguments and nullable suffixes (TYPE-18). Generic-type diagnostics share that one spelling: a constant argument is written by its canonical value, `W<300000000us>` for `W<5m>` and `Scaled<1.0>` for `Scaled<1>` of a `const k: f64`, with the source text where no value is known (#909).
 - Enum arguments display their declared enum name, independently of their qualified identity key.
 - Value defaults are written in Core's scalar forms. Ordinary Core HGL candidates assemble growing lists, fixed lists, sets, dictionaries and tuples in traversal order, select each member's conversion, quote and escape strings and render absent members as `null`. Tuple text preserves the singleton comma (EXPR-8).
-- Left: the empty tuple's text, `()`: Core declares no zero-member candidate yet (hgl_core#235).
+- The empty tuple's text is `()`, from Core's zero-member candidate (hgl_core#235).
 - Collection delta text is assembled by Core HGL bodies using the concrete Type-query constructor prefix (TYPE-16/18), omitting empty/null properties and preserving non-null sizes, iteration order, quoted strings and selected nested/member conversions. Ordinary HGL calls and loops lower these bodies.
 - Left: struct text candidates (#751).
 
@@ -1119,7 +1191,9 @@ transpiler: partial
 
 - A graph call with a temporal `i64`, `f64`, `bool` or `str` positional or named argument selects Core's HGL candidate by default, with `require_valid` true: it ticks in each cycle an argument ticks, once every argument is valid. The candidate observes input validity and tick state each cycle (GEN-5 ranks it above the value candidate where the call has a temporal argument).
 - Any other argument type lifts the native value formatter (FN-11), publishing text at every admitted evaluation, including an equal result.
-- Left: triggers, zero-argument graph-start publication and the other argument types (#434). The lifted value candidate binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
+- A call that gives `{trigger: beat}` selects Core's trigger candidate, which declares the option with no default (GEN-6): it ticks in each cycle the trigger ticks and in no other, with or without arguments, and not at graph start.
+- A call with no arguments and no trigger is all-scalar (FN-6): its constant text publishes once at graph start (FN-3).
+- Left: `{engine_time}` in a call with no temporal argument is declined by the C++ target, and the other argument types (#434). The lifted value candidate binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
 
 ## FMT-7
 
@@ -1133,7 +1207,9 @@ transpiler: partial
 
 - The lifted native value candidate formats a collection whole when it ticks. Explicit `Marked<T>` values retain the value formatter's existing tick-prefix support (FMT-7, FMT-9).
 - The HGL graph candidate, selected by default for scalar inputs, forwards positional and named input endpoints to the private renderer with the two text options. A wire-time scalar bound to a temporal input supplies a one-publication endpoint (FN-3).
-- Left: collection deltas, sampling and triggers (#434).
+- `sample` gives the nth text, the 2nth and so on, counting the texts `require_valid` admits, or the trigger's ticks with a trigger. A value below 1 is not rejected where the call is compiled: 0 fails the node as the program runs (`numeric.division_by_zero`), pending hhenson/hgl_core#239.
+- With a trigger, the arguments are passive inputs: a marked place marks one that published in the trigger's cycle, and `require_valid` holds the text until every argument is valid.
+- Left: `print_delta` and collection deltas, and the other argument types (#434).
 
 ## FMT-9
 
@@ -1148,7 +1224,7 @@ transpiler: partial
 
 - `{wall_time}` reads the process clock. A marked place writes the configured tick prefix when its argument ticked.
 - A lifted native format call reads `{engine_time}` from its node's output endpoint, once per call, with the checked pattern retained through lifting.
-- The private formatter reads the supplied clock's evaluation time once when the pattern requests it, and checks each requested endpoint before reading its payload. Only a marked place queries modification. An invalid input renders the configured replacement. Graph-start ticks and trigger-only publication remain open (#434).
+- The private formatter reads the supplied clock's evaluation time once when the pattern requests it, and checks each requested endpoint before reading its payload. Only a marked place queries modification. An invalid input renders the configured replacement. A trigger candidate renders only in its trigger's cycles.
 
 ## DBG-1
 

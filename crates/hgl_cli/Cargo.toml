@@ -23,7 +23,7 @@ hgl_parser.workspace = true
 hgl_analyser.workspace = true
 hgl_doc.workspace = true
 hgl_runner.workspace = true
-hgl_cpp.workspace = true
+hgl_hgraph.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
 walkdir.workspace = true
@@ -34,6 +34,11 @@ object.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 nix = { version = "0.32", features = ["fs", "process", "signal"] }
+
+# The tests' checked documents: their Markdown, and the commands they show.
+[dev-dependencies]
+pulldown-cmark.workspace = true
+shlex.workspace = true
 
 [lints]
 workspace = true
