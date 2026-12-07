@@ -1,0 +1,16 @@
+module notes.map_literals
+
+fn with_fee(price: f64, fee: f64) -> f64 => price + fee
+
+fn scaled(price: f64, factor: f64) -> f64 => price * factor
+
+export fn quoted(fee: f64) -> dict<str, f64> =>
+    map(with_fee, ["ABC": 10.0, "XYZ": 20.0], fee)
+
+export fn doubled(prices: dict<str, f64>) -> dict<str, f64> =>
+    map(scaled, prices, 2)
+
+test an_inline_dictionary_is_mapped_by_key {
+    assert eval quoted(fee: [0.5]) == [["ABC": 10.5, "XYZ": 20.5]]
+    assert eval doubled(prices: [["ABC": 1.5]]) == [["ABC": 3.0]]
+}

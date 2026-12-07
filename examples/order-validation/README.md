@@ -1,0 +1,287 @@
+# Order validation
+
+Checking orders on arrival, with refusals reported as data, as null, as a
+failure, and across a `capture` boundary.
+
+## Problem
+
+An order desk checks every incoming order before it reaches the book: the
+instrument must be one the desk trades, the quantity must be positive and a
+whole number of lots for that instrument, and the limit price must be
+positive. Different parts of the system want different behaviour on a
+refusal: a log wants every outcome as data, an optional downstream view
+wants `null`, a strict consumer wants the refusal to fail the node, and an
+intake gate wants to keep the stream running while reporting every refusal
+alongside the accepted orders.
+
+## Features
+
+- A struct, `Order` ([TYPE-3][types]), carried whole as `atomic<Order>`
+  ([TYPE-9][types]), and a module constant lookup table ([UNIT-13][units]).
+- A value function returning `result<i64, error>` with `ok` and
+  `err(error(message: ..., code: ...))` ([FN-1][functions],
+  [ERR-2][errors], [ERR-4][errors]).
+- Propagating a strict dictionary lookup failure (`get`, `value.missing_key`)
+  as the caller's own refusal ([ERR-5][errors], [ERR-6][errors]).
+- Choosing how to read a `result<T, error>` by the place it is given to: as
+  data, as `T?`, or as `T` ([ERR-15][errors], [TYPE-14][types]).
+- Tag guards `is_ok` and `is_err` admitting `.value` and `.error`
+  ([ERR-3][errors]), and nullable refinement on `error.code`
+  ([ERR-4][errors], [ERR-12][errors]).
+- Error isolation with `capture(...)` and `.value` / `.error` read side by
+  side ([ERR-7][errors], [ERR-8][errors], [TIME-3][temporal]).
+- Tests of value code ([TST-3][tests]), dense traces with `assert eval`
+  ([TST-5][tests], [TST-6][tests]), and escaping failures with
+  `assert raises` ([TST-10][tests]).
+- A source ([SOURCE-1][sources], [SOURCE-2][sources]) and simulation
+  application ([UNIT-14][units], [RUN-1][execution], [RUN-3][execution]).
+
+## How it works
+
+`order_validation.hgl` is the module `examples.order_validation`;
+`intake.hgl` is an application that replays a batch of orders through it.
+
+An order is a struct ([TYPE-3][types]), and the lot size for each traded
+instrument is a constant dictionary ([UNIT-13][units]):
+
+```hgl
+export struct Order {
+    id: str
+    instrument: str
+    quantity: i64
+    limit: f64
+}
+
+/** The size of one lot of each instrument we trade. */
+const lots: dict<str, i64> = ["AAPL": 100, "MSFT": 50]
+```
+
+`checked` is a value function ([FN-1][functions]) that returns
+`result<i64, error>`: either `ok` of the lot count or `err` of a structured
+`error` with a message and a code ([ERR-2][errors], [ERR-4][errors]):
+
+```hgl
+export const fn checked(order: Order) -> result<i64, error> {
+    let lot: i64 = get(lots, order.instrument)
+    if order.quantity <= 0 {
+        return err(error(message: "quantity must be positive", code: "order.quantity"))
+    }
+    if order.quantity % lot != 0 {
+        return err(error(message: "quantity must be whole lots", code: "order.lot"))
+    }
+    if order.limit <= 0.0 {
+        return err(error(message: "limit must be positive", code: "order.limit"))
+    }
+    return ok(order.quantity // lot)
+}
+```
+
+`get(lots, order.instrument)` returns a `result<i64, error>` whose failure
+carries the catalogued code `value.missing_key` ([ERR-6][errors]). Writing
+`let lot: i64 = ...` asks for an `i64` rather than the result, so a missing
+instrument raises its failure; inside a function returning
+`result<i64, error>`, raising returns that failure as `checked`'s own
+([ERR-5][errors], [ERR-15][errors]).
+
+In a graph ([FN-2][functions]), each `Order` arrives whole as
+`atomic<Order>` ([TYPE-9][types]), and `checked(order)` is lifted onto that
+connection ([FN-6][functions]). The call itself does not choose what
+happens on a refusal; the place that receives it does ([ERR-15][errors]):
+
+```hgl
+/** Each outcome as data: a refusal is published as an `err` and fails nothing. */
+export fn outcomes(order: atomic<Order>) -> result<i64, error> => checked(order)
+
+/** The lots of each accepted order, and null for one refused. */
+export fn lots_or_null(order: atomic<Order>) -> i64? => checked(order)
+
+/** The lots of each accepted order; a refusal fails the node. */
+export fn accepted(order: atomic<Order>) -> i64 => checked(order)
+```
+
+- `outcomes` expects `result<i64, error>`, so every `ok` and `err` is
+  published as ordinary data and nothing fails.
+- `lots_or_null` expects `i64?` ([TYPE-14][types]), so a refusal publishes
+  `null` and discards the error.
+- `accepted` expects `i64`, so a refusal raises its error and fails the
+  node in that cycle ([ERR-5][errors]).
+
+Reading a result's payload requires proving which side it holds.
+`is_ok(outcome)` proves `outcome` is a success inside the `if`, admitting
+`outcome.value`; because that branch returns, `outcome` is proved a failure
+after it, admitting `outcome.error` ([ERR-3][errors]):
+
+```hgl
+const fn describe(order: Order, outcome: result<i64, error>) -> str {
+    if is_ok(outcome) {
+        return format("{}: accepted {} lots", order.id, outcome.value)
+    }
+    return format("{}: refused: {}", order.id, outcome.error.message)
+}
+```
+
+Reading `.value` or `.error` without a dominating `is_ok` or `is_err` guard
+is a source error (`type/result.required_variant`, [ERR-3][errors]). The
+compiler rejects:
+
+```hgl no-run
+const fn unguarded(outcome: result<i64, error>) -> i64 => outcome.value
+```
+
+with:
+
+```text
+error[type/result.required_variant]: `.value` is read where `outcome` is a success, and nothing here proves it one
+```
+
+An `error`'s `.message` is a `str`, while its `.code` is a `str?`, `null`
+when omitted ([ERR-4][errors]). Testing `code == null` and returning
+refines `code` to `str` on the path that follows ([ERR-12][errors]):
+
+```hgl
+const fn code_of(refusal: error) -> str {
+    let code = refusal.code
+    if code == null { return "uncoded" }
+    return code
+}
+```
+
+When a refusal escapes a node such as `accepted` with no boundary around
+it, the run fails. `assert raises("value.missing_key")` checks that an
+escaping failure carries that catalogued code ([TST-10][tests]):
+
+```hgl
+test an_unknown_instrument_fails_the_run {
+    assert raises("value.missing_key") {
+        eval accepted(order: [Order(id: "a4", instrument: "TSLA", quantity: 100, limit: 2.5)])
+    }
+}
+```
+
+`assert raises` takes a catalogued execution code only ([TST-10][tests]),
+so `assert raises("order.lot")` is a source error; the failing run above
+uses the lookup's `value.missing_key`, while the program's own refusal
+codes are checked as data and through `capture` (whether `assert raises`
+should accept program codes is tracked in hgl_spec#324).
+
+To keep the stream alive when `accepted` fails, wrap the call in `capture`
+([ERR-7][errors]). A failure ends only that pass of the captured node:
+later orders still run, `.value` stays silent on a refusal, and `.error`
+ticks with the failure ([ERR-7][errors], [ERR-8][errors]):
+
+```hgl
+export fn accepted_lots(order: atomic<Order>) -> i64 {
+    let gate = capture(accepted, order)
+    return gate.value
+}
+
+/** The code of each refusal stopped at the capture boundary. */
+export fn refusals(order: atomic<Order>) -> str {
+    let gate = capture(accepted, order)
+    return code_of(gate.error)
+}
+```
+
+Before the first failure, `gate.error` is not valid; after a failure, a
+later success ticks `gate.value` and leaves `gate.error` valid but
+unmodified ([ERR-7][errors]). To read both sides of one `capture` boundary
+together, `report` is a node ([FN-2][functions]) that handles each input
+only when it ticks and requires only that input to be valid
+([TIME-3][temporal]):
+
+```hgl
+fn report(lots: i64, refusal: error) -> str {
+    when modified(lots) && valid(lots) { return format("accepted {} lots", lots) }
+    when modified(refusal) && valid(refusal) { return format("refused: {}", code_of(refusal)) }
+}
+
+/** Both sides of one capture boundary read together: accepted lots and refusal codes. */
+export fn gated(order: atomic<Order>) -> str {
+    let gate = capture(accepted, order)
+    return report(gate.value, gate.error)
+}
+```
+
+The tests verify value code directly ([TST-3][tests]) and check each graph
+over dense traces with `assert eval`, where `_` marks a cycle with no
+publication ([TST-5][tests], [TST-6][tests]):
+
+```hgl
+test a_capture_keeps_the_stream_alive {
+    assert eval accepted_lots(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
+    ]) == [3, _, 2]
+}
+
+test a_capture_reports_each_refusal {
+    assert eval refusals(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
+        Order(id: "a4", instrument: "TSLA", quantity: 100, limit: 2.5),
+    ]) == [_, "order.lot", _, "value.missing_key"]
+}
+```
+
+Notice the `_` at the third cycle of `a_capture_reports_each_refusal`: when
+`a3` succeeds after `a2` failed, `gate.error` does not tick again.
+
+To run the gate as an application, `feed` yields one order per second
+([SOURCE-1][sources], [SOURCE-2][sources]), `intake` wires it into `gated`
+([RUN-1][execution]), and `intake.hgl` runs a simulation over four orders
+([UNIT-14][units], [RUN-3][execution]):
+
+```hgl
+application examples.order_validation.intake
+
+use examples.order_validation::{Order, intake}
+
+eval intake(orders: [
+    Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+    Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+    Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
+    Order(id: "a4", instrument: "TSLA", quantity: 100, limit: 2.5),
+])
+```
+
+## Run it
+
+From this directory, run the tests on the hgraph target:
+
+```console
+$ hgl test . --target hgraph
+passed   executable  examples.order_validation::a_refusal_is_a_value
+passed   executable  examples.order_validation::outcomes_are_published_as_data
+passed   executable  examples.order_validation::a_nullable_read_publishes_null
+passed   executable  examples.order_validation::an_unknown_instrument_fails_the_run
+passed   executable  examples.order_validation::a_capture_keeps_the_stream_alive
+passed   executable  examples.order_validation::a_capture_reports_each_refusal
+passed   executable  examples.order_validation::a_capture_reads_both_sides_together
+rejection cases: 0 passed, 0 failed
+executable cases: 7 passed, 0 failed, 0 not run
+```
+
+Run the intake application. Each publication is printed with its time
+([CRUN-8][core-execution]); the odd-lot order and the unknown instrument
+are reported as refusals without stopping the stream:
+
+```console
+$ hgl run .
+1970-01-01T00:00:01.000001Z  "accepted 3 lots"
+1970-01-01T00:00:02.000001Z  "refused: order.lot"
+1970-01-01T00:00:03.000001Z  "accepted 2 lots"
+1970-01-01T00:00:04.000001Z  "refused: value.missing_key"
+ran examples.order_validation.intake on hgraph: 4 publications
+```
+
+[types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
+[units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
+[functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
+[temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
+[errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
+[sources]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
+[tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
+[execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
+[core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md

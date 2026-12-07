@@ -33,13 +33,18 @@
 
 #include <hgraph/runtime/global_state.h>
 #include <hgraph/types/generated.h>
+#include <hgraph/types/native_bundle.h>
 #include <hgraph/types/value/value.h>
 
+#include <array>
+#include <concepts>
 #include <cstddef>
 #include <optional>
 #include <source_location>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 
 namespace hglrt {
@@ -358,18 +363,164 @@ class GlobalState {
     hgraph::GlobalStateView view_;
 };
 
+/// Forward declaration of the list-field value schema (`structs.h`) so the
+/// store traits below can recognize bundled structs with list fields.
+template <class E, std::size_t N>
+struct list_value;
+
 namespace detail {
-/// What the store holds for a value of `V` (CAP-6: "a run-wide store of
-/// ordinary values under string keys"): the value itself, in a type of the
-/// library's own, which hgraph keeps whole as an atomic, one for each `V`.
-/// hgraph's own schema of a value is no use here: a struct's is a bundle,
-/// which hgraph keeps field by field and gives back as no `V`, and a tuple,
-/// a set, a dictionary and a delta have none. So every ordinary value is
-/// held alike, and `get` gives back exactly the type that was put.
+/// What the store holds for a value of `V` that hgraph does not pack and
+/// unpack as a nominal bundle (CAP-6: "a run-wide store of ordinary values
+/// under string keys"): the value itself, in a type of the library's own,
+/// which hgraph keeps whole as an atomic, one for each `V`.
+///
+/// A bundled struct (`hgraph::native_bundle<V>`) whose schema and fields
+/// hgraph can pack and unpack whole (`store_as_bundle<V>`) is stored directly
+/// as its own nominal bundle `hgraph::Value` (hgraph#1834). `Stored<V>` stays
+/// for tuples, sets, dictionaries, deltas and other values hgraph has no
+/// native scalar schema for (hgraph#2000), as well as scalars and non-bundled
+/// structs, so `get` gives back the exact type that was put.
 template <class V>
 struct Stored {
     V value{};
 };
+
+/// True where `T` is a scalar whose schema hgraph registers directly via
+/// `scalar_name<T>` or `named_enum<T>` (an atomic field `Value{v}` and
+/// `checked_as<T>()` handle without a wrapper).
+template <class T>
+concept store_bundle_scalar =
+    requires { hgraph::static_schema_detail::scalar_name<T>::value; } || named_enum<T>;
+
+template <class T>
+struct store_as_bundle_impl : std::false_type {};
+
+/// True where `T` is a bundled struct that hgraph packs into a
+/// `NominalBundle` value (`hgraph::Value{v}`) and unpacks back
+/// (`ValueView::checked_as<T>()`) without `Stored<T>`. A generic struct
+/// carries a partial `hgraph::native_bundle` specialization even when
+/// instantiated with a type hgraph has no native scalar schema for (such as a
+/// set, dictionary, tuple, delta or optional list); those fall back to
+/// `Stored<T>`.
+template <class T>
+inline constexpr bool store_as_bundle = store_as_bundle_impl<T>::value;
+
+/// Whether `S` is a concrete schema argument supported by
+/// `hgraph::scalar_descriptor<S>::value_meta()` inside a `NominalBundle`.
+template <class S>
+struct store_bundle_schema_arg : std::false_type {};
+
+template <store_bundle_scalar S>
+struct store_bundle_schema_arg<S> : std::true_type {};
+
+template <class Inner>
+struct store_bundle_schema_arg<hgraph::Optional<Inner>> : store_bundle_schema_arg<Inner> {};
+
+template <class Elem, std::size_t N>
+struct store_bundle_schema_arg<list_value<Elem, N>> : store_bundle_schema_arg<Elem> {};
+
+template <hgraph::fixed_string Namespace, hgraph::fixed_string LocalName, bool Abstract, class... Parents,
+          class... Args, class... Fields>
+struct store_bundle_schema_arg<hgraph::NominalBundle<Namespace, LocalName, Abstract,
+                                                     hgraph::BundleParents<Parents...>,
+                                                     hgraph::BundleArguments<Args...>, Fields...>>
+    : std::bool_constant<(!Abstract) && (store_bundle_schema_arg<Parents>::value && ...) &&
+                         (store_bundle_schema_arg<Args>::value && ...) &&
+                         (store_bundle_schema_arg<typename Fields::schema>::value && ...)> {};
+
+template <class T>
+    requires hgraph::NativeBundleValue<T>
+struct store_bundle_schema_arg<T> : store_as_bundle_impl<T> {};
+
+/// Whether a list field's element `(Elem, Schema)` is supported by
+/// `list_member_value` and `list_member_read` (`structs.h`).
+template <class Elem, class Schema>
+struct store_list_element : std::false_type {};
+
+template <store_bundle_scalar T>
+struct store_list_element<T, T> : std::true_type {};
+
+template <class T, class Schema>
+    requires(hgraph::NativeBundleValue<T> && std::same_as<Schema, typename hgraph::native_bundle<T>::schema>)
+struct store_list_element<T, Schema> : store_as_bundle_impl<T> {};
+
+template <class Payload, class Inner>
+struct store_list_element<std::optional<Payload>, hgraph::Optional<Inner>>
+    : store_list_element<Payload, Inner> {};
+
+template <class Elem, class ElemSchema>
+struct store_list_element<list<Elem>, list_value<ElemSchema, 0>> : store_list_element<Elem, ElemSchema> {};
+
+template <class Elem, std::size_t N, class ElemSchema>
+struct store_list_element<std::array<Elem, N>, list_value<ElemSchema, N>>
+    : store_list_element<Elem, ElemSchema> {};
+
+/// Whether a bundle field `(Member, Schema)` is supported by
+/// `hgraph::native_bundle_detail::field_access` (`native_bundle_impl.h`,
+/// `structs.h`).
+template <class Member, class Schema>
+struct store_bundle_field : std::false_type {};
+
+template <store_bundle_scalar T>
+struct store_bundle_field<T, T> : std::true_type {};
+
+template <class T, class Schema>
+    requires(hgraph::NativeBundleValue<T> && std::same_as<Schema, typename hgraph::native_bundle<T>::schema>)
+struct store_bundle_field<T, Schema> : store_as_bundle_impl<T> {};
+
+// `field_access<std::optional<Payload>, Optional<Inner>>` packs `*value` with
+// `Value{*value}`, which matches scalar/enum and nested bundled struct fields,
+// not list or nested optional fields.
+template <store_bundle_scalar Payload>
+struct store_bundle_field<std::optional<Payload>, hgraph::Optional<Payload>> : std::true_type {};
+
+template <class Payload, class Inner>
+    requires(hgraph::NativeBundleValue<Payload> &&
+             std::same_as<Inner, typename hgraph::native_bundle<Payload>::schema>)
+struct store_bundle_field<std::optional<Payload>, hgraph::Optional<Inner>> : store_as_bundle_impl<Payload> {};
+
+template <class Elem, class ElemSchema>
+struct store_bundle_field<list<Elem>, list_value<ElemSchema, 0>> : store_list_element<Elem, ElemSchema> {};
+
+template <class Elem, std::size_t N, class ElemSchema>
+struct store_bundle_field<std::array<Elem, N>, list_value<ElemSchema, N>>
+    : store_list_element<Elem, ElemSchema> {};
+
+template <class T, class Schema>
+struct store_bundle_matches : std::false_type {};
+
+template <class T, hgraph::fixed_string Namespace, hgraph::fixed_string LocalName, bool Abstract,
+          class... Parents, class... Args, class... Fields>
+    requires(!Abstract && std::is_aggregate_v<T> &&
+             std::tuple_size_v<std::remove_cvref_t<decltype(hgraph::native_bundle<T>::members)>> ==
+                 sizeof...(Fields))
+struct store_bundle_matches<T, hgraph::NominalBundle<Namespace, LocalName, Abstract,
+                                                     hgraph::BundleParents<Parents...>,
+                                                     hgraph::BundleArguments<Args...>, Fields...>> {
+    template <std::size_t I>
+    using member_t =
+        std::remove_cvref_t<decltype(std::declval<T&>().*std::get<I>(hgraph::native_bundle<T>::members))>;
+
+    template <std::size_t... I>
+    static constexpr bool fields_ok(std::index_sequence<I...>) noexcept {
+        return (store_bundle_field<member_t<I>, typename Fields::schema>::value && ...);
+    }
+
+    static constexpr bool value = (store_bundle_schema_arg<Parents>::value && ...) &&
+                                  (store_bundle_schema_arg<Args>::value && ...) &&
+                                  fields_ok(std::index_sequence_for<Fields...>{});
+};
+
+template <class T>
+    requires hgraph::NativeBundleValue<T>
+struct store_as_bundle_impl<T>
+    : std::bool_constant<store_bundle_matches<T, typename hgraph::native_bundle<T>::schema>::value> {};
+
+/// True where `held` is a live value of the nominal bundle for `V`.
+template <class V>
+bool holds_bundle(const hgraph::ValueView& held) {
+    return held.valid() && held.schema() == hgraph::scalar_descriptor<V>::value_meta();
+}
 
 /// Registers `Stored<V>` with hgraph, the first time one is put.
 template <class V>
@@ -403,11 +554,19 @@ result<V> get_store_result(const GlobalState& store, std::string_view key) {
     if (!store.view().contains(key)) {
         return std::unexpected(detail::store_missing(key));
     }
-    const detail::Stored<V>* held = store.view().get(key).template try_as<detail::Stored<V>>();
-    if (held == nullptr) {
-        return std::unexpected(detail::store_type(key));
+    if constexpr (detail::store_as_bundle<V>) {
+        const hgraph::ValueView held = store.view().get(key);
+        if (!detail::holds_bundle<V>(held)) {
+            return std::unexpected(detail::store_type(key));
+        }
+        return result<V>{std::in_place, held.template checked_as<V>()};
+    } else {
+        const detail::Stored<V>* held = store.view().get(key).template try_as<detail::Stored<V>>();
+        if (held == nullptr) {
+            return std::unexpected(detail::store_type(key));
+        }
+        return result<V>{std::in_place, held->value};
     }
-    return result<V>{std::in_place, held->value};
 }
 
 /// The value of a store result where the runtime's own caller requires
@@ -423,11 +582,18 @@ V get_GlobalState_str(const GlobalState& store, std::string_view key,
 template <class V>
 void put_GlobalState_str_V(const GlobalState& store, std::string_view key, const V& value,
                            std::source_location where = std::source_location::current()) {
-    if (store.view().contains(key) && store.view().get(key).template try_as<detail::Stored<V>>() == nullptr) {
-        raise(detail::store_type(key), where);
+    if constexpr (detail::store_as_bundle<V>) {
+        if (store.view().contains(key) && !detail::holds_bundle<V>(store.view().get(key))) {
+            raise(detail::store_type(key), where);
+        }
+        store.view().set(key, hgraph::Value{value});
+    } else {
+        if (store.view().contains(key) && store.view().get(key).template try_as<detail::Stored<V>>() == nullptr) {
+            raise(detail::store_type(key), where);
+        }
+        detail::store_registered<V>();
+        store.view().set(key, hgraph::Value{detail::Stored<V>{value}});
     }
-    detail::store_registered<V>();
-    store.view().set(key, hgraph::Value{detail::Stored<V>{value}});
 }
 
 // ---- The run's configuration (CAP-7) -----------------------------------------

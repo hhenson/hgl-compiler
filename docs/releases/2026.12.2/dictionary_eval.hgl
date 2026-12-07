@@ -1,0 +1,8 @@
+module notes.dictionary_eval
+
+fn take_dict<V>(values: dict<str, V>) -> dict<str, V> => values
+
+test a_dictionary_cell_supplies_the_member_type {
+    assert eval take_dict([["row": 7]]) == [["row": 7]]
+    assert eval take_dict([[], ["row": 7]]) == [[], ["row": 7]]
+}

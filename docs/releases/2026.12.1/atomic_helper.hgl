@@ -1,0 +1,14 @@
+module notes.atomic_helper
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+const fn mid_of(quote: Quote) -> f64 => (quote.bid + quote.ask) / 2.0
+
+fn mid(quote: atomic<Quote>) -> f64 => mid_of(quote)
+
+test each_quote_is_read_whole {
+    assert eval mid(quote: [Quote(bid: 99.0, ask: 101.0), Quote(bid: 100.0, ask: 102.0)]) == [100.0, 101.0]
+}

@@ -68,9 +68,26 @@ the archive), the symbol files 68.1 MB unpacked (64.5 MB in the archive),
 of which hgraph's runtime library's is 52.2 MB. The two could be two
 packages.
 
+## Release notes
+
+Each release has a note, `docs/releases/VERSION.md`, which says what a
+user can write with it that they could not before. It opens with a short
+summary, then has one section for each new capability: the rules it
+implements, a small program that uses it, the command that runs it and the
+command's output. Fixes that add no capability close the note in a short
+list. Each program is a module of its own in `docs/releases/VERSION/`. The
+note is a [checked document](examples.md) of that directory: the code it
+shows is theirs, the commands it shows print the output it shows, and the
+rules it cites exist. Its commands run in an SDK test, an entry of
+`sdk_tests!` in `crates/hgl_cli/tests/hgraph/documents.rs`, which the
+note's change adds. The note is also the release's GitHub body
+(`scripts/release-body.sh`), with GitHub's list of merged pull requests
+after it under "All changes", so its links are absolute.
+
 ## Cut a release
 
-Set the workspace version in `Cargo.toml` and update `Cargo.lock`. A push to
+Write the release note and set the workspace version in `Cargo.toml`, and
+update `Cargo.lock`. A push to
 `main` builds and verifies both bundles, each with its debug archive, and
 keeps each archive and SHA-256 file as a workflow artifact for 30 days. A fresh Ubuntu 26.04 runner
 checks the ELF files' glibc requirements against 2.43. Each platform runs
@@ -103,7 +120,8 @@ release runner is enabled, the dispatch also runs `hgraph-macos` after the
 macOS verification jobs. Publishing requires a version tag push.
 
 Push the bare workspace version as a tag, such as `2026.12.1`. The tag run
-checks the version and publishes the four archives and their checksums.
+checks the version, stops if the version has no release note, and
+publishes the four archives and their checksums under the note.
 It reuses artifacts from a push to `main` for the same commit once all
 five release verifiers pass in the attempt that produced both live
 artifacts. Publication depends on those verifiers and can proceed while

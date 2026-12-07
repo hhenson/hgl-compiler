@@ -1,0 +1,15 @@
+module notes.formatting
+
+fn second(price: i64) -> str => format{sample: 2}("at {}", price)
+
+fn on_beat(price: i64, beat: bool) -> str => format{trigger: beat}("at {*}", price)
+
+fn beats(beat: str) -> str => format{trigger: beat}("beat")
+
+test format_samples_and_follows_a_trigger {
+    assert eval second(price: [1, 2, 3, 4]) == [_, "at 2", _, "at 4"]
+    assert eval on_beat(price: [1, 2, 3, _], beat: [_, true, _, true]) == [
+        _, "at *2", _, "at 3",
+    ]
+    assert eval beats(beat: [_, "one", _, "two"]) == [_, "beat", _, "beat"]
+}

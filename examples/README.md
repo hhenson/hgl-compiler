@@ -23,7 +23,15 @@ check that the code shown is the code in its sources
 
 ## Keyed collections
 
+- [Positions](positions/): net positions and exposure by instrument from
+  fills and prices. A dictionary written one key at a time, a child graph
+  for each key with `map`, a join by key, and `keys`.
+
 ## Errors
+
+- [Order validation](order-validation/): checking orders on arrival, with
+  refusals read as data, as null, as a failure, and across a `capture`
+  boundary.
 
 ## Generics and operators
 

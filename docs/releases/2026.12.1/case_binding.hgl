@@ -1,0 +1,26 @@
+module notes.case_binding
+
+enum Side { buy, sell, cancel }
+
+const fn signed(side: Side, quantity: i64) -> i64 {
+    switch side {
+        case .buy: let amount = quantity
+        case .sell: return -quantity
+        case .cancel: return 0
+    }
+    return amount
+}
+
+fn routed(quantity: i64, const side: Side) -> i64 {
+    switch side {
+        case .buy: let amount = quantity
+        default: return 0
+    }
+    return amount
+}
+
+test a_case_binding_is_read_after_the_switch {
+    assert signed(.buy, 5) == 5
+    assert signed(.sell, 5) == -5
+    assert eval routed([5, 7], .buy) == [5, 7]
+}

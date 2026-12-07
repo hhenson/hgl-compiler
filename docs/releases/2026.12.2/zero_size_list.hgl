@@ -1,0 +1,19 @@
+module notes.zero_size_list
+
+fn relay(values: list<i64, 0>) -> list<i64, 0> {
+    when all_valid(values) { return values }
+}
+
+fn empty_out(tick: i64) -> list<i64, 0> {
+    when { return [] }
+}
+
+const fn double(value: i64) -> i64 => value * 2
+
+fn doubled(values: list<i64, 0>) -> list<i64, 0> => map(double, values)
+
+test a_zero_size_list_is_replayed_and_written {
+    assert eval relay(values: [[]]) == [[]]
+    assert eval empty_out(tick: [1]) == [[]]
+    assert eval doubled(values: [[]]) == [[]]
+}
