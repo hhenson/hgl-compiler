@@ -1,0 +1,9 @@
+application examples.backtest_and_live.live
+
+use examples.backtest_and_live::{session}
+
+inject run_config{length: 3s}
+inject global_state
+put(global_state, "venue", "LIVE")
+
+run session(prices: [100.0, 101.0, 102.0], every: 500ms)

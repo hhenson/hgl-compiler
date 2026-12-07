@@ -50,3 +50,7 @@ check that the code shown is the code in its sources
 ## Dates and calendars
 
 ## Applications
+
+- [Backtest and live](backtest-and-live/): one entry run as a simulation
+  (`eval`) and in real time (`run`), with `run_config` defaults,
+  `global_state`, `clock`, and `--arg` / `--config` overrides.
