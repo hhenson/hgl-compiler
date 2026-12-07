@@ -2236,12 +2236,13 @@ fn nested_forms_not_written_yet_are_reported() {
     );
 }
 
-/// TYPE-14, TYPE-15: a nullable of a struct whose fields are scalars or
-/// enums is held whole, hgraph's `TS<Optional<Quote>>`, a published null
-/// among its publications (#965). One whose struct holds an optional, a
-/// struct or a list field is reported.
+/// TYPE-14, TYPE-15: a nullable of a bundled struct whose fields (at any
+/// depth) are scalars, enums, optionals, nested structs or atomic structs is
+/// held whole, hgraph's `TS<Optional<S>>`, a published null among its
+/// publications (#965, #1234). One whose struct holds a list field (at any
+/// depth) is reported.
 #[test]
-fn a_nullable_struct_is_held_whole_and_one_with_a_compound_field_is_reported() {
+fn a_nullable_struct_is_held_whole_and_one_with_a_list_field_is_reported() {
     let emitted = emit(&[(
         "m.hgl",
         concat!(
@@ -2253,8 +2254,26 @@ fn a_nullable_struct_is_held_whole_and_one_with_a_compound_field_is_reported() {
             "    amount: i64\n",
             "    tag: i64?\n",
             "}\n",
+            "struct Nested {\n",
+            "    id: i64\n",
+            "    tagged: Tagged\n",
+            "}\n",
+            "struct Wrapped {\n",
+            "    quote: atomic<Quote>\n",
+            "    size: i64\n",
+            "}\n",
+            "struct Listed {\n",
+            "    items: list<i64>\n",
+            "}\n",
+            "struct NestedListed {\n",
+            "    listed: Listed\n",
+            "}\n",
             "fn hold(value: Quote?) -> Quote? => value\n",
             "fn held(value: Tagged?) -> Tagged? => value\n",
+            "fn nested(value: Nested?) -> Nested? => value\n",
+            "fn wrapped(value: Wrapped?) -> Wrapped? => value\n",
+            "fn listed(value: Listed?) -> Listed? => value\n",
+            "fn nested_listed(value: NestedListed?) -> NestedListed? => value\n",
             "fn make(value: i64) -> Quote {\n",
             "    when { return Quote(amount: value) }\n",
             "}\n",
@@ -2264,8 +2283,9 @@ fn a_nullable_struct_is_held_whole_and_one_with_a_compound_field_is_reported() {
     assert_eq!(
         emitted.reported,
         [
-            "m.hgl:10:9 the hgraph target does not write a temporal value of `Tagged?` yet",
-            "m.hgl:14:40 the hgraph target does not write a connection of `Quote` where `Quote?` is expected yet",
+            "m.hgl:27:11 the hgraph target does not write a temporal value of `Listed?` yet",
+            "m.hgl:28:18 the hgraph target does not write a temporal value of `NestedListed?` yet",
+            "m.hgl:32:40 the hgraph target does not write a connection of `Quote` where `Quote?` is expected yet",
         ],
     );
     let unit = &emitted
@@ -2275,10 +2295,14 @@ fn a_nullable_struct_is_held_whole_and_one_with_a_compound_field_is_reported() {
         .find(|file| file.path == "modules/mod-m.cpp")
         .unwrap()
         .text;
-    assert!(
-        unit.contains("::hgraph::TS<::hgraph::Optional<::hgl::m::m_::Quote>>"),
-        "{unit}"
-    );
+    for name in ["Quote", "Tagged", "Nested", "Wrapped"] {
+        assert!(
+            unit.contains(&format!(
+                "::hgraph::TS<::hgraph::Optional<::hgl::m::m_::{name}>>"
+            )),
+            "missing TS<Optional<{name}>> in:\n{unit}"
+        );
+    }
 }
 
 /// TYPE-14: a dictionary's value that is a nullable of a scalar or an

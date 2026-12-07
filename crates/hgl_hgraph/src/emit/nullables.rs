@@ -9,7 +9,7 @@
 //! | A read of its payload in a hook (TIME-1) | `::hglrt::nullable_value(view)`, a `std::optional<T>`, checked when it runs |
 //! | A read of it where a test against null has proved it is not null (ERR-12) | `::hglrt::nullable_payload(view)`, the T |
 //! | `value == null`, `value != null` of it (ERR-12) | whether that read holds nothing, or something |
-//! | A temporal value of `S?`, S a struct whose fields are scalars or enums (TYPE-14, TYPE-15) | hgraph's `TS<Optional<S>>`, one endpoint whose published null holds nothing; its delta is the whole struct told as the struct's delta with every field, and a delta published to it is applied to what it held; a cell of its trace is a `Cell<std::optional<S>>`, the optional written whole |
+//! | A temporal value of `S?`, S a bundled struct whose fields (at any depth) are scalars, enums, optionals, nested structs or atomic structs (TYPE-14, TYPE-15) | hgraph's `TS<Optional<S>>`, one endpoint whose published null holds nothing; its delta is the whole struct told as the struct's delta with every field, and a delta published to it is applied to what it held; a cell of its trace is a `Cell<std::optional<S>>`, the optional written whole |
 //! | A scalar connection compared with null in a graph (TYPE-14, TYPE-15) | `::hglrt::CompareNull` publishes a Boolean on each input publication |
 //! | `==`, `!=` of two connections of one nullable type in a graph (OPS-2, TYPE-14, TYPE-15) | `::hglrt::CompareNullable` compares them whole on each publication of either, the lifted `eq_<T>` and `ne_<T>` (FN-6) |
 //! | A connection refined to its payload in a graph (ERR-12) | `::hglrt::ProjectNullablePayload` reads the optional port and publishes its present value |
@@ -17,7 +17,7 @@
 //! | `delta_value(view)` (END-3, ERR-14) | `::hglrt::fn_delta_value(view)`, the optional that is `delta<T?>`, or `fn_delta_value_checked` where its place takes a `result` |
 //! | A cell of a trace of it (TST-5) | a `std::optional<T>`: a nullable publishes whole, a published null among it; a cell written as its delta, the optional the delta holds |
 //!
-//! A nullable of a struct with an optional, a struct or a list field, a
+//! A nullable of a struct with a list field (at any depth), a
 //! refined read of one in a graph, a nullable of any other type, and a
 //! nullable where a connection is expected (FN-3), are not this family's,
 //! and are reported. A `T?` of
@@ -79,23 +79,50 @@ fn payload(emitter: &mut Emitter, ty: &Type) -> Option<String> {
             ..
         } => {
             bundled(emitter.program, inner)?;
-            plain_fields(emitter.program, inner).then_some(())?;
+            nullable_struct_fields(emitter.program, inner).then_some(())?;
             emitter.named_type(inner)
         }
         _ => enumeration(emitter, inner),
     }
 }
 
-/// True where each field of the struct `ty` is a scalar or an enum, the
-/// fields a nullable struct is held whole of: one with an optional, a
-/// struct or a list field is not written (hgraph holds none of them in
-/// the optional's value, #307).
-fn plain_fields(program: &Program, ty: &Type) -> bool {
+/// True where every field of the bundled struct `ty`, at any depth, is
+/// supported inside a nullable struct (`TS<Optional<S>>`): scalars, enums,
+/// optionals of them, nested structs, and atomic structs. List fields are
+/// declined because `hglrt::detail::apply_part` does not apply `list_delta`
+/// to a held struct value.
+fn nullable_struct_fields(program: &Program, ty: &Type) -> bool {
     fields_of(program, ty).is_some_and(|fields| {
-        fields.iter().all(|(_, field)| {
-            matches!(field, Type::Scalar(_)) || structs_enumeration(program, field)
-        })
+        fields
+            .iter()
+            .all(|(_, field)| nullable_struct_field(program, field))
     })
+}
+
+/// True where one field of a bundled struct is supported inside a nullable
+/// struct (`TS<Optional<S>>`).
+fn nullable_struct_field(program: &Program, ty: &Type) -> bool {
+    match ty {
+        Type::Scalar(_) => true,
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => nullable_struct_fields(program, ty),
+        Type::Named { .. } => structs_enumeration(program, ty),
+        Type::Nullable(inner) => {
+            matches!(**inner, Type::Scalar(_)) || structs_enumeration(program, inner)
+        }
+        Type::Atomic(inner) => {
+            matches!(
+                **inner,
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            ) && nullable_struct_fields(program, inner)
+        }
+        _ => false,
+    }
 }
 
 /// True where `ty` is a nullable of a struct.

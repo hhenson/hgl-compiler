@@ -95,6 +95,47 @@ struct FixedCounts {
 };
 } // namespace d_
 
+/// `struct Tagged { bid: i64, tag: i64?, label: str? }`: a struct with
+/// optional scalar fields, carried whole in `TS<Optional<Tagged>>` (#1234).
+struct Tagged {
+    i64 bid{};
+    std::optional<i64> tag{};
+    std::optional<hglrt::str> label{};
+
+    friend bool operator==(const Tagged&, const Tagged&) = default;
+};
+
+namespace d_ {
+struct Tagged {
+    std::optional<i64> bid{};
+    std::optional<hglrt::delta_t<std::optional<i64>>> tag{};
+    std::optional<hglrt::delta_t<std::optional<hglrt::str>>> label{};
+
+    friend bool operator==(const Tagged&, const Tagged&) = default;
+};
+} // namespace d_
+
+/// `struct NestedTagged { id: i64, inner: Tagged, note: str? }`: a struct with
+/// both a nested struct (which itself has optional fields) and an optional
+/// field, carried whole in `TS<Optional<NestedTagged>>` (#1234).
+struct NestedTagged {
+    i64 id{};
+    Tagged inner{};
+    std::optional<hglrt::str> note{};
+
+    friend bool operator==(const NestedTagged&, const NestedTagged&) = default;
+};
+
+namespace d_ {
+struct NestedTagged {
+    std::optional<i64> id{};
+    std::optional<d_::Tagged> inner{};
+    std::optional<hglrt::delta_t<std::optional<hglrt::str>>> note{};
+
+    friend bool operator==(const NestedTagged&, const NestedTagged&) = default;
+};
+} // namespace d_
+
 /// `struct Lists { fixed: list<i64, 2>, growing: list<i64>, quotes: list<Quote, 2>,
 /// empty: list<i64, 0> }`: a struct whose fields are lists, held whole across
 /// hgraph's value layer (#825).
@@ -200,6 +241,47 @@ struct hgraph::native_bundle<t::FixedCounts> {
     using schema = NominalBundle<"test.structs", "FixedCounts", false, BundleParents<>, BundleArguments<>,
                                  Field<"counts", hglrt::list_value<Int, 2>>>;
     static constexpr auto members = ::hglrt::fields<t::FixedCounts>::members;
+};
+
+template <>
+struct hglrt::delta_of<t::Tagged> {
+    using type = t::d_::Tagged;
+};
+template <>
+struct hglrt::fields<t::Tagged> {
+    static constexpr auto members = std::tuple{&t::Tagged::bid, &t::Tagged::tag, &t::Tagged::label};
+};
+template <>
+struct hglrt::fields<t::d_::Tagged> {
+    static constexpr auto members = std::tuple{&t::d_::Tagged::bid, &t::d_::Tagged::tag, &t::d_::Tagged::label};
+};
+template <>
+struct hgraph::native_bundle<t::Tagged> {
+    using schema = NominalBundle<"test.structs", "Tagged", false, BundleParents<>, BundleArguments<>,
+                                 Field<"bid", Int>, Field<"tag", Optional<Int>>, Field<"label", Optional<Str>>>;
+    static constexpr auto members = ::hglrt::fields<t::Tagged>::members;
+};
+
+template <>
+struct hglrt::delta_of<t::NestedTagged> {
+    using type = t::d_::NestedTagged;
+};
+template <>
+struct hglrt::fields<t::NestedTagged> {
+    static constexpr auto members =
+        std::tuple{&t::NestedTagged::id, &t::NestedTagged::inner, &t::NestedTagged::note};
+};
+template <>
+struct hglrt::fields<t::d_::NestedTagged> {
+    static constexpr auto members =
+        std::tuple{&t::d_::NestedTagged::id, &t::d_::NestedTagged::inner, &t::d_::NestedTagged::note};
+};
+template <>
+struct hgraph::native_bundle<t::NestedTagged> {
+    using schema = NominalBundle<"test.structs", "NestedTagged", false, BundleParents<>, BundleArguments<>,
+                                 Field<"id", Int>, Field<"inner", native_bundle<t::Tagged>::schema>,
+                                 Field<"note", Optional<Str>>>;
+    static constexpr auto members = ::hglrt::fields<t::NestedTagged>::members;
 };
 
 template <>
@@ -574,6 +656,201 @@ TEST_CASE("a refused list publication in a struct or tuple reports the HGL write
                                              hgraph::wire<WriteBadTuple>(wiring, tick));
     });
     CHECK(refused_publications == 2);
+}
+
+using NullableTaggedTS = hgraph::TS<hgraph::Optional<t::Tagged>>;
+using NullableNestedTS = hgraph::TS<hgraph::Optional<t::NestedTagged>>;
+using NullableEnvelopeTS = hgraph::TS<hgraph::Optional<t::Envelope>>;
+
+/// Publishes whole values, partial optional-field deltas (including null resets)
+/// and published nulls to `TS<Optional<Tagged>>` (TYPE-14, TYPE-15, TYPE-16).
+struct DriveNullableTagged {
+    static constexpr auto name = "test::drive_nullable_tagged";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableTaggedTS> out) {
+        switch (hglrt::checked_value(step)) {
+        case 1:
+            hglrt::publish_nullable(out, t::Tagged{10, 42, hglrt::str{"hi"}});
+            break;
+        case 2:
+            // Reset `tag` to null while keeping `bid` and `label`.
+            hglrt::publish_nullable(
+                out, t::d_::Tagged{.bid = std::nullopt, .tag = hglrt::nullable_delta<i64, i64>{}, .label = std::nullopt});
+            break;
+        case 3:
+            // Set `label` to a new value while keeping `bid` and null `tag`.
+            hglrt::publish_nullable(
+                out, t::d_::Tagged{.bid = std::nullopt,
+                                   .tag = std::nullopt,
+                                   .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{hglrt::str{"bye"}}});
+            break;
+        case 4:
+            // Publish null for the nullable struct itself.
+            hglrt::publish_nullable(out, hglrt::delta_t<std::optional<t::Tagged>>{});
+            break;
+        case 5:
+            // Whole struct with null optional fields.
+            hglrt::publish_nullable(out, t::Tagged{20, std::nullopt, std::nullopt});
+            break;
+        default:
+            // Set `tag` from null to a present value.
+            hglrt::publish_nullable(
+                out, t::d_::Tagged{.bid = std::nullopt, .tag = hglrt::nullable_delta<i64, i64>{7}, .label = std::nullopt});
+            break;
+        }
+    }
+};
+
+std::vector<std::pair<std::optional<t::Tagged>, hglrt::delta_t<std::optional<t::Tagged>>>> nullable_tagged_seen;
+
+struct WatchNullableTagged {
+    static constexpr auto name = "test::watch_nullable_tagged";
+
+    static void eval(hgraph::In<"value", NullableTaggedTS> value) {
+        const auto held = hglrt::nullable_value(value);
+        if (held.has_value()) {
+            CHECK(hglrt::nullable_payload(value) == *held);
+        }
+        nullable_tagged_seen.emplace_back(held, hglrt::fn_delta_value(value));
+    }
+};
+
+TEST_CASE("a nullable struct with optional fields publishes whole, null and partial deltas (TYPE-14, TYPE-15, TYPE-16)") {
+    nullable_tagged_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<WatchNullableTagged>(
+            wiring, hgraph::wire<DriveNullableTagged>(wiring, replayed(wiring, Dense<i64>{1, 2, 3, 4, 5, 6})));
+    });
+    const auto whole_as_delta = [](const std::optional<t::Tagged>& v) {
+        if (!v.has_value()) {
+            return hglrt::delta_t<std::optional<t::Tagged>>{};
+        }
+        return hglrt::delta_t<std::optional<t::Tagged>>{hglrt::testing::detail::whole_delta(*v, 0)};
+    };
+    const std::vector<std::optional<t::Tagged>> expected = {
+        t::Tagged{10, 42, hglrt::str{"hi"}},
+        t::Tagged{10, std::nullopt, hglrt::str{"hi"}},
+        t::Tagged{10, std::nullopt, hglrt::str{"bye"}},
+        std::nullopt,
+        t::Tagged{20, std::nullopt, std::nullopt},
+        t::Tagged{20, 7, std::nullopt},
+    };
+    REQUIRE(nullable_tagged_seen.size() == expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        CHECK(nullable_tagged_seen[i].first == expected[i]);
+        CHECK(nullable_tagged_seen[i].second == whole_as_delta(expected[i]));
+    }
+}
+
+/// Publishes whole values, nested partial deltas and nulls to `TS<Optional<NestedTagged>>`.
+struct DriveNullableNested {
+    static constexpr auto name = "test::drive_nullable_nested";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableNestedTS> out) {
+        switch (hglrt::checked_value(step)) {
+        case 1:
+            hglrt::publish_nullable(
+                out, t::NestedTagged{1, t::Tagged{10, 42, hglrt::str{"a"}}, hglrt::str{"outer"}});
+            break;
+        case 2:
+            // Nested partial delta: update `inner.bid` and reset `inner.tag` to null,
+            // preserving `id`, `inner.label` and `note`.
+            hglrt::publish_nullable(
+                out, t::d_::NestedTagged{
+                         .id = std::nullopt,
+                         .inner = t::d_::Tagged{.bid = 11, .tag = hglrt::nullable_delta<i64, i64>{}, .label = std::nullopt},
+                         .note = std::nullopt});
+            break;
+        case 3:
+            // Reset outer optional `note` to null and update `inner.label`.
+            hglrt::publish_nullable(
+                out, t::d_::NestedTagged{
+                         .id = std::nullopt,
+                         .inner = t::d_::Tagged{.bid = std::nullopt,
+                                                .tag = std::nullopt,
+                                                .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{hglrt::str{"b"}}},
+                         .note = hglrt::nullable_delta<hglrt::str, hglrt::str>{}});
+            break;
+        case 4:
+            hglrt::publish_nullable(out, std::optional<t::NestedTagged>{std::nullopt});
+            break;
+        default:
+            hglrt::publish_nullable(
+                out, t::NestedTagged{2, t::Tagged{20, std::nullopt, std::nullopt}, std::nullopt});
+            break;
+        }
+    }
+};
+
+std::vector<std::optional<t::NestedTagged>> nullable_nested_seen;
+
+struct WatchNullableNested {
+    static constexpr auto name = "test::watch_nullable_nested";
+
+    static void eval(hgraph::In<"value", NullableNestedTS> value) {
+        nullable_nested_seen.push_back(hglrt::nullable_value(value));
+    }
+};
+
+/// Publishes whole values, atomic-field deltas and nulls to `TS<Optional<Envelope>>`.
+struct DriveNullableEnvelope {
+    static constexpr auto name = "test::drive_nullable_envelope";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableEnvelopeTS> out) {
+        switch (hglrt::checked_value(step)) {
+        case 1:
+            hglrt::publish_nullable(out, t::Envelope{t::Quote{1, 2}, 5});
+            break;
+        case 2:
+            hglrt::publish_nullable(out, t::d_::Envelope{.quote = t::Quote{9, 10}, .size = std::nullopt});
+            break;
+        case 3:
+            hglrt::publish_nullable(out, std::optional<t::Envelope>{std::nullopt});
+            break;
+        default:
+            hglrt::publish_nullable(out, t::Envelope{t::Quote{3, 4}, 6});
+            break;
+        }
+    }
+};
+
+std::vector<std::optional<t::Envelope>> nullable_envelope_seen;
+
+struct WatchNullableEnvelope {
+    static constexpr auto name = "test::watch_nullable_envelope";
+
+    static void eval(hgraph::In<"value", NullableEnvelopeTS> value) {
+        nullable_envelope_seen.push_back(hglrt::nullable_value(value));
+    }
+};
+
+TEST_CASE("a nullable struct with nested or atomic struct fields publishes whole, null and partial deltas (TYPE-14, TYPE-15, TYPE-16)") {
+    nullable_nested_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<WatchNullableNested>(
+            wiring, hgraph::wire<DriveNullableNested>(wiring, replayed(wiring, Dense<i64>{1, 2, 3, 4, 5})));
+    });
+    CHECK(nullable_nested_seen ==
+          std::vector<std::optional<t::NestedTagged>>{
+              t::NestedTagged{1, t::Tagged{10, 42, hglrt::str{"a"}}, hglrt::str{"outer"}},
+              t::NestedTagged{1, t::Tagged{11, std::nullopt, hglrt::str{"a"}}, hglrt::str{"outer"}},
+              t::NestedTagged{1, t::Tagged{11, std::nullopt, hglrt::str{"b"}}, std::nullopt},
+              std::nullopt,
+              t::NestedTagged{2, t::Tagged{20, std::nullopt, std::nullopt}, std::nullopt},
+          });
+
+    nullable_envelope_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<WatchNullableEnvelope>(
+            wiring, hgraph::wire<DriveNullableEnvelope>(wiring, replayed(wiring, Dense<i64>{1, 2, 3, 4})));
+    });
+    CHECK(nullable_envelope_seen ==
+          std::vector<std::optional<t::Envelope>>{
+              t::Envelope{t::Quote{1, 2}, 5},
+              t::Envelope{t::Quote{9, 10}, 5},
+              std::nullopt,
+              t::Envelope{t::Quote{3, 4}, 6},
+          });
 }
 
 template <auto Kind>
