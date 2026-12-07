@@ -1,0 +1,722 @@
+//! What each generic parameter is, a type, a value or a type pack, and
+//! each generic argument against the parameter it is given to. Each test
+//! cites its rule.
+//!
+//! A finding is written `file:line:column category/code rule`; a code
+//! local to this compiler has `local:` before it.
+
+use crate::common;
+
+use common::{Checked, check, module};
+use hgl_analyser::{Detail, GenericKind};
+
+/// No findings.
+const NONE: [&str; 0] = [];
+
+/// GEN-8 and EXPR-5: the first or a later written type argument fixes
+/// the corresponding public parameter of a function or operator call.
+#[test]
+fn written_generic_types_constrain_call_arguments() {
+    let checked = module(concat!(
+        "const fn first_fn<K, M>(key: K, mode: M) -> i64 => 1\n",
+        "const fn later_fn<M, K>(mode: M, key: K) -> i64 => 1\n",
+        "operator first_op<K, M>(key: K, mode: M) -> i64\n",
+        "impl const fn first_op(key: str, mode: bool) -> i64 => 1\n",
+        "operator later_op<M, K>(mode: M, key: K) -> i64\n",
+        "impl const fn later_op(mode: bool, key: str) -> i64 => 1\n",
+        "impl const fn later_op(mode: bool, key: f64) -> i64 => 2\n",
+        "const fn a() -> i64 => first_fn<i64?, bool>(\"a\", true)\n",
+        "const fn b() -> i64 => later_fn<bool, i64>(true, \"a\")\n",
+        "const fn c() -> i64 => first_op<i64?, bool>(\"a\", true)\n",
+        "const fn d() -> i64 => later_op<bool, i64>(true, key: \"a\")\n",
+        "const fn explicit() -> i64 => later_op<bool, str>(true, \"a\")\n",
+        "const fn inferred() -> i64 => later_op<bool>(true, \"a\")\n",
+        "const fn widened() -> i64 => later_op<bool, f64>(true, 7)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:45 type/type.mismatch EXPR-5",
+            "m.hgl:10:50 type/type.mismatch EXPR-5",
+            "m.hgl:11:45 type/type.mismatch EXPR-5",
+            "m.hgl:12:55 type/type.mismatch EXPR-5",
+        ]
+    );
+}
+
+/// GEN-8 also fixes a constant used in a public input's type (TYPE-10).
+/// A known public function template checks its own type under FN-17.
+#[test]
+fn written_generics_constrain_a_size_and_a_function_template() {
+    let checked = module(concat!(
+        "operator sized<const N: i64>(items: list<i64, N>) -> i64\n",
+        "impl const fn sized(items: list<i64, 2>) -> i64 => 2\n",
+        "const fn bad_size(items: list<i64, 2>) -> i64 => sized<3>(items)\n",
+        "const fn good_size(items: list<i64, 2>) -> i64 => sized<2>(items)\n",
+        "operator select<T>(f: const fn(T) -> i64) -> i64\n",
+        "impl const fn select(f: const fn(str) -> i64) -> i64 => f(\"a\")\n",
+        "const fn combine(text: str) -> i64 => 1\n",
+        "const fn bad_fn() -> i64 => select<i64>(combine)\n",
+        "const fn good_fn() -> i64 => select<str>(combine)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:59 type/type.mismatch EXPR-5",
+            "m.hgl:9:41 type/type.mismatch FN-17",
+        ]
+    );
+}
+
+/// EXPR-5: a contextual argument is checked with the written public
+/// generic in place and may still use the ordinary literal widening.
+#[test]
+fn a_written_generic_checks_a_contextual_argument() {
+    let checked = module(concat!(
+        "operator pick<T>(items: list<T>) -> i64\n",
+        "impl const fn pick(items: list<str>) -> i64 => 1\n",
+        "impl const fn pick(items: list<f64>) -> i64 => 2\n",
+        "const fn bad() -> i64 => pick<i64>([\"a\"])\n",
+        "const fn good() -> i64 => pick<f64>([1])\n",
+    ));
+    assert_eq!(checked.summary(), ["m.hgl:5:37 type/type.mismatch EXPR-5"]);
+}
+
+/// TYPE-10: a public unsized list takes a fixed list of the same
+/// element type after GEN-8 binds the generic it names.
+#[test]
+fn a_written_list_element_type_keeps_fixed_list_admission() {
+    let checked = module(concat!(
+        "operator pick<T>(items: list<T>) -> i64\n",
+        "impl const fn pick(items: list<i64, 2>) -> i64 => 1\n",
+        "impl const fn pick(items: list<str, 2>) -> i64 => 2\n",
+        "const fn good(items: list<i64, 2>) -> i64 => pick<i64>(items)\n",
+        "const fn bad(items: list<str, 2>) -> i64 => pick<i64>(items)\n",
+        "fn lifted(items: list<i64, 2>) -> i64 => pick<i64>(items)\n",
+        "const fn read_nullable(items: list<i64, 2>?) -> i64 => pick<i64>(items)\n",
+        "const fn read_result(items: result<list<i64, 2>, error>) -> i64 => pick<i64>(items)\n",
+        "operator optional<T>(items: list<T>?) -> i64\n",
+        "impl const fn optional(items: list<i64, 2>) -> i64 => 3\n",
+        "const fn pass_fixed(items: list<i64, 2>) -> i64 => optional<i64>(items)\n",
+        "operator nest<T>(rows: list<list<T>>) -> i64\n",
+        "impl const fn nest(rows: list<list<i64, 2>, 2>) -> i64 => 4\n",
+        "impl const fn nest(rows: list<list<str, 2>, 2>) -> i64 => 5\n",
+        "const fn nested(rows: list<list<i64, 2>, 2>) -> i64 => nest<i64>(rows)\n",
+        "const fn wrong_nested(rows: list<list<str, 2>, 2>) -> i64 => nest<i64>(rows)\n",
+        "operator full_result<T>(items: result<list<T>, error>) -> i64\n",
+        "impl const fn full_result(items: result<list<i64, 2>, error>) -> i64 => 6\n",
+        "const fn pass_result(items: result<list<i64, 2>, error>) -> i64 => full_result<i64>(items)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:55 type/type.mismatch EXPR-5",
+            "m.hgl:17:72 type/type.mismatch EXPR-5",
+        ]
+    );
+}
+
+/// TYPE-10: written operator input patterns preserve fixed list
+/// extents inside sequence, tuple and dictionary literals. The selected
+/// candidate still checks its own extents.
+#[test]
+fn written_operator_inputs_keep_extents_inside_literals() {
+    let checked = module(concat!(
+        "operator list_take<T>(items: list<list<T>>) -> i64\n",
+        "impl const fn list_take(items: list<list<i64, 2>, 2>) -> i64 => 1\n",
+        "operator tuple_take<T>(item: tuple<list<T>, bool>) -> i64\n",
+        "impl const fn tuple_take(item: tuple<list<i64, 2>, bool>) -> i64 => 2\n",
+        "operator dict_take<T>(items: dict<str, list<T>>) -> i64\n",
+        "impl const fn dict_take(items: dict<str, list<i64, 2>>) -> i64 => 3\n",
+        "operator sized<T, const N: i64>(item: tuple<list<T, N>, bool>) -> i64\n",
+        "impl const fn sized(item: tuple<list<i64, 2>, bool>) -> i64 => 4\n",
+        "const fn good(row: list<i64, 2>) {\n",
+        "    let a = list_take<i64>([row, row])\n",
+        "    let b = list_take([row, row])\n",
+        "    let c = tuple_take<i64>((row, true))\n",
+        "    let d = tuple_take((row, true))\n",
+        "    let e = dict_take<i64>([\"row\": row])\n",
+        "    let f = dict_take([\"row\": row])\n",
+        "    let g = sized<i64, 2>((row, true))\n",
+        "    let h = list_take<i64>([[13, 29], [13, 29]])\n",
+        "    let i = list_take<i64>({ [row, row] })\n",
+        "    let j = list_take<i64>([{ row }, { row }])\n",
+        "    let k = tuple_take<i64>(if true { (row, true) } else { (row, false) })\n",
+        "}\n",
+        "const fn wrong_item(row: list<str, 2>) -> i64 => dict_take<i64>([\"row\": row])\n",
+        "const fn wrong_size(row: list<i64, 3>) -> i64 => sized<i64, 2>((row, true))\n",
+        "const fn wrong_candidate_size(row: list<i64, 3>) -> i64 => tuple_take<i64>((row, true))\n",
+        "const fn nullable_row(row: list<i64, 2>?) {\n",
+        "    let a = list_take<i64>([row, row])\n",
+        "    let b = tuple_take<i64>((row, true))\n",
+        "    let c = dict_take<i64>([\"row\": row])\n",
+        "}\n",
+        "const fn result_row(row: result<list<i64, 2>, error>) {\n",
+        "    let a = list_take<i64>([row, row])\n",
+        "    let b = tuple_take<i64>((row, true))\n",
+        "    let c = dict_take<i64>([\"row\": row])\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:23:73 type/type.mismatch EXPR-5",
+            "m.hgl:24:65 type/type.mismatch EXPR-5",
+            "m.hgl:25:60 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// TYPE-10 and ERR-2: an inline result tag preserves a compatible list
+/// extent during the public input check. Ordinary assignments and the
+/// candidate's own input still require their concrete types.
+#[test]
+fn written_operator_inputs_keep_extents_inside_result_tags() {
+    let checked = module(concat!(
+        "operator success<T>(value: result<list<T>, error>) -> i64\n",
+        "impl const fn success(value: result<list<i64, 2>, error>) -> i64 => 1\n",
+        "operator failure<T>(value: result<bool, list<T>>) -> i64\n",
+        "impl const fn failure(value: result<bool, list<i64, 2>>) -> i64 => 2\n",
+        "operator nested<T>(value: tuple<str, result<list<T>, error>>) -> i64\n",
+        "impl const fn nested(value: tuple<str, result<list<i64, 2>, error>>) -> i64 => 3\n",
+        "const fn good(row: list<i64, 2>) {\n",
+        "    let a = success<i64>(ok(row))\n",
+        "    let b = failure<i64>(err(row))\n",
+        "    let c = nested<i64>((\"slot\", ok(row)))\n",
+        "    let d = success(ok(row))\n",
+        "    let e = failure(err(row))\n",
+        "}\n",
+        "const fn wrong_element(row: list<str, 2>) -> i64 => success<i64>(ok(row))\n",
+        "const fn wrong_candidate_size(row: list<i64, 3>) -> i64 => failure<i64>(err(row))\n",
+        "const fn ordinary(row: list<i64, 2>) -> result<list<i64>, error> => ok(row)\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "type/type.mismatch",
+            "operator/operator.no_candidate",
+            "type/type.mismatch",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// ERR-14, TYPE-10 and GEN-8: a result input can read a temporal child
+/// whole and retain the fixed extent of its list payload.
+#[test]
+fn written_operator_inputs_keep_checked_child_result_extents() {
+    let checked = module(concat!(
+        "operator pick<T>(row: result<list<T>, error>) -> i64\n",
+        "impl const fn pick(row: result<list<i64, 2>, error>) -> i64 => 1\n",
+        "fn direct(rows: list<list<i64, 2>, 2>, index: i64) -> i64 {\n",
+        "    when { return pick<i64>(rows[index]) }\n",
+        "}\n",
+        "fn aliased(rows: list<list<i64, 2>, 2>, index: i64) -> i64 {\n",
+        "    when {\n",
+        "        let row = rows[index]\n",
+        "        return pick<i64>(row)\n",
+        "    }\n",
+        "}\n",
+        "fn annotated(rows: list<list<i64, 2>, 2>, index: i64) -> i64 {\n",
+        "    when {\n",
+        "        let row: result<list<i64, 2>, error> = rows[index]\n",
+        "        return pick<i64>(row)\n",
+        "    }\n",
+        "}\n",
+        "fn inferred(rows: list<list<i64, 2>, 2>, index: i64) -> i64 {\n",
+        "    when { return pick(rows[index]) }\n",
+        "}\n",
+        "fn wrong(rows: list<list<i64, 2>, 2>, index: i64) -> i64 {\n",
+        "    when { return pick<str>(rows[index]) }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:23:29 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// ERR-14 and TYPE-10 also apply to a checked child inside a compound
+/// operand where GEN-8 fixes the element type of a public result pattern.
+#[test]
+fn written_operator_inputs_keep_compound_checked_child_results() {
+    let checked = module(concat!(
+        "operator pair<T>(v: tuple<i64, result<list<T>, error>>) -> i64\n",
+        "impl const fn pair(v: tuple<i64, result<list<i64, 3>, error>>) -> i64 => 1\n",
+        "operator sequence<T>(v: list<result<list<T>, error>>) -> i64\n",
+        "impl const fn sequence(v: list<result<list<i64, 3>, error>, 2>) -> i64 => 2\n",
+        "fn good(rows: list<list<i64, 3>, 2>, index: i64) -> i64 {\n",
+        "    when {\n",
+        "        let row = rows[index]\n",
+        "        let explicit = pair<i64>((3, rows[index]))\n",
+        "        let inferred = pair((3, rows[index]))\n",
+        "        let alias = pair<i64>((3, row))\n",
+        "        let entries = sequence<i64>([rows[index], row])\n",
+        "        return explicit + inferred + alias + entries\n",
+        "    }\n",
+        "}\n",
+        "fn wrong_type(rows: list<list<i64, 3>, 2>, index: i64) -> i64 {\n",
+        "    when { return pair<str>((3, rows[index])) }\n",
+        "}\n",
+        "fn wrong_size(rows: list<list<i64, 2>, 2>, index: i64) -> i64 {\n",
+        "    when { return pair<i64>((3, rows[index])) }\n",
+        "}\n",
+        "const fn unwrapped(row: list<i64, 3>) -> i64 => pair<i64>((3, row))\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "type/type.mismatch",
+            "operator/operator.no_candidate",
+            "type/type.mismatch",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// EXPR-17 and TYPE-10: when an operator supplies a public pattern,
+/// the comprehension fits each entry without losing its fixed extent.
+#[test]
+fn written_operator_inputs_keep_extents_inside_comprehensions() {
+    let checked = module(concat!(
+        "operator success<T>(v: result<list<list<T>>, error>) -> i64\n",
+        "impl const fn success(v: result<list<list<i64, 2>>, error>) -> i64 => 1\n",
+        "operator failure<T>(v: result<bool, list<list<T>>>) -> i64\n",
+        "impl const fn failure(v: result<bool, list<list<i64, 2>>>) -> i64 => 2\n",
+        "operator pair<T>(v: tuple<str, list<list<T>>>) -> i64\n",
+        "impl const fn pair(v: tuple<str, list<list<i64, 2>>>) -> i64 => 3\n",
+        "const fn good(row: list<i64, 2>, flag: bool) {\n",
+        "    let a = success<i64>(ok([for i in 0..<2: row]))\n",
+        "    let b = success(ok([for i in 0..<2: row]))\n",
+        "    let c = failure<i64>(err([for i in 0..<2: { row }]))\n",
+        "    let d = failure(err([for i in 0..<2: row]))\n",
+        "    let e = pair<i64>((\"slot\", [for i in 0..<2: if flag { row } else { row }]))\n",
+        "    let f = pair((\"slot\", [for i in 0..<2: row]))\n",
+        "}\n",
+        "const fn wrong_element(row: list<str, 2>) -> i64 => success<i64>(ok([for i in 0..<2: row]))\n",
+        "const fn wrong_size(row: list<i64, 3>) -> i64 => failure<i64>(err([for i in 0..<2: row]))\n",
+        "const fn ordinary(row: list<i64, 2>) -> list<list<i64>> => [for i in 0..<2: row]\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "type/type.mismatch",
+            "operator/operator.no_candidate",
+            "type/type.mismatch",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// TYPE-11 and FN-12: a matching window can be read as a list, and a
+/// value candidate takes it (#997). Writing a generic type argument
+/// leaves that admission to candidate selection; a written element
+/// type the window's V is not is reported at the argument by the
+/// written-input check.
+#[test]
+fn written_operator_inputs_keep_window_lifting_available() {
+    let checked = module(concat!(
+        "operator first<T>(items: list<T>) -> i64\n",
+        "impl const fn first(items: list<i64>) -> i64 => items[0]\n",
+        "fn written(items: rolling_window<i64, 3, 2>) -> i64 => first<i64>(items)\n",
+        "fn inferred(items: rolling_window<i64, 3, 2>) -> i64 => first(items)\n",
+        "fn wrong(items: rolling_window<i64, 3, 2>) -> i64 => first<str>(items)\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        ["type/type.mismatch",],
+        "{}",
+        checked.report,
+    );
+}
+
+/// The message of each finding, in order.
+fn messages(checked: &Checked) -> Vec<&str> {
+    checked
+        .findings
+        .iter()
+        .map(|finding| finding.message.as_str())
+        .collect()
+}
+
+/// The generic parameters of the declaration `name` of module `m`, each
+/// as `name:kind`.
+fn kinds(checked: &Checked, name: &str) -> Vec<String> {
+    let module = checked.program.module("m").expect("module m exists");
+    let index = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == name)
+        .expect("the declaration exists");
+    let generics = match &module.details[index] {
+        Detail::Callable(signature) => &signature.generics,
+        Detail::Struct(read) => &read.generics,
+        other => panic!("{name} is {other:?}"),
+    };
+    generics
+        .iter()
+        .map(|generic| {
+            let kind = match &generic.kind {
+                GenericKind::Plain => "unsettled".to_string(),
+                GenericKind::Type => "type".to_string(),
+                GenericKind::Pack { .. } => "pack".to_string(),
+                GenericKind::Value(ty) => format!("value {ty}"),
+            };
+            format!("{}:{kind}", generic.name)
+        })
+        .collect()
+}
+
+/// GEN-13: "A generic parameter denotes a type, type pack, or
+/// compile-time ordinary value ... Infer its kind from signature
+/// positions and constraints. An explicit `const N: V` declares a value
+/// parameter of ordinary type V."
+#[test]
+fn a_plain_parameter_is_what_its_signature_uses_it_as() {
+    let checked = module(concat!(
+        "struct Box<T> { value: T }\n",
+        "struct Sized<N> { items: list<f64, N> }\n",
+        "struct Window<D> { values: rolling_window<f64, D> }\n",
+        "struct Grid<N, M, T> { cells: list<list<T, M>, N> }\n",
+        "struct Defaulted<N> { size: i64 = N }\n",
+        "abstract struct Base<T> { id: T }\n",
+        "struct Child<T> : Base<T> { extra: i64 }\n",
+        "fn first<T>(items: list<T>) -> T {}\n",
+        "fn result_only<T>() -> T {}\n",
+        "fn fixed<N>(items: list<f64, N + 1>) {}\n",
+        "fn packed<T>(rest: ...T) {}\n",
+        "const fn defaulted<N>(size: i64 = N * 2) -> i64 => size\n",
+        // Through another struct's parameter.
+        "fn through<T, N>(boxed: Box<T>, sized: Sized<N>) {}\n",
+        "fn declared<const N: i64, ...Ts>(items: list<f64, N>, rest: ...Ts) {}\n",
+    ));
+    assert_eq!(checked.summary(), NONE);
+    assert_eq!(kinds(&checked, "Box"), ["T:type"]);
+    // A value written plain has no declared type.
+    assert_eq!(kinds(&checked, "Sized"), ["N:value _"]);
+    assert_eq!(kinds(&checked, "Window"), ["D:value _"]);
+    assert_eq!(
+        kinds(&checked, "Grid"),
+        ["N:value _", "M:value _", "T:type"]
+    );
+    assert_eq!(kinds(&checked, "Defaulted"), ["N:value _"]);
+    assert_eq!(kinds(&checked, "Child"), ["T:type"]);
+    assert_eq!(kinds(&checked, "first"), ["T:type"]);
+    assert_eq!(kinds(&checked, "result_only"), ["T:type"]);
+    assert_eq!(kinds(&checked, "fixed"), ["N:value _"]);
+    assert_eq!(kinds(&checked, "packed"), ["T:type"]);
+    assert_eq!(kinds(&checked, "defaulted"), ["N:value _"]);
+    assert_eq!(kinds(&checked, "through"), ["T:type", "N:value _"]);
+    assert_eq!(kinds(&checked, "declared"), ["N:value i64", "Ts:pack"]);
+}
+
+/// GEN-13: a use as an argument of a generic type says what a parameter
+/// is once that type's own parameter is settled, whichever is declared
+/// first and however the structs name one another.
+#[test]
+fn kinds_are_settled_across_structs() {
+    let checked = check(&[
+        (
+            "lib.hgl",
+            concat!(
+                "module lib\n",
+                "export struct Outer<N> { inner: Inner<N> }\n",
+                "export struct Inner<N> { items: list<f64, N> }\n",
+            ),
+        ),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "use lib::{Outer}\n",
+                // Each names the other; one field settles both.
+                "struct Ping<N> { pong: atomic<Pong<N>?> = null }\n",
+                "struct Pong<N> {\n    ping: atomic<Ping<N>?> = null\n    items: list<f64, N>\n}\n",
+                "struct Chain<A> { next: Middle<A> }\n",
+                "struct Middle<B> { last: Ping<B> }\n",
+                "fn uses<K>(outer: Outer<K>, chain: Chain<3>) {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(checked.summary(), NONE);
+    assert_eq!(kinds(&checked, "Ping"), ["N:value _"]);
+    assert_eq!(kinds(&checked, "Pong"), ["N:value _"]);
+    assert_eq!(kinds(&checked, "Chain"), ["A:value _"]);
+    assert_eq!(kinds(&checked, "Middle"), ["B:value _"]);
+    assert_eq!(kinds(&checked, "uses"), ["K:value _"]);
+}
+
+/// GEN-13: "Reject conflicting kinds or an unresolved kind lacking a
+/// determining declaration/constraint." A struct is always given its
+/// arguments, so nothing later says what an unused parameter of one is.
+/// A function's is supplied by a call: the function is accepted, and a
+/// call that supplies no type for it is rejected (owner's decision of
+/// 2026-11-15 on hgl_spec issue 21, reading 33).
+#[test]
+fn a_parameters_uses_agree_and_something_says_what_it_is() {
+    let checked = module(concat!(
+        "struct Box<T> { value: T }\n",
+        "struct Sized<N> { items: list<f64, N> }\n",
+        // A type, then a size; a size, then a type; through two structs.
+        "fn both<T>(value: T, items: list<f64, T>) {}\n",
+        "struct Mixed<N> {\n    items: list<f64, N>\n    value: N\n}\n",
+        "fn crossed<X>(boxed: Box<X>, sized: Sized<X>) {}\n",
+        // Nothing in the signature names these. The functions are for
+        // their calls to settle; the struct is not.
+        "fn unused<T>(value: i64) {}\n",
+        "struct Phantom<T> { width: i64 }\n",
+        "const fn body_only<T>(value: i64) -> i64 {\n    let items: list<T> = []\n    return value\n}\n",
+        // A constraint may say what it is; that is for the pass that
+        // reads constraints.
+        "fn constrained<T>(value: i64) requires T in {i64, f64} {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:39 type/generic.kind_conflict GEN-13",
+            "m.hgl:7:12 type/generic.kind_conflict GEN-13",
+            "m.hgl:9:43 type/generic.kind_conflict GEN-13",
+            "m.hgl:11:16 type/generic.kind_unresolved GEN-13",
+        ]
+    );
+    assert_eq!(
+        messages(&checked),
+        [
+            "`T` is used as a type and as a value",
+            "`N` is used as a type and as a value",
+            "`X` is used as a type and as a value",
+            "nothing in the signature of `Phantom` says whether `T` is a type or a value",
+        ]
+    );
+    assert_eq!(kinds(&checked, "both"), ["T:unsettled"]);
+    assert_eq!(kinds(&checked, "unused"), ["T:unsettled"]);
+    assert_eq!(kinds(&checked, "body_only"), ["T:unsettled"]);
+    assert_eq!(kinds(&checked, "constrained"), ["T:unsettled"]);
+}
+
+/// GEN-13: "an unresolved kind lacking a determining
+/// declaration/constraint" rejects. A parameter that is only handed on,
+/// to a parameter that nothing settles either, is determined by
+/// nothing: structs that only name one another settle no kind.
+#[test]
+fn a_parameter_that_is_only_handed_on_is_unresolved() {
+    let checked = module(concat!(
+        "struct Node<T> { next: atomic<Node<T>?> = null }\n",
+        "struct Ping<T> { pong: atomic<Pong<T>?> = null }\n",
+        "struct Pong<T> { ping: atomic<Ping<T>?> = null }\n",
+        // One use elsewhere settles the whole ring.
+        "struct Tree<T> {\n    next: atomic<Tree<T>?> = null\n    value: T\n}\n",
+        // A function given such a struct is not where the fault is.
+        "fn uses<K>(node: Node<K>) {}\n",
+        // A type nothing declares may yet say what its argument is.
+        "struct Open<T> { held: Missing<T> }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:13 type/generic.kind_unresolved GEN-13",
+            "m.hgl:3:13 type/generic.kind_unresolved GEN-13",
+            "m.hgl:4:13 type/generic.kind_unresolved GEN-13",
+            "m.hgl:10:24 name/name.unknown UNIT-10",
+        ]
+    );
+    assert_eq!(kinds(&checked, "Tree"), ["T:type"]);
+    assert_eq!(kinds(&checked, "uses"), ["K:unsettled"]);
+    assert_eq!(kinds(&checked, "Open"), ["T:unsettled"]);
+}
+
+/// GEN-14: "Check each argument against the corresponding parameter
+/// kind; shared name syntax is not a second interpretation."
+#[test]
+fn an_argument_is_of_its_parameters_kind() {
+    let checked = module(concat!(
+        "struct Box<T> { value: T }\n",
+        "struct Sized<const N: i64> { width: i64 }\n",
+        "struct Count<N> { items: list<f64, N> }\n",
+        "struct Row<T, ...Ts> { first: T }\n",
+        "enum Side { buy, sell }\n",
+        "fn good<T, const N: i64, M>(a: Box<i64>, b: Sized<3>, c: Sized<2 * 3>, d: Row<i64, str, f64>,\n",
+        "    e: Box<Side>, f: Box<T>, g: Sized<N>, h: Sized<M>, i: Count<N + 1>, j: Box<list<T>>) {}\n",
+        // A value where a type goes.
+        "fn value_for_type(a: Box<3>, b: Box<1 + 2>, c: Row<i64, 3>) {}\n",
+        // A type where a value goes.
+        "fn type_for_value(a: Sized<i64>, b: Sized<Side>, c: Count<list<i64>>) {}\n",
+        // A constructor's arguments are no different.
+        "const fn made() -> Box<i64> => Box<7>(value: 1)\n",
+        // A name nothing binds may yet be a constant (UNIT-11).
+        "fn open(a: Sized<Missing>) {}\n",
+        // A type pack passes on types. One that may hold nothing is
+        // given to no parameter for certain, and is left for the pass
+        // that resolves it.
+        "fn packs<...One{1}, ...Any>(a: Sized<One>, b: Sized<Any>) {}\n",
+        // A pack of a known length keeps the place of what follows it.
+        "struct Pair<T, const N: i64> { value: T }\n",
+        "fn placed<...One{1}, ...Two{2}>(a: Pair<One, i64>, b: Pair<One, 3>, c: Row<Two, 7>) {}\n",
+        // Each type of a pack is given to a parameter of its own: as
+        // many as the pack holds at least, and none when it may hold
+        // nothing.
+        "fn spans<...Two{2}, ...Some{2:3}, ...None{0}, ...Maybe{0:1}>(a: Pair<Two>, b: Pair<Some>,\n",
+        "    c: Sized<None, 3>, d: Sized<Maybe>) {}\n",
+        // A parameter settled as a type is a type in a body too.
+        "const fn body<T>(value: T) -> i64 {\n    let sized: Sized<T> = make()\n    return 0\n}\n",
+        // And so is a name `each ... in` binds (GEN-10).
+        "fn every<...Ts>(values: ...Ts) requires each U in types(Ts) { Sized<U> is Sized<1> } {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:26 type/generic.argument_kind GEN-14",
+            "m.hgl:9:37 type/generic.argument_kind GEN-14",
+            "m.hgl:9:57 type/generic.argument_kind GEN-14",
+            "m.hgl:10:28 type/generic.argument_kind GEN-14",
+            "m.hgl:10:43 type/generic.argument_kind GEN-14",
+            "m.hgl:10:59 type/generic.argument_kind GEN-14",
+            "m.hgl:11:36 type/generic.argument_kind GEN-14",
+            "m.hgl:12:18 name/name.unknown UNIT-10",
+            "m.hgl:13:38 type/generic.argument_kind GEN-14",
+            "m.hgl:15:46 type/generic.argument_kind GEN-14",
+            "m.hgl:15:81 type/generic.argument_kind GEN-14",
+            "m.hgl:16:70 type/generic.argument_kind GEN-14",
+            "m.hgl:16:84 type/generic.argument_kind GEN-14",
+            "m.hgl:19:22 type/generic.argument_kind GEN-14",
+            "m.hgl:19:27 name/name.unknown UNIT-10",
+            "m.hgl:22:69 type/generic.argument_kind GEN-14",
+        ]
+    );
+    assert_eq!(
+        messages(&checked),
+        [
+            "`Box` takes a type for `T`, and `3` is a value",
+            "`Box` takes a type for `T`, and `1 + 2` is a value",
+            "`Row` takes a type for `Ts`, and `3` is a value",
+            "`Sized` takes a value for `N`, and `i64` is a type",
+            "`Sized` takes a value for `N`, and `Side` is a type",
+            "`Count` takes a value for `N`, and `list<i64>` is a type",
+            "`Box` takes a type for `T`, and `7` is a value",
+            "nothing binds `Missing` here",
+            "`Sized` takes a value for `N`, and `One` is a type",
+            "`Pair` takes a value for `N`, and `i64` is a type",
+            "`Row` takes a type for `Ts`, and `7` is a value",
+            "`Pair` takes a value for `N`, and `Two` passes on types",
+            "`Pair` takes a value for `N`, and `Some` passes on types",
+            "`Sized` takes a value for `N`, and `T` is a type",
+            "nothing binds `make` here",
+            "`Sized` takes a value for `N`, and `U` is a type",
+        ]
+    );
+    assert_eq!(
+        kinds(&checked, "good"),
+        ["T:type", "N:value i64", "M:value _"]
+    );
+    assert_eq!(checked.prelude_names("m"), ["Missing", "make", "types"]);
+}
+
+/// GEN-14, GEN-10: "An argument that names a type pack stands for as
+/// many as that pack holds; where that is a range, the application
+/// rejects only when no length in it fits." The argument after a
+/// bounded pack is checked against the parameter kind when every
+/// permitted length puts it in a slot of the other kind; where some
+/// length fits it, the application is left for the pass that
+/// resolves the pack.
+#[test]
+fn a_range_pack_checks_the_argument_after_it() {
+    let checked = module(concat!(
+        "struct Row<T, ...Ts> { first: T }\n",
+        "struct Mixed<T, const N: i64, ...Ts> { first: T }\n",
+        "struct TriV<const A: i64, const B: i64, const C: i64> { width: i64 }\n",
+        // Every length puts 3 in the type pack Ts: rejected (#1044).
+        "fn bad<...Us{1:2}>(row: Row<Us, 3>) -> i64 => 1\n",
+        // Length one puts 3 in the value parameter N: left for the
+        // pass that resolves Us.
+        "fn maybe<...Us{1:2}>(row: Mixed<Us, 3>) -> i64 => 1\n",
+        // A type where every length leaves a type slot.
+        "fn typed<...Us{1:2}>(row: Row<Us, i64>) -> i64 => 1\n",
+        // A type where some length leaves a value slot.
+        "fn type_maybe<...Us{1:2}>(row: Mixed<Us, i64>) -> i64 => 1\n",
+        // Every length puts the type in a value slot.
+        "fn type_in_value<...Us{1:2}>(row: TriV<Us, i64>) -> i64 => 1\n",
+        // An unbounded pack: no length puts 3 in a value slot.
+        "fn any_bad<...Any>(row: Row<Any, 3>) -> i64 => 1\n",
+        // A pack with a minimum and no maximum is no different.
+        "fn min_bad<...Us{1:*}>(row: Row<Us, 3>) -> i64 => 1\n",
+        // No argument after the pack: nothing to check.
+        "fn bare<...Us{1:2}>(row: Row<Us>) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:33 type/generic.argument_kind GEN-14",
+            "m.hgl:9:40 type/generic.argument_kind GEN-14",
+            "m.hgl:9:44 type/generic.argument_kind GEN-14",
+            "m.hgl:10:34 type/generic.argument_kind GEN-14",
+            "m.hgl:11:37 type/generic.argument_kind GEN-14",
+        ]
+    );
+    assert_eq!(
+        messages(&checked),
+        [
+            "`Row` takes a type for `Ts`, and `3` is a value",
+            "`TriV` takes a value for `A`, and `Us` is a type",
+            "`TriV` takes a value for `B`, and `i64` is a type",
+            "`Row` takes a type for `T`, and `3` is a value",
+            "`Row` takes a type for `Ts`, and `3` is a value",
+        ]
+    );
+}
+
+/// GEN-14, GEN-10: a lone name that names a value is a constant; but
+/// given after a pack whose length is a range, it is read as a type
+/// where every permitted length puts it in a type slot, and stays a
+/// value where some length leaves it a value slot (#1044).
+#[test]
+fn a_range_pack_reads_a_named_value_by_its_places() {
+    let checked = module(concat!(
+        "struct Row<T, ...Ts> { first: T }\n",
+        "struct Mixed<T, const N: i64, ...Ts> { first: T }\n",
+        "const THREE: i64 = 3\n",
+        // A module constant where every length leaves a type slot.
+        "fn bad_const<...Us{1:2}>(row: Row<Us, THREE>) -> i64 => 1\n",
+        // A generic value parameter there too.
+        "fn bad_param<const N: i64, ...Us{1:2}>(row: Row<Us, N>) -> i64 => 1\n",
+        // Where a length leaves a value slot, each stays a value.
+        "fn maybe_const<...Us{1:2}>(row: Mixed<Us, THREE>) -> i64 => 1\n",
+        "fn maybe_param<const N: i64, ...Us{1:2}>(row: Mixed<Us, N>) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:39 type/type.not_a_type UNIT-10",
+            "m.hgl:6:53 type/type.not_a_type GEN-13",
+        ]
+    );
+    assert_eq!(
+        messages(&checked),
+        [
+            "`THREE` is a constant, not a type",
+            "`N` is a generic value parameter, not a type",
+        ]
+    );
+}
