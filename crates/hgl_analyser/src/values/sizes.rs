@@ -38,7 +38,7 @@ impl Typer<'_> {
     /// unsupported operator pairing (`duration // i64`, TYPE-11 / OPS-1), and
     /// checks the resulting type against TYPE-10 / TYPE-11.
     pub(super) fn check_declaration_size_expressions(&mut self) {
-        let syntax = self.declaration.syntax.clone();
+        let syntax = self.env.declaration.syntax.clone();
         let is_header_type = |node: &SyntaxNode| is_type_node(node.kind());
         match syntax.kind() {
             SyntaxKind::ConstantDecl => {
@@ -106,6 +106,7 @@ impl Typer<'_> {
     /// Checks size expressions inside a written type node at byte offset `start`.
     pub(super) fn check_written_size_expressions_at(&mut self, start: u32) {
         let Some(node) = self
+            .env
             .declaration
             .syntax
             .descendants()
@@ -277,7 +278,7 @@ impl Typer<'_> {
         {
             return None;
         }
-        match self.typed_in(self.file, size, expected) {
+        match self.typed_in(self.env.file, size, expected) {
             Err(ConstantFault::Reported) => return None,
             Ok(read) => {
                 if !read.defers_to_expected_operator(expected)

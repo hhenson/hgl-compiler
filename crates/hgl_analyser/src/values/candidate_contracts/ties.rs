@@ -294,17 +294,12 @@ fn witness_ties<'a>(
         reference: false,
     };
     let mut trial_diagnostics = Diagnostics::default();
-    let mut typer = Typer::bare(
-        program,
-        module,
-        declaration,
-        &empty,
-        tables,
-        &mut trial_diagnostics,
-    );
-    // TST-1: requirements can call other operators with test-only
-    // candidates. They must see the same view as the call being tried.
-    typer.test_candidates = test_scope;
+    // TST-1: requirements see exactly the test scope of the trial call.
+    let env = crate::values::Env {
+        test_candidates: test_scope,
+        ..crate::values::Env::new(program, module, declaration, &empty, tables)
+    };
+    let mut typer = Typer::from_env(env, tables.selecting, &mut trial_diagnostics);
     let declared_role = |(module, candidate, _): Candidate<'_>| {
         program.modules[module].declarations[candidate].kind.role()
     };
@@ -1136,7 +1131,7 @@ fn record_tied_call<'t>(
     witness: &Witness<'_>,
     ties: &mut Ties,
 ) -> CachedOutcome {
-    let declaration = typer.declaration;
+    let declaration = typer.env.declaration;
     let category = if typer.modes.graph {
         ValueCategory::Connection
     } else {
@@ -1690,7 +1685,7 @@ impl<'a> DomainContext<'a> {
                 _ => None,
             };
         }
-        let declared_in = &self.typer.program.modules[self.operator.module];
+        let declared_in = &self.typer.env.program.modules[self.operator.module];
         let declared = &declared_in.declarations[self.operator.declaration];
         let file = declared_in.files[declared.file].file;
         let start = node.span().start;
@@ -1703,7 +1698,7 @@ impl<'a> DomainContext<'a> {
     }
 
     fn constant_value(&self, node: &SyntaxNode, expected: Option<&Type>) -> Option<Constant> {
-        let declared = &self.typer.program.modules[self.operator.module].declarations
+        let declared = &self.typer.env.program.modules[self.operator.module].declarations
             [self.operator.declaration];
         let constant = if let Some(other) = self.generic_index(node)
             && !is_unresolved_generic(&self.public.generics[other], &self.arguments[other])
@@ -1754,7 +1749,7 @@ impl<'a> DomainContext<'a> {
                 push_type(ty.clone());
             }
         }
-        let program = self.typer.program;
+        let program = self.typer.env.program;
         let core = program.core();
         let operator_decl =
             &program.modules[self.operator.module].declarations[self.operator.declaration];
@@ -1772,6 +1767,7 @@ impl<'a> DomainContext<'a> {
                 let test_visible = declaration.test_owner.is_none()
                     || self
                         .typer
+                        .env
                         .test_candidates
                         .is_some_and(|scope| scope.module() == module_index);
                 if !test_visible || !(declaration.exported || module_sees) {

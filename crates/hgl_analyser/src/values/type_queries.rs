@@ -167,23 +167,22 @@ fn query_type_with_bindings_inner(
     let mut discard = Diagnostics::new();
     let diagnostics = sink.unwrap_or(&mut discard);
     let before = diagnostics.len();
-    // Use `Typer::bare` (skipping `bindings()` and `applications()`) so a
-    // `type(...)` query inside a `requires` clause or declaration header cannot
-    // recurse back into `query_type_into`.
-    let mut typer = Typer::bare(
-        program,
-        module,
-        declaration,
-        signature,
-        Tables {
-            bindings: &bindings,
-            written: &written,
-            calls: &calls,
-            selecting: &selecting,
+    // Skip lexical prechecks so a TYPE-18 query in a requirement or
+    // declaration header cannot recurse back into query_type_into.
+    let found = Tables {
+        bindings: &bindings,
+        written: &written,
+        calls: &calls,
+        selecting: &selecting,
+    };
+    let env = super::Env {
+        inputs: super::InstanceInputs {
+            arguments: Some(instance.iter().cloned().collect()),
+            ..Default::default()
         },
-        diagnostics,
-    );
-    typer.instance = instance.to_vec();
+        ..super::Env::new(program, module, declaration, signature, found)
+    };
+    let mut typer = Typer::from_env(env, found.selecting, diagnostics);
     for parameter in &signature.parameters {
         let ty = match parameter.pack {
             Some(_) => Type::Unknown,

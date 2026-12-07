@@ -26,7 +26,7 @@ impl<'a> Typer<'a> {
     /// A statement that is neither has been reported by `phases`, and
     /// is not read.
     pub(super) fn node(mut self) -> Option<Body> {
-        let block = child(&self.declaration.syntax, SyntaxKind::Block)?;
+        let block = child(&self.env.declaration.syntax, SyntaxKind::Block)?;
         let mut statements = Vec::new();
         for statement in block.children() {
             // Each declaration and hook has its own allowance of rereads
@@ -66,7 +66,7 @@ impl<'a> Typer<'a> {
                         format!(
                             "`modified([])` subscribes to no input, and nothing else wakes \
                              `{}`: the node is dormant",
-                            self.declaration.name
+                            self.env.declaration.name
                         ),
                         "TIME-3",
                     )
@@ -103,7 +103,7 @@ impl<'a> Typer<'a> {
     /// value functions"). Which statements may stand where is the phase
     /// pass's to say.
     pub(super) fn source(mut self) -> Option<Body> {
-        let block = child(&self.declaration.syntax, SyntaxKind::Block)?;
+        let block = child(&self.env.declaration.syntax, SyntaxKind::Block)?;
         let mut statements = Vec::new();
         for statement in block.children() {
             self.begin_construct(&statement);
@@ -143,13 +143,13 @@ impl<'a> Typer<'a> {
             return self.unread(node);
         };
         let time = self.yield_time(&time);
-        let result = self.signature.result.clone();
+        let result = self.env.signature.result.clone();
         let value = match &result {
             // TIME-7: "A `ref` result takes no value", and a source has
             // no temporal parameters (SOURCE-1), so a `yield` to one
             // names no endpoint: "A value that names no endpoint rejects
             // there (`type.mismatch`)" (FN-16).
-            Some(result) if self.signature.reference => self.designation(&value, result),
+            Some(result) if self.env.signature.reference => self.designation(&value, result),
             Some(result) => self.published(&value, result, "the source's result"),
             // A source with no result has nothing for a value to be:
             // it is read for what it reports itself.
@@ -231,14 +231,12 @@ impl<'a> Typer<'a> {
         injected
             .into_iter()
             .map(|(name, braces)| {
-                let at = Location::new(self.file, name.span());
+                let at = Location::new(self.env.file, name.span());
                 let config = match braces {
                     // Where `run_config` has a place: what the phase pass
                     // reports elsewhere is not judged again (ERR-9).
                     Some(braces) if name.text() == RUN_CONFIG => {
-                        if self.modes.applying()
-                            || (self.modes.integration() && leads_its_test(node))
-                        {
+                        if self.env.applying() || (self.env.integration() && leads_its_test(node)) {
                             self.run_configuration(&braces)
                         } else {
                             Vec::new()
@@ -250,8 +248,8 @@ impl<'a> Typer<'a> {
                         // (`application.statement`).
                         // And so has any capability but `run_config` in a test
                         // (`test.statement_phase`).
-                        if !self.modes.testing()
-                            && (!self.modes.applying() || name.text() == "global_state")
+                        if !self.env.testing()
+                            && (!self.env.applying() || name.text() == "global_state")
                         {
                             self.inject_configuration(&braces, name.text());
                         }
@@ -262,10 +260,11 @@ impl<'a> Typer<'a> {
                 let is_out = name.text() == "out";
                 // TIME-8: "`inject` binds each of the others to a local
                 // of its capability's type, which core declares".
-                let ty = match (&self.signature.result, is_out) {
+                let ty = match (&self.env.signature.result, is_out) {
                     (Some(result), true) => result.clone(),
                     (_, true) => Type::Unknown,
                     (_, false) => self
+                        .env
                         .program
                         .capability_type(name.text())
                         .unwrap_or(Type::Unknown),
@@ -312,7 +311,7 @@ impl<'a> Typer<'a> {
     /// of any other capability (`inject.configuration`)"), at the brace.
     fn inject_configuration(&mut self, braces: &SyntaxNode, name: &str) {
         let at = match braces.first_token() {
-            Some(brace) => Location::new(self.file, brace.span()),
+            Some(brace) => Location::new(self.env.file, brace.span()),
             None => self.at(braces),
         };
         self.diagnostics.emit(
@@ -342,6 +341,7 @@ impl<'a> Typer<'a> {
     /// entries are read in the order written (EXPR-13).
     pub(super) fn run_configuration(&mut self, braces: &SyntaxNode) -> Vec<ConfigEntry> {
         let fields: Vec<(String, Type)> = self
+            .env
             .program
             .run_config_type()
             .and_then(|ty| match ty {
@@ -349,7 +349,7 @@ impl<'a> Typer<'a> {
                     module,
                     declaration,
                     ..
-                } => match self.program.modules[module].details.get(declaration) {
+                } => match self.env.program.modules[module].details.get(declaration) {
                     Some(Detail::Native(native)) => Some(
                         native
                             .properties
@@ -375,7 +375,7 @@ impl<'a> Typer<'a> {
             let Some(value) = entry.children().next() else {
                 continue;
             };
-            let at = Location::new(self.file, name.span());
+            let at = Location::new(self.env.file, name.span());
             let field = name.text().to_string();
             let Some((_, ty)) = fields.iter().find(|(known, _)| *known == field) else {
                 // Core not supplied, or its `RunConfig` not read: what
@@ -725,9 +725,9 @@ impl<'a> Typer<'a> {
     /// `modified` and `valid` "are forms of the language": a name a
     /// module or a local binds is that module's or that local's.
     pub(super) fn is_the_languages(&self, name: &SyntaxToken) -> bool {
-        match self.bindings.get(&(self.file, name.span().start)) {
+        match self.env.bindings.get(&(self.env.file, name.span().start)) {
             None => true,
-            Some(Binding::Declarations { module, .. }) => Some(*module) == self.program.core(),
+            Some(Binding::Declarations { module, .. }) => Some(*module) == self.env.program.core(),
             Some(Binding::Local { .. }) => false,
         }
     }
@@ -1077,7 +1077,7 @@ impl<'a> Typer<'a> {
             .iter()
             .any(|report| {
                 report.code.as_str() == codes::GENERIC_UNRESOLVED
-                    && report.primary.file == self.file
+                    && report.primary.file == self.env.file
                     && span.start <= report.primary.span.start
                     && report.primary.span.end <= span.end
             })
@@ -1096,7 +1096,7 @@ impl<'a> Typer<'a> {
     /// "At a named function, `@suppress_warning(\"node.no_activation\")`
     /// acknowledges the dormant-node warning for that declaration."
     fn acknowledges(&self, code: &str) -> bool {
-        crate::syntax::suppresses_warning(&self.declaration.syntax, code)
+        crate::syntax::suppresses_warning(&self.env.declaration.syntax, code)
     }
 
     /// What a `return` to a `ref` result of type `result`, or `out =` of
@@ -1150,7 +1150,7 @@ impl<'a> Typer<'a> {
                 .and_then(|callee| name_token(&callee))
                 .map(|name| name.span())
                 .or_else(|| symbol_span(&source))
-                .map(|span| Location::new(self.file, span));
+                .map(|span| Location::new(self.env.file, span));
             let value = self.with_position(
                 |modes| &mut modes.designating,
                 designating,
@@ -1165,7 +1165,7 @@ impl<'a> Typer<'a> {
                         format!(
                             "a `ref` result takes an endpoint: a temporal input of `{}`, or a \
                              child of one",
-                            self.declaration.name
+                            self.env.declaration.name
                         ),
                         "FN-16",
                     )
@@ -1187,7 +1187,8 @@ impl<'a> Typer<'a> {
     /// True when `local` is a temporal parameter of the node marked `ref`
     /// (FN-16): an endpoint, "not a value".
     pub(super) fn is_reference(&self, local: LocalId) -> bool {
-        self.signature
+        self.env
+            .signature
             .parameters
             .get(local)
             .is_some_and(|parameter| !parameter.constant && parameter.reference)
@@ -1197,7 +1198,7 @@ impl<'a> Typer<'a> {
     /// parameter, or `out` of a `ref` result. FN-16, proposed:
     /// "otherwise `out` of a `ref` result is as a `ref` parameter is".
     pub(super) fn designates(&self, local: LocalId) -> bool {
-        self.is_reference(local) || (Some(local) == self.out && self.signature.reference)
+        self.is_reference(local) || (Some(local) == self.out && self.env.signature.reference)
     }
 
     /// Reports, at `at`, a read in a hook of `local`, an endpoint whose

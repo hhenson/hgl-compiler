@@ -29,7 +29,7 @@ impl<'a> Typer<'a> {
     /// read from its body, so that one written after the initialiser
     /// being read counts.
     fn injects_a_wake(&self) -> bool {
-        let Some(body) = child(&self.declaration.syntax, SyntaxKind::Block) else {
+        let Some(body) = child(&self.env.declaration.syntax, SyntaxKind::Block) else {
             return false;
         };
         body.children()
@@ -44,7 +44,7 @@ impl<'a> Typer<'a> {
     /// neither its scheduler nor its alarm (TIME-9: "A node that injects
     /// neither rejects it (`inject.no_scheduler`)").
     fn no_scheduler(&mut self, selector: Location) {
-        let note = if crate::phases::is_source(self.declaration) {
+        let note = if crate::phases::is_source(self.env.declaration) {
             "a source injects neither: its `yield time: value` sets its next evaluation"
         } else {
             "`inject scheduler` or `inject alarm` gives the node one"
@@ -77,12 +77,12 @@ impl<'a> Typer<'a> {
     /// node that injects one the rule does not place the selector, and
     /// it is left as it is.
     pub(super) fn scheduled_outside_hooks(&mut self, selector: Location) {
-        let what = if self.modes.testing() {
+        let what = if self.env.testing() {
             "a test"
         } else if self.modes.graph {
             "a graph"
         } else if matches!(
-            self.declaration.kind,
+            self.env.declaration.kind,
             DeclarationKind::Function(Role::Temporal)
                 | DeclarationKind::Implementation(Role::Temporal, _)
         ) {
@@ -91,7 +91,7 @@ impl<'a> Typer<'a> {
                 self.no_scheduler(selector);
             }
             return;
-        } else if self.declaration.kind == DeclarationKind::Constant {
+        } else if self.env.declaration.kind == DeclarationKind::Constant {
             "a constant"
         } else {
             "a value function"
@@ -131,7 +131,7 @@ impl<'a> Typer<'a> {
         if let Some(unread) = self.unread_pack_call(list) {
             return unread;
         }
-        let at = Location::new(self.file, name.span());
+        let at = Location::new(self.env.file, name.span());
         self.reject_configuration(name, list);
         let arguments = endpoint_arguments(list);
         // How many it takes: a selector may stand with none, and with
@@ -385,7 +385,7 @@ impl<'a> Typer<'a> {
         }
         let base = ungrouped(node.children().next()?);
         let pack = self.local_of(&base)?;
-        (self.is_temporal_input(pack) && self.signature.parameters.get(pack)?.pack.is_some())
+        (self.is_temporal_input(pack) && self.env.signature.parameters.get(pack)?.pack.is_some())
             .then_some((pack, base))
     }
 
@@ -402,7 +402,7 @@ impl<'a> Typer<'a> {
         self.modes.take_eval();
         let (kind, ty) = self.packed_endpoint(
             EndpointOperation::IsActive,
-            Location::new(self.file, name.span()),
+            Location::new(self.env.file, name.span()),
             std::iter::once(&argument),
         );
         self.endpoint_generics(name, given, &kind);
@@ -468,8 +468,8 @@ impl<'a> Typer<'a> {
                     ExprKind::DeferredPackRead
                         if operation == EndpointOperation::IsActive
                             && type_pack(
-                                &self.signature.parameters[pack],
-                                &self.signature.generics,
+                                &self.env.signature.parameters[pack],
+                                &self.env.signature.generics,
                             )
                             .is_some() =>
                     {
@@ -542,7 +542,7 @@ impl<'a> Typer<'a> {
             self.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_COUNT,
-                Location::new(self.file, name.span()),
+                Location::new(self.env.file, name.span()),
                 format!(
                     "`{}` takes 1 generic argument and is given {}",
                     name.text(),
@@ -655,7 +655,7 @@ impl<'a> Typer<'a> {
             error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_COUNT,
-                Location::new(self.file, name.span()),
+                Location::new(self.env.file, name.span()),
                 format!(
                     "`{}` takes no generic arguments and is given {given}",
                     name.text()
@@ -815,7 +815,7 @@ impl<'a> Typer<'a> {
                         format!(
                             "`{}` takes a temporal input of `{}` by its name{}",
                             operation.name(),
-                            self.declaration.name,
+                            self.env.declaration.name,
                             if input_only { "" } else { ", or `out`" }
                         )
                     },
@@ -860,7 +860,7 @@ impl Typer<'_> {
                 "TYPE-11",
             )
         };
-        let program = self.program;
+        let program = self.env.program;
         walk_statement_nodes(statements, &mut |node| {
             let Node::Expression(value) = node else {
                 return;

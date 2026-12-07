@@ -41,7 +41,7 @@ impl<'a> Typer<'a> {
         let (Some(token), Some(operand)) = (tokens(node).next(), operand) else {
             return (ExprKind::Unread, Type::Unknown);
         };
-        let at = Location::new(self.file, token.span());
+        let at = Location::new(self.env.file, token.span());
         match token.kind() {
             SyntaxKind::Bang => {
                 let operator = UnaryOperator::Not;
@@ -248,7 +248,7 @@ impl<'a> Typer<'a> {
         let operator_at = tokens(node)
             .find(|token| binary_operator(token.kind()).is_some())
             .map_or(self.at(node), |token| {
-                Location::new(self.file, token.span())
+                Location::new(self.env.file, token.span())
             });
         let (Some(left), Some(right), Some(operator)) =
             (operands.next(), operands.next(), operator)
@@ -285,7 +285,7 @@ impl<'a> Typer<'a> {
         // TST-4: "Harness comparison is intrinsic: compare presence,
         // exact present data, and shape/length; overload candidates
         // cannot change it."
-        if self.modes.testing()
+        if self.env.testing()
             && read.is_none()
             && config.is_none()
             && matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
@@ -626,7 +626,7 @@ impl<'a> Typer<'a> {
                         .filter(|token| token.kind() == SyntaxKind::Ident)
                         .any(|token| {
                             matches!(
-                                self.bindings.get(&(self.file, token.span().start)),
+                                self.env.bindings.get(&(self.env.file, token.span().start)),
                                 Some(Binding::Local { at, .. }) if *at == declaration
                             )
                         })
@@ -651,7 +651,7 @@ impl<'a> Typer<'a> {
             Form::Unary(_) => (tokens(node).next()?, vec![node.children().next()?]),
             Form::Named => return None,
         };
-        let at = Location::new(self.file, token.span());
+        let at = Location::new(self.env.file, token.span());
         let given = operands
             .into_iter()
             .zip(arguments)
@@ -937,7 +937,7 @@ impl<'a> Typer<'a> {
             return Some(Vec::new());
         }
         let Detail::Callable(public) =
-            &self.program.modules[operator.module].details[operator.declaration]
+            &self.env.program.modules[operator.module].details[operator.declaration]
         else {
             return None;
         };
@@ -1080,7 +1080,7 @@ impl<'a> Typer<'a> {
         name: &'static str,
         at: Location,
     ) -> Option<OperatorRef> {
-        let program = self.program;
+        let program = self.env.program;
         let found = self.identities.entry(name).or_insert_with(|| {
             let core = program.core()?;
             let module = &program.modules[core];
@@ -1100,7 +1100,7 @@ impl<'a> Typer<'a> {
         let identity = (*found)?;
         let core = &program.modules[identity.module];
         let declaration = &core.declarations[identity.declaration];
-        if core.path != self.module.path && !declaration.is_public() {
+        if core.path != self.env.module.path && !declaration.is_public() {
             self.diagnostics.emit(
                 error(
                     Category::Operator,
@@ -1130,7 +1130,7 @@ impl<'a> Typer<'a> {
         config: &SyntaxNode,
         operator: OperatorRef,
     ) -> (Vec<Given>, bool) {
-        let program = self.program;
+        let program = self.env.program;
         let Some(Detail::Callable(public)) = program.modules[operator.module]
             .details
             .get(operator.declaration)
@@ -1151,7 +1151,7 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let text = name.text();
-            let at = Location::new(self.file, name.span());
+            let at = Location::new(self.env.file, name.span());
             let key = options.name_key(text, true);
             // Ordinary public parameters are supplied by the operands.
             // A configuration parameter or generic value parameter of
@@ -1232,7 +1232,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         given: Vec<Given>,
     ) -> (ExprKind, Type) {
-        let program = self.program;
+        let program = self.env.program;
         let Some(Detail::Callable(public)) = program.modules[operator.module]
             .details
             .get(operator.declaration)
@@ -1258,11 +1258,12 @@ impl<'a> Typer<'a> {
         if self.diagnostics.len() != reported {
             return (self.unselected(given, symbol.form), symbol.unjudged);
         }
-        if said && !self.instance.is_empty() {
+        if said && !self.env.instance().is_empty() {
             // GEN-8: a public option can forward a constant from the
             // enclosing instance, just as a candidate's option can.
             let map: Vec<_> = self
-                .instance
+                .env
+                .instance()
                 .iter()
                 .map(|(at, argument)| (*at, argument))
                 .collect();

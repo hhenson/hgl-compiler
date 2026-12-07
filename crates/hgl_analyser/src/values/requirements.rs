@@ -49,10 +49,10 @@ impl<'a> Typer<'a> {
     /// parameter has its default. An argument that is written is never
     /// taken for the default.
     pub(super) fn applications(&mut self) {
-        let within = self.declaration.syntax.span();
-        let module = self.module;
-        let file = self.file;
-        let program = self.program;
+        let within = self.env.declaration.syntax.span();
+        let module = self.env.module;
+        let file = self.env.file;
+        let program = self.env.program;
         let written = module.written.iter().filter(|written| {
             written.at.file == file
                 && written.at.span.start >= within.start
@@ -92,7 +92,7 @@ impl<'a> Typer<'a> {
         let mut found = Vec::new();
         struct_applications(ty, &mut found);
         for (struct_, arguments) in &found {
-            if required(self.program, *struct_).is_some() {
+            if required(self.env.program, *struct_).is_some() {
                 self.requires_met(at, *struct_, arguments);
             }
         }
@@ -110,19 +110,14 @@ impl<'a> Typer<'a> {
     /// one of the parameter's type; one under `!` or `||`, and a
     /// membership, binds nothing.
     pub(super) fn bindings(&self) -> Vec<(Location, Argument)> {
-        let Some(clause) = child(&self.declaration.syntax, SyntaxKind::RequiresClause) else {
+        let Some(clause) = child(&self.env.declaration.syntax, SyntaxKind::RequiresClause) else {
             return Vec::new();
         };
         let mut relations = Vec::new();
         if let Some(condition) = clause.children().next() {
             conjoined_relations(&condition, &mut relations);
         }
-        let own: Vec<Location> = self
-            .signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect();
+        let own: Vec<Location> = self.env.generic_locations();
         let mut bound: Vec<(Location, Argument)> = Vec::new();
         // GEN-3, GEN-6: a positive bool term states the same bound as
         // `flag == true`, and its negation as `flag == false`.
@@ -168,7 +163,7 @@ impl<'a> Typer<'a> {
             bool_terms(&condition, &mut terms);
         }
         for (name, value) in terms {
-            if let Some(generic) = self.signature.generics.iter().find(|generic| {
+            if let Some(generic) = self.env.signature.generics.iter().find(|generic| {
                 generic.name == name.text()
                     && matches!(
                         generic.kind,
@@ -197,7 +192,7 @@ impl<'a> Typer<'a> {
                 (operand.kind() == SyntaxKind::NamedType)
                     .then(|| operand.text().to_string().trim().to_string())
                     .and_then(|name| {
-                        self.signature.generics.iter().find(|generic| {
+                        self.env.signature.generics.iter().find(|generic| {
                             generic.name == name && matches!(generic.kind, GenericKind::Value(_))
                         })
                     })
@@ -324,14 +319,9 @@ impl<'a> Typer<'a> {
     /// SOURCE-2 and GEN-7: the known type bound on a yield time's
     /// parameter, where its declaration states a finite set of types.
     pub(super) fn yield_time_types(&self, parameter: Location) -> Option<Vec<Type>> {
-        let clause = child(&self.declaration.syntax, SyntaxKind::RequiresClause)?;
+        let clause = child(&self.env.declaration.syntax, SyntaxKind::RequiresClause)?;
         let condition = clause.children().next()?;
-        let own: Vec<Location> = self
-            .signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect();
+        let own: Vec<Location> = self.env.generic_locations();
         self.type_bound(&condition, parameter, &own)
     }
 
@@ -341,16 +331,11 @@ impl<'a> Typer<'a> {
         let Type::Parameter { at, .. } = ty else {
             return None;
         };
-        let own: Vec<Location> = self
-            .signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect();
+        let own: Vec<Location> = self.env.generic_locations();
         if !own.contains(at) {
             return None;
         }
-        let condition = child(&self.declaration.syntax, SyntaxKind::RequiresClause)?
+        let condition = child(&self.env.declaration.syntax, SyntaxKind::RequiresClause)?
             .children()
             .next()?;
         let bound = self.type_bound(&condition, *at, &own)?;
@@ -432,6 +417,7 @@ impl<'a> Typer<'a> {
         }
         let name = left.text().to_string();
         let generic = self
+            .env
             .signature
             .generics
             .iter()
@@ -441,11 +427,11 @@ impl<'a> Typer<'a> {
         // A set can name another ordinary type parameter. Its alternatives
         // are supplied by that parameter's own finite domain (GEN-3, GEN-7).
         let type_at = |node: &SyntaxNode| -> Option<Type> {
-            let ty = self.written.get(&(self.file, node.span().start))?;
+            let ty = self.env.written.get(&(self.env.file, node.span().start))?;
             let ordinary = dependent_types
                 && within
                 && matches!(ty, Type::Parameter { at, .. }
-                if self.signature.generics.iter().any(|p| p.at == *at && matches!(p.kind, GenericKind::Type | GenericKind::Plain)));
+                if self.env.signature.generics.iter().any(|p| p.at == *at && matches!(p.kind, GenericKind::Type | GenericKind::Plain)));
             (whole(ty) && (ordinary || !mentions(ty, own))).then(|| (*ty).clone())
         };
         let equal = has_token(relation, SyntaxKind::EqEq);
@@ -494,7 +480,7 @@ impl<'a> Typer<'a> {
         let Some(Type::Parameter { name, .. }) = &public.result else {
             return None;
         };
-        let module = &self.program.modules[operator.module];
+        let module = &self.env.program.modules[operator.module];
         let declaration = &module.declarations[operator.declaration];
         let clause = child(&declaration.syntax, SyntaxKind::RequiresClause)?;
         let mut sets = Vec::new();
@@ -585,13 +571,8 @@ impl<'a> Typer<'a> {
         if self.cycles > cycles_before {
             return true;
         }
-        let program = self.program;
-        let own: Vec<Location> = self
-            .signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect();
+        let program = self.env.program;
+        let own: Vec<Location> = self.env.generic_locations();
         // A struct applied with a generic parameter of the declaration
         // being read is told for each instance ([`instances_hold`]).
         let function =
@@ -677,13 +658,8 @@ impl<'a> Typer<'a> {
         if self.cycles > cycles_before {
             return true;
         }
-        let program = self.program;
-        let own: Vec<_> = self
-            .signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect();
+        let program = self.env.program;
+        let own: Vec<_> = self.env.generic_locations();
         let report = match held {
             Some(true) => return true,
             Some(false) => unmet(program, callee, at, &condition),
@@ -732,7 +708,7 @@ impl<'a> Typer<'a> {
         {
             return false;
         }
-        let Some((_, condition)) = required(self.program, callee) else {
+        let Some((_, condition)) = required(self.env.program, callee) else {
             return false;
         };
         let mut conjuncts = Vec::new();
@@ -760,7 +736,7 @@ impl<'a> Typer<'a> {
         }
         if !unmet_reported(self.diagnostics, at) {
             self.diagnostics
-                .emit(unmet(self.program, callee, at, &condition));
+                .emit(unmet(self.env.program, callee, at, &condition));
         }
         true
     }
@@ -772,6 +748,7 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|(at, member)| {
                 let parameter = self
+                    .env
                     .signature
                     .generics
                     .iter()
@@ -812,13 +789,8 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         condition: &SyntaxNode,
     ) -> bool {
-        let program = self.program;
-        let own: Vec<Location> = self
-            .signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect();
+        let program = self.env.program;
+        let own: Vec<Location> = self.env.generic_locations();
         let evidence_types = generics
             .iter()
             .filter_map(|argument| match argument {
@@ -871,7 +843,7 @@ impl<'a> Typer<'a> {
         }
         let bound = self.bound.clone();
         let name = &program.modules[callee.0].declarations[callee.1].name;
-        let body = &self.declaration.name;
+        let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
         if combinations.len() > remaining {
             self.diagnostics.emit(untold_with_reason(
@@ -905,7 +877,7 @@ impl<'a> Typer<'a> {
                 type_packs: type_packs.to_vec(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
-                test_candidates: self.test_candidates,
+                test_candidates: self.env.test_candidates,
                 required: None,
                 at,
                 via: None,
@@ -1063,6 +1035,7 @@ impl<'a> Typer<'a> {
     /// type. An `each` over the same pack's keys constrains every member.
     fn stated_pack_members(&self) -> Vec<StatedPackMember> {
         if !self
+            .env
             .signature
             .generics
             .iter()
@@ -1070,7 +1043,7 @@ impl<'a> Typer<'a> {
         {
             return Vec::new();
         }
-        let Some(condition) = child(&self.declaration.syntax, SyntaxKind::RequiresClause)
+        let Some(condition) = child(&self.env.declaration.syntax, SyntaxKind::RequiresClause)
             .and_then(|clause| clause.children().next())
         else {
             return Vec::new();
@@ -1105,6 +1078,7 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let Some(pack) = self
+                .env
                 .signature
                 .generics
                 .iter()
@@ -1115,7 +1089,7 @@ impl<'a> Typer<'a> {
             if view.text() != "arg_keys" {
                 continue;
             }
-            let bound = Location::new(self.file, bound.span());
+            let bound = Location::new(self.env.file, bound.span());
             let mut relations = Vec::new();
             conjoined_relations(&body, &mut relations);
             for relation in relations {
@@ -1144,8 +1118,8 @@ impl<'a> Typer<'a> {
         let mut operands = relation.children();
         let left_at = operands.next()?.span().start;
         let right_at = operands.next()?.span().start;
-        let left = self.written.get(&(self.file, left_at))?;
-        let right = self.written.get(&(self.file, right_at))?;
+        let left = self.env.written.get(&(self.env.file, left_at))?;
+        let right = self.env.written.get(&(self.env.file, right_at))?;
         // A relation to another member does not read either member's type.
         let readable = |given| {
             whole(given) && !given.any_part(&|ty| matches!(ty, Type::PackMember { .. }), &|_| false)
@@ -1175,6 +1149,7 @@ impl<'a> Typer<'a> {
             return Vec::new();
         }
         let ordinary: Vec<_> = self
+            .env
             .signature
             .generics
             .iter()
@@ -1196,7 +1171,7 @@ impl<'a> Typer<'a> {
                 })
             })
             .collect();
-        self.signature
+        self.env.signature
             .generics
             .iter()
             .map(|generic| generic.at)
@@ -1241,7 +1216,12 @@ impl<'a> Typer<'a> {
             ty.any_part(
                 &|part| {
                     if let Type::PackMember { pack, key, .. } = part
-                        && self.signature.generics.iter().any(|slot| slot.at == *pack)
+                        && self
+                            .env
+                            .signature
+                            .generics
+                            .iter()
+                            .any(|slot| slot.at == *pack)
                     {
                         remember(&mut keys.borrow_mut(), *pack, key);
                     }
@@ -1535,7 +1515,7 @@ impl<'a> Typer<'a> {
                 ty,
                 Type::Parameter { at, .. }
                     if self
-                        .signature
+                        .env.signature
                         .generics
                         .iter()
                         .find(|generic| generic.at == *at)
@@ -1693,15 +1673,17 @@ impl<'a> Typer<'a> {
         if set.kind() != SyntaxKind::ConstraintSet {
             return None;
         }
-        let Type::PackMember { pack, key, .. } =
-            self.written.get(&(self.file, member.span().start))?
+        let Type::PackMember { pack, key, .. } = self
+            .env
+            .written
+            .get(&(self.env.file, member.span().start))?
         else {
             return None;
         };
         let types: Vec<_> = set
             .children()
             .map(|item| {
-                let ty = self.written.get(&(self.file, item.span().start))?;
+                let ty = self.env.written.get(&(self.env.file, item.span().start))?;
                 (whole(ty) && !ty.any_part(&|ty| matches!(ty, Type::PackMember { .. }), &|_| false))
                     .then(|| (*ty).clone())
             })
@@ -1736,7 +1718,7 @@ impl<'a> Typer<'a> {
         if self.cycles > cycles_before {
             return;
         }
-        let program = self.program;
+        let program = self.env.program;
         let report = match held {
             Some(false) => unmet(program, callee, at, &condition),
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
@@ -1774,10 +1756,11 @@ impl<'a> Typer<'a> {
         packs: &[hir::TypePackArgument],
         arguments: &[hir::Argument],
     ) -> bool {
-        let Some((_, condition)) = required(self.program, callee) else {
+        let Some((_, condition)) = required(self.env.program, callee) else {
             return false;
         };
-        let Detail::Callable(signature) = &self.program.modules[callee.0].details[callee.1] else {
+        let Detail::Callable(signature) = &self.env.program.modules[callee.0].details[callee.1]
+        else {
             return false;
         };
         let laws = crate::laws::verdicts(&condition, &|node| {
@@ -1807,10 +1790,10 @@ impl<'a> Typer<'a> {
         }
         if held == Some(false) {
             self.diagnostics
-                .emit(unmet(self.program, callee, at, &condition));
+                .emit(unmet(self.env.program, callee, at, &condition));
         } else if held.is_none() {
             self.diagnostics.emit(untold_with_reason(
-                self.program,
+                self.env.program,
                 callee,
                 at,
                 &condition,
@@ -1855,7 +1838,7 @@ impl<'a> Typer<'a> {
         packs: &[hir::TypePackArgument],
         argument: &dyn Fn(&Typer<'_>, usize, crate::laws::Law) -> Option<bool>,
     ) -> Option<bool> {
-        let (_, condition) = required(self.program, target)?;
+        let (_, condition) = required(self.env.program, target)?;
         self.apply_law_defaults(target, signature, defaulted, bindings, argument);
         let laws = crate::laws::verdicts(&condition, &|node| {
             self.law_answer(target, signature, node, argument)
@@ -1926,7 +1909,7 @@ impl<'a> Typer<'a> {
         (laws, options): (&[(u32, Option<bool>)], &[CandidateOption]),
         symbolic_member: bool,
     ) -> Option<(SyntaxNode, Option<bool>, bool)> {
-        let program = self.program;
+        let program = self.env.program;
         let (parameters, condition) = required(program, (module, declaration))?;
         let declared = &program.modules[module].declarations[declaration];
         let file = declared.at.file;
@@ -1963,7 +1946,7 @@ impl<'a> Typer<'a> {
             }
             let read = {
                 let typer = typer.borrow();
-                let declared_in = &typer.program.modules[module];
+                let declared_in = &typer.env.program.modules[module];
                 let written = |operand: &SyntaxNode| -> Option<Type> {
                     let start = operand.span().start;
                     let read = declared_in.written.iter().find(|written| {
@@ -1972,7 +1955,7 @@ impl<'a> Typer<'a> {
                     let ty = placed(substitute_within(&read.ty, &map), &own);
                     whole(&ty).then_some(ty)
                 };
-                read_requirement(typer.program, declared_in, file, node, &written)
+                read_requirement(typer.env.program, declared_in, file, node, &written)
             }?;
             let (operator, operands, result) = read;
             typer
@@ -2024,7 +2007,7 @@ impl<'a> Typer<'a> {
         (module, generics): (usize, &[Argument]),
         calls: &[SyntaxNode],
     ) -> Vec<Option<Read>> {
-        let program = self.program;
+        let program = self.env.program;
         let declared_in = &program.modules[module];
         let file = declared_in.files[declared.file].file;
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
@@ -2084,7 +2067,7 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         uses: &[(usize, Location)],
     ) -> Vec<hir::Answer> {
-        let program = self.program;
+        let program = self.env.program;
         let declared_in = &program.modules[module];
         let declared = &declared_in.declarations[declaration];
         let Some(Detail::Callable(signature)) = declared_in.details.get(declaration) else {
@@ -2206,7 +2189,7 @@ impl<'a> Typer<'a> {
         negated: bool,
         (report_unmet, uses, condition): (bool, &[(usize, Location)], &SyntaxNode),
     ) -> hir::Answer {
-        let program = self.program;
+        let program = self.env.program;
         let cycles_before = self.cycles;
         let answered = self.answered(operator, (file, operands), result, true, negated);
         // GEN-16: a cycle found under this test is its rejection,
@@ -2421,7 +2404,7 @@ impl<'a> Typer<'a> {
                     "GEN-16"
                 };
                 self.diagnostics.emit(cycle_flip(
-                    self.program,
+                    self.env.program,
                     record.key.0,
                     at,
                     Some(record.site),
@@ -2599,8 +2582,12 @@ impl<'a> Typer<'a> {
             if !self.answering {
                 let at = self.test_root.unwrap_or(self.requirements_testing[0].site);
                 if !cycle_reported(self.diagnostics, at) {
-                    self.diagnostics
-                        .emit(cycle(self.program, operator, at, Some(testing.site)));
+                    self.diagnostics.emit(cycle(
+                        self.env.program,
+                        operator,
+                        at,
+                        Some(testing.site),
+                    ));
                 }
             }
             return (testing, Step::Test);
@@ -2668,7 +2655,7 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         site: Location,
     ) -> Option<Testing> {
-        let Some(Detail::Callable(public)) = self.program.modules[operator.module]
+        let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
             .details
             .get(operator.declaration)
         else {
@@ -2734,7 +2721,7 @@ impl<'a> Typer<'a> {
                 result: requested
                     .clone()
                     .or_else(|| wanted.place.cloned())
-                    .or_else(|| fixed_result(self.program, operator)),
+                    .or_else(|| fixed_result(self.env.program, operator)),
                 site,
             });
         }
@@ -2750,7 +2737,7 @@ impl<'a> Typer<'a> {
                 .collect(),
             result: requested
                 .or_else(|| wanted.place.cloned())
-                .or_else(|| fixed_result(self.program, operator)),
+                .or_else(|| fixed_result(self.env.program, operator)),
             site,
             through_fields: false,
             negated: false,
@@ -2771,7 +2758,7 @@ impl<'a> Typer<'a> {
         operands: &[(SyntaxNode, Type)],
         result: Option<&Type>,
     ) -> Option<Option<Type>> {
-        let Some(Detail::Callable(public)) = self.program.modules[operator.module]
+        let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
             .details
             .get(operator.declaration)
         else {
@@ -2796,7 +2783,7 @@ impl<'a> Typer<'a> {
         Some(
             requested
                 .or_else(|| result.cloned())
-                .or_else(|| fixed_result(self.program, operator)),
+                .or_else(|| fixed_result(self.env.program, operator)),
         )
     }
 
@@ -2843,7 +2830,7 @@ impl<'a> Typer<'a> {
         ty: &Type,
     ) -> Result<Callee, Unconverted> {
         use Unconverted::NoCandidate;
-        let program = self.program;
+        let program = self.env.program;
         let module = program.core().ok_or(NoCandidate)?;
         let core = &program.modules[module];
         let declaration = core
@@ -2868,7 +2855,7 @@ impl<'a> Typer<'a> {
         } = self
             .answered(
                 operator,
-                (self.file, vec![(operand, ty.clone())]),
+                (self.env.file, vec![(operand, ty.clone())]),
                 Some(&result),
                 false,
                 false,
@@ -2913,7 +2900,7 @@ impl<'a> Typer<'a> {
             generics,
             type_packs,
             requirements,
-            test_candidates: self.test_candidates,
+            test_candidates: self.env.test_candidates,
         })
     }
 
@@ -2932,7 +2919,7 @@ impl<'a> Typer<'a> {
         let own = self.stated_for();
         let generic = operands.iter().any(|(_, ty)| mentions(ty, &own))
             || result.is_some_and(|result| mentions(result, &own));
-        let program = self.program;
+        let program = self.env.program;
         let Some(Detail::Callable(public)) = program.modules[operator.module]
             .details
             .get(operator.declaration)
@@ -2972,7 +2959,7 @@ impl<'a> Typer<'a> {
         // defaults, or as its arrow says.
         let asked: Option<Type> = requested
             .or_else(|| result.cloned())
-            .or_else(|| fixed_result(self.program, operator));
+            .or_else(|| fixed_result(self.env.program, operator));
         if generic {
             // GEN-7: what the declaration being read states is evidence
             // for the same call: this operator, these types, and the
@@ -3163,7 +3150,7 @@ impl<'a> Typer<'a> {
     fn asked_by(&self, requirement: &Requirement) -> Option<Option<Type>> {
         let operator = requirement.operator;
         let arrow = requirement.result.as_ref();
-        let Some(Detail::Callable(public)) = self.program.modules[operator.module]
+        let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
             .details
             .get(operator.declaration)
         else {
@@ -3190,7 +3177,8 @@ impl<'a> Typer<'a> {
     /// its generic parameters, and the field value of each loop being
     /// read over a value of one (GEN-7, GEN-10).
     fn stated_for(&self) -> Vec<Location> {
-        self.signature
+        self.env
+            .signature
             .generics
             .iter()
             .map(|generic| generic.at)
@@ -3208,7 +3196,7 @@ impl<'a> Typer<'a> {
     /// type". The name is an operator when it is bound to one; a
     /// requirement supplied with what is no type is not read here.
     fn requirements(&self) -> Vec<Requirement> {
-        let Some(condition) = child(&self.declaration.syntax, SyntaxKind::RequiresClause)
+        let Some(condition) = child(&self.env.declaration.syntax, SyntaxKind::RequiresClause)
             .and_then(|clause| clause.children().next())
         else {
             return Vec::new();
@@ -3265,11 +3253,11 @@ impl<'a> Typer<'a> {
         call: &SyntaxNode,
         binding: &[(Location, Argument)],
     ) -> Option<(OperatorRef, Vec<Type>, Option<Type>)> {
-        let program = self.program;
+        let program = self.env.program;
         // What the `read` pass said a type written here means, with a
         // quantifier's name in place.
         let type_at = |node: &SyntaxNode| -> Option<Type> {
-            let ty = self.written.get(&(self.file, node.span().start))?;
+            let ty = self.env.written.get(&(self.env.file, node.span().start))?;
             let map: Vec<(Location, &Argument)> = binding
                 .iter()
                 .map(|(at, argument)| (*at, argument))
@@ -3347,14 +3335,19 @@ impl<'a> Typer<'a> {
                 };
                 // The parameter the name is bound to, however it is
                 // spelled: `s::Row` names no generic parameter `Row`.
-                let at = Location::new(self.file, name.span());
-                let bound_to = self.module.uses.iter().find_map(|used| match used.binding {
-                    Binding::Local {
-                        at: declared,
-                        kind: LocalKind::GenericParameter,
-                    } if used.at == at => Some(declared),
-                    _ => None,
-                });
+                let at = Location::new(self.env.file, name.span());
+                let bound_to = self
+                    .env
+                    .module
+                    .uses
+                    .iter()
+                    .find_map(|used| match used.binding {
+                        Binding::Local {
+                            at: declared,
+                            kind: LocalKind::GenericParameter,
+                        } if used.at == at => Some(declared),
+                        _ => None,
+                    });
                 let Some(bound) = tokens(node)
                     .filter(|token| token.kind() == SyntaxKind::Ident)
                     .nth(1)
@@ -3365,7 +3358,7 @@ impl<'a> Typer<'a> {
                     return Vec::new();
                 }
                 let binding = [(
-                    Location::new(self.file, bound.span()),
+                    Location::new(self.env.file, bound.span()),
                     Argument::Type(field.clone()),
                 )];
                 self.stated_guarantees(&body, &binding)
@@ -3443,7 +3436,7 @@ impl<'a> Typer<'a> {
         if own.is_empty() {
             return None;
         }
-        let Some(Detail::Callable(public)) = self.program.modules[operator.module]
+        let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
             .details
             .get(operator.declaration)
         else {
@@ -3627,7 +3620,8 @@ impl<'a> Typer<'a> {
             operands,
             places,
         } = required;
-        let public = match &self.program.modules[operator.module].details[operator.declaration] {
+        let public = match &self.env.program.modules[operator.module].details[operator.declaration]
+        {
             Detail::Callable(public) => public,
             _ => unreachable!("a requirement names an operator signature"),
         };
@@ -3663,7 +3657,7 @@ impl<'a> Typer<'a> {
             Box::new(hir::ConfigurationRead {
                 raise: self.raise_here(),
                 result: self.result_type().cloned(),
-                anonymous: self.anonymous.is_some(),
+                anonymous: self.env.anonymous.is_some(),
             })
         });
         let arguments = given
@@ -5259,25 +5253,18 @@ pub(super) fn instances_hold(
                 };
                 let (bindings, written, arguments) = &tables[module];
                 let sink = std::cell::RefCell::new(Vec::new());
-                let mut typer = super::Typer::bare(
-                    program,
-                    unit,
-                    &unit.declarations[declaration],
-                    &signature,
-                    super::Tables {
-                        bindings,
-                        written,
-                        calls: arguments,
-                        selecting: &sink,
-                    },
-                    diagnostics,
-                );
-                typer.test_candidates = made.test_candidates.or(typer.test_candidates);
-                typer.instance = declared
-                    .iter()
-                    .copied()
-                    .zip(made.generics.iter().cloned())
-                    .collect();
+                let found = super::Tables {
+                    bindings,
+                    written,
+                    calls: arguments,
+                    selecting: &sink,
+                };
+                let item = &unit.declarations[declaration];
+                let instance = declared.iter().copied().zip(made.generics.iter().cloned());
+                let env = super::Env::new(program, unit, item, &signature, found)
+                    .with_test_candidates(made.test_candidates)
+                    .with_arguments(instance.collect());
+                let mut typer = Typer::from_env(env, found.selecting, diagnostics);
                 let body_locals = unit
                     .bodies
                     .get(declaration)
@@ -5295,6 +5282,8 @@ pub(super) fn instances_hold(
                             .any(|later| later.at == call.at)
                     })
                     .map(|(_, call)| call);
+                let selection_env = Rc::clone(&typer.env);
+                let instance = selection_env.instance();
                 for call in standing {
                     // A deferred anonymous call is read under its own
                     // lexical locals, with the same enclosing generics.
@@ -5327,7 +5316,7 @@ pub(super) fn instances_hold(
                         rejected(&mut typer, vec![report]);
                         continue;
                     }
-                    match typer.select_at_instance(call, &enclosing_packs, None) {
+                    match typer.select_at_instance(call, instance, &enclosing_packs, None) {
                         AtInstance::Selected(chosen, given) => {
                             let (module, declaration, generics) =
                                 (chosen.module, chosen.declaration, chosen.generics.clone());
@@ -5374,7 +5363,7 @@ pub(super) fn instances_hold(
                                 constants,
                                 forwarded: false,
                                 answers,
-                                test_candidates: typer.test_candidates,
+                                test_candidates: typer.env.test_candidates,
                                 at: call.at,
                                 via: None,
                             });
@@ -5422,22 +5411,17 @@ pub(super) fn instances_hold(
                     let unit = &program.modules[module];
                     let (bindings, written, arguments) = &tables[module];
                     let sink = std::cell::RefCell::new(Vec::new());
-                    let mut typer = super::Typer::bare(
-                        program,
-                        unit,
-                        &unit.declarations[declaration],
-                        &empty,
-                        super::Tables {
-                            bindings,
-                            written,
-                            calls: arguments,
-                            selecting: &sink,
-                        },
-                        diagnostics,
-                    );
-                    // TST-1: the struct's `requires` is tested with the
-                    // candidates the making call sees.
-                    typer.test_candidates = test_candidates.or(typer.test_candidates);
+                    let found = super::Tables {
+                        bindings,
+                        written,
+                        calls: arguments,
+                        selecting: &sink,
+                    };
+                    // TST-1: a struct's requires sees the making call's candidates.
+                    let item = &unit.declarations[declaration];
+                    let env = super::Env::new(program, unit, item, &empty, found)
+                        .with_test_candidates(test_candidates);
+                    let mut typer = Typer::from_env(env, found.selecting, diagnostics);
                     let before = typer.diagnostics.len();
                     for &root in &from {
                         if forwarded {
@@ -5914,14 +5898,15 @@ impl<'a> Typer<'a> {
     pub(super) fn cycle_note(&self) -> Option<String> {
         let record = self.left_out.first()?;
         let (module, declaration) = record.candidate?;
-        let Detail::Callable(signature) = self.program.modules[module].details.get(declaration)?
+        let Detail::Callable(signature) =
+            self.env.program.modules[module].details.get(declaration)?
         else {
             return None;
         };
-        let name = &self.program.modules[module].declarations[declaration].name;
+        let name = &self.env.program.modules[module].declarations[declaration].name;
         let step = |(operator, operands, _): &Tested| {
             let name =
-                &self.program.modules[operator.module].declarations[operator.declaration].name;
+                &self.env.program.modules[operator.module].declarations[operator.declaration].name;
             let operands: Vec<String> = operands.iter().map(Type::to_string).collect();
             format!("`{name}({})`", operands.join(", "))
         };

@@ -52,7 +52,7 @@ impl Typer<'_> {
         callback_slot: usize,
         arguments: impl IntoIterator<Item = (usize, &'e SyntaxNode, Option<&'e Expr>)>,
     ) -> Vec<CallbackLawInput> {
-        let unit = &self.program.modules[module];
+        let unit = &self.env.program.modules[module];
         let declared = &unit.declarations[declaration];
         let mut needed: Vec<_> = child(&declared.syntax, SyntaxKind::RequiresClause)
             .into_iter()
@@ -120,7 +120,7 @@ impl Typer<'_> {
         if named.peek().is_none() {
             return Ok(Vec::new());
         }
-        let unit = &self.program.modules[receiver.0];
+        let unit = &self.env.program.modules[receiver.0];
         let declaration = &unit.declarations[receiver.1];
         let generics = &signature.generics;
         super::quantifiers::bind(unit, declaration, generics, packs, found);
@@ -182,7 +182,7 @@ impl Typer<'_> {
         found: &mut [Option<Argument>],
         argument: &dyn Fn(&Typer<'_>, usize, Law) -> Option<bool>,
     ) {
-        let declaration = &self.program.modules[callee.0].declarations[callee.1];
+        let declaration = &self.env.program.modules[callee.0].declarations[callee.1];
         for &index in defaulted {
             let Some(default) = generic_default(&declaration.syntax, &signature.generics[index])
             else {
@@ -221,7 +221,7 @@ impl Typer<'_> {
         node: &SyntaxNode,
         argument: &dyn Fn(&Typer<'_>, usize, Law) -> Option<bool>,
     ) -> Option<Option<bool>> {
-        let module = &self.program.modules[callee.0];
+        let module = &self.env.program.modules[callee.0];
         let declared = &module.declarations[callee.1];
         let (law, name) = crate::laws::query(module, declared.at.file, node)?;
         let parameter = crate::laws::parameter(signature, &name)?;
@@ -235,13 +235,13 @@ impl Typer<'_> {
             && let Callee::Parameter { parameter, .. } = callback.as_ref()
         {
             return crate::laws::stated(
-                (self.module, self.file),
-                self.signature,
-                &self.declaration.syntax,
+                (self.env.module, self.env.file),
+                self.env.signature,
+                &self.env.declaration.syntax,
                 *parameter,
                 law,
             );
         }
-        crate::laws::value(self.program, law, expression)
+        crate::laws::value(self.env.program, law, expression)
     }
 }

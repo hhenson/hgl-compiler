@@ -28,7 +28,7 @@ impl<'a> Typer<'a> {
             return Some(*capability);
         }
         let own = (self.locals[local].kind == LocalKind::Inject && Some(local) != self.out)
-            || self.program.is_capability_type(&self.locals[local].ty);
+            || self.env.program.is_capability_type(&self.locals[local].ty);
         own.then_some(local)
     }
 
@@ -252,7 +252,7 @@ impl<'a> Typer<'a> {
                     .and_then(|name| self.declarations(&name))
                     .is_some_and(|(module, declarations)| {
                         declarations.iter().any(|&declaration| {
-                            self.program.modules[module].declarations[declaration].kind
+                            self.env.program.modules[module].declarations[declaration].kind
                                 == DeclarationKind::Struct
                         })
                     });

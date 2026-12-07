@@ -1,24 +1,10 @@
-//! The body kind, read positions and probes used by the typing pass.
+//! The switched modes, read positions and probes used by the typing pass.
 
 use hgl_diagnostics::Location;
 use hgl_parser::SyntaxNode;
 
 use super::Typer;
 use crate::hir::Hook;
-
-/// The body kind chosen when a reader starts a test or an application store.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum BodyKind {
-    /// A reader outside a test block or application store.
-    #[default]
-    Ordinary,
-    /// A named simulation test (TST-3).
-    Test,
-    /// A named test that may also use `run` and inject `run_config` (TST-17).
-    IntegrationTest,
-    /// The statements before an application's run (UNIT-14).
-    ApplicationStore,
-}
 
 /// The declaration whose initializer is being read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,8 +18,6 @@ pub(super) enum Initializer {
 /// The modes a reader carries through a body and its nested readings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Modes {
-    /// The body kind, which is fixed even while reading a nested expression.
-    pub(super) body: BodyKind,
     /// In composition, temporal parameters are connections (FN-3).
     pub(super) graph: bool,
     /// Value code selecting among all operator candidates (GEN-5, TST-3, UNIT-14).
@@ -69,21 +53,6 @@ pub(super) struct Modes {
 }
 
 impl Modes {
-    /// Whether the reader is in a named test of either kind (TST-3).
-    pub(super) fn testing(&self) -> bool {
-        matches!(self.body, BodyKind::Test | BodyKind::IntegrationTest)
-    }
-
-    /// Whether the reader is in an integration test (TST-17).
-    pub(super) fn integration(&self) -> bool {
-        self.body == BodyKind::IntegrationTest
-    }
-
-    /// Whether the reader is in the application store (UNIT-14).
-    pub(super) fn applying(&self) -> bool {
-        self.body == BodyKind::ApplicationStore
-    }
-
     /// Takes the pending eval position so only the target call sees it (TST-5).
     pub(super) fn take_eval(&mut self) -> bool {
         std::mem::take(&mut self.evaluating)

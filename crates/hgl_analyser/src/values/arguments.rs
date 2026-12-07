@@ -48,7 +48,7 @@ impl<'a> Typer<'a> {
                 error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_COUNT,
-                    Location::new(self.file, name.span()),
+                    Location::new(self.env.file, name.span()),
                     format!("`{}` takes no generic argument", name.text()),
                     "ERR-2",
                 )
@@ -66,7 +66,7 @@ impl<'a> Typer<'a> {
                 declaration,
                 arguments,
                 ..
-            }) if self.program.modules[*module].declarations[*declaration].kind
+            }) if self.env.program.modules[*module].declarations[*declaration].kind
                 == DeclarationKind::Struct =>
             {
                 self.construct(
@@ -135,7 +135,7 @@ impl<'a> Typer<'a> {
         given: Option<Vec<Argument>>,
         settled: bool,
     ) -> (ExprKind, Type) {
-        let program = self.program;
+        let program = self.env.program;
         let declared = &program.modules[module].declarations[declaration];
         let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) else {
             return self.unread_call(list);
@@ -149,7 +149,7 @@ impl<'a> Typer<'a> {
                     if list.kind() == SyntaxKind::KeyedExpr {
                         self.at(list)
                     } else {
-                        Location::new(self.file, name.span())
+                        Location::new(self.env.file, name.span())
                     },
                     format!(
                         "`{}` is an abstract struct and is not constructed",
@@ -205,7 +205,7 @@ impl<'a> Typer<'a> {
             .members
             .iter()
             .map(|member| {
-                let ty = self.program.specialize_type(&member.ty, &map);
+                let ty = self.env.program.specialize_type(&member.ty, &map);
                 Slot {
                     name: &member.name,
                     configuration: false,
@@ -289,11 +289,11 @@ impl<'a> Typer<'a> {
             let at = if list.kind() == SyntaxKind::KeyedExpr {
                 self.at(list)
             } else {
-                Location::new(self.file, Span::new(name.span().start, list.span().end))
+                Location::new(self.env.file, Span::new(name.span().start, list.span().end))
             };
             if inferring
                 && crate::key_types::check_struct_application(
-                    self.program,
+                    self.env.program,
                     &ty,
                     at,
                     self.diagnostics,
@@ -341,7 +341,8 @@ impl<'a> Typer<'a> {
         else {
             return None;
         };
-        let Detail::Struct(structure) = &self.program.modules[*module].details[*declaration] else {
+        let Detail::Struct(structure) = &self.env.program.modules[*module].details[*declaration]
+        else {
             return None;
         };
         let generics = &structure.generics;
@@ -435,7 +436,7 @@ impl<'a> Typer<'a> {
         let callee_at = if list.kind() == SyntaxKind::KeyedExpr {
             self.at(list)
         } else {
-            Location::new(self.file, callee.span())
+            Location::new(self.env.file, callee.span())
         };
         let pack = |kind| {
             let mut matches = slots
@@ -553,7 +554,7 @@ impl<'a> Typer<'a> {
                     named_seen |= !brace && forwarded.is_none();
                     let name_at = name
                         .as_ref()
-                        .map_or(at, |name| Location::new(self.file, name.span()));
+                        .map_or(at, |name| Location::new(self.env.file, name.span()));
                     let found = slots
                         .iter()
                         .position(|slot| slot.pack.is_none() && slot.name == text);
@@ -624,7 +625,10 @@ impl<'a> Typer<'a> {
                 filled[index] = true;
                 slots[index].pack.map(|kind| {
                     let site = name.as_ref().map_or(at, |name| {
-                        Location::new(self.file, Span::new(name.span().start, value.span().end))
+                        Location::new(
+                            self.env.file,
+                            Span::new(name.span().start, value.span().end),
+                        )
                     });
                     capture_key(&mut pack_locations[index], kind, name_text, site)
                 })
@@ -741,7 +745,7 @@ impl<'a> Typer<'a> {
                 .find(|token| token.kind() == SyntaxKind::RParen)
                 .map_or_else(
                     || self.at(list),
-                    |token| Location::new(self.file, token.span()),
+                    |token| Location::new(self.env.file, token.span()),
                 )
         } else {
             return;
@@ -858,7 +862,7 @@ impl<'a> Typer<'a> {
                     // matching `slot.ty`; try that reading first when
                     // rereading is permitted.
                     if self.modes.graph
-                        && !self.modes.testing()
+                        && !self.env.testing()
                         && self.modes.hook.is_none()
                         && matches!(
                             crate::syntax::ungrouped(node.clone()).kind(),

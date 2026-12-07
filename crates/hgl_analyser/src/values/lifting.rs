@@ -294,11 +294,11 @@ impl<'a> Typer<'a> {
     /// with the locals read so far.
     pub(super) fn category(&self, value: &Expr) -> ValueCategory {
         let known = self
-            .anonymous
+            .anonymous_flow
             .as_ref()
             .filter(|_| !self.modes.type_query)
             .and_then(|body| body.immediate_values.as_deref())
-            .map(|locals| ImmediateValues::new(self.program, &self.instance, locals));
+            .map(|locals| ImmediateValues::new(self.env.program, self.env.instance(), locals));
         self.category_with_reached_locals(&self.locals, value, known, None)
     }
 
@@ -312,10 +312,10 @@ impl<'a> Typer<'a> {
         reached: Option<&ReachedLocals>,
     ) -> ValueCategory {
         category_with_functions(
-            self.program,
+            self.env.program,
             locals,
             value,
-            &self.pack_functions,
+            self.env.inputs.pack_functions,
             &self.callback_captures,
             known,
             reached,
@@ -327,14 +327,14 @@ impl<'a> Typer<'a> {
     /// while the graph is built. TIME-2: "Composition describes a typed
     /// graph without reading live payloads."
     pub(super) fn constants_of(&mut self, kind: &ExprKind) {
-        check_const_arguments(self.program, &self.locals, kind, self.diagnostics);
+        check_const_arguments(self.env.program, &self.locals, kind, self.diagnostics);
     }
 
     /// True when `value` is a connection of a graph's body: what a
     /// temporal input or a graph's result is given in composition.
     pub(super) fn composes(&self, value: &Expr) -> bool {
         self.modes.graph
-            && !self.modes.testing()
+            && !self.env.testing()
             && self.modes.hook.is_none()
             && self.category(value) == ValueCategory::Connection
     }
