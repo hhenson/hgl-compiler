@@ -3,6 +3,7 @@
 
 #include <doctest/doctest.h>
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -287,4 +288,154 @@ TEST_CASE("an error configuration is held directly as hgraph::Scalar (FN-1, ERR-
     };
     CHECK(hglrt::testing::evaluate<hglrt::str>(entry).entries ==
           hglrt::testing::Recorded<hglrt::str>{{start, "a:bad|b:bad|a:bad@m::f@1"}});
+}
+
+namespace hglrt_sources_bundle {
+struct Scale {
+    hglrt::f64 factor;
+    hglrt::i64 tag;
+    friend bool operator==(const Scale&, const Scale&) = default;
+};
+
+struct NestedScale {
+    Scale inner;
+    hglrt::list<hglrt::f64> weights;
+    std::array<hglrt::f64, 2> fixed;
+    std::optional<hglrt::f64> bias;
+    friend bool operator==(const NestedScale&, const NestedScale&) = default;
+};
+} // namespace hglrt_sources_bundle
+
+template <>
+struct hglrt::fields<hglrt_sources_bundle::Scale> {
+    static constexpr auto members =
+        std::tuple{&hglrt_sources_bundle::Scale::factor, &hglrt_sources_bundle::Scale::tag};
+};
+
+template <>
+struct hgraph::native_bundle<hglrt_sources_bundle::Scale> {
+    using schema =
+        hgraph::NominalBundle<"test.sources", "Scale", false, hgraph::BundleParents<>, hgraph::BundleArguments<>,
+                              hgraph::Field<"factor", hgraph::Float>, hgraph::Field<"tag", hgraph::Int>>;
+    static constexpr auto members = hglrt::fields<hglrt_sources_bundle::Scale>::members;
+};
+
+template <>
+struct hglrt::fields<hglrt_sources_bundle::NestedScale> {
+    static constexpr auto members = std::tuple{
+        &hglrt_sources_bundle::NestedScale::inner, &hglrt_sources_bundle::NestedScale::weights,
+        &hglrt_sources_bundle::NestedScale::fixed, &hglrt_sources_bundle::NestedScale::bias};
+};
+
+template <>
+struct hgraph::native_bundle<hglrt_sources_bundle::NestedScale> {
+    using schema = hgraph::NominalBundle<
+        "test.sources", "NestedScale", false, hgraph::BundleParents<>, hgraph::BundleArguments<>,
+        hgraph::Field<"inner", hgraph::native_bundle<hglrt_sources_bundle::Scale>::schema>,
+        hgraph::Field<"weights", hglrt::list_value<hgraph::Float>>,
+        hgraph::Field<"fixed", hglrt::list_value<hgraph::Float, 2>>,
+        hgraph::Field<"bias", hgraph::Optional<hgraph::Float>>>;
+    static constexpr auto members = hglrt::fields<hglrt_sources_bundle::NestedScale>::members;
+};
+
+namespace {
+
+struct ScaleReciprocal {
+    static constexpr auto name = "test::scale_reciprocal";
+
+    static void eval(hgraph::In<"x", hgraph::TS<hglrt::f64>> x,
+                     hgraph::Scalar<"scale", hglrt_sources_bundle::Scale> scale,
+                     hgraph::Out<hgraph::TS<hglrt::f64>> out) {
+        out.set(hglrt::div__f64_f64(x.value(), scale.value().factor));
+    }
+};
+
+struct NestedScaleRead {
+    static constexpr auto name = "test::nested_scale_read";
+
+    static void eval(hgraph::In<"x", hgraph::TS<hglrt::f64>>,
+                     hgraph::Scalar<"cfg", hglrt_sources_bundle::NestedScale> cfg,
+                     hgraph::Out<hgraph::TS<hglrt::str>> out) {
+        const auto& v = cfg.value();
+        auto sign = [](hglrt::f64 n) -> char { return std::signbit(n) ? '-' : '+'; };
+        hglrt::str text;
+        text.push_back(sign(v.inner.factor));
+        text.push_back(sign(v.weights.at(0)));
+        text.push_back(sign(v.fixed[0]));
+        text.push_back(v.bias.has_value() ? sign(*v.bias) : 'n');
+        out.set(std::move(text));
+    }
+};
+
+} // namespace
+
+TEST_CASE("a bundled struct configuration uses native_bundle and preserves float zero signs (FN-1, NUM-2)") {
+    using hglrt::f64;
+    using hglrt_sources_bundle::NestedScale;
+    using hglrt_sources_bundle::Scale;
+
+    // Plain bundled struct: +0.0 and -0.0 stay distinct under ordinary wire,
+    // while equal values intern, in either wiring order.
+    for (const bool plus_first : {true, false}) {
+        const auto ran = hglrt::testing::run([plus_first](hgraph::Wiring& wiring, datetime) {
+            auto value = hglrt::constant(wiring, 1.0);
+            std::optional<hgraph::Port<hgraph::TS<f64>>> plus;
+            std::optional<hgraph::Port<hgraph::TS<f64>>> minus;
+            if (plus_first) {
+                plus = hgraph::wire<ScaleReciprocal>(wiring, value, Scale{0.0, 1});
+                minus = hgraph::wire<ScaleReciprocal>(wiring, value, Scale{-0.0, 1});
+            } else {
+                minus = hgraph::wire<ScaleReciprocal>(wiring, value, Scale{-0.0, 1});
+                plus = hgraph::wire<ScaleReciprocal>(wiring, value, Scale{0.0, 1});
+            }
+            const auto again_plus = hgraph::wire<ScaleReciprocal>(wiring, value, Scale{0.0, 1});
+            const auto again_minus = hgraph::wire<ScaleReciprocal>(wiring, value, Scale{-0.0, 1});
+            const auto other_tag = hgraph::wire<ScaleReciprocal>(wiring, value, Scale{0.0, 2});
+            CHECK(plus->erased().peered_node() != minus->erased().peered_node());
+            CHECK(plus->erased().peered_node() == again_plus.erased().peered_node());
+            CHECK(minus->erased().peered_node() == again_minus.erased().peered_node());
+            CHECK(plus->erased().peered_node() != other_tag.erased().peered_node());
+            hgraph::wire<hglrt_test::RecordOf<f64>>(wiring, *plus, hglrt::str{"plus"});
+            hgraph::wire<hglrt_test::RecordOf<f64>>(wiring, *minus, hglrt::str{"minus"});
+        });
+        CHECK(recorded_once<f64>(ran, "plus") == std::numeric_limits<f64>::infinity());
+        CHECK(recorded_once<f64>(ran, "minus") == -std::numeric_limits<f64>::infinity());
+    }
+
+    // Nested bundle, growing list, fixed list and optional float fields inside
+    // a bundled struct all preserve zero signs under ordinary wire.
+    const NestedScale base{Scale{0.0, 1}, {0.0}, {0.0, 1.0}, 0.0};
+    const NestedScale neg_inner{Scale{-0.0, 1}, {0.0}, {0.0, 1.0}, 0.0};
+    const NestedScale neg_list{Scale{0.0, 1}, {-0.0}, {0.0, 1.0}, 0.0};
+    const NestedScale neg_fixed{Scale{0.0, 1}, {0.0}, {-0.0, 1.0}, 0.0};
+    const NestedScale neg_bias{Scale{0.0, 1}, {0.0}, {0.0, 1.0}, -0.0};
+    const NestedScale null_bias{Scale{0.0, 1}, {0.0}, {0.0, 1.0}, std::nullopt};
+    const auto ran = hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        auto value = hglrt::constant(wiring, 1.0);
+        auto p_base = hgraph::wire<NestedScaleRead>(wiring, value, base);
+        auto p_again = hgraph::wire<NestedScaleRead>(wiring, value, base);
+        auto p_inner = hgraph::wire<NestedScaleRead>(wiring, value, neg_inner);
+        auto p_list = hgraph::wire<NestedScaleRead>(wiring, value, neg_list);
+        auto p_fixed = hgraph::wire<NestedScaleRead>(wiring, value, neg_fixed);
+        auto p_bias = hgraph::wire<NestedScaleRead>(wiring, value, neg_bias);
+        auto p_null = hgraph::wire<NestedScaleRead>(wiring, value, null_bias);
+        CHECK(p_base.erased().peered_node() == p_again.erased().peered_node());
+        CHECK(p_base.erased().peered_node() != p_inner.erased().peered_node());
+        CHECK(p_base.erased().peered_node() != p_list.erased().peered_node());
+        CHECK(p_base.erased().peered_node() != p_fixed.erased().peered_node());
+        CHECK(p_base.erased().peered_node() != p_bias.erased().peered_node());
+        CHECK(p_base.erased().peered_node() != p_null.erased().peered_node());
+        hgraph::wire<hglrt_test::RecordOf<hglrt::str>>(wiring, p_base, hglrt::str{"base"});
+        hgraph::wire<hglrt_test::RecordOf<hglrt::str>>(wiring, p_inner, hglrt::str{"inner"});
+        hgraph::wire<hglrt_test::RecordOf<hglrt::str>>(wiring, p_list, hglrt::str{"list"});
+        hgraph::wire<hglrt_test::RecordOf<hglrt::str>>(wiring, p_fixed, hglrt::str{"fixed"});
+        hgraph::wire<hglrt_test::RecordOf<hglrt::str>>(wiring, p_bias, hglrt::str{"bias"});
+        hgraph::wire<hglrt_test::RecordOf<hglrt::str>>(wiring, p_null, hglrt::str{"null"});
+    });
+    CHECK(recorded_once<hglrt::str>(ran, "base") == "++++");
+    CHECK(recorded_once<hglrt::str>(ran, "inner") == "-+++");
+    CHECK(recorded_once<hglrt::str>(ran, "list") == "+-++");
+    CHECK(recorded_once<hglrt::str>(ran, "fixed") == "++-+");
+    CHECK(recorded_once<hglrt::str>(ran, "bias") == "+++-");
+    CHECK(recorded_once<hglrt::str>(ran, "null") == "+++n");
 }

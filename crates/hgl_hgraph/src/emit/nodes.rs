@@ -1421,9 +1421,13 @@ impl Emitter<'_> {
 }
 
 /// True where a configuration of `ty` can hide an `f64` from hgraph's
-/// wiring comparison. hgraph distinguishes the signs of native Float zeros.
+/// wiring comparison. hgraph distinguishes the signs of native Float zeros,
+/// directly and inside nominal bundles (`structs::bundled`, hgraph#1834,
+/// hgraph#1866).
 pub(super) fn opaque_float_configuration(program: &hgl_analyser::Program, ty: &Type) -> bool {
-    !matches!(ty, Type::Scalar(hgl_analyser::Scalar::F64)) && holds_f64(program, ty, 0)
+    !matches!(ty, Type::Scalar(hgl_analyser::Scalar::F64))
+        && super::structs::bundled(program, ty).is_none()
+        && holds_f64(program, ty, 0)
 }
 
 /// True where a value of `ty` holds an `f64`: is one, or holds one in a

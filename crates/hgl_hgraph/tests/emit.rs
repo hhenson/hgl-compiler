@@ -339,13 +339,16 @@ fn a_form_not_written_yet_blocks_what_reaches_it() {
 
 /// FN-1: "a `const` parameter takes what is fixed when the graph is
 /// built. In composition that is any ordinary value." A value hgraph has
-/// no scalar of its own type for, a tuple, a set, a dictionary, a struct,
-/// is held as `::hglrt::configured<T>`, given so where the node is wired
-/// and read as `held` in a hook; one it has, a scalar, `error`, an enum,
-/// a list or a nullable of a value the library names, as it is. A nullable
-/// one is tested against null, and read narrowed, as the optional its
-/// `hgraph::Scalar` holds (ERR-12). Everything is written, and each test
-/// can be run.
+/// no scalar or nominal bundle of its own type for, a tuple, a fixed list,
+/// a set, a dictionary, a non-bundled struct, is held as
+/// `::hglrt::configured<T>`, given so where the node is wired and read as
+/// `held` in a hook; one it has, a scalar, `error`, an enum, a bundled
+/// struct (`hgraph::native_bundle`, hgraph#1834), a list or a nullable of a
+/// value the library names, as it is. A nullable one is tested against null,
+/// and read narrowed, as the optional its `hgraph::Scalar` holds (ERR-12).
+/// Bundled structs carrying `f64` use ordinary `hgraph::wire`, because
+/// `ScalarComparison` checks bundle zero signs (NUM-2). Everything is
+/// written, and each test can be run.
 #[test]
 fn configurations_are_written() {
     let emitted = emit_with(
@@ -370,14 +373,28 @@ fn configurations_are_written() {
     for written in [
         "::hgraph::Scalar<\"by\", ::hglrt::configured<::std::tuple<::hgraph::Int, ::hgraph::Int>>> by",
         "::hgraph::Scalar<\"members\", ::hglrt::configured<::hglrt::set<::hgraph::Int>>> members",
+        "::hgraph::Scalar<\"book\", ::hglrt::configured<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>> book",
+        "::hgraph::Scalar<\"fs\", ::hglrt::configured<::std::array<::hgraph::Int, 2>>> fs",
         "::hgraph::Scalar<\"by\", ::std::optional<::hgraph::Int>> by",
         "(!by.value().has_value())",
         "(*by.value())",
         "::std::get<0>(by.value().held)",
-        // A struct that holds a list is a nominal bundle (TYPE-9): a
-        // nullable and a list of one are held as they are.
+        // Bundled structs (TYPE-9, hgraph#1834) are held directly as their
+        // `native_bundle` value, and a nullable or list of one as it is.
+        "::hgraph::Scalar<\"h\", ::hgl::demo::configurations::m_::Holder> h",
+        "::hgraph::Scalar<\"q\", ::hgl::demo::configurations::m_::Noted> q",
+        "::hgraph::Scalar<\"s\", ::hgl::demo::configurations::m_::Scale> s",
+        "::hgraph::Scalar<\"s\", ::hgl::demo::configurations::m_::NestedScale> s",
+        "::hgraph::wire<::hgl::demo::configurations::m_::n_::scaled::impl_>(wiring_, x, s);",
+        "::hgraph::wire<::hgl::demo::configurations::m_::n_::nested_scaled::impl_>(wiring_, x, s);",
         "::hgraph::Scalar<\"h\", ::std::optional<::hgl::demo::configurations::m_::Holder>> h",
         "::hgraph::Scalar<\"hs\", ::hglrt::list<::hgl::demo::configurations::m_::Holder>> hs",
+        // Non-bundled structs stay `configured<T>`, and keep unique wiring
+        // when holding an `f64` (NUM-2).
+        "::hgraph::Scalar<\"t\", ::hglrt::configured<::hgl::demo::configurations::m_::Tagged>> t",
+        "::hgraph::Scalar<\"s\", ::hglrt::configured<::hgl::demo::configurations::m_::TaggedScale>> s",
+        "add_unique_node(typeid(::hgl::demo::configurations::m_::n_::tagged_scaled::impl_)",
+        "add_unique_node(typeid(::hgl::demo::configurations::m_::n_::above::impl_)",
         "::hgraph::Scalar<\"t\", ::hglrt::configured<::std::optional<::hgl::demo::configurations::m_::Tagged>>> t",
         "::hgraph::Scalar<\"tagged\", ::hglrt::configured<::hglrt::list<::hgl::demo::configurations::m_::Tagged>>> tagged",
         "::hgraph::Scalar<\"ts\", ::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Int>>> ts",
@@ -393,6 +410,12 @@ fn configurations_are_written() {
         "::hglrt::configured<::hglrt::error>",
         "::hglrt::configured<::std::optional<::hglrt::error>>",
         "::hglrt::configured<::hglrt::list<::hglrt::error>>",
+        "::hglrt::configured<::hgl::demo::configurations::m_::Holder>",
+        "::hglrt::configured<::hgl::demo::configurations::m_::Noted>",
+        "::hglrt::configured<::hgl::demo::configurations::m_::Scale>",
+        "::hglrt::configured<::hgl::demo::configurations::m_::NestedScale>",
+        "add_unique_node(typeid(::hgl::demo::configurations::m_::n_::scaled::impl_)",
+        "add_unique_node(typeid(::hgl::demo::configurations::m_::n_::nested_scaled::impl_)",
     ] {
         assert!(!unit.contains(absent), "unexpected {absent} in\n{unit}");
     }

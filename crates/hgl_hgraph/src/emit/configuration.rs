@@ -7,18 +7,20 @@
 //! node's configuration as `hgraph::Scalar<"name", T>`, and needs a scalar
 //! of its type registry for T, with `std::hash` and `==`, which its
 //! interning of identical nodes asks of it. It has one for its own
-//! scalars and `error` (`hgraph::CanonicalError`), and the runtime library
-//! registers an enum, and a list and a nullable of a value it names
-//! (`direct`). Every other value, a tuple, a fixed list, a set, a
-//! dictionary, a struct, a list of a struct hgraph does not hold as a
-//! bundle, a nullable of a tuple, is held as `::hglrt::configured<T>`
-//! (`values.h`): the value whole, an atomic of hgraph's under the name of
-//! its C++ type, with the hash and the equality of the value. So two nodes
-//! whose configurations differ stay two, and two whose configurations are
-//! equal are one, as for any other configuration. hgraph compares native
-//! Float zero signs when interning nodes. The compiler uses `nodes::unique`
-//! when an opaque HGL configuration may hide an `f64` from that comparison
-//! (NUM-2).
+//! scalars, `error` (`hgraph::CanonicalError`), and any struct hgraph holds
+//! as a nominal bundle (`hgraph::native_bundle`, `structs::bundled`), and
+//! the runtime library registers an enum, and an unsized list and a nullable
+//! of a value it names (`direct`). Every other value, a tuple, a fixed list,
+//! a set, a dictionary, a struct hgraph does not hold as a bundle, a list or
+//! a nullable of such a struct, a nullable of a tuple or of a fixed list, is
+//! held as `::hglrt::configured<T>` (`values.h`): the value whole, an atomic
+//! of hgraph's under the name of its C++ type, with the hash and the
+//! equality of the value. So two nodes whose configurations differ stay two,
+//! and two whose configurations are equal are one, as for any other
+//! configuration. hgraph compares native Float zero signs when interning
+//! nodes, directly and inside nominal bundles. The compiler uses
+//! `nodes::unique` when an opaque HGL configuration may hide an `f64` from
+//! that comparison (NUM-2).
 //!
 //! | Held | The `Scalar`'s type | Given where the node is wired | Read in a hook |
 //! | --- | --- | --- | --- |
@@ -31,15 +33,18 @@ use hgl_lower::types::fixed_list_size;
 use crate::runtime;
 
 /// True where hgraph holds a value of `ty` as configuration as the value
-/// itself, a scalar of its own or one the runtime library registers: a
-/// scalar, `error`, an enum, an unsized list of a value the library names
-/// (`named`), and a nullable of one that `std::hash` also hashes
-/// (`hashed`). The library registers a list and a nullable under the HGL
-/// name of its type (`hglrt::type_name`, values.h).
+/// itself, a scalar or nominal bundle of its own or a scalar the runtime
+/// library registers: a scalar, `error`, an enum, a struct hgraph holds as a
+/// nominal bundle (`structs::bundled`, hgraph#1834), an unsized list of a
+/// value the library names (`named`), and a nullable of one that `std::hash`
+/// also hashes (`hashed`). The library registers a list and a nullable under
+/// the HGL name of its type (`hglrt::type_name`, values.h).
 pub(super) fn direct(program: &Program, ty: &Type) -> bool {
     match ty {
         Type::Scalar(_) | Type::Error => true,
-        Type::Named { .. } => is_enum(program, ty),
+        Type::Named { .. } => {
+            is_enum(program, ty) || super::structs::bundled(program, ty).is_some()
+        }
         Type::List { element, size } => {
             fixed_list_size(size.as_ref()).is_none() && named(program, element)
         }
