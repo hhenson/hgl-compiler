@@ -495,10 +495,11 @@ impl<'a> Typer<'a> {
                     let request = match call {
                         Some(call) => {
                             let mark = self.mark();
-                            let before = self.diagnostics.len();
+                            let before = self.results.diagnostics.len();
                             let result =
                                 self.trial_reflected_call(operator, public, &call, &mut arguments);
-                            let diagnostics = self.diagnostics.as_slice()[before..].to_vec();
+                            let diagnostics =
+                                self.results.diagnostics.as_slice()[before..].to_vec();
                             self.take_back(mark, false);
                             match result {
                                 Ok(request) => Some(request),
@@ -1760,10 +1761,10 @@ impl<'a> Typer<'a> {
         let operator_generics = public_generics.unwrap_or(operator_generics);
         let signature: &Signature = &taken;
         for warning in sequence_warnings {
-            self.diagnostics.defer_warning(warning);
+            self.results.diagnostics.defer_warning(warning);
         }
         let program = self.env.program;
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         // GEN-5: in a test's or an application's value code "a temporal
         // candidate it selects rejects" (TST-3, UNIT-14), the code
         // proposed as `call.role`.
@@ -1777,7 +1778,7 @@ impl<'a> Typer<'a> {
             )
         {
             let name = &program.modules[operator.module].declarations[operator.declaration].name;
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::FunctionKind,
                     codes::CALL_ROLE,
@@ -1836,7 +1837,7 @@ impl<'a> Typer<'a> {
         // candidate the call resolved to.
         for (index, parameter) in signature.parameters.iter().enumerate() {
             if parameter.var && !bound.contains(&Place::Parameter(index)) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::ARGUMENT_MISSING,
                     at,
@@ -2027,7 +2028,7 @@ impl<'a> Typer<'a> {
                     (at, callee_name),
                     declared_signature,
                     (&own, callee.generics(), callee.type_packs()),
-                    self.diagnostics,
+                    self.results.diagnostics,
                 );
             }
         }
@@ -2051,8 +2052,8 @@ impl<'a> Typer<'a> {
                     value: given.value.clone(),
                 })
                 .collect();
-            if self.diagnostics.len() == reported {
-                self.selecting.borrow_mut().push(*selecting);
+            if self.results.diagnostics.len() == reported {
+                self.results.record_selection(*selecting);
             }
             // GEN-5 and FN-6: a value-only operator keeps its call's
             // phase even when GEN-7 defers candidate selection.
@@ -2682,7 +2683,7 @@ impl<'a> Typer<'a> {
                 return None;
             }
             let mark = self.mark();
-            let reported = self.diagnostics.len();
+            let reported = self.results.diagnostics.len();
             let value = if let Some(reading) = &given.dependent_callback {
                 let unit = &program.modules[operator.module];
                 let Detail::Callable(public) = &unit.details[operator.declaration] else {
@@ -2767,7 +2768,7 @@ impl<'a> Typer<'a> {
             } else {
                 self.operator_function_argument(&given.node, &template, &CallbackInputs::default())
             };
-            let mut errors = self.diagnostics.as_slice()[reported..].to_vec();
+            let mut errors = self.results.diagnostics.as_slice()[reported..].to_vec();
             if !self.take_back(mark, false) {
                 let partial = in_instance(signature, &map);
                 let value_candidate = candidate.kind.role() == Some(Role::Value);
@@ -3099,9 +3100,11 @@ impl<'a> Typer<'a> {
                         // What a call is held to once its candidate is selected
                         // (`Typer::called`): a `var` parameter's place among them.
                         AtInstance::Selected(chosen, given) => {
-                            let start = typer.diagnostics.len();
+                            let start = typer.results.diagnostics.len();
                             typer.called(operator, *chosen, given, Vec::new(), (form, name));
-                            typer.diagnostics.as_slice()[start..].first().cloned()
+                            typer.results.diagnostics.as_slice()[start..]
+                                .first()
+                                .cloned()
                         }
                         AtInstance::Rejected(report) => Some(report),
                         AtInstance::Untold => Some(unsettled(typer)),
@@ -3229,7 +3232,7 @@ impl<'a> Typer<'a> {
         // result type must recheck those consumers, just as a provisional
         // candidate's result does.
         record.result = Some(gives.clone());
-        self.selecting.borrow_mut().push(record);
+        self.results.record_selection(record);
         Settled::Deferred(gives)
     }
 
@@ -3365,7 +3368,7 @@ impl<'a> Typer<'a> {
         }
         let test_root = self.test_root.replace(selecting.name);
         let cycles_before = self.cycles;
-        let diagnostics_before = self.diagnostics.len();
+        let diagnostics_before = self.results.diagnostics.len();
         let step = self
             .call_step(operator, &given, &wanted, selecting.name)
             .map(|step| self.requirements_testing.push(step))
@@ -3393,7 +3396,7 @@ impl<'a> Typer<'a> {
             // diagnostics alone: one an earlier pass of the same call
             // reported is left where it stands, and nothing below a
             // mark this trial's caller took is disturbed.
-            let emitted = self.diagnostics.as_slice()[diagnostics_before..]
+            let emitted = self.results.diagnostics.as_slice()[diagnostics_before..]
                 .iter()
                 .position(|earlier| {
                     earlier.code == hgl_diagnostics::Code::Catalogued(crate::codes::REQUIRES_CYCLE)
@@ -3401,7 +3404,7 @@ impl<'a> Typer<'a> {
                         && earlier.primary.span.start == selecting.name.span.start
                 });
             let report = emitted
-                .map(|offset| self.diagnostics.remove(diagnostics_before + offset))
+                .map(|offset| self.results.diagnostics.remove(diagnostics_before + offset))
                 .unwrap_or_else(|| {
                     super::requirements::cycle(self.env.program, operator, selecting.name, None)
                 });
@@ -3461,8 +3464,8 @@ impl<'a> Typer<'a> {
                 }
             )
             && let Some(call) = self
-                .selecting
-                .borrow_mut()
+                .results
+                .selection_details()
                 .iter_mut()
                 .rfind(|call| call.at == value.at)
             && call.result.is_some()
@@ -3933,7 +3936,7 @@ pub(crate) fn select_in_instance(
             .iter()
             .map(|argument| crate::instance::placed(argument, &map))
             .collect();
-        let before = typer.diagnostics.len();
+        let before = typer.results.diagnostics.len();
         let (kind, ty) = typer.called(
             call.operator,
             *chosen,
@@ -3950,7 +3953,7 @@ pub(crate) fn select_in_instance(
         let selected = typer.fit_selected_result(call, selected, |ty| substitute_within(ty, &map));
         if call.result.is_some()
             && expression.ty != selected.ty
-            && typer.diagnostics.len() == before
+            && typer.results.diagnostics.len() == before
         {
             changed_results.push(call.at);
         }

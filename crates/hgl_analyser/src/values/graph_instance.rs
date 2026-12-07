@@ -334,7 +334,7 @@ impl GraphDestinations {
                     if self.unsettled_iterations.contains(&bound.at)
                         && let Some(report) = range_connection(bound, name, typer.category(bound))
                     {
-                        typer.diagnostics.emit(report);
+                        typer.results.diagnostics.emit(report);
                     }
                 }
                 return;
@@ -617,6 +617,7 @@ impl GraphDestinations {
             over == ValueCategory::Connection && crate::constant::worked_out(&extent.value)
         }) else {
             typer
+                .results
                 .diagnostics
                 .emit(comprehension_extent_error(sequence.at, true));
             return;
@@ -704,6 +705,7 @@ impl GraphDestinations {
                 if let Some((first, seen_at_source)) = members.get_mut(&member) {
                     if replayed || !*seen_at_source {
                         typer
+                            .results
                             .diagnostics
                             .emit(duplicate_switch_label(case.label.at, *first));
                     }
@@ -757,7 +759,7 @@ impl GraphDestinations {
         let Some(types) = typer.env.program.field_types(ty) else {
             return;
         };
-        let before = typer.diagnostics.len();
+        let before = typer.results.diagnostics.len();
         for argument in arguments {
             let Some(slot) = argument.parameter else {
                 continue;
@@ -790,7 +792,7 @@ impl GraphDestinations {
         }
         // GEN-3, ERR-9: an inferred application checks its requirements
         // once its arguments fit and its type is concrete.
-        if completed && infer_types && typer.diagnostics.len() == before {
+        if completed && infer_types && typer.results.diagnostics.len() == before {
             typer.requires_met(at, (*module, *declaration), generic_arguments);
         }
     }
@@ -1061,7 +1063,7 @@ fn check_control(
             }
             Node::Statement(Stmt::Return { value, at }) => {
                 if scopes.children.contains_key(at) {
-                    typer.diagnostics.emit(child_loop_return(*at));
+                    typer.results.diagnostics.emit(child_loop_return(*at));
                 } else if check_return && value.is_some() && scopes.runtime.contains_key(at) {
                     needs_continuation = true;
                 }
@@ -1100,7 +1102,10 @@ fn check_control(
     {
         let at = typer.env.declaration.at;
         let name = format!("`{}`", typer.env.declaration.name);
-        typer.diagnostics.emit(missing_return(at, &name, result));
+        typer
+            .results
+            .diagnostics
+            .emit(missing_return(at, &name, result));
     }
 }
 
@@ -1126,7 +1131,7 @@ impl Boundaries {
             )
         };
         if let Some(report) = report {
-            typer.diagnostics.emit(report);
+            typer.results.diagnostics.emit(report);
         }
     }
 }

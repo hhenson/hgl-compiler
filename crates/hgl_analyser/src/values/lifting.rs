@@ -286,7 +286,7 @@ impl<'a> Typer<'a> {
         if let Some(report) =
             assignment_category(&self.locals[local], (given, at), inside, chosen_at_runtime)
         {
-            self.diagnostics.emit(report);
+            self.results.diagnostics.emit(report);
         }
     }
 
@@ -327,7 +327,12 @@ impl<'a> Typer<'a> {
     /// while the graph is built. TIME-2: "Composition describes a typed
     /// graph without reading live payloads."
     pub(super) fn constants_of(&mut self, kind: &ExprKind) {
-        check_const_arguments(self.env.program, &self.locals, kind, self.diagnostics);
+        check_const_arguments(
+            self.env.program,
+            &self.locals,
+            kind,
+            self.results.diagnostics,
+        );
     }
 
     /// True when `value` is a connection of a graph's body: what a

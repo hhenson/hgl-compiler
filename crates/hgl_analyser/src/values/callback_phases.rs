@@ -25,7 +25,7 @@ impl Typer<'_> {
     /// depended on a provisional choice. No provisional HIR or trial calls
     /// are substituted for the graph checked at an actual binding.
     pub(super) fn check_open_pair_reports(&mut self, found: Tables<'_>, before: usize) {
-        let original = &self.diagnostics.as_slice()[before..];
+        let original = &self.results.diagnostics.as_slice()[before..];
         if original.iter().all(|r| r.severity != Severity::Error) || original.iter().any(limit) {
             return;
         }
@@ -51,9 +51,9 @@ impl Typer<'_> {
                         .filter(|r| r.severity != Severity::Error)
                         .cloned()
                         .collect();
-                    self.diagnostics.truncate(before);
+                    self.results.diagnostics.truncate(before);
                     for report in kept {
-                        self.diagnostics.emit(report);
+                        self.results.diagnostics.emit(report);
                     }
                     return;
                 }
@@ -108,7 +108,7 @@ impl Typer<'_> {
                     )
                 });
                 let Some(rest) = left.checked_sub(*cost) else {
-                    self.diagnostics.truncate(before);
+                    self.results.diagnostics.truncate(before);
                     self.construct = self.at(scope);
                     self.rereads = 0;
                     self.may_reread();
@@ -139,13 +139,13 @@ impl Typer<'_> {
                 .filter(|(report, keep)| *keep || report.severity != Severity::Error)
                 .map(|(report, _)| report.clone())
                 .collect();
-            self.diagnostics.truncate(before);
+            self.results.diagnostics.truncate(before);
             for report in retained {
-                self.diagnostics.emit(report);
+                self.results.diagnostics.emit(report);
             }
         }
         if let Some(report) = unresolved {
-            self.diagnostics.emit(report);
+            self.results.diagnostics.emit(report);
         }
     }
 
@@ -268,7 +268,7 @@ impl Typer<'_> {
         let mut trial = Typer::read(env, &selecting, &mut reports);
         trial.callback_captures = captures;
         if independent {
-            trial.selected_pack_branches = self.selected_pack_branches;
+            trial.results.selected_pack_branches = self.results.selected_pack_branches;
         }
         let (body, _) = trial.graph();
         (body, reports)

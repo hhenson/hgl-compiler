@@ -115,7 +115,7 @@ impl<'a> Typer<'a> {
         self.reject_configuration(form, list);
         let mut arguments = arguments_of(list).into_iter();
         let Some((label, first)) = arguments.next() else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_MISSING,
                 Location::new(self.env.file, form.span()),
@@ -125,7 +125,7 @@ impl<'a> Typer<'a> {
             return None;
         };
         if let Some(label) = label {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Name,
                 codes::ARGUMENT_UNKNOWN,
                 Location::new(self.env.file, label.span()),
@@ -138,7 +138,7 @@ impl<'a> Typer<'a> {
             ));
         }
         for (_, surplus) in arguments {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_UNEXPECTED,
                 self.at(&surplus),
@@ -173,7 +173,7 @@ impl<'a> Typer<'a> {
             // for a later part: nothing is said of what it expects
             // (ERR-9).
             if !expected.is_some_and(|expected| !whole(expected) || open(expected)) {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Type,
                         codes::RESULT_CONTEXT_TYPE,
@@ -244,7 +244,7 @@ impl<'a> Typer<'a> {
         let rejected = !matches!(ty, Type::Result { .. }) && whole(ty) && !open(ty);
         if rejected {
             let name = if success { "is_ok" } else { "is_err" };
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 at,
@@ -281,7 +281,7 @@ impl<'a> Typer<'a> {
             "value" => true,
             "error" => false,
             other => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::MEMBER_UNKNOWN,
                     at,
@@ -312,7 +312,7 @@ impl<'a> Typer<'a> {
                     name
                 ),
             };
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::RESULT_REQUIRED_VARIANT,
@@ -342,7 +342,7 @@ impl<'a> Typer<'a> {
             "code" => (ErrorPart::Code, nullable(Type::Scalar(Scalar::Str))),
             "context" => (ErrorPart::Context, nullable(Type::ErrorContext)),
             other => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::MEMBER_UNKNOWN,
                     at,
@@ -376,7 +376,7 @@ impl<'a> Typer<'a> {
             "phase" => (ErrorPart::Phase, Type::Scalar(Scalar::Str)),
             "evaluation_time" => (ErrorPart::EvaluationTime, Type::Scalar(Scalar::Datetime)),
             other => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::MEMBER_UNKNOWN,
                     at,
@@ -418,7 +418,7 @@ impl<'a> Typer<'a> {
         for (label, value) in arguments_of(&list) {
             let Some(label) = label else {
                 // "Each given by its name".
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::ARGUMENT_UNEXPECTED,
                     self.at(&value),
@@ -432,7 +432,7 @@ impl<'a> Typer<'a> {
                 "message" => (&mut message, &text, message_place),
                 "code" => (&mut code, &optional, code_place),
                 other => {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Name,
                         codes::ARGUMENT_UNKNOWN,
                         Location::new(self.env.file, label.span()),
@@ -444,7 +444,7 @@ impl<'a> Typer<'a> {
                 }
             };
             if slot.is_some() {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
                     Location::new(self.env.file, label.span()),
@@ -466,7 +466,7 @@ impl<'a> Typer<'a> {
             }
         }
         let Some(message) = message else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_MISSING,
                 Location::new(self.env.file, word.span()),
@@ -510,7 +510,7 @@ impl<'a> Typer<'a> {
             } else {
                 "a value function"
             };
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::CAPTURE_PHASE,
@@ -525,7 +525,7 @@ impl<'a> Typer<'a> {
         // "It names a callable": the first argument, by position.
         let first = arguments_of(list).into_iter().next();
         let Some((label, callable)) = first else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_MISSING,
                 at,
@@ -538,7 +538,7 @@ impl<'a> Typer<'a> {
             .then(|| name_token(&callable))
             .flatten();
         let Some(callee) = named else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Phase,
                 codes::CAPTURE_PHASE,
                 self.at(&callable),
@@ -551,7 +551,7 @@ impl<'a> Typer<'a> {
             // A local or a parameter is no callable. A name nothing
             // binds is left for the prelude, and is not judged.
             if self.local_of(&callable).is_some() {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::CAPTURE_PHASE,
                     self.at(&callable),
@@ -587,7 +587,7 @@ impl<'a> Typer<'a> {
         // "It names a callable": a struct's name constructs a value,
         // and is no call that a boundary covers.
         if matches!(call.kind, ExprKind::Construct { .. }) {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Phase,
                 codes::CAPTURE_PHASE,
                 self.at(&callable),
@@ -622,7 +622,7 @@ impl<'a> Typer<'a> {
                 || "the captured call".to_string(),
                 |name| format!("`{name}`"),
             );
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Phase,
                 codes::CAPTURE_PHASE,
@@ -661,7 +661,7 @@ impl<'a> Typer<'a> {
             ("error", _) => (true, Type::Error),
             ("value", CapturedOutput::Of(ty)) => (false, ty),
             ("value", CapturedOutput::None) => {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Type,
                         codes::CAPTURE_OUTPUT_FIELD,
@@ -675,7 +675,7 @@ impl<'a> Typer<'a> {
                 (false, Type::Unknown)
             }
             (other, _) => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::MEMBER_UNKNOWN,
                     at,

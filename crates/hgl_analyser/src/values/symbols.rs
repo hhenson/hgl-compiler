@@ -495,7 +495,7 @@ impl<'a> Typer<'a> {
         operands: Vec<SyntaxNode>,
     ) -> (ExprKind, Type) {
         let mark = self.mark();
-        let reported = mark.diagnostics;
+        let reported = mark.results.diagnostics;
         let probing = self.modes.probing_logic;
         // EXPR-6: learn the whole tree's categories without recursively
         // retrying each inner connective's scalar flow. The real read below
@@ -520,7 +520,7 @@ impl<'a> Typer<'a> {
             .all(|given| self.category(&given.value) == ValueCategory::Value);
         let scalar_flow = match form {
             Form::Binary(operator) if scalar => {
-                self.diagnostics.len() != reported
+                self.results.diagnostics.len() != reported
                     || !self.assigned.starts_with(&mark.assigned)
                     || self.returned != mark.returned
                     || self.guards_refine_later_operands(operator, &given)
@@ -552,7 +552,7 @@ impl<'a> Typer<'a> {
                 })
                 .collect();
         }
-        if self.diagnostics.len() != reported {
+        if self.results.diagnostics.len() != reported {
             // EXPR-6, ERR-12: a failed scalar Boolean probe still has a
             // value category, including a connective under `!`. Keep it so
             // an outer guard can reread it with its presence fact; retain
@@ -679,7 +679,7 @@ impl<'a> Typer<'a> {
             ),
             Form::Named => unreachable!("a Boolean symbol has an operator token"),
         };
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let given: Vec<_> = given
             .into_iter()
             .map(|mut given| {
@@ -687,7 +687,7 @@ impl<'a> Typer<'a> {
                 given
             })
             .collect();
-        if self.diagnostics.len() != reported {
+        if self.results.diagnostics.len() != reported {
             return (self.unselected(given, form), BOOL);
         }
         // FN-6 and GEN-7: all-scalar wiring, including after instance
@@ -1055,7 +1055,7 @@ impl<'a> Typer<'a> {
         let mark = self.mark();
         let value = self.expression(&node, Some(&Type::Unknown));
         let retried = (by_place || !whole(&value.ty))
-            && self.diagnostics.len() == mark.diagnostics
+            && self.results.diagnostics.len() == mark.results.diagnostics
             && self.may_reread();
         if retried {
             self.take_back(mark, true);
@@ -1101,7 +1101,7 @@ impl<'a> Typer<'a> {
         let core = &program.modules[identity.module];
         let declaration = &core.declarations[identity.declaration];
         if core.path != self.env.module.path && !declaration.is_public() {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Operator,
                     codes::OPERATOR_NO_CANDIDATE,
@@ -1139,7 +1139,7 @@ impl<'a> Typer<'a> {
         };
         let candidates = self.value_candidates(operator);
         let options = options_of(public, &candidates);
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut given = Vec::new();
         for entry in config
@@ -1159,7 +1159,7 @@ impl<'a> Typer<'a> {
             let operand =
                 key.public_parameter(public).is_some() && !matches!(key, Key::Configuration(_));
             if key.public_parameter(public).is_none() && !options.accepts_name(&key) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_UNKNOWN,
                     at,
@@ -1167,7 +1167,7 @@ impl<'a> Typer<'a> {
                     "EXPR-10",
                 ));
             } else if operand || !names.insert(text.to_string()) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
                     at,
@@ -1178,7 +1178,7 @@ impl<'a> Typer<'a> {
             given.push(self.give(key, value));
         }
         self.constants_given(&given, public);
-        let faulty = self.diagnostics.len() != reported
+        let faulty = self.results.diagnostics.len() != reported
             || given
                 .iter()
                 .any(|given| !given.by_place && open(&given.value.ty));
@@ -1203,7 +1203,7 @@ impl<'a> Typer<'a> {
             // it is a constant at all is asked here, once.
             let value = self.read_constant(&given.node, None);
             if let Some(why) = Self::not_constant(&value) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_CONSTANT,
                     self.at(&given.node),
@@ -1248,14 +1248,14 @@ impl<'a> Typer<'a> {
         }
         let own_generics: Vec<Location> =
             public.generics.iter().map(|generic| generic.at).collect();
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let mut found = vec![None; public.generics.len()];
         let said = self.operator_generic_arguments(
             public,
             given.iter().map(|given| (&given.key, &given.node)),
             &mut found,
         );
-        if self.diagnostics.len() != reported {
+        if self.results.diagnostics.len() != reported {
             return (self.unselected(given, symbol.form), symbol.unjudged);
         }
         if said && !self.env.instance().is_empty() {
@@ -1278,7 +1278,9 @@ impl<'a> Typer<'a> {
             from_place(public, symbol.place.as_ref(), &mut found);
             let requested = self.argument_output_requested(operator, public, found, &given, said);
             if let Some(unfit) = &requested.unfit {
-                self.diagnostics.emit(unfit.diagnostic(public, symbol.at));
+                self.results
+                    .diagnostics
+                    .emit(unfit.diagnostic(public, symbol.at));
                 return (self.unselected(given, symbol.form), symbol.unjudged);
             }
             if said {
@@ -1385,11 +1387,11 @@ impl<'a> Typer<'a> {
                         // earlier pass reported is not reported again.
                         if report.code.as_str() != codes::REQUIRES_CYCLE
                             || !super::requirements::cycle_reported(
-                                self.diagnostics,
+                                self.results.diagnostics,
                                 report.primary,
                             )
                         {
-                            self.diagnostics.emit(report);
+                            self.results.diagnostics.emit(report);
                         }
                         return (self.unselected(given, symbol.form), symbol.unjudged);
                     }
@@ -1422,7 +1424,7 @@ impl<'a> Typer<'a> {
             && let Some(chosen) = selected.pop()
         {
             if let Some(diagnostic) = self.ambiguous_result_reads(&chosen, symbol.at) {
-                self.diagnostics.emit(diagnostic);
+                self.results.diagnostics.emit(diagnostic);
                 return (self.unselected(given, symbol.form), Type::Unknown);
             }
             let unresolved = nullable_place
@@ -1514,7 +1516,7 @@ impl<'a> Typer<'a> {
         let diagnostic = unsettled
             .into_iter()
             .fold(diagnostic, |diagnostic, note| diagnostic.with_note(note));
-        self.diagnostics.emit(diagnostic);
+        self.results.diagnostics.emit(diagnostic);
         // What the place expects was asked of the candidates and none
         // gives it: the place is not then told the symbol is of another
         // type (ERR-9).

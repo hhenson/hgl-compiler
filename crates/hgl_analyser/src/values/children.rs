@@ -603,7 +603,7 @@ impl Typer<'_> {
             if self.present.contains(&Fact::AllValid(path.clone())) {
                 return;
             }
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::PAYLOAD_UNGUARDED,
@@ -641,7 +641,7 @@ impl Typer<'_> {
         {
             return;
         }
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Phase,
                 codes::PAYLOAD_UNGUARDED,
@@ -750,8 +750,8 @@ impl Typer<'_> {
         };
         let Some(child) = found else {
             // What it reads has been reported, where it is wrong.
-            if self.diagnostics.len() == reported {
-                self.diagnostics.emit(
+            if self.results.diagnostics.len() == reported {
+                self.results.diagnostics.emit(
                     error(
                         Category::Phase,
                         codes::ENDPOINT_ARGUMENT,
@@ -780,7 +780,7 @@ impl Typer<'_> {
                 Type::RollingWindow { .. } | Type::Parameter { .. } | Type::Unknown
             )
         {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::ENDPOINT_ARGUMENT,
@@ -831,7 +831,7 @@ impl Typer<'_> {
             EndpointOperation::DeltaValue if child.ty == Type::Unknown => Type::Unknown,
             EndpointOperation::DeltaValue => {
                 if matches!(not_null(Some(&child.ty)), Some(Type::Signal)) {
-                    self.diagnostics.emit(
+                    self.results.diagnostics.emit(
                         error(
                             Category::Shape,
                             codes::DELTA_UNSUPPORTED_SHAPE,

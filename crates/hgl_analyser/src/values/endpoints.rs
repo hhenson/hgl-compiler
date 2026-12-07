@@ -49,7 +49,7 @@ impl<'a> Typer<'a> {
         } else {
             "`inject scheduler` or `inject alarm` gives the node one"
         };
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Injectable,
                 codes::INJECT_NO_SCHEDULER,
@@ -96,7 +96,7 @@ impl<'a> Typer<'a> {
         } else {
             "a value function"
         };
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Phase,
                 codes::SCHEDULED_OUTSIDE_NODE,
@@ -144,7 +144,7 @@ impl<'a> Typer<'a> {
             _ => (1, 1),
         };
         if arguments.len() < fewest {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_MISSING,
                 at,
@@ -153,7 +153,7 @@ impl<'a> Typer<'a> {
             ));
         }
         for surplus in arguments.iter().skip(most) {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_UNEXPECTED,
                 self.at(surplus),
@@ -180,7 +180,7 @@ impl<'a> Typer<'a> {
             // The selector: `scheduled()`, its name to its `)`.
             let selector = list.parent().map_or(at, |call| self.at(&call));
             let hook = if hook == Hook::Start { "start" } else { "stop" };
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::SCHEDULED_LIFECYCLE,
@@ -241,7 +241,7 @@ impl<'a> Typer<'a> {
                     | EndpointOperation::LastModified
             )
         {
-            let reported = self.diagnostics.len();
+            let reported = self.results.diagnostics.len();
             if let Some(found) = self.read_child_endpoint(only, true, false) {
                 return self.child_operation(operation, at, only, found, reported);
             }
@@ -282,8 +282,11 @@ impl<'a> Typer<'a> {
             && let Some(inputs) = &inputs
         {
             for &input in inputs {
-                self.diagnostics
-                    .emit(activity_in_stop(operation, at, &self.locals[input].name));
+                self.results.diagnostics.emit(activity_in_stop(
+                    operation,
+                    at,
+                    &self.locals[input].name,
+                ));
             }
         }
         // TIME-9: "`all_valid` takes only a collection or a window;
@@ -297,7 +300,8 @@ impl<'a> Typer<'a> {
             for (input, given) in inputs.iter().zip(&arguments) {
                 let ty = &self.locals[*input].ty;
                 if !all_valid_shape(ty) {
-                    self.diagnostics
+                    self.results
+                        .diagnostics
                         .emit(invalid_all_valid_shape(ty, self.at(given)));
                 }
             }
@@ -341,7 +345,7 @@ impl<'a> Typer<'a> {
                     self.ref_read(input, None, RefRead::Delta, at);
                     Type::Unknown
                 } else if none {
-                    self.diagnostics.emit(
+                    self.results.diagnostics.emit(
                         error(
                             Category::Shape,
                             codes::DELTA_UNSUPPORTED_SHAPE,
@@ -506,11 +510,13 @@ impl<'a> Typer<'a> {
                     EndpointOperation::Activate | EndpointOperation::Passivate
                 )
             {
-                self.diagnostics
+                self.results
+                    .diagnostics
                     .emit(activity_in_stop(operation, at, &written));
             }
             if operation == EndpointOperation::AllValid && !all_valid_shape(&input.ty) {
-                self.diagnostics
+                self.results
+                    .diagnostics
                     .emit(invalid_all_valid_shape(&input.ty, input.at));
             }
             inputs.push(input);
@@ -539,7 +545,7 @@ impl<'a> Typer<'a> {
             return;
         };
         let [(at, argument)] = given.arguments.as_slice() else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_COUNT,
                 Location::new(self.env.file, name.span()),
@@ -556,7 +562,7 @@ impl<'a> Typer<'a> {
             Argument::Type(held) => held,
             Argument::NoResult => return,
             Argument::Constant(_) => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_KIND,
                     *at,
@@ -573,7 +579,7 @@ impl<'a> Typer<'a> {
         // written either (EXPR-5).
         if let ExprKind::ChildEndpoint { child, .. } = kind {
             if whole(held) && whole(&child.ty) && child.ty != *held {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     *at,
@@ -590,7 +596,7 @@ impl<'a> Typer<'a> {
         if let ExprKind::PackedEndpoint { inputs, .. } = kind {
             for input in inputs {
                 if whole(held) && whole(&input.ty) && input.ty != *held {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
                         *at,
@@ -621,7 +627,7 @@ impl<'a> Typer<'a> {
             .map(|input| format!("`{}` holds `{}`", input.name, input.ty))
             .collect();
         if !other.is_empty() {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 *at,
@@ -651,7 +657,7 @@ impl<'a> Typer<'a> {
         if given == 0 {
             return;
         }
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_COUNT,
@@ -684,7 +690,7 @@ impl<'a> Typer<'a> {
         let named = endpoint_argument(node);
         // TIME-9: "a child of one, `parts[1]`, `quote.bid` or
         // `parts[i]`", in a hook.
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         if self.modes.hook.is_some()
             && let Some(found) = self.read_child_endpoint(&named, defer_child, true)
         {
@@ -698,7 +704,7 @@ impl<'a> Typer<'a> {
                     category: ValueCategory::Unsettled,
                 };
             }
-            if self.diagnostics.len() != reported {
+            if self.results.diagnostics.len() != reported {
                 return Expr {
                     kind: ExprKind::Unread,
                     ty: Type::Unknown,
@@ -715,7 +721,7 @@ impl<'a> Typer<'a> {
                     && (self.is_temporal_input(local) || Some(local) == self.out)
             });
         let Some(local) = local else {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::ENDPOINT_ARGUMENT,
@@ -759,7 +765,7 @@ impl<'a> Typer<'a> {
                 category: ValueCategory::Unsettled,
             };
         }
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Phase,
             codes::ENDPOINT_ARGUMENT,
             at,
@@ -805,7 +811,7 @@ impl<'a> Typer<'a> {
                 Some(local)
             }
             _ => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::ENDPOINT_ARGUMENT,
                     self.at(node),
@@ -908,7 +914,7 @@ impl Typer<'_> {
             }
         });
         for report in reports {
-            self.diagnostics.emit(report);
+            self.results.diagnostics.emit(report);
         }
     }
 }

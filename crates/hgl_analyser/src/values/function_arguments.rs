@@ -46,10 +46,10 @@ impl<'a> Typer<'a> {
         template: &FunctionType,
         inputs: &CallbackInputs<'_>,
     ) -> Expr {
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let value = self.function_argument_with_inputs(node, template, inputs);
-        if self.diagnostics.len() == reported && !whole(&value.ty) {
-            self.diagnostics.emit(error(
+        if self.results.diagnostics.len() == reported && !whole(&value.ty) {
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
                 self.at(node),
@@ -280,7 +280,7 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::FUNCTION_ARGUMENT,
             self.at(node),
@@ -380,7 +380,7 @@ impl<'a> Typer<'a> {
                 })
             })
         {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
                 argument.value.at,
@@ -526,7 +526,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .any(|argument| whole(argument.inference_type()))
         {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
                 at,
@@ -657,7 +657,7 @@ impl<'a> Typer<'a> {
                     && argument.key.public_parameter(public).is_none()
                     && !options.accepts_name(&argument.key)
                 {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Name,
                         codes::ARGUMENT_UNKNOWN,
                         argument.value.at,
@@ -668,7 +668,7 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             at,
@@ -940,7 +940,7 @@ impl<'a> Typer<'a> {
         // are resolved. An option the read pass already rejected needs
         // no further diagnostic (ERR-9).
         let public_options = self.dependent_written_values(bindings.written, signature);
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         self.generic_values(
             name,
             declared,
@@ -948,7 +948,7 @@ impl<'a> Typer<'a> {
             (&public_options, &defaulted),
             &mut found,
         );
-        if self.diagnostics.len() != reported {
+        if self.results.diagnostics.len() != reported {
             return None;
         }
         let mut type_packs: Vec<_> = bindings.explicit.pack.iter().cloned().collect();
@@ -1053,7 +1053,7 @@ impl<'a> Typer<'a> {
 
     /// Neither the reference nor its receiving template supplies every generic.
     fn unresolved_reference(&mut self, node: &SyntaxNode, name: &SyntaxToken) {
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
@@ -1069,7 +1069,7 @@ impl<'a> Typer<'a> {
     }
 
     fn template_mismatch(&mut self, at: Location, expected: &FunctionType, actual: &FunctionType) {
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             at,
@@ -1084,7 +1084,7 @@ impl<'a> Typer<'a> {
 
     /// FN-18: a function type supplies no configuration.
     fn callback_configuration(&mut self, node: &SyntaxNode, parameter: &Parameter) {
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             self.at(node),
@@ -1098,7 +1098,7 @@ impl<'a> Typer<'a> {
 
     /// FN-17's proposed template rule does not admit marked fixed inputs.
     fn marked_function(&mut self, node: &SyntaxNode, signature: &Signature) {
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             self.at(node),
@@ -1174,7 +1174,7 @@ impl<'a> Typer<'a> {
             if node.kind() != SyntaxKind::InjectDecl {
                 continue;
             }
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Phase,
                 codes::NODE_IN_VALUE_FUNCTION,
                 self.at(&node),
@@ -1226,7 +1226,7 @@ impl<'a> Typer<'a> {
             } else {
                 ""
             };
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 self.at(node),
@@ -1248,7 +1248,7 @@ impl<'a> Typer<'a> {
             .skip(template.parameters.len())
             .find(|(_, ty)| ty.is_none())
         {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
                 Location::new(self.env.file, name.span()),
@@ -1372,7 +1372,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         let at = Location::new(self.env.file, name.span());
         if !self.modes.graph && !template.value {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::FunctionKind,
                 codes::CALL_ROLE,
                 at,
@@ -1452,18 +1452,18 @@ impl<'a> Typer<'a> {
                 "FN-17",
             )
         };
-        let before = self.diagnostics.len();
+        let before = self.results.diagnostics.len();
         for (_, given, _) in self.call_entries(list) {
             if let Some(given) = given
                 && !names(given.text())
             {
-                self.diagnostics.emit(unknown(
+                self.results.diagnostics.emit(unknown(
                     given.text(),
                     Location::new(self.env.file, given.span()),
                 ));
             }
         }
-        if self.diagnostics.len() != before {
+        if self.results.diagnostics.len() != before {
             return (ExprKind::Unread, Type::Unknown);
         }
         if template.named_pack.is_none()
@@ -1475,7 +1475,7 @@ impl<'a> Typer<'a> {
                     _ => None,
                 })
         {
-            self.diagnostics.emit(unknown(&key, at));
+            self.results.diagnostics.emit(unknown(&key, at));
             return (ExprKind::Unread, Type::Unknown);
         }
         let program = self.env.program;
@@ -1649,7 +1649,7 @@ impl<'a> Typer<'a> {
         {
             return false;
         }
-        self.diagnostics.emit(local_error(
+        self.results.diagnostics.emit(local_error(
             Category::Type,
             codes::local::FUNCTION_VALUE,
             at,
@@ -2138,7 +2138,7 @@ fn reflected_arguments<'a>(
         } else {
             "the function reference"
         };
-        typer.diagnostics.emit(error(
+        typer.results.diagnostics.emit(error(
             Category::Type,
             codes::GENERIC_UNRESOLVED,
             typer.at(node),

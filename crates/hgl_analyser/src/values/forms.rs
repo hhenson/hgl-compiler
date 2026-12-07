@@ -311,7 +311,7 @@ impl<'a> Typer<'a> {
         if **failure == allowed {
             return;
         }
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::RESULT_PROPAGATION_TYPE,

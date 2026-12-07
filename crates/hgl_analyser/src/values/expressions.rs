@@ -78,13 +78,13 @@ impl<'a> Typer<'a> {
         fit: ExpressionFit,
     ) -> Expr {
         self.expressing += 1;
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let mut value = self.expression_read(node, expected, value_use, fit);
         // A call with a settled type already has a result. Only an
         // unknown type needs the callee's signature to distinguish absence.
         if value_use == ValueUse::Required
             && value.ty == Type::Unknown
-            && self.diagnostics.len() == reported
+            && self.results.diagnostics.len() == reported
             && let ExprKind::Call { callee, .. } = &value.kind
             && self.call_has_no_result(callee)
         {
@@ -93,7 +93,7 @@ impl<'a> Typer<'a> {
             } else {
                 "FN-7"
             };
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 value.at,
@@ -254,7 +254,7 @@ impl<'a> Typer<'a> {
                     // expression has that expression's value and type; any
                     // other block has none."
                     if value_use == ValueUse::Required && matches!(outcome, Outcome::Nothing) {
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Type,
                             codes::TYPE_MISMATCH,
                             at,
@@ -273,7 +273,7 @@ impl<'a> Typer<'a> {
                                 value.ty = nullable(expected.clone());
                             }
                             Some(_) => {}
-                            None => self.diagnostics.emit(error(
+                            None => self.results.diagnostics.emit(error(
                                 Category::Type,
                                 codes::NULL_CONTEXT,
                                 at,
@@ -327,7 +327,8 @@ impl<'a> Typer<'a> {
         let mark = self.mark();
         // A cold block may assign an existing local or its capability alias (TYPE-18).
         let querying = self.modes.type_query;
-        let enclosing_selection = std::mem::take(&mut self.nested_query_selects);
+        let enclosing_selection = self.results.set_nested_query_selects(false);
+        let selections_before = self.results.selections().len();
         let (ty, new_errors, selects) = self.in_type_query(|typer| {
             let operand = query
                 .children()
@@ -335,16 +336,19 @@ impl<'a> Typer<'a> {
                 .map(|node| typer.expression(&node, None));
             let provisional_result = operand
                 .as_ref()
-                .and_then(|value| typer.provisional_type(value, mark.selecting))
+                .and_then(|value| typer.provisional_type(value, selections_before))
                 .is_some();
             let ty = operand.map_or(Type::Unknown, |value| value.ty);
-            let new_errors = typer.diagnostics.as_slice()[mark.diagnostics..]
+            let new_errors = typer.results.diagnostics.as_slice()[mark.results.diagnostics..]
                 .iter()
                 .any(|report| report.severity == hgl_diagnostics::Severity::Error);
             // The outer descriptor can contain this query as a nominal argument.
             // Retain its need for selection without adding its calls to runtime HIR.
-            let selects = provisional_result || typer.nested_query_selects;
-            typer.nested_query_selects = enclosing_selection || (querying && selects);
+            let selects = provisional_result || typer.results.nested_query_selects;
+            typer
+                .results
+                .set_nested_query_selects(enclosing_selection || (querying && selects));
+            typer.results.discard_selections(&mark.results);
             // TYPE-18 evaluates nothing of the operand. Its local
             // effects and deferred calls do not belong to the body.
             typer.restore_read(&mark, false);
@@ -371,7 +375,7 @@ impl<'a> Typer<'a> {
                     .collect(),
             )
         } else if has_unknown {
-            if self.diagnostics.has_errors() {
+            if self.results.diagnostics.has_errors() {
                 crate::constant::QueryType::Reported
             } else if !self.env.signature.generics.is_empty()
                 && self.env.instance().is_empty()
@@ -456,7 +460,7 @@ impl<'a> Typer<'a> {
                                         Type::Atomic(inner) if matches!(**inner, Type::Nullable(_))
                                     )
                         );
-                        self.diagnostics.emit(if optional {
+                        self.results.diagnostics.emit(if optional {
                             report.with_note(format!("a published null is `{expected}()`"))
                         } else {
                             report
@@ -468,7 +472,7 @@ impl<'a> Typer<'a> {
                     // "`null` has the nullable type its place expects,
                     // and rejects where nothing gives it one."
                     None => {
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Type,
                             codes::NULL_CONTEXT,
                             self.at(node),
@@ -512,7 +516,7 @@ impl<'a> Typer<'a> {
             && let Some(reports) = self.env.module.contextual_type_reports.get(&at)
         {
             for report in reports {
-                self.diagnostics.emit(report.clone());
+                self.results.diagnostics.emit(report.clone());
             }
         }
         let unread = Expr {
@@ -523,7 +527,7 @@ impl<'a> Typer<'a> {
         };
         if let Some(local) = self.local_of(node) {
             if self.names_pack(local) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     at,
@@ -652,7 +656,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-13: a type name does not denote an ordinary value.
     fn reject_type_name_value(&mut self, name: &str, at: Location, declared: Location) {
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
@@ -670,7 +674,7 @@ impl<'a> Typer<'a> {
         let at = self.at(node);
         // TYPE-18 obtains a declared type without evaluating the local.
         if !self.modes.type_query && !self.assigned[local] {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Name,
                     codes::BINDING_UNASSIGNED,
@@ -781,7 +785,7 @@ impl<'a> Typer<'a> {
         if self.is_capability(local)
             && let Some(how) = self.retained(node)
         {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Injectable,
                     codes::CAPABILITY_AS_VALUE,
@@ -970,9 +974,8 @@ impl<'a> Typer<'a> {
             }) if !items.is_empty() => Some((module, declaration, arguments)),
             _ => None,
         };
-        if let Some(reads) = &mut self.capture_key_reads {
-            reads.push((Location::new(self.env.file, node.span()), schema.is_some()));
-        }
+        self.results
+            .record_capture_key(self.at(node), schema.is_some());
         if let Some((module, declaration, arguments)) = schema {
             let declared = &self.env.program.modules[*module].declarations[*declaration];
             if let Some(name) = tokens(&declared.syntax).find(|token| token.text() == declared.name)
@@ -1010,7 +1013,7 @@ impl<'a> Typer<'a> {
             sequence_element(&known[side].iter().collect::<Vec<_>>(), has_null[side])
         });
         if (key.is_none() || value.is_none()) && !expected.is_some_and(open) {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::SEQUENCE_CONTEXT,
                 self.at(node),
@@ -1029,10 +1032,9 @@ impl<'a> Typer<'a> {
     }
 
     fn check_inferred_key(&mut self, ty: &Type, at: Location) {
-        if crate::key_types::check_inferred_key(self.env.program, ty, at, self.diagnostics)
-            && let Some(target) = self.inferred_key_exprs
+        if crate::key_types::check_inferred_key(self.env.program, ty, at, self.results.diagnostics)
         {
-            target.borrow_mut().push(at);
+            self.results.record_inferred_key(at);
         }
     }
 
@@ -1270,7 +1272,7 @@ impl<'a> Typer<'a> {
                 && let ConstantValue::Int(size) = size.value
                 && i64::try_from(elements.len()) != Ok(size)
             {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     self.at(node),
@@ -1349,7 +1351,7 @@ impl<'a> Typer<'a> {
         // reported.
         let Some(mut of) = sequence_element(&known, has_null) else {
             if unexpected {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::SEQUENCE_CONTEXT,
                     self.at(node),
@@ -1370,11 +1372,11 @@ impl<'a> Typer<'a> {
             // can widen integer literals but cannot convert i64 values.
             let known: Vec<&Type> = known.into_iter().filter(|ty| whole(ty)).collect();
             if let Some(joined) = sequence_element(&known, has_null) {
-                let before = self.diagnostics.len();
+                let before = self.results.diagnostics.len();
                 for entry in read.iter().flatten().filter(|entry| whole(&entry.ty)) {
                     self.fit(entry.clone(), &joined, "an element, as the first is,");
                 }
-                rejected = self.diagnostics.len() != before;
+                rejected = self.results.diagnostics.len() != before;
                 if rejected {
                     // Keep the explicit error on the source entry. There
                     // is no pending join to recheck for this sequence.

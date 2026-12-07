@@ -65,7 +65,8 @@ impl<'a> Typer<'a> {
         if self.modes.graph {
             for (local, at, inside) in assigned {
                 if self.dynamic.is_some_and(|outside| local < outside) {
-                    self.diagnostics
+                    self.results
+                        .diagnostics
                         .emit(child_loop_write(&self.locals[local], at));
                 } else {
                     self.assigned_category(local, (ValueCategory::Value, at), inside);
@@ -138,7 +139,7 @@ impl<'a> Typer<'a> {
             .filter_map(|parameter| parameter.declared())
             .find(|parameter| parameter.name == *key && parameter.constant)
         {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::CONNECTION_AS_CONSTANT,
@@ -178,7 +179,7 @@ impl<'a> Typer<'a> {
                 continue;
             };
             if parameter.configuration && !parameter.constant && connected(self, &argument.value) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::CONNECTION_AS_CONSTANT,
                     argument.value.at,
@@ -278,7 +279,7 @@ impl<'a> Typer<'a> {
         } else {
             "a wake is asked for with a duration more than zero outside `start`: this one is zero"
         };
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::SCHEDULE_DURATION_BOUNDS,
@@ -314,7 +315,7 @@ impl<'a> Typer<'a> {
         }
         for argument in arguments {
             if connected(self, &argument.value) {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Phase,
                         codes::CONNECTION_AS_CONSTANT,
@@ -501,7 +502,7 @@ impl<'a> Typer<'a> {
             }
         }
         for report in reports {
-            self.diagnostics.emit(report);
+            self.results.diagnostics.emit(report);
         }
         assigned
     }
@@ -549,7 +550,7 @@ impl<'a> Typer<'a> {
             .map(|argument| argument.value.at)
             .collect();
         for at in reserved {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Injectable,
                     codes::STORE_RESERVED_KEY,
@@ -657,7 +658,7 @@ impl<'a> Typer<'a> {
             })
             .collect();
         for (at, parameter) in given {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::ARGUMENT_CONSTANT,
@@ -757,7 +758,7 @@ impl<'a> Typer<'a> {
             ));
         }
         for (at, capability, parameter) in given {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Injectable,
                     codes::CAPABILITY_AS_VALUE,

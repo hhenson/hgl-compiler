@@ -14,7 +14,7 @@ impl Typer<'_> {
     /// Replace provisional call results with unknowns. None means the
     /// declaration already knows the result type of this expression.
     pub(super) fn provisional_type(&self, value: &Expr, since: usize) -> Option<Type> {
-        let calls = self.selecting.borrow();
+        let calls = self.results.selections();
         let calls = &calls[since..];
         if self.provisional_locals.is_empty() && calls.is_empty() {
             return None;

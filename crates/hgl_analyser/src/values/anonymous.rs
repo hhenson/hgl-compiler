@@ -16,7 +16,7 @@ use crate::hir::{
     Argument, Body, Callee, Expr, ExprKind, Form, LocalId, Node, NodeMut, PackKey, Stmt,
     ValueCategory, walk_statement_nodes, walk_statement_nodes_mut, walk_statements_mut,
 };
-use crate::program::{DirectAnonymous, LocalKind};
+use crate::program::LocalKind;
 use crate::read::is_type;
 use crate::syntax::{child, tokens, ungrouped};
 use crate::types::Type;
@@ -185,11 +185,13 @@ impl Typer<'_> {
     ) -> (Option<AnonymousDefinition>, bool, bool) {
         // CTRL-5: a return belongs to this function alone.
         let keyed = self.check_capability_captures(function);
-        let record_keys = !keyed.is_empty() && self.capture_key_reads.is_none();
+        let record_keys = !keyed.is_empty() && self.results.capture_key_reads.is_none();
         if record_keys {
-            self.capture_key_reads = Some(Vec::new());
+            self.results.capture_key_reads = Some(Vec::new());
         }
-        let mut mark = self.mark();
+        let mark = self.mark();
+        let selections_before = self.results.selections().len();
+        let capture_keys_before = self.results.capture_key_reads.as_ref().map_or(0, Vec::len);
         let first_local = mark.locals;
         let immediate_values = direct_call
             .filter(|_| self.modes.graph && !self.modes.type_query)
@@ -264,9 +266,9 @@ impl Typer<'_> {
                             flow::result_is_live(typer, body, known, &scope.immediate_calls)
                         })
                     });
-            typer.check_keyed_captures(keyed, mark.capture_key_reads);
+            typer.check_keyed_captures(keyed, capture_keys_before);
             if record_keys {
-                typer.capture_key_reads = None;
+                typer.results.finish_capture_keys(&mark.results);
             }
             let needs_pack_inputs = specialization.is_none()
                 && statements
@@ -275,17 +277,9 @@ impl Typer<'_> {
             // UNIT-8: the typed call keeps no callee, so keep the body for
             // the cycle check. A dependency in an arm that never runs counts.
             if let Some((at, _)) = direct_call
-                && let Some(sink) = typer.direct_anonymous
                 && let Some(statements) = &statements
             {
-                let known = DirectAnonymous {
-                    at,
-                    statements: statements.clone(),
-                };
-                let mut kept = sink.borrow_mut();
-                if !kept.contains(&known) {
-                    kept.push(known);
-                }
+                typer.results.record_direct_body(at, statements);
             }
             let nested_call = direct_call
                 .filter(|_| {
@@ -307,8 +301,8 @@ impl Typer<'_> {
                 // GEN-7: a deferred selection survives closing over its
                 // lexical scope. Diagnostics still use the local IDs from
                 // the first reading, before close renumbers them.
-                let mut selections = typer.selecting.borrow_mut();
-                let unresolved = selections[mark.selecting..]
+                let mut selections = typer.results.selection_details();
+                let unresolved = selections[selections_before..]
                     .iter_mut()
                     .filter(|call| call.scope.is_none());
                 let mut scope = None;
@@ -317,13 +311,15 @@ impl Typer<'_> {
                         scope.get_or_insert_with(|| typer.locals.clone().into()),
                     ));
                 }
-                mark.selecting = selections.len();
                 let body = Body {
                     locals: typer.locals.clone(),
                     statements,
                 };
                 close(body, first_local, count, specialization == Some(false))
             });
+            if output.is_none() {
+                typer.results.discard_selections(&mark.results);
+            }
             typer.restore_read(&mark, false);
             (output, needs_pack_inputs, live_result, nested_call)
         });

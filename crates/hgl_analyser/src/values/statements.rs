@@ -134,7 +134,9 @@ impl<'a> Typer<'a> {
             && !self.unsure
             && (self.env.anonymous.is_some() || !self.modes.graph || self.must_return)
         {
-            self.diagnostics.emit(missing_return(at, name, result));
+            self.results
+                .diagnostics
+                .emit(missing_return(at, name, result));
         }
         Some(statements)
     }
@@ -263,7 +265,7 @@ impl<'a> Typer<'a> {
                 // SOURCE-4: "A valued return and yield inside a value
                 // expression reject."
                 if self.modes.valued > 0 {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Phase,
                         codes::YIELD_IN_VALUE,
                         self.at(node),
@@ -285,7 +287,7 @@ impl<'a> Typer<'a> {
                     .next()
                     .map(|value| self.expression(&value, Some(&Type::Unknown)));
                 if let Some(value) = &value {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Phase,
                         codes::SOURCE_RETURN_VALUE,
                         value.at,
@@ -311,7 +313,7 @@ impl<'a> Typer<'a> {
                     && !open(result)
                     && (self.env.anonymous.is_some() || self.modes.hook.is_none())
                 {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
                         at,
@@ -322,7 +324,7 @@ impl<'a> Typer<'a> {
                 // "`return value` [rejects] in a function that declares
                 // no result."
                 if let (Some(value), None) = (&value, self.result_type()) {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
                         value.at,
@@ -353,7 +355,7 @@ impl<'a> Typer<'a> {
                 // Preserve the existing check on a return from a dynamic
                 // graph loop until CTRL-15's sequence check lands (#373).
                 if self.dynamic.is_some() {
-                    self.diagnostics.emit(child_loop_return(at));
+                    self.results.diagnostics.emit(child_loop_return(at));
                 }
                 // CTRL-5: "Return targets the enclosing HGL function."
                 self.returned = true;
@@ -457,7 +459,7 @@ impl<'a> Typer<'a> {
             });
         // The first value: the child that is no type.
         let binds_child = annotation.is_none() && kind == LocalKind::Let && self.reads_children();
-        let selections_before = self.selecting.borrow().len();
+        let selections_before = self.results.selections().len();
         let value = node
             .children()
             .find(|part| !is_type(part.kind()))
@@ -599,7 +601,7 @@ impl<'a> Typer<'a> {
                 LocalKind::Var | LocalKind::State | LocalKind::Cache
             )
         {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Name,
                     codes::BINDING_IMMUTABLE,
@@ -664,7 +666,8 @@ impl<'a> Typer<'a> {
         // Keep the existing checks for dynamic graph loops until the
         // compiler can reject their sequence under CTRL-15 (#373).
         if self.dynamic.is_some_and(|outside| local < outside) {
-            self.diagnostics
+            self.results
+                .diagnostics
                 .emit(child_loop_write(&self.locals[local], self.at(&place)));
         } else if self.modes.graph {
             let given = (self.category(&value), value.at);
@@ -754,7 +757,7 @@ impl<'a> Typer<'a> {
         // `ref.read`, which is not reported again here (ERR-9). `stop`
         // and `start` write no `out` at all (`out.lifecycle`).
         if is_out && self.env.signature.reference && self.modes.hook == Some(Hook::When) {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Name,
                     codes::BINDING_IMMUTABLE,
@@ -798,7 +801,7 @@ impl<'a> Typer<'a> {
         // read-only wherever the value is reached from:
         // `items[0].size`.
         if let Some((what, rule)) = Self::read_only_inside(&target) {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Name,
                 codes::BINDING_IMMUTABLE,
                 self.at(place),
@@ -814,7 +817,7 @@ impl<'a> Typer<'a> {
             };
         }
         if !writable {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Name,
                     codes::BINDING_IMMUTABLE,
@@ -872,7 +875,8 @@ impl<'a> Typer<'a> {
         // The dynamic-loop check is retained until the compiler checks
         // the sequence as CTRL-15 requires (#373).
         if self.modes.graph && self.dynamic.is_some_and(|outside| local < outside) {
-            self.diagnostics
+            self.results
+                .diagnostics
                 .emit(child_loop_write(&self.locals[local], self.at(place)));
         } else if self.modes.graph {
             // What the `var` becomes turns on the value and on every
@@ -957,7 +961,7 @@ impl<'a> Typer<'a> {
             return false;
         }
         let property = tokens(place).last();
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Name,
                 codes::BINDING_IMMUTABLE,

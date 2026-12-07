@@ -57,7 +57,7 @@ impl Typer<'_> {
                 None
             };
             if let Some(first) = first {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(Category::Type, code, at, message.to_string(), "EXPR-9")
                         .with_related(first, "first written here"),
                 );

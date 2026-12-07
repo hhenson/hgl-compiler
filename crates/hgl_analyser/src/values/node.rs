@@ -58,7 +58,7 @@ impl<'a> Typer<'a> {
         // node that is dormant by design acknowledges the warning."
         if !self.driven && !self.acknowledges(codes::NODE_NO_ACTIVATION) {
             for selector in std::mem::take(&mut self.undriven) {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     warning(
                         Category::Phase,
                         codes::NODE_NO_ACTIVATION,
@@ -184,7 +184,7 @@ impl<'a> Typer<'a> {
             && !open(&time.ty)
             && !matches!(time.ty, Type::Scalar(Scalar::Duration | Scalar::Datetime))
         {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::YIELD_TIME_TYPE,
                 time.at,
@@ -283,7 +283,7 @@ impl<'a> Typer<'a> {
                         .map(|local| (other, local.at))
                 });
                 if let Some((other, first)) = earlier {
-                    self.diagnostics.emit(
+                    self.results.diagnostics.emit(
                         error(
                             Category::Injectable,
                             codes::INJECT_ALARM_AND_SCHEDULER,
@@ -314,7 +314,7 @@ impl<'a> Typer<'a> {
             Some(brace) => Location::new(self.env.file, brace.span()),
             None => self.at(braces),
         };
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Injectable,
                 codes::INJECT_CONFIGURATION,
@@ -382,7 +382,7 @@ impl<'a> Typer<'a> {
                 // the field is is not known, and nothing is judged.
                 if !fields.is_empty() {
                     let known: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
-                    self.diagnostics.emit(
+                    self.results.diagnostics.emit(
                         error(
                             Category::Name,
                             codes::ARGUMENT_UNKNOWN,
@@ -402,7 +402,7 @@ impl<'a> Typer<'a> {
                 continue;
             };
             if named.contains(&field) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
                     at,
@@ -483,11 +483,11 @@ impl<'a> Typer<'a> {
             };
             self.admit(&record);
         }
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let condition = header.map(|condition| self.condition(&condition));
         // A header that is itself rejected says nothing sure of what it
         // admits: the reads in its body are then not judged (ERR-9).
-        let rejected = self.diagnostics.len() != reported;
+        let rejected = self.results.diagnostics.len() != reported;
         let record = (hook == Hook::When).then(|| self.header_of(condition.as_ref()));
         // The body is judged by the record of the header as it stands.
         if let Some(record) = &record {
@@ -797,7 +797,7 @@ impl<'a> Typer<'a> {
         let is_packed = packed.is_some();
         let (key, name) = packed.unwrap_or_else(|| (None, self.locals[local].name.clone()));
         if self.modes.initializer == Some(Initializer::State) {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Phase,
                 codes::STATE_INPUT_READ,
                 at,
@@ -812,7 +812,7 @@ impl<'a> Typer<'a> {
         // A cache is "initialized on every start" (TIME-6), which is
         // "before any [input] has a value" (TIME-5).
         if self.modes.initializer == Some(Initializer::Cache) {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::CACHE_INPUT_READ,
@@ -869,7 +869,7 @@ impl<'a> Typer<'a> {
             } else {
                 unproved.to_string()
             };
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::PAYLOAD_UNGUARDED,
@@ -893,7 +893,7 @@ impl<'a> Typer<'a> {
         if is_valid {
             return;
         }
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Phase,
                 codes::PAYLOAD_UNGUARDED,
@@ -916,7 +916,7 @@ impl<'a> Typer<'a> {
     /// reads no temporal input and gives none to an endpoint operation:
     /// it runs before any has a value."
     pub(super) fn input_lifecycle(&mut self, at: Location, name: &str) {
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Phase,
                 codes::INPUT_LIFECYCLE,
@@ -932,7 +932,7 @@ impl<'a> Typer<'a> {
     /// is read in a `when` and in `stop`, and written only in a `when`:
     /// `start` neither reads nor writes it".
     pub(super) fn out_lifecycle(&mut self, at: Location, message: String) {
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(Category::Phase, codes::OUT_LIFECYCLE, at, message, "TIME-7").with_note(
                 "a node that publishes when the graph starts schedules itself in `start` and \
                  writes in its first scheduled evaluation",
@@ -984,10 +984,10 @@ impl<'a> Typer<'a> {
         let delta = Type::delta(result.clone());
         let mark = self.mark();
         let value = self.expression(node, Some(&whole));
-        let clean = self.diagnostics.len() == mark.diagnostics;
+        let clean = self.results.diagnostics.len() == mark.results.diagnostics;
         if !clean
             && matches!(whole, Type::Nullable(_))
-            && self.unresolved_publication_result(node, &value, mark.diagnostics)
+            && self.unresolved_publication_result(node, &value, mark.results.diagnostics)
         {
             return value;
         }
@@ -1019,7 +1019,7 @@ impl<'a> Typer<'a> {
             // A delta that is malformed has said so itself (TYPE-16:
             // `delta.overlap`), and is a delta all the same: no complete
             // value is asked of it.
-            if self.diagnostics.len() == mark.diagnostics || given_delta {
+            if self.results.diagnostics.len() == mark.results.diagnostics || given_delta {
                 return as_delta;
             }
             self.take_back(mark, false);
@@ -1073,7 +1073,7 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
-        self.diagnostics.as_slice()[reported..]
+        self.results.diagnostics.as_slice()[reported..]
             .iter()
             .any(|report| {
                 report.code.as_str() == codes::GENERIC_UNRESOLVED
@@ -1118,7 +1118,7 @@ impl<'a> Typer<'a> {
     pub(super) fn designation(&mut self, node: &SyntaxNode, result: &Type) -> Expr {
         let at = self.at(node);
         let named = endpoint_argument(node);
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let endpoint = match self.child_endpoint(&named) {
             Some(found) => found.map(|child| {
                 let ty = child.ty.clone();
@@ -1144,7 +1144,7 @@ impl<'a> Typer<'a> {
             self.conforms(&endpoint.ty, result, at, "the function's result");
             return endpoint;
         }
-        if self.diagnostics.len() == reported {
+        if self.results.diagnostics.len() == reported {
             let source = ungrouped(node.clone());
             let designating = call_callee(&source)
                 .and_then(|callee| name_token(&callee))
@@ -1156,8 +1156,8 @@ impl<'a> Typer<'a> {
                 designating,
                 |typer| typer.expression(node, Some(result)),
             );
-            if self.diagnostics.len() == reported {
-                self.diagnostics.emit(
+            if self.results.diagnostics.len() == reported {
+                self.results.diagnostics.emit(
                     error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
@@ -1237,7 +1237,7 @@ impl<'a> Typer<'a> {
             }
             None => format!("`out` is a `ref` result, an endpoint whose {read} is not read"),
         };
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(Category::Phase, codes::REF_READ, at, message, "FN-16").with_note(format!(
                 "the endpoint operations take it, `valid({name})`, and a `return` to a `ref` \
                  result designates it"
@@ -1280,7 +1280,7 @@ impl<'a> Typer<'a> {
         );
         // The ordinary note names an input that can be given directly
         // to an endpoint operation.
-        self.diagnostics.emit(match entry {
+        self.results.diagnostics.emit(match entry {
             Some(_) => diagnostic,
             None => diagnostic.with_note(format!(
                 "a signal is given to an endpoint operation: `modified({name})`"

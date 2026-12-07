@@ -315,7 +315,7 @@ impl<'a> Typer<'a> {
                 let (value, outcome) = self.flow_with_fit(&last, expected, value_use, fit);
                 match (outcome, expected) {
                     (Outcome::Value(_), Some(expected)) if !open(expected) => {
-                        let reported = self.diagnostics.len();
+                        let reported = self.results.diagnostics.len();
                         // A branch of a graph's `if` or `switch` gives
                         // its connection across a reference as the
                         // place it stands in does (TIME-10).
@@ -325,7 +325,7 @@ impl<'a> Typer<'a> {
                             pattern_type.as_ref().unwrap_or(expected),
                             "the value of this block",
                         );
-                        let ty = if self.diagnostics.len() == reported {
+                        let ty = if self.results.diagnostics.len() == reported {
                             value.ty.clone()
                         } else {
                             expected.clone()
@@ -378,7 +378,7 @@ impl<'a> Typer<'a> {
             return self.take(value, taken);
         }
         if !open(&value.ty) && value.ty != BOOL {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 value.at,
@@ -787,7 +787,7 @@ impl<'a> Typer<'a> {
             *other = widened;
             return float;
         }
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             other.at,
@@ -830,7 +830,7 @@ impl<'a> Typer<'a> {
                 let keyword = tokens(node)
                     .next()
                     .map_or(at, |keyword| Location::new(self.env.file, keyword.span()));
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::WHILE_CONDITION,
                     keyword,
@@ -855,7 +855,7 @@ impl<'a> Typer<'a> {
             && let Some(condition) = &condition
             && let Some(report) = while_connection(condition, self.category(condition))
         {
-            self.diagnostics.emit(report);
+            self.results.diagnostics.emit(report);
         }
         // ERR-12: the body is reached only where the condition holds,
         // so what it proves is not null is not null there.
@@ -929,9 +929,7 @@ impl<'a> Typer<'a> {
                 SyntaxKind::KwStruct,
             ) == Some(true)
         {
-            if let Some(deferred) = self.generic_field_loop {
-                deferred.set(true);
-            }
+            self.results.defer_field_loop();
             let mut types = vec![Type::Scalar(Scalar::Str)];
             if let Some(value) = names.get(1) {
                 let at = Location::new(self.env.file, value.span());
@@ -1007,7 +1005,7 @@ impl<'a> Typer<'a> {
             names.pop();
         }
         let [name] = names.as_slice() else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 at,
@@ -1027,7 +1025,7 @@ impl<'a> Typer<'a> {
                         .is_some_and(|argument| !has_token(&argument, SyntaxKind::Colon))
             })
         else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 self.at(iterable),
@@ -1106,7 +1104,7 @@ impl<'a> Typer<'a> {
         // A written type inside the loop may differ in every pass.
         // Each HIR binding keeps its own type. The module's written
         // table can store only one type at a source location.
-        let outer_written = self.resolved_written.take();
+        let outer_written = self.results.resolved_written.take();
         for field in members {
             let name_ty = Type::Scalar(Scalar::Str);
             let name_local = self.declare(
@@ -1159,7 +1157,7 @@ impl<'a> Typer<'a> {
             self.restore_type_queries(type_queries);
             statements.push(pass_block(pass, at));
         }
-        self.resolved_written = outer_written;
+        self.results.resolved_written = outer_written;
         pass_block(statements, at)
     }
 
@@ -1215,7 +1213,7 @@ impl<'a> Typer<'a> {
             if self.modes.graph
                 && let Some(report) = range_connection(&value, name, self.category(&value))
             {
-                self.diagnostics.emit(report);
+                self.results.diagnostics.emit(report);
             }
             Box::new(value)
         };
@@ -1247,10 +1245,10 @@ impl<'a> Typer<'a> {
         ) else {
             return (ExprKind::Unread, Type::Unknown);
         };
-        let before_sequence = self.diagnostics.len();
+        let before_sequence = self.results.diagnostics.len();
         let mut sequence = self.loop_iterable(&sequence_node);
         let binding_ty = self.loop_bindings(&sequence, 1).remove(0);
-        let sequence_reported = self.diagnostics.len() != before_sequence;
+        let sequence_reported = self.results.diagnostics.len() != before_sequence;
         let over = if self.modes.graph {
             self.category(&sequence)
         } else {
@@ -1386,7 +1384,8 @@ impl<'a> Typer<'a> {
         };
         let Some(value) = size.filter(crate::constant::worked_out) else {
             if !open(&sequence.ty) {
-                self.diagnostics
+                self.results
+                    .diagnostics
                     .emit(comprehension_extent_error(sequence.at, self.modes.graph));
             }
             return expected.cloned();
@@ -1411,7 +1410,7 @@ impl<'a> Typer<'a> {
             } else {
                 format!("this is `{ty}`, and `for` with two names loops over a dictionary")
             };
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 sequence.at,
@@ -1451,7 +1450,7 @@ impl<'a> Typer<'a> {
         {
             return (selector.ty.clone(), members);
         }
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             selector.at,
@@ -1526,7 +1525,7 @@ impl<'a> Typer<'a> {
                     // FN-3: "Where a constant is required, a `switch`
                     // label ... a connection rejects."
                     if self.modes.graph && self.category(&label) == ValueCategory::Connection {
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Phase,
                             codes::CONNECTION_AS_CONSTANT,
                             label.at,
@@ -1547,7 +1546,7 @@ impl<'a> Typer<'a> {
                         // program's own, is a label: whether it repeats
                         // another is left unjudged (CTRL-6, "compared by
                         // resolved value").
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Type,
                             codes::SWITCH_LABEL_CONSTANT,
                             label.at,
@@ -1571,6 +1570,7 @@ impl<'a> Typer<'a> {
                             .find(|(other, _)| other.equals(&constant) == Some(true))
                         {
                             Some((_, first)) => self
+                                .results
                                 .diagnostics
                                 .emit(duplicate_switch_label(label.at, *first)),
                             None => seen.push((constant, label.at)),

@@ -44,7 +44,7 @@ impl<'a> Typer<'a> {
         // no other result form has one to take. The form is read as it
         // would be without them.
         if child(node, SyntaxKind::QualifiedName).is_none() && RESULT_FORMS.contains(&name.text()) {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_COUNT,
@@ -140,9 +140,9 @@ impl<'a> Typer<'a> {
         let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) else {
             return self.unread_call(list);
         };
-        let before = self.diagnostics.len();
+        let before = self.results.diagnostics.len();
         if has_token(&declared.syntax, SyntaxKind::KwAbstract) {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::STRUCT_ABSTRACT,
@@ -284,7 +284,7 @@ impl<'a> Typer<'a> {
         if let Type::Named {
             arguments: applied, ..
         } = &ty
-            && self.diagnostics.len() == before
+            && self.results.diagnostics.len() == before
         {
             let at = if list.kind() == SyntaxKind::KeyedExpr {
                 self.at(list)
@@ -296,11 +296,10 @@ impl<'a> Typer<'a> {
                     self.env.program,
                     &ty,
                     at,
-                    self.diagnostics,
+                    self.results.diagnostics,
                 )
-                && let Some(target) = self.inferred_key_exprs
             {
-                target.borrow_mut().push(at);
+                self.results.record_inferred_key(at);
             }
             self.requires_met(at, (module, declaration), applied);
         }
@@ -505,7 +504,7 @@ impl<'a> Typer<'a> {
                 // TYPE-5: "it takes no positional argument."
                 None if takes == Takes::Fields => {
                     unnamed_field = true;
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::ARGUMENT_UNEXPECTED,
                         at,
@@ -519,7 +518,7 @@ impl<'a> Typer<'a> {
                 }
                 None => {
                     if named_seen && forwarded.is_none() {
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Type,
                             codes::ARGUMENT_ORDER,
                             at,
@@ -536,7 +535,7 @@ impl<'a> Typer<'a> {
                     });
                     if next.is_none() && !has_positional_pack && dependent.is_none() {
                         let fixed = slots.iter().filter(|slot| slot.takes_position()).count();
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Type,
                             codes::ARGUMENT_UNEXPECTED,
                             at,
@@ -579,7 +578,7 @@ impl<'a> Typer<'a> {
                                     && slots[index].takes_position()
                                     && reserved_through.is_some_and(|last| index <= last) =>
                         {
-                            self.diagnostics.emit(error(
+                            self.results.diagnostics.emit(error(
                                 Category::Name,
                                 codes::ARGUMENT_DUPLICATE,
                                 name_at,
@@ -596,7 +595,7 @@ impl<'a> Typer<'a> {
                             && (!brace || dependent.is_none()) =>
                         {
                             if named_pack.is_some() && !pack_names.insert(text.to_string()) {
-                                self.diagnostics.emit(error(
+                                self.results.diagnostics.emit(error(
                                     Category::Name,
                                     codes::ARGUMENT_DUPLICATE,
                                     name_at,
@@ -609,7 +608,7 @@ impl<'a> Typer<'a> {
                             }
                         }
                         None => {
-                            self.diagnostics.emit(error(
+                            self.results.diagnostics.emit(error(
                                 Category::Name,
                                 codes::ARGUMENT_UNKNOWN,
                                 name_at,
@@ -681,7 +680,7 @@ impl<'a> Typer<'a> {
                         slot.name
                     )
                 };
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::ARGUMENT_MISSING,
                     callee_at,
@@ -714,7 +713,7 @@ impl<'a> Typer<'a> {
         name: &str,
         at: Location,
     ) {
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::GENERIC_ARGUMENT_CONSTANT,
             at,
@@ -776,7 +775,7 @@ impl<'a> Typer<'a> {
             direction
         };
         let arguments = if bound == 1 { "argument" } else { "arguments" };
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::PACK_CARDINALITY,
             at,
@@ -871,9 +870,9 @@ impl<'a> Typer<'a> {
                         && self.may_reread()
                     {
                         let mark = self.mark();
-                        let reported = self.diagnostics.len();
+                        let reported = self.results.diagnostics.len();
                         let candidate = self.expression(node, Some(&slot.ty));
-                        if self.diagnostics.len() == reported && self.composes(&candidate) {
+                        if self.results.diagnostics.len() == reported && self.composes(&candidate) {
                             candidate
                         } else {
                             self.take_back(mark, false);
@@ -958,7 +957,7 @@ impl<'a> Typer<'a> {
             Takes::Fields => "it is stored in no field",
             Takes::Parameters => "it is a temporal argument only of an eval",
         };
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::TRACE_ESCAPE,

@@ -474,7 +474,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .position(|property| property.name == name)
             else {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::MEMBER_UNKNOWN,
                     at,
@@ -494,7 +494,7 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         };
         let Some(member) = read.members.iter().position(|member| member.name == name) else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Name,
                 codes::MEMBER_UNKNOWN,
                 at,
@@ -610,7 +610,7 @@ impl<'a> Typer<'a> {
                 (kind, ty)
             }
             None => {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Name,
                         codes::MEMBER_UNKNOWN,
@@ -653,7 +653,7 @@ impl<'a> Typer<'a> {
                     Some(expected) => format!("a `{expected}` is expected here"),
                     None => "nothing here says which".to_string(),
                 };
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::ENUM_CONTEXT,
                     self.at(node),
@@ -952,7 +952,7 @@ impl<'a> Typer<'a> {
         } else {
             format!("this is `{shape}`. Brackets read a list, a tuple, or a dictionary")
         };
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             at,
@@ -1003,7 +1003,7 @@ impl<'a> Typer<'a> {
             _ => return Type::Unknown,
         }
         if report {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TUPLE_INDEX,
                 index.at,
