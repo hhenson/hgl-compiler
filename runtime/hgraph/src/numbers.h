@@ -5,6 +5,7 @@
 // libhglrt.
 #pragma once
 
+#include <hglrt/scalar.h>
 #include <hglrt/values.h>
 
 #include <bit>
@@ -23,15 +24,13 @@ namespace hglrt::detail {
 // exact result is outside the signed 64-bit range (NUM-2: "An
 // unrepresentable i64 result produces an HGL error with code
 // `numeric.out_of_range`; it neither wraps nor silently promotes"): the
-// integers, the durations' microseconds and the tenors' counts are each
-// checked through these. GCC's and clang's overflow builtins are used here
-// and nowhere else, so that a compiler without them changes this file
-// alone.
+// durations' microseconds and the tenors' counts are checked through these,
+// delegating to the overflow primitives in `scalar.h`.
 
 /// `lhs + rhs`, where it is an `i64`.
 inline std::optional<i64> checked_add(i64 lhs, i64 rhs) noexcept {
     i64 out = 0;
-    if (__builtin_add_overflow(lhs, rhs, &out)) {
+    if (add_overflow(lhs, rhs, out)) {
         return std::nullopt;
     }
     return out;
@@ -40,7 +39,7 @@ inline std::optional<i64> checked_add(i64 lhs, i64 rhs) noexcept {
 /// `lhs - rhs`, where it is an `i64`.
 inline std::optional<i64> checked_sub(i64 lhs, i64 rhs) noexcept {
     i64 out = 0;
-    if (__builtin_sub_overflow(lhs, rhs, &out)) {
+    if (sub_overflow(lhs, rhs, out)) {
         return std::nullopt;
     }
     return out;
@@ -49,7 +48,7 @@ inline std::optional<i64> checked_sub(i64 lhs, i64 rhs) noexcept {
 /// `lhs * rhs`, where it is an `i64`.
 inline std::optional<i64> checked_mul(i64 lhs, i64 rhs) noexcept {
     i64 out = 0;
-    if (__builtin_mul_overflow(lhs, rhs, &out)) {
+    if (mul_overflow(lhs, rhs, out)) {
         return std::nullopt;
     }
     return out;
@@ -72,9 +71,6 @@ inline i64 in_range(std::optional<i64> computed, void (*reject)(std::source_loca
     }
     return *computed;
 }
-
-/// The least `f64` above every `i64`, 2^63. Its negation is the least `i64`.
-inline constexpr f64 i64_upper_bound = 0x1p63;
 
 // ---- Exact quantities --------------------------------------------------------
 
