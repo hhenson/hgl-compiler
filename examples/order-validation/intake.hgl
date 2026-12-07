@@ -1,0 +1,10 @@
+application examples.order_validation.intake
+
+use examples.order_validation::{Order, intake}
+
+eval intake(orders: [
+    Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+    Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+    Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
+    Order(id: "a4", instrument: "TSLA", quantity: 100, limit: 2.5),
+])
