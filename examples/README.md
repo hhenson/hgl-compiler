@@ -23,12 +23,34 @@ check that the code shown is the code in its sources
 
 ## Keyed collections
 
+- [Positions](positions/): net positions and exposure by instrument from
+  fills and prices. A dictionary written one key at a time, a child graph
+  for each key with `map`, a join by key, and `keys`.
+
 ## Errors
+
+- [Order validation](order-validation/): checking orders on arrival, with
+  refusals read as data, as null, as a failure, and across a `capture`
+  boundary.
 
 ## Generics and operators
 
+- [Generic statistics](generic-stats/): one running summary for `i64`,
+  `f64` and a user struct `Money`. Operator candidates, named operator
+  requirements, a generic struct and node, a `const` generic list size
+  with `requires`, and a compile-time rejection.
+
 ## Control flow and state
+
+- [Order lifecycle](order-lifecycle/): an order's status from its events,
+  and its expiry. Enums, a `switch` in a value function and over a
+  connection, a node with `state` and a scheduled wake, and a source that
+  plays a script.
 
 ## Dates and calendars
 
 ## Applications
+
+- [Backtest and live](backtest-and-live/): one entry run as a simulation
+  (`eval`) and in real time (`run`), with `run_config` defaults,
+  `global_state`, `clock`, and `--arg` / `--config` overrides.
