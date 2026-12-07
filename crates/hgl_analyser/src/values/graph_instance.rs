@@ -13,7 +13,7 @@ use super::control::{
     RANGE_LOWER, RANGE_UPPER, bound_by_loop, comprehension_extent_error, duplicate_switch_label,
     fixed_list_extent, iterates, range_connection,
 };
-use super::fit::{not_null, open, whole};
+use super::fit::{field_value_type, not_null, open, whole};
 use super::inference::type_pack;
 use super::lifting::{
     assignment_category, block_tail, contextual_tail_syntax, record, record_with,
@@ -764,18 +764,23 @@ impl GraphDestinations {
                 continue;
             }
             let value = &mut argument.value;
+            let field_expected = if typer.composes(value) {
+                expected.clone()
+            } else {
+                field_value_type(expected)
+            };
             let place = format!("the field `{}`", field.name);
             if completed
-                && let Some(read) = contextual_field_tail(typer, block_tail(value), expected)
+                && let Some(read) = contextual_field_tail(typer, block_tail(value), &field_expected)
             {
-                let fitted = typer.fit(read, expected, &place);
+                let fitted = typer.fit(read, &field_expected, &place);
                 resolve_contextual_tail(value, (fitted.kind, fitted.ty));
-            } else if completed && whole(&value.ty) && value.ty != *expected {
+            } else if completed && whole(&value.ty) && value.ty != field_expected {
                 // An earlier argument may decide a field's type only
                 // now, even when this sibling was already known.
-                *value = typer.fit(value.clone(), expected, &place);
+                *value = typer.fit(value.clone(), &field_expected, &place);
             } else {
-                self.fit(typer, value, expected, &place, false);
+                self.fit(typer, value, &field_expected, &place, false);
             }
         }
         // GEN-3, ERR-9: an inferred application checks its requirements

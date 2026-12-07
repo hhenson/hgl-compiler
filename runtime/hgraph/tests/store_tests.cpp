@@ -1,8 +1,9 @@
 // Unit tests of what the run's store holds (capabilities.h, CAP-6: "a
-// run-wide store of ordinary values under string keys"): every ordinary
-// value, put and got back as itself, a struct among them, which hgraph's own
-// schema of it, a bundle, would not give back; and a tuple, a set, a
-// dictionary and a delta, which hgraph has no schema of its own for.
+// run-wide store of ordinary values under string keys"): a bundled struct is
+// stored as its own nominal bundle `hgraph::Value` (hgraph#1834), and every
+// other ordinary value — tuples, sets, dictionaries, deltas, non-bundled
+// structs, and generic structs instantiated with non-bundle types
+// (hgraph#2000) — is kept whole in `Stored<V>`.
 #include <hglrt/collections.h>
 #include <hglrt/hglrt.h>
 #include <hglrt/keyed.h>
@@ -12,6 +13,7 @@
 #include <hgraph/runtime/global_state.h>
 #include <hgraph/types/generated.h>
 
+#include <array>
 #include <cmath>
 #include <optional>
 #include <string>
@@ -19,7 +21,15 @@
 
 namespace hglrt_store_test {
 
+using hglrt::f64;
 using hglrt::i64;
+using hglrt::str;
+
+enum class Side { buy, sell };
+
+constexpr hglrt::EnumNames<Side, 2> hgl_enum(Side) noexcept {
+    return {"test.store::Side", {{Side::buy, "buy"}, {Side::sell, "sell"}}};
+}
 
 /// `struct Quote { bid: i64, ask: i64 }`, written as the compiler writes a
 /// struct: an aggregate, `hglrt::fields` of it, and `hgraph::native_bundle`
@@ -28,6 +38,61 @@ struct Quote {
     i64 bid;
     i64 ask;
     friend bool operator==(const Quote&, const Quote&) = default;
+};
+
+/// A distinct nominal struct with identical field names and types (CAP-6).
+struct OtherQuote {
+    i64 bid;
+    i64 ask;
+    friend bool operator==(const OtherQuote&, const OtherQuote&) = default;
+};
+
+/// A bundled struct with nested bundle, optional scalar, optional bundle,
+/// named enum, floating-point, growing list, fixed list, empty fixed list,
+/// list of bundles, and list of optionals.
+struct RichBundle {
+    Quote top;
+    std::optional<str> note;
+    std::optional<Quote> backup;
+    Side side;
+    f64 price;
+    hglrt::list<i64> sizes;
+    std::array<i64, 2> bounds;
+    std::array<i64, 0> empty;
+    hglrt::list<Quote> depth;
+    hglrt::list<std::optional<i64>> flags;
+    friend bool operator==(const RichBundle&, const RichBundle&) = default;
+};
+
+/// A generic bundled struct emitted as the compiler emits `Box<T>`.
+template <class T>
+struct Box {
+    T value;
+    i64 count;
+    friend bool operator==(const Box&, const Box&) = default;
+};
+
+/// A generic bundled struct whose type parameter appears only in
+/// `BundleArguments`, not in any field.
+template <class T>
+struct Phantom {
+    i64 id;
+    friend bool operator==(const Phantom&, const Phantom&) = default;
+};
+
+/// A bundled struct exercising HGL's temporal and error scalar fields.
+struct EventRecord {
+    hglrt::civil_datetime local;
+    hglrt::tenor period;
+    hglrt::error err;
+    friend bool operator==(const EventRecord&, const EventRecord&) = default;
+};
+
+/// A non-bundled struct (e.g. holding a set, so the compiler emits no
+/// `hgraph::native_bundle` for it).
+struct Tagged {
+    hglrt::set<i64> tags;
+    friend bool operator==(const Tagged&, const Tagged&) = default;
 };
 
 } // namespace hglrt_store_test
@@ -46,6 +111,79 @@ struct hgraph::native_bundle<st::Quote> {
     static constexpr auto members = ::hglrt::fields<st::Quote>::members;
 };
 
+template <>
+struct hglrt::fields<st::OtherQuote> {
+    static constexpr auto members = std::tuple{&st::OtherQuote::bid, &st::OtherQuote::ask};
+};
+
+template <>
+struct hgraph::native_bundle<st::OtherQuote> {
+    using schema = NominalBundle<"test.store", "OtherQuote", false, BundleParents<>, BundleArguments<>,
+                                 Field<"bid", Int>, Field<"ask", Int>>;
+    static constexpr auto members = ::hglrt::fields<st::OtherQuote>::members;
+};
+
+template <>
+struct hglrt::fields<st::RichBundle> {
+    static constexpr auto members =
+        std::tuple{&st::RichBundle::top,    &st::RichBundle::note,   &st::RichBundle::backup,
+                   &st::RichBundle::side,   &st::RichBundle::price,  &st::RichBundle::sizes,
+                   &st::RichBundle::bounds, &st::RichBundle::empty,  &st::RichBundle::depth,
+                   &st::RichBundle::flags};
+};
+
+template <>
+struct hgraph::native_bundle<st::RichBundle> {
+    using schema = NominalBundle<
+        "test.store", "RichBundle", false, BundleParents<>, BundleArguments<>,
+        Field<"top", native_bundle<st::Quote>::schema>, Field<"note", Optional<Str>>,
+        Field<"backup", Optional<native_bundle<st::Quote>::schema>>, Field<"side", st::Side>,
+        Field<"price", Float>, Field<"sizes", ::hglrt::list_value<Int>>,
+        Field<"bounds", ::hglrt::list_value<Int, 2>>, Field<"empty", ::hglrt::list_value<Int, 0>>,
+        Field<"depth", ::hglrt::list_value<native_bundle<st::Quote>::schema>>,
+        Field<"flags", ::hglrt::list_value<Optional<Int>>>>;
+    static constexpr auto members = ::hglrt::fields<st::RichBundle>::members;
+};
+
+template <class T>
+struct hglrt::fields<st::Box<T>> {
+    static constexpr auto members = std::tuple{&st::Box<T>::value, &st::Box<T>::count};
+};
+
+template <class T>
+struct hgraph::native_bundle<st::Box<T>> {
+    using schema =
+        NominalBundle<"test.store", "Box", false, BundleParents<>, BundleArguments<::hglrt::bundle_value<T>>,
+                      Field<"value", ::hglrt::bundle_value<T>>, Field<"count", Int>>;
+    static constexpr auto members = ::hglrt::fields<st::Box<T>>::members;
+};
+
+template <class T>
+struct hglrt::fields<st::Phantom<T>> {
+    static constexpr auto members = std::tuple{&st::Phantom<T>::id};
+};
+
+template <class T>
+struct hgraph::native_bundle<st::Phantom<T>> {
+    using schema = NominalBundle<"test.store", "Phantom", false, BundleParents<>,
+                                 BundleArguments<::hglrt::bundle_value<T>>, Field<"id", Int>>;
+    static constexpr auto members = ::hglrt::fields<st::Phantom<T>>::members;
+};
+
+template <>
+struct hglrt::fields<st::EventRecord> {
+    static constexpr auto members =
+        std::tuple{&st::EventRecord::local, &st::EventRecord::period, &st::EventRecord::err};
+};
+
+template <>
+struct hgraph::native_bundle<st::EventRecord> {
+    using schema = NominalBundle<"test.store", "EventRecord", false, BundleParents<>, BundleArguments<>,
+                                 Field<"local", CivilDateTime>, Field<"period", Tenor>,
+                                 Field<"err", CanonicalError>>;
+    static constexpr auto members = ::hglrt::fields<st::EventRecord>::members;
+};
+
 namespace {
 
 using hglrt::i64;
@@ -61,15 +199,199 @@ V put_and_got(const V& value) {
 
 } // namespace
 
-TEST_CASE("a struct put in the store is got back as itself (CAP-6)") {
+TEST_CASE("a bundled struct is stored as its own nominal bundle value, not Stored<V> (CAP-6)") {
     CHECK(put_and_got(st::Quote{1, 2}) == st::Quote{1, 2});
-    // A key keeps the type of its first value.
+
     hgraph::GlobalState state;
     const hglrt::GlobalState store{state.view()};
     hglrt::put_GlobalState_str_V(store, "quote", st::Quote{1, 2});
+
+    // Stored directly as hgraph's nominal bundle, not wrapped in Stored<Quote>.
+    const hgraph::ValueView raw = state.view().get("quote");
+    REQUIRE(raw.is_bundle());
+    CHECK(raw.try_as<hglrt::detail::Stored<st::Quote>>() == nullptr);
+    CHECK(raw.schema() == hgraph::scalar_descriptor<st::Quote>::value_meta());
+    CHECK(raw.as_bundle().at(0).checked_as<i64>() == 1);
+    CHECK(raw.as_bundle().at(1).checked_as<i64>() == 2);
+
+    // Overwriting with the same bundled struct type updates the stored value.
+    hglrt::put_GlobalState_str_V(store, "quote", st::Quote{5, 6});
+    CHECK(hglrt::get_GlobalState_str<st::Quote>(store, "quote") == st::Quote{5, 6});
+
+    // A nominal bundle seeded directly via hgraph's Value is read back whole.
+    state.view().set("seeded", hgraph::Value{st::Quote{7, 8}});
+    CHECK(hglrt::get_GlobalState_str<st::Quote>(store, "seeded") == st::Quote{7, 8});
+
+    // Copying GlobalState preserves bundled struct entries.
+    hgraph::GlobalState copied;
+    copied.view().copy_from(state.view());
+    CHECK(copied.view().get("quote").is_bundle());
+    CHECK(hglrt::get_GlobalState_str<st::Quote>(hglrt::GlobalState{copied.view()}, "quote") ==
+          st::Quote{5, 6});
+}
+
+TEST_CASE("a bundled struct key keeps its exact nominal type in the store (CAP-6)") {
+    hgraph::GlobalState state;
+    const hglrt::GlobalState store{state.view()};
+    hglrt::put_GlobalState_str_V(store, "quote", st::Quote{1, 2});
+
+    // Missing key reports value.missing_key.
+    const auto missing = hglrt::get_store_result<st::Quote>(store, "absent");
+    REQUIRE_FALSE(missing.has_value());
+    CHECK(missing.error().code == hglrt::codes::missing_key);
+
+    // Reading or writing a scalar against a bundled struct key fails with store_key_type.
+    const auto as_int = hglrt::get_store_result<i64>(store, "quote");
+    REQUIRE_FALSE(as_int.has_value());
+    CHECK(as_int.error().code == hglrt::codes::store_key_type);
     CHECK_THROWS_AS((void)hglrt::get_GlobalState_str<i64>(store, "quote"), hglrt::Failure);
     CHECK_THROWS_AS(hglrt::put_GlobalState_str_V(store, "quote", i64{3}), hglrt::Failure);
+
+    // A structurally identical but nominally distinct bundled struct is rejected.
+    const auto as_other = hglrt::get_store_result<st::OtherQuote>(store, "quote");
+    REQUIRE_FALSE(as_other.has_value());
+    CHECK(as_other.error().code == hglrt::codes::store_key_type);
+    CHECK_THROWS_AS(hglrt::put_GlobalState_str_V(store, "quote", st::OtherQuote{1, 2}), hglrt::Failure);
+
+    // An optional of the same struct is a distinct type.
+    CHECK_THROWS_AS((void)hglrt::get_GlobalState_str<std::optional<st::Quote>>(store, "quote"),
+                    hglrt::Failure);
+    CHECK_THROWS_AS(hglrt::put_GlobalState_str_V(store, "quote", std::optional<st::Quote>{st::Quote{1, 2}}),
+                    hglrt::Failure);
     CHECK(hglrt::get_GlobalState_str<st::Quote>(store, "quote") == st::Quote{1, 2});
+
+    // Reverse direction: a scalar or optional key rejects a bundled struct.
+    hglrt::put_GlobalState_str_V(store, "count", i64{9});
+    const auto int_as_quote = hglrt::get_store_result<st::Quote>(store, "count");
+    REQUIRE_FALSE(int_as_quote.has_value());
+    CHECK(int_as_quote.error().code == hglrt::codes::store_key_type);
+    CHECK_THROWS_AS(hglrt::put_GlobalState_str_V(store, "count", st::Quote{1, 2}), hglrt::Failure);
+    CHECK(hglrt::get_GlobalState_str<i64>(store, "count") == 9);
+
+    hglrt::put_GlobalState_str_V(store, "maybe", std::optional<st::Quote>{});
+    CHECK_THROWS_AS((void)hglrt::get_GlobalState_str<st::Quote>(store, "maybe"), hglrt::Failure);
+    CHECK_THROWS_AS(hglrt::put_GlobalState_str_V(store, "maybe", st::Quote{1, 2}), hglrt::Failure);
+    CHECK_FALSE(hglrt::get_GlobalState_str<std::optional<st::Quote>>(store, "maybe").has_value());
+}
+
+TEST_CASE("a bundled struct with nested, optional, enum, float and list fields is stored as a bundle (CAP-6)") {
+    hgraph::GlobalState state;
+    const hglrt::GlobalState store{state.view()};
+
+    st::RichBundle original{
+        .top = st::Quote{10, 12},
+        .note = hglrt::str{"open"},
+        .backup = st::Quote{9, 11},
+        .side = st::Side::sell,
+        .price = -0.0,
+        .sizes = hglrt::list<i64>{1, 2, 3},
+        .bounds = {4, 5},
+        .empty = {},
+        .depth = hglrt::list<st::Quote>{st::Quote{8, 9}, st::Quote{7, 10}},
+        .flags = hglrt::list<std::optional<i64>>{std::nullopt, 42},
+    };
+    hglrt::put_GlobalState_str_V(store, "rich", original);
+    // Mutating the caller's copy does not affect what is stored.
+    original.sizes.push_back(99);
+    original.depth.clear();
+
+    REQUIRE(state.view().get("rich").is_bundle());
+    const st::RichBundle loaded = hglrt::get_GlobalState_str<st::RichBundle>(store, "rich");
+    CHECK(loaded.top == st::Quote{10, 12});
+    CHECK(loaded.note == hglrt::str{"open"});
+    CHECK(loaded.backup == st::Quote{9, 11});
+    CHECK(loaded.side == st::Side::sell);
+    CHECK(std::signbit(loaded.price));
+    CHECK(loaded.sizes == hglrt::list<i64>{1, 2, 3});
+    CHECK(loaded.bounds == std::array<i64, 2>{4, 5});
+    CHECK(loaded.depth == hglrt::list<st::Quote>{st::Quote{8, 9}, st::Quote{7, 10}});
+    CHECK(loaded.flags == hglrt::list<std::optional<i64>>{std::nullopt, 42});
+
+    // Empty optionals round-trip cleanly too.
+    st::RichBundle sparse{
+        .top = st::Quote{1, 2},
+        .note = std::nullopt,
+        .backup = std::nullopt,
+        .side = st::Side::buy,
+        .price = 0.0,
+        .sizes = {},
+        .bounds = {0, 0},
+        .empty = {},
+        .depth = {},
+        .flags = {},
+    };
+    hglrt::put_GlobalState_str_V(store, "rich", sparse);
+    const st::RichBundle loaded_sparse = hglrt::get_GlobalState_str<st::RichBundle>(store, "rich");
+    CHECK(loaded_sparse == sparse);
+    CHECK_FALSE(std::signbit(loaded_sparse.price));
+
+    // Temporal and canonical error scalar fields pack and unpack cleanly as a bundle.
+    const st::EventRecord event{
+        .local = hglrt::civil_datetime{hglrt::date{std::chrono::year{2026}, std::chrono::month{12},
+                                                   std::chrono::day{6}},
+                                       15, 30},
+        .period = hglrt::tenor::months_days(0, 5),
+        .err = hglrt::make_error("boom", "demo.boom"),
+    };
+    hglrt::put_GlobalState_str_V(store, "event", event);
+    REQUIRE(state.view().get("event").is_bundle());
+    const st::EventRecord loaded_event = hglrt::get_GlobalState_str<st::EventRecord>(store, "event");
+    CHECK(loaded_event == event);
+    CHECK(loaded_event.err.code == std::optional<std::string>{"demo.boom"});
+}
+
+TEST_CASE("generic and non-bundled structs choose bundle or Stored<V> appropriately (CAP-6)") {
+    hgraph::GlobalState state;
+    const hglrt::GlobalState store{state.view()};
+
+    // Generic structs instantiated with bundle-supported types store as bundles.
+    hglrt::put_GlobalState_str_V(store, "box_int", st::Box<i64>{42, 1});
+    CHECK(state.view().get("box_int").is_bundle());
+    CHECK(hglrt::get_GlobalState_str<st::Box<i64>>(store, "box_int") == st::Box<i64>{42, 1});
+
+    hglrt::put_GlobalState_str_V(store, "box_quote", st::Box<st::Quote>{st::Quote{3, 4}, 2});
+    CHECK(state.view().get("box_quote").is_bundle());
+    CHECK(hglrt::get_GlobalState_str<st::Box<st::Quote>>(store, "box_quote") ==
+          st::Box<st::Quote>{st::Quote{3, 4}, 2});
+
+    hglrt::put_GlobalState_str_V(store, "box_list", st::Box<hglrt::list<i64>>{hglrt::list<i64>{7, 8}, 3});
+    CHECK(state.view().get("box_list").is_bundle());
+    CHECK(hglrt::get_GlobalState_str<st::Box<hglrt::list<i64>>>(store, "box_list") ==
+          st::Box<hglrt::list<i64>>{hglrt::list<i64>{7, 8}, 3});
+
+    hglrt::put_GlobalState_str_V(store, "phantom_int", st::Phantom<i64>{5});
+    CHECK(state.view().get("phantom_int").is_bundle());
+    CHECK(hglrt::get_GlobalState_str<st::Phantom<i64>>(store, "phantom_int") == st::Phantom<i64>{5});
+
+    // Generic structs instantiated with types hgraph cannot pack into a native
+    // bundle (sets, tuples, optional lists, phantom set arg) fall back to Stored<V>.
+    const st::Box<hglrt::set<i64>> box_set{hglrt::set<i64>{1, 2}, 4};
+    hglrt::put_GlobalState_str_V(store, "box_set", box_set);
+    CHECK(state.view().get("box_set").is_atomic());
+    CHECK(hglrt::get_GlobalState_str<st::Box<hglrt::set<i64>>>(store, "box_set") == box_set);
+
+    using pair = std::tuple<i64, hglrt::str>;
+    const st::Box<pair> box_tuple{pair{1, "a"}, 5};
+    hglrt::put_GlobalState_str_V(store, "box_tuple", box_tuple);
+    CHECK(state.view().get("box_tuple").is_atomic());
+    CHECK(hglrt::get_GlobalState_str<st::Box<pair>>(store, "box_tuple") == box_tuple);
+
+    const st::Box<std::optional<hglrt::list<i64>>> box_opt_list{hglrt::list<i64>{9}, 6};
+    hglrt::put_GlobalState_str_V(store, "box_opt_list", box_opt_list);
+    CHECK(state.view().get("box_opt_list").is_atomic());
+    CHECK(hglrt::get_GlobalState_str<st::Box<std::optional<hglrt::list<i64>>>>(store, "box_opt_list") ==
+          box_opt_list);
+
+    const st::Phantom<hglrt::set<i64>> phantom_set{8};
+    hglrt::put_GlobalState_str_V(store, "phantom_set", phantom_set);
+    CHECK(state.view().get("phantom_set").is_atomic());
+    CHECK(hglrt::get_GlobalState_str<st::Phantom<hglrt::set<i64>>>(store, "phantom_set") == phantom_set);
+
+    // Non-bundled structs fall back to Stored<V>.
+    const st::Tagged tagged{hglrt::set<i64>{10, 20}};
+    hglrt::put_GlobalState_str_V(store, "tagged", tagged);
+    CHECK(state.view().get("tagged").is_atomic());
+    CHECK(hglrt::get_GlobalState_str<st::Tagged>(store, "tagged") == tagged);
 }
 
 TEST_CASE("a tuple, a set, a dictionary and a delta put in the store are got back as themselves (CAP-6)") {

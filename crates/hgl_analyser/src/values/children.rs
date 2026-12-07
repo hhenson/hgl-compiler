@@ -20,7 +20,7 @@
 use hgl_diagnostics::{Category, Location};
 use hgl_parser::{SyntaxKind, SyntaxNode};
 
-use super::fit::{not_null, nullable, window_value};
+use super::fit::{field_value_type, is_atomic_field, not_null, nullable, window_value};
 use super::node::RefRead;
 use super::{BOOL, Fact, Typer};
 use crate::hir::{
@@ -177,7 +177,7 @@ impl Typer<'_> {
     /// The input `value` is rooted at, where it is written, and the
     /// steps from it, `None` where one is known only when the program
     /// runs.
-    fn steps_of(&self, value: &Expr) -> Option<(ChildOrigin, Location)> {
+    pub(super) fn steps_of(&self, value: &Expr) -> Option<(ChildOrigin, Location)> {
         match &value.kind {
             // A `T?` is no collection, though a test against null has
             // refined the read to its T (ERR-12): it publishes whole.
@@ -207,7 +207,7 @@ impl Typer<'_> {
                         kind: NamedKind::Struct,
                         ..
                     }
-                ) =>
+                ) && !self.reads_atomic(base) =>
             {
                 let (mut origin, at) = self.steps_of(base)?;
                 if let Some(steps) = &mut origin.steps {
@@ -215,9 +215,12 @@ impl Typer<'_> {
                 }
                 Some((origin, at))
             }
-            // A window is no collection (TIME-9): its value is read as a
-            // list (TYPE-11), and a position of that list is no child.
-            ExprKind::Index { base, index } if collection(&base.ty) && !self.reads_window(base) => {
+            // A window or atomic child is no collection (TIME-9, TYPE-9):
+            // its value is read as its ordinary payload, and a position
+            // of that payload is no temporal child.
+            ExprKind::Index { base, index }
+                if collection(&base.ty) && !self.reads_window(base) && !self.reads_atomic(base) =>
+            {
                 let (mut origin, at) = self.steps_of(base)?;
                 let step = self.step(&base.ty, index);
                 origin.steps = match (origin.steps, step) {
@@ -318,6 +321,38 @@ impl Typer<'_> {
         self.pack_endpoint_selection(root)
     }
 
+    /// True where `value` reads a child that is an atomic, of an input
+    /// or of `out`: a field, a position or an entry whose declared type
+    /// is `atomic<...>` (bare or optional), whatever its read is typed as
+    /// (TYPE-9, TIME-9).
+    fn reads_atomic(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::BoundChild(local) => matches!(
+                &self.locals[*local].ty,
+                Type::Endpoint(payload) if is_atomic_field(payload)
+            ),
+            ExprKind::Field { base, member } => self
+                .program
+                .field_types(&base.ty)
+                .and_then(|fields| fields.get(*member).cloned())
+                .is_some_and(|field| is_atomic_field(&field)),
+            ExprKind::Index { base, index } => match &base.ty {
+                Type::List { element: child, .. } | Type::Dict { value: child, .. } => {
+                    is_atomic_field(child)
+                }
+                Type::Tuple(elements) => match self.step(&base.ty, index) {
+                    Some(Step::Position(position)) => usize::try_from(position)
+                        .ok()
+                        .and_then(|position| elements.get(position))
+                        .is_some_and(is_atomic_field),
+                    _ => false,
+                },
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     /// True where `value` reads a child that is a window, of an input
     /// or of `out`: a field, a position or an entry whose declared type
     /// is a window, whatever its read is typed as (TYPE-11: a list).
@@ -404,7 +439,7 @@ impl Typer<'_> {
 
     /// True where `value` is `out` or a child of it, through fields and
     /// indices (TIME-7).
-    fn rooted_at_out(&self, value: &Expr) -> bool {
+    pub(super) fn rooted_at_out(&self, value: &Expr) -> bool {
         match &value.kind {
             ExprKind::Local(local) => Some(*local) == self.out,
             ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.rooted_at_out(base),
@@ -507,20 +542,22 @@ impl Typer<'_> {
             return value;
         }
         // TYPE-11: a window's value, "read in a hook ... is a `list<V>` of
-        // the values held, oldest first", a child's among them. TIME-7:
-        // "`inject out` exposes that same result for reads": a window
-        // that is a child of `out` is read as its list too, and fails
-        // when it runs where it is not all valid, as an input's does.
-        if matches!(value.ty, Type::RollingWindow { .. }) && self.rooted_at_out(&value) {
+        // the values held, oldest first", a child's among them. TYPE-9: an
+        // atomic child's value is its complete ordinary payload. TIME-7:
+        // "`inject out` exposes that same result for reads": a window or
+        // atomic child of `out` is read as its payload too.
+        if (matches!(value.ty, Type::RollingWindow { .. }) || is_atomic_field(&value.ty))
+            && self.rooted_at_out(&value)
+        {
             return Expr {
-                ty: window_value(&value.ty),
+                ty: child_payload_type(&value.ty),
                 ..value
             };
         }
         match self.child_of(&value) {
             None => value,
             Some(Child::Runtime) => {
-                let (ty, at) = (window_value(&value.ty), value.at);
+                let (ty, at) = (child_payload_type(&value.ty), value.at);
                 Expr {
                     kind: ExprKind::CheckedChild {
                         read: Box::new(value),
@@ -535,7 +572,7 @@ impl Typer<'_> {
                 let whole = read_whole_all_valid(&value.ty);
                 self.admit_child(path, node, value.at, whole);
                 Expr {
-                    ty: window_value(&value.ty),
+                    ty: child_payload_type(&value.ty),
                     ..value
                 }
             }
@@ -912,4 +949,15 @@ pub(super) fn all_valid_fact(input: LocalId) -> Fact {
         entry: None,
         steps: Vec::new(),
     })
+}
+
+/// The payload type of a temporal child read as a value in a hook: a
+/// window reads as the list it holds (TYPE-11), and an `atomic<V>` child
+/// reads as its complete ordinary payload (TYPE-9).
+fn child_payload_type(ty: &Type) -> Type {
+    match ty {
+        Type::RollingWindow { .. } => window_value(ty),
+        _ if is_atomic_field(ty) => field_value_type(ty),
+        other => other.clone(),
+    }
 }

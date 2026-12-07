@@ -1,0 +1,40 @@
+module notes.places
+
+abstract struct Order {
+    quantity: i64
+}
+
+struct Limit : Order {
+    price: f64
+}
+
+const fn add_lot(var quantity: i64) {
+    quantity += 100
+}
+
+const fn swap<T>(var a: T, var b: T) {
+    let kept = a
+    a = b
+    b = kept
+}
+
+test an_abstract_field_is_a_place {
+    var order: Order = Limit(quantity: 100, price: 9.5)
+    order.quantity = 300
+    assert order == Limit(quantity: 300, price: 9.5)
+}
+
+test a_dictionary_entry_is_a_var_argument {
+    var positions: dict<str, i64> = ["abc": 200]
+    add_lot(positions["abc"])
+    assert positions == ["abc": 300]
+    assert raises("value.missing_key") {
+        add_lot(positions["xyz"])
+    }
+}
+
+test two_places_of_one_list_are_var_arguments {
+    var prices = [3, 1, 2]
+    swap(prices[0], prices[1])
+    assert prices == [1, 3, 2]
+}

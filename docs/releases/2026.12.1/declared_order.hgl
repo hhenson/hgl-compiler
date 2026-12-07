@@ -1,0 +1,23 @@
+module notes.declared_order
+
+struct Version {
+    major: i64
+    minor: i64
+}
+
+impl const fn compare_(lhs: Version, rhs: Version) -> CmpResult {
+    if lhs.major != rhs.major { return lhs.major <=> rhs.major }
+    return lhs.minor <=> rhs.minor
+}
+
+const fn earlier<T>(a: T, b: T) -> T requires compare_(T, T) -> CmpResult {
+    if a <= b { return a }
+    return b
+}
+
+test an_order_from_compare {
+    let installed: Version = {major: 2, minor: 4}
+    assert installed < ({major: 2, minor: 10})
+    assert installed >= ({major: 1, minor: 12})
+    assert earlier(installed, Version(major: 2, minor: 1)) == ({major: 2, minor: 1})
+}

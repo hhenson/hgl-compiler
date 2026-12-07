@@ -1,0 +1,31 @@
+module notes.tag_switch
+
+const fn checked(value: i64) -> result<i64, error> {
+    if value > 100 {
+        return err(error(message: "too large", code: "notes.too_large"))
+    }
+    return ok(value)
+}
+
+const fn reason(value: i64) -> str {
+    let outcome = checked(value)
+    switch is_ok(outcome) {
+        case true: return "accepted"
+        default: return outcome.error.message
+    }
+}
+
+const fn clamped(value: i64) -> i64 {
+    let outcome = checked(value)
+    switch is_err(outcome) {
+        case true: return 100
+        default: return outcome.value
+    }
+}
+
+test a_switch_on_a_tag_test_proves_the_tag {
+    assert reason(42) == "accepted"
+    assert reason(500) == "too large"
+    assert clamped(42) == 42
+    assert clamped(500) == 100
+}

@@ -13,7 +13,7 @@ use super::control::value_of_branch;
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::evals::{publications, trace_input_type, trace_pack_type};
 use super::expressions::{has_ordered_block, takes_its_type, written_null};
-use super::fit::{not_null, open, whole};
+use super::fit::{field_value_type, is_atomic_field, not_null, open, whole};
 use super::forms::Taken;
 use super::{Fact, Typer};
 use crate::constant::Fault;
@@ -1305,10 +1305,14 @@ impl<'a> Typer<'a> {
                     && !whole(&value.ty)
                     && this.category(value) == ValueCategory::Unsettled;
                 let actual = this.inferred_from(listed, value, takes);
+                let field_pattern =
+                    (takes == Takes::Fields && !this.composes(value) && is_atomic_field(pattern))
+                        .then(|| field_value_type(pattern));
+                let pattern = field_pattern.as_ref().unwrap_or(pattern);
                 let actual =
                     this.inference_input(pattern, &actual, generics, found, *result_fallback);
                 if has_tuple_equation(pattern, generics) {
-                    tuple_evidence.push((pattern, actual.clone()));
+                    tuple_evidence.push((pattern.clone(), actual.clone()));
                 }
                 if let Some(generic) = widenable {
                     if let Some(Argument::Type(decided)) = &found[generic]
@@ -1584,7 +1588,7 @@ impl<'a> Typer<'a> {
         // do not reread literals or change GEN-2 argument precedence.
         let tuple_inputs = tuple_evidence
             .iter()
-            .map(|(pattern, actual)| (*pattern, actual))
+            .map(|(pattern, actual)| (pattern, actual))
             .collect::<Vec<_>>();
         settle_tuple_inputs(&tuple_inputs, generics, &mut found);
         for pack in tuple_pack_bindings(generics, &mut found, &self.signature.generics) {

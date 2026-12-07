@@ -1,0 +1,17 @@
+application examples.positions.trading_day
+
+use examples.positions::{Fill, desk}
+
+eval desk(
+    fills: [
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: 50),
+        Fill(instrument: "AAPL", quantity: -40),
+    ],
+    prices: [
+        delta<dict<str, f64>>(updated: ["AAPL": 10.0, "MSFT": 20.0]),
+        delta<dict<str, f64>>(updated: ["AAPL": 10.5]),
+        delta<dict<str, f64>>(removed: ["MSFT"]),
+        delta<dict<str, f64>>(updated: ["MSFT": 21.0]),
+    ],
+)
