@@ -1,0 +1,8 @@
+module notes.generic_default
+
+const fn lot<const Size: i64>(count: i64, size: i64 = Size) -> i64 => count * size
+
+test an_omitted_default_reads_a_generic_value {
+    assert lot<100>(3) == 300
+    assert lot<100>(3, 50) == 150
+}

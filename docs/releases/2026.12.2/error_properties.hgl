@@ -1,0 +1,38 @@
+module notes.error_properties
+
+const fn attempt(value: i64) -> result<i64, error> {
+    if value < 0 {
+        return err(error(message: "negative input", code: "numeric.out_of_range"))
+    }
+    return ok(value)
+}
+
+fn raised(value: i64) -> i64 {
+    when { return attempt(value) }
+}
+
+fn errors_of(value: i64) -> error {
+    let boundary = capture(raised, value)
+    return boundary.error
+}
+
+fn message_of(value: i64) -> str => errors_of(value).message
+
+fn code_of(value: i64) -> str? => errors_of(value).code
+
+fn phase_of(value: i64) -> str => errors_of(value).context.phase
+
+fn constructed(value: i64) -> error {
+    when { return error(message: "constructed", code: "notes.constructed") }
+}
+
+fn phase_of_constructed(value: i64) -> str => constructed(value).context.phase
+
+test direct_error_properties {
+    assert eval message_of(value: [1, -1]) == [_, "negative input"]
+    assert eval code_of(value: [1, -1]) == [_, "numeric.out_of_range"]
+    assert eval phase_of(value: [1, -1]) == [_, "evaluate"]
+    assert raises("value.null") {
+        eval phase_of_constructed(value: [1])
+    }
+}
