@@ -241,10 +241,10 @@ impl<'a> Typer<'a> {
             SyntaxKind::IndexExpr => self.index(node),
             // TST-3: "Eval traces are test-local values." An `eval`
             // anywhere but in a named test is not read.
-            SyntaxKind::EvalExpr if self.testing => self.eval(node),
+            SyntaxKind::EvalExpr if self.modes.testing() => self.eval(node),
             // TST-17: "beside `eval` it writes `run call` (RUN-3),
             // whose value is the run's output as an eval's is."
-            SyntaxKind::RunExpr if self.testing => self.eval(node),
+            SyntaxKind::RunExpr if self.modes.testing() => self.eval(node),
             // A block or an `if` whose value is used.
             SyntaxKind::Block | SyntaxKind::IfExpr => {
                 let (value, outcome) = self.flow_with_fit(node, expected, value_use, fit);
@@ -290,7 +290,7 @@ impl<'a> Typer<'a> {
         if matches!(kind, ExprKind::Unread) && node.kind() != SyntaxKind::FnExpr {
             self.forget();
         }
-        if self.graph {
+        if self.modes.graph {
             self.constants_of(&kind);
         }
         let value = Expr {
@@ -324,34 +324,30 @@ impl<'a> Typer<'a> {
         }
         let mark = self.mark();
         // A cold block may assign an existing local or its capability alias (TYPE-18).
-        let lifecycle = (self.hook, self.initializing, self.caching);
-        let querying = self.type_query;
+        let querying = self.modes.type_query;
         let enclosing_selection = std::mem::take(&mut self.nested_query_selects);
-        self.type_query = true;
-        self.hook = None;
-        self.initializing = false;
-        self.caching = false;
-        let operand = query
-            .children()
-            .next()
-            .map(|node| self.expression(&node, None));
-        let provisional_result = operand
-            .as_ref()
-            .and_then(|value| self.provisional_type(value, mark.selecting))
-            .is_some();
-        let ty = operand.map_or(Type::Unknown, |value| value.ty);
-        let new_errors = self.diagnostics.as_slice()[mark.diagnostics..]
-            .iter()
-            .any(|report| report.severity == hgl_diagnostics::Severity::Error);
-        // The outer descriptor can contain this query as a nominal argument.
-        // Retain its need for selection without adding its calls to runtime HIR.
-        let selects = provisional_result || self.nested_query_selects;
-        self.nested_query_selects = enclosing_selection || (querying && selects);
-        // TYPE-18 evaluates nothing of the operand. Its local
-        // effects and deferred calls do not belong to the body.
-        self.restore_read(&mark, false);
-        (self.hook, self.initializing, self.caching) = lifecycle;
-        self.type_query = querying;
+        let (ty, new_errors, selects) = self.in_type_query(|typer| {
+            let operand = query
+                .children()
+                .next()
+                .map(|node| typer.expression(&node, None));
+            let provisional_result = operand
+                .as_ref()
+                .and_then(|value| typer.provisional_type(value, mark.selecting))
+                .is_some();
+            let ty = operand.map_or(Type::Unknown, |value| value.ty);
+            let new_errors = typer.diagnostics.as_slice()[mark.diagnostics..]
+                .iter()
+                .any(|report| report.severity == hgl_diagnostics::Severity::Error);
+            // The outer descriptor can contain this query as a nominal argument.
+            // Retain its need for selection without adding its calls to runtime HIR.
+            let selects = provisional_result || typer.nested_query_selects;
+            typer.nested_query_selects = enclosing_selection || (querying && selects);
+            // TYPE-18 evaluates nothing of the operand. Its local
+            // effects and deferred calls do not belong to the body.
+            typer.restore_read(&mark, false);
+            (ty, new_errors, selects)
+        });
         let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
         let result = if new_errors {
             crate::constant::QueryType::Reported
@@ -668,7 +664,7 @@ impl<'a> Typer<'a> {
     pub(super) fn read_local(&mut self, local: LocalId, node: &SyntaxNode) -> Expr {
         let at = self.at(node);
         // TYPE-18 obtains a declared type without evaluating the local.
-        if !self.type_query && !self.assigned[local] {
+        if !self.modes.type_query && !self.assigned[local] {
             self.diagnostics.emit(
                 error(
                     Category::Name,
@@ -699,8 +695,8 @@ impl<'a> Typer<'a> {
             );
             // ERR-12 refines the value read by this alias. Where the
             // alias names its endpoint, ERR-14 still takes the locator.
-            if self.naming != Some(at)
-                && self.binding_child != Some(at)
+            if self.modes.naming != Some(at)
+                && self.modes.binding_child != Some(at)
                 && self.present.contains(&Fact::Present(local))
                 && let Type::Nullable(inner) = &value.ty
             {
@@ -714,13 +710,13 @@ impl<'a> Typer<'a> {
             return value;
         }
         if self.is_temporal_input(local)
-            && (self.hook.is_some() || self.initializing || self.caching)
+            && (self.modes.hook.is_some() || self.modes.initializer.is_some())
         {
             // TIME-1: where a child is read, `parts[1]`, the read is the
             // child's, judged where the child is (`child_read`); and a
             // child named as an endpoint, `valid(parts[1])`, is not read.
             let child = self.reads_children() && self.continues_chain(node, &self.locals[local].ty);
-            if !child && self.naming != Some(at) {
+            if !child && self.modes.naming != Some(at) {
                 // FN-16: "A `ref` parameter and its children ... are
                 // endpoints, not values". A child of one is reported where
                 // it is read (`child_read`).
@@ -736,7 +732,7 @@ impl<'a> Typer<'a> {
         if Some(local) == self.out
             && self.signature.reference
             && self.reads_children()
-            && self.naming != Some(at)
+            && self.modes.naming != Some(at)
         {
             self.ref_read(local, None, RefRead::Value, at);
         }
@@ -746,12 +742,12 @@ impl<'a> Typer<'a> {
         // `cache`'s initializer, which gives it its first value on
         // every start (TIME-6), before the node has published.
         if Some(local) == self.out {
-            if self.hook == Some(Hook::Start) {
+            if self.modes.hook == Some(Hook::Start) {
                 self.out_lifecycle(
                     at,
                     "`out` is neither read nor written in `start`".to_string(),
                 );
-            } else if self.initializing || self.caching {
+            } else if self.modes.initializer.is_some() {
                 self.out_lifecycle(
                     at,
                     "`out` is read in a `when` and in `stop`, and a `state` or a `cache` is \
@@ -764,7 +760,7 @@ impl<'a> Typer<'a> {
         // may wake a handler that subscribes to no input. "Any use in
         // `start` counts; what a function given the capability does
         // with it is not followed."
-        if self.hook == Some(Hook::Start)
+        if self.modes.hook == Some(Hook::Start)
             && self.capability(local).is_some_and(|capability| {
                 let injected = &self.locals[capability];
                 injected.kind == LocalKind::Inject
@@ -806,7 +802,7 @@ impl<'a> Typer<'a> {
         };
         // GEN-3, GEN-7: while one member of a stated membership is tried,
         // a read sees the member where its type names a generic parameter.
-        let ty = if self.trying_member {
+        let ty = if self.modes.trying_member {
             let map: Vec<_> = self.instance.iter().map(|(at, arg)| (*at, arg)).collect();
             crate::declared::substitute_within(&ty, &map)
         } else {
@@ -842,7 +838,7 @@ impl<'a> Typer<'a> {
             ExprKind::Local(local)
         };
         let endpoint = self.is_temporal_input(local) || Some(local) == self.out;
-        let ty = if self.hook.is_some() && endpoint {
+        let ty = if self.modes.hook.is_some() && endpoint {
             hook_payload_type(&ty)
         } else {
             ty
@@ -858,7 +854,7 @@ impl<'a> Typer<'a> {
     /// An ordinary binding may still be unknown where a generic
     /// graph is read. Keep its null test until this instance is known.
     fn deferred_presence(&self, local: LocalId) -> bool {
-        self.graph && self.locals[local].category != ValueCategory::Connection
+        self.modes.graph && self.locals[local].category != ValueCategory::Connection
     }
 
     /// The bindings the condition `condition` proves are not null: those
@@ -1333,7 +1329,7 @@ impl<'a> Typer<'a> {
         // inferred type, even when another entry supplies a type now.
         // Leave a hole for the instance's join rather than fixing the
         // types of this list and of every place that infers from it.
-        let pending = self.graph && !misplaced && known.iter().any(|ty| !whole(ty));
+        let pending = self.modes.graph && !misplaced && known.iter().any(|ty| !whole(ty));
         // EXPR-9: "Entries of two types reject, and so do entries that
         // give no type: `[]`, `[null]`." Where what the place expects
         // is not known, neither is the sequence, and nothing is

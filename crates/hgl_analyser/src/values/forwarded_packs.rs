@@ -298,7 +298,7 @@ impl<'a> Typer<'a> {
             let mut locals = Vec::with_capacity(entries.len());
             for entry in entries {
                 let local = self.locals.len();
-                let category = if self.graph {
+                let category = if self.modes.graph {
                     self.category(&entry.value)
                 } else {
                     ValueCategory::Value
@@ -363,7 +363,7 @@ impl<'a> Typer<'a> {
         let input = self.is_temporal_input(pack);
         let local_category = self.locals[pack].category;
         let payload = |ty: &Type| {
-            if input && self.hook.is_some() {
+            if input && self.modes.hook.is_some() {
                 super::fit::hook_payload_type(ty)
             } else {
                 ty.clone()
@@ -399,6 +399,7 @@ impl<'a> Typer<'a> {
         // CTRL-15: a graph composes a pass for each fitted entry. The
         // pack's membership is fixed before any of its connections tick.
         let size = self
+            .modes
             .graph
             .then(|| i64::try_from(entries.len()).ok())
             .flatten()
@@ -772,7 +773,8 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let category = self.locals[local].category;
-            let temporal = (self.hook.is_some() && self.is_temporal_input(local)).then_some(local);
+            let temporal =
+                (self.modes.hook.is_some() && self.is_temporal_input(local)).then_some(local);
             for input in inputs
                 .values
                 .iter()

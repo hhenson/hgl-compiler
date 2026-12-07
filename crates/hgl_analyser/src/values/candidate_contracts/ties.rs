@@ -310,11 +310,11 @@ fn witness_ties<'a>(
     };
 
     for role in [Role::Value, Role::Temporal] {
-        typer.graph = role == Role::Temporal;
+        typer.modes.graph = role == Role::Temporal;
         let matching: Vec<_> = visible
             .iter()
             .copied()
-            .filter(|&candidate| typer.graph || declared_role(candidate) == Some(Role::Value))
+            .filter(|&candidate| typer.modes.graph || declared_role(candidate) == Some(Role::Value))
             .collect();
         // GEN-5: in composition a value candidate is lifted, so it can
         // tie with a temporal one whose parameter types differ; two
@@ -324,14 +324,14 @@ fn witness_ties<'a>(
             .copied()
             .filter(|&candidate| {
                 (declared_role(candidate) == Some(role)
-                    || typer.graph && declared_role(candidate) == Some(Role::Value))
+                    || typer.modes.graph && declared_role(candidate) == Some(Role::Value))
                     && witness_shape(candidate.2)
             })
             .collect();
         let mut tried: Vec<(Witness<'a>, CachedOutcome)> = Vec::new();
         for (index, left) in witnesses.iter().enumerate() {
             for right in &witnesses[index + 1..] {
-                if typer.graph
+                if typer.modes.graph
                     && declared_role(*left) == Some(Role::Value)
                     && declared_role(*right) == Some(Role::Value)
                 {
@@ -692,7 +692,7 @@ fn test_configuration_assignment<'a, 't>(
             // GEN-5: in composition with zero positional and zero required
             // configuration arguments, the empty subset is all-scalar while any
             // non-empty subset carries a connection, changing role preference.
-            if typer.graph
+            if typer.modes.graph
                 && positional.is_empty()
                 && shared.required.is_empty()
                 && assignment.iter().all(|&supplied| !supplied)
@@ -1137,7 +1137,7 @@ fn record_tied_call<'t>(
     ties: &mut Ties,
 ) -> CachedOutcome {
     let declaration = typer.declaration;
-    let category = if typer.graph {
+    let category = if typer.modes.graph {
         ValueCategory::Connection
     } else {
         ValueCategory::Value

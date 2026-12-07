@@ -290,13 +290,13 @@ impl Typer<'_> {
         }
         let evaluate = |this: &mut Self, place: Option<&Type>| {
             let mark = this.mark();
-            let was_graph = this.graph;
+            let was_graph = this.modes.graph;
             if in_header {
-                this.graph = false;
+                this.modes.graph = false;
             }
             let expr = this.expression(size, place);
             let is_connection = was_graph && this.category(&expr) == ValueCategory::Connection;
-            this.graph = was_graph;
+            this.modes.graph = was_graph;
             let has_lambda = !in_header
                 && was_graph
                 && size

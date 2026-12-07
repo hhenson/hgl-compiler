@@ -296,7 +296,7 @@ impl<'a> Typer<'a> {
         let known = self
             .anonymous
             .as_ref()
-            .filter(|_| !self.type_query)
+            .filter(|_| !self.modes.type_query)
             .and_then(|body| body.immediate_values.as_deref())
             .map(|locals| ImmediateValues::new(self.program, &self.instance, locals));
         self.category_with_reached_locals(&self.locals, value, known, None)
@@ -333,9 +333,9 @@ impl<'a> Typer<'a> {
     /// True when `value` is a connection of a graph's body: what a
     /// temporal input or a graph's result is given in composition.
     pub(super) fn composes(&self, value: &Expr) -> bool {
-        self.graph
-            && !self.testing
-            && self.hook.is_none()
+        self.modes.graph
+            && !self.modes.testing()
+            && self.modes.hook.is_none()
             && self.category(value) == ValueCategory::Connection
     }
 }

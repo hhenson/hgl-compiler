@@ -218,7 +218,7 @@ impl GraphDestinations {
                 .map(|(at, argument)| (*at, (*argument).clone()))
                 .collect();
         }
-        typer.graph = true;
+        typer.modes.graph = true;
         record_with(program, body, true, Some(&mut typer), Some(place_required));
         typer.locals.clone_from(&body.locals);
         if !self.expressions.is_empty()

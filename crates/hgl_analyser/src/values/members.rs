@@ -326,7 +326,7 @@ impl<'a> Typer<'a> {
         }
         let at = Location::new(self.file, name.span());
         let variant_proven = self.payload_proven(&base, name.text());
-        let deferred_graph = self.graph
+        let deferred_graph = self.modes.graph
             && !matches!(base.kind, ExprKind::Unread)
             && not_null(Some(&base.ty)).is_some_and(|ty| match ty {
                 Type::Unknown => true,
@@ -343,8 +343,8 @@ impl<'a> Typer<'a> {
                 Type::Named {
                     kind: NamedKind::Struct,
                     ..
-                } if !self.testing
-                    && self.hook.is_none()
+                } if !self.modes.testing()
+                    && self.modes.hook.is_none()
                     && self.category(&base) == ValueCategory::Unsettled =>
                 {
                     self.struct_field_is_atomic(ty, name.text())
@@ -384,9 +384,9 @@ impl<'a> Typer<'a> {
                 ValueCategory::Value => {}
             }
         }
-        if self.graph
-            && !self.testing
-            && self.hook.is_none()
+        if self.modes.graph
+            && !self.modes.testing()
+            && self.modes.hook.is_none()
             && self.category(base) == ValueCategory::Unsettled
             && not_null(Some(&base.ty)).is_some_and(|ty| self.struct_field_is_atomic(ty, name))
         {
@@ -537,9 +537,9 @@ impl<'a> Typer<'a> {
     /// True when reading a field of `base` reads an ordinary struct value
     /// rather than a temporal connection or a hook's input/`out` endpoint.
     fn ordinary_field_read(&self, base: &Expr) -> bool {
-        if self.hook.is_some() {
+        if self.modes.hook.is_some() {
             self.steps_of(base).is_none() && !self.rooted_at_out(base)
-        } else if !self.graph || self.testing {
+        } else if !self.modes.graph || self.modes.testing() {
             true
         } else {
             self.category(base) == ValueCategory::Value
@@ -686,7 +686,7 @@ impl<'a> Typer<'a> {
             if !matches!(kind, ExprKind::Unread)
                 && input
                 && !child
-                && self.naming != Some(self.at(&root))
+                && self.modes.naming != Some(self.at(&root))
             {
                 // FN-19 selects one input. In a hook its payload has
                 // the same admission and lifecycle requirements (TIME-1,
@@ -710,7 +710,7 @@ impl<'a> Typer<'a> {
                 // An unresolved key or shape can affect what admits the
                 // read. Its instance decides it where both are known.
                 if !guarded_projection
-                    && (key.is_some() || !matches!(self.hook, Some(Hook::When | Hook::Stop)))
+                    && (key.is_some() || !matches!(self.modes.hook, Some(Hook::When | Hook::Stop)))
                 {
                     self.pack_input_read(
                         pack,
@@ -721,7 +721,7 @@ impl<'a> Typer<'a> {
                 }
                 self.signal_read(pack, at, Some((&ty, node)));
             }
-            let ty = if input && self.hook.is_some() {
+            let ty = if input && self.modes.hook.is_some() {
                 hook_payload_type(&ty)
             } else {
                 ty

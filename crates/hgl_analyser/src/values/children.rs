@@ -136,7 +136,7 @@ impl Typer<'_> {
     /// input at all, and a `state`'s or a `cache`'s initializer none
     /// either, which is reported where the input is named.
     pub(super) fn reads_children(&self) -> bool {
-        matches!(self.hook, Some(Hook::When | Hook::Stop)) && !self.initializing && !self.caching
+        matches!(self.modes.hook, Some(Hook::When | Hook::Stop)) && self.modes.initializer.is_none()
     }
 
     /// The child of a temporal input of the node that `value` is: an
@@ -523,8 +523,10 @@ impl Typer<'_> {
         // is not read.
         let named = self
             .steps_of(&value)
-            .is_some_and(|(_, at)| self.naming == Some(at));
-        if named || (self.binding_child == Some(value.at) && self.child_origin(&value).is_some()) {
+            .is_some_and(|(_, at)| self.modes.naming == Some(at));
+        if named
+            || (self.modes.binding_child == Some(value.at) && self.child_origin(&value).is_some())
+        {
             return value;
         }
         // FN-16: "A `ref` parameter and its children, `xs[i]` and
@@ -706,9 +708,12 @@ impl Typer<'_> {
         {
             return None;
         }
-        let before = self.naming.replace(self.at(&root));
-        let child = self.expression(&named, None);
-        self.naming = before;
+        let naming = Some(self.at(&root));
+        let child = self.with_position(
+            |modes| &mut modes.naming,
+            naming,
+            |typer| typer.expression(&named, None),
+        );
         let has_child = self.child_of(&child).is_some()
             || (borrow_pack_entry
                 && matches!(
@@ -852,7 +857,7 @@ impl Typer<'_> {
     /// `start` (TIME-5: `start` "gives none to an endpoint operation":
     /// it runs before any input has a value).
     pub(super) fn child_in_start(&mut self, at: Location, child: &Expr) {
-        if self.hook == Some(Hook::Start)
+        if self.modes.hook == Some(Hook::Start)
             && let Some(input) = self
                 .input_of(child)
                 .or_else(|| self.deferred_pack_selection(child).map(|entry| entry.pack))

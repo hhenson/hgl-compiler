@@ -240,26 +240,26 @@ impl<'a> Typer<'a> {
                 _ => Raise::Execution,
             };
         }
-        if self.testing {
+        if self.modes.testing() {
             return Raise::Test;
         }
-        if self.applying || self.value_code && !self.graph {
+        if self.modes.applying() || self.modes.value_code && !self.modes.graph {
             return Raise::Application;
         }
-        if self.graph {
+        if self.modes.graph {
             return Raise::Build;
         }
         // TIME-5: a `state`'s and a `cache`'s initializer are evaluated
         // as the node starts.
-        if self.initializing || self.caching {
+        if self.modes.initializer.is_some() {
             return Raise::Lifecycle(Hook::Start);
         }
-        match self.hook {
+        match self.modes.hook {
             Some(Hook::When) => return Raise::Node,
             Some(hook) => return Raise::Lifecycle(hook),
             None => {}
         }
-        if self.generating {
+        if self.modes.generating {
             return Raise::Source;
         }
         let value_function = self.declaration.kind.role() == Some(Role::Value);

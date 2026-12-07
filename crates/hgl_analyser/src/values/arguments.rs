@@ -87,7 +87,7 @@ impl<'a> Typer<'a> {
                 // argument, `delta_value<i64>(out)`, is the form it is
                 // without one, and is held to the same rules; so is one
                 // named through an alias of core, `c::valid<i64>(a)`.
-                if self.hook.is_some()
+                if self.modes.hook.is_some()
                     && let Some(operation) = EndpointOperation::language_form(name.text())
                     && self.is_the_languages(&name)
                 {
@@ -102,7 +102,7 @@ impl<'a> Typer<'a> {
                 // So is `scheduled<T>()` where no hook stands: it is
                 // judged as `scheduled()` is there (`call_read`), and
                 // takes no generic argument.
-                if self.hook.is_none()
+                if self.modes.hook.is_none()
                     && EndpointOperation::language_form(name.text())
                         == Some(EndpointOperation::Scheduled)
                     && self.is_the_languages(&name)
@@ -857,9 +857,9 @@ impl<'a> Typer<'a> {
                     // block or `if` may instead yield an atomic connection
                     // matching `slot.ty`; try that reading first when
                     // rereading is permitted.
-                    if self.graph
-                        && !self.testing
-                        && self.hook.is_none()
+                    if self.modes.graph
+                        && !self.modes.testing()
+                        && self.modes.hook.is_none()
                         && matches!(
                             crate::syntax::ungrouped(node.clone()).kind(),
                             SyntaxKind::Block | SyntaxKind::IfExpr

@@ -176,13 +176,13 @@ struct PairEvaluation {
 impl PairEvaluation {
     fn of(typer: &Typer<'_>) -> Self {
         Self {
-            graph: typer.graph,
-            testing: typer.testing,
-            value_code: typer.value_code,
-            evaluating: typer.evaluating,
-            integration: typer.integration,
-            generating: typer.generating,
-            valued: typer.valued,
+            graph: typer.modes.graph,
+            testing: typer.modes.testing(),
+            value_code: typer.modes.value_code,
+            evaluating: typer.modes.evaluating,
+            integration: typer.modes.integration(),
+            generating: typer.modes.generating,
+            valued: typer.modes.valued,
             under_test: typer.under_test.len(),
         }
     }
@@ -211,11 +211,11 @@ impl PairScope {
             children: typer.bound_children.clone(),
             captures: typer.captures.clone(),
             anonymous: typer.anonymous.clone(),
-            hook: typer.hook,
-            callable: typer.callable.clone(),
-            naming: typer.naming,
-            binding_child: typer.binding_child,
-            designating: typer.designating,
+            hook: typer.modes.hook,
+            callable: typer.modes.callable.clone(),
+            naming: typer.modes.naming,
+            binding_child: typer.modes.binding_child,
+            designating: typer.modes.designating,
             dynamic: typer.dynamic,
             range_bindings: typer.unrolled_range_bindings.clone(),
             generic_bindings: typer.bound.clone(),
@@ -235,7 +235,7 @@ impl PairScope {
             && typer.aliases.is_empty()
             && typer.bound_children.is_empty()
             && typer.captures.is_empty()
-            && typer.hook.is_none()
+            && typer.modes.hook.is_none()
     }
 
     fn matches(
@@ -307,11 +307,11 @@ impl PairScope {
             && self.children == typer.bound_children
             && self.captures == typer.captures
             && anonymous_matches
-            && self.hook == typer.hook
-            && self.callable == typer.callable
-            && self.naming == typer.naming
-            && self.binding_child == typer.binding_child
-            && self.designating == typer.designating
+            && self.hook == typer.modes.hook
+            && self.callable == typer.modes.callable
+            && self.naming == typer.modes.naming
+            && self.binding_child == typer.modes.binding_child
+            && self.designating == typer.modes.designating
             && dynamic_matches
             && self.range_bindings == typer.unrolled_range_bindings
             && self.generic_bindings == typer.bound
@@ -492,7 +492,7 @@ impl<'a> Typer<'a> {
             // TIME-9: "The operations on an endpoint are intrinsics of
             // the language". Nothing declares one, so its name is bound
             // to nothing; it is read in a node's hooks.
-            if self.hook.is_some()
+            if self.modes.hook.is_some()
                 && callee.kind() == SyntaxKind::NameExpr
                 && let Some(name) = name_token(&callee)
                 && !self.bindings.contains_key(&(self.file, name.span().start))
@@ -504,7 +504,7 @@ impl<'a> Typer<'a> {
             // the node's scheduler or alarm". Core declares no function
             // of the name: where no hook stands it is judged as the
             // selector it is.
-            if self.hook.is_none()
+            if self.modes.hook.is_none()
                 && callee.kind() == SyntaxKind::NameExpr
                 && let Some(name) = name_token(&callee)
                 && !self.bindings.contains_key(&(self.file, name.span().start))
@@ -565,7 +565,7 @@ impl<'a> Typer<'a> {
         // core's own, and what it gives is the same.
         // So is one named through an alias of core, `c::valid(a)`: it is
         // core's `valid` however it is named.
-        if self.hook.is_some()
+        if self.modes.hook.is_some()
             && Some(module) == self.program.core()
             && let Some(operation) = EndpointOperation::language_form(name.text())
         {
@@ -590,7 +590,7 @@ impl<'a> Typer<'a> {
         let (value, temporal) = function_pair(program, module, declarations);
         // FN-4: a composition call takes the direct match before a
         // lifted one. Only the selected definition checks the signature.
-        let function = match (self.graph, value, temporal) {
+        let function = match (self.modes.graph, value, temporal) {
             (true, Some(value), Some(temporal)) => {
                 let root = self.pair_phases.is_none();
                 if root {
@@ -612,7 +612,7 @@ impl<'a> Typer<'a> {
                 let call = if open_callback_role && self.unsettled_results.is_some() {
                     self.independent_pair(name, list, (module, value, temporal), expected, generics)
                 } else if self.probing_pair_role > 0
-                    && !self.evaluating
+                    && !self.modes.evaluating
                     && (selected == temporal || all_fn_args_probed)
                 {
                     self.probe_selected_pair(
@@ -633,7 +633,7 @@ impl<'a> Typer<'a> {
             }
             (false, Some(value), Some(_))
                 if self.probing_pair_role > 0
-                    && !self.evaluating
+                    && !self.modes.evaluating
                     && self.value_pair_probe_shape(list, (module, value)) == Some(false) =>
             {
                 if let Some(ty) = self.cached_probe_type(list, expected) {
@@ -715,13 +715,13 @@ impl<'a> Typer<'a> {
             // outside of eval / run only const fns can be called", as in
             // an application's statements (UNIT-14); the code is
             // proposed as `call.role`.
-            let (place, rule) = if self.testing {
+            let (place, rule) = if self.modes.testing() {
                 ("a test, outside an `eval` or a `run`,", "TST-3")
-            } else if self.value_code {
+            } else if self.modes.value_code {
                 ("an application's statement", "UNIT-14")
-            } else if self.hook.is_some() {
+            } else if self.modes.hook.is_some() {
                 ("a hook", "FN-3")
-            } else if self.generating {
+            } else if self.modes.generating {
                 ("a source", "FN-3")
             } else {
                 ("a value function", "FN-3")
@@ -778,7 +778,7 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, ty);
         };
         let value = self.expression(&argument, None);
-        let kind = if self.graph
+        let kind = if self.modes.graph
             && matches!(value.ty, Type::Unknown)
             && !matches!(value.kind, ExprKind::Unread)
         {
@@ -873,7 +873,7 @@ impl<'a> Typer<'a> {
     ) -> Vec<(Option<SyntaxToken>, SyntaxNode)> {
         arguments_of(list)
             .into_iter()
-            .filter(|(_, value)| Some(value) != self.callable.as_ref())
+            .filter(|(_, value)| Some(value) != self.modes.callable.as_ref())
             .collect()
     }
 
@@ -1460,7 +1460,7 @@ impl<'a> Typer<'a> {
             return query;
         }
         if let Some(call) = self.defer_pack_call_with(list, result, expected, |typer| {
-            let evaluating = std::mem::take(&mut typer.evaluating);
+            let evaluating = typer.modes.take_eval();
             typer
                 .call_function_with(
                     name,
@@ -1476,7 +1476,7 @@ impl<'a> Typer<'a> {
         }
         // The call an `eval` stands for is this one, and not one among
         // its arguments.
-        let evaluating = std::mem::take(&mut self.evaluating);
+        let evaluating = self.modes.take_eval();
         // ERR-14: core's `removed_value` "takes its form from its place
         // as `delta_value` does": the call gives the window's V, which a
         // place that takes `result<V, error>` makes the `ok` of its
@@ -1543,7 +1543,7 @@ impl<'a> Typer<'a> {
                     "`is_active` takes a direct temporal input of the node".to_string(),
                     "TIME-9",
                 ));
-            } else if self.hook == Some(Hook::Start) {
+            } else if self.modes.hook == Some(Hook::Start) {
                 let input_name = self.locals[input].name.clone();
                 self.input_lifecycle(Location::new(self.file, name.span()), &input_name);
             }
@@ -1826,7 +1826,7 @@ impl<'a> Typer<'a> {
                             && matches!(&argument.value.kind, ExprKind::ChildEndpointOf(entry)
                                 if matches!(entry.kind, ExprKind::DeferredPackRead))
                     });
-                    pack.infer_from_arguments = (self.graph || deferred_borrow)
+                    pack.infer_from_arguments = (self.modes.graph || deferred_borrow)
                         && !self.signature.generics.is_empty()
                         && !evaluating
                         && written.is_none()

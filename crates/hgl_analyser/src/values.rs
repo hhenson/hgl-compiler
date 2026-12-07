@@ -40,7 +40,7 @@ use hgl_diagnostics::{Diagnostics, Location};
 use hgl_parser::{HasSpan, SyntaxNode, SyntaxToken};
 use hgl_source::FileId;
 
-use crate::hir::{self, Expr, Hook, Local, LocalId, ValueCategory};
+use crate::hir::{self, Expr, Local, LocalId, ValueCategory};
 use crate::program::{
     Binding, Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, OperatorRef, Phase,
     Program, Role,
@@ -50,6 +50,7 @@ use anonymous::{Anonymous, ImmediateBindings};
 use control::label;
 use dependent_packs::MemberFault;
 use endpoints::endpoint_argument;
+use modes::Modes;
 
 pub(crate) use candidates::{Selecting, select_in_instance};
 pub(crate) use constants::{ParameterDefaultRead, generic_default, reread_parameter_default};
@@ -116,6 +117,7 @@ mod law_calls;
 mod lifting;
 // `base.member`, `.member` and `base[index]` (TYPE-7, EXPR-7, ERR-6).
 mod members;
+mod modes;
 pub(crate) use members::has_dependent_index;
 // A node's body and a source's: hooks, headers, admission (FN-2, TIME-3).
 mod node;
@@ -898,6 +900,8 @@ struct Tables<'a> {
 
 /// Reads one value function.
 struct Typer<'a> {
+    /// The kind of body and the context of the current read.
+    modes: Modes,
     program: &'a Program,
     /// The module the function is declared in.
     module: &'a Module,
@@ -962,10 +966,6 @@ struct Typer<'a> {
     /// True once a statement this pass does not read has been met: it
     /// may return, so the function is not said to end with no value.
     unsure: bool,
-    /// True while a graph's body is read: composition, where a
-    /// temporal parameter is a connection and no payload is read
-    /// (FN-3).
-    graph: bool,
     /// Inside a branch of an `if` whose condition is a connection, how
     /// many locals there were where the nearest such `if` began: a
     /// `var` before that is declared outside it (CTRL-14).
@@ -984,13 +984,8 @@ struct Typer<'a> {
     dynamic: Option<usize>,
     /// Names of active graph range passes with constant bounds (CTRL-16).
     unrolled_range_bindings: Vec<LocalId>,
-    /// The hook of a node being read; `None` in a value function, and
-    /// between a node's hooks.
-    hook: Option<Hook>,
     /// The local that is a node's injected `out`, its result (TIME-7).
     out: Option<LocalId>,
-    /// The callee read only to diagnose a value given to a ref result.
-    designating: Option<Location>,
     /// What tests have proved where the pass is reading: a binding is
     /// not null (ERR-12), or a temporal input is valid (TIME-4). A
     /// binding that is refined is immutable, and an input's validity
@@ -999,11 +994,6 @@ struct Typer<'a> {
     /// are met, and is cut back to where it stood when a branch or a
     /// block ends.
     present: Vec<Fact>,
-    /// Suppress nested scalar-flow retries while probing a Boolean tree
-    /// for value/connection categories (EXPR-6). Restored before its real read.
-    probing_logic: bool,
-    /// TYPE-18: a cold operand asks for declared types, never local values.
-    type_query: bool,
     /// A nested descriptor's cold operand selected an overload provisionally.
     nested_query_selects: bool,
     /// Inferred bindings whose type depends on per-instance operator selection.
@@ -1017,47 +1007,10 @@ struct Typer<'a> {
     /// Where each inferred `let` holding a child endpoint comes from
     /// (ERR-14). Known paths still require the same guards at a read.
     bound_children: HashMap<LocalId, children::ChildOrigin>,
-    /// The inferred initializer where a child is being held, without a
-    /// payload read (ERR-14).
-    binding_child: Option<Location>,
-    /// True while a named test's block is read (TST-3): there `assert`
-    /// is a statement, and what the test may not hold is reported by the
-    /// phase pass and not read.
-    testing: bool,
-    /// True while value code is read that selects among all of an
-    /// operator's candidates (GEN-5): a test's statements outside an
-    /// `eval` or a `run` (TST-3) and an application's statements
-    /// (UNIT-14).
-    value_code: bool,
-    /// True while the block read is an integration test's (TST-17):
-    /// there `run` is written beside `eval`, and `run_config` may be
-    /// injected (RUN-6).
-    integration: bool,
-    /// True while an application's statements before its run statement
-    /// are read (UNIT-14): there `run_config` and `global_state` are
-    /// injected (FN-9, RUN-6).
-    applying: bool,
-    /// True while the statements of a source that yield are read
-    /// (SOURCE-1): there a `yield` is a statement, a `return` with no
-    /// value ends the source, and a `while` may have no condition.
-    generating: bool,
-    /// How many blocks and `if`s whose value is used are being read
-    /// around what is read now: a `yield` there stands inside a value
-    /// expression (SOURCE-4).
-    valued: u32,
     /// The locals a capture is bound to, each with what its `.value`
     /// is (ERR-7: "What it gives is bound with `let` and read through
     /// two connections").
     captures: HashMap<LocalId, CapturedOutput>,
-    /// The argument of the `capture` being read that names its
-    /// callable: `required` in `capture(required, value)`. The call it
-    /// names is read from the same list, less this argument.
-    callable: Option<SyntaxNode>,
-    /// True for the one call an `eval` stands for, while its arguments
-    /// are given to its parameters (TST-5): a temporal parameter there
-    /// takes a trace. The call takes it when it starts, so that what
-    /// its arguments call is read as any call.
-    evaluating: bool,
     /// True once `start` has used the node's scheduler or alarm, which
     /// may then wake it (TIME-3).
     driven: bool,
@@ -1066,14 +1019,6 @@ struct Typer<'a> {
     /// (TIME-3). The hooks may be written in any order, so each is
     /// judged when the whole node has been read.
     undriven: Vec<Location>,
-    /// True while a `state`'s initializer is read (TIME-5).
-    initializing: bool,
-    /// True while a node's `cache`'s initializer is read (TIME-1).
-    caching: bool,
-    /// Where the temporal input stands whose child is being named as
-    /// an endpoint, `parts` in `valid(parts[1])`: the child is given to
-    /// the operation and not read (TIME-1, TIME-9).
-    naming: Option<Location>,
     /// The requirements being tested, outermost first: each operator
     /// with the types it is supplied and the output asked of it. A test
     /// that comes back to one of them does not hold: see [`REQUIRING`].
@@ -1182,15 +1127,10 @@ struct Typer<'a> {
     /// ([`candidates::Selecting`]): where each is declared, with its
     /// argument. Empty otherwise.
     instance: Vec<(Location, crate::types::Argument)>,
-    /// True while one member of a stated membership is tried in a generic
-    /// body, so a read of a parameter or local sees the member (GEN-3, GEN-7).
-    trying_member: bool,
     /// Known const parameter values in this reread, by lexical binding.
     const_inputs: Vec<(Location, Expr)>,
     /// Concrete value and type pack entries of the enclosing instance.
     pack_inputs: Option<PackInputs<'a>>,
-    /// UNIT-8 reads dependency edges from both arms of a parameter default.
-    lexical_default_dependencies: bool,
     /// UNIT-7 names visited in a committed reading during the lexical default audit.
     default_name_visits: Option<Vec<Location>>,
     /// For a possible capability capture, whether a braced literal was read
@@ -1356,37 +1296,21 @@ impl<'a> Typer<'a> {
             spent: false,
             returned: false,
             unsure: false,
-            graph: false,
+            modes: Modes::default(),
             temporal: None,
             must_return: false,
             returning_tails: HashMap::new(),
             dynamic: None,
             unrolled_range_bindings: Vec::new(),
-            hook: None,
             out: None,
-            designating: None,
             present: Vec::new(),
-            probing_logic: false,
-            type_query: false,
             nested_query_selects: false,
             provisional_locals: HashMap::new(),
             aliases: HashMap::new(),
             bound_children: HashMap::new(),
-            binding_child: None,
-            testing: false,
-            value_code: false,
-            integration: false,
-            applying: false,
-            generating: false,
-            valued: 0,
             captures: HashMap::new(),
-            callable: None,
-            evaluating: false,
             driven: false,
             undriven: Vec::new(),
-            initializing: false,
-            caching: false,
-            naming: None,
             under_test: Vec::new(),
             admission_answered: None,
             past_requiring: 0,
@@ -1415,10 +1339,8 @@ impl<'a> Typer<'a> {
             direct_anonymous: None,
             selecting: tables.selecting,
             instance: Vec::new(),
-            trying_member: false,
             const_inputs: Vec::new(),
             pack_inputs: None,
-            lexical_default_dependencies: false,
             default_name_visits: None,
             capture_key_reads: None,
             pack_functions: Vec::new(),
@@ -1449,7 +1371,7 @@ impl<'a> Typer<'a> {
     fn written_type_at(&mut self, start: u32) -> Option<Cow<'a, Type>> {
         let written = self.written.get(&(self.file, start)).copied()?;
         self.check_written_type(start);
-        if self.instance.is_empty() && !self.lexical_default_dependencies {
+        if self.instance.is_empty() && !self.modes.lexical_default_dependencies {
             self.check_written_size_expressions_at(start);
         }
         if !crate::constant::type_has_deferred_query(written) {
@@ -1477,7 +1399,7 @@ impl<'a> Typer<'a> {
     fn call_arguments_at(&mut self, start: u32) -> Option<&'a CallArguments> {
         let call = self.calls.get(&(self.file, start)).copied()?;
         self.check_written_type(start);
-        if self.instance.is_empty() && !self.lexical_default_dependencies {
+        if self.instance.is_empty() && !self.modes.lexical_default_dependencies {
             for (location, argument) in &call.arguments {
                 if matches!(argument, Argument::Type(_))
                     && let Some(node) = self.node_at(*location)
@@ -1946,25 +1868,7 @@ struct RollbackState {
     anonymous: Option<Anonymous>,
     anonymous_immediate_calls: Option<Vec<(Location, usize)>>,
     instance: Vec<(Location, Argument)>,
-    graph: bool,
-    hook: Option<Hook>,
-    designating: Option<Location>,
-    probing_logic: bool,
-    type_query: bool,
-    binding_child: Option<Location>,
-    testing: bool,
-    value_code: bool,
-    integration: bool,
-    applying: bool,
-    generating: bool,
-    valued: u32,
-    callable: Option<SyntaxNode>,
-    evaluating: bool,
-    initializing: bool,
-    caching: bool,
-    naming: Option<Location>,
-    trying_member: bool,
-    lexical_default_dependencies: bool,
+    modes: Modes,
     locals: Vec<Local>,
     declared: HashMap<Location, LocalId>,
     assigned: Vec<bool>,
@@ -2033,25 +1937,7 @@ impl RollbackState {
                     .collect()
             }),
             instance: typer.instance.clone(),
-            graph: typer.graph,
-            hook: typer.hook,
-            designating: typer.designating,
-            probing_logic: typer.probing_logic,
-            type_query: typer.type_query,
-            binding_child: typer.binding_child,
-            testing: typer.testing,
-            value_code: typer.value_code,
-            integration: typer.integration,
-            applying: typer.applying,
-            generating: typer.generating,
-            valued: typer.valued,
-            callable: typer.callable.clone(),
-            evaluating: typer.evaluating,
-            initializing: typer.initializing,
-            caching: typer.caching,
-            naming: typer.naming,
-            trying_member: typer.trying_member,
-            lexical_default_dependencies: typer.lexical_default_dependencies,
+            modes: typer.modes.clone(),
             locals: typer.locals.clone(),
             declared: typer.declared.clone(),
             assigned: typer.assigned.clone(),
@@ -2134,25 +2020,7 @@ impl RollbackState {
             anonymous,
             anonymous_immediate_calls,
             instance,
-            graph,
-            hook,
-            designating,
-            probing_logic,
-            type_query,
-            binding_child,
-            testing,
-            value_code,
-            integration,
-            applying,
-            generating,
-            valued,
-            callable,
-            evaluating,
-            initializing,
-            caching,
-            naming,
-            trying_member,
-            lexical_default_dependencies,
+            modes,
             declared,
             temporal,
             dynamic,
