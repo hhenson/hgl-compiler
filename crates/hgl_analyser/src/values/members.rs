@@ -11,7 +11,7 @@ use hgl_source::{FileId, Span};
 
 use super::constants::constant_text;
 use super::dependent_packs::MemberFault;
-use super::fit::{hook_payload_type, not_null, open, whole};
+use super::fit::{field_value_type, hook_payload_type, is_atomic_field, not_null, open, whole};
 use super::forms::received_type;
 use super::forwarded_packs::BoundPack;
 use super::inference::{fixed, placed, type_pack};
@@ -337,6 +337,18 @@ impl<'a> Typer<'a> {
                 }
                 // ERR-15 cannot take an implicit success until its type settles.
                 Type::Result { .. } => !whole(ty),
+                // TYPE-4, TYPE-9, GEN-7: an `atomic<...>` struct field reads
+                // as its payload on an ordinary value and keeps `atomic<...>`
+                // on a connection; wait when the base's category is unsettled.
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                } if !self.testing
+                    && self.hook.is_none()
+                    && self.category(&base) == ValueCategory::Unsettled =>
+                {
+                    self.struct_field_is_atomic(ty, name.text())
+                }
                 _ => false,
             });
         if deferred_graph || self.deferred_pack_selection(&base).is_some() {
@@ -371,6 +383,14 @@ impl<'a> Typer<'a> {
                 ValueCategory::Connection => variant_proven = false,
                 ValueCategory::Value => {}
             }
+        }
+        if self.graph
+            && !self.testing
+            && self.hook.is_none()
+            && self.category(base) == ValueCategory::Unsettled
+            && not_null(Some(&base.ty)).is_some_and(|ty| self.struct_field_is_atomic(ty, name))
+        {
+            return None;
         }
         Some(self.member_value(base.clone(), name, at, variant_proven))
     }
@@ -500,6 +520,10 @@ impl<'a> Typer<'a> {
                 }
                 _ => Type::atomic(ty),
             }
+        } else if self.ordinary_field_read(&base) {
+            // TYPE-4, TYPE-9: on an ordinary struct value, an `atomic<V>`
+            // field holds the ordinary value `V` (and `atomic<V>?` holds `V?`).
+            field_value_type(&ty)
         } else {
             ty
         };
@@ -508,6 +532,45 @@ impl<'a> Typer<'a> {
             member,
         };
         (kind, ty)
+    }
+
+    /// True when reading a field of `base` reads an ordinary struct value
+    /// rather than a temporal connection or a hook's input/`out` endpoint.
+    fn ordinary_field_read(&self, base: &Expr) -> bool {
+        if self.hook.is_some() {
+            self.steps_of(base).is_none() && !self.rooted_at_out(base)
+        } else if !self.graph || self.testing {
+            true
+        } else {
+            self.category(base) == ValueCategory::Value
+        }
+    }
+
+    /// True when `ty` is a struct whose field `name` has an `atomic<...>`
+    /// type (bare or optional), or may specialize to one while open.
+    fn struct_field_is_atomic(&self, ty: &Type, name: &str) -> bool {
+        let Type::Named {
+            module,
+            declaration,
+            arguments,
+            kind: NamedKind::Struct,
+            ..
+        } = ty
+        else {
+            return false;
+        };
+        let Some(Detail::Struct(read)) = self.program.modules[*module].details.get(*declaration)
+        else {
+            return false;
+        };
+        let Some(member) = read.members.iter().find(|member| member.name == name) else {
+            return false;
+        };
+        let map: Vec<(Location, &Argument)> = fixed(&read.generics).zip(arguments).collect();
+        let specialized = self.program.specialize_type(&member.ty, &map);
+        let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
+        let placed_ty = placed(specialized, &own);
+        is_atomic_field(&placed_ty) || placed_ty == Type::Unknown
     }
 
     /// The member `name` of the enum `declaration` of `module`.
