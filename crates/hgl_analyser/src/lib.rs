@@ -151,8 +151,6 @@ pub const INTEGRATION_LIMIT: std::time::Duration = std::time::Duration::from_sec
 
 /// The diagnostic codes this stage reports.
 ///
-/// Those directly in this module are codes/// The diagnostic codes this stage reports.
-///
 /// Those directly in this module are codes of the specification's
 /// diagnostic catalogue, so an `expect-error` annotation can expect them
 /// (TST-12). Those in [`codes::local`] are this compiler's own, for
