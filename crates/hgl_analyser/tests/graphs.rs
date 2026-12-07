@@ -787,3 +787,70 @@ fn a_while_in_a_graph_takes_an_ordinary_condition() {
         ]
     );
 }
+
+/// EXPR-3, FN-3/4 and GEN-5: a clean by-place reading keeps the category it
+/// settled on an existing local, so a later argument does not make the call
+/// temporal and its result remains valid for a const parameter.
+#[test]
+fn a_retried_argument_preserves_the_category_of_an_existing_local() {
+    let checked = module(
+        r#"operator choose(a: f64, b: i64) -> i64
+impl const fn choose(a: f64, b: i64) -> i64 => b
+impl fn choose(a: f64, b: i64) -> i64 => b
+fn sink(stream: f64, const k: i64) -> i64 => k
+fn settled(stream: f64) -> i64 {
+    var x: i64
+    let y = choose({
+        x = 1
+        2
+    }, x)
+    return sink(stream, y)
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(locals(&checked, "settled")[1..], ["x: i64", "y: i64"]);
+}
+
+/// EXPR-3, CTRL-14 and GEN-5: sibling by-place arguments retain the first
+/// assignment's category. The later connection assignment is the rejection,
+/// not the earlier ordinary assignment, and the operator still has a candidate.
+#[test]
+fn sibling_arguments_report_the_assignment_that_changes_a_locals_category() {
+    let checked = module(
+        r#"operator pair(a: f64, b: bool) -> f64
+impl const fn pair(a: f64, b: bool) -> f64 => a
+fn diagnostic(stream: f64) -> f64 {
+    var x: f64
+    let picked = pair({
+        x = 1
+        2
+    }, {
+        x = stream
+        true
+    })
+    return stream
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:13 type/binding.category CTRL-14"],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-9 and FN-7: probing a list entry containing a direct anonymous call
+/// takes back its immediate-call record before the committed reading adds one.
+#[test]
+fn a_discarded_direct_anonymous_reading_restores_immediate_calls() {
+    let checked = module(
+        r#"fn direct_calls(stream: f64) -> f64 {
+    let values = (fn() => [(fn() -> f64 => 1.0)(), { 2.0 }])()
+    return stream
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

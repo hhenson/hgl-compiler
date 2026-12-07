@@ -1595,6 +1595,7 @@ impl<'a> Typer<'a> {
             locals: self.locals.len(),
             local_values: self.locals.clone(),
             declared: self.declared.clone(),
+            aliases: self.aliases.clone(),
             assigned: self.assigned.clone(),
             returned: self.returned,
             unsure: self.unsure,
@@ -1639,10 +1640,10 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Takes back what has been read since `mark`: what it reported, the
-    /// locals it declared, and changes to the locals already present. Unless
-    /// `keep_flow`, also what it assigned and whether it
-    /// returned (CTRL-11, CTRL-5). True when it had reported nothing.
+    /// Takes back what has been read since `mark`: what it reported and the
+    /// locals it declared. Unless `keep_flow`, also changes to locals already
+    /// present, their capability aliases, and assignment/return flow (TIME-8,
+    /// CTRL-11, CTRL-5). True when it had reported nothing.
     ///
     /// A block is an expression (CTRL-10), so reading an expression may
     /// declare a local, assign one, or return. An expression read twice,
@@ -1721,8 +1722,8 @@ impl<'a> Typer<'a> {
         if let Some(scope) = self.anonymous.as_mut() {
             scope.immediate_calls.truncate(mark.immediate_calls);
         }
-        // Declarations made by the reading go with it. The saved values and
-        // lookup also restore changes to locals declared before the reading.
+        // Declarations made by the reading go with it. Unless flow is kept,
+        // saved values and aliases also restore locals declared before it.
         if self.locals.len() > mark.locals {
             self.locals.truncate(mark.locals);
             // What was noted of a local that is taken back goes with it:
@@ -1748,12 +1749,14 @@ impl<'a> Typer<'a> {
                 known.retain(|(local, _)| *local < mark.locals);
             }
         }
-        self.locals.clone_from(&mark.local_values);
         self.declared.clone_from(&mark.declared);
         self.present.truncate(mark.present);
         if keep_flow {
+            self.aliases.retain(|local, _| *local < mark.locals);
             self.assigned.truncate(mark.locals);
         } else {
+            self.locals.clone_from(&mark.local_values);
+            self.aliases.clone_from(&mark.aliases);
             self.assigned = mark.assigned.clone();
             self.returned = mark.returned;
             self.unsure = mark.unsure;
@@ -1876,6 +1879,8 @@ struct Mark {
     local_values: Vec<Local>,
     /// The complete local lookup, including entries written before this reading.
     declared: HashMap<Location, LocalId>,
+    /// Capability aliases, including assignments to locals declared before this reading (TIME-8).
+    aliases: HashMap<LocalId, LocalId>,
     /// What is assigned.
     assigned: Vec<bool>,
     /// Whether every path has returned.
@@ -1933,11 +1938,13 @@ struct Mark {
     rollback: Box<RollbackState>,
 }
 
-/// Every non-cache field whose value a taken-back reading must leave alone.
-/// Caches and the re-read budget intentionally survive speculative readings.
+/// Every non-cache field whose value a taken-back reading must leave alone,
+/// apart from the flow deliberately retained by `keep_flow`. Caches and the
+/// re-read budget intentionally survive speculative readings.
 #[cfg(debug_assertions)]
 struct RollbackState {
     anonymous: Option<Anonymous>,
+    anonymous_immediate_calls: Option<Vec<(Location, usize)>>,
     instance: Vec<(Location, Argument)>,
     graph: bool,
     hook: Option<Hook>,
@@ -2018,6 +2025,13 @@ impl RollbackState {
     fn of(typer: &Typer<'_>) -> Self {
         Self {
             anonymous: typer.anonymous.clone(),
+            anonymous_immediate_calls: typer.anonymous.as_ref().map(|scope| {
+                scope
+                    .immediate_calls
+                    .iter()
+                    .map(|(at, call)| (*at, std::rc::Rc::as_ptr(call) as usize))
+                    .collect()
+            }),
             instance: typer.instance.clone(),
             graph: typer.graph,
             hook: typer.hook,
@@ -2118,6 +2132,7 @@ impl RollbackState {
         }
         unchanged!(
             anonymous,
+            anonymous_immediate_calls,
             instance,
             graph,
             hook,
@@ -2138,7 +2153,6 @@ impl RollbackState {
             naming,
             trying_member,
             lexical_default_dependencies,
-            locals,
             declared,
             temporal,
             dynamic,
@@ -2146,7 +2160,6 @@ impl RollbackState {
             out,
             present,
             provisional_locals,
-            aliases,
             bound_children,
             captures,
             driven,
@@ -2187,6 +2200,8 @@ impl RollbackState {
         );
         if !keep_flow {
             unchanged!(
+                locals,
+                aliases,
                 assigned,
                 returned,
                 unsure,
@@ -2194,6 +2209,29 @@ impl RollbackState {
                 returning_tails,
                 probe_saw_temporal,
             );
+        } else {
+            let local_identity_changed = self.locals.len() != current.locals.len()
+                || self
+                    .locals
+                    .iter()
+                    .zip(&current.locals)
+                    .any(|(before, after)| {
+                        before.name != after.name
+                            || before.at != after.at
+                            || before.kind != after.kind
+                            || (before.ty != after.ty
+                                && format!("{:?}", before.ty) != format!("{:?}", after.ty))
+                    });
+            if local_identity_changed {
+                changed.push("locals");
+            }
+            if current
+                .aliases
+                .keys()
+                .any(|local| *local >= self.locals.len())
+            {
+                changed.push("aliases");
+            }
         }
         // EXPR-5's reading.limit report deliberately survives its rollback.
         let mut expected_diagnostics = self.diagnostics.clone();

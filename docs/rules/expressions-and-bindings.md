@@ -41,6 +41,9 @@ analyser: partial
 - In a value function, a hook and a source an assignment names a place inside a value, `point.x = 1`, `row[0] += 1`, `book["a"] = 1`: the root is a `var`, a `state`, a `cache` or `out`, a `let`, a parameter and an iteration binding are read-only all the way down (`binding.immutable`), the value is of the place's type, and a compound assignment reads the place first
 - A graph local's annotation checks its type. A typed binding keeps its
   initializer's value or connection category.
+- A clean by-place argument reading keeps the assignment and category it
+  settled on an existing local for the following arguments; a discarded
+  reading restores them (GEN-5, CTRL-14).
 
 optimiser: done
 
