@@ -535,7 +535,7 @@ fn configuration_change(
     // after the name, where it has them.
     let injected = module.store.iter().find_map(|store| {
         let inject = store
-            .syntax
+            .syntax_node()
             .children()
             .find(|node| node.kind() == SyntaxKind::InjectDecl)?;
         let mut elements = inject.children_with_tokens();
@@ -657,7 +657,9 @@ mod tests {
                 Limits::DEFAULT,
                 &mut diagnostics,
             );
-            files.push(ParsedFile::new(file, parse.syntax()));
+            files.push(
+                ParsedFile::new(file, parse.syntax()).with_source(sources.file(file).clone()),
+            );
         }
         let program = hgl_analyser::analyse(&files, &mut diagnostics);
         assert!(

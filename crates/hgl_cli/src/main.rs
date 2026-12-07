@@ -814,7 +814,7 @@ fn parse_sources(
                 limits,
                 diagnostics,
             );
-            ParsedFile::new(file, parse.syntax())
+            ParsedFile::new(file, parse.syntax()).with_source(sources.file(file).clone())
         };
     for (name, bytes) in &inputs.files {
         let file = match replaced {

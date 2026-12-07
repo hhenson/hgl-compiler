@@ -437,7 +437,10 @@ mod tests {
             Limits::default(),
             &mut diagnostics,
         );
-        let program = analyse(&[ParsedFile::new(file, parsed.syntax())], &mut diagnostics);
+        let program = analyse(
+            &[ParsedFile::new(file, parsed.syntax()).with_source(sources.file(file).clone())],
+            &mut diagnostics,
+        );
         assert!(
             !diagnostics.has_errors(),
             "{}",

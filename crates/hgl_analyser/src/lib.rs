@@ -110,6 +110,8 @@ pub use type_values::TypeStorageLimit;
 mod types;
 mod values;
 
+use std::sync::Arc;
+
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_parser::SyntaxNode;
 use hgl_parser::documentation::RunnableExample;
@@ -683,6 +685,10 @@ pub struct ParsedFile {
     pub omit: Vec<Span>,
     /// Runnable documentation fences when analysis includes tests (SDOC-9).
     pub examples: Vec<RunnableExample>,
+    /// The file's source text and line table from `hgl_source`, when already
+    /// built by the caller. Where `None`, assembly builds one from `root`'s
+    /// lossless text through `hgl_source`.
+    pub source: Option<Arc<hgl_source::SourceFile>>,
 }
 
 impl ParsedFile {
@@ -694,7 +700,20 @@ impl ParsedFile {
             compiler_supplied: false,
             omit: Vec::new(),
             examples: Vec::new(),
+            source: None,
         }
+    }
+
+    /// Attaches the [`hgl_source::SourceFile`] already built for this file.
+    pub fn with_source(mut self, source: hgl_source::SourceFile) -> ParsedFile {
+        self.source = Some(Arc::new(source));
+        self
+    }
+
+    /// Attaches a shared [`hgl_source::SourceFile`] already built for this file.
+    pub fn with_shared_source(mut self, source: Arc<hgl_source::SourceFile>) -> ParsedFile {
+        self.source = Some(source);
+        self
     }
 }
 

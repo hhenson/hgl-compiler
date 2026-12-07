@@ -4,7 +4,6 @@
 
 use hgl_analyser::{Declaration, Detail, ImportKind, Module, ModuleFile, Program};
 use hgl_diagnostics::Location;
-use hgl_parser::HasSpan;
 
 use crate::LinkContext;
 
@@ -26,8 +25,8 @@ pub(crate) fn resolve(program: &Program, context: LinkContext<'_>, name: &str) -
         .enumerate()
         .find(|(_, declaration)| {
             declaration.file == origin
-                && declaration.syntax.span().start <= context.at.span.start
-                && context.at.span.end <= declaration.syntax.span().end
+                && declaration.span().start <= context.at.span.start
+                && context.at.span.end <= declaration.span().end
         });
     let head = name.split(['.', ':']).next()?;
     if enclosing

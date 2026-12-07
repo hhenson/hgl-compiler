@@ -112,7 +112,7 @@ impl Emitter<'_> {
         {
             return;
         }
-        let end = declaration.syntax.text_range().end().into();
+        let end = declaration.span().end;
         text.push_str(&self.debug_end(declaration.at, end, "}\n".to_string()));
         let place = self.place_of(index);
         let comment = format!("// {described}, {place}\n");
@@ -169,20 +169,7 @@ impl Emitter<'_> {
             .files
             .get(declaration.file)
             .and_then(|file| file.part.as_deref());
-        // The text of the whole file is the root's of its tree, and the
-        // line is one more than the line breaks before the name.
-        let root = declaration
-            .syntax
-            .ancestors()
-            .last()
-            .unwrap_or_else(|| declaration.syntax.clone());
-        let text = root.text().to_string();
-        let before = (declaration.at.span.start as usize).min(text.len());
-        let line = text.as_bytes()[..before]
-            .iter()
-            .filter(|byte| **byte == b'\n')
-            .count()
-            + 1;
+        let line = self.line_of(declaration.at);
         match part {
             Some(part) => format!("module {} part {part}, line {line}", declared.path),
             None => format!("module {}, line {line}", declared.path),

@@ -87,11 +87,11 @@ pub(crate) fn build<'a>(
                                 role: None,
                                 exported: false,
                                 signature: signature(
-                                    &test.syntax,
+                                    test.syntax_node(),
                                     sources.file(test.at.file).text(),
                                 ),
                                 source: reader.source(&data.path, part, test.at),
-                                documentation: documentation(&test.syntax),
+                                documentation: documentation(test.syntax_node()),
                                 interface: Interface::default(),
                                 members: Vec::new(),
                                 candidates: Vec::new(),
@@ -160,7 +160,7 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
         let data = &self.program.modules[module];
         let declaration = &data.declarations[index];
         let part = &data.files[declaration.file];
-        let syntax = &declaration.syntax;
+        let syntax = declaration.syntax_node();
         // GEN-4: a candidate's canonical name belongs to the operator,
         // whereas its file and text belong to the implementing module.
         let owner = declaration

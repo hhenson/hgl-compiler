@@ -74,7 +74,7 @@ impl Emitter<'_> {
             }
             self.statement(&mut scope, statement, 1, &mut text);
         }
-        let end = test.syntax.text_range().end().into();
+        let end = test.span().end;
         text.push_str(&self.debug_end(test.at, end, "}\n".to_string()));
         self.piece.text = text;
     }

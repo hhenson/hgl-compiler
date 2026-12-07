@@ -1710,7 +1710,12 @@ fn selected_sources(checked: &Checked, name: &str) -> Vec<String> {
         };
         let declared = &checked.program.modules[*module].declarations[*declaration];
         if checked.sources.file(declared.at.file).name() == "m.hgl" {
-            found.push(declared.syntax.text().to_string());
+            let text = checked
+                .program
+                .source(declared.at.file)
+                .expect("analysed file has source text")
+                .slice(declared.span());
+            found.push(text.to_string());
         }
     });
     found
@@ -2671,14 +2676,14 @@ fn concrete_comparison_requirements_keep_operands_whole() {
                     ..
                 } if checked.program.modules[operator.0].declarations[operator.1].name == "eq_" => {
                     let selected = &checked.program.modules[*module].declarations[*declaration];
+                    let selected_text = checked
+                        .program
+                        .source(selected.at.file)
+                        .expect("analysed file has source text")
+                        .slice(selected.span());
                     assert!(
-                        selected
-                            .syntax
-                            .text()
-                            .to_string()
-                            .starts_with("native impl"),
-                        "whole equality must select the native fallback: {}",
-                        selected.syntax.text()
+                        selected_text.starts_with("native impl"),
+                        "whole equality must select the native fallback: {selected_text}",
                     );
                     equality += 1;
                 }
@@ -4387,7 +4392,14 @@ fn a_conversion_formatted_selects_as_the_named_call() {
     let derived = module
         .declarations
         .iter()
-        .position(|declaration| declaration.syntax.text().to_string().contains("derived"))
+        .position(|declaration| {
+            checked
+                .program
+                .source(declaration.at.file)
+                .expect("analysed file has source text")
+                .slice(declaration.span())
+                .contains("derived")
+        })
         .expect("the derived candidate is declared");
     for name in ["named", "formatted"] {
         let mut selected = Vec::new();
@@ -4460,7 +4472,12 @@ fn a_field_cycle_answers_as_the_direct_call_selects() {
             .iter()
             .position(|declaration| {
                 declaration.kind != hgl_analyser::DeclarationKind::Operator
-                    && declaration.syntax.text().to_string().contains(selected)
+                    && checked
+                        .program
+                        .source(declaration.at.file)
+                        .expect("analysed file has source text")
+                        .slice(declaration.span())
+                        .contains(selected)
             })
             .expect("the expected candidate is declared");
         let mut direct = Vec::new();

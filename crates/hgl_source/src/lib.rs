@@ -178,25 +178,37 @@ impl SourceFile {
         if u32::try_from(text.len()).is_err() {
             return Err(SourceError::TooLarge { name });
         }
-        let mut line_starts = vec![0];
-        let bytes = text.as_bytes();
-        let mut offset = 0;
-        while offset < bytes.len() {
-            match line_break_length(&bytes[offset..]) {
-                Some(length) => {
-                    // The next line starts after the whole line break. The
-                    // cast cannot truncate: the length check above passed.
-                    offset += length;
-                    line_starts.push(offset as u32);
-                }
-                None => offset += 1,
-            }
-        }
+        let line_starts = index_lines(&text);
         Ok(SourceFile {
             name,
             text,
             line_starts,
             has_byte_order_mark,
+            encoding_error: None,
+        })
+    }
+
+    /// Wraps `text` as-is under `name`, indexing its lines without stripping a
+    /// leading byte order mark.
+    ///
+    /// Use this when `text` already comes from a loaded [`SourceFile`] or
+    /// lossless syntax tree whose byte offsets count from after any ignored
+    /// mark (LEX-16), so a second leading mark is kept as source text.
+    pub fn from_verbatim(
+        name: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Result<SourceFile, SourceError> {
+        let name = name.into();
+        let text = text.into();
+        if u32::try_from(text.len()).is_err() {
+            return Err(SourceError::TooLarge { name });
+        }
+        let line_starts = index_lines(&text);
+        Ok(SourceFile {
+            name,
+            text,
+            line_starts,
+            has_byte_order_mark: false,
             encoding_error: None,
         })
     }
@@ -276,6 +288,13 @@ impl SourceFile {
         self.line_starts
             .partition_point(|&start| start as usize <= offset)
             - 1
+    }
+
+    /// The one-based line number that contains the byte at `offset`.
+    /// A line break belongs to the line it ends. An offset past the end is
+    /// treated as the end.
+    pub fn line_number(&self, offset: u32) -> usize {
+        self.line_index(offset) + 1
     }
 
     /// The byte range of the line with zero-based index `line`, including
@@ -375,6 +394,26 @@ impl SourceMap {
     pub fn files(&self) -> &[SourceFile] {
         &self.files
     }
+}
+
+/// Computes the byte offset of the first character of each line in `text`
+/// using [`line_break_length`] (LEX-15). Caller ensures `text.len()` fits in `u32`.
+fn index_lines(text: &str) -> Vec<u32> {
+    let mut line_starts = vec![0];
+    let bytes = text.as_bytes();
+    let mut offset = 0;
+    while offset < bytes.len() {
+        match line_break_length(&bytes[offset..]) {
+            Some(length) => {
+                // The next line starts after the whole line break. The
+                // cast cannot truncate: the caller checked `text.len() <= u32::MAX`.
+                offset += length;
+                line_starts.push(offset as u32);
+            }
+            None => offset += 1,
+        }
+    }
+    line_starts
 }
 
 #[cfg(test)]
@@ -544,5 +583,20 @@ mod tests {
         let third = map.add_bytes("c.hgl", b"three".to_vec()).unwrap();
         assert_eq!(third.index(), 2);
         assert_eq!(map.file(third).text(), "three");
+    }
+
+    #[test]
+    fn from_verbatim_preserves_leading_bom_and_indexes_lines() {
+        // LEX-15, LEX-16.
+        let file = SourceFile::from_verbatim("t.hgl", "\u{feff}a\r\nb\rc\nd").unwrap();
+        assert!(!file.has_byte_order_mark());
+        assert_eq!(file.text(), "\u{feff}a\r\nb\rc\nd");
+        assert_eq!(file.line_count(), 4);
+        assert_eq!(file.line_number(0), 1);
+        assert_eq!(file.line_number(5), 1);
+        assert_eq!(file.line_number(6), 2);
+        assert_eq!(file.line_number(8), 3);
+        assert_eq!(file.line_number(10), 4);
+        assert_eq!(file.line_number(99), 4);
     }
 }

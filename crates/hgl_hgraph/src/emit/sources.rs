@@ -122,7 +122,7 @@ impl Emitter<'_> {
         let program = self.program;
         let declaration = &program.modules[self.module].declarations[index];
         let at = declaration.at;
-        let end = declaration.syntax.text_range().end().into();
+        let end = declaration.span().end;
         // SOURCE-1: what the source's declarations and hooks add to its
         // node (`scheduling`): nothing for one that has none.
         let store_keys = store::Keys::of(self, index, signature, body);
