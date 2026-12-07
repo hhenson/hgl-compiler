@@ -237,3 +237,82 @@ fn bad_all_valid_opt(opt: Opt) -> bool {{
         checked.report
     );
 }
+
+/// TYPE-4, TYPE-9, GEN-7: in a generic graph, a field read of a composite
+/// `atomic<...>` field on a base whose category is unsettled in the source
+/// pass settles to its unwrapped payload when the instance's base is an
+/// ordinary value, for both concrete (`Holder`) and inferred generic
+/// (`Box<T>`) structs, and preserves the `atomic<...>` boundary when the
+/// instance's base settles to a connection (EXPR-5).
+#[test]
+fn generic_graph_replay_unwraps_ordinary_atomic_fields_and_keeps_connection_boundaries() {
+    let accepted = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "struct Inner { n: i64 }\n",
+        "struct Holder { inner: atomic<Inner> }\n",
+        "struct Box<T> { items: atomic<T> }\n",
+        "fn direct() -> Inner {\n",
+        "    let built = Holder(inner: Inner(n: 1))\n",
+        "    return built.inner\n",
+        "}\n",
+        "fn struct_read<T>(const input: T) -> Inner {\n",
+        "    let chosen = if predicate(input) { Inner(n: 1) }\n",
+        "    let built = Holder(inner: chosen)\n",
+        "    return built.inner\n",
+        "}\n",
+        "fn ordinary_struct() -> Inner => struct_read(\"s\")\n",
+        "fn chained_read<T>(const input: T) -> i64 {\n",
+        "    let chosen = if predicate(input) { Inner(n: 1) }\n",
+        "    let built = Holder(inner: chosen)\n",
+        "    return built.inner.n\n",
+        "}\n",
+        "fn ordinary_chained() -> i64 => chained_read(\"s\")\n",
+        "fn list_read<T>(const input: T) -> list<i64> {\n",
+        "    let chosen = if predicate(input) { [1, 2] }\n",
+        "    let built = Box(items: chosen)\n",
+        "    return built.items\n",
+        "}\n",
+        "fn ordinary_list() -> list<i64> => list_read(\"s\")\n",
+        "fn list_read_nullable<T>(const input: T) -> list<i64>? {\n",
+        "    let chosen = if predicate(input) { [1, 2] }\n",
+        "    let built = Box(items: chosen)\n",
+        "    return built.items\n",
+        "}\n",
+        "fn ordinary_list_nullable() -> list<i64>? => list_read_nullable(\"s\")\n",
+        "operator make_holder<T>(input: T) -> Holder\n",
+        "impl const fn make_holder<T>(input: T) -> Holder => Holder(inner: Inner(n: 1))\n",
+        "impl fn make_holder(input: i64) -> Holder { when { return Holder(inner: Inner(n: input)) } }\n",
+        "fn read_holder_value<T>(const input: T) -> Inner {\n",
+        "    let built = make_holder(input)\n",
+        "    return built.inner\n",
+        "}\n",
+        "fn read_holder_atomic<T>(const input: T) -> atomic<Inner> {\n",
+        "    let built = make_holder(input)\n",
+        "    return built.inner\n",
+        "}\n",
+        "fn ok_ordinary() -> Inner => read_holder_value(\"s\")\n",
+        "fn ok_connection_atomic() -> atomic<Inner> => read_holder_atomic(1)\n",
+    ));
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+
+    let rejected = module(concat!(
+        "operator make_holder<T>(input: T) -> Holder\n",
+        "impl const fn make_holder<T>(input: T) -> Holder => Holder(inner: Inner(n: 1))\n",
+        "impl fn make_holder(input: i64) -> Holder { when { return Holder(inner: Inner(n: input)) } }\n",
+        "struct Inner { n: i64 }\n",
+        "struct Holder { inner: atomic<Inner> }\n",
+        "fn read_holder<T>(const input: T) -> Inner {\n",
+        "    let built = make_holder(input)\n",
+        "    return built.inner\n",
+        "}\n",
+        "fn bad_connection() -> Inner => read_holder(1)\n",
+    ));
+    assert_eq!(
+        rejected.summary(),
+        ["m.hgl:11:33 type/type.mismatch EXPR-5"],
+        "{}",
+        rejected.report
+    );
+}
