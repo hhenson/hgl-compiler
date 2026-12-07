@@ -494,16 +494,16 @@ impl<'a> Typer<'a> {
         let at = list
             .parent()
             .map_or(Location::new(self.file, name.span()), |call| self.at(&call));
-        if !self.graph {
+        if !self.modes.graph {
             // TST-3: a test's statements outside an `eval` or a `run`
             // are value code.
-            let place = if self.testing {
+            let place = if self.modes.testing() {
                 "a test, outside an `eval` or a `run`"
-            } else if self.value_code {
+            } else if self.modes.value_code {
                 "an application's statement"
-            } else if self.hook.is_some() {
+            } else if self.modes.hook.is_some() {
                 "a hook"
-            } else if self.generating {
+            } else if self.modes.generating {
                 "a source"
             } else {
                 "a value function"
@@ -560,16 +560,19 @@ impl<'a> Typer<'a> {
                     "ERR-7",
                 ));
             }
-            self.callable = Some(callable);
-            let unread = self.unread_call(list);
-            self.callable = None;
-            return unread;
+            return self.with_position(
+                |modes| &mut modes.callable,
+                Some(callable),
+                |typer| typer.unread_call(list),
+            );
         };
         // The call it names, read as that call is: from the same list,
         // less the name.
-        let outer = self.callable.replace(callable.clone());
-        let (kind, ty) = self.call_named(&callee, list, found, None, None);
-        self.callable = outer;
+        let (kind, ty) = self.with_position(
+            |modes| &mut modes.callable,
+            Some(callable.clone()),
+            |typer| typer.call_named(&callee, list, found, None, None),
+        );
         // The call is held to what any call in a graph is: a `const`
         // parameter is given no connection (FN-3).
         self.constants_of(&kind);

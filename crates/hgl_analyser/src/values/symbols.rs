@@ -51,7 +51,7 @@ impl<'a> Typer<'a> {
                 if config.is_some() {
                     return (ExprKind::Unread, Type::Unknown);
                 }
-                if self.graph
+                if self.modes.graph
                     && let Some(identity) = identity
                 {
                     return self.graph_logic(
@@ -137,7 +137,7 @@ impl<'a> Typer<'a> {
         }
         // A graph operand can gain its type from an instance selection.
         // Remember what the minus asks of its candidate until then (GEN-7).
-        if self.graph
+        if self.modes.graph
             && !faulty
             && let Some(identity) = identity
             && matches!(only.value.ty, Type::Unknown)
@@ -193,7 +193,7 @@ impl<'a> Typer<'a> {
         let mut links = vec![node.clone()];
         loop {
             let last = links.last().expect("never empty");
-            if unread_link(last) || self.graph && logical_operator(last).is_some() {
+            if unread_link(last) || self.modes.graph && logical_operator(last).is_some() {
                 break;
             }
             match last.children().next() {
@@ -261,7 +261,7 @@ impl<'a> Typer<'a> {
             if config.is_some() {
                 return (ExprKind::Unread, Type::Unknown);
             }
-            if self.graph {
+            if self.modes.graph {
                 let operands = logical_operands(node, operator);
                 let identity = logical_call(operator, operands.len());
                 if let Some(identity) = self.symbol_operator(identity, operator_at) {
@@ -285,7 +285,7 @@ impl<'a> Typer<'a> {
         // TST-4: "Harness comparison is intrinsic: compare presence,
         // exact present data, and shape/length; overload candidates
         // cannot change it."
-        if self.testing
+        if self.modes.testing()
             && read.is_none()
             && config.is_none()
             && matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
@@ -496,7 +496,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         let mark = self.mark();
         let reported = mark.diagnostics;
-        let probing = self.probing_logic;
+        let probing = self.modes.probing_logic;
         // EXPR-6: learn the whole tree's categories without recursively
         // retrying each inner connective's scalar flow. The real read below
         // keeps the graph phase and supplies each short-circuit path's facts.
@@ -505,7 +505,7 @@ impl<'a> Typer<'a> {
                 .descendants()
                 .any(|part| logical_operator(&part).is_some())
         });
-        self.probing_logic = true;
+        self.modes.probing_logic = true;
         let mut given: Vec<_> = operands
             .into_iter()
             .enumerate()
@@ -514,7 +514,7 @@ impl<'a> Typer<'a> {
                 Given::read(position, node, value)
             })
             .collect();
-        self.probing_logic = probing;
+        self.modes.probing_logic = probing;
         let scalar = given
             .iter()
             .all(|given| self.category(&given.value) == ValueCategory::Value);
@@ -809,7 +809,7 @@ impl<'a> Typer<'a> {
         // (GEN-7). Keep the identity when only the types of already-read
         // operands prevent selection, and leave intrinsic forms alone.
         if blocked
-            && self.graph
+            && self.modes.graph
             && !faulty
             && let Some(identity) = identity
             && [&left, &right].into_iter().all(|operand| {
@@ -1409,7 +1409,7 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, symbol.form), symbol.unjudged);
         }
         let nullable_place = match wanted.place {
-            Some(Type::Nullable(payload)) if self.designating != Some(symbol.at) => {
+            Some(Type::Nullable(payload)) if self.modes.designating != Some(symbol.at) => {
                 Some(payload.as_ref())
             }
             _ => None,

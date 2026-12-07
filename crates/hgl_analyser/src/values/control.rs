@@ -248,16 +248,15 @@ impl<'a> Typer<'a> {
         // expression, and a `yield` inside it is reported.
         let valued =
             value_use.is_used() && matches!(node.kind(), SyntaxKind::Block | SyntaxKind::IfExpr);
-        self.valued += u32::from(valued);
-        let read = match node.kind() {
-            SyntaxKind::Block => self.block(node, expected, value_use, fit),
-            SyntaxKind::IfExpr => self.conditional(node, expected, value_use, fit),
+        let read = |typer: &mut Self| match node.kind() {
+            SyntaxKind::Block => typer.block(node, expected, value_use, fit),
+            SyntaxKind::IfExpr => typer.conditional(node, expected, value_use, fit),
             _ => {
-                let value = self.expression_with_fit(node, expected, value_use, fit);
+                let value = typer.expression_with_fit(node, expected, value_use, fit);
                 let outcome = if value_use == ValueUse::Inferred
                     && value.ty == Type::Unknown
                     && let ExprKind::Call { callee, .. } = &value.kind
-                    && self.call_has_no_result(callee)
+                    && typer.call_has_no_result(callee)
                 {
                     Outcome::Nothing
                 } else {
@@ -266,8 +265,11 @@ impl<'a> Typer<'a> {
                 (value, outcome)
             }
         };
-        self.valued -= u32::from(valued);
-        read
+        if valued {
+            self.with_position(|modes| &mut modes.valued, self.modes.valued + 1, read)
+        } else {
+            read(self)
+        }
     }
 
     /// CTRL-10: "A block whose last statement is an expression has that
@@ -390,14 +392,22 @@ impl<'a> Typer<'a> {
     /// The rule that says what an `if` is where this one stands:
     /// CTRL-13 in a graph, CTRL-10 in a value function and a hook.
     fn conditional_rule(&self) -> &'static str {
-        if self.graph { "CTRL-13" } else { "CTRL-10" }
+        if self.modes.graph {
+            "CTRL-13"
+        } else {
+            "CTRL-10"
+        }
     }
 
     /// The rule that says what a loop and a `switch` are where this one
     /// stands: CTRL-15 in a graph, CTRL-12 in a value function and a
     /// hook.
     fn loop_rule(&self) -> &'static str {
-        if self.graph { "CTRL-15" } else { "CTRL-12" }
+        if self.modes.graph {
+            "CTRL-15"
+        } else {
+            "CTRL-12"
+        }
     }
 
     /// One branch of an `if`, read from what is assigned before the
@@ -462,7 +472,7 @@ impl<'a> Typer<'a> {
         let otherwise = parts.next();
         let guard = ungrouped(condition.clone());
         let mut checked_condition = None;
-        let selected = if self.lexical_default_dependencies {
+        let selected = if self.modes.lexical_default_dependencies {
             None
         } else if guard.kind() == SyntaxKind::PackKeyMembership {
             let (kind, _) = self.pack_key_membership(&guard);
@@ -555,7 +565,7 @@ impl<'a> Typer<'a> {
         // CTRL-1: "A wiring-time condition chooses which branch to
         // compose. A temporal condition in composition selects a child
         // graph at runtime."
-        let selects = if self.graph {
+        let selects = if self.modes.graph {
             self.category(&condition)
         } else {
             ValueCategory::Value
@@ -653,7 +663,7 @@ impl<'a> Typer<'a> {
         // CTRL-14: a final conditional can supply a continuation only
         // through both arms. Reuse each arm's ordinary flow result;
         // any arm still waiting for a switch must prove its coverage.
-        if self.graph {
+        if self.modes.graph {
             self.returning_tails.remove(&at);
             if !self.returned
                 && let Some(other) = &other
@@ -700,7 +710,7 @@ impl<'a> Typer<'a> {
             // connection gives a connection of `T` whatever the
             // condition is. Otherwise, where the condition or the
             // branch is not settled, neither is the type.
-            (Outcome::Value(ty), None) if self.graph => {
+            (Outcome::Value(ty), None) if self.modes.graph => {
                 Outcome::Value(no_else_type(ty, selects, self.category(&then.value)))
             }
             // "With no `else` it is as if its `else` were null: its
@@ -815,7 +825,7 @@ impl<'a> Typer<'a> {
         let condition = match condition {
             Some(condition) => Some(self.condition(&condition)),
             // CTRL-15: "the form with no condition is a source's".
-            None if self.generating => None,
+            None if self.modes.generating => None,
             None => {
                 let keyword = tokens(node)
                     .next()
@@ -827,7 +837,7 @@ impl<'a> Typer<'a> {
                     format!(
                         "a `while` with no condition is for a source that yields: in a {} it \
                          has one",
-                        if self.graph {
+                        if self.modes.graph {
                             "graph"
                         } else {
                             "value function"
@@ -841,7 +851,7 @@ impl<'a> Typer<'a> {
         // CTRL-15: "The condition of a `while` is an ordinary `bool`,
         // tested while the graph is built: a connection there rejects
         // (FN-3)".
-        if self.graph
+        if self.modes.graph
             && let Some(condition) = &condition
             && let Some(report) = while_connection(condition, self.category(condition))
         {
@@ -891,7 +901,7 @@ impl<'a> Typer<'a> {
             names.pop();
         }
         let sequence = self.loop_iterable(&sequence);
-        if !self.graph
+        if !self.modes.graph
             && matches!(names.len(), 1 | 2)
             && let Type::Named {
                 module,
@@ -907,7 +917,7 @@ impl<'a> Typer<'a> {
         // CTRL-12, GEN-7: check a category-bound loop without assuming any
         // field type. The instance reads this syntax with its nominal layout.
         let mut field_item = None;
-        let types = if !self.graph
+        let types = if !self.modes.graph
             && matches!(names.len(), 1 | 2)
             && matches!(
                 sequence.ty,
@@ -934,7 +944,7 @@ impl<'a> Typer<'a> {
         };
         // CTRL-15: what the loop binds, and whether it makes one child
         // for each member.
-        let over = if self.graph {
+        let over = if self.modes.graph {
             self.category(&sequence)
         } else {
             ValueCategory::Value
@@ -1166,7 +1176,7 @@ impl<'a> Typer<'a> {
     /// constant name. Track it only while reading that pass's body.
     fn enter_range_bindings(&mut self, sequence: &Expr, names: &[LocalId]) -> usize {
         let scope = self.unrolled_range_bindings.len();
-        if self.graph
+        if self.modes.graph
             && let ExprKind::Range { lower, upper } = &sequence.kind
             && self.is_fixed(lower, &self.unrolled_range_bindings)
             && self.is_fixed(upper, &self.unrolled_range_bindings)
@@ -1199,7 +1209,7 @@ impl<'a> Typer<'a> {
             let expected = Type::Scalar(Scalar::I64);
             let value = self.expression(node, Some(&expected));
             let value = self.fit(value, &expected, name);
-            if self.graph
+            if self.modes.graph
                 && let Some(report) = range_connection(&value, name, self.category(&value))
             {
                 self.diagnostics.emit(report);
@@ -1238,7 +1248,7 @@ impl<'a> Typer<'a> {
         let mut sequence = self.loop_iterable(&sequence_node);
         let binding_ty = self.loop_bindings(&sequence, 1).remove(0);
         let sequence_reported = self.diagnostics.len() != before_sequence;
-        let over = if self.graph {
+        let over = if self.modes.graph {
             self.category(&sequence)
         } else {
             ValueCategory::Value
@@ -1281,16 +1291,17 @@ impl<'a> Typer<'a> {
         self.returned = returned;
         let size = if sequence_reported {
             fixed.cloned()
-        } else if self.graph || fixed.is_some() {
+        } else if self.modes.graph || fixed.is_some() {
             self.comprehension_size(&sequence_node, &sequence, over, fixed)
         } else {
             None
         };
         // EXPR-17: an ordinary range result has the same list shape as
         // its entries written out. A temporal result uses the pass count.
-        let range_entry =
-            (self.graph && fixed.is_none() && matches!(sequence.kind, ExprKind::Range { .. }))
-                .then(|| self.category(&value));
+        let range_entry = (self.modes.graph
+            && fixed.is_none()
+            && matches!(sequence.kind, ExprKind::Range { .. }))
+        .then(|| self.category(&value));
         let pending_range =
             range_entry == Some(ValueCategory::Unsettled) && !sequence_reported && size.is_some();
         if pending_range && let Type::List { size: extent, .. } = &mut sequence.ty {
@@ -1299,7 +1310,7 @@ impl<'a> Typer<'a> {
             *extent = size.clone();
         }
         let ty = if pending_range
-            || self.graph && !sequence_reported && size.is_none() && open(&sequence.ty)
+            || self.modes.graph && !sequence_reported && size.is_none() && open(&sequence.ty)
         {
             // The fixed list's size and the type of the binding can
             // still depend on instance selection.
@@ -1316,7 +1327,7 @@ impl<'a> Typer<'a> {
         };
         (
             ExprKind::ListComprehension {
-                composition: self.graph,
+                composition: self.modes.graph,
                 binding,
                 sequence: Box::new(sequence),
                 entry: Box::new(value),
@@ -1352,7 +1363,7 @@ impl<'a> Typer<'a> {
                 }
                 _ => None,
             }
-        } else if (!self.graph || over != ValueCategory::Value)
+        } else if (!self.modes.graph || over != ValueCategory::Value)
             && let Some(size) = fixed_list_extent(&sequence.ty)
         {
             if crate::constant::worked_out(&size.value) {
@@ -1362,7 +1373,7 @@ impl<'a> Typer<'a> {
                 });
             }
             None
-        } else if !self.graph
+        } else if !self.modes.graph
             && let ExprKind::Sequence(entries) = &sequence.kind
             && matches!(sequence.ty, Type::List { .. })
         {
@@ -1373,7 +1384,7 @@ impl<'a> Typer<'a> {
         let Some(value) = size.filter(crate::constant::worked_out) else {
             if !open(&sequence.ty) {
                 self.diagnostics
-                    .emit(comprehension_extent_error(sequence.at, self.graph));
+                    .emit(comprehension_extent_error(sequence.at, self.modes.graph));
             }
             return expected.cloned();
         };
@@ -1476,7 +1487,7 @@ impl<'a> Typer<'a> {
         // graph selected at runtime ... a case's assignments and returns
         // follow CTRL-14."
         let outer = self.temporal;
-        if self.graph && self.category(&selector) == ValueCategory::Connection {
+        if self.modes.graph && self.category(&selector) == ValueCategory::Connection {
             self.temporal = Some(self.locals.len());
         }
         let (of, members) = self.switch_type(&selector);
@@ -1511,7 +1522,7 @@ impl<'a> Typer<'a> {
                     let read = self.read_constant(&written, Some(&of));
                     // FN-3: "Where a constant is required, a `switch`
                     // label ... a connection rejects."
-                    if self.graph && self.category(&label) == ValueCategory::Connection {
+                    if self.modes.graph && self.category(&label) == ValueCategory::Connection {
                         self.diagnostics.emit(error(
                             Category::Phase,
                             codes::CONNECTION_AS_CONSTANT,
@@ -1613,7 +1624,7 @@ impl<'a> Typer<'a> {
             .count();
         let exhaustive = default.is_some() || members.is_some_and(|count| covered == count);
         let cases_return = !ends.is_empty() && ends.iter().all(|(_, returned)| *returned);
-        if self.graph {
+        if self.modes.graph {
             if open(&selector.ty) && default.is_none() && cases_return {
                 self.returning_tails.insert(at, vec![at]);
             } else {

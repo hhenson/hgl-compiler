@@ -196,11 +196,10 @@ fn query_type_with_bindings_inner(
         };
         typer.declare(&parameter.name, parameter.at, kind, ty, true);
     }
-    typer.type_query = true;
     let Some(operand) = query.children().next() else {
         return QueryType::Unresolved;
     };
-    let mut ty = typer.expression(&operand, None).ty;
+    let mut ty = typer.in_type_query(|typer| typer.expression(&operand, None).ty);
     if !map.is_empty() {
         // A nested constructor can keep ordinary value expressions such as
         // N*2+1 in its nominal arguments. The enclosing Type describes the

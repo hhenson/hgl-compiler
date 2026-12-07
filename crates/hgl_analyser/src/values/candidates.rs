@@ -1550,10 +1550,10 @@ impl<'a> Typer<'a> {
         }
         // GEN-5: of candidates with the same parameter types, prefer
         // the one the operands can call directly (FN-4, FN-6).
-        if (self.graph || self.value_code) && selected.len() > 1 {
+        if (self.modes.graph || self.modes.value_code) && selected.len() > 1 {
             let preferred = template_role.unwrap_or_else(|| {
                 preferred_call_role(
-                    self.graph,
+                    self.modes.graph,
                     given.iter().map(|given| self.category(&given.value)),
                 )
             });
@@ -1767,8 +1767,8 @@ impl<'a> Typer<'a> {
         // GEN-5: in a test's or an application's value code "a temporal
         // candidate it selects rejects" (TST-3, UNIT-14), the code
         // proposed as `call.role`.
-        if self.value_code
-            && !self.graph
+        if self.modes.value_code
+            && !self.modes.graph
             && matches!(
                 program.modules[module].declarations[declaration]
                     .kind
@@ -2033,7 +2033,7 @@ impl<'a> Typer<'a> {
         }
         let deferred = selecting.is_some();
         let kind = if let Some(selecting) = selecting {
-            if self.graph {
+            if self.modes.graph {
                 self.constants_of(&kind);
             }
             let braced = selecting
@@ -2056,7 +2056,7 @@ impl<'a> Typer<'a> {
             }
             // GEN-5 and FN-6: a value-only operator keeps its call's
             // phase even when GEN-7 defers candidate selection.
-            let value_only = self.graph
+            let value_only = self.modes.graph
                 && self
                     .value_candidates(operator)
                     .iter()
@@ -2981,7 +2981,7 @@ impl<'a> Typer<'a> {
             place: wanted.place.cloned(),
             among: wanted.among.clone(),
             written: wanted.written,
-            graph: self.graph,
+            graph: self.modes.graph,
             scope: None,
             result: None,
             result_read: None,
@@ -3043,7 +3043,7 @@ impl<'a> Typer<'a> {
         }
         // Each combination of members, as an instance would have it.
         let before = std::mem::take(&mut self.instance);
-        let was_trying = std::mem::replace(&mut self.trying_member, true);
+        let was_trying = std::mem::replace(&mut self.modes.trying_member, true);
         let bound = self.bound.clone();
         let no_packs = PackTypes::new(&[], &[]);
         let mut failed = None;
@@ -3116,7 +3116,7 @@ impl<'a> Typer<'a> {
             }
         }
         self.instance = before;
-        self.trying_member = was_trying;
+        self.modes.trying_member = was_trying;
         if let Some((combination, pack_members, report)) = failed {
             let mut members: Vec<String> = combination
                 .iter()
@@ -3268,7 +3268,7 @@ impl<'a> Typer<'a> {
         values: Option<Vec<Expr>>,
         in_place: &impl Fn(&Type) -> Type,
     ) -> AtInstance<'a> {
-        self.graph = selecting.graph;
+        self.modes.graph = selecting.graph;
         let operator = selecting.operator;
         let program = self.program;
         let Some(Detail::Callable(public)) = program.modules[operator.module]
@@ -3525,7 +3525,7 @@ impl<'a> Typer<'a> {
     /// other rejects". It points at the option in the generic body.
     pub(super) fn option_fails(&mut self, selecting: &Selecting) -> Option<Diagnostic> {
         // In composition the candidates are the temporal ones too (GEN-5).
-        self.graph = selecting.graph;
+        self.modes.graph = selecting.graph;
         let operator = selecting.operator;
         let program = self.program;
         let own: Vec<Location> = self.instance.iter().map(|(at, _)| *at).collect();

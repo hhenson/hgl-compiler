@@ -77,9 +77,9 @@ impl<'a> Typer<'a> {
     /// node that injects one the rule does not place the selector, and
     /// it is left as it is.
     pub(super) fn scheduled_outside_hooks(&mut self, selector: Location) {
-        let what = if self.testing {
+        let what = if self.modes.testing() {
             "a test"
-        } else if self.graph {
+        } else if self.modes.graph {
             "a graph"
         } else if matches!(
             self.declaration.kind,
@@ -175,7 +175,7 @@ impl<'a> Typer<'a> {
         // (`inject.no_scheduler`), and so do `start` and `stop`
         // (`scheduled.lifecycle`)."
         if operation == EndpointOperation::Scheduled
-            && let Some(hook @ (Hook::Start | Hook::Stop)) = self.hook
+            && let Some(hook @ (Hook::Start | Hook::Stop)) = self.modes.hook
         {
             // The selector: `scheduled()`, its name to its `)`.
             let selector = list.parent().map_or(at, |call| self.at(&call));
@@ -260,7 +260,7 @@ impl<'a> Typer<'a> {
             )
         };
         // TIME-5: `start` "gives none to an endpoint operation".
-        if self.hook == Some(Hook::Start)
+        if self.modes.hook == Some(Hook::Start)
             && let Some(inputs) = &inputs
         {
             let given: Vec<String> = inputs
@@ -274,7 +274,7 @@ impl<'a> Typer<'a> {
         }
         // TIME-5: every input is passive in stop; neither operation
         // may change its subscription there.
-        if self.hook == Some(Hook::Stop)
+        if self.modes.hook == Some(Hook::Stop)
             && matches!(
                 operation,
                 EndpointOperation::Activate | EndpointOperation::Passivate
@@ -306,7 +306,7 @@ impl<'a> Typer<'a> {
         if let (Some(inputs), Some(out)) = (&inputs, self.out)
             && inputs.contains(&out)
         {
-            match self.hook {
+            match self.modes.hook {
                 Some(Hook::Start) => self.out_lifecycle(
                     at,
                     "`out` is neither read nor written in `start`".to_string(),
@@ -361,7 +361,7 @@ impl<'a> Typer<'a> {
                     // or nullable place. A delta is not a whole payload
                     // read of every child of a collection.
                     if let Some(input) = input.filter(|&input| self.is_temporal_input(input))
-                        && self.hook != Some(Hook::Start)
+                        && self.modes.hook != Some(Hook::Start)
                     {
                         self.delta_read(input, at);
                     }
@@ -396,10 +396,10 @@ impl<'a> Typer<'a> {
         argument: &SyntaxNode,
         given: Option<&CallArguments>,
     ) -> Option<(ExprKind, Type)> {
-        self.hook?;
+        self.modes.hook?;
         let argument = endpoint_argument(argument);
         self.pack_endpoint_base(&argument)?;
-        self.evaluating = false;
+        self.modes.take_eval();
         let (kind, ty) = self.packed_endpoint(
             EndpointOperation::IsActive,
             Location::new(self.file, name.span()),
@@ -456,9 +456,12 @@ impl<'a> Typer<'a> {
         let mut inputs = Vec::new();
         for argument in arguments {
             let input = if let Some((pack, base)) = self.pack_endpoint_base(argument) {
-                let before = self.naming.replace(self.at(&base));
-                let mut input = self.expression(argument, None);
-                self.naming = before;
+                let naming = Some(self.at(&base));
+                let mut input = self.with_position(
+                    |modes| &mut modes.naming,
+                    naming,
+                    |typer| typer.expression(argument, None),
+                );
                 input.ty = match &input.kind {
                     ExprKind::PackEntry { key, .. } => self.packed_input_type(pack, Some(key)),
                     // GEN-7: a heterogeneous pack's entries get their types in its instance.
@@ -492,12 +495,12 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let written = argument.text().to_string();
-            if self.hook == Some(Hook::Start)
+            if self.modes.hook == Some(Hook::Start)
                 && !matches!(&input.kind, ExprKind::EndpointOf(local) if Some(*local) == self.out)
             {
                 self.input_lifecycle(at, &written);
             }
-            if self.hook == Some(Hook::Stop)
+            if self.modes.hook == Some(Hook::Stop)
                 && matches!(
                     operation,
                     EndpointOperation::Activate | EndpointOperation::Passivate
@@ -682,7 +685,7 @@ impl<'a> Typer<'a> {
         // TIME-9: "a child of one, `parts[1]`, `quote.bid` or
         // `parts[i]`", in a hook.
         let reported = self.diagnostics.len();
-        if self.hook.is_some()
+        if self.modes.hook.is_some()
             && let Some(found) = self.read_child_endpoint(&named, defer_child, true)
         {
             if let Some(child) = found {
@@ -708,7 +711,8 @@ impl<'a> Typer<'a> {
             .then(|| self.local_of(&named))
             .flatten()
             .filter(|&local| {
-                self.hook.is_some() && (self.is_temporal_input(local) || Some(local) == self.out)
+                self.modes.hook.is_some()
+                    && (self.is_temporal_input(local) || Some(local) == self.out)
             });
         let Some(local) = local else {
             self.diagnostics.emit(
@@ -721,7 +725,7 @@ impl<'a> Typer<'a> {
                         .to_string(),
                     "TIME-9",
                 )
-                .with_note(if self.hook.is_some() {
+                .with_note(if self.modes.hook.is_some() {
                     "a state, a `const` parameter and an expression have no endpoint"
                 } else {
                     "an endpoint is given in a node's hook: a graph and a value function have \

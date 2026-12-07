@@ -633,7 +633,7 @@ impl<'a> Typer<'a> {
         let unknown = given
             .iter()
             .any(|given| !given.by_place && !given.by_function && open(given.ty()));
-        if self.graph
+        if self.modes.graph
             && replay.is_none()
             && !faulty
             && given.iter().any(|given| {
@@ -656,7 +656,7 @@ impl<'a> Typer<'a> {
                     .iter()
                     .map(|given| given.by_place || given.by_function)
                     .collect(),
-                captured: self.callable.is_some(),
+                captured: self.modes.callable.is_some(),
             };
             let mut kind = self.unselected(given, Form::Named);
             if let ExprKind::Call { callee, .. } = &mut kind {
@@ -927,7 +927,9 @@ impl<'a> Typer<'a> {
         }
         let at = Location::new(self.file, name.span());
         let nullable_place = match wanted.place {
-            Some(Type::Nullable(payload)) if !wanted.written && self.designating != Some(at) => {
+            Some(Type::Nullable(payload))
+                if !wanted.written && self.modes.designating != Some(at) =>
+            {
                 Some(payload.as_ref())
             }
             _ => None,
@@ -1348,20 +1350,24 @@ impl<'a> Typer<'a> {
                 .collect(),
         });
         self.index_instance_locals();
-        let previous = std::mem::replace(&mut self.callable, callable);
-        let selected = self.call_operator_with(
-            &name,
-            &list,
-            deferred.identity,
-            expected.as_ref(),
-            written.as_ref(),
-            OperatorRead::Replay(ReplayedCall {
-                arguments,
-                contextual: &deferred.contextual,
-                source_expected: deferred.expected.as_ref(),
-            }),
+        let selected = self.with_position(
+            |modes| &mut modes.callable,
+            callable,
+            |typer| {
+                typer.call_operator_with(
+                    &name,
+                    &list,
+                    deferred.identity,
+                    expected.as_ref(),
+                    written.as_ref(),
+                    OperatorRead::Replay(ReplayedCall {
+                        arguments,
+                        contextual: &deferred.contextual,
+                        source_expected: deferred.expected.as_ref(),
+                    }),
+                )
+            },
         );
-        self.callable = previous;
         Some(selected)
     }
 
@@ -1984,7 +1990,7 @@ impl<'a> Typer<'a> {
     /// and in composition and value code its temporal ones too. GEN-5:
     /// "Library membership and registration order grant no priority."
     pub(super) fn value_candidates(&mut self, operator: OperatorRef) -> Vec<Candidate<'a>> {
-        let all = self.graph || self.value_code;
+        let all = self.modes.graph || self.modes.value_code;
         let key = (operator.module, operator.declaration, all);
         if let Some(found) = self.candidates.get(&key) {
             return found.clone();

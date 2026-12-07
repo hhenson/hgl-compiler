@@ -9,6 +9,7 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::expressions::written_null;
 use super::fit::{open, whole};
+use super::modes::BodyKind;
 use super::{BOOL, Called, Typer};
 use crate::declared::names_parameter;
 use crate::hir::{
@@ -57,10 +58,13 @@ impl<'a> Typer<'a> {
     /// statements ... Its value code may read `run_config` then".
     pub(super) fn test(mut self, integration: bool) -> Option<Body> {
         child(&self.declaration.syntax, SyntaxKind::Block)?;
-        self.graph = false;
-        self.testing = true;
-        self.value_code = true;
-        self.integration = integration;
+        self.modes.graph = false;
+        self.modes.body = if integration {
+            BodyKind::IntegrationTest
+        } else {
+            BodyKind::Test
+        };
+        self.modes.value_code = true;
         let statements = self.read_statements(test_statements(&self.declaration.syntax));
         Some(Body {
             locals: self.locals,
@@ -83,11 +87,22 @@ impl<'a> Typer<'a> {
     /// is where a node uses a capability before its graph runs: with
     /// no parameter and no input, each is value code.
     pub(super) fn store(mut self, written: &[StoreStatement]) -> Option<Body> {
-        self.hook = Some(Hook::Start);
-        self.applying = true;
+        self.modes.body = BodyKind::ApplicationStore;
         // UNIT-14: "Those statements ... are value code", whose operators
         // select among all candidates (GEN-5).
-        self.value_code = true;
+        self.modes.value_code = true;
+        let statements = self.with_position(
+            |modes| &mut modes.hook,
+            Some(Hook::Start),
+            |typer| typer.store_statements(written),
+        );
+        Some(Body {
+            locals: self.locals,
+            statements,
+        })
+    }
+
+    fn store_statements(&mut self, written: &[StoreStatement]) -> Vec<Stmt> {
         let mut statements = Vec::new();
         for store in written {
             let Some(node) = store.syntax.children().next() else {
@@ -162,10 +177,7 @@ impl<'a> Typer<'a> {
             }
             statements.push(statement);
         }
-        Some(Body {
-            locals: self.locals,
-            statements,
-        })
+        statements
     }
 
     /// Where a `put` on the store reads the store again, in what it is
@@ -405,7 +417,7 @@ impl<'a> Typer<'a> {
     pub(super) fn eval(&mut self, node: &SyntaxNode) -> (ExprKind, Type) {
         let at = self.at(node);
         let real_time = node.kind() == SyntaxKind::RunExpr;
-        if real_time && !self.integration {
+        if real_time && !self.modes.integration() {
             // "the word": the first token of the form.
             let word = match node.first_token() {
                 Some(word) => Location::new(self.file, word.span()),
@@ -484,17 +496,24 @@ impl<'a> Typer<'a> {
         let name = called.name.clone();
         // TST-5: the call an eval takes is composition's: "Composition
         // and eval choose the temporal definition if one exists" (FN-4).
-        let composing = std::mem::replace(&mut self.graph, true);
-        self.evaluating = true;
-        let (kind, ty) = self.call_function(
-            &called.name,
-            &called.arguments,
-            (module, declaration),
-            None,
-            called.generics,
+        let composing = std::mem::replace(&mut self.modes.graph, true);
+        // Starting a new target call consumes any pending eval, as the
+        // target calls themselves do when they begin reading arguments.
+        self.modes.take_eval();
+        let (kind, ty) = self.with_position(
+            |modes| &mut modes.evaluating,
+            true,
+            |typer| {
+                typer.call_function(
+                    &called.name,
+                    &called.arguments,
+                    (module, declaration),
+                    None,
+                    called.generics,
+                )
+            },
         );
-        self.evaluating = false;
-        self.graph = composing;
+        self.modes.graph = composing;
         // The call is held to what any call in a graph is: a `const`
         // parameter is given no connection (FN-3).
         self.constants_of(&kind);
@@ -596,7 +615,7 @@ impl<'a> Typer<'a> {
     /// `run_config` ... a field the statement does not name is the
     /// injected configuration's." `None` anywhere else.
     fn injected_run_config(&self) -> Option<LocalId> {
-        if !self.integration {
+        if !self.modes.integration() {
             return None;
         }
         self.locals
@@ -697,8 +716,8 @@ impl<'a> Typer<'a> {
     /// given is read as value code is: a `const` parameter takes a
     /// value, and a temporal call there is `call.role`.
     pub(super) fn run_statement(mut self, store: Option<&Body>) -> Option<Run> {
-        self.graph = false;
-        self.value_code = true;
+        self.modes.graph = false;
+        self.modes.value_code = true;
         // RUN-6: the resolver exposes the application's injection to
         // the entry arguments. Give the same declaration its typed local.
         if let Some(configuration) = store.and_then(|body| {

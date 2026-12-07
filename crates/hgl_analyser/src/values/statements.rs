@@ -53,7 +53,7 @@ impl<'a> Typer<'a> {
     /// conditional and a loop in composition are for a later part
     /// (CTRL-1 to CTRL-8), and are not read.
     pub(super) fn graph(&mut self) -> (Option<Body>, Option<GraphReturnCheck>) {
-        self.graph = true;
+        self.modes.graph = true;
         for (local, parameter) in self.signature.parameters.iter().enumerate() {
             self.locals[local].category =
                 if parameter.constant || matches!(parameter.ty, Type::Function(_)) {
@@ -131,7 +131,7 @@ impl<'a> Typer<'a> {
             && !open(result)
             && !self.returned
             && !self.unsure
-            && (self.anonymous.is_some() || !self.graph || self.must_return)
+            && (self.anonymous.is_some() || !self.modes.graph || self.must_return)
         {
             self.diagnostics.emit(missing_return(at, name, result));
         }
@@ -225,7 +225,7 @@ impl<'a> Typer<'a> {
             // FN-9: "A graph injects `global_state` and no other, and
             // uses it where the graph is built". An `inject` of any
             // other capability has made the body a node's (FN-2).
-            SyntaxKind::InjectDecl if self.graph && !self.testing => {
+            SyntaxKind::InjectDecl if self.modes.graph && !self.modes.testing() => {
                 let mut bound = self.inject(node);
                 if bound.is_empty() {
                     self.unread(node)
@@ -236,7 +236,7 @@ impl<'a> Typer<'a> {
             // TST-17: an integration test "may inject `run_config`,
             // before its other statements". Where that has no place, and
             // any other capability in a test, the phase pass reports.
-            SyntaxKind::InjectDecl if self.testing && self.integration => {
+            SyntaxKind::InjectDecl if self.modes.integration() => {
                 let mut bound = self.inject(node);
                 match bound.iter().position(|statement| {
                     matches!(statement, Stmt::Inject { local, .. }
@@ -248,17 +248,19 @@ impl<'a> Typer<'a> {
             }
             SyntaxKind::AssignStmt => self.assignment(node),
             // An `assert` is a statement of a test's own (TST-3).
-            SyntaxKind::AssertStmt if self.testing => self.assertion(node),
+            SyntaxKind::AssertStmt if self.modes.testing() => self.assertion(node),
             // TST-3: a test "cannot itself declare state/cache, inject,
             // lifecycle hooks, when, yield, or return". The phase pass
             // reports a `return` there, and it is not read.
-            SyntaxKind::ReturnStmt if self.testing && self.anonymous.is_none() => self.unread(node),
+            SyntaxKind::ReturnStmt if self.modes.testing() && self.anonymous.is_none() => {
+                self.unread(node)
+            }
             // A `yield` is a statement of a source's own (SOURCE-1). In
             // a hook it is reported by the phase pass, and not read.
-            SyntaxKind::YieldStmt if self.generating && self.anonymous.is_none() => {
+            SyntaxKind::YieldStmt if self.modes.generating && self.anonymous.is_none() => {
                 // SOURCE-4: "A valued return and yield inside a value
                 // expression reject."
-                if self.valued > 0 {
+                if self.modes.valued > 0 {
                     self.diagnostics.emit(error(
                         Category::Phase,
                         codes::YIELD_IN_VALUE,
@@ -275,7 +277,7 @@ impl<'a> Typer<'a> {
             // source ... A valued return ... reject[s]": a source writes
             // its output with `yield` (SOURCE-1). The value is read for
             // what it reports itself.
-            SyntaxKind::ReturnStmt if self.generating && self.anonymous.is_none() => {
+            SyntaxKind::ReturnStmt if self.modes.generating && self.anonymous.is_none() => {
                 let value = node
                     .children()
                     .next()
@@ -305,7 +307,7 @@ impl<'a> Typer<'a> {
                 // the evaluation and publishes nothing itself".
                 if let (None, Some(result)) = (&value, self.result_type())
                     && !open(result)
-                    && (self.anonymous.is_some() || self.hook.is_none())
+                    && (self.anonymous.is_some() || self.modes.hook.is_none())
                 {
                     self.diagnostics.emit(error(
                         Category::Type,
@@ -328,7 +330,8 @@ impl<'a> Typer<'a> {
                 }
                 // TIME-7: "a `return` with a value stands in neither
                 // `start` nor `stop`."
-                if let (Some(value), Some(hook @ (Hook::Start | Hook::Stop))) = (&value, self.hook)
+                if let (Some(value), Some(hook @ (Hook::Start | Hook::Stop))) =
+                    (&value, self.modes.hook)
                     && self.anonymous.is_none()
                 {
                     self.out_lifecycle(
@@ -382,14 +385,14 @@ impl<'a> Typer<'a> {
         if let Some(result) = &result
             && self.anonymous.is_none()
             && self.signature.reference
-            && self.hook.is_some()
+            && self.modes.hook.is_some()
         {
             return self.designation(node, result);
         }
         // TIME-7: "A runtime return publishes to its result."
         if let Some(result) = &result
             && self.anonymous.is_none()
-            && (self.hook.is_some() || self.generating)
+            && (self.modes.hook.is_some() || self.modes.generating)
         {
             return self.published(node, result, "the function's result");
         }
@@ -407,14 +410,14 @@ impl<'a> Typer<'a> {
         let place = "the function's result";
         // A graph may already admit the provisional connection, while
         // a nullable result still decides how it reads the selected call.
-        if self.graph && matches!(result, Type::Nullable(_)) {
+        if self.modes.graph && matches!(result, Type::Nullable(_)) {
             self.record_result_read(&value, Some((result, place)));
         }
         // A projected field can be known nullable before its inferred
         // constructor arguments decide the payload. The graph instance
         // fits that result once the payload and category settle (EXPR-5).
-        if self.graph
-            && self.hook.is_none()
+        if self.modes.graph
+            && self.modes.hook.is_none()
             && matches!(&value.ty, Type::Nullable(payload) if **payload == Type::Unknown)
             && self.category(&value) == ValueCategory::Unsettled
         {
@@ -445,7 +448,7 @@ impl<'a> Typer<'a> {
             .find(|part| is_type(part.kind()))
             .and_then(|part| {
                 let ty = self.written_type_at(part.span().start)?;
-                if self.graph && self.reject_connection_list_size(&part) {
+                if self.modes.graph && self.reject_connection_list_size(&part) {
                     return Some(Type::Unknown);
                 }
                 Some(self.project_pack_pass_type(&ty, self.at(&part)))
@@ -457,12 +460,16 @@ impl<'a> Typer<'a> {
             .children()
             .find(|part| !is_type(part.kind()))
             .map(|value| {
-                let before = self.binding_child;
-                if binds_child {
-                    self.binding_child = Some(self.at(&ungrouped(value.clone())));
-                }
-                let value = self.expression(&value, annotation.as_ref());
-                self.binding_child = before;
+                let binding = if binds_child {
+                    Some(self.at(&ungrouped(value.clone())))
+                } else {
+                    self.modes.binding_child
+                };
+                let value = self.with_position(
+                    |modes| &mut modes.binding_child,
+                    binding,
+                    |typer| typer.expression(&value, annotation.as_ref()),
+                );
                 match &annotation {
                     Some(annotation) => self.fit(value, annotation, "the type written for it"),
                     None => value,
@@ -524,10 +531,10 @@ impl<'a> Typer<'a> {
         // EXPR-3: "Initialization fixes a binding's value/connection
         // category".
         self.locals[local].category = match &value {
-            Some(value) if self.graph => self.category(value),
+            Some(value) if self.modes.graph => self.category(value),
             // A `var` of a graph declared with no value: its first
             // assignment says what it is.
-            None if self.graph => ValueCategory::Unsettled,
+            None if self.modes.graph => ValueCategory::Unsettled,
             _ => ValueCategory::Value,
         };
         if kind == LocalKind::Let
@@ -575,7 +582,7 @@ impl<'a> Typer<'a> {
         // assignment, and admitted piecewise mutation ... `out` is read
         // in a `when` and in `stop`, and written only in a `when`".
         let is_out = Some(local) == self.out;
-        if is_out && let Some(hook @ (Hook::Start | Hook::Stop)) = self.hook {
+        if is_out && let Some(hook @ (Hook::Start | Hook::Stop)) = self.modes.hook {
             self.out_lifecycle(
                 self.at(&place),
                 format!(
@@ -657,7 +664,7 @@ impl<'a> Typer<'a> {
         if self.dynamic.is_some_and(|outside| local < outside) {
             self.diagnostics
                 .emit(child_loop_write(&self.locals[local], self.at(&place)));
-        } else if self.graph {
+        } else if self.modes.graph {
             let given = (self.category(&value), value.at);
             self.assigned_category(local, given, false);
         }
@@ -731,7 +738,7 @@ impl<'a> Typer<'a> {
         // TIME-7: "`out` is read in a `when` and in `stop`, and written
         // only in a `when`". In `start` reading the place reports it.
         let is_out = Some(local) == self.out;
-        if is_out && self.hook == Some(Hook::Stop) {
+        if is_out && self.modes.hook == Some(Hook::Stop) {
             self.out_lifecycle(
                 self.at(place),
                 "`out` is written only in a `when`, and this is `stop`".to_string(),
@@ -744,7 +751,7 @@ impl<'a> Typer<'a> {
         // of a `ref` result is an endpoint, and a read of it is
         // `ref.read`, which is not reported again here (ERR-9). `stop`
         // and `start` write no `out` at all (`out.lifecycle`).
-        if is_out && self.signature.reference && self.hook == Some(Hook::When) {
+        if is_out && self.signature.reference && self.modes.hook == Some(Hook::When) {
             self.diagnostics.emit(
                 error(
                     Category::Name,
@@ -757,9 +764,12 @@ impl<'a> Typer<'a> {
                 )
                 .with_note("`out = items[idx]` or `return items[idx]` designates an endpoint"),
             );
-            let before = self.naming.replace(self.at(&root));
-            let target = self.expression(place, None);
-            self.naming = before;
+            let naming = Some(self.at(&root));
+            let target = self.with_position(
+                |modes| &mut modes.naming,
+                naming,
+                |typer| typer.expression(place, None),
+            );
             // The value is still read, for what it reports itself.
             let value = self.expression(value, Some(&target.ty));
             return Stmt::AssignPlace {
@@ -859,10 +869,10 @@ impl<'a> Typer<'a> {
         // EXPR-15: in a graph this assignment rebinds the `var`.
         // The dynamic-loop check is retained until the compiler checks
         // the sequence as CTRL-15 requires (#373).
-        if self.graph && self.dynamic.is_some_and(|outside| local < outside) {
+        if self.modes.graph && self.dynamic.is_some_and(|outside| local < outside) {
             self.diagnostics
                 .emit(child_loop_write(&self.locals[local], self.at(place)));
-        } else if self.graph {
+        } else if self.modes.graph {
             // What the `var` becomes turns on the value and on every
             // index of the place: `row[index] = 3.0` with `index` a
             // connection selects the element as the graph runs.

@@ -919,7 +919,7 @@ pub(crate) fn reread_parameter_default(
         .iter()
         .map(|(at, argument)| (*at, (*argument).clone()))
         .collect();
-    typer.lexical_default_dependencies = lexical;
+    typer.modes.lexical_default_dependencies = lexical;
     typer.guarded_pack_faults = Some(&guarded_pack_faults);
     if !type_packs.is_empty() {
         // UNIT-7: the types and keys are visible, but the formal pack's
@@ -1124,7 +1124,7 @@ pub(super) fn check_default_names(
             continue;
         }
         let mut typer = Typer::bare(program, module, declaration, signature, found, diagnostics);
-        typer.lexical_default_dependencies = true;
+        typer.modes.lexical_default_dependencies = true;
         typer.default_name_visits = Some(Vec::new());
         let mark = typer.mark();
         let before = typer.diagnostics.len();

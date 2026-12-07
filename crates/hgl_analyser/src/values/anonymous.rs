@@ -73,8 +73,8 @@ impl Typer<'_> {
     /// Keep an immutable value that later direct calls can read. A graph
     /// with no such call needs no additional constant evaluation.
     pub(super) fn remember_immediate_local(&mut self, local: LocalId, value: &Expr) {
-        if !self.graph
-            || self.type_query
+        if !self.modes.graph
+            || self.modes.type_query
             || self.locals[local].category == ValueCategory::Connection
         {
             return;
@@ -206,28 +206,27 @@ impl Typer<'_> {
         }
         let mut mark = self.mark();
         let first_local = mark.locals;
-        let immediate_values =
-            direct_call
-                .filter(|_| self.graph && !self.type_query)
-                .map(|(_, arguments)| {
-                    let mut known = self
-                        .anonymous
-                        .as_ref()
-                        .and_then(|outer| outer.immediate_values.as_ref())
-                        .or_else(|| self.graph_immediate_values.get().and_then(Option::as_ref))
-                        .cloned()
-                        .unwrap_or_default();
-                    for argument in arguments {
-                        if let Some(parameter) = argument.parameter
-                            && let Some(value) =
-                                ImmediateValues::new(self.program, &self.instance, &known)
-                                    .read(&argument.value)
-                        {
-                            known.push((first_local + parameter, Rc::new(value)));
-                        }
+        let immediate_values = direct_call
+            .filter(|_| self.modes.graph && !self.modes.type_query)
+            .map(|(_, arguments)| {
+                let mut known = self
+                    .anonymous
+                    .as_ref()
+                    .and_then(|outer| outer.immediate_values.as_ref())
+                    .or_else(|| self.graph_immediate_values.get().and_then(Option::as_ref))
+                    .cloned()
+                    .unwrap_or_default();
+                for argument in arguments {
+                    if let Some(parameter) = argument.parameter
+                        && let Some(value) =
+                            ImmediateValues::new(self.program, &self.instance, &known)
+                                .read(&argument.value)
+                    {
+                        known.push((first_local + parameter, Rc::new(value)));
                     }
-                    known
-                });
+                }
+                known
+            });
         let outer = self.anonymous.replace(Anonymous {
             result: result.cloned(),
             infer_result,
@@ -260,8 +259,8 @@ impl Typer<'_> {
             self.at(function),
             "this anonymous function",
         );
-        let live_result = self.graph
-            && !self.type_query
+        let live_result = self.modes.graph
+            && !self.modes.type_query
             && self
                 .anonymous
                 .as_ref()
@@ -297,8 +296,8 @@ impl Typer<'_> {
         let nested_call = direct_call
             .filter(|_| {
                 !needs_pack_inputs
-                    && self.graph
-                    && !self.type_query
+                    && self.modes.graph
+                    && !self.modes.type_query
                     && outer
                         .as_ref()
                         .is_some_and(|scope| scope.immediate_values.is_some())

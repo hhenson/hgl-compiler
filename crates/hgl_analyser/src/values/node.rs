@@ -10,6 +10,7 @@ use super::calls::call_callee;
 use super::control::{ValueUse, value_of_branch};
 use super::endpoints::endpoint_argument;
 use super::fit::{accepts_float, is_integer_literal, open, whole};
+use super::modes::Initializer;
 use super::symbols::symbol_span;
 use super::{Fact, Typer, children};
 use crate::hir::{
@@ -35,11 +36,12 @@ impl<'a> Typer<'a> {
                 SyntaxKind::StateDecl | SyntaxKind::CacheDecl => {
                     // TIME-5: "State initializers cannot read current
                     // temporal inputs." TIME-1: nor can a cache's.
-                    self.initializing = statement.kind() == SyntaxKind::StateDecl;
-                    self.caching = statement.kind() == SyntaxKind::CacheDecl;
-                    statements.push(self.local(&statement));
-                    self.initializing = false;
-                    self.caching = false;
+                    let initializer = if statement.kind() == SyntaxKind::StateDecl {
+                        Initializer::State
+                    } else {
+                        Initializer::Cache
+                    };
+                    statements.push(self.read_initializer(&statement, Some(initializer)));
                 }
                 SyntaxKind::InjectDecl => statements.extend(self.inject(&statement)),
                 SyntaxKind::LifecycleBlock | SyntaxKind::WhenStmt => {
@@ -107,9 +109,9 @@ impl<'a> Typer<'a> {
             self.begin_construct(&statement);
             match statement.kind() {
                 SyntaxKind::StateDecl | SyntaxKind::CacheDecl => {
-                    self.initializing = statement.kind() == SyntaxKind::StateDecl;
-                    statements.push(self.local(&statement));
-                    self.initializing = false;
+                    let initializer =
+                        (statement.kind() == SyntaxKind::StateDecl).then_some(Initializer::State);
+                    statements.push(self.read_initializer(&statement, initializer));
                 }
                 SyntaxKind::InjectDecl => statements.extend(self.inject(&statement)),
                 SyntaxKind::LifecycleBlock => statements.push(self.hook(&statement)),
@@ -120,9 +122,9 @@ impl<'a> Typer<'a> {
                     // Each pass of the source begins here: nothing has
                     // returned.
                     self.returned = false;
-                    self.generating = true;
+                    self.modes.generating = true;
                     self.append_statement(&statement, &mut statements);
-                    self.generating = false;
+                    self.modes.generating = false;
                 }
             }
         }
@@ -234,7 +236,9 @@ impl<'a> Typer<'a> {
                     // Where `run_config` has a place: what the phase pass
                     // reports elsewhere is not judged again (ERR-9).
                     Some(braces) if name.text() == RUN_CONFIG => {
-                        if self.applying || (self.integration && leads_its_test(node)) {
+                        if self.modes.applying()
+                            || (self.modes.integration() && leads_its_test(node))
+                        {
                             self.run_configuration(&braces)
                         } else {
                             Vec::new()
@@ -246,7 +250,9 @@ impl<'a> Typer<'a> {
                         // (`application.statement`).
                         // And so has any capability but `run_config` in a test
                         // (`test.statement_phase`).
-                        if !self.testing && (!self.applying || name.text() == "global_state") {
+                        if !self.modes.testing()
+                            && (!self.modes.applying() || name.text() == "global_state")
+                        {
                             self.inject_configuration(&braces, name.text());
                         }
                         Vec::new()
@@ -418,10 +424,21 @@ impl<'a> Typer<'a> {
         entries
     }
 
+    fn read_initializer(
+        &mut self,
+        statement: &SyntaxNode,
+        initializer: Option<Initializer>,
+    ) -> Stmt {
+        self.with_position(
+            |modes| &mut modes.initializer,
+            initializer,
+            |typer| typer.local(statement),
+        )
+    }
+
     /// `start { ... }`, `when condition { ... }`, `stop { ... }`: a hook
     /// of a node, read as value code (FN-3).
     fn hook(&mut self, node: &SyntaxNode) -> Stmt {
-        let at = self.at(node);
         let hook = match tokens(node).next().map(|token| token.kind()) {
             Some(SyntaxKind::KwStart) => Hook::Start,
             Some(SyntaxKind::KwStop) => Hook::Stop,
@@ -429,7 +446,15 @@ impl<'a> Typer<'a> {
         };
         // Each hook is run from its beginning: nothing has returned.
         self.returned = false;
-        let before = self.hook.replace(hook);
+        self.with_position(
+            |modes| &mut modes.hook,
+            Some(hook),
+            |typer| typer.read_hook(node, hook),
+        )
+    }
+
+    fn read_hook(&mut self, node: &SyntaxNode, hook: Hook) -> Stmt {
+        let at = self.at(node);
         let block = child(node, SyntaxKind::Block);
         // CTRL-9: what stands before the body's `{` is the condition of
         // a `when`, which may have none.
@@ -492,7 +517,6 @@ impl<'a> Typer<'a> {
             None => Vec::new(),
         };
         self.present.truncate(frame);
-        self.hook = before;
         // TIME-3: "The empty selection `modified([])` makes every
         // temporal input passive for its handler: it subscribes to none,
         // and selects a wake from the node's scheduler or alarm", where
@@ -772,7 +796,7 @@ impl<'a> Typer<'a> {
     ) {
         let is_packed = packed.is_some();
         let (key, name) = packed.unwrap_or_else(|| (None, self.locals[local].name.clone()));
-        if self.initializing {
+        if self.modes.initializer == Some(Initializer::State) {
             self.diagnostics.emit(error(
                 Category::Phase,
                 codes::STATE_INPUT_READ,
@@ -787,7 +811,7 @@ impl<'a> Typer<'a> {
         }
         // A cache is "initialized on every start" (TIME-6), which is
         // "before any [input] has a value" (TIME-5).
-        if self.caching {
+        if self.modes.initializer == Some(Initializer::Cache) {
             self.diagnostics.emit(
                 error(
                     Category::Phase,
@@ -803,7 +827,7 @@ impl<'a> Typer<'a> {
             );
             return;
         }
-        let (unproved, rule) = match self.hook {
+        let (unproved, rule) = match self.modes.hook {
             Some(Hook::Start) => {
                 self.input_lifecycle(at, &name);
                 return;
@@ -1121,15 +1145,17 @@ impl<'a> Typer<'a> {
             return endpoint;
         }
         if self.diagnostics.len() == reported {
-            let previous = self.designating;
             let source = ungrouped(node.clone());
-            self.designating = call_callee(&source)
+            let designating = call_callee(&source)
                 .and_then(|callee| name_token(&callee))
                 .map(|name| name.span())
                 .or_else(|| symbol_span(&source))
                 .map(|span| Location::new(self.file, span));
-            let value = self.expression(node, Some(result));
-            self.designating = previous;
+            let value = self.with_position(
+                |modes| &mut modes.designating,
+                designating,
+                |typer| typer.expression(node, Some(result)),
+            );
             if self.diagnostics.len() == reported {
                 self.diagnostics.emit(
                     error(
@@ -1231,7 +1257,7 @@ impl<'a> Typer<'a> {
         entry: Option<(&Type, &SyntaxNode)>,
     ) {
         let ty = entry.map_or(&self.locals[local].ty, |(ty, _)| ty);
-        let hook = matches!(self.hook, Some(Hook::When | Hook::Stop));
+        let hook = matches!(self.modes.hook, Some(Hook::When | Hook::Stop));
         // A `ref` one is reported as a `ref` parameter (`ref_read`).
         if !matches!(ty.omission_removed(), Type::Signal)
             || !self.is_temporal_input(local)

@@ -817,16 +817,16 @@ impl<'a> Typer<'a> {
         template: &FunctionType,
         read: impl FnOnce(&mut Self, Role) -> T,
     ) -> T {
-        let graph = std::mem::replace(&mut self.graph, !template.value);
-        let value_code = std::mem::replace(&mut self.value_code, false);
+        let graph = std::mem::replace(&mut self.modes.graph, !template.value);
+        let value_code = std::mem::replace(&mut self.modes.value_code, false);
         let role = if template.value {
             Role::Value
         } else {
             Role::Temporal
         };
         let result = read(self, role);
-        self.graph = graph;
-        self.value_code = value_code;
+        self.modes.graph = graph;
+        self.modes.value_code = value_code;
         result
     }
 
@@ -1203,7 +1203,7 @@ impl<'a> Typer<'a> {
         // graph's phase. A node's and a value function's callbacks
         // the phase pass has already judged.
         if template.value
-            && (self.graph || self.declaration_phase() == Some(Phase::Graph))
+            && (self.modes.graph || self.declaration_phase() == Some(Phase::Graph))
             && self.declaration_phase() != Some(Phase::Node)
             && !matches!(
                 self.declaration.kind,
@@ -1286,26 +1286,28 @@ impl<'a> Typer<'a> {
             result_admits_none: false,
             reference: false,
         };
-        let graph = std::mem::replace(&mut self.graph, !template.value);
-        let value_code = std::mem::replace(&mut self.value_code, false);
+        let graph = std::mem::replace(&mut self.modes.graph, !template.value);
+        let value_code = std::mem::replace(&mut self.modes.value_code, false);
         // A value callback written in a hook reads captures under that
         // hook's admission. A temporal callback composes its own graph.
-        let outer_hook = self.hook;
-        if !template.value {
-            self.hook = None;
-        }
+        let hook = self.modes.hook.filter(|_| template.value);
         // FN-4: during a role probe the template supplies the types
         // and lets the body compose. Its own parameters do not make a
         // call temporal merely because this template is temporal.
-        let definition = self.anonymous_definition(
-            node,
-            parameters,
-            (result.as_ref(), infer_result),
-            !template.value && !probing_role,
+        let definition = self.with_position(
+            |modes| &mut modes.hook,
+            hook,
+            |typer| {
+                typer.anonymous_definition(
+                    node,
+                    parameters,
+                    (result.as_ref(), infer_result),
+                    !template.value && !probing_role,
+                )
+            },
         );
-        self.hook = outer_hook;
-        self.value_code = value_code;
-        self.graph = graph;
+        self.modes.value_code = value_code;
+        self.modes.graph = graph;
         let super::anonymous::AnonymousDefinition {
             mut body,
             captures,
@@ -1368,7 +1370,7 @@ impl<'a> Typer<'a> {
         template: &FunctionType,
     ) -> (ExprKind, Type) {
         let at = Location::new(self.file, name.span());
-        if !self.graph && !template.value {
+        if !self.modes.graph && !template.value {
             self.diagnostics.emit(error(
                 Category::FunctionKind,
                 codes::CALL_ROLE,

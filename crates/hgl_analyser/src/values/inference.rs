@@ -1300,8 +1300,8 @@ impl<'a> Typer<'a> {
             // or a wider one for a parameter an argument decided.
             let listed = slots[index].listed;
             let mut learn = |this: &Self, value: &Expr, found: &mut Vec<Option<Argument>>| {
-                let unsettled = this.graph
-                    && this.hook.is_none()
+                let unsettled = this.modes.graph
+                    && this.modes.hook.is_none()
                     && !whole(&value.ty)
                     && this.category(value) == ValueCategory::Unsettled;
                 let actual = this.inferred_from(listed, value, takes);
@@ -1499,7 +1499,7 @@ impl<'a> Typer<'a> {
         // endpoint mismatch when the value has no fault of its own.
         if let Some((result, place)) = result_fallback
             && (!matches!(place, Type::Nullable(_))
-                || self.designating == Some(Location::new(self.file, name.span())))
+                || self.modes.designating == Some(Location::new(self.file, name.span())))
         {
             infer(
                 result,

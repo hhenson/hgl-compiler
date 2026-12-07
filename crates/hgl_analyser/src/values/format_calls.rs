@@ -92,8 +92,8 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 {
                     // Eval targets and nested value operands may have different
                     // phases from their enclosing declaration (FMT-9, TST-3).
-                    typer.graph = graph;
-                    typer.value_code = value_code;
+                    typer.modes.graph = graph;
+                    typer.modes.value_code = value_code;
                     typer.format_arguments(&mut value.kind);
                 }
                 let callee = match &mut value.kind {
@@ -253,9 +253,11 @@ impl Typer<'_> {
                         .unplanned_module_patterns
                         .borrow_mut()
                         .entry(pattern.value.at)
-                        .or_insert((self.graph, self.value_code));
+                        .or_insert((self.modes.graph, self.modes.value_code));
                 }
-                if (self.graph || self.value_code) && !self.is_fixed(&pattern.value, &[]) {
+                if (self.modes.graph || self.modes.value_code)
+                    && !self.is_fixed(&pattern.value, &[])
+                {
                     self.diagnostics.emit(error(
                         Category::Type,
                         codes::ARGUMENT_CONSTANT,
@@ -282,7 +284,10 @@ impl Typer<'_> {
             };
             // TST-3 temporarily reads an eval's target as composition,
             // but its trace cells and const operands remain value code.
-            if place.name == "engine_time" && clock.is_none() && (!self.graph || self.value_code) {
+            if place.name == "engine_time"
+                && clock.is_none()
+                && (!self.modes.graph || self.modes.value_code)
+            {
                 missing = true;
                 self.format_fault(
                     &pattern.value,
