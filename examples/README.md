@@ -35,6 +35,11 @@ check that the code shown is the code in its sources
 
 ## Generics and operators
 
+- [Generic statistics](generic-stats/): one running summary for `i64`,
+  `f64` and a user struct `Money`. Operator candidates, named operator
+  requirements, a generic struct and node, a `const` generic list size
+  with `requires`, and a compile-time rejection.
+
 ## Control flow and state
 
 - [Order lifecycle](order-lifecycle/): an order's status from its events,
