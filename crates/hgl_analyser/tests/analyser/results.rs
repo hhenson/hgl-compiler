@@ -1146,6 +1146,66 @@ fn a_graph_instance_checks_the_phase_of_a_deferred_capture() {
     assert!(checked.report.contains("`helper` is ordinary work here"));
 }
 
+/// ERR-7 and GEN-2: a rejected inner capture leaves the outer callable in
+/// scope when the speculative read for callback inference is taken back.
+#[test]
+fn nested_capture_recovery_preserves_rollback() {
+    let checked = module(concat!(
+        "operator visit<T, R>(f: fn(T) -> R, value: T) -> R\n",
+        "impl fn visit<T, R>(f: fn(T) -> R, value: T) -> R => f(value)\n",
+        "fn composed(value: i64) -> i64 {\n",
+        "    let seen = capture(visit, fn(x) => x, {\n",
+        "        let rejected = capture(value, value)\n",
+        "        value\n",
+        "    })\n",
+        "    seen.value\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:32 phase/capture.phase ERR-7"],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-7 and GEN-7: an unresolved inner capture leaves the outer
+/// operator's callable in scope so its deferred call can replay.
+#[test]
+fn nested_capture_recovery_preserves_deferred_operator() {
+    let checked = module(concat!(
+        "operator route(side: i64, input: i64) -> i64\n",
+        "impl fn route(side: i64, input: i64) -> i64 { when { return side } }\n",
+        "fn composed(input: i64) -> i64 {\n",
+        "    let seen = capture(route, capture(missing, input), input)\n",
+        "    seen.value\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:39 name/name.unknown UNIT-10"],
+        "{}",
+        checked.report
+    );
+    let Some(Stmt::Declare {
+        value: Some(seen), ..
+    }) = body(&checked, "composed").statements.first()
+    else {
+        panic!("`composed` begins with a `let`");
+    };
+    let ExprKind::Capture(op) = &seen.kind else {
+        panic!("the `let` holds a capture");
+    };
+    let ExprKind::Call {
+        callee: Callee::DeferredOperator(deferred),
+        ..
+    } = &op.kind
+    else {
+        panic!("the capture holds a deferred operator, got {:?}", op.kind);
+    };
+    assert!(deferred.captured, "replay must omit the callable argument");
+}
+
 /// ERR-7 and GEN-1: the instantiated result determines the capture's fields.
 #[test]
 fn a_capture_reads_the_bound_result_of_a_generic_call() {

@@ -560,8 +560,6 @@ impl<'a> Typer<'a> {
                     "ERR-7",
                 ));
             }
-            // Recovery clears the pending callable after diagnosing this call.
-            self.modes.callable.take();
             return self.with_position(
                 |modes| &mut modes.callable,
                 Some(callable),
