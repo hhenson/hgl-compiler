@@ -742,6 +742,34 @@ fn mapping_children_still_reject_store_and_fallible_composition() {
             "m.hgl",
             concat!(
                 "module m\n",
+                "fn child_sink(item: i64) { inject global_state\n put(global_state, \"visit\", 1) }\n",
+                "fn apply_sink(step: fn(i64), item: i64) { step(item) }\n",
+                "fn child_map(item: i64) -> i64 { inject global_state\n put(global_state, \"visit\", 1)\n return item }\n",
+                "fn mapped(items: list<i64>) -> list<i64> => map(child_map, items)\n",
+                "fn mapped_dict(items: dict<str, i64>) -> dict<str, i64> => map(child_map, items)\n",
+                "fn apply_graph(step: fn(i64) -> i64, x: i64) -> i64 => step(x)\n",
+                "fn mapped_anonymous(items: list<i64>) -> list<i64> => map(fn(x: i64) -> i64 { return apply_graph(child_map, x) }, items)\n",
+                "fn indirect(items: list<i64>, pulse: i64) -> i64 {\n",
+                "    for item in items { apply_sink(child_sink, item) }\n",
+                "    return pulse\n",
+                "}\n",
+                "fn local_injection(items: list<i64>, pulse: i64) -> i64 {\n",
+                "    for item in items { inject global_state }\n",
+                "    return pulse\n",
+                "}\n",
+                "fn fallible_sink(item: i64) { let n = 1 // 0 }\n",
+                "fn indirect_failure(items: list<i64>, pulse: i64) -> i64 {\n",
+                "    for item in items { apply_sink(fallible_sink, item) }\n",
+                "    return pulse\n",
+                "}\n",
+                "fn anonymous_sink(items: list<i64>, pulse: i64) -> i64 {\n",
+                "    for item in items { apply_sink(fn(x: i64) { inject global_state\n put(global_state, \"visit\", 1) }, item) }\n",
+                "    return pulse\n",
+                "}\n",
+                "test empty_indirect { assert eval indirect(items: [[]], pulse: [1]) == [1] }\n",
+                "test empty_map { assert eval mapped(items: [[]]) == [[]] }\n",
+                "test empty_map_dict { assert eval mapped_dict(items: [{:}]) == [{:}] }\n",
+                "test empty_map_anonymous { assert eval mapped_anonymous(items: [[]]) == [[]] }\n",
                 "fn stored(items: list<i64>, pulse: i64) -> i64 {\n",
                 "    inject global_state\n",
                 "    for item in items { put(global_state, \"visit\", 1) }\n",
@@ -759,7 +787,17 @@ fn mapping_children_still_reject_store_and_fallible_composition() {
         emitted
             .reported
             .iter()
-            .any(|message| message.contains("the store in a branch or a loop's body")),
+            .filter(|message| message.contains("the store in a loop's body"))
+            .count()
+            == 4,
+        "{:?}",
+        emitted.reported
+    );
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|message| message.contains("the store in a mapping callback")),
         "{:?}",
         emitted.reported
     );
@@ -769,6 +807,21 @@ fn mapping_children_still_reject_store_and_fallible_composition() {
             .iter()
             .any(|message| message
                 .contains("an ordinary value that may fail computed in a loop's body")),
+        "{:?}",
+        emitted.reported
+    );
+    assert!(emitted.blocked("empty_indirect").is_some());
+    assert!(emitted.blocked("empty_map").is_some());
+    assert!(emitted.blocked("empty_map_dict").is_some());
+    assert!(emitted.blocked("empty_map_anonymous").is_some());
+    assert_eq!(
+        emitted
+            .reported
+            .iter()
+            .filter(|message| message
+                .contains("an ordinary value that may fail computed in a loop's body"))
+            .count(),
+        2,
         "{:?}",
         emitted.reported
     );

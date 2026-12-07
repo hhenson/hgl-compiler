@@ -56,7 +56,8 @@
 //! declared before it.
 
 use hgl_analyser::hir::{
-    Case, Expr, ExprKind, IfInference, Local, Node, Stmt, ValueCategory, walk_statement_nodes,
+    Body, Callee, Case, Expr, ExprKind, IfInference, Local, Node, Stmt, ValueCategory,
+    walk_statement_nodes,
 };
 use hgl_analyser::{Detail, LocalKind, Phase, Program, Type};
 use hgl_diagnostics::Location;
@@ -65,6 +66,7 @@ use hgl_lower::graphs::{
     alternative_statements, always_returns, assigned_outside, continued, key_read_as_value,
     may_return, named_in, nested_return, taken,
 };
+use hgl_lower::instances::Instances;
 use hgl_lower::types::fixed_list_size;
 
 use super::Emitter;
@@ -687,7 +689,14 @@ impl Emitter<'_> {
         let bound = self.control.bound.clone();
         let inputs = taken(locals, &bound, &[], read.clone(), &declared);
         let configured = self.configured(scope, &read, &declared, &bound);
-        if self.reads_a_capability(scope, &configured, at) || self.computes_while_built(body, &[]) {
+        if self.reads_a_capability(scope, &configured, at) {
+            return;
+        }
+        if composes_store(program, self.instances, locals, body, &[], &mut Vec::new()) {
+            self.unsupported(at, "the store in a loop's body, a child graph that hgraph builds on a wiring of its own, which neither sees nor sets the root's store");
+            return;
+        }
+        if self.computes_while_built(body, &[]) {
             return;
         }
         let Some(element) = self.temporal_schema(element, at) else {
@@ -946,8 +955,13 @@ impl Emitter<'_> {
     /// ([`computed_while_built`]).
     fn computes_while_built(&mut self, statements: &[Stmt], tails: &[&Expr]) -> bool {
         let mut composed = Vec::new();
-        let Some(computed) = computed_while_built(self.program, statements, tails, &mut composed)
-        else {
+        let Some(computed) = computed_while_built(
+            self.program,
+            self.instances,
+            statements,
+            tails,
+            &mut composed,
+        ) else {
             return false;
         };
         self.unsupported(
@@ -986,10 +1000,10 @@ impl Emitter<'_> {
         if name == "GlobalState" {
             self.unsupported(
                 at,
-                "the store in a branch or a loop's body, a child graph that hgraph builds on a wiring of its own, which neither sees nor sets the root's store",
+                "the store in a loop's body, a child graph that hgraph builds on a wiring of its own, which neither sees nor sets the root's store",
             );
         } else {
-            self.unsupported(at, &format!("a `{name}` read in a branch or a loop's body"));
+            self.unsupported(at, &format!("a `{name}` read in a loop's body"));
         }
         true
     }
@@ -1383,12 +1397,25 @@ impl Emitter<'_> {
                 tail.walk_nodes(&mut visit);
             }
             let uses_store = stores.iter().any(|store| read.contains(store))
-                || composes_store(program, locals, &branch.statements, &tails, &mut Vec::new());
+                || composes_store(
+                    program,
+                    self.instances,
+                    locals,
+                    &branch.statements,
+                    &tails,
+                    &mut Vec::new(),
+                );
             let mut composed = Vec::new();
             deferred.push(
                 uses_store
-                    || computed_while_built(program, &branch.statements, &tails, &mut composed)
-                        .is_some(),
+                    || computed_while_built(
+                        program,
+                        self.instances,
+                        &branch.statements,
+                        &tails,
+                        &mut composed,
+                    )
+                    .is_some(),
             );
         }
         // What each is in the C++ written: the key's schema and type, each
@@ -1705,39 +1732,72 @@ impl Emitter<'_> {
     }
 }
 
-/// FN-9, CRUN-7: store operations in a graph called by the child also
-/// happen as that child is composed. Follow graph calls, but not node
-/// bodies, whose store operations run in their hooks. The visited set
-/// stops recursive graph calls from being inspected repeatedly.
-fn composes_store(
+/// A named graph specialization visited while following composition.
+type GraphIdentity = (usize, usize, Option<String>);
+/// A graph body together with its optional named specialization.
+type ComposedGraph<'a> = (Option<GraphIdentity>, &'a Body);
+
+/// A lowered graph body and its specialization identity, if it is named.
+/// Anonymous graph bodies have no identity and cannot recursively name themselves.
+fn composed_graph<'a>(
+    program: &'a Program,
+    instances: &'a Instances,
+    value: &'a Expr,
+) -> Option<ComposedGraph<'a>> {
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &value.kind
+    else {
+        return None;
+    };
+    if let Callee::Anonymous(function) = callee {
+        return (!function.template.value).then_some((None, &function.body));
+    }
+    let (module, declaration) = callee.declaration()?;
+    let unit = &program.modules[module];
+    if unit.phases.get(declaration).copied().flatten() != Some(Phase::Graph) {
+        return None;
+    }
+    let instance = if instances.instanced_call(program, callee) {
+        Some(instances.find_call(program, callee, arguments)?)
+    } else {
+        None
+    };
+    let identity = (
+        module,
+        declaration,
+        instance.map(|item| item.suffix.clone()),
+    );
+    let body = match instance {
+        Some(instance) => &instance.body,
+        None => unit.bodies.get(declaration)?.as_ref()?,
+    };
+    Some((Some(identity), body))
+}
+
+/// FN-9, CRUN-7: follow graph composition through lowered specializations
+/// and anonymous bodies. Node bodies run later in their hooks.
+pub(super) fn composes_store(
     program: &Program,
+    instances: &Instances,
     locals: &[Local],
     statements: &[Stmt],
     tails: &[&Expr],
-    visited: &mut Vec<(usize, usize)>,
+    visited: &mut Vec<GraphIdentity>,
 ) -> bool {
     let store = program.capability_type("global_state");
     let mut found = false;
-    let mut graphs = Vec::new();
+    let mut calls = Vec::new();
     let mut visit = |node: Node| match node {
         Node::Statement(Stmt::Inject { local, .. }) => {
             found |= store.as_ref() == Some(&locals[*local].ty);
         }
-        Node::Expression(Expr {
-            kind: ExprKind::Call { callee, .. },
-            ..
-        }) => {
-            if let Some((module, declaration)) = callee.declaration()
-                && program.modules[module]
-                    .phases
-                    .get(declaration)
-                    .copied()
-                    .flatten()
-                    == Some(Phase::Graph)
-            {
-                graphs.push((module, declaration));
-            }
-        }
+        Node::Expression(
+            value @ Expr {
+                kind: ExprKind::Call { .. },
+                ..
+            },
+        ) => calls.push(value.clone()),
         _ => {}
     };
     walk_statement_nodes(statements, &mut visit);
@@ -1747,40 +1807,42 @@ fn composes_store(
     if found {
         return true;
     }
-    for (module, declaration) in graphs {
-        if visited.contains(&(module, declaration)) {
+    for call in &calls {
+        let Some((identity, body)) = composed_graph(program, instances, call) else {
             continue;
+        };
+        if let Some(identity) = identity {
+            if visited.contains(&identity) {
+                continue;
+            }
+            visited.push(identity);
         }
-        visited.push((module, declaration));
-        if let Some(Some(body)) = program.modules[module].bodies.get(declaration)
-            && composes_store(program, &body.locals, &body.statements, &[], visited)
-        {
+        if composes_store(
+            program,
+            instances,
+            &body.locals,
+            &body.statements,
+            &[],
+            visited,
+        ) {
             return true;
         }
     }
     false
 }
 
-/// Where composing `statements` and `tails` computes an ordinary value
-/// that may fail, or `None` (`Emitter::computes_while_built`). A value
-/// that cannot fail is the same computed either way; what can is a call
-/// that is no temporal function's, an element read and a constant
-/// (`calls::may_fail`), and the default of a parameter a call leaves out
-/// ([`default_may_fail`]). A graph they call is composed with them, so what
-/// its own body computes is computed then too, at any depth: where that
-/// may fail, the place is the call. A node's body runs only as the node is
-/// evaluated, and is not looked into. `composed` holds the graphs already
-/// looked into, each `(module, declaration)`, so that each is looked into
-/// once.
+/// FN-9, ERR-5: ordinary fallible composition in a graph called at any
+/// depth must happen when the selected child is built. Follow each lowered
+/// specialization once; a node's hook runs later and is not traversed.
 fn computed_while_built(
     program: &Program,
+    instances: &Instances,
     statements: &[Stmt],
     tails: &[&Expr],
-    composed: &mut Vec<(usize, usize)>,
+    composed: &mut Vec<GraphIdentity>,
 ) -> Option<Location> {
-    let mut found: Option<Location> = None;
-    // Each graph called, with the place of its call.
-    let mut graphs: Vec<(Location, usize, usize)> = Vec::new();
+    let mut found = None;
+    let mut graphs = Vec::new();
     let mut visit = |node: Node| {
         let Node::Expression(value) = node else {
             return;
@@ -1788,23 +1850,12 @@ fn computed_while_built(
         if found.is_some() {
             return;
         }
-        // UNIT-7: a parameter the call leaves out is given its default as
-        // the call is composed, whatever the call is: a temporal function's,
-        // or a lifted one's (FN-6).
         if default_may_fail(program, value) {
             found = Some(value.at);
             return;
         }
-        if let ExprKind::Call { callee, .. } = &value.kind
-            && let Some((module, declaration)) = callee.declaration()
-            && program.modules[module]
-                .phases
-                .get(declaration)
-                .copied()
-                .flatten()
-                == Some(Phase::Graph)
-        {
-            graphs.push((value.at, module, declaration));
+        if composed_graph(program, instances, value).is_some() {
+            graphs.push(value.clone());
             return;
         }
         if value.is_connection() {
@@ -1833,16 +1884,18 @@ fn computed_while_built(
     if found.is_some() {
         return found;
     }
-    for (at, module, declaration) in graphs {
-        if composed.contains(&(module, declaration)) {
-            continue;
-        }
-        composed.push((module, declaration));
-        let Some(Some(body)) = program.modules[module].bodies.get(declaration) else {
+    for call in &graphs {
+        let Some((identity, body)) = composed_graph(program, instances, call) else {
             continue;
         };
-        if computed_while_built(program, &body.statements, &[], composed).is_some() {
-            return Some(at);
+        if let Some(identity) = identity {
+            if composed.contains(&identity) {
+                continue;
+            }
+            composed.push(identity);
+        }
+        if computed_while_built(program, instances, &body.statements, &[], composed).is_some() {
+            return Some(call.at);
         }
     }
     None

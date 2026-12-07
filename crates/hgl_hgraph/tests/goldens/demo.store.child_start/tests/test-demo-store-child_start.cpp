@@ -9,7 +9,10 @@
 #undef different_arms_use_the_same_run_store
 #undef selected_child_can_write_without_a_result
 #undef selected_graph_call_composes_on_the_live_store
+#undef selected_lowered_graphs_compose_on_the_live_store
 #undef selected_switch_branch_orders_its_start
+#undef selected_test_scoped_graph
+#undef specialized_failure_waits_for_selection
 #undef store
 #undef store_aliases_keep_the_capability_type
 #undef store_read_selects_wiring_on_each_activation
@@ -26,6 +29,9 @@ void different_arms_use_the_same_run_store();
 void aliases_share_the_run_store_within_one_child();
 void store_read_selects_wiring_on_each_activation();
 void selected_graph_call_composes_on_the_live_store();
+void selected_lowered_graphs_compose_on_the_live_store();
+void specialized_failure_waits_for_selection();
+void selected_test_scoped_graph();
 }  // namespace hgl::demo::store::child_start::m_::t_
 
 namespace
@@ -40,6 +46,9 @@ const ::hglrt::testing::Registration test_5{"demo.store.child_start::different_a
 const ::hglrt::testing::Registration test_6{"demo.store.child_start::aliases_share_the_run_store_within_one_child", &::hgl::demo::store::child_start::m_::t_::aliases_share_the_run_store_within_one_child};
 const ::hglrt::testing::Registration test_7{"demo.store.child_start::store_read_selects_wiring_on_each_activation", &::hgl::demo::store::child_start::m_::t_::store_read_selects_wiring_on_each_activation};
 const ::hglrt::testing::Registration test_8{"demo.store.child_start::selected_graph_call_composes_on_the_live_store", &::hgl::demo::store::child_start::m_::t_::selected_graph_call_composes_on_the_live_store};
+const ::hglrt::testing::Registration test_9{"demo.store.child_start::selected_lowered_graphs_compose_on_the_live_store", &::hgl::demo::store::child_start::m_::t_::selected_lowered_graphs_compose_on_the_live_store};
+const ::hglrt::testing::Registration test_10{"demo.store.child_start::specialized_failure_waits_for_selection", &::hgl::demo::store::child_start::m_::t_::specialized_failure_waits_for_selection};
+const ::hglrt::testing::Registration test_11{"demo.store.child_start::selected_test_scoped_graph", &::hgl::demo::store::child_start::m_::t_::selected_test_scoped_graph};
 }  // namespace
 
 int main(int argc, char **argv)

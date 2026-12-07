@@ -4,9 +4,11 @@
 
 // Names this file writes, which no macro of a header above takes.
 #undef GlobalState
+#undef ZeroPolicy
 #undef add_configured
 #undef aliases_share_the_run_store_within_one_child
 #undef an_unselected_child_does_not_read_the_store
+#undef apply_graph
 #undef child_start
 #undef choice
 #undef core
@@ -14,32 +16,45 @@
 #undef different_arms_use_the_same_run_store
 #undef enabled
 #undef extra
+#undef fail
+#undef failing_graph
 #undef first
 #undef global_state
+#undef ignored
 #undef increment_when_composed
 #undef kept
 #undef logger
 #undef missing
+#undef n
 #undef name
+#undef packed_graph
 #undef pulse
 #undef read_at_start
 #undef read_now
 #undef record
 #undef replay
 #undef second
+#undef seeded
+#undef seeded_callbacks
 #undef seen
+#undef selected
+#undef selected_callbacks
 #undef selected_child_can_write_without_a_result
 #undef selected_failure
+#undef selected_fallible_callback
 #undef selected_graph_call
 #undef selected_graph_call_composes_on_the_live_store
 #undef selected_if
 #undef selected_kept_alias
 #undef selected_logger_alias
+#undef selected_lowered_graphs_compose_on_the_live_store
 #undef selected_read_and_write_aliases
 #undef selected_sink
 #undef selected_switch
 #undef selected_switch_aliases
 #undef selected_switch_branch_orders_its_start
+#undef selected_test_scoped_graph
+#undef specialized_failure_waits_for_selection
 #undef step
 #undef store
 #undef store_aliases_keep_the_capability_type
@@ -47,7 +62,9 @@
 #undef updated
 #undef value
 #undef visits
+#undef which
 #undef wiring_from_store
+#undef wrap_generic
 #undef writes_before_dependent_start_on_each_selection
 
 namespace hgl::demo::store::child_start::m_
@@ -798,6 +815,414 @@ namespace w_
 }
 }  // namespace w_
 
+namespace n_::c_::touch_i64_d17_
+{
+// touch(value: i64) -> i64 (graph), module demo.store.child_start, line 188
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value)
+    {
+        return ::hgl::demo::store::child_start::m_::w_::increment_when_composed(wiring_, value);
+    }
+};
+}  // namespace n_::c_::touch_i64_d17_
+namespace w_::c_
+{
+// touch(value: i64) -> i64 (graph), module demo.store.child_start, line 188
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> touch_i64_d17_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value)
+{
+    return ::hgl::demo::store::child_start::m_::n_::c_::touch_i64_d17_::impl_::compose(wiring_, value);
+}
+}  // namespace w_::c_
+
+namespace n_::selected_callbacks
+{
+// selected_callbacks(enabled: bool, pulse: i64, const which: i64) -> i64 (graph), module demo.store.child_start, line 193
+struct impl_
+{
+    // The `if` on line 194 over a connection (CTRL-2, CTRL-13 to CTRL-15): a child
+    // graph for each branch, of which hgraph's `switch_` runs the one selected.
+    struct switch_00_
+    {
+        // The branch selected while the condition is `true`.
+        struct branch_00_
+        {
+            static constexpr auto name = "demo.store.child_start:if on line 194";
+            static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse, [[maybe_unused]] ::hgraph::Scalar<"which", ::hgraph::Int> which)
+            {
+                return ::hglrt::selected_child_result(wiring_, [&]() -> ::hgraph::Port<::hgraph::TS<::hgraph::Int>> {
+        if (::hglrt::eq__i64_i64_f64_f64(which.value(), 0, 0.0, 0.0))
+        {
+            [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ignored = ::hgl::demo::store::child_start::m_::w_::i_::apply_graph::of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_(wiring_, pulse);
+            return ::hglrt::selected_child_result(wiring_, ::hgl::demo::store::child_start::m_::w_::i_::apply_graph::of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_(wiring_, pulse));
+        }
+        else
+        {
+            return ::hglrt::selected_child_result(wiring_, [&]() -> ::hgraph::Port<::hgraph::TS<::hgraph::Int>> {
+        if (::hglrt::eq__i64_i64_f64_f64(which.value(), 1, 0.0, 0.0))
+        {
+            return ::hglrt::selected_child_result(wiring_, ::hgl::demo::store::child_start::m_::w_::i_::wrap_generic::of_i64(wiring_, pulse));
+        }
+        else
+        {
+            return ::hglrt::selected_child_result(wiring_, [&]() -> ::hgraph::Port<::hgraph::TS<::hgraph::Int>> {
+        if (::hglrt::eq__i64_i64_f64_f64(which.value(), 2, 0.0, 0.0))
+        {
+            return ::hglrt::selected_child_result(wiring_, ::hgl::demo::store::child_start::m_::w_::i_::apply_graph::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1205_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_(wiring_, pulse));
+        }
+        else
+        {
+            return ::hglrt::selected_child_result(wiring_, ::hgl::demo::store::child_start::m_::w_::i_::packed_graph::of_1pack_1i64_1_1arguments_10_10_1_1i64_(wiring_, pulse));
+        }
+    }());
+        }
+    }());
+        }
+    }());
+            }
+        };
+    
+        // The branch selected while the condition is `false`.
+        struct branch_01_
+        {
+            static constexpr auto name = "demo.store.child_start:if on line 194";
+            static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse, [[maybe_unused]] ::hgraph::Scalar<"which", ::hgraph::Int> which)
+            {
+                return ::hgl::demo::store::child_start::m_::w_::read_now(wiring_, pulse);
+            }
+        };
+    
+        static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> wire_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> key_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse, [[maybe_unused]] ::hgraph::Int which)
+        {
+            ::std::vector<::hgraph::SwitchBranchGraph> branches_;
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), [configuration_00_ = which](::hgraph::Wiring& live_) mutable { return ::hgraph::compile_subgraph<branch_00_>(live_, configuration_00_); }, "demo.store.child_start:if on line 194:branch 0"});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, which)});
+            const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse.erased()};
+            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+        }
+    };
+
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse, [[maybe_unused]] ::hgraph::Int which)
+    {
+        return switch_00_::wire_(wiring_, enabled, pulse, which);
+    }
+};
+}  // namespace n_::selected_callbacks
+namespace w_
+{
+// selected_callbacks(enabled: bool, pulse: i64, const which: i64) -> i64 (graph), module demo.store.child_start, line 193
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_callbacks(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse, ::hgraph::Int which)
+{
+    return ::hgl::demo::store::child_start::m_::n_::selected_callbacks::impl_::compose(wiring_, enabled, pulse, which);
+}
+}  // namespace w_
+
+namespace n_::seeded_callbacks
+{
+// seeded_callbacks(enabled: bool, pulse: i64, const which: i64) -> i64 (graph), module demo.store.child_start, line 213
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse, [[maybe_unused]] ::hgraph::Int which)
+    {
+        [[maybe_unused]] const ::hglrt::GlobalState global_state{wiring_.global_state()};
+        ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
+        return ::hgl::demo::store::child_start::m_::w_::selected_callbacks(wiring_, enabled, pulse, which);
+    }
+};
+}  // namespace n_::seeded_callbacks
+namespace w_
+{
+// seeded_callbacks(enabled: bool, pulse: i64, const which: i64) -> i64 (graph), module demo.store.child_start, line 213
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> seeded_callbacks(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse, ::hgraph::Int which)
+{
+    return ::hgl::demo::store::child_start::m_::n_::seeded_callbacks::impl_::compose(wiring_, enabled, pulse, which);
+}
+}  // namespace w_
+
+namespace n_::failing_graph
+{
+// failing_graph(pulse: i64) -> i64 (graph), module demo.store.child_start, line 231
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+    {
+        [[maybe_unused]] const ::hgraph::Int n = ::hglrt::floordiv__i64_i64<::hglrt::ZeroPolicy::fail>(1, 0);
+        return ::hgl::demo::store::child_start::m_::w_::add_configured(wiring_, pulse, n);
+    }
+};
+}  // namespace n_::failing_graph
+namespace w_
+{
+// failing_graph(pulse: i64) -> i64 (graph), module demo.store.child_start, line 231
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> failing_graph(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+{
+    return ::hgl::demo::store::child_start::m_::n_::failing_graph::impl_::compose(wiring_, pulse);
+}
+}  // namespace w_
+
+namespace n_::selected_fallible_callback
+{
+// selected_fallible_callback(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 235
+struct impl_
+{
+    // The `if` on line 236 over a connection (CTRL-2, CTRL-13 to CTRL-15): a child
+    // graph for each branch, of which hgraph's `switch_` runs the one selected.
+    struct switch_00_
+    {
+        // The branch selected while the condition is `true`.
+        struct branch_00_
+        {
+            static constexpr auto name = "demo.store.child_start:if on line 236";
+            static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+            {
+                return ::hglrt::selected_child_result(wiring_, ::hgl::demo::store::child_start::m_::w_::i_::apply_graph::of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_(wiring_, pulse));
+            }
+        };
+    
+        // The branch selected while the condition is `false`.
+        struct branch_01_
+        {
+            static constexpr auto name = "demo.store.child_start:if on line 236";
+            static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+            {
+                return pulse;
+            }
+        };
+    
+        static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> wire_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> key_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+        {
+            ::std::vector<::hgraph::SwitchBranchGraph> branches_;
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), [](::hgraph::Wiring& live_) mutable { return ::hgraph::compile_subgraph<branch_00_>(live_); }, "demo.store.child_start:if on line 236:branch 0"});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
+            const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse.erased()};
+            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+        }
+    };
+
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+    {
+        return switch_00_::wire_(wiring_, enabled, pulse);
+    }
+};
+}  // namespace n_::selected_fallible_callback
+namespace w_
+{
+// selected_fallible_callback(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 235
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_fallible_callback(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+{
+    return ::hgl::demo::store::child_start::m_::n_::selected_fallible_callback::impl_::compose(wiring_, enabled, pulse);
+}
+}  // namespace w_
+
+namespace n_::t_::helpers_011_::selected
+{
+// selected(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 247
+struct impl_
+{
+    // The `if` on line 248 over a connection (CTRL-2, CTRL-13 to CTRL-15): a child
+    // graph for each branch, of which hgraph's `switch_` runs the one selected.
+    struct switch_00_
+    {
+        // The branch selected while the condition is `true`.
+        struct branch_00_
+        {
+            static constexpr auto name = "demo.store.child_start:if on line 248";
+            static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+            {
+                return ::hglrt::selected_child_result(wiring_, ::hgl::demo::store::child_start::m_::w_::i_::apply_graph::of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_(wiring_, pulse));
+            }
+        };
+    
+        // The branch selected while the condition is `false`.
+        struct branch_01_
+        {
+            static constexpr auto name = "demo.store.child_start:if on line 248";
+            static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+            {
+                return ::hgl::demo::store::child_start::m_::w_::read_now(wiring_, pulse);
+            }
+        };
+    
+        static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> wire_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> key_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+        {
+            ::std::vector<::hgraph::SwitchBranchGraph> branches_;
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), [](::hgraph::Wiring& live_) mutable { return ::hgraph::compile_subgraph<branch_00_>(live_); }, "demo.store.child_start:if on line 248:branch 0"});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
+            const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse.erased()};
+            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+        }
+    };
+
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+    {
+        return switch_00_::wire_(wiring_, enabled, pulse);
+    }
+};
+}  // namespace n_::t_::helpers_011_::selected
+namespace w_::t_::helpers_011_
+{
+// selected(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 247
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+{
+    return ::hgl::demo::store::child_start::m_::n_::t_::helpers_011_::selected::impl_::compose(wiring_, enabled, pulse);
+}
+}  // namespace w_::t_::helpers_011_
+
+namespace n_::t_::helpers_011_::seeded
+{
+// seeded(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 250
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+    {
+        [[maybe_unused]] const ::hglrt::GlobalState global_state{wiring_.global_state()};
+        ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
+        return ::hgl::demo::store::child_start::m_::w_::t_::helpers_011_::selected(wiring_, enabled, pulse);
+    }
+};
+}  // namespace n_::t_::helpers_011_::seeded
+namespace w_::t_::helpers_011_
+{
+// seeded(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 250
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> seeded(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+{
+    return ::hgl::demo::store::child_start::m_::n_::t_::helpers_011_::seeded::impl_::compose(wiring_, enabled, pulse);
+}
+}  // namespace w_::t_::helpers_011_
+
+namespace n_::i_::apply_graph::of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_
+{
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__0_______`, module demo.store.child_start, line 184
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+    {
+        return ::hgl::demo::store::child_start::m_::w_::read_now(wiring_, pulse);
+    }
+};
+}  // namespace n_::i_::apply_graph::of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_
+namespace w_::i_::apply_graph
+{
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__0_______`, module demo.store.child_start, line 184
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+{
+    return ::hgl::demo::store::child_start::m_::n_::i_::apply_graph::of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_::impl_::compose(wiring_, pulse);
+}
+}  // namespace w_::i_::apply_graph
+
+namespace n_::i_::apply_graph::of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_
+{
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__12_______`, module demo.store.child_start, line 184
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+    {
+        return ::hgl::demo::store::child_start::m_::w_::increment_when_composed(wiring_, pulse);
+    }
+};
+}  // namespace n_::i_::apply_graph::of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_
+namespace w_::i_::apply_graph
+{
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__12_______`, module demo.store.child_start, line 184
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+{
+    return ::hgl::demo::store::child_start::m_::n_::i_::apply_graph::of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_::impl_::compose(wiring_, pulse);
+}
+}  // namespace w_::i_::apply_graph
+
+namespace {
+struct anonymous_00_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x)
+    {
+        [[maybe_unused]] const ::hglrt::GlobalState global_state{wiring_.global_state()};
+        [[maybe_unused]] const ::hgraph::Int visits = ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state, ::hglrt::checked_store_key(::hgraph::Str{"visits"})), ::std::source_location::current());
+        [&] { const ::hglrt::GlobalState& argument_00_ = global_state; const ::hgraph::Str argument_01_ = ::hgraph::Str{"visits"}; const ::hgraph::Int argument_02_ = ::hglrt::add__i64_i64(visits, 1); return ::hglrt::put_GlobalState_str_V<::hgraph::Int>(argument_00_, ::hglrt::checked_store_key(argument_01_), argument_02_); }();
+        return ::hgl::demo::store::child_start::m_::w_::add_configured(wiring_, x, visits);
+    }
+};
+}
+
+namespace n_::i_::apply_graph::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1205_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_
+{
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__anonymous_0_6765_false____i64___Connection___Some__i64____________19__0__112____i64_____19__0__114____i64_____14__0__205_______13__1__10_______`, module demo.store.child_start, line 184
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+    {
+        return anonymous_00_::compose(wiring_, pulse);
+    }
+};
+}  // namespace n_::i_::apply_graph::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1205_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_
+namespace w_::i_::apply_graph
+{
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__anonymous_0_6765_false____i64___Connection___Some__i64____________19__0__112____i64_____19__0__114____i64_____14__0__205_______13__1__10_______`, module demo.store.child_start, line 184
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1205_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+{
+    return ::hgl::demo::store::child_start::m_::n_::i_::apply_graph::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1205_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_::impl_::compose(wiring_, pulse);
+}
+}  // namespace w_::i_::apply_graph
+
+namespace n_::i_::apply_graph::of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_
+{
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__21_______`, module demo.store.child_start, line 184
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+    {
+        return ::hgl::demo::store::child_start::m_::w_::failing_graph(wiring_, pulse);
+    }
+};
+}  // namespace n_::i_::apply_graph::of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_
+namespace w_::i_::apply_graph
+{
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__21_______`, module demo.store.child_start, line 184
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse)
+{
+    return ::hgl::demo::store::child_start::m_::n_::i_::apply_graph::of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_::impl_::compose(wiring_, pulse);
+}
+}  // namespace w_::i_::apply_graph
+
+namespace n_::i_::packed_graph::of_1pack_1i64_1_1arguments_10_10_1_1i64_
+{
+// packed_graph(pack_0_0: i64) -> i64 (graph), the instance `pack_i64__arguments_0_0__i64`, module demo.store.child_start, line 185
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pack_0_0)
+    {
+        return ::hgl::demo::store::child_start::m_::w_::increment_when_composed(wiring_, pack_0_0);
+    }
+};
+}  // namespace n_::i_::packed_graph::of_1pack_1i64_1_1arguments_10_10_1_1i64_
+namespace w_::i_::packed_graph
+{
+// packed_graph(pack_0_0: i64) -> i64 (graph), the instance `pack_i64__arguments_0_0__i64`, module demo.store.child_start, line 185
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1pack_1i64_1_1arguments_10_10_1_1i64_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pack_0_0)
+{
+    return ::hgl::demo::store::child_start::m_::n_::i_::packed_graph::of_1pack_1i64_1_1arguments_10_10_1_1i64_::impl_::compose(wiring_, pack_0_0);
+}
+}  // namespace w_::i_::packed_graph
+
+namespace n_::i_::wrap_generic::of_i64
+{
+// wrap_generic(value: i64) -> i64 (graph), the instance `i64`, module demo.store.child_start, line 189
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value)
+    {
+        return ::hgl::demo::store::child_start::m_::w_::c_::touch_i64_d17_(wiring_, value);
+    }
+};
+}  // namespace n_::i_::wrap_generic::of_i64
+namespace w_::i_::wrap_generic
+{
+// wrap_generic(value: i64) -> i64 (graph), the instance `i64`, module demo.store.child_start, line 189
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_i64(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value)
+{
+    return ::hgl::demo::store::child_start::m_::n_::i_::wrap_generic::of_i64::impl_::compose(wiring_, value);
+}
+}  // namespace w_::i_::wrap_generic
+
 }  // namespace hgl::demo::store::child_start::m_
 
 namespace hgl::demo::store::child_start::m_::t_
@@ -988,6 +1413,118 @@ void selected_graph_call_composes_on_the_live_store()
     });
     }();
         const auto right_07_ = ::hglrt::testing::Dense<::hgraph::Int>{0, 0, 0, 1, 1};
+        ::hglrt::testing::expect_same(left_06_, right_07_);
+    }();
+}
+
+void selected_lowered_graphs_compose_on_the_live_store()
+{
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_08_ = [&]() {
+        const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Bool>{false, true, true, false, true};
+        const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Int>{0, 0, 0, 0, 0};
+        const ::hgraph::Int argument_04_ = 0;
+        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_01_ = ::hgl::core::m_::w_::i_::replay::of_bool(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_03_ = ::hgl::core::m_::w_::i_::replay::of_i64(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
+        ::hgl::core::m_::w_::i_::record::of_i64(wiring_, [&] { const auto argument_05_ = input_01_; const auto argument_06_ = input_03_; const ::hgraph::Int argument_07_ = argument_04_; return ::hgl::demo::store::child_start::m_::w_::seeded_callbacks(wiring_, argument_05_, argument_06_, argument_07_); }(), ::hgraph::Str{::hglrt::testing::run_output});
+    });
+    }();
+        const auto right_09_ = ::hglrt::testing::Dense<::hgraph::Int>{0, 0, 0, 1, 1};
+        ::hglrt::testing::expect_same(left_08_, right_09_);
+    }();
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_018_ = [&]() {
+        const auto trace_010_ = ::hglrt::testing::Dense<::hgraph::Bool>{false, true, true, false, true};
+        const auto trace_012_ = ::hglrt::testing::Dense<::hgraph::Int>{0, 0, 0, 0, 0};
+        const ::hgraph::Int argument_014_ = 1;
+        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_011_ = ::hgl::core::m_::w_::i_::replay::of_bool(wiring_, ::hglrt::testing::replay_items(trace_010_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_013_ = ::hgl::core::m_::w_::i_::replay::of_i64(wiring_, ::hglrt::testing::replay_items(trace_012_, start_));
+        ::hgl::core::m_::w_::i_::record::of_i64(wiring_, [&] { const auto argument_015_ = input_011_; const auto argument_016_ = input_013_; const ::hgraph::Int argument_017_ = argument_014_; return ::hgl::demo::store::child_start::m_::w_::seeded_callbacks(wiring_, argument_015_, argument_016_, argument_017_); }(), ::hgraph::Str{::hglrt::testing::run_output});
+    });
+    }();
+        const auto right_019_ = ::hglrt::testing::Dense<::hgraph::Int>{0, 0, 0, 1, 1};
+        ::hglrt::testing::expect_same(left_018_, right_019_);
+    }();
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_028_ = [&]() {
+        const auto trace_020_ = ::hglrt::testing::Dense<::hgraph::Bool>{false, true, true, false, true};
+        const auto trace_022_ = ::hglrt::testing::Dense<::hgraph::Int>{0, 0, 0, 0, 0};
+        const ::hgraph::Int argument_024_ = 2;
+        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_021_ = ::hgl::core::m_::w_::i_::replay::of_bool(wiring_, ::hglrt::testing::replay_items(trace_020_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_023_ = ::hgl::core::m_::w_::i_::replay::of_i64(wiring_, ::hglrt::testing::replay_items(trace_022_, start_));
+        ::hgl::core::m_::w_::i_::record::of_i64(wiring_, [&] { const auto argument_025_ = input_021_; const auto argument_026_ = input_023_; const ::hgraph::Int argument_027_ = argument_024_; return ::hgl::demo::store::child_start::m_::w_::seeded_callbacks(wiring_, argument_025_, argument_026_, argument_027_); }(), ::hgraph::Str{::hglrt::testing::run_output});
+    });
+    }();
+        const auto right_029_ = ::hglrt::testing::Dense<::hgraph::Int>{0, 0, 0, 1, 1};
+        ::hglrt::testing::expect_same(left_028_, right_029_);
+    }();
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_038_ = [&]() {
+        const auto trace_030_ = ::hglrt::testing::Dense<::hgraph::Bool>{false, true, true, false, true};
+        const auto trace_032_ = ::hglrt::testing::Dense<::hgraph::Int>{0, 0, 0, 0, 0};
+        const ::hgraph::Int argument_034_ = 3;
+        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_031_ = ::hgl::core::m_::w_::i_::replay::of_bool(wiring_, ::hglrt::testing::replay_items(trace_030_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_033_ = ::hgl::core::m_::w_::i_::replay::of_i64(wiring_, ::hglrt::testing::replay_items(trace_032_, start_));
+        ::hgl::core::m_::w_::i_::record::of_i64(wiring_, [&] { const auto argument_035_ = input_031_; const auto argument_036_ = input_033_; const ::hgraph::Int argument_037_ = argument_034_; return ::hgl::demo::store::child_start::m_::w_::seeded_callbacks(wiring_, argument_035_, argument_036_, argument_037_); }(), ::hgraph::Str{::hglrt::testing::run_output});
+    });
+    }();
+        const auto right_039_ = ::hglrt::testing::Dense<::hgraph::Int>{0, 0, 0, 1, 1};
+        ::hglrt::testing::expect_same(left_038_, right_039_);
+    }();
+}
+
+void specialized_failure_waits_for_selection()
+{
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_06_ = [&]() {
+        const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Bool>{false};
+        const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Int>{1};
+        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_01_ = ::hgl::core::m_::w_::i_::replay::of_bool(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_03_ = ::hgl::core::m_::w_::i_::replay::of_i64(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
+        ::hgl::core::m_::w_::i_::record::of_i64(wiring_, [&] { const auto argument_04_ = input_01_; const auto argument_05_ = input_03_; return ::hgl::demo::store::child_start::m_::w_::selected_fallible_callback(wiring_, argument_04_, argument_05_); }(), ::hgraph::Str{::hglrt::testing::run_output});
+    });
+    }();
+        const auto right_07_ = ::hglrt::testing::Dense<::hgraph::Int>{1};
+        ::hglrt::testing::expect_same(left_06_, right_07_);
+    }();
+    ::hglrt::testing::statement();
+    ::hglrt::testing::raises("numeric.division_by_zero", [&] {
+        static_cast<void>([&]() {
+        const auto trace_08_ = ::hglrt::testing::Dense<::hgraph::Bool>{false, true};
+        const auto trace_010_ = ::hglrt::testing::Dense<::hgraph::Int>{1, 1};
+        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_09_ = ::hgl::core::m_::w_::i_::replay::of_bool(wiring_, ::hglrt::testing::replay_items(trace_08_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_011_ = ::hgl::core::m_::w_::i_::replay::of_i64(wiring_, ::hglrt::testing::replay_items(trace_010_, start_));
+        ::hgl::core::m_::w_::i_::record::of_i64(wiring_, [&] { const auto argument_012_ = input_09_; const auto argument_013_ = input_011_; return ::hgl::demo::store::child_start::m_::w_::selected_fallible_callback(wiring_, argument_012_, argument_013_); }(), ::hgraph::Str{::hglrt::testing::run_output});
+    });
+    }());
+    });
+}
+
+void selected_test_scoped_graph()
+{
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_06_ = [&]() {
+        const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Bool>{false, true, false, true};
+        const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Int>{0, 0, 0, 0};
+        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_01_ = ::hgl::core::m_::w_::i_::replay::of_bool(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_03_ = ::hgl::core::m_::w_::i_::replay::of_i64(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
+        ::hgl::core::m_::w_::i_::record::of_i64(wiring_, [&] { const auto argument_04_ = input_01_; const auto argument_05_ = input_03_; return ::hgl::demo::store::child_start::m_::w_::t_::helpers_011_::seeded(wiring_, argument_04_, argument_05_); }(), ::hgraph::Str{::hglrt::testing::run_output});
+    });
+    }();
+        const auto right_07_ = ::hglrt::testing::Dense<::hgraph::Int>{0, 0, 1, 1};
         ::hglrt::testing::expect_same(left_06_, right_07_);
     }();
 }

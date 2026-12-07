@@ -19,8 +19,8 @@ transpiler: partial
   unselected child does not evaluate that work (#896, FN-9, ERR-5). Pass-through,
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
   requires of deferred children.
-- Left: The proposed mapping-child lifetime is tracked in #370. A selected child's
-  store read that determines wiring is reported (#541).
+- A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
+- Left: The proposed mapping-child lifetime is tracked in #370.
 
 ## CTRL-3
 
