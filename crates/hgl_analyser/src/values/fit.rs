@@ -459,6 +459,27 @@ pub(super) fn hook_payload_type(ty: &Type) -> Type {
     }
 }
 
+/// TYPE-4, TYPE-5, TYPE-9: what an ordinary value given to or read from a
+/// struct field of type `ty` is held to. An `atomic<V>` field holds an
+/// ordinary value of `V` (so `atomic<W?>` holds `W?`, including `null`),
+/// and an optional `atomic<V>?` field holds `V?`.
+pub(super) fn field_value_type(ty: &Type) -> Type {
+    match ty {
+        Type::Atomic(payload) => payload.as_ref().clone(),
+        Type::Nullable(inner) => match inner.as_ref() {
+            Type::Atomic(payload) => nullable(payload.as_ref().clone()),
+            _ => ty.clone(),
+        },
+        _ => ty.clone(),
+    }
+}
+
+/// True when `ty` is an `atomic<...>` field type, bare or optional.
+pub(super) fn is_atomic_field(ty: &Type) -> bool {
+    matches!(ty, Type::Atomic(_))
+        || matches!(ty, Type::Nullable(inner) if matches!(inner.as_ref(), Type::Atomic(_)))
+}
+
 /// The type of a window's value, `window` being a `rolling_window<V, ...>`;
 /// any other type as it is. TYPE-11: "That value, read in a hook or given
 /// to a lifted helper (FN-12), is a `list<V>` of the values held, oldest
