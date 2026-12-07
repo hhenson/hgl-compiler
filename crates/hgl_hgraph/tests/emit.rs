@@ -2259,12 +2259,14 @@ fn nested_forms_not_written_yet_are_reported() {
     );
 }
 
-/// TYPE-14, TYPE-15: a nullable of a struct whose fields are scalars or
-/// enums is held whole, hgraph's `TS<Optional<Quote>>`, a published null
-/// among its publications (#965). One whose struct holds an optional, a
-/// struct or a list field is reported.
+/// TYPE-14, TYPE-15: a nullable of a bundled struct whose fields (at any
+/// depth) are scalars, enums, optional scalars or enums, nested structs or
+/// atomic structs is held whole, hgraph's `TS<Optional<S>>`, a published null
+/// among its publications (#965, #1234). One whose struct holds an optional
+/// struct field or a list field (at any depth, including behind an atomic
+/// field) is reported.
 #[test]
-fn a_nullable_struct_is_held_whole_and_one_with_a_compound_field_is_reported() {
+fn a_nullable_struct_is_held_whole_and_one_with_a_list_field_is_reported() {
     let emitted = emit(&[(
         "m.hgl",
         concat!(
@@ -2276,8 +2278,34 @@ fn a_nullable_struct_is_held_whole_and_one_with_a_compound_field_is_reported() {
             "    amount: i64\n",
             "    tag: i64?\n",
             "}\n",
+            "struct Nested {\n",
+            "    id: i64\n",
+            "    tagged: Tagged\n",
+            "}\n",
+            "struct Wrapped {\n",
+            "    quote: atomic<Quote>\n",
+            "    size: i64\n",
+            "}\n",
+            "struct MaybeInner {\n",
+            "    inner: Quote?\n",
+            "}\n",
+            "struct Listed {\n",
+            "    items: list<i64>\n",
+            "}\n",
+            "struct NestedListed {\n",
+            "    listed: Listed\n",
+            "}\n",
+            "struct AtomicListed {\n",
+            "    listed: atomic<Listed>\n",
+            "}\n",
             "fn hold(value: Quote?) -> Quote? => value\n",
             "fn held(value: Tagged?) -> Tagged? => value\n",
+            "fn nested(value: Nested?) -> Nested? => value\n",
+            "fn wrapped(value: Wrapped?) -> Wrapped? => value\n",
+            "fn maybe_inner(value: MaybeInner?) -> MaybeInner? => value\n",
+            "fn listed(value: Listed?) -> Listed? => value\n",
+            "fn nested_listed(value: NestedListed?) -> NestedListed? => value\n",
+            "fn atomic_listed(value: AtomicListed?) -> AtomicListed? => value\n",
             "fn make(value: i64) -> Quote {\n",
             "    when { return Quote(amount: value) }\n",
             "}\n",
@@ -2287,8 +2315,11 @@ fn a_nullable_struct_is_held_whole_and_one_with_a_compound_field_is_reported() {
     assert_eq!(
         emitted.reported,
         [
-            "m.hgl:10:9 the hgraph target does not write a temporal value of `Tagged?` yet",
-            "m.hgl:14:40 the hgraph target does not write a connection of `Quote` where `Quote?` is expected yet",
+            "m.hgl:33:16 the hgraph target does not write a temporal value of `MaybeInner?` yet",
+            "m.hgl:34:11 the hgraph target does not write a temporal value of `Listed?` yet",
+            "m.hgl:35:18 the hgraph target does not write a temporal value of `NestedListed?` yet",
+            "m.hgl:36:18 the hgraph target does not write a temporal value of `AtomicListed?` yet",
+            "m.hgl:40:40 the hgraph target does not write a connection of `Quote` where `Quote?` is expected yet",
         ],
     );
     let unit = &emitted
@@ -2298,8 +2329,40 @@ fn a_nullable_struct_is_held_whole_and_one_with_a_compound_field_is_reported() {
         .find(|file| file.path == "modules/mod-m.cpp")
         .unwrap()
         .text;
+    for name in ["Quote", "Tagged", "Nested", "Wrapped"] {
+        assert!(
+            unit.contains(&format!(
+                "::hgraph::TS<::hgraph::Optional<::hgl::m::m_::{name}>>"
+            )),
+            "missing TS<Optional<{name}>> in:\n{unit}"
+        );
+    }
+}
+
+/// TYPE-14: shared nested structs in a nullable struct are memoized by
+/// concrete type so repeated occurrences do not trigger exponential revisits
+/// (#1234).
+#[test]
+fn a_nullable_struct_with_shared_nested_fields_is_memoized() {
+    let mut source = String::from("module m\nstruct Level0 {\n    v: i64\n    tag: i64?\n}\n");
+    for level in 1..=8 {
+        let prev = level - 1;
+        source.push_str(&format!(
+            "struct Level{level} {{\n    a: Level{prev}\n    b: Level{prev}\n    c: Level{prev}\n    d: Level{prev}\n    e: Level{prev}\n    f: Level{prev}\n}}\n"
+        ));
+    }
+    source.push_str("fn hold(value: Level8?) -> Level8? => value\n");
+    let emitted = emit(&[("m.hgl", &source)]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
     assert!(
-        unit.contains("::hgraph::TS<::hgraph::Optional<::hgl::m::m_::Quote>>"),
+        unit.contains("::hgraph::TS<::hgraph::Optional<::hgl::m::m_::Level8>>"),
         "{unit}"
     );
 }
