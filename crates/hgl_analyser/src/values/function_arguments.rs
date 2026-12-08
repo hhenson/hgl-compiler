@@ -573,7 +573,7 @@ impl<'a> Typer<'a> {
         // GEN-16: a cycle found under the callback's test is its
         // rejection, reported at the operator reference: nothing here
         // reports beside it.
-        let cycles_before = self.cycles;
+        let cycles_before = self.solver.cycles();
         let (mut matches, mut unknown) = self.operator_callback_matches(
             node,
             (operator, public, &candidates),
@@ -600,7 +600,7 @@ impl<'a> Typer<'a> {
                 (explicit.as_ref(), &mut given),
             );
         }
-        if self.cycles > cycles_before {
+        if self.solver.cycles() > cycles_before {
             return None;
         }
         if !unknown
@@ -771,43 +771,15 @@ impl<'a> Typer<'a> {
             }),
         };
         self.with_callback_role(template, |typer, role| {
-            // GEN-16: the callback's own test begins at the operator
-            // reference, so a cycle found under its candidates' `requires`
-            // reports there, not at the enclosing call. Its own test is a
-            // step of the tests underway, so a requirement can come back
-            // to it.
             let at = typer.at(node);
-            let test_root = typer.test_root.replace(at);
-            // GEN-10, GEN-16: the whole test begins with nothing kept
-            // of an earlier one, and ends with the flip check of the
-            // repeats it met.
-            let began = test_root.is_none();
-            if began && !typer.speculating {
-                typer.flip_records.clear();
-                typer.left_out.clear();
-                typer.spec_root = None;
-            }
-            let cycles_before = typer.cycles;
-            let step = typer
-                .call_step(operator, given, &wanted, at)
-                .map(|step| typer.requirements_testing.push(step))
-                .is_some();
+            let cycles_before = typer.solver.cycles();
             let (selected, untold) =
-                typer.admitted_for_callback(operator, candidates, given, &wanted, role);
-            if step {
-                typer.requirements_testing.pop();
-            }
-            typer.test_root = test_root;
-            // GEN-10, GEN-16: a repeat met on the way that flips a
-            // requirement tested on the way is the rejection of the
-            // whole test, reported at the callback before its own
-            // verdict.
-            if began {
-                typer.flip_check(at);
-            }
+                typer.with_call_requirements(operator, given, &wanted, at, |typer| {
+                    typer.admitted_for_callback(operator, candidates, given, &wanted, role)
+                });
             // A cycle found under the callback's test leaves it untold,
             // as any call it rejects is (GEN-16).
-            (selected, untold || typer.cycles > cycles_before)
+            (selected, untold || typer.solver.cycles() > cycles_before)
         })
     }
 

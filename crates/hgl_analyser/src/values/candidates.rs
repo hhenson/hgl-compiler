@@ -2229,9 +2229,7 @@ impl<'a> Typer<'a> {
         // GEN-16: a requirement the condition names may come back to
         // the call or the requirement this candidate is tested for: the
         // repeat names this candidate as the one left out there.
-        if let Some(testing) = self.requirements_testing.last_mut() {
-            testing.candidate = Some((module, declaration));
-        }
+        self.solver.testing_candidate((module, declaration));
         let option_guard = {
             let declared_in = &self.env.program.modules[module];
             let span = condition.span();
@@ -3352,46 +3350,20 @@ impl<'a> Typer<'a> {
             written: selecting.written,
             callback: None,
         };
-        let past_requiring = self.past_requiring;
-        // GEN-16: the call whose candidate is selected for the instance
-        // begins the whole test of the requirements its candidates'
-        // `requires` state, so a cycle found under them reports
-        // `requires.cycle` at the call. Its own test is a step of the
-        // tests underway, so a requirement can come back to it.
-        // GEN-10, GEN-16: the whole test begins with nothing kept of an
-        // earlier one.
-        let began = self.test_root.is_none();
-        if began && !self.speculating {
-            self.flip_records.clear();
-            self.left_out.clear();
-            self.spec_root = None;
-        }
-        let test_root = self.test_root.replace(selecting.name);
-        let cycles_before = self.cycles;
+        let past_requiring = self.solver.past_requiring();
+        let cycles_before = self.solver.cycles();
         let diagnostics_before = self.results.diagnostics.len();
-        let step = self
-            .call_step(operator, &given, &wanted, selecting.name)
-            .map(|step| self.requirements_testing.push(step))
-            .is_some();
-        let (mut selected, untold) = self.admitted(operator, &candidates, &given, &wanted);
-        if step {
-            self.requirements_testing.pop();
-        }
-        self.test_root = test_root;
-        // GEN-10, GEN-16: a repeat met on the way that flips a
-        // requirement tested on the way is the rejection of the whole
-        // test (`requires.cycle` at the call), reported before the
-        // test's own verdict; the check runs where the test began.
-        if began {
-            self.flip_check(selecting.name);
-        }
+        let (mut selected, untold) =
+            self.with_call_requirements(operator, &given, &wanted, selecting.name, |typer| {
+                typer.admitted(operator, &candidates, &given, &wanted)
+            });
         // GEN-16: a cycle found under this call's test is its rejection
         // (`requires.cycle` at the call): the call is not judged
         // further, and no candidate is said to be missing. The report
         // the test emitted at the call is taken out and returned, so
         // the trial's caller reports it after its rollback, and a
         // caller with no rollback reports it once.
-        if self.cycles > cycles_before {
+        if self.solver.cycles() > cycles_before {
             // The report this test emitted at the call, among its own
             // diagnostics alone: one an earlier pass of the same call
             // reported is left where it stands, and nothing below a

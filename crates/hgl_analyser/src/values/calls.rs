@@ -186,7 +186,7 @@ impl PairEvaluation {
             integration: typer.env.integration(),
             generating: typer.modes.generating,
             valued: typer.modes.valued,
-            under_test: typer.under_test.len(),
+            under_test: typer.solver.depth(),
         }
     }
 

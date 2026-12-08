@@ -826,45 +826,20 @@ impl<'a> Typer<'a> {
             written: result_written,
             callback: None,
         };
-        let past_requiring = self.past_requiring;
-        // GEN-16: this call begins the whole test of the requirements
-        // its candidates' `requires` state, so a cycle found under them
-        // reports `requires.cycle` at the call. Its own test is a step
-        // of the tests underway, so a requirement can come back to it.
+        let past_requiring = self.solver.past_requiring();
         let at = Location::new(self.env.file, name.span());
-        let test_root = self.test_root.replace(at);
-        // GEN-10, GEN-16: the whole test begins with nothing kept of an
-        // earlier one, and ends with the flip check of the repeats it
-        // met.
-        let began = test_root.is_none();
-        if began && !self.speculating {
-            self.flip_records.clear();
-            self.left_out.clear();
-            self.spec_root = None;
-        }
-        let cycles_before = self.cycles;
-        let step = self
-            .call_step(operator, &given, &wanted, at)
-            .map(|step| self.requirements_testing.push(step))
-            .is_some();
-        let ((mut selected, untold), function_errors) = self.admitted_with_function_errors(
-            operator,
-            &candidates,
-            &given,
-            &wanted,
-            pending_default,
-        );
-        if step {
-            self.requirements_testing.pop();
-        }
-        self.test_root = test_root;
-        // GEN-10, GEN-16: a repeat met on the way that flips a
-        // requirement tested on the way is the rejection of the whole
-        // test, reported at the call before its own verdict.
-        if began {
-            self.flip_check(at);
-        }
-        let cycled = self.cycles > cycles_before;
+        let cycles_before = self.solver.cycles();
+        let ((mut selected, untold), function_errors) =
+            self.with_call_requirements(operator, &given, &wanted, at, |typer| {
+                typer.admitted_with_function_errors(
+                    operator,
+                    &candidates,
+                    &given,
+                    &wanted,
+                    pending_default,
+                )
+            });
+        let cycled = self.solver.cycles() > cycles_before;
         // EXPR-12: "Resolve configuration that selects an expression's
         // source result type during source checking." An option a
         // candidate's condition reads is given here as no constant this

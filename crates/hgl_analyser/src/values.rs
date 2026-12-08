@@ -55,6 +55,7 @@ use env::{BodyKind, Env, InstanceInputs};
 use modes::Modes;
 use read_flow::Flow;
 use read_results::{Results, ResultsMark};
+use requirements::{Solver, SolverMark};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
 pub(crate) use constants::{ParameterDefaultRead, generic_default, reread_parameter_default};
@@ -959,78 +960,8 @@ struct Typer<'a> {
     construct: Location,
     /// True once the construct's allowance has been spent and reported.
     spent: bool,
-    /// The requirements being tested, outermost first: each operator
-    /// with the types it is supplied and the output asked of it. A test
-    /// that comes back to one of them does not hold: see [`REQUIRING`].
-    under_test: Vec<requirements::Tested>,
-    /// The answers already told of requirements one call's candidates
-    /// asked while being admitted: two candidates of one call can state
-    /// the same requirement (Core's `collection_text_member` `T` and
-    /// `T?` both ask `convert(T) -> str`), and the first answer serves
-    /// the second, so a nested list's text is read once per depth
-    /// (FMT-5, #711) and not once per candidate. `None` while no
-    /// requirement test is underway; each test installs a fresh cache,
-    /// so an answer recorded under one chain of tests is never read
-    /// under another.
-    admission_answered: Option<Vec<(requirements::Tested, requirements::Answered)>>,
-    /// How many times a requirement's test has gone past [`REQUIRING`]
-    /// in this reading. A call whose candidates cannot be told for it
-    /// reports the bound (GEN-13) and is not left unjudged.
-    past_requiring: u32,
-    /// The named operator requirements being tested, the outermost
-    /// first (GEN-10).
-    requirements_testing: Vec<requirements::Testing>,
-    /// Where the whole test of requirements now underway began: the
-    /// call or the requirement that began it (GEN-16). `None` while no
-    /// test is underway. A test that comes, with a negation on the way,
-    /// back to a requirement still being tested reports `requires.cycle`
-    /// there.
-    test_root: Option<Location>,
-    /// How many times a test of a requirement has come, with a
-    /// negation on the way, back to a requirement still being tested
-    /// in this reading (GEN-16). Each check that found one is not told,
-    /// and its call or requirement reports `requires.cycle`; the count
-    /// lets one reading hold several independent checks apart.
-    cycles: u32,
-    /// True while a call's requirements are being answered for the
-    /// record ([`requirements::Typer::answers`]). A cycle met again
-    /// there was reported by the test that began the whole test, or
-    /// was never met because the condition never came to it, so
-    /// answering reports nothing of its own (GEN-16).
-    answering: bool,
-    /// The requirement the whole test of requirements underway began
-    /// at, with the nodes each operand is written as, kept to run the
-    /// test again both ways where it meets a repeat (GEN-10, GEN-16).
-    /// `None` where no test began at a call or a requirement, or where
-    /// the repeat came before any requirement was tested, which flips
-    /// nothing on the way.
-    spec_root: Option<requirements::SpecRoot>,
-    /// Each repeat a whole test has met, with a requirement tested on
-    /// the way, kept for [`Typer::flip_check`] (GEN-10, GEN-16).
-    flip_records: Vec<requirements::FlipRecord>,
-    /// Each repeat a whole test has met and left out, with the
-    /// candidate and the requirements that came back to it, kept for
-    /// [`requirements::Typer::cycle_note`] to name the cycle in the
-    /// rejection the test reports (GEN-16).
-    left_out: Vec<requirements::LeftOut>,
-    /// True while [`Typer::flip_check`] runs the whole test again each
-    /// way: the runs record verdicts, force the repeat, and report
-    /// nothing of their own.
-    speculating: bool,
-    /// While speculating, the repeat to force the other way, with the
-    /// verdict to force: true for the counted way, false for the
-    /// left-out way (GEN-10, GEN-16). The repeat can be met again on
-    /// another way of the same test; the whole run reads one way, so
-    /// each meeting is forced alike.
-    flip_verdict: Option<(requirements::Tested, bool)>,
-    /// While speculating, each requirement's test's verdict, with the
-    /// chain of requirements it stands under, for [`Typer::flip_check`]
-    /// to pair the two ways (GEN-10, GEN-16). The chain tells a
-    /// requirement met twice in one run from the other: the two ways
-    /// can test different requirements, and a test's worth is compared
-    /// with its own other way, not with whatever ran at the same
-    /// depth.
-    flip_run: Option<Vec<(Vec<requirements::Tested>, Option<bool>)>>,
+    /// The active requirement tests and their rollback state.
+    solver: Solver,
     /// The operator of core's module each symbol met so far stands for,
     /// by the operator's name; `None` for one the program has not.
     identities: HashMap<&'static str, Option<OperatorRef>>,
@@ -1077,21 +1008,6 @@ const REREADS: u32 = 10_000;
 /// that many, so one that is long and not nested is judged whatever its
 /// length.
 const REREADS_PER_NODE: u32 = 16;
-
-/// How many times one operator's requirement may be under test at once.
-/// Testing `requires add_(T, T)` tries the candidates of `add_`, one of
-/// which may state a requirement of its own, and so on. A test that comes
-/// back to a requirement still being tested does not hold
-/// (`Typer::under_test`), so candidates that require each other end, and
-/// a chain through distinct operators ends with the operators the program
-/// declares. Types that differ at each step need not: a list's text
-/// requires its element's, at any depth (FMT-5, #711), and `text<T>(T)`
-/// requiring `text(list<T>)` never ends. GEN-13 bounds the instances of
-/// one declaration: past this many a requirement is not told to hold or
-/// not, and a call that is left unjudged for it reports the bound
-/// (`generic.instance_limit`). The parser reads no deeper than 100
-/// nested levels, so every list written out is within it.
-pub(super) const REQUIRING: usize = 128;
 
 impl<'a> Typer<'a> {
     fn new(
@@ -1189,19 +1105,7 @@ impl<'a> Typer<'a> {
             spent: false,
             modes: Modes::default(),
             flow: Flow::default(),
-            under_test: Vec::new(),
-            admission_answered: None,
-            past_requiring: 0,
-            requirements_testing: Vec::new(),
-            test_root: None,
-            cycles: 0,
-            answering: false,
-            spec_root: None,
-            flip_records: Vec::new(),
-            left_out: Vec::new(),
-            speculating: false,
-            flip_verdict: None,
-            flip_run: None,
+            solver: Solver::default(),
             identities: HashMap::new(),
             candidates: HashMap::new(),
             constants: Default::default(),
@@ -1381,11 +1285,7 @@ impl<'a> Typer<'a> {
                 .map_or(0, |scope| scope.immediate_calls.len()),
             unsettled_callback_pair: self.unsettled_callback_pair,
             probe_saw_temporal: self.probe_saw_temporal,
-            cycles: self.cycles,
-            spec_root: self.spec_root.clone(),
-            flip_records: self.flip_records.clone(),
-            left_out: self.left_out.clone(),
-            past_requiring: self.past_requiring,
+            solver: self.solver.mark(),
             #[cfg(debug_assertions)]
             rollback: Box::new(RollbackState::of(self)),
         }
@@ -1453,13 +1353,7 @@ impl<'a> Typer<'a> {
         if !keep_flow {
             self.probe_saw_temporal = mark.probe_saw_temporal;
         }
-        self.spec_root = mark.spec_root.clone();
-        self.flip_records = mark.flip_records.clone();
-        self.left_out = mark.left_out.clone();
-        self.past_requiring = mark.past_requiring;
-        // A cycle a taken-back reading found is no cycle of the reading
-        // that stands, whatever the reading keeps of its flow.
-        self.cycles = mark.cycles;
+        self.solver.restore(&mark.solver);
     }
 
     /// True when one more expression of the construct being read may be
@@ -1471,7 +1365,7 @@ impl<'a> Typer<'a> {
     /// is made: a call a site then leaves unjudged for want of a reading
     /// is in a construct that is rejected (ERR-9).
     ///
-    /// A speculating run of [`requirements::Typer::flip_check`] re-reads
+    /// A speculating run of [`Typer::flip_check`] re-reads
     /// the same expressions the test read, and spends the construct's
     /// allowance with its own reading: the bound is the construct's, not
     /// the check's, so nothing is reported or marked spent where the run
@@ -1482,7 +1376,7 @@ impl<'a> Typer<'a> {
             return true;
         }
         self.rereads = 0;
-        if !self.spent && !self.speculating {
+        if !self.spent && !self.solver.is_speculating() {
             self.spent = true;
             self.results.diagnostics.emit(
                 crate::local_error(
@@ -1567,17 +1461,8 @@ struct Mark {
     unsettled_callback_pair: bool,
     /// Whether the active role probe already observed a temporal pair call.
     probe_saw_temporal: bool,
-    /// How many requirement tests have come back to themselves under
-    /// a negation ([`Typer::cycles`]).
-    cycles: u32,
-    /// The requirement at which the active whole test began (GEN-10, GEN-16).
-    spec_root: Option<requirements::SpecRoot>,
-    /// Repeats kept for the two-way whole-test check (GEN-10, GEN-16).
-    flip_records: Vec<requirements::FlipRecord>,
-    /// Repeats left out of a rejected whole test (GEN-16).
-    left_out: Vec<requirements::LeftOut>,
-    /// Requirement tests already charged against the bound (GEN-13).
-    past_requiring: u32,
+    /// Requirement observations that a tentative read can change.
+    solver: SolverMark,
     /// All other non-cache state, retained only where debug assertions run.
     #[cfg(debug_assertions)]
     rollback: Box<RollbackState>,
@@ -1593,19 +1478,7 @@ struct RollbackState {
     anonymous_immediate_calls: Option<Vec<(Location, usize)>>,
     modes: Modes,
     flow: Flow,
-    under_test: Vec<requirements::Tested>,
-    admission_answered: Option<Vec<(requirements::Tested, requirements::Answered)>>,
-    past_requiring: u32,
-    requirements_testing: Vec<requirements::Testing>,
-    test_root: Option<Location>,
-    cycles: u32,
-    answering: bool,
-    spec_root: Option<requirements::SpecRoot>,
-    flip_records: Vec<requirements::FlipRecord>,
-    left_out: Vec<requirements::LeftOut>,
-    speculating: bool,
-    flip_verdict: Option<(requirements::Tested, bool)>,
-    flip_run: Option<Vec<(Vec<requirements::Tested>, Option<bool>)>>,
+    solver: Solver,
     pair_phases: Option<calls::PairPhases>,
     unsettled_callback_pair: bool,
     callback_captures: Vec<ValueCategory>,
@@ -1632,19 +1505,7 @@ impl RollbackState {
             }),
             modes: typer.modes.clone(),
             flow: typer.flow.clone(),
-            under_test: typer.under_test.clone(),
-            admission_answered: typer.admission_answered.clone(),
-            past_requiring: typer.past_requiring,
-            requirements_testing: typer.requirements_testing.clone(),
-            test_root: typer.test_root,
-            cycles: typer.cycles,
-            answering: typer.answering,
-            spec_root: typer.spec_root.clone(),
-            flip_records: typer.flip_records.clone(),
-            left_out: typer.left_out.clone(),
-            speculating: typer.speculating,
-            flip_verdict: typer.flip_verdict.clone(),
-            flip_run: typer.flip_run.clone(),
+            solver: typer.solver.clone(),
             pair_phases: typer.pair_phases.clone(),
             unsettled_callback_pair: typer.unsettled_callback_pair,
             callback_captures: typer.callback_captures.clone(),
@@ -1675,19 +1536,7 @@ impl RollbackState {
             anonymous_immediate_values,
             anonymous_immediate_calls,
             modes,
-            under_test,
-            admission_answered,
-            past_requiring,
-            requirements_testing,
-            test_root,
-            cycles,
-            answering,
-            spec_root,
-            flip_records,
-            left_out,
-            speculating,
-            flip_verdict,
-            flip_run,
+            solver,
             pair_phases,
             unsettled_callback_pair,
             callback_captures,
