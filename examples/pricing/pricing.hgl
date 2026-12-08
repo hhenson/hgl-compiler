@@ -89,3 +89,10 @@ export fn opening_reference(const previous_close: f64, const venue: str) -> tupl
 test the_opening_reference_publishes_once {
     assert eval opening_reference(previous_close: 100.0, venue: "XNYS") == [(100.0, "XNYS")]
 }
+
+/** The latest of two marks supplied in chronological order. */
+export fn latest_mark(marks: list<f64, 2>) -> f64 => marks[-1]
+
+test the_latest_mark_is_the_last_in_the_pair {
+    assert eval latest_mark(marks: [[99.0, 100.0], [100.0, 101.0]]) == [100.0, 101.0]
+}

@@ -78,9 +78,11 @@ TEST_CASE(
     hglrt::list<hglrt::i64> values{10, 20, 30};
     CHECK(hglrt::item(values, 0) == 10);
     CHECK(hglrt::item(values, 2) == 30);
-    hglrt::item(values, 1) = 21;
+    CHECK(hglrt::item(std::as_const(values), -3) == 10);
+    CHECK(hglrt::item(std::as_const(values), -1) == 30);
+    hglrt::item(values, -2) = 21;
     CHECK(values == hglrt::list<hglrt::i64>{10, 21, 30});
-    for (const hglrt::i64 outside : {hglrt::i64{-1}, hglrt::i64{3}}) {
+    for (const hglrt::i64 outside : {hglrt::i64{-4}, hglrt::i64{3}}) {
         try {
             (void)hglrt::item(values, outside);
             FAIL("nothing was raised");
@@ -100,38 +102,41 @@ TEST_CASE(
         return "(nothing raised)";
     };
     CHECK(code_of([&] { hglrt::item(values, 3) = 1; }) == "value.index_out_of_range");
+    CHECK(code_of([&] { hglrt::item(values, -4) = 1; }) == "value.index_out_of_range");
     CHECK(code_of([&] { hglrt::item(values, std::numeric_limits<hglrt::i64>::min()) = 1; }) ==
           "value.index_out_of_range");
     CHECK(values == hglrt::list<hglrt::i64>{10, 21, 30});
     // A fixed list, `list<T, N>`, is an ordinary list too.
     std::array<hglrt::i64, 2> fixed{1, 2};
-    hglrt::item(fixed, 1) = 5;
-    CHECK(fixed[1] == 5);
+    hglrt::item(fixed, -1) = 5;
+    CHECK(hglrt::item(std::as_const(fixed), -1) == 5);
+    CHECK(hglrt::item(std::as_const(fixed), -2) == 1);
     CHECK(code_of([&] { (void)hglrt::item(std::as_const(fixed), 2); }) == "value.index_out_of_range");
-    CHECK(code_of([&] { hglrt::item(fixed, -1) = 0; }) == "value.index_out_of_range");
+    CHECK(code_of([&] { hglrt::item(fixed, -3) = 0; }) == "value.index_out_of_range");
     const std::vector<hglrt::str> empty;
     CHECK(code_of([&] { (void)hglrt::item(empty, 0); }) == "value.index_out_of_range");
+    CHECK(code_of([&] { (void)hglrt::item(empty, -1); }) == "value.index_out_of_range");
 }
 
 TEST_CASE("an element of a list that ends with its statement outlives it (EXPR-7)") {
-    // `let first = names()[0]`: under the address sanitizer a reference
+    // `let first = names()[-2]`: under the address sanitizer a reference
     // into the list would be read after the list is freed.
-    const auto& first = hglrt::item(names(), 0);
+    const auto& first = hglrt::item(names(), -2);
     CHECK(first == "a name long enough that its text is on the heap");
     const auto& last =
-        hglrt::item(std::array<hglrt::str, 2>{"x", "a second name long enough to be on the heap"}, 1);
+        hglrt::item(std::array<hglrt::str, 2>{"x", "a second name long enough to be on the heap"}, -1);
     CHECK(last == "a second name long enough to be on the heap");
     // A list of bool's element, read and written.
     hglrt::list<bool> flags{true, false};
-    const auto& read = hglrt::item(std::as_const(flags), 0);
+    const auto& read = hglrt::item(std::as_const(flags), -2);
     CHECK(read);
-    hglrt::item(flags, 1) = true;
+    hglrt::item(flags, -1) = true;
     CHECK(flags == hglrt::list<bool>{true, true});
     hglrt::item(flags, 0) = false;
     CHECK(read);
     CHECK_FALSE(hglrt::item(hglrt::list<bool>{false}, 0));
     const hglrt::list<bool> fixed{true};
-    CHECK(hglrt::item(std::move(fixed), 0));
+    CHECK(hglrt::item(std::move(fixed), -1));
     // Its index is checked as any other's.
     try {
         (void)hglrt::item(names(), 2);

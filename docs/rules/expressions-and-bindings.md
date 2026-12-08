@@ -53,6 +53,9 @@ transpiler: partial
 
 - Emits immutable and mutable bindings, assignments to supported places, and copy-
   before-write where later mutation would otherwise change a held value.
+- An ordinary list assignment counts a negative index from the end for both
+  growing and fixed lists. An index outside the list fails with
+  `value.index_out_of_range`.
 - A field of an abstract struct is a place through its class's `_place_`
   function, which gives the value a copy of its own where another shares it
   (`hglrt::owned`).
@@ -122,6 +125,9 @@ transpiler: partial
 
 - Writes ordinary checked list and dictionary indexing, tuple and struct projection,
   temporal child access, atomic struct projection, and keyed graph references.
+- Ordinary list reads and fixed-list child selections count a negative index
+  from the end. An ordinary list read or a live fixed-list index outside its
+  bounds fails with `value.index_out_of_range`.
 - A hook can read a guarded field or tuple position of a fixed-list child, and
   a guarded nested dictionary entry through its selected child's endpoint.
   The emitter reports an unresolved tuple position defensively.
@@ -139,6 +145,8 @@ transpiler: partial
   below zero, wired a constant connection (FN-3).
 - Left: Reports a child of a growing list at a connection-valued index in a
   graph and other unsupported endpoint operations and projection forms.
+  Compile-time rejection of an out-of-range constant fixed-list index is
+  pending (GEN-21).
 
 ## EXPR-8
 

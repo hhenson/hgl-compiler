@@ -44,14 +44,11 @@ designation(const In& input) {
 /// `index`, the position of a fixed list of `size` elements that a `ref`
 /// result is made to designate, `return items[idx]` (FN-16: "Returning
 /// ... a child path such as `items[idx]` designates that logical
-/// endpoint"). An index outside the list fails with
-/// `value.index_out_of_range`, as the child at it does (EXPR-3: "An index
-/// outside a list, below zero or at or past its size, fails where it is
-/// evaluated").
+/// endpoint"). Negative indices count from the end; an index outside the
+/// list fails with `value.index_out_of_range` (EXPR-3, EXPR-7).
 inline i64 designated_position(i64 index, std::size_t size,
                                std::source_location where = std::source_location::current()) {
-    detail::check_index(index, size, where);
-    return index;
+    return static_cast<i64>(detail::list_position(index, size, where));
 }
 
 namespace detail {
@@ -183,15 +180,15 @@ void refresh_element_designation(const List& list, const i64& held, const Out& o
 
 /// `return items[idx]` of a growing list: `index` is read once, as a key is,
 /// and the result designates that position of the list, `items`, from then
-/// on, where the list has one or comes to. An index below zero is outside the
-/// list and fails with `value.index_out_of_range` (EXPR-3); one past its end
-/// designates a child that is not valid (TIME-1: "A child of a collection ...
-/// is an endpoint whether or not it is valid").
+/// on, where the list has one or comes to. This designation takes an
+/// absolute position. A negative position fails with `value.index_out_of_range`;
+/// one past its end designates a child that is not valid (TIME-1: "A child
+/// of a collection ... is an endpoint whether or not it is valid").
 template <class List, class Out>
 void designate_element(const List& list, i64 index, i64& held, const Out& out,
                        std::source_location where = std::source_location::current()) {
     if (index < 0) {
-        detail::check_index(index, 0, where);
+        detail::check_absolute_index(index, 0, where);
     }
     held = index;
     refresh_element_designation(list, held, out);
