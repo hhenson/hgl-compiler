@@ -243,14 +243,34 @@ fn one_property_clause_gives_both_laws_and_a_typed_identity_to_each_domain() {
 }
 
 #[test]
+fn property_identities_take_context_from_each_domain_at_declaration() {
+    // GEN-9: each list domain supplies the element type of `[]`. A
+    // disjoint clause can give the same properties to `bool`.
+    let accepted = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "operator gather<T>(a: T, b: T) -> T\n",
+            "    properties<list<i64>, list<str>> { associative, identity = [] }\n",
+            "    properties<bool> { associative, identity = false }\n",
+        ),
+    )]);
+    assert!(accepted.findings.is_empty(), "{}", accepted.report);
+}
+
+#[test]
 fn a_property_identity_must_fit_every_domain() {
     // GEN-9, EXPR-5: the identity is rejected at its value, even if
-    // another domain in the same clause admits it.
-    for (domains, identity, column) in [("i64", "\"zero\"", 34), ("i64, f64", "0.5", 39)] {
+    // an earlier or later domain in the same clause admits it.
+    for (domains, identity, column) in [
+        ("i64", "\"zero\"", 34),
+        ("i64, f64", "0.5", 39),
+        ("bool, str", "false", 40),
+    ] {
         let rejected = check(&[(
             "m.hgl",
             &format!(
-                "module m\noperator combine<T>(a: T, b: T) -> T\n    properties<{domains}> {{ identity = {identity} }}\n"
+                "module m\noperator seal<T>(a: T, b: T) -> T\n    properties<{domains}> {{ identity = {identity} }}\n"
             ),
         )]);
         assert!(rejected.rejected, "{domains}");
@@ -260,27 +280,35 @@ fn a_property_identity_must_fit_every_domain() {
             "{}",
             rejected.report
         );
+        assert_eq!(rejected.findings[0].primary, identity);
     }
 }
 
 #[test]
 fn a_later_property_clause_cannot_repeat_an_earlier_domain() {
     // GEN-9: the later clause rejects at its repeated domain, including
-    // when the earlier clause gives the law to more than one type.
-    for (earlier, later) in [("i64", "i64"), ("i64, f64", "f64")] {
+    // when either clause gives the law to more than one type.
+    for (earlier, later, repeated, column) in [
+        ("i64", "i64", "i64", 16),
+        ("i64, f64", "f64", "f64", 16),
+        ("list<bool>, str", "i64, list<bool>", "list<bool>", 21),
+    ] {
         let rejected = check(&[(
             "m.hgl",
             &format!(
-                "module m\noperator combine<T>(a: T, b: T) -> T\n    properties<{earlier}> {{ associative }}\n    properties<{later}> {{ commutative }}\n"
+                "module m\noperator manifest<T>(a: T, b: T) -> T\n    properties<{earlier}> {{ associative }}\n    properties<{later}> {{ commutative }}\n"
             ),
         )]);
         assert!(rejected.rejected, "{earlier}; {later}");
         assert_eq!(
             rejected.summary(),
-            ["m.hgl:4:16 operator/property.duplicate GEN-9"],
+            [format!(
+                "m.hgl:4:{column} operator/property.duplicate GEN-9"
+            )],
             "{}",
             rejected.report
         );
+        assert_eq!(rejected.findings[0].primary, repeated);
     }
 }
 
@@ -289,12 +317,18 @@ fn a_property_clause_cannot_repeat_a_domain_or_property() {
     // GEN-9: the diagnostic points at the later domain or property.
     for (clause, repeated) in [
         ("properties<i64, i64> { associative }", "i64"),
-        ("properties<i64, f64, i64> { commutative }", "i64"),
+        (
+            "properties<list<str>, bool, list<str>> { commutative }",
+            "list<str>",
+        ),
         (
             "properties<i64> { associative, associative }",
             "associative",
         ),
-        ("properties<i64> { identity = 0, identity = 1 }", "identity"),
+        (
+            "properties<i64> { identity = 11, associative, identity = 12 }",
+            "identity",
+        ),
     ] {
         let rejected = check(&[(
             "m.hgl",
@@ -310,6 +344,7 @@ fn a_property_clause_cannot_repeat_a_domain_or_property() {
             "{}",
             rejected.report
         );
+        assert_eq!(rejected.findings[0].primary, repeated);
     }
 }
 
@@ -533,6 +568,31 @@ fn quantifier_types_are_bound_inside_nested_type_expressions() {
         "{}",
         rejected.report
     );
+}
+
+#[test]
+fn a_nested_property_domain_cannot_name_a_generic_parameter() {
+    // GEN-9: a nested type parameter makes the whole domain non-concrete.
+    let rejected = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "operator file_under<Entry>(a: Entry, b: Entry) -> Entry\n",
+            "    properties<dict<str, list<Entry>>> { commutative }\n",
+        ),
+    )]);
+    assert!(rejected.rejected, "{}", rejected.report);
+    let [finding] = rejected.findings.as_slice() else {
+        panic!("expected one diagnostic:\n{}", rejected.report);
+    };
+    assert_eq!(finding.at, "m.hgl:3:16");
+    // The catalogue promotion in #1312 only removes the `local:` prefix.
+    assert_eq!(
+        finding.code.trim_start_matches("local:"),
+        "type/property.domain"
+    );
+    assert_eq!(finding.rule, "GEN-9");
+    assert_eq!(finding.primary, "dict<str, list<Entry>>");
 }
 
 #[test]

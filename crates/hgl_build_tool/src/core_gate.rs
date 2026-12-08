@@ -13,7 +13,53 @@ use serde::Deserialize;
 
 use crate::Result;
 
-const SUITES: [&str; 2] = ["conformance", "core_conformance"];
+/// One suite root of the pinned core, run alone (TST-14).
+struct Suite {
+    /// The conformance pack it belongs to; packs are reported apart, never added.
+    pack: &'static str,
+    /// The root under core's `tests/`.
+    root: &'static str,
+    /// The module its executable case names start with.
+    module: &'static str,
+    /// Whether the root must list at least one rejection case.
+    rejections: bool,
+    /// Whether the root must list at least one executable case.
+    executables: bool,
+}
+
+/// The language pack's two roots, the runtime pack and `core_conformance`.
+/// The real-time tier under `conformance/runtime/realtime` is integration
+/// only, so a normal run of the runtime root selects none of it.
+const SUITES: [Suite; 4] = [
+    Suite {
+        pack: "language",
+        root: "conformance/language/rejected",
+        module: "conformance.language.rejected",
+        rejections: true,
+        executables: false,
+    },
+    Suite {
+        pack: "language",
+        root: "conformance/language/accepted",
+        module: "conformance.language.accepted",
+        rejections: false,
+        executables: true,
+    },
+    Suite {
+        pack: "runtime",
+        root: "conformance/runtime",
+        module: "conformance.runtime",
+        rejections: false,
+        executables: true,
+    },
+    Suite {
+        pack: "core_conformance",
+        root: "core_conformance",
+        module: "core_conformance",
+        rejections: false,
+        executables: true,
+    },
+];
 
 static CASE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -26,8 +72,7 @@ static UNSUPPORTED: LazyLock<Regex> = LazyLock::new(|| {
         .expect("target gap regex")
 });
 static REJECTION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:.*/)?tests/([^/]+)/(.+?):\d+ (?:\S+ )+(\S+)$")
-        .expect("rejection identity regex")
+    Regex::new(r"^(?:.*/)?tests/(.+?):\d+ (?:\S+ )+(\S+)$").expect("rejection identity regex")
 });
 static NOT_REJECTED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^expected \S+ on line \d+ of .+: not reported$").expect("rejection failure regex")
@@ -88,7 +133,9 @@ fn listed_cases(list: &KnownGaps) -> Result<(Gaps<'_>, BTreeSet<&str>)> {
             let suite = name
                 .split_once("::")
                 .map_or(name.as_str(), |(suite, _)| suite);
-            if !SUITES.contains(&suite) || gaps.insert(name.as_str(), reason.as_str()).is_some() {
+            if !SUITES.iter().any(|known| known.module == suite)
+                || gaps.insert(name.as_str(), reason.as_str()).is_some()
+            {
                 return Err(
                     format!("duplicate or unknown case in unsupported_cases.toml: {name}").into(),
                 );
@@ -99,9 +146,12 @@ fn listed_cases(list: &KnownGaps) -> Result<(Gaps<'_>, BTreeSet<&str>)> {
     Ok((gaps, rejections))
 }
 
-fn rejection_key(name: &str) -> Option<String> {
+/// The listed name of a rejection case: the suite's module, the file's path
+/// under the suite root (nested directories kept) and the function's name.
+fn rejection_key(suite: &Suite, name: &str) -> Option<String> {
     let found = REJECTION.captures(name)?;
-    Some(format!("{}::{}::{}", &found[1], &found[2], &found[3]))
+    let path = found[1].strip_prefix(suite.root)?.strip_prefix('/')?;
+    Some(format!("{}::{path}::{}", suite.module, &found[2]))
 }
 
 fn gap(detail: &str) -> Option<&str> {
@@ -111,6 +161,7 @@ fn gap(detail: &str) -> Option<&str> {
 /// Require the same cases in discovery and execution. A listed rejection
 /// must fail by missing its expected diagnostic, never for another reason.
 fn verify(
+    suite: &Suite,
     discovered: &Run,
     result: &Run,
     expected: &Gaps<'_>,
@@ -122,9 +173,23 @@ fn verify(
     let failed_rejection = inventory
         .iter()
         .any(|case| case.kind == "rejection" && case.status == "FAILED");
-    let listing = if failed_rejection { 1 } else { 2 };
-    if discovered.status != listing || !inventory.iter().any(|case| case.kind == "executable") {
-        problems.push("the runner could not list the suite's executable cases".into());
+    let lists = |kind| inventory.iter().any(|case| case.kind == kind);
+    let listing = if failed_rejection {
+        1
+    } else if lists("executable") {
+        2
+    } else {
+        0
+    };
+    if discovered.status != listing
+        || inventory.is_empty()
+        || (suite.executables && !lists("executable"))
+        || (suite.rejections && !lists("rejection"))
+    {
+        problems.push(format!(
+            "the runner could not list the cases of {}",
+            suite.root
+        ));
     }
 
     let before: BTreeSet<_> = inventory.iter().map(Case::key).collect();
@@ -144,7 +209,7 @@ fn verify(
     {
         *counts.entry((kind, status)).or_default() += 1;
         if kind == "rejection"
-            && let Some(listed) = rejection_key(name)
+            && let Some(listed) = rejection_key(suite, name)
             && unrejected.contains(listed.as_str())
         {
             if status != "FAILED" || !NOT_REJECTED.is_match(detail) {
@@ -187,8 +252,13 @@ fn verify(
     let waiting = count("executable", "not run");
     let rejected = count("rejection", "passed");
     let unrejected = count("rejection", "FAILED");
+    let executables = if passed + failed + waiting == 0 {
+        "executable cases: none selected".to_owned()
+    } else {
+        format!("executable cases: {passed} passed, {failed} failed, {waiting} not run")
+    };
     let summaries = [
-        format!("executable cases: {passed} passed, {failed} failed, {waiting} not run"),
+        executables,
         format!("rejection cases: {rejected} passed, {unrejected} failed"),
     ];
     if !result
@@ -274,9 +344,14 @@ fn write_list(path: &Path, text: &str, gaps: &Gaps<'_>, list: &KnownGaps) -> Res
     Ok(())
 }
 
-fn suite_args(core: &Path, suite: &str, execute: bool) -> Vec<OsString> {
-    let root = core.join("tests").join(suite);
-    let mut args = vec!["test".into(), root.into_os_string(), "--integration".into()];
+/// The arguments of one run of a suite root. No `--integration`: the
+/// real-time tier runs only when asked for, never in the normal check.
+fn suite_args(core: &Path, suite: &Suite, execute: bool) -> Vec<OsString> {
+    let root = suite
+        .root
+        .split('/')
+        .fold(core.join("tests"), |path, part| path.join(part));
+    let mut args = vec!["test".into(), root.into_os_string()];
     if execute {
         args.extend(["--target".into(), "hgraph".into()]);
     }
@@ -323,8 +398,8 @@ pub(crate) fn check(hgl: &Path, core: &Path, regenerate_list: bool) -> Result<bo
     let (gaps, unrejected) = listed_cases(&list)?;
     let mut problems = Vec::new();
     let mut found = BTreeMap::new();
-    for suite in SUITES {
-        println!("Running {suite}");
+    for suite in &SUITES {
+        println!("Running the {} pack: {}", suite.pack, suite.root);
         io::stdout().flush()?;
         let discovery = run(&hgl, &suite_args(core, suite, false))?;
         let result = run(&hgl, &suite_args(core, suite, true))?;
@@ -336,10 +411,10 @@ pub(crate) fn check(hgl: &Path, core: &Path, regenerate_list: bool) -> Result<bo
         );
         let expected = gaps
             .iter()
-            .filter(|(name, _)| name.starts_with(&format!("{suite}::")))
+            .filter(|(name, _)| name.starts_with(&format!("{}::", suite.module)))
             .map(|(&name, &reason)| (name, reason))
             .collect();
-        problems.extend(verify(&discovery, &result, &expected, &unrejected)?);
+        problems.extend(verify(suite, &discovery, &result, &expected, &unrejected)?);
     }
     if regenerate_list {
         let references = found

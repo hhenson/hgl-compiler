@@ -1,7 +1,6 @@
 //! Prints graph composition passes chosen by lowering (CTRL-7, CTRL-15).
 
-use hgl_analyser::Type;
-use hgl_analyser::hir::{Expr, ExprKind, ValueCategory};
+use hgl_analyser::hir::{Expr, ExprKind};
 use hgl_diagnostics::Location;
 use hgl_lower::each::{Each, Over};
 use hgl_lower::selection::Step;
@@ -11,6 +10,7 @@ use super::names::{self, identifier};
 use super::nodes::Role;
 use super::statements::Scope;
 use super::values::INDENT;
+use crate::runtime;
 
 impl Emitter<'_> {
     /// Print one block per fixed position, or a C++ loop over ordinary values.
@@ -76,58 +76,40 @@ impl Emitter<'_> {
         text: &mut String,
     ) {
         let element = &scope.body.locals[item].ty;
-        let entries = match &sequence.kind {
-            ExprKind::Sequence(entries) => Some(entries.as_slice()),
-            _ => None,
-        };
         let Some(schema) = self.temporal_schema(element, at) else {
             return;
         };
         let indent = INDENT.repeat(depth);
         // Hold every connection before the first pass can rebind a local.
-        let entries: Option<Vec<_>> = entries.map(|entries| {
-            entries
-                .iter()
-                .map(|entry| {
+        let ports: Box<dyn Iterator<Item = String>> =
+            if let ExprKind::Sequence(entries) = &sequence.kind {
+                // A fitted pack supplies individual ports in argument order.
+                let mut held = Vec::with_capacity(entries.len());
+                for entry in entries {
                     let name = names::temporary("each_entry", self.temporary());
                     let port = self.connection(scope, entry, element);
-                    text.push_str(&format!(
-                        "{indent}const ::hgraph::Port<{schema}> {name} = {port};\n"
-                    ));
-                    name
-                })
-                .collect()
-        });
+                    scope
+                        .before
+                        .push(format!("const ::hgraph::Port<{schema}> {name} = {port};"));
+                    held.push(name);
+                }
+                Box::new(held.into_iter())
+            } else {
+                let port = self.wiring_form(scope, sequence);
+                let held = names::temporary("each_source", self.temporary());
+                scope
+                    .before
+                    .push(format!("[[maybe_unused]] const auto {held} = {port};"));
+                Box::new((0..size).map(move |position| {
+                    format!("::{}::element_port({held}, {position})", runtime::NAMESPACE)
+                }))
+            };
         let name = identifier(&scope.body.locals[item].name);
         let role = self.role(item);
         if let Some(context) = self.temporal.as_mut() {
             context.roles[item] = Role::Connection;
         }
-        for position in 0..size {
-            let entry = usize::try_from(position)
-                .ok()
-                .and_then(|position| entries.as_deref()?.get(position));
-            let port = if let Some(entry) = entry {
-                entry.clone()
-            } else {
-                let child = Expr {
-                    kind: ExprKind::Index {
-                        base: Box::new(sequence.clone()),
-                        index: Box::new(Expr {
-                            kind: ExprKind::Literal(hgl_analyser::hir::Value::Int(
-                                i64::try_from(position).unwrap_or(i64::MAX),
-                            )),
-                            ty: Type::Scalar(hgl_analyser::Scalar::I64),
-                            at,
-                            category: ValueCategory::Value,
-                        }),
-                    },
-                    ty: element.clone(),
-                    at,
-                    category: ValueCategory::Connection,
-                };
-                self.wiring_form(scope, &child)
-            };
+        for port in ports {
             text.push_str(&format!(
                 "{indent}{{\n{indent}{INDENT}[[maybe_unused]] const ::hgraph::Port<{schema}> {name} = {port};\n"
             ));

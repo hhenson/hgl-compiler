@@ -99,13 +99,13 @@ transpiler: partial
 - `Step::Each` gives the enclosing graph one pass over fixed connection positions,
   ordinary range bounds, or ordinary collection values. Changing membership stays
   on the HIR path pending #1290.
-- A graph unrolls an ordinary collection or a local fixed-list connection. The current
+- A graph unrolls an ordinary collection or a fixed-list connection. The current
   growing-list and dictionary forms use hgraph child graphs.
 - The legacy dynamic list and dictionary loops run. A set connection or a dynamic loop
   key used as an ordinary value is reported.
 - Left: Struct-field loops and rejection of changing membership await #373. The
-  corresponding Core mapping forms are tracked in #370. The target reports a nonlocal
-  fixed-list connection (#986) or a list size left unresolved by constant evaluation (#240).
+  corresponding Core mapping forms are tracked in #370. The target reports a list size left unresolved
+  by constant evaluation (#240).
 
 ## CTRL-8
 
@@ -226,12 +226,14 @@ analyser: partial
 transpiler: partial
 
 - An unrolled loop's pass shares the graph's locals, including outer bindings
-  carried across passes. Nonlocal fixed-list sources and temporal branch returns
-  in a pass remain unsupported (#1042).
+  carried across passes. The target wires a fixed-list source once, including a
+  call result, and visits its child ports in position order. A fitted pack
+  supplies the ports in argument order. Temporal branch returns in a pass
+  remain unsupported (#1406).
 - Emits wiring-time and temporal switches, unrolls range and fixed-list connection loops, and
   emits the existing dynamic list and dictionary forms.
 - Left: Field traversal and the changing-membership rejection await #373, with dynamic
-  children moving to #370. The loop size, nonlocal list, set, key and branch return
+  children moving to #370. The loop size, set, key and branch return
   restrictions are listed under CTRL-7 and CTRL-14.
 
 ## CTRL-16

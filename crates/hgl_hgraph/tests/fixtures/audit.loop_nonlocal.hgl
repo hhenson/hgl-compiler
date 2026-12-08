@@ -1,0 +1,31 @@
+module audit.loop_nonlocal
+
+# CTRL-15 (#986): carry total across both fixed positions of one call result.
+fn pack_pair(first: i64, second: i64) -> list<i64, 2> { when { return [first, second] } }
+fn use_pair(first: i64, second: i64) -> i64 {
+    var total = first
+    for item in pack_pair(first, second) { total = total + item }
+    return total
+}
+test nonlocal_middle { assert eval use_pair([1], [3]) == [5] }
+
+# CTRL-15: rebinding the source local during the first pass cannot replace
+# the second child of the list that supplied the loop.
+fn use_local(initial: i64, original: list<i64, 2>, replacement: list<i64, 2>) -> i64 {
+    var current = original
+    var digits = initial
+    for item in current {
+        digits = digits * 10 + item
+        current = replacement
+    }
+    return digits
+}
+test local_positions { assert eval use_local([0], [[1, 3]], [[8, 9]]) == [13] }
+
+# FN-19, CTRL-15: each fitted argument supplies its position in the loop.
+fn use_pack(initial: i64, values: ...i64) -> i64 {
+    var digits = initial
+    for item in values { digits = digits * 10 + item }
+    return digits
+}
+test fitted_positions { assert eval use_pack([0], [2], [7], [4]) == [274] }

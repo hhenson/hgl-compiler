@@ -44,7 +44,7 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Mode {
-    /// Run both pinned core suites and compare them with the recorded gaps.
+    /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
     CheckCore {
         hgl: PathBuf,
         core: PathBuf,

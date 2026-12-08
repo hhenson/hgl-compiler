@@ -17,6 +17,7 @@ crates/hgl_cli/tests/fixtures/demo.own_window_reads.hgl	6	compiler	baseline 2026
 crates/hgl_cli/tests/fixtures/demo.window_withdrawal.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_cli/tests/fixtures/test_local_declarations.hgl	10	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/audit.capture_keys.hgl	3	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/audit.loop_nonlocal.hgl	3	compiler	A held producer port, stable local source and ordered fitted arguments in fixed-position loop emission #1405
 crates/hgl_hgraph/tests/fixtures/audit.multiple_bindings.hgl	9	compiler	Independent selection outputs, eager child terminals and definite captures after wiring-time loops #1386
 crates/hgl_hgraph/tests/fixtures/audit.raise_temporal_branch.hgl	2	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/audit.var_and_value.hgl	9	compiler	Consumed selection outputs, nested reference bundles and wiring-time expression bindings #1386

@@ -563,8 +563,13 @@ later the fixture programs' tests. Each case the target does not run is
 listed with its reason in
 [`crates/hgl_hgraph/ci/unsupported_cases.toml`](../../crates/hgl_hgraph/ci/unsupported_cases.toml).
 The list covers the remaining nullable store put case. Build `hgl` and use
-`hgl_build_tool check-core`, which runs the pinned core's `tests/conformance`
-and `tests/core_conformance` on the target, including integration tests:
+`hgl_build_tool check-core`, which runs each suite root of the pinned core
+alone on the target: the language pack's `tests/conformance/language/rejected`
+and `tests/conformance/language/accepted`, the runtime pack's
+`tests/conformance/runtime`, and `tests/core_conformance`. It passes no
+`--integration`, so the runtime pack's real-time tier,
+`tests/conformance/runtime/realtime`, is not run; run it apart with
+`hgl test spec/hgl_core/tests/conformance/runtime/realtime --target hgraph --integration-only`:
 
 ```sh
 cargo build --locked --bin hgl
@@ -572,11 +577,13 @@ cargo run --locked --quiet -p hgl_build_tool -- check-core target/debug/hgl spec
 ```
 
 It compares the runner's full discovery and execution lists and prints
-the outcomes and counts for each suite. A case can be reported as not
+the outcomes and counts for each root under its pack, never added together. A case can be reported as not
 run only for its source-located diagnostic of the target, `the hgraph
 target does not write ... yet`, under the form the list gives it. A
 rejection case can fail only by not being rejected, and only where it is
-listed under the file's `[rejections]`, by `suite::file::declaration`
+listed under the file's `[rejections]`, by `module::file::declaration`
+(for example `conformance.language.rejected::references.hgl::name`, the
+file's path under its root kept whole)
 and a reason that names the rule not yet built; the analyser's and the
 driver's corpus tests read the same list. An assertion or source
 failure, a host that did not run a case, a new gap, or a listed case

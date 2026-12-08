@@ -640,6 +640,7 @@ fn record(value: i64) {}
 fn changing(items: list<i64>) { for item in items { record(item) } }
 fn pair(x: i64) -> list<i64, 2> { when { return [x, x] } }
 fn nonlocal(x: i64) { for item in pair(x) { record(item) } }
+fn unresolved<const N: i64>(items: list<i64, N>) { for item in items { record(item) } }
 "#,
     )]);
     let at = At::new(&program, "folded", 1);
@@ -695,7 +696,23 @@ fn nonlocal(x: i64) { for item in pair(x) { record(item) } }
             ends: false
         }
     ));
-    let (refused, ends) = unwritten(At::new(&program, "nonlocal", 0).lower(0));
+    assert!(matches!(
+        At::new(&program, "nonlocal", 0).lower(0),
+        Lowered::Step {
+            step: Step::Each(Each {
+                over: Over::Positions {
+                    list: Expr {
+                        kind: ExprKind::Call { .. },
+                        ..
+                    },
+                    count: 2
+                },
+                ..
+            }),
+            ends: false
+        }
+    ));
+    let (refused, ends) = unwritten(At::new(&program, "unresolved", 0).lower(0));
     assert!(!ends);
-    assert_eq!(refused.reason, &reasons::LOOP_NONLOCAL);
+    assert_eq!(refused.reason, &reasons::LOOP_SIZE);
 }
