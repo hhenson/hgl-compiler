@@ -399,20 +399,17 @@ version = "2026.12.2"
 dependencies = [
  "blake3",
  "clap",
- "ctrlc",
- "dirs",
  "hgl_analyser",
  "hgl_diagnostics",
  "hgl_doc",
+ "hgl_driver",
  "hgl_hgraph",
+ "hgl_hgraph_driver",
  "hgl_lexer",
  "hgl_parser",
  "hgl_runner",
  "hgl_source",
- "nix",
- "object 0.41.0",
  "pulldown-cmark",
- "serde",
  "serde_json",
  "shlex",
  "tempfile",
@@ -444,6 +441,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hgl_driver"
+version = "2026.12.2"
+dependencies = [
+ "hgl_analyser",
+ "hgl_diagnostics",
+ "hgl_lexer",
+ "hgl_parser",
+ "hgl_runner",
+ "hgl_source",
+ "serde",
+ "walkdir",
+]
+
+[[package]]
 name = "hgl_hgraph"
 version = "2026.12.2"
 dependencies = [
@@ -453,6 +464,28 @@ dependencies = [
  "hgl_lower",
  "hgl_parser",
  "hgl_source",
+]
+
+[[package]]
+name = "hgl_hgraph_driver"
+version = "2026.12.2"
+dependencies = [
+ "blake3",
+ "ctrlc",
+ "dirs",
+ "hgl_analyser",
+ "hgl_diagnostics",
+ "hgl_driver",
+ "hgl_hgraph",
+ "hgl_runner",
+ "hgl_source",
+ "nix",
+ "object 0.41.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "walkdir",
+ "which",
 ]
 
 [[package]]

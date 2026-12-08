@@ -16,6 +16,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+/// The SDK tag pinned by the workspace.
+pub const HGRAPH_TAG: &str = include_str!("../../../../HGRAPH_TAG").trim_ascii();
+
 /// The workspace root, the directory of the top `Cargo.toml`.
 pub fn workspace() -> PathBuf {
     // CARGO_MANIFEST_DIR is this crate's directory, set by Cargo when it

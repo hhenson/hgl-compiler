@@ -8,7 +8,7 @@
 // the runner gives it, `module.path::name` (TST-15), and its `main` calls
 // `hglrt::testing::main`, which runs the ones named on the command line and
 // records what becomes of each in a results file, in the form the build
-// driver reads (`crates/hgl_cli/src/hgraph/results.rs`):
+// driver reads (`crates/hgl_hgraph_driver/src/hgraph/results.rs`):
 //
 //     EXECUTABLE RESULTS TEST...
 //

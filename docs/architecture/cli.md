@@ -2,11 +2,11 @@
 
 ## Target commands
 
-The CLI selects a `TargetDriver` in `crates/hgl_cli/src/target.rs` for
-`emit`, `build`, `run`, and `test --target`. `build --clean` calls the
-driver's `clean` operation, which clears generated artifacts and rebuilds
-while holding the same workspace lock. The hgraph implementation is in
-`crates/hgl_cli/src/hgraph.rs` and `hgraph/` pending the driver move (#1255).
+The CLI selects a `TargetDriver` for `emit`, `build`, `run`, and
+`test --target`. The interface, shared program preparation, and reports
+live in `hgl_driver`. `build --clean` calls the driver's `clean` operation,
+which clears generated artifacts and rebuilds while holding the same
+workspace lock. The hgraph implementation lives in `hgl_hgraph_driver`.
 
 ## Running an application
 
@@ -27,7 +27,7 @@ options" (the program-execution chapter's core boundary):
 | `--arg NAME=VALUE` | The argument `NAME` of the entry, in place of the application's |
 | `--config start=VALUE`, `--config end=VALUE`, `--config length=VALUE` | That field of the run's configuration, core's `RunConfig`'s, over the default the application's `inject run_config{...}` gives it. An `end` given takes out a default `length`, and a `length` a default `end` (RUN-6: "An `end` or a `length` that what starts an application gives replaces a default of either"); both given are the run's, which refuses them (`run.end_and_length`) |
 
-The value is HGL, one expression on one line. `hgl_cli`'s `replace`
+The value is HGL, one expression on one line. `hgl_driver`'s `replace`
 puts it, in parentheses, in the application's text: an argument in the
 run statement, in place of the value the application wrote for that
 parameter or by name where it wrote none; a field in the braces of the

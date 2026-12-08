@@ -16,7 +16,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | Emitter | `crates/hgl_hgraph/src/emit.rs` and `emit/` by concern: `names`, `types`, `composites`, `values`, `statements`, `expressions`, `calls`, `nodes`, `graphs`, `sources`, `tests`, `apps`; the temporal forms through the dispatch point, `forms` ("Temporal forms: what a construct lane reads" below), and its families `scalars`, `endpoints`, `nodes`, `sources`, `graphs`, `tests`, `windows`, `references`, `apps`, `scheduling`, `activity`, `lifting`, `control`, `nullables`, `structs`, `keyed`, `lists` | Writes each declaration, instance, named test and application's run statement as a piece: a prototype for the module's header, a definition for its unit, the functions it calls, and the first form in it not written |
 | Assembly | `crates/hgl_hgraph/src/assemble.rs` | Keeps the pieces the target can write and the generic instances they reach. Writes the module's declarations and types headers, its definition units and the runnable entry units. A mixed build separates test definitions into `test-mod-<module>.cpp` units |
 | Runtime library | `crates/hgl_hgraph/src/runtime.rs`, `build.rs` | Carries `runtime/hgraph` in `hgl`, and reads from its headers which of core's natives it defines |
-| Build driver | `crates/hgl_cli/src/hgraph.rs` and `hgraph/` | Finds the toolchain, prepares it once, builds a program in a workspace kept between runs, runs the executables and reads their results |
+| Build driver | `crates/hgl_hgraph_driver` | Finds the toolchain, prepares it once, builds a program in a workspace kept between runs, runs the executables and reads their results |
 
 | HGL | C++ |
 | --- | --- |
@@ -320,6 +320,10 @@ is not used yet.
 
 ## The build driver
 
+`hgl_hgraph_driver` sits beside `hgl_hgraph` so the emitter's dependencies
+stay with code generation. The driver calls the emitter and owns the SDK,
+toolchain, workspace, and processes for native builds and runs.
+
 | Variable | What it names |
 | --- | --- |
 | `HGL_HGRAPH_SDK` | hgraph's C++ SDK prefix. Defaults to `../libexec/hgraph-sdk` beside the resolved executable |
@@ -344,7 +348,7 @@ single warning line to standard error.
 An ordinary build links the optimised libraries: those `HGL_HGRAPH_SDK`
 and `HGL_HGRAPH_DEPS` name, or the release's own. A debug build links
 hgraph's libraries built for debugging where they are given, and the
-optimised ones otherwise (`choose` in `crates/hgl_cli/src/hgraph/sdk.rs`):
+optimised ones otherwise (`choose` in `crates/hgl_hgraph_driver/src/hgraph/sdk.rs`):
 those `HGL_HGRAPH_DEBUG` names; else, where neither `HGL_HGRAPH_SDK` nor
 `HGL_HGRAPH_DEPS` is set, those in `../libexec/hgraph-debug` beside the
 resolved executable, where their `hgl-sdk.txt` names the hgraph tag
@@ -435,7 +439,7 @@ is the description every generated unit is built with
 (`description.json`); and the library's header is precompiled with it,
 beside it as `hgl_pch.h.gch` for GCC and `hgl_pch.h.pch` for clang.
 What differs between the two families is said in one place, `Family` in
-`crates/hgl_cli/src/hgraph/sdk.rs`. On Linux, links add
+`crates/hgl_hgraph_driver/src/hgraph/sdk.rs`. On Linux, links add
 `-Wl,--disable-new-dtags`, so that the SDK's libraries find their
 dependencies, and `-fuse-ld=lld` where `ld.lld` is on the `PATH`; an
 executable is run with the libraries' directories in `LD_LIBRARY_PATH`.
@@ -727,7 +731,7 @@ hashes a value it holds as configuration, a source's items, through
 An executable of a module's tests calls `hglrt::testing::main` from its
 own `main`: `EXECUTABLE RESULTS TEST...` runs the tests named, in order, and
 writes RESULTS (`start N`, `passed N`, `failed N LINE TEXT`, `unloaded N
-TEXT`), which the build driver reads (`crates/hgl_cli/src/hgraph/results.rs`).
+TEXT`), which the build driver reads (`crates/hgl_hgraph_driver/src/hgraph/results.rs`).
 `LINE` is the line of the
 last statement the test marked with `statement()`. A test held to a time
 limit (TST-17) is named `NAME@MICROSECONDS`: it runs on a thread of its

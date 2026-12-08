@@ -45,11 +45,13 @@ Rules for every stage:
 | `hgl_doc` | Analysed interfaces and their attached SDOC comments to an HTML reference or JSON API model | [documentation.md](documentation.md) |
 | `hgl_runner` | The cases of a program and the outcome of each | rejection cases (`# expect-error`); executable cases handed to a target to run; see [Test runner](architecture/runner.md) |
 | `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl run`; see [CLI](architecture/cli.md) |
+| `hgl_driver` | Shared source discovery, program preparation, reports, and target interface | see [Target commands](architecture/cli.md#target-commands) |
 | `hgl_build_tool` | Workspace commands for the Core conformance gate, release packaging and checks | implemented |
 | formatter | Syntax tree to source text | planned |
 | optimiser | Typed bodies to target-independent optimisation plans | The first pass plans in-place string appends (`hgl_lower::optimise`) |
 | `hgl_lower` | Lowering and optimisation of the analysed program | see [Lowering](architecture/lowering.md) |
-| `hgl_hgraph` | The hgraph target emits C++ against hgraph's C++ API. `hgl_cli` calls its driver through the [target interface](architecture/cli.md#target-commands) | in part: it runs core's cases but those its list names; see [hgraph](architecture/hgraph.md) |
+| `hgl_hgraph` | The hgraph target emits C++ against hgraph's C++ API | in part: core's cases except those its list names; see [hgraph](architecture/hgraph.md) |
+| `hgl_hgraph_driver` | Drives the emitter and owns the SDK, native builds, cleanup, and execution | see [The build driver](architecture/hgraph.md#the-build-driver) |
 
 A crate is created when its stage is built, not before.
 [rules.md](rules.md) lists each rule of the specification against the stage
@@ -152,26 +154,26 @@ the job the way the design needs is dropped.
 | Crate | Used by | For |
 | --- | --- | --- |
 | `clap` | `hgl_cli`, `hgl_build_tool` | command-line parsing and help text |
-| `serde` | `hgl_cli`, `hgl_doc`, `hgl_runner`, `hgl_build_tool` | documentation, built test records and release metadata |
-| `serde_json` | `hgl_cli`, `hgl_doc`, `hgl_build_tool` | check diagnostics, API documentation, native build records and release metadata as JSON |
-| `blake3` | `hgl_cli`, `hgl_doc` | content fingerprints for native build reuse and stable filenames for long documentation module names |
+| `serde` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_doc`, `hgl_runner`, `hgl_build_tool` | documentation, built test records and release metadata |
+| `serde_json` | `hgl_cli`, `hgl_hgraph_driver`, `hgl_doc`, `hgl_build_tool` | check diagnostics, API documentation, native build records and release metadata as JSON |
+| `blake3` | `hgl_hgraph_driver`, `hgl_doc`, `hgl_cli`'s tests | content fingerprints for native build reuse and stable filenames for long documentation module names |
 | `regex` | `hgl_build_tool` | runner case rows and the release's path and binary checks |
 | `sha2` | `hgl_build_tool` | SHA-256 fingerprints for the native release cache |
 | `toml` | `hgl_build_tool` | workspace version and Core conformance inventory |
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |
-| `ctrlc` | `hgl_cli` | handles stops during preparation, native builds and application execution |
-| `nix` | `hgl_cli` on Linux and macOS | passes the build lock to native jobs and sets the parent-death signal on Linux |
+| `ctrlc` | `hgl_hgraph_driver` | handles stops during preparation, native builds and application execution |
+| `nix` | `hgl_hgraph_driver` on Linux and macOS | passes the build lock to native jobs and sets the parent-death signal on Linux |
 | `petgraph` | `hgl_analyser` | the graph of imports and the groups of modules in a cycle |
 | `stacker` | `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low |
 | `rowan` | `hgl_parser` | the lossless syntax tree: nodes, tokens, byte ranges, traversal |
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings and links of a checked document ([examples](examples.md)) |
 | `shlex` | `hgl_cli`'s tests | a checked document's `$ hgl ...` line split into arguments as a POSIX shell splits it |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
-| `tempfile` | `hgl_cli`, `hgl_build_tool` | temporary build and release files, including staging beside a cache for atomic replacement |
-| `walkdir` | `hgl_cli`, `hgl_build_tool` | source discovery and release-tree inspection |
-| `dirs` | `hgl_cli` | the user's cache directory, where the hgraph target's builds are kept |
-| `which` | `hgl_cli` | the programs the hgraph target builds with, found on the `PATH` |
-| `object` | `hgl_cli` | the headers of a shared library, ELF and Mach-O: that each of hgraph's libraries built for debugging is whole before a debug build links it |
+| `tempfile` | `hgl_cli`, `hgl_hgraph_driver`, `hgl_build_tool` | temporary files and atomic staging for documentation, builds, releases and tests |
+| `walkdir` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | source discovery, SDK and release-tree inspection, and checked-document discovery |
+| `dirs` | `hgl_hgraph_driver` | the user's cache directory, where the hgraph target's builds are kept |
+| `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
+| `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them |
 
 The hgraph target's build driver runs programs, not crates: GCC 15 or
 later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`

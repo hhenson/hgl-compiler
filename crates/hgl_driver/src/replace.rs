@@ -41,26 +41,26 @@ use hgl_source::{FileId, SourceMap, Span};
 
 /// One replacement, as the command line gives it: `upto=5`.
 #[derive(Debug, Clone)]
-pub(crate) struct Replacement {
+pub struct Replacement {
     /// The parameter of the entry, or the field of the configuration.
-    pub(crate) name: String,
+    pub name: String,
     /// What to give it: HGL, one expression.
-    pub(crate) value: String,
+    pub value: String,
 }
 
 /// Application inputs supplied on the command line (RUN-2, RUN-6).
-pub(crate) struct Replacements<'a> {
+pub struct Replacements<'a> {
     /// The application selected by path, when named.
-    pub(crate) application: Option<&'a str>,
+    pub application: Option<&'a str>,
     /// Entry arguments to replace.
-    pub(crate) arguments: &'a [Replacement],
+    pub arguments: &'a [Replacement],
     /// Run configuration fields to supply.
-    pub(crate) configuration: &'a [Replacement],
+    pub configuration: &'a [Replacement],
 }
 
 /// Reads `NAME=VALUE`. The command line's parser calls this for each
 /// `--arg` and each `--config`, and prints the message of a failure.
-pub(crate) fn replacement(written: &str) -> Result<Replacement, String> {
+pub fn replacement(written: &str) -> Result<Replacement, String> {
     // The first `=` ends the name: a value may hold one, `a == b`.
     let Some((name, value)) = written.split_once('=') else {
         return Err("a replacement is NAME=VALUE".to_string());
@@ -367,12 +367,12 @@ pub(crate) fn inferred_generics(
 
 /// Byte ranges of replacement text, in rewritten and original source order.
 #[derive(Default)]
-pub(crate) struct SourceEdits(Vec<(std::ops::Range<usize>, Span)>);
+pub struct SourceEdits(Vec<(std::ops::Range<usize>, Span)>);
 
 impl SourceEdits {
     /// Translate a rewritten byte offset to the original file. A replacement
     /// points at the value it replaced. An insertion has no on-disk location.
-    pub(crate) fn original_offset(&self, offset: u32) -> Option<u32> {
+    pub fn original_offset(&self, offset: u32) -> Option<u32> {
         let byte = offset as usize;
         let preceding = self.0.partition_point(|(range, _)| range.start <= byte);
         let Some((range, original)) = self.0[..preceding].last() else {

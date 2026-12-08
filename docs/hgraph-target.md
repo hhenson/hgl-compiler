@@ -32,7 +32,7 @@ analysed program
 lowered facts
     |  hgl_hgraph     (one C++ unit for each HGL module)
 C++ sources
-    |  build driver in hgl_cli (precompiled header, ninja, a fast linker)
+    |  hgl_hgraph_driver (precompiled header, ninja, a fast linker)
 one executable for each test module or application
     |  links libhglrt (this repository's C++ runtime library) and hgraph
 ```
@@ -42,7 +42,7 @@ one executable for each test module or application
 | `hgl_lower` | `crates/hgl_lower` | What a target decides from the language's rules alone: the copy rule, instance collection and canonical names, what blocks a piece, eval wiring, the child-graph analyses, HGL type facts. The analyser records what it works out on the analysed program: whether each expression is a connection (`hir::Expr::category`), which calls are lifted (the call's `lifted`), what is a source (`Module::is_source`) |
 | `hgl_hgraph` | `crates/hgl_hgraph` | C++ for types, value functions, nodes, graphs, tests and applications. No semantic decision that `hgl_lower` or the analyser can make |
 | `libhglrt` | `runtime/hgraph` | Core's native declarations; checked reads and failures; sources and wakes; the test and application host (traces, comparison, outcomes) |
-| Build driver | `crates/hgl_cli/src/hgraph.rs` and `hgraph/` | Implements the CLI's [target interface](architecture/cli.md#target-commands). Finds the SDK, writes the build, compiles what changed, links, runs. A failed build never runs an older executable |
+| `hgl_hgraph_driver` | `crates/hgl_hgraph_driver` | Implements the [target interface](architecture/cli.md#target-commands). Finds the SDK, writes the build, compiles what changed, links, runs. A failed build never runs an older executable |
 
 ## What is written
 

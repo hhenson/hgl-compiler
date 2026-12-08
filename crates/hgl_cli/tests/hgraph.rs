@@ -25,7 +25,7 @@ mod documents;
 #[path = "hgraph/empty_tuples.rs"]
 mod empty_tuples;
 #[cfg(unix)]
-#[path = "common/executable.rs"]
+#[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
 #[path = "hgraph/formatting.rs"]
 mod formatting;
@@ -363,7 +363,7 @@ fn release_prefixes_follow_the_real_executable() {
     fs::write(sdk.join("hgraphConfig.cmake"), "").unwrap();
     fs::write(
         bundle.join("libexec/hgraph-sdk/hgl-sdk.txt"),
-        concat!("tag=", env!("HGL_HGRAPH_TAG"), "\n"),
+        format!("tag={}\n", common::HGRAPH_TAG),
     )
     .unwrap();
     let deps = bundle.join("libexec/hgraph-deps");

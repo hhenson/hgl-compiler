@@ -1,0 +1,130 @@
+//! Target-independent inputs and operations for the CLI's target drivers.
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use hgl_analyser::Program;
+use hgl_diagnostics::Diagnostics;
+use hgl_parser::Limits;
+use hgl_runner::Selection;
+use hgl_source::SourceMap;
+
+use crate::replace::Replacement;
+
+/// The compiler's source limits supplied to a command.
+#[derive(Clone, Copy)]
+pub struct LimitArgs {
+    /// Maximum nesting of expressions, types, and blocks.
+    pub nesting_limit: usize,
+    /// Maximum syntax tree depth.
+    pub tree_depth_limit: usize,
+}
+
+impl LimitArgs {
+    /// The options as the parser takes them.
+    pub fn limits(self) -> Limits {
+        Limits {
+            nesting: self.nesting_limit,
+            tree_depth: self.tree_depth_limit,
+        }
+    }
+}
+
+/// The inputs of a build, including a rebuild that first cleans its workspace.
+pub struct BuildArgs {
+    /// Source roots of the program.
+    pub roots: Vec<PathBuf>,
+    /// Build the test executables as well.
+    pub tests: bool,
+    /// Export the generated sources' compilation database.
+    pub compile_commands: bool,
+    /// Persistent workspace to use in place of the default cache location.
+    pub out: Option<PathBuf>,
+    /// Include native debug symbols and source locations.
+    pub debug: bool,
+    /// Format for the build report.
+    pub format: BuildFormat,
+    /// Application to describe or apply replacements to.
+    pub application: Option<String>,
+    /// Entry argument replacements (RUN-2).
+    pub arguments: Vec<Replacement>,
+    /// Run configuration supplied to the application (RUN-6).
+    pub config: Vec<Replacement>,
+    /// Limits for reading the program's sources.
+    pub limits: LimitArgs,
+}
+
+/// How a target describes build results.
+pub enum BuildFormat {
+    /// A human-readable summary.
+    Text,
+    /// A machine-readable build description.
+    Json,
+}
+
+/// The inputs of an application run or debug launch.
+pub struct RunArgs {
+    /// Source roots of the program.
+    pub roots: Vec<PathBuf>,
+    /// Application to run, or the program's sole application by default.
+    pub application: Option<String>,
+    /// Entry argument replacements (RUN-2).
+    pub arguments: Vec<Replacement>,
+    /// Run configuration supplied to the application (RUN-6).
+    pub config: Vec<Replacement>,
+    /// Parent directory for a debug launch workspace.
+    pub debug_build: Option<PathBuf>,
+    /// Persistent workspace to use in place of the default cache location.
+    pub keep: Option<PathBuf>,
+    /// Limits for reading the program's sources.
+    pub limits: LimitArgs,
+}
+
+/// The build inputs for a run of the selected test cases.
+pub struct TestArgs {
+    /// Source roots of the program.
+    pub roots: Vec<PathBuf>,
+    /// Persistent workspace for a test debug launch plan.
+    pub debug_build: Option<PathBuf>,
+    /// Persistent workspace to use in place of the default cache location.
+    pub keep: Option<PathBuf>,
+    /// Limits for reading the program's sources.
+    pub limits: LimitArgs,
+}
+
+/// The target operations used by the CLI. Each driver reports its command's
+/// result and returns the exit status.
+pub trait TargetDriver {
+    /// Transpiles the checked program and writes the emitted files.
+    fn emit(
+        &self,
+        program: &Program,
+        sources: &SourceMap,
+        diagnostics: Diagnostics,
+        out: &Path,
+    ) -> ExitCode;
+
+    /// Builds or reuses the requested artifacts without running them.
+    fn build(&self, arguments: &BuildArgs) -> ExitCode;
+
+    /// Clears generated artifacts and rebuilds them under the same lock.
+    /// This is the `hgl build --clean` operation.
+    fn clean(&self, arguments: &BuildArgs) -> ExitCode;
+
+    /// Builds or reuses the selected application and runs it or describes its debug launch.
+    fn run(&self, arguments: &RunArgs) -> ExitCode;
+
+    /// Checks and runs the selected cases or describes their debug launch.
+    fn test(
+        &self,
+        arguments: &TestArgs,
+        selection: &Selection,
+        paths: Option<&[PathBuf]>,
+    ) -> ExitCode;
+
+    /// Handles the private child process entry that passes on the build lock.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn native_build_child(&self, parent: u32, program: &Path, arguments: &[OsString]) -> ExitCode;
+}

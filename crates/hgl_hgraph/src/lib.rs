@@ -8,8 +8,8 @@
 //! entry unit, the `main` of one executable that runs the module's
 //! tests chosen when it runs. The generated code links `libhglrt`, this
 //! repository's C++ runtime library ([`runtime`]), and hgraph. Building
-//! and running is the build driver's, in `hgl_cli`. Nothing here checks the language: what
-//! reaches this stage has been checked.
+//! and running belong to the adjacent `hgl_hgraph_driver` crate. This
+//! stage receives a checked program.
 //!
 //! What this target cannot yet write is reported as a `build`
 //! diagnostic, and is left out of the files, with every piece of the
