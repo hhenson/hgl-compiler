@@ -21,7 +21,7 @@ use hgl_analyser::hir::{
 };
 use hgl_analyser::{LocalKind, Program, Type};
 use hgl_lower::copies::Copies;
-use hgl_lower::graphs::{alternative_statements, always_returns, may_return};
+use hgl_lower::graphs::{alternative_statements, always_returns};
 use hgl_lower::optimise::Optimisations;
 
 use super::Emitter;
@@ -49,6 +49,9 @@ pub(super) struct Scope<'b> {
     /// something else decides it: the right of `&&` or `||`, a branch
     /// of an `if` written as an expression.
     pub(super) conditional: usize,
+    /// The returns in an ordinary value expression yield from its C++
+    /// lambda. Those paths still reach the enclosing graph (CTRL-10).
+    pub(super) value_lambda: bool,
     /// True once something that may fail or do anything has been
     /// written of the statement being written (EXPR-13).
     pub(super) acted: bool,
@@ -85,6 +88,7 @@ impl<'b> Scope<'b> {
             testing: false,
             before: Vec::new(),
             conditional: 0,
+            value_lambda: false,
             acted: false,
             read: false,
             statement_call: false,
@@ -326,9 +330,10 @@ impl Emitter<'_> {
                 let mut bindings = AlternativeBindings::default();
                 let mut arm =
                     |emitter: &mut Self, expr: &Expr, scope: &mut Scope, text: &mut String| {
+                        let yields = scope.value_lambda;
                         bindings.arm(
                             emitter,
-                            || !always_returns(&alternative_statements(Some(expr))),
+                            || yields || !always_returns(&alternative_statements(Some(expr))),
                             |emitter| {
                                 emitter.branch(scope, expr, depth + 1, text);
                             },
@@ -355,9 +360,12 @@ impl Emitter<'_> {
                         break;
                     }
                     let before = std::mem::take(&mut scope.before);
+                    let bound = self.control.bound.clone();
                     let written = self.expression(scope, condition);
                     if !scope.before.is_empty() {
+                        // The nested else block will emit this condition and its bindings.
                         scope.before = before;
+                        self.control.bound = bound;
                         break;
                     }
                     scope.before = before;
@@ -414,7 +422,9 @@ impl Emitter<'_> {
                     return;
                 }
                 text.push_str(&format!("{indent}while ({condition})\n{indent}{{\n"));
-                self.statements(scope, statements, depth + 1, text);
+                self.with_scoped_bindings(|emitter| {
+                    emitter.statements(scope, statements, depth + 1, text)
+                });
                 text.push_str(&format!("{indent}}}\n"));
             }
             // CTRL-12: `for item in items { ... }` over a list. The name
@@ -435,7 +445,9 @@ impl Emitter<'_> {
                     let name = identifier(&body.locals[*name].name);
                     let header = self.range_header(scope, lower, upper, &name);
                     text.push_str(&format!("{indent}{header}\n"));
-                    self.statements(scope, statements, depth + 1, text);
+                    self.with_unrolled_bindings(bound, |emitter| {
+                        emitter.statements(scope, statements, depth + 1, text)
+                    });
                     text.push_str(&format!("{indent}}}\n"));
                     return;
                 }
@@ -474,7 +486,9 @@ impl Emitter<'_> {
                     format!("const {element}& {local}")
                 };
                 text.push_str(&format!("{indent}for ({binding} : {source})\n{indent}{{\n"));
-                self.statements(scope, statements, depth + 1, text);
+                self.with_unrolled_bindings(bound, |emitter| {
+                    emitter.statements(scope, statements, depth + 1, text)
+                });
                 text.push_str(&format!("{indent}}}\n"));
             }
             // CTRL-6: the selector is evaluated once, and each label is
@@ -855,12 +869,6 @@ fn mentions(statements: &[Stmt], local: LocalId) -> usize {
         _ => {}
     });
     found
-}
-
-/// True where some path through `statements` returns from the function:
-/// an expression that holds them cannot be written as one.
-pub(super) fn returns(statements: &[Stmt]) -> bool {
-    may_return(statements)
 }
 
 /// Where `statement` is written: a declaration where the name it

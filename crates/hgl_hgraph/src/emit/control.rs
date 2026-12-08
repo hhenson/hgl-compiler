@@ -78,7 +78,7 @@ pub(super) struct State {
     /// The locals of the graph being written that have a value where the
     /// statement being written stands: what a child graph written there
     /// may take of it (`hgl_lower::graphs::taken`).
-    bound: Vec<usize>,
+    pub(super) bound: Vec<usize>,
     /// How many loops unrolled while the graph is built enclose what is
     /// written.
     unrolling: usize,
@@ -100,22 +100,22 @@ impl AlternativeBindings {
     }
 
     /// Emit one arm without exposing its first assignments to its siblings.
-    pub(super) fn arm<'p>(
+    pub(super) fn arm<'p, T>(
         &mut self,
         emitter: &mut Emitter<'p>,
         continues: impl FnOnce() -> bool,
-        write: impl FnOnce(&mut Emitter<'p>),
-    ) {
+        write: impl FnOnce(&mut Emitter<'p>) -> T,
+    ) -> T {
         if emitter.kind() != Some(Kind::Graph) {
-            write(emitter);
-            return;
+            return write(emitter);
         }
-        let entry = emitter.control.bound.clone();
-        write(emitter);
-        if continues() {
-            self.include(&emitter.control.bound);
-        }
-        emitter.control.bound = entry;
+        emitter.with_scoped_bindings(|emitter| {
+            let result = write(emitter);
+            if continues() {
+                self.include(&emitter.control.bound);
+            }
+            result
+        })
     }
 
     /// An omitted `else` also reaches the continuation with its input bindings.
@@ -179,7 +179,7 @@ impl Family for Control {
             match written {
                 Branched::Ended => break,
                 Branched::Written => {}
-                Branched::No => emitter.plain_statement(scope, statement, depth, text),
+                Branched::No => emitter.statement(scope, statement, depth, text),
             }
             emitter.bind_statement(statement);
         }
@@ -302,6 +302,18 @@ fn connection_root(emitter: &Emitter, place: &Expr) -> Option<usize> {
 }
 
 impl Emitter<'_> {
+    /// Bindings established only in this path are usable while it is
+    /// emitted, but do not become definite in the enclosing graph (CTRL-11).
+    pub(super) fn with_scoped_bindings<T>(&mut self, write: impl FnOnce(&mut Self) -> T) -> T {
+        if self.kind() != Some(Kind::Graph) {
+            return write(self);
+        }
+        let entry = self.control.bound.clone();
+        let result = write(self);
+        self.control.bound = entry;
+        result
+    }
+
     /// Locals of an unrolled loop are in scope while its body is written
     /// and can be taken by a temporal branch (CTRL-7, CTRL-15, EXPR-17).
     pub(super) fn with_unrolled_bindings<T>(
@@ -309,32 +321,16 @@ impl Emitter<'_> {
         names: &[usize],
         write: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        let before = self.control.bound.clone();
-        self.control.bound.extend(names);
-        self.control.unrolling += 1;
-        let result = write(self);
-        self.control.unrolling -= 1;
-        self.control.bound = before;
-        result
-    }
-
-    /// Writes `statement` of a graph that is no control flow of this
-    /// family's. The names of a loop unrolled while the graph is built
-    /// have values in its body.
-    fn plain_statement(
-        &mut self,
-        scope: &mut Scope,
-        statement: &Stmt,
-        depth: usize,
-        text: &mut String,
-    ) {
-        if let Stmt::For { names, .. } = statement {
-            self.with_unrolled_bindings(names, |emitter| {
-                emitter.statement(scope, statement, depth, text);
-            });
-            return;
+        if self.kind() != Some(Kind::Graph) {
+            return write(self);
         }
-        self.statement(scope, statement, depth, text);
+        self.with_scoped_bindings(|emitter| {
+            emitter.control.bound.extend(names);
+            emitter.control.unrolling += 1;
+            let result = write(emitter);
+            emitter.control.unrolling -= 1;
+            result
+        })
     }
 
     /// Notes what `statement` gives a value: a local declared with one,

@@ -119,3 +119,57 @@ fn forward(outer: bool, inner: bool, a: i64, b: i64) -> i64 {
 test eager_field_terminal {
     assert eval forward([true, _, _, false], [true, _, false, _], [1, _, 3, _], [10, 20, _, 40]) == [2, _, 3, 40]
 }
+
+# CTRL-11, CTRL-12: building the iterable first binds x even on zero passes.
+fn from_sequence(on: bool, a: i64, const items: list<i64>) -> i64 {
+    var x: i64
+    for item in ({
+        x = a + 1
+        items
+    }) {
+        x = x + item
+    }
+    if on { x = x + 10 }
+    return x
+}
+
+test iterable_binding_precedes_the_loop {
+    assert eval from_sequence([false, true], [1, 2], []) == [2, 13]
+    assert eval from_sequence([false, true], [1, 2], [3]) == [5, 16]
+}
+
+# CTRL-11: the first temporal assignment after a zero-trip loop takes
+# no incoming port from its body. The condition itself always runs.
+fn after_while(const go: bool, on: bool, a: i64) -> i64 {
+    var x: i64
+    var y: i64
+    var more = go
+    while ({
+        y = a + 10
+        more
+    }) {
+        x = a
+        more = false
+    }
+    if on { x = y + 1 } else { x = y }
+    return x
+}
+
+test while_condition_binds_but_body_can_be_skipped {
+    assert eval after_while(false, [true, false], [1, 2]) == [12, 12]
+}
+
+# EXPR-17, CTRL-11: an ordinary comprehension may never build its entry.
+fn after_comprehension(on: bool, a: i64) -> i64 {
+    var x: i64
+    let values = [for item in 0..<0: {
+        x = a
+        item
+    }]
+    if on { x = a + 1 } else { x = a }
+    return x
+}
+
+test empty_comprehension_does_not_bind {
+    assert eval after_comprehension([true, false], [1, 2]) == [2, 2]
+}

@@ -634,7 +634,7 @@ fn assigned(
 /// CTRL-11, CTRL-14: a first binding can cross a child boundary only
 /// when it exists on every path that reaches that boundary.
 fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
-    use hgl_analyser::hir::{BinaryOperator, Node, Value, walk_block_nodes_if};
+    use hgl_analyser::hir::{BinaryOperator, Node, walk_block_nodes_if};
     let mut bound = false;
     walk_block_nodes_if(statements, tail, &mut |node| {
         if bound {
@@ -663,11 +663,7 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
                         right,
                     },
                 ..
-            }) => {
-                binds(left)
-                    || (matches!(left.kind, ExprKind::Literal(Value::Bool(b)) if b == (*op == BinaryOperator::And))
-                        && binds(right))
-            }
+            }) => binds(left) || (crate::graphs::always_evaluates_right(*op, left) && binds(right)),
             Node::Statement(Stmt::Switch {
                 selector,
                 cases,

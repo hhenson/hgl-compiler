@@ -115,3 +115,86 @@ fn partial_key(open: bool, active: bool, a: i64) -> i64 {
 test key_with_a_branch_local_first_binding {
     assert eval partial_key([true, false, _], [false, _, true], [1, 2, 3]) == [11, 2, 13]
 }
+
+# CTRL-10, CTRL-11: yielding either ordinary value completes the expression.
+# The later temporal arm still captures x and forwards the incoming binding.
+fn after_value_if(const pick: bool, on: bool, a: i64) -> i64 {
+    var x: i64
+    let chosen = if pick {
+        x = a + 1
+        10
+    } else {
+        x = a + 2
+        20
+    }
+    if on { x = x + chosen }
+    return x
+}
+
+test value_if_keeps_both_exits {
+    assert eval after_value_if(true, [false, true, false], [1, 2, 3]) == [2, 13, 4]
+    assert eval after_value_if(false, [false, true], [1, 2]) == [3, 24]
+}
+
+# CTRL-10, CTRL-11: even a ternary operand can contain a first assignment.
+# Starting the other operand cannot capture that binding.
+fn ternary_binding(const pick: bool, on: bool, a: i64) -> i64 {
+    var x: i64
+    let n = if pick {
+        1 + {
+            x = a
+            2
+        }
+    } else { 4 }
+    if on { x = a + n } else { x = a }
+    return x
+}
+
+fn ternary_join(const pick: bool, on: bool, a: i64) -> i64 {
+    var x: i64
+    let n = if pick {
+        1 + {
+            x = a + 10
+            2
+        }
+    } else {
+        2 + {
+            x = a + 20
+            3
+        }
+    }
+    if on { x = x + n }
+    return x
+}
+
+test ternary_joins_only_the_common_bindings {
+    assert eval ternary_binding(false, [true, false], [1, 2]) == [5, 2]
+    assert eval ternary_join(false, [false, true], [1, 2]) == [21, 27]
+    assert eval ternary_join(true, [false, true], [1, 2]) == [11, 15]
+}
+
+# EXPR-6: neither skipped scalar right operand establishes a connection.
+fn scalar_logic(const enabled: bool, on: bool, a: i64) -> i64 {
+    var x: i64
+    var y: i64
+    let first = enabled && {
+        x = a
+        true
+    }
+    let second = !enabled || {
+        y = a
+        false
+    }
+    if on {
+        x = a + 1
+        y = a + 2
+    } else {
+        x = a
+        y = a
+    }
+    return x * 10 + y
+}
+
+test skipped_operands_do_not_bind {
+    assert eval scalar_logic(false, [true, false], [1, 2]) == [23, 22]
+}

@@ -13,6 +13,17 @@ use hgl_analyser::hir::{
 use hgl_analyser::{Detail, Phase, Program, Role};
 use hgl_diagnostics::Location;
 
+/// EXPR-6: a scalar binary expression evaluates its right operand on every
+/// path unless its left operand can short-circuit it.
+pub fn always_evaluates_right(operator: hgl_analyser::hir::BinaryOperator, left: &Expr) -> bool {
+    use hgl_analyser::hir::{BinaryOperator, Value};
+    match operator {
+        BinaryOperator::And => matches!(left.kind, ExprKind::Literal(Value::Bool(true))),
+        BinaryOperator::Or => matches!(left.kind, ExprKind::Literal(Value::Bool(false))),
+        _ => true,
+    }
+}
+
 /// What a child graph takes of the graph it is written in, from what
 /// its statements name, `read`, and declare, `declared` ([`named_in`]):
 /// every connection named, read or assigned, at any depth, that has a

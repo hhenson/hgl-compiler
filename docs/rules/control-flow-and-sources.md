@@ -48,6 +48,10 @@ lowering, transpiler: done
   leave it alone. A first assignment on only some paths stays in its arm.
   Nested selections preserve each projected field's designation when they
   forward it alone or alongside another field.
+- A temporal selection captures first bindings from every continuing path of
+  a wiring-time expression (CTRL-11). An iterable or loop condition can
+  establish a binding before the first pass. A skipped body, comprehension
+  entry or short-circuit operand contributes no first binding.
 
 ## CTRL-5
 
