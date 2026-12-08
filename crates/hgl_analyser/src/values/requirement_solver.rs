@@ -1,0 +1,910 @@
+//! Requirement recursion, cached answers and replay decisions.
+//! The typing pass supplies resolved requirements and records diagnostics.
+
+use std::{num::NonZeroUsize, rc::Rc};
+
+use hgl_diagnostics::Location;
+use hgl_parser::SyntaxNode;
+use hgl_source::FileId;
+
+use crate::hir;
+use crate::program::OperatorRef;
+use crate::types::{Argument, Type};
+
+pub(super) type ReplayVerdict = (Vec<Tested>, Option<bool>);
+
+/// What answers a requirement: by candidate admission.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Answered {
+    /// Nothing: no one value candidate takes the types supplied, or
+    /// gives what the arrow states.
+    Unmet,
+    /// A requirement the enclosing declaration states (GEN-7): its
+    /// position among that declaration's requirements.
+    Stated(usize),
+    /// The one most-specific value candidate that takes the types
+    /// supplied (GEN-5).
+    Selected {
+        /// The position of its module in `Program::modules`.
+        module: usize,
+        /// Its position in that module's `declarations`.
+        declaration: usize,
+        /// What each of its generic parameters stands for.
+        generics: Vec<Argument>,
+        /// The selected types of each heterogeneous pack (GEN-10).
+        type_packs: Vec<hir::TypePackArgument>,
+        /// The requirement it answers, as it was under test, while its
+        /// own are answered; `None` for FMT-5's conversion, which is a
+        /// call and not a requirement.
+        tested: Option<Box<Tested>>,
+    },
+}
+
+/// A requirement under test: its operator, the types it is supplied
+/// with, and the output asked of it.
+pub(super) type Tested = (OperatorRef, Vec<Type>, Option<Type>);
+
+/// How many times one operator's requirement may be under test at once.
+/// Testing `requires add_(T, T)` tries the candidates of `add_`, one of
+/// which may state a requirement of its own, and so on. A test that comes
+/// back to a requirement still being tested does not hold
+/// (`Solver::under_test`), so candidates that require each other end, and
+/// a chain through distinct operators ends with the operators the program
+/// declares. Types that differ at each step need not: a list's text
+/// requires its element's, at any depth (FMT-5, #711), and `text<T>(T)`
+/// requiring `text(list<T>)` never ends. GEN-13 bounds the instances of
+/// one declaration: past this many a requirement is not told to hold or
+/// not, and a call that is left unjudged for it reports the bound
+/// (`generic.instance_limit`). The parser reads no deeper than 100
+/// nested levels, so every list written out is within it.
+pub(super) const REQUIRING: usize = 128;
+
+/// Observations a speculative read can leave behind. Replay roots and repeat
+/// records are immutable and shared. Appending a record copies only handles
+/// when a checkpoint still shares the list.
+#[derive(Clone, Default)]
+#[cfg_attr(debug_assertions, derive(Debug, PartialEq))]
+struct SolverProgress {
+    /// How many times a requirement's test has gone past [`REQUIRING`]
+    /// in this reading. A call whose candidates cannot be told for it
+    /// reports the bound (GEN-13) and is not left unjudged.
+    past_requiring: u32,
+    /// How many times a test of a requirement has come, with a
+    /// negation on the way, back to a requirement still being tested
+    /// in this reading (GEN-16). Each check that found one is not told,
+    /// and its call or requirement reports `requires.cycle`; the count
+    /// lets one reading hold several independent checks apart.
+    cycles: u32,
+    /// The requirement the whole test of requirements underway began
+    /// at, with the nodes each operand is written as, kept to run the
+    /// test again both ways where it meets a repeat (GEN-10, GEN-16).
+    /// `None` where no test began at a call or a requirement, or where
+    /// the repeat came before any requirement was tested, which flips
+    /// nothing on the way.
+    spec_root: Option<Rc<SpecRoot>>,
+    /// Each repeat a whole test has met, with a requirement tested on
+    /// the way, kept for `flip_check` (GEN-10, GEN-16).
+    flip_records: Rc<Vec<Rc<FlipRecord>>>,
+    /// Each repeat a whole test has met and left out, with the
+    /// candidate and the requirements that came back to it, kept for
+    /// `cycle_note` to name the cycle in the
+    /// rejection the test reports (GEN-16).
+    left_out: Rc<Vec<Rc<LeftOut>>>,
+}
+
+/// The saved progress and append positions of a speculative solver read.
+pub(in crate::values) struct SolverMark {
+    progress: SolverProgress,
+    answered_len: Option<usize>,
+    replay_len: Option<usize>,
+    candidate: Option<(usize, usize)>,
+}
+
+/// The current test an admission may attribute a candidate to (GEN-16).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::values) struct AdmissionFrame(NonZeroUsize);
+
+/// The active requirement tests, their cached answers and the records
+/// used to recognize or replay a recursive test (GEN-10, GEN-13, GEN-16).
+#[derive(Default)]
+#[cfg_attr(debug_assertions, derive(Clone, Debug, PartialEq))]
+pub(in crate::values) struct Solver {
+    progress: SolverProgress,
+    /// The requirements being tested, outermost first: each operator
+    /// with the types it is supplied and the output asked of it. A test
+    /// that comes back to one of them does not hold: see [`REQUIRING`].
+    under_test: Vec<Tested>,
+    /// The answers already told of requirements one call's candidates
+    /// asked while being admitted: two candidates of one call can state
+    /// the same requirement (Core's `collection_text_member` `T` and
+    /// `T?` both ask `convert(T) -> str`), and the first answer serves
+    /// the second, so a nested list's text is read once per depth
+    /// (FMT-5, #711) and not once per candidate. `None` while no
+    /// requirement test is underway; each test installs a fresh cache,
+    /// so an answer recorded under one chain of tests is never read
+    /// under another.
+    admission_answered: Option<Vec<(Tested, Answered)>>,
+    /// The named operator requirements being tested, the outermost
+    /// first (GEN-10).
+    requirements_testing: Vec<Testing>,
+    /// Where the whole test of requirements now underway began: the
+    /// call or the requirement that began it (GEN-16). `None` while no
+    /// test is underway. A test that comes, with a negation on the way,
+    /// back to a requirement still being tested reports `requires.cycle`
+    /// there.
+    test_root: Option<Location>,
+    /// True while a call's requirements are being answered for the
+    /// record (`answers`). A cycle met again
+    /// there was reported by the test that began the whole test, or
+    /// was never met because the condition never came to it, so
+    /// answering reports nothing of its own (GEN-16).
+    answering: bool,
+    /// True while `flip_check` runs the whole test again each
+    /// way: the runs record verdicts, force the repeat, and report
+    /// nothing of their own.
+    speculating: bool,
+    /// While speculating, the repeat to force the other way, with the
+    /// verdict to force: true for the counted way, false for the
+    /// left-out way (GEN-10, GEN-16). The repeat can be met again on
+    /// another way of the same test; the whole run reads one way, so
+    /// each meeting is forced alike.
+    flip_verdict: Option<(Tested, bool)>,
+    /// While speculating, each requirement's test's verdict, with the
+    /// chain of requirements it stands under, for `flip_check`
+    /// to pair the two ways (GEN-10, GEN-16). The chain tells a
+    /// requirement met twice in one run from the other: the two ways
+    /// can test different requirements, and a test's worth is compared
+    /// with its own other way, not with whatever ran at the same
+    /// depth.
+    flip_run: Option<Vec<ReplayVerdict>>,
+}
+
+impl Solver {
+    /// Save the requirement observations a tentative read can change.
+    pub(in crate::values) fn mark(&self) -> SolverMark {
+        SolverMark {
+            progress: self.progress.clone(),
+            answered_len: self.admission_answered.as_ref().map(Vec::len),
+            replay_len: self.flip_run.as_ref().map(Vec::len),
+            candidate: self
+                .requirements_testing
+                .last()
+                .and_then(|test| test.candidate),
+        }
+    }
+
+    /// Restore the requirement observations before the tentative read.
+    pub(in crate::values) fn restore(&mut self, mark: &SolverMark) {
+        self.progress.clone_from(&mark.progress);
+        // The scoped tests restore their outer frames before rollback.
+        // Answers and replay verdicts append within those frames.
+        if let Some((cache, len)) = self.admission_answered.as_mut().zip(mark.answered_len) {
+            cache.truncate(len);
+        }
+        if let Some((verdicts, len)) = self.flip_run.as_mut().zip(mark.replay_len) {
+            verdicts.truncate(len);
+        }
+        if let Some(test) = self.requirements_testing.last_mut() {
+            test.candidate = mark.candidate;
+        }
+    }
+
+    /// Number of recursion cycles found so far (GEN-16).
+    pub(in crate::values) fn cycles(&self) -> u32 {
+        self.progress.cycles
+    }
+
+    /// Number of tests whose recursion passed the configured bound (GEN-13).
+    pub(in crate::values) fn past_requiring(&self) -> u32 {
+        self.progress.past_requiring
+    }
+
+    /// The number of candidate requirements currently under test (GEN-13).
+    pub(in crate::values) fn depth(&self) -> usize {
+        self.under_test.len()
+    }
+
+    /// Whether the solver is replaying a recursive test in its other form.
+    pub(in crate::values) fn is_speculating(&self) -> bool {
+        self.speculating
+    }
+
+    fn admission_frame(&self) -> Option<AdmissionFrame> {
+        NonZeroUsize::new(self.requirements_testing.len()).map(AdmissionFrame)
+    }
+
+    /// Associates the candidate with the active test owned by its admission (GEN-16).
+    pub(in crate::values) fn testing_candidate(
+        &mut self,
+        frame: Option<AdmissionFrame>,
+        candidate: (usize, usize),
+    ) {
+        if let Some(frame) = frame
+            && frame.0.get() == self.requirements_testing.len()
+        {
+            self.requirements_testing[frame.0.get() - 1].candidate = Some(candidate);
+        }
+    }
+
+    /// A standalone check starts with no earlier candidate rejections (GEN-16).
+    pub(super) fn clear_idle_rejections(&mut self) {
+        if self.requirements_testing.is_empty() {
+            Rc::make_mut(&mut self.progress.left_out).clear();
+        }
+    }
+
+    fn clear_repeats(&mut self) {
+        self.progress.spec_root = None;
+        Rc::make_mut(&mut self.progress.flip_records).clear();
+        Rc::make_mut(&mut self.progress.left_out).clear();
+    }
+
+    // Replay pairs verdicts by the chain containing this test. The
+    // ordinary check has no verdict log (GEN-10, GEN-16).
+    pub(super) fn replay_chain(&self, testing: &Testing) -> Option<Vec<Tested>> {
+        self.flip_run.is_some().then(|| {
+            self.requirements_testing
+                .iter()
+                .map(Testing::key)
+                .chain([testing.key()])
+                .collect()
+        })
+    }
+}
+
+/// A named operator requirement being tested (GEN-16), one step of the requirements a test has come through.
+#[cfg_attr(debug_assertions, derive(Clone, Debug, PartialEq))]
+pub(super) struct Testing {
+    /// The operator it names.
+    pub(super) operator: OperatorRef,
+    /// The types it is supplied with.
+    pub(super) operands: Vec<Type>,
+    /// The type its arrow states.
+    pub(super) result: Option<Type>,
+    /// Where the requirement is written (GEN-16): a cycle reports at
+    /// the requirement that began the whole test, not at one tested on
+    /// the way.
+    pub(super) site: Location,
+    /// Whether it is stated in the body of an `each` or an `any` over
+    /// `field_types(S)` (GEN-10).
+    pub(super) through_fields: bool,
+    /// Whether it is stated under a `!`.
+    pub(super) negated: bool,
+    /// The candidate selected for it, whose `requires` is being tested
+    /// (GEN-16): a repeat that comes back to it names this candidate as
+    /// the one left out there. `None` until the candidate's condition
+    /// is read, and where no candidate is tested for it.
+    pub(super) candidate: Option<(usize, usize)>,
+}
+
+impl Testing {
+    /// GEN-10: "the same requirement of the same types".
+    fn same_requirement(&self, other: &Testing) -> bool {
+        self.operator == other.operator
+            && self.operands == other.operands
+            && self.result == other.result
+    }
+
+    /// The requirement this step stands for, keyed as
+    /// `answered` keys a requirement by (GEN-16).
+    pub(super) fn key(&self) -> Tested {
+        (self.operator, self.operands.clone(), self.result.clone())
+    }
+}
+
+/// What a repeat gives a requirement's test (`requirement_step`):
+/// the requirement holds or does not hold where it is written, without a
+/// test, or the test goes on (GEN-10, GEN-16).
+pub(super) enum Step {
+    /// The repeat holds there: the test came to it through a
+    /// `field_types` view with no `!` on the way (GEN-10), or a
+    /// speculating run forces the counted way.
+    Hold,
+    /// The repeat does not hold there: the candidate is left out, so a
+    /// candidate does not answer its own requirement (GEN-16), or a
+    /// speculating run forces the left-out way.
+    Fail,
+    /// No repeat: the requirement is tested.
+    Test,
+}
+
+/// The requirement the whole test began at, kept with the nodes its
+/// operands are written as, so `flip_check` can run the test
+/// again each way (GEN-10, GEN-16).
+#[cfg_attr(debug_assertions, derive(Debug, PartialEq))]
+pub(super) struct SpecRoot {
+    /// The operator it names.
+    pub(super) operator: OperatorRef,
+    /// The file the call or the requirement is written in.
+    pub(super) file: FileId,
+    /// The types it is supplied with, each with the node it is written
+    /// as.
+    pub(super) operands: Vec<(SyntaxNode, Type)>,
+    /// The type its arrow states.
+    pub(super) result: Option<Type>,
+    /// Where the call or the requirement is written.
+    pub(super) site: Location,
+}
+
+/// A repeat a whole test met, kept for `flip_check` (GEN-10,
+/// GEN-16): a test that comes back to a candidate whose `requires` it
+/// is already testing with the same types, with a requirement tested on
+/// the way.
+#[cfg_attr(debug_assertions, derive(Debug, PartialEq))]
+pub(super) struct FlipRecord {
+    /// The repeated requirement.
+    pub(super) key: Tested,
+    /// Where the repeat is written.
+    pub(super) site: Location,
+    /// Whether the way to the repeat goes through a `field_types`
+    /// view, where the repeat counts (GEN-10); through no view it is
+    /// left out (GEN-16).
+    pub(super) through_fields: bool,
+    /// How deep the test it comes back to stands: the count of
+    /// requirements tested from the whole test's beginning to it, its
+    /// own included. A requirement tested above it is not on the way
+    /// to the repeat, and its flip is no rejection (GEN-10, GEN-16).
+    depth: usize,
+}
+
+impl FlipRecord {
+    /// GEN-10 and GEN-16 pair verdicts by their exact requirement chain.
+    /// Only tests at or below the repeat's depth can flip the whole test.
+    pub(super) fn flips(&self, left_out: &[ReplayVerdict], counted: &[ReplayVerdict]) -> bool {
+        left_out.iter().any(|(chain, verdict)| {
+            chain.len() >= self.depth
+                && *verdict == Some(true)
+                && counted
+                    .iter()
+                    .any(|(other, verdict)| other == chain && *verdict == Some(false))
+        })
+    }
+}
+
+/// A repeat a whole test met and left out (GEN-16): the candidate being
+/// tested for the repeated requirement does not answer its own
+/// requirement, so it is left out there. Kept to name the candidate and
+/// the requirements that came back to it in the rejection the test
+/// reports (`cycle_note`); nothing is reported of its own.
+#[cfg_attr(debug_assertions, derive(Debug, PartialEq))]
+pub(super) struct LeftOut {
+    /// The repeated requirement.
+    key: Tested,
+    /// The candidate being tested for it, which the repeat leaves out.
+    /// `None` where no candidate was tested for it.
+    pub(super) candidate: Option<(usize, usize)>,
+    /// The requirements from that candidate's own `requires` down to
+    /// the repeat, in order, the repeat last.
+    pub(super) steps: Vec<Tested>,
+}
+
+/// The state an admission put in place while its candidates are read.
+pub(super) struct RequirementAdmission {
+    /// The active test this admission may associate with a candidate.
+    pub(super) frame: Option<AdmissionFrame>,
+    tested: bool,
+    pushed: bool,
+    outer_cache: Option<Vec<(Tested, Answered)>>,
+}
+
+/// The scoped modes of the reads replaying a whole test.
+pub(super) struct ReplayScope {
+    speculating: bool,
+    answering: bool,
+}
+
+/// Shared input for the two replays of the repeats of a whole test.
+pub(super) struct ReplayPlan {
+    /// The call or requirement that started the original test.
+    pub(super) root: Rc<SpecRoot>,
+    /// The repeats to test in both directions.
+    pub(super) records: Rc<Vec<Rc<FlipRecord>>>,
+}
+
+impl Solver {
+    /// Adds the named requirement a call or another requirement is testing (GEN-16).
+    pub(super) fn push_test(&mut self, test: Testing) -> AdmissionFrame {
+        self.requirements_testing.push(test);
+        self.admission_frame().expect("just pushed a test")
+    }
+
+    /// Ends the current named-requirement test.
+    pub(super) fn pop_test(&mut self) {
+        self.requirements_testing.pop();
+    }
+
+    /// Whether there is no named-requirement test in progress.
+    pub(super) fn no_active_tests(&self) -> bool {
+        self.requirements_testing.is_empty()
+    }
+
+    /// Starts a call's diagnostic scope and returns the previous root.
+    pub(super) fn enter_root(&mut self, at: Location) -> Option<Location> {
+        let outer = self.test_root.replace(at);
+        if outer.is_none() && !self.speculating {
+            self.clear_repeats();
+        }
+        outer
+    }
+
+    /// Starts a standalone requirement test if the caller has no active root.
+    pub(super) fn root_if_idle(&mut self, at: Location) -> bool {
+        if self.no_active_tests() && self.test_root.is_none() {
+            self.enter_root(at);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Restores the diagnostic location belonging to the enclosing test.
+    pub(super) fn leave_root(&mut self, outer: Option<Location>) {
+        self.test_root = outer;
+    }
+
+    /// The location where a recursion diagnostic belongs (GEN-16).
+    pub(super) fn root(&self) -> Option<Location> {
+        self.test_root
+    }
+
+    /// Keeps the first complete request in case the whole test needs to replay.
+    pub(super) fn remember_root(&mut self, root: impl FnOnce() -> SpecRoot) {
+        if self.progress.spec_root.is_none() {
+            self.progress.spec_root = Some(Rc::new(root()));
+        }
+    }
+
+    /// Records a recursive requirement whose verdict changes under replay (GEN-16).
+    pub(super) fn count_cycle(&mut self) {
+        self.progress.cycles += 1;
+    }
+
+    /// Whether the solver is collecting answers for recorded calls.
+    pub(super) fn answering(&self) -> bool {
+        self.answering
+    }
+
+    /// Controls diagnostic suppression while collecting recorded answers.
+    pub(super) fn set_answering(&mut self, answering: bool) {
+        self.answering = answering;
+    }
+
+    /// Remembers a requirement whose candidate's own requirements are being read.
+    pub(super) fn push_key(&mut self, key: Tested) {
+        self.under_test.push(key);
+    }
+
+    /// Ends the current requirement's candidate check.
+    pub(super) fn pop_key(&mut self) {
+        self.under_test.pop();
+    }
+
+    /// A named requirement has a fresh answer cache. Only it and a call
+    /// that pushed a test can attach a candidate to the active test.
+    pub(super) fn begin_admission(
+        &mut self,
+        key: Option<&Tested>,
+        step: Option<Testing>,
+    ) -> RequirementAdmission {
+        if let Some(key) = key {
+            self.push_key(key.clone());
+        }
+        let tested = key.is_some();
+        let pushed = step.map(|step| self.push_test(step)).is_some();
+        let outer_cache = tested
+            .then(|| self.admission_answered.replace(Vec::new()))
+            .flatten();
+        let frame = self.admission_frame().filter(|_| tested || pushed);
+        RequirementAdmission {
+            frame,
+            tested,
+            pushed,
+            outer_cache,
+        }
+    }
+
+    /// Ends admission and restores the enclosing test and answer cache.
+    pub(super) fn end_admission(&mut self, admission: RequirementAdmission) {
+        if admission.tested {
+            self.admission_answered = admission.outer_cache;
+            self.pop_key();
+        }
+        if admission.pushed {
+            self.pop_test();
+        }
+    }
+
+    /// Saves an answer for the other candidates of this admission.
+    pub(super) fn cache_answer(&mut self, key: Option<Tested>, answer: &Answered) {
+        if let (Some(key), Some(cache)) = (key, self.admission_answered.as_mut()) {
+            cache.push((key, answer.clone()));
+        }
+    }
+
+    /// The first rejected repeat, which explains the whole test's rejection.
+    pub(super) fn first_left_out(&self) -> Option<&LeftOut> {
+        self.progress.left_out.first().map(Rc::as_ref)
+    }
+
+    /// Takes the whole test's outstanding repeats for replay outside a replay.
+    pub(super) fn take_repeats(&mut self) -> Option<ReplayPlan> {
+        if self.speculating {
+            return None;
+        }
+        let root = self.progress.spec_root.clone()?;
+        let records = std::mem::take(&mut self.progress.flip_records);
+        Some(ReplayPlan { root, records })
+    }
+
+    /// Begins one replay and supplies the verdict of its forced repeat.
+    pub(super) fn begin_replay(&mut self, repeat: Tested, forced: bool) -> ReplayScope {
+        let scope = ReplayScope {
+            speculating: self.speculating,
+            answering: self.answering,
+        };
+        self.speculating = true;
+        self.answering = false;
+        self.flip_verdict = Some((repeat, forced));
+        self.flip_run = Some(Vec::new());
+        scope
+    }
+
+    /// Returns the replay's verdicts and restores the enclosing modes.
+    pub(super) fn end_replay(&mut self, scope: ReplayScope) -> Vec<ReplayVerdict> {
+        let verdicts = self.flip_run.take().unwrap_or_default();
+        self.flip_verdict = None;
+        self.speculating = scope.speculating;
+        self.answering = scope.answering;
+        verdicts
+    }
+
+    /// Decide a return to an active requirement (GEN-10, GEN-16).
+    /// A cycle location is evidence for the caller's diagnostic.
+    pub(super) fn repeat(&mut self, testing: &Testing) -> Option<(Step, Option<Location>)> {
+        let earlier = self
+            .requirements_testing
+            .iter()
+            .rposition(|earlier| earlier.same_requirement(testing))?;
+        // The steps of the cycle: those tested after the test it comes
+        // back to, and the repeat itself. GEN-16 reads a `!` that any
+        // of them stands under: from the repeated candidate's `requires`
+        // to the repeat. A `!` over the test it comes back to itself is
+        // not on that way: what that test is worth is settled before
+        // the cycle begins.
+        let (negated, through_fields) = {
+            let cycle_steps = self.requirements_testing[earlier + 1..]
+                .iter()
+                .chain([testing]);
+            (
+                cycle_steps.clone().any(|step| step.negated),
+                cycle_steps.clone().any(|step| step.through_fields),
+            )
+        };
+        // A speculating run forces each repeat under check the other
+        // way: the left-out repeat counts, the counted one is left out
+        // (GEN-10, GEN-16). The repeat can be met again on another way
+        // of the same test; the whole run reads one way, so each
+        // meeting is forced alike.
+        let key = testing.key();
+        if let Some((forced_key, forced_holds)) = self.flip_verdict.as_ref()
+            && *forced_key == key
+        {
+            let step = if *forced_holds {
+                Step::Hold
+            } else {
+                Step::Fail
+            };
+            return Some((step, None));
+        }
+        // GEN-16: with a `!` on the way, the program rejects where the
+        // whole test began. The test that began it is not told, so it
+        // reports the cycle and no verdict of its own.
+        if negated {
+            self.progress.cycles += 1;
+            // GEN-16: answering re-tests requirements the condition's
+            // reading never came to, and reports nothing of its own.
+            let report_at = (!self.answering)
+                .then(|| self.test_root.unwrap_or(self.requirements_testing[0].site));
+            return Some((Step::Test, report_at));
+        }
+        // GEN-10: through `field_types` with no `!` on the way, it holds
+        // there. GEN-16: any other repeat does not hold there: the
+        // candidate is left out, and `answered` tells the
+        // requirement unmet, or a requirement the declaration states
+        // (GEN-7) answers it. Either way, a repeat with a requirement
+        // tested on the way may flip that requirement's test, which
+        // `flip_check` rejects where it does.
+        let step = if through_fields {
+            Step::Hold
+        } else {
+            Step::Test
+        };
+        // GEN-16: the candidate is left out here, whether or not a
+        // requirement was tested on the way. A rejection the test
+        // reports names the candidate and the requirements from its
+        // `requires` back to it (`cycle_note`); the record is
+        // kept like a flip's, and nothing is reported of its own.
+        if !self.speculating
+            && !self.answering
+            && !through_fields
+            && !self
+                .progress
+                .left_out
+                .iter()
+                .any(|record| record.key == key)
+        {
+            Rc::make_mut(&mut self.progress.left_out).push(Rc::new(LeftOut {
+                key: key.clone(),
+                candidate: self.requirements_testing[earlier].candidate,
+                steps: self.requirements_testing[earlier + 1..]
+                    .iter()
+                    .map(Testing::key)
+                    .chain([testing.key()])
+                    .collect(),
+            }));
+        }
+        if !self.speculating
+            && !self.answering
+            && !self.requirements_testing[earlier + 1..].is_empty()
+            && !self
+                .progress
+                .flip_records
+                .iter()
+                .any(|record| record.key == key)
+        {
+            Rc::make_mut(&mut self.progress.flip_records).push(Rc::new(FlipRecord {
+                key,
+                site: testing.site,
+                through_fields,
+                depth: earlier + 1,
+            }));
+        }
+        Some((step, None))
+    }
+
+    /// The cached verdict, repeated candidate rejection, or recursion limit
+    /// for a named requirement. No outcome means to read its candidates.
+    pub(super) fn known_answer(&mut self, key: &Tested, negated: bool) -> Option<Option<Answered>> {
+        if self.under_test.contains(key) {
+            return Some(Some(Answered::Unmet));
+        }
+        // GEN-13: types that differ at each step, a list in a list,
+        // are not a return. One operator's requirement is under test
+        // no more than [`REQUIRING`] times at once; a chain through
+        // as many distinct operators as the program declares is not
+        // bounded here, and ends.
+        let instances = self
+            .under_test
+            .iter()
+            .filter(|(tested, ..)| *tested == key.0)
+            .count();
+        if instances >= REQUIRING {
+            self.progress.past_requiring += 1;
+            return Some(None);
+        }
+        // Two candidates of one call can state the same requirement:
+        // the first test answers it, the second reads that answer
+        // (see `admission_answered`). One the second states under a
+        // negation is not read: its test must descend again, so a
+        // repeat it meets on the way is seen with the negation on
+        // the way (GEN-16), which the first test, unnegated, could
+        // not see. `negated` is the requirement site's, as
+        // `requirement_step` reads it: the operands alone
+        // cannot say, a zero-operand requirement has none.
+        if !negated
+            && let Some(answer) = self
+                .admission_answered
+                .as_ref()
+                .and_then(|cache| cache.iter().find(|(tested, _)| *tested == *key))
+                .map(|(_, answer)| answer.clone())
+        {
+            return Some(Some(answer));
+        }
+        None
+    }
+
+    /// A speculating run records each requirement test's verdict, with
+    /// the chain of requirements it stands under, for
+    /// `flip_check` to pair the two ways (GEN-10, GEN-16).
+    /// `None` is a test no verdict was told of.
+    pub(super) fn record_verdict(&mut self, chain: Option<Vec<Tested>>, verdict: Option<bool>) {
+        if let (Some(run), Some(chain)) = (&mut self.flip_run, chain) {
+            run.push((chain, verdict));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hgl_source::{SourceMap, Span};
+
+    fn site() -> Location {
+        let mut sources = SourceMap::new();
+        Location::new(sources.add("m.hgl", "a").unwrap(), Span::new(0, 1))
+    }
+
+    fn key(declaration: usize) -> Tested {
+        (
+            OperatorRef {
+                module: 0,
+                declaration,
+            },
+            Vec::new(),
+            None,
+        )
+    }
+
+    fn testing(declaration: usize) -> Testing {
+        Testing {
+            operator: key(declaration).0,
+            operands: Vec::new(),
+            result: None,
+            site: site(),
+            through_fields: false,
+            negated: false,
+            candidate: None,
+        }
+    }
+
+    // GEN-16: a discarded public check cannot supply an answer to the
+    // requirement a candidate states afterward. Earlier answers still stand.
+    #[test]
+    fn rollback_truncates_answers_in_an_active_admission() {
+        let original = vec![(key(0), Answered::Stated(0))];
+        let mut solver = Solver {
+            admission_answered: Some(original.clone()),
+            ..Solver::default()
+        };
+        let outer = solver.mark();
+        solver
+            .admission_answered
+            .as_mut()
+            .unwrap()
+            .push((key(1), Answered::Unmet));
+        let inner = solver.mark();
+        solver
+            .admission_answered
+            .as_mut()
+            .unwrap()
+            .push((key(2), Answered::Unmet));
+        solver.restore(&inner);
+        assert_eq!(solver.admission_answered.as_ref().unwrap().len(), 2);
+        solver.restore(&outer);
+        assert_eq!(solver.admission_answered, Some(original));
+    }
+
+    // GEN-16: a speculative false verdict cannot flip the committed true verdict.
+    #[test]
+    fn rollback_discards_false_verdicts_from_a_replay_probe() {
+        let chain = vec![key(0), key(1)];
+        let left_out = [(chain.clone(), Some(true))];
+        let record = FlipRecord {
+            key: key(1),
+            site: site(),
+            through_fields: false,
+            depth: 2,
+        };
+        let committed = (vec![key(0)], Some(true));
+        let mut solver = Solver {
+            flip_run: Some(vec![committed.clone()]),
+            ..Solver::default()
+        };
+        let probe = solver.mark();
+        solver.flip_run.as_mut().unwrap().push((chain, Some(false)));
+        assert!(record.flips(&left_out, solver.flip_run.as_ref().unwrap()));
+        solver.restore(&probe);
+        let verdicts = solver.flip_run.unwrap();
+        assert_eq!(verdicts, [committed]);
+        assert!(!record.flips(&left_out, &verdicts));
+    }
+
+    // GEN-16: only an admission's own test may name its candidate in a cycle note.
+    #[test]
+    fn candidate_attribution_requires_its_own_frame_and_rolls_back() {
+        let mut solver = Solver {
+            requirements_testing: vec![testing(0)],
+            ..Solver::default()
+        };
+        let outer = solver.admission_frame();
+        let first = solver.mark();
+        solver.testing_candidate(outer, (0, 1));
+        let overwrite = solver.mark();
+        solver.testing_candidate(outer, (0, 2));
+        solver.testing_candidate(None, (0, 3));
+        assert_eq!(solver.requirements_testing[0].candidate, Some((0, 2)));
+
+        solver.requirements_testing.push(testing(4));
+        let inner = solver.admission_frame();
+        solver.testing_candidate(outer, (0, 5));
+        solver.testing_candidate(inner, (0, 6));
+        assert_eq!(
+            solver.requirements_testing.pop().unwrap().candidate,
+            Some((0, 6))
+        );
+        assert_eq!(solver.requirements_testing[0].candidate, Some((0, 2)));
+        solver.restore(&overwrite);
+        assert_eq!(solver.requirements_testing[0].candidate, Some((0, 1)));
+        solver.restore(&first);
+        assert_eq!(solver.requirements_testing[0].candidate, None);
+    }
+
+    // GEN-16: only the same chain can reverse the verdict of a test on the way to a repeat.
+    #[test]
+    fn replay_compares_the_same_chain_from_the_repeats_depth() {
+        let record = FlipRecord {
+            key: key(1),
+            site: site(),
+            through_fields: false,
+            depth: 2,
+        };
+        let chain = vec![key(0), key(1)];
+        let left_out = [(chain.clone(), Some(true)), (vec![key(0)], Some(true))];
+        let unrelated = [
+            (vec![key(0), key(2)], Some(false)),
+            (vec![key(0)], Some(false)),
+        ];
+        assert!(!record.flips(&left_out, &unrelated));
+        assert!(!record.flips(&left_out, &[(chain.clone(), None)]));
+        assert!(record.flips(&left_out, &[(chain, Some(false))]));
+    }
+
+    // GEN-13 and GEN-16: a discarded read restores the counters and repeat records
+    // without replacing the root and records that the surrounding test owns.
+    #[test]
+    fn rollback_restores_shared_replay_observations() {
+        let site = site();
+        let (operator, _, _) = key(0);
+        let root = Rc::new(SpecRoot {
+            operator,
+            file: site.file,
+            operands: Vec::new(),
+            result: None,
+            site,
+        });
+        let flip = Rc::new(FlipRecord {
+            key: key(1),
+            site,
+            through_fields: true,
+            depth: 2,
+        });
+        let rejected = Rc::new(LeftOut {
+            key: key(2),
+            candidate: Some((0, 2)),
+            steps: vec![key(2)],
+        });
+        let mut solver = Solver {
+            progress: SolverProgress {
+                past_requiring: 1,
+                cycles: 2,
+                spec_root: Some(root.clone()),
+                flip_records: Rc::new(vec![flip.clone()]),
+                left_out: Rc::new(vec![rejected.clone()]),
+            },
+            ..Solver::default()
+        };
+        let mark = solver.mark();
+        Rc::make_mut(&mut solver.progress.flip_records).push(flip.clone());
+        solver.clear_repeats();
+        solver.progress.past_requiring += 1;
+        solver.progress.cycles += 1;
+        solver.restore(&mark);
+
+        assert_eq!(solver.past_requiring(), 1);
+        assert_eq!(solver.cycles(), 2);
+        assert!(Rc::ptr_eq(
+            solver.progress.spec_root.as_ref().unwrap(),
+            &root
+        ));
+        assert!(Rc::ptr_eq(
+            &solver.progress.flip_records,
+            &mark.progress.flip_records
+        ));
+        assert!(Rc::ptr_eq(
+            &solver.progress.left_out,
+            &mark.progress.left_out
+        ));
+        assert_eq!(solver.progress.flip_records.len(), 1);
+        assert_eq!(solver.progress.left_out.len(), 1);
+    }
+}

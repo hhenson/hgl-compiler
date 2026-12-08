@@ -2,4 +2,4 @@
 #
 # Thresholds sit at today's worst offender (hgl-compiler#1248) so no new
 # function grows past it; ratcheting down happens as restructuring lands.
-too-many-lines-threshold = 943
+too-many-lines-threshold = 934

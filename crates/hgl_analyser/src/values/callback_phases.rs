@@ -209,9 +209,10 @@ impl Typer<'_> {
         if open.is_empty() {
             return false;
         }
-        self.callback_captures = vec![ValueCategory::Value; self.env.signature.parameters.len()];
+        self.selection.callback_captures =
+            vec![ValueCategory::Value; self.env.signature.parameters.len()];
         for callback in open {
-            self.callback_captures[callback.slot] = ValueCategory::Unsettled;
+            self.selection.callback_captures[callback.slot] = ValueCategory::Unsettled;
         }
         true
     }
@@ -236,7 +237,7 @@ impl Typer<'_> {
     /// A relay whose caller still supplies an open formal must expose only
     /// calls determined by the bindings already present (FN-4, GEN-7).
     pub(super) fn independent_callback_body(&self, found: Tables<'_>) -> Option<crate::hir::Body> {
-        self.read_graph_captures(found, self.callback_captures.clone(), true)
+        self.read_graph_captures(found, self.selection.callback_captures.clone(), true)
             .0
     }
 
@@ -266,7 +267,7 @@ impl Typer<'_> {
             .with_test_candidates(self.env.test_candidates)
         };
         let mut trial = Typer::read(env, &selecting, &mut reports);
-        trial.callback_captures = captures;
+        trial.selection.callback_captures = captures;
         if independent {
             trial.results.selected_pack_branches = self.results.selected_pack_branches;
         }
