@@ -29,6 +29,8 @@ mod empty_tuples;
 mod executable;
 #[path = "hgraph/formatting.rs"]
 mod formatting;
+#[path = "hgraph/graph_control.rs"]
+mod graph_control;
 #[path = "hgraph/nullable_default.rs"]
 mod nullable_default;
 #[path = "hgraph/nullable_dict.rs"]
@@ -43,8 +45,6 @@ mod rebind_place;
 mod recursive_nullable;
 #[path = "hgraph/result_only.rs"]
 mod result_only;
-#[path = "hgraph/selection_outputs.rs"]
-mod selection_outputs;
 #[path = "hgraph/string_append.rs"]
 mod string_append;
 #[path = "hgraph/type_values.rs"]

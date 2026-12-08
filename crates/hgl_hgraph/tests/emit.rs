@@ -592,6 +592,55 @@ fn control_flow_is_written() {
     assert!(unit.contains("::hgraph::Scalar<\"factor\", ::hgraph::Int> factor"));
 }
 
+/// CTRL-15: both passes project from the one producer wired before them.
+/// The sum in the executable case alone cannot distinguish two producer calls.
+#[test]
+fn fixed_list_loop_wires_the_producer_once_before_both_positions() {
+    let emitted = emit_with(
+        &[(
+            "audit.loop_nonlocal.hgl",
+            include_str!("fixtures/audit.loop_nonlocal.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let module = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-audit-loop_nonlocal.cpp")
+        .unwrap()
+        .text;
+    let body = module
+        .split_once("namespace n_::use_pair_hgl")
+        .unwrap()
+        .1
+        .split_once("}  // namespace n_::use_pair_hgl")
+        .unwrap()
+        .0;
+    let call = "::w_::pack_pair_hgl(";
+    assert_eq!(body.matches(call).count(), 1, "{body}");
+    let mut lines = body.lines();
+    let held = lines
+        .by_ref()
+        .find(|line| line.contains(call))
+        .unwrap()
+        .split_once(" = ")
+        .unwrap()
+        .0
+        .split_whitespace()
+        .last()
+        .unwrap();
+    assert_eq!(body.matches("::hglrt::element_port(").count(), 2, "{body}");
+    for position in 0..2 {
+        let child = format!("::hglrt::element_port({held}, {position})");
+        assert!(
+            lines.any(|line| line.contains(&child)),
+            "expected {child} in order: {body}"
+        );
+    }
+}
+
 /// What the control family does not write yet is reported where it is
 /// written: a `return` under a branch selected at runtime in a loop
 /// unrolled while the graph is built (CTRL-5). Multiple assignments in
