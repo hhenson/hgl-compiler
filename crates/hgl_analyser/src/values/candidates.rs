@@ -40,12 +40,13 @@ use super::operators::{
     ReflectedCall, Requested, core_dictionary_fallback, dictionary_fallback_type, from_place,
     unreadable,
 };
-use super::requirements::{AdmissionFrame, Condition, holds, passes_value_on};
+use super::requirement_solver::AdmissionFrame;
+use super::requirements::{Condition, holds, passes_value_on};
+use super::selection::{self, Specific};
 use super::{Candidate, Typer};
 use crate::constant::Fault;
 use crate::declared::{
-    agree, bind_result, names_parameter, substitute_with_members, substitute_with_packs,
-    substitute_within, weight,
+    agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, Form};
 use crate::program::{Binding, Declaration, LocalKind, OperatorRef, Role};
@@ -1512,30 +1513,7 @@ impl<'a> Typer<'a> {
         else {
             return (Vec::new(), false);
         };
-        let Admissions {
-            known,
-            possible,
-            mut untold,
-            ..
-        } = admitted;
-        // ERR-15: rank only candidates taking the fewest result payloads.
-        let fewest = known.iter().map(|(reads, _)| reads.len()).min();
-        let mut selected = known
-            .into_iter()
-            .filter_map(|(reads, chosen)| (Some(reads.len()) == fewest).then_some(chosen))
-            .collect::<Vec<_>>();
-        // GEN-5: compare exact matches before declared specificity.
-        let exact =
-            |left: &Chosen<'_>, right: &Chosen<'_>| self.exact_match(left, right, given, widening);
-        retain_preferred(&mut selected, |left, right| {
-            exact(left, right) == Specific::More
-        });
-        retain_preferred(&mut selected, |left, right| {
-            exact(left, right) == Specific::Same && outranks(left, right, public)
-        });
-        // GEN-7: keep the generic body's provisional structural match
-        // when an exact candidate may win only after substitution.
-        let generic_operand = !possible.is_empty()
+        let generic_operand = !admitted.possible.is_empty()
             && given.iter().any(|given| {
                 self.env
                     .signature
@@ -1543,18 +1521,23 @@ impl<'a> Typer<'a> {
                     .iter()
                     .any(|generic| mentions(given.ty(), &[generic.at]))
             });
-        let settles = |left: &Chosen<'_>, right: &Chosen<'_>| match exact(left, right) {
-            Specific::More => true,
-            Specific::Same => outranks(left, right, public),
-            Specific::Less | Specific::Neither => generic_operand && outranks(left, right, public),
+        let exact =
+            |left: &Chosen<'_>, right: &Chosen<'_>| self.exact_match(left, right, given, widening);
+        let structurally_outranks = |left: &Chosen<'_>, right: &Chosen<'_>| {
+            selection::outranks(
+                (left.declared, &left.type_packs),
+                (right.declared, &right.type_packs),
+                public,
+            )
         };
-        untold |= possible.iter().any(|(reads, unknown)| {
-            fewest.is_none_or(|fewest| {
-                *reads < fewest
-                    || *reads == fewest
-                        && !selected.iter().any(|admitted| settles(admitted, unknown))
-            })
-        });
+        let (mut selected, untold) = selection::rank(
+            admitted.known,
+            admitted.possible,
+            admitted.untold,
+            generic_operand,
+            exact,
+            structurally_outranks,
+        );
         if widening && selected.len() > 1 {
             Self::prefer_widened(&mut selected, given);
         }
@@ -5382,343 +5365,6 @@ fn infer_payload<'t>(
     }
 }
 
-/// How specific one type of a candidate's signature is beside another's
-/// in the same place.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Specific {
-    /// As specific: the same shape, variables where the other has them.
-    Same,
-    /// More: concrete, or structured, where the other has a variable.
-    More,
-    /// Less.
-    Less,
-    /// Neither: more specific in one part and less in another, or of
-    /// another shape altogether.
-    Neither,
-}
-
-impl Specific {
-    /// The two together: what holds of a whole whose parts are these.
-    pub(super) fn and(self, other: Specific) -> Specific {
-        match (self, other) {
-            (Specific::Same, other) | (other, Specific::Same) => other,
-            (Specific::More, Specific::More) => Specific::More,
-            (Specific::Less, Specific::Less) => Specific::Less,
-            _ => Specific::Neither,
-        }
-    }
-}
-
-/// A type expanded at the admitted arity, with its declared form retained
-/// so a tuple's pack stays distinguishable even when it captures no entries.
-#[derive(Clone, Copy)]
-struct RankingType<'a> {
-    ty: &'a Type,
-    written: Option<&'a Type>,
-    generics: &'a [GenericParameter],
-    pack_length: &'a dyn Fn(usize) -> Option<usize>,
-}
-
-impl<'a> RankingType<'a> {
-    fn child(self, ty: &'a Type, index: usize) -> Self {
-        let written = self.written.and_then(|written| match written {
-            Type::Nullable(inner)
-            | Type::Set(inner)
-            | Type::Endpoint(inner)
-            | Type::Atomic(inner)
-            | Type::Delta(inner)
-            | Type::List { element: inner, .. }
-            | Type::RollingWindow { value: inner, .. } => Some(inner.as_ref()),
-            Type::Dict { key, value } => [key.as_ref(), value.as_ref()].get(index).copied(),
-            Type::Result { value, error } => [value.as_ref(), error.as_ref()].get(index).copied(),
-            // The inputs in order, then the result after the last input.
-            Type::Function(function) => match function.parameters.get(index) {
-                Some(input) => Some(input.ty()),
-                None if index == function.parameters.len() => function.result.as_ref(),
-                None => None,
-            },
-            Type::Named { arguments, .. } => match arguments.get(index)? {
-                Argument::Type(argument) => Some(argument),
-                Argument::Constant(_) | Argument::NoResult => None,
-            },
-            _ => None,
-        });
-        Self {
-            ty,
-            written,
-            ..self
-        }
-    }
-
-    /// TYPE-16: the atomic's twin, `W` for a `delta<atomic<W?>>`, which
-    /// is admitted where that delta is expected. `None` for any other type.
-    fn atomic_twin(self) -> Option<Self> {
-        let Type::Delta(of) = self.ty else {
-            return None;
-        };
-        let Type::Atomic(held) = of.as_ref() else {
-            return None;
-        };
-        let Type::Nullable(inner) = held.as_ref() else {
-            return None;
-        };
-        Some(self.child(of, 0).child(held, 0).child(inner, 0))
-    }
-
-    fn tuple_source(self) -> Option<&'a [Type]> {
-        match self.written? {
-            Type::Tuple(elements) => Some(elements),
-            _ => None,
-        }
-    }
-
-    fn pack_index(self, element: &Type) -> Option<usize> {
-        let generics = self.generics;
-        bare_parameter(element, generics)
-            .filter(|&index| matches!(generics[index].kind, GenericKind::Pack { .. }))
-    }
-
-    /// Whether the declared tuple needed a pack to reach this arity.
-    /// A still-forwarded pack has no settled arity to compare.
-    fn has_tuple_pack(self) -> Option<bool> {
-        let mut has_pack = false;
-        for element in self.tuple_source()? {
-            if let Some(index) = self.pack_index(element) {
-                (self.pack_length)(index)?;
-                has_pack = true;
-            }
-        }
-        Some(has_pack)
-    }
-
-    fn tuple_children(self, elements: &'a [Type]) -> impl Iterator<Item = Self> {
-        // Follow the same expansion as ranking_type: the written pack
-        // element corresponds to each of the entries it captured.
-        let written = self
-            .tuple_source()
-            .into_iter()
-            .flatten()
-            .flat_map(move |element| {
-                let length = self
-                    .pack_index(element)
-                    .and_then(self.pack_length)
-                    .unwrap_or(1);
-                std::iter::repeat_n(Some(element), length)
-            })
-            .chain(std::iter::repeat(None));
-        elements.iter().zip(written).map(move |(ty, written)| Self {
-            ty,
-            written,
-            ..self
-        })
-    }
-}
-
-/// How specific `left` is beside `right`, each a type of a candidate's
-/// signature as it is declared, so that a `Type::Parameter` in it is
-/// one of that candidate's generic parameters.
-///
-/// GEN-5: "Concrete types outrank variables; structurally constrained
-/// variables outrank unconstrained ones." GEN-12: "Compare structural
-/// specificity component by component". So `tuple<i64, T>` is more
-/// specific than `tuple<U, V>`, and `list<T>` than `T`.
-fn specificity(left: RankingType<'_>, right: RankingType<'_>) -> Specific {
-    let all = |pairs: &mut dyn Iterator<Item = Specific>| pairs.fold(Specific::Same, Specific::and);
-    let compare = |l, r, index| specificity(left.child(l, index), right.child(r, index));
-    // GEN-5, TYPE-16: a bare `W` is admitted where a `delta<atomic<W?>>`
-    // is expected, as a `T` is where a `T?` is. Beside a pattern that is
-    // no delta, variable, or nullable, the delta is compared as its twin
-    // `W`, so `tuple<T>` or `list<T>` ranks above it for a tuple or
-    // sequence written out in the call.
-    let plain = |ty: &Type| {
-        !matches!(
-            ty,
-            Type::Delta(_) | Type::Parameter { .. } | Type::Nullable(_)
-        )
-    };
-    if plain(right.ty)
-        && let Some(twin) = left.atomic_twin()
-    {
-        return specificity(twin, right);
-    }
-    if plain(left.ty)
-        && let Some(twin) = right.atomic_twin()
-    {
-        return specificity(left, twin);
-    }
-    match (left.ty, right.ty) {
-        (Type::Parameter { .. }, Type::Parameter { .. }) => Specific::Same,
-        (Type::Parameter { .. }, _) => Specific::Less,
-        (_, Type::Parameter { .. }) => Specific::More,
-        // TYPE-14: a `T` is given where a `T?` is expected, so one
-        // candidate may take `i64` where another takes `T?`. They are
-        // compared as the types under the `?`.
-        (Type::Nullable(inner), other) if !matches!(other, Type::Nullable(_)) => {
-            specificity(left.child(inner, 0), right)
-        }
-        (other, Type::Nullable(inner)) if !matches!(other, Type::Nullable(_)) => {
-            specificity(left, right.child(inner, 0))
-        }
-        (Type::Nullable(left), Type::Nullable(right))
-        | (Type::Set(left), Type::Set(right))
-        | (Type::Endpoint(left), Type::Endpoint(right))
-        | (Type::Atomic(left), Type::Atomic(right))
-        | (Type::Delta(left), Type::Delta(right))
-        | (Type::RollingWindow { value: left, .. }, Type::RollingWindow { value: right, .. }) => {
-            compare(left, right, 0)
-        }
-        (
-            Type::List {
-                element: left,
-                size: left_size,
-            },
-            Type::List {
-                element: right,
-                size: right_size,
-            },
-        ) => {
-            // GEN-5, GEN-12, TYPE-10: a sized list pattern (`list<T, N>`) is
-            // more specific than an unsized one (`list<T>`), which also
-            // admits a fixed size.
-            let fixed = |size: &Option<Constant>| {
-                size.as_ref()
-                    .is_some_and(|size| !matches!(size.value, ConstantValue::Unbounded))
-            };
-            let size = match (fixed(left_size), fixed(right_size)) {
-                (true, false) => Specific::More,
-                (false, true) => Specific::Less,
-                _ => Specific::Same,
-            };
-            compare(left, right, 0).and(size)
-        }
-        (Type::Tuple(left_elements), Type::Tuple(right_elements))
-            if left_elements.len() == right_elements.len() =>
-        {
-            // GEN-5: a fixed-length tuple pattern outranks a tuple with
-            // a pack that admits the same tuple.
-            match (left.has_tuple_pack(), right.has_tuple_pack()) {
-                (Some(false), Some(true)) => Specific::More,
-                (Some(true), Some(false)) => Specific::Less,
-                _ => all(&mut left
-                    .tuple_children(left_elements)
-                    .zip(right.tuple_children(right_elements))
-                    .map(|(left, right)| specificity(left, right))),
-            }
-        }
-        (
-            Type::Dict { key, value },
-            Type::Dict {
-                key: other_key,
-                value: other_value,
-            },
-        ) => compare(key, other_key, 0).and(compare(value, other_value, 1)),
-        (
-            Type::Result { value, error },
-            Type::Result {
-                value: other_value,
-                error: other_error,
-            },
-        ) => compare(value, other_value, 0).and(compare(error, other_error, 1)),
-        (
-            Type::Named {
-                module,
-                declaration,
-                arguments,
-                ..
-            },
-            Type::Named {
-                module: other_module,
-                declaration: other_declaration,
-                arguments: other_arguments,
-                ..
-            },
-        ) if (module, declaration) == (other_module, other_declaration)
-            && arguments.len() == other_arguments.len() =>
-        {
-            all(&mut arguments
-                .iter()
-                .zip(other_arguments)
-                .enumerate()
-                .map(|(index, pair)| match pair {
-                    (Argument::Type(left), Argument::Type(right)) => compare(left, right, index),
-                    // A constant is as specific as a constant.
-                    _ => Specific::Same,
-                }))
-        }
-        (Type::Function(l), Type::Function(r))
-            if l.value == r.value
-                && l.parameters.len() == r.parameters.len()
-                && (l.result.is_none() && r.result_admits_none
-                    || r.result.is_none() && l.result_admits_none) =>
-        {
-            // GEN-12 prefers a written absence over a result that can
-            // bind to none. The inputs still count.
-            let result = if l.result.is_none() {
-                Specific::More
-            } else {
-                Specific::Less
-            };
-            l.parameters
-                .iter()
-                .zip(&r.parameters)
-                .enumerate()
-                .fold(result, |order, (index, (l, r))| {
-                    order.and(compare(l.ty(), r.ty(), index))
-                })
-        }
-        // GEN-12: two function types that agree in kind, arity and in
-        // whether they give a result are compared part by part: each
-        // input, then the result. So `fn(i64) -> R` is more specific
-        // than `fn(T) -> R`.
-        (Type::Function(l), Type::Function(r))
-            if l.value == r.value
-                && l.reference == r.reference
-                && l.named_pack.is_none()
-                && r.named_pack.is_none()
-                && l.parameters.len() == r.parameters.len()
-                && l.result.is_some() == r.result.is_some() =>
-        {
-            let inputs = l
-                .parameters
-                .iter()
-                .zip(&r.parameters)
-                .enumerate()
-                .map(|(index, (l, r))| compare(l.ty(), r.ty(), index));
-            let result = l
-                .result
-                .as_ref()
-                .zip(r.result.as_ref())
-                .map(|(l_result, r_result)| compare(l_result, r_result, l.parameters.len()));
-            all(&mut inputs.chain(result))
-        }
-        // Two types with no variable in them: one type, where both
-        // candidates admit the call.
-        (left, right) if left == right => Specific::Same,
-        // Of another shape. GEN-5: "Concrete types outrank variables".
-        (left, right) => match (names_parameter(left), names_parameter(right)) {
-            (false, true) => Specific::More,
-            (true, false) => Specific::Less,
-            _ => Specific::Neither,
-        },
-    }
-}
-
-/// Keep the admitted candidates no other candidate outranks.
-fn retain_preferred(selected: &mut Vec<Chosen>, outranks: impl Fn(&Chosen, &Chosen) -> bool) {
-    if selected.len() < 2 {
-        return;
-    }
-    let outranked: Vec<bool> = selected
-        .iter()
-        .map(|chosen| selected.iter().any(|other| outranks(other, chosen)))
-        .collect();
-    let mut position = 0;
-    selected.retain(|_| {
-        position += 1;
-        !outranked[position - 1]
-    });
-}
-
 /// GEN-5 and FN-17: a candidate can take an inferred callback's inputs
 /// without widening and keep the value of its unwritten result.
 fn callback_match(
@@ -5804,144 +5450,6 @@ fn callback_input_from_arguments(chosen: &Chosen, given: &[Given], input: &Type)
                 && parameter_type(chosen.declared, &chosen.type_packs, place)
                     .is_some_and(|parameter| parameter.any_part(&|part| part == input, &|_| false))
         })
-}
-
-/// The length admitted for this pack, where it is known at this call.
-fn ranked_pack_length(chosen: &Chosen<'_>, index: usize) -> Option<usize> {
-    let pack = chosen
-        .type_packs
-        .iter()
-        .find(|pack| pack.parameter == index)?;
-    pack.forwarded_from.is_none().then_some(pack.types.len())
-}
-
-/// GEN-5 and GEN-10: compare tuple components at the admitted arity.
-/// Expanding a pack for ranking repeats its variable, not the concrete
-/// inferred types: inference must not make an unconstrained candidate specific.
-fn ranking_type(
-    ty: &Type,
-    generics: &[GenericParameter],
-    pack_length: &dyn Fn(usize) -> Option<usize>,
-    weight: usize,
-) -> Type {
-    let sequence = |at| {
-        let (index, generic) = generics.iter().enumerate().find(|(_, generic)| {
-            generic.at == at && matches!(generic.kind, GenericKind::Pack { .. })
-        })?;
-        Some(vec![
-            Type::Parameter {
-                at,
-                name: generic.name.clone()
-            };
-            pack_length(index)?
-        ])
-    };
-    substitute_with_packs(ty, &[], &|_, _, _| None, &sequence, weight)
-}
-
-/// GEN-3 compares alternatives with GEN-12's structural ordering.
-pub(super) fn alternative_specificity(
-    (better, better_generics, better_found): (&Type, &[GenericParameter], &[Option<Argument>]),
-    (worse, worse_generics, worse_found): (&Type, &[GenericParameter], &[Option<Argument>]),
-) -> Specific {
-    let length = |found: &[Option<Argument>], index| match found.get(index)? {
-        Some(Argument::Type(Type::Tuple(types))) => Some(types.len()),
-        _ => None,
-    };
-    let weight = |generics: &[GenericParameter], length: &dyn Fn(usize) -> Option<usize>| {
-        generics
-            .iter()
-            .enumerate()
-            .filter_map(|(index, generic)| {
-                matches!(generic.kind, GenericKind::Pack { .. })
-                    .then(|| length(index).map(|length| length.saturating_add(1)))?
-            })
-            .max()
-            .unwrap_or(1)
-    };
-    let better_length = |index| length(better_found, index);
-    let worse_length = |index| length(worse_found, index);
-    let better_expanded = ranking_type(
-        better,
-        better_generics,
-        &better_length,
-        weight(better_generics, &better_length),
-    );
-    let worse_expanded = ranking_type(
-        worse,
-        worse_generics,
-        &worse_length,
-        weight(worse_generics, &worse_length),
-    );
-    specificity(
-        RankingType {
-            ty: &better_expanded,
-            written: Some(better),
-            generics: better_generics,
-            pack_length: &better_length,
-        },
-        RankingType {
-            ty: &worse_expanded,
-            written: Some(worse),
-            generics: worse_generics,
-            pack_length: &worse_length,
-        },
-    )
-}
-
-/// True when `better` outranks `worse`, each a candidate a call admits
-/// or may admit: as specific in each of the operator's own parameters,
-/// compared place for place ([`specificity`]), and more
-/// specific in one (GEN-5, GEN-12).
-fn outranks(better: &Chosen, worse: &Chosen, public: &Signature) -> bool {
-    let pack_weight = |chosen: &Chosen| {
-        chosen
-            .type_packs
-            .iter()
-            .map(|pack| pack.types.len().saturating_add(1))
-            .max()
-            .unwrap_or(1)
-    };
-    let better_length = |index| ranked_pack_length(better, index);
-    let worse_length = |index| ranked_pack_length(worse, index);
-    let whole = public
-        .candidate_parameters(better.declared)
-        .zip(public.candidate_parameters(worse.declared))
-        .filter_map(|(better_index, worse_index)| {
-            let (better_index, worse_index) = (better_index?, worse_index?);
-            let better_type = &better.declared.parameters[better_index].ty;
-            let worse_type = &worse.declared.parameters[worse_index].ty;
-            let better_generics = &better.declared.generics;
-            let worse_generics = &worse.declared.generics;
-            let better_expanded = ranking_type(
-                better_type,
-                better_generics,
-                &better_length,
-                pack_weight(better),
-            );
-            let worse_expanded = ranking_type(
-                worse_type,
-                worse_generics,
-                &worse_length,
-                pack_weight(worse),
-            );
-            Some(specificity(
-                RankingType {
-                    ty: &better_expanded,
-                    written: Some(better_type),
-                    generics: better_generics,
-                    pack_length: &better_length,
-                },
-                RankingType {
-                    ty: &worse_expanded,
-                    written: Some(worse_type),
-                    generics: worse_generics,
-                    pack_length: &worse_length,
-                },
-            ))
-        })
-        .fold(Specific::Same, Specific::and);
-    whole == Specific::More
 }
 
 /// True when an integer literal was widened among the entries of a

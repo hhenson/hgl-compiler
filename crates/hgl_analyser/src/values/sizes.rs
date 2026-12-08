@@ -343,7 +343,7 @@ impl Typer<'_> {
             expr = fallback.1;
         }
         let clean = self.results.diagnostics.len() == mark.results.diagnostics;
-        self.unsettled_callback_pair = mark.unsettled_callback_pair;
+        self.selection.restore_unsettled(mark.selection);
         self.restore_type_queries(mark.type_queries);
         self.results.discard_size_read(&mark.results);
         self.restore_read(&mut mark, false);

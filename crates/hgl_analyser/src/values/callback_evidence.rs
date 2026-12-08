@@ -6,13 +6,13 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
 use super::Candidate;
 use super::Typer;
-use super::candidates::{Specific, alternative_specificity};
 use super::constants::generic_default;
 use super::dependent_packs::{bind, dependent_slot, pack_exclusions, reflected_argument};
 use super::fit::{open, whole};
 use super::inference::{infer, mentions, type_pack, unsaid};
 use super::law_calls::CallbackLawInput;
 use super::requirements::{conjoined_terms, pack_view};
+use super::selection::{Specific, alternative_specificity};
 use crate::declared::{
     names_parameter, same_type, substitute_with_members, substitute_with_packs, substitute_within,
     weight,

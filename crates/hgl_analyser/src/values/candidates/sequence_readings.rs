@@ -2,14 +2,15 @@
 //! supply to the same written sequence (EXPR-9, GEN-5, WRITE-7).
 
 use super::{
-    AdmissionOptions, Candidate, Given, Place, Specific, Typer, Wanted, not_null, parameter_type,
-    ungrouped, value_of_branch,
+    AdmissionOptions, Candidate, Given, Place, Typer, Wanted, not_null, parameter_type, ungrouped,
+    value_of_branch,
 };
 use crate::hir::TypePackArgument;
 use crate::program::{OperatorRef, Program};
 use crate::syntax::child;
 use crate::types::{Signature, Type};
 use crate::values::requirements::each_member_sets;
+use crate::values::selection::Specific;
 use crate::values::{calls::arguments_of, expressions::result_constructor, results::tagged_side};
 use crate::{codes, warning};
 use hgl_diagnostics::{Category, Location};

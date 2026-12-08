@@ -319,7 +319,7 @@ impl<'a> Typer<'a> {
             locals,
             value,
             self.env.inputs.pack_functions,
-            &self.callback_captures,
+            &self.selection.callback_captures,
             known,
             reached,
         )

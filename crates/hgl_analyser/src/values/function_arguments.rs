@@ -1087,14 +1087,14 @@ impl<'a> Typer<'a> {
         node: &SyntaxNode,
         template: &FunctionType,
     ) -> ValueCategory {
-        let outer_saw_temporal = std::mem::replace(&mut self.probe_saw_temporal, false);
+        let outer_saw_temporal = std::mem::replace(&mut self.selection.probe_saw_temporal, false);
         let mark = self.mark();
-        self.probing_pair_role += 1;
+        self.selection.probing_pair_role += 1;
         let read = self.anonymous_target(node, template, true);
-        self.probing_pair_role -= 1;
-        let saw_temporal = self.probe_saw_temporal;
+        self.selection.probing_pair_role -= 1;
+        let saw_temporal = self.selection.probe_saw_temporal;
         self.take_back(mark, false);
-        self.probe_saw_temporal = outer_saw_temporal;
+        self.selection.probe_saw_temporal = outer_saw_temporal;
         let Some((Callee::Anonymous(function), _)) = read else {
             return ValueCategory::Value;
         };

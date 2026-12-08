@@ -1,0 +1,776 @@
+//! Selection state and ranking over the readings supplied by the typing pass.
+//!
+//! The typer provides candidate evidence and an exact-match comparison.
+
+use std::collections::HashMap;
+
+use crate::declared::{names_parameter, substitute_with_packs};
+use crate::hir::{TypePackArgument, ValueCategory};
+use crate::program::{DeclarationKind, OperatorRef, Program, Role};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Signature, Type,
+};
+
+/// A value candidate of an operator: the positions of its module and of
+/// its declaration there, and its signature.
+pub(super) type Candidate<'a> = (usize, usize, &'a Signature);
+
+/// Candidate selection and cached pair probes for one typing read.
+/// The caller supplies the lexical context of a pair probe.
+pub(super) struct Selector<'a, P> {
+    /// Operand categories learned while probing one pair's arguments.
+    pub(super) pair_phases: Option<P>,
+    /// An open callback can change a committed named-pair selection (FN-4).
+    unsettled_callback_pair: bool,
+    /// Hypothetical capture categories used only to check an open graph declaration.
+    pub(super) callback_captures: Vec<ValueCategory>,
+    /// Nesting depth of `anonymous_pair_category` role probes; lets nested
+    /// pair calls skip redundant committed reads during a tentative probe (FN-4).
+    pub(super) probing_pair_role: u32,
+    /// Set during a tentative role probe when a short-circuited inner pair
+    /// selected its temporal definition; rolled back with [`Mark`].
+    pub(super) probe_saw_temporal: bool,
+    /// The operator of core's module each symbol met so far stands for,
+    /// by the operator's name; `None` for one the program has not.
+    identities: HashMap<&'static str, Option<OperatorRef>>,
+    /// The candidates of each operator called so far, by the operator's
+    /// module and declaration and whether the temporal ones are among
+    /// them. A chain of symbols asks for the same operator's at every
+    /// link.
+    candidates: HashMap<(usize, usize, bool), Vec<Candidate<'a>>>,
+}
+
+/// Observations that a tentative read can undo without copying the caches.
+#[derive(Clone, Copy)]
+pub(super) struct SelectionMark {
+    unsettled_callback_pair: bool,
+    probe_saw_temporal: bool,
+}
+
+/// Selection context checked by the debug rollback invariant.
+#[cfg(debug_assertions)]
+#[derive(Debug, PartialEq)]
+pub(super) struct SelectionSnapshot<P> {
+    pair_phases: Option<P>,
+    unsettled_callback_pair: bool,
+    callback_captures: Vec<ValueCategory>,
+    probing_pair_role: u32,
+    probe_saw_temporal: bool,
+}
+
+#[cfg(debug_assertions)]
+impl<P> SelectionSnapshot<P> {
+    /// Exclude the intentionally retained probe evidence from the comparison.
+    pub(super) fn keep_role_evidence(&mut self, before: &Self) {
+        self.probe_saw_temporal = before.probe_saw_temporal;
+    }
+}
+
+impl<P> Default for Selector<'_, P> {
+    fn default() -> Self {
+        Self {
+            pair_phases: None,
+            unsettled_callback_pair: false,
+            callback_captures: Vec::new(),
+            probing_pair_role: 0,
+            probe_saw_temporal: false,
+            identities: HashMap::new(),
+            candidates: HashMap::new(),
+        }
+    }
+}
+
+impl<'a, P> Selector<'a, P> {
+    /// Record whether a pair still needs a concrete callback phase (FN-4).
+    pub(super) fn observe_callback_pair(&mut self, open: bool) {
+        self.unsettled_callback_pair |= open;
+    }
+
+    /// Whether a committed pair still needs a concrete callback phase (FN-4).
+    pub(super) fn unsettled_callback_pair(&self) -> bool {
+        self.unsettled_callback_pair
+    }
+
+    /// Save the observations mutable during a tentative read.
+    pub(super) fn mark(&self) -> SelectionMark {
+        SelectionMark {
+            unsettled_callback_pair: self.unsettled_callback_pair,
+            probe_saw_temporal: self.probe_saw_temporal,
+        }
+    }
+
+    /// Undo unsettled-pair observations from a tentative or size read.
+    pub(super) fn restore_unsettled(&mut self, mark: SelectionMark) {
+        self.unsettled_callback_pair = mark.unsettled_callback_pair;
+    }
+
+    /// Restore role evidence, with the same exception as the enclosing path.
+    pub(super) fn restore_role(&mut self, mark: SelectionMark, keep_flow: bool) {
+        if !keep_flow {
+            self.probe_saw_temporal = mark.probe_saw_temporal;
+        }
+    }
+
+    /// Snapshot all selection context checked on debug rollback.
+    #[cfg(debug_assertions)]
+    pub(super) fn snapshot(&self) -> SelectionSnapshot<P>
+    where
+        P: Clone,
+    {
+        SelectionSnapshot {
+            pair_phases: self.pair_phases.clone(),
+            unsettled_callback_pair: self.unsettled_callback_pair,
+            callback_captures: self.callback_captures.clone(),
+            probing_pair_role: self.probing_pair_role,
+            probe_saw_temporal: self.probe_saw_temporal,
+        }
+    }
+
+    /// Find the Core operator named by a symbol (GEN-4).
+    pub(super) fn identity(
+        &mut self,
+        program: &Program,
+        name: &'static str,
+    ) -> Option<OperatorRef> {
+        let found = self.identities.entry(name).or_insert_with(|| {
+            let core = program.core()?;
+            let module = &program.modules[core];
+            let declaration = module
+                .scope
+                .get(name)?
+                .iter()
+                .copied()
+                .find(|&declaration| {
+                    module.declarations[declaration].kind == DeclarationKind::Operator
+                })?;
+            Some(OperatorRef {
+                module: core,
+                declaration,
+            })
+        });
+        *found
+    }
+
+    /// Collect the operator's candidates visible at this call (GEN-5, TST-1).
+    pub(super) fn candidates(
+        &mut self,
+        program: &'a Program,
+        operator: OperatorRef,
+        all: bool,
+        test_candidates: Option<crate::TestCandidateScope>,
+    ) -> Vec<Candidate<'a>> {
+        let key = (operator.module, operator.declaration, all);
+        if let Some(found) = self.candidates.get(&key) {
+            return found.clone();
+        }
+        let mut candidates = Vec::new();
+        for (module, declared) in program.modules.iter().enumerate() {
+            for (declaration, candidate) in declared.declarations.iter().enumerate() {
+                // TST-1: a test-declared candidate is visible to every test
+                // of its module and to the bodies those tests call.
+                if candidate.test_owner.is_some()
+                    && test_candidates.map(crate::TestCandidateScope::module) != Some(module)
+                {
+                    continue;
+                }
+                // GEN-5: "A call in a value function or a runtime body
+                // selects among the value candidates. A call in a test's
+                // or an application's value code (TST-3, UNIT-14)
+                // selects among all of them ... A call in composition
+                // selects among all of them".
+                let admitted = match candidate.kind.candidate() {
+                    Some((Role::Value, Some(of))) => of == operator,
+                    Some((Role::Temporal, Some(of))) => all && of == operator,
+                    _ => false,
+                };
+                if !admitted {
+                    continue;
+                }
+                if let Some(Detail::Callable(signature)) = declared.details.get(declaration) {
+                    candidates.push((module, declaration, signature));
+                }
+            }
+        }
+        self.candidates.insert(key, candidates.clone());
+        candidates
+    }
+}
+
+/// Rank admitted readings by payload count, exactness and specificity,
+/// and tell whether a pending candidate could change the selection
+/// (ERR-15, GEN-5, GEN-7, GEN-12).
+pub(super) fn rank<C>(
+    known: Vec<(Vec<usize>, C)>,
+    possible: Vec<(usize, C)>,
+    mut untold: bool,
+    generic_operand: bool,
+    exact: impl Fn(&C, &C) -> Specific,
+    structurally_outranks: impl Fn(&C, &C) -> bool,
+) -> (Vec<C>, bool) {
+    // ERR-15: rank only candidates taking the fewest result payloads.
+    let fewest = known.iter().map(|(reads, _)| reads.len()).min();
+    let mut selected = known
+        .into_iter()
+        .filter_map(|(reads, chosen)| (Some(reads.len()) == fewest).then_some(chosen))
+        .collect::<Vec<_>>();
+    // GEN-5: compare exact matches before declared specificity.
+    retain_preferred(&mut selected, |left, right| {
+        exact(left, right) == Specific::More
+    });
+    retain_preferred(&mut selected, |left, right| {
+        exact(left, right) == Specific::Same && structurally_outranks(left, right)
+    });
+    // GEN-7: keep the generic body's provisional structural match
+    // when an exact candidate may win only after substitution.
+    let settles = |left: &C, right: &C| match exact(left, right) {
+        Specific::More => true,
+        Specific::Same => structurally_outranks(left, right),
+        Specific::Less | Specific::Neither => generic_operand && structurally_outranks(left, right),
+    };
+    untold |= possible.iter().any(|(reads, unknown)| {
+        fewest.is_none_or(|fewest| {
+            *reads < fewest
+                || *reads == fewest && !selected.iter().any(|admitted| settles(admitted, unknown))
+        })
+    });
+    (selected, untold)
+}
+
+/// How specific one type of a candidate's signature is beside another's
+/// in the same place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Specific {
+    /// As specific: the same shape, variables where the other has them.
+    Same,
+    /// More: concrete, or structured, where the other has a variable.
+    More,
+    /// Less.
+    Less,
+    /// Neither: more specific in one part and less in another, or of
+    /// another shape altogether.
+    Neither,
+}
+
+impl Specific {
+    /// The two together: what holds of a whole whose parts are these.
+    pub(super) fn and(self, other: Specific) -> Specific {
+        match (self, other) {
+            (Specific::Same, other) | (other, Specific::Same) => other,
+            (Specific::More, Specific::More) => Specific::More,
+            (Specific::Less, Specific::Less) => Specific::Less,
+            _ => Specific::Neither,
+        }
+    }
+}
+
+/// A type expanded at the admitted arity, with its declared form retained
+/// so a tuple's pack stays distinguishable even when it captures no entries.
+#[derive(Clone, Copy)]
+struct RankingType<'a> {
+    ty: &'a Type,
+    written: Option<&'a Type>,
+    generics: &'a [GenericParameter],
+    pack_length: &'a dyn Fn(usize) -> Option<usize>,
+}
+
+impl<'a> RankingType<'a> {
+    fn child(self, ty: &'a Type, index: usize) -> Self {
+        let written = self.written.and_then(|written| match written {
+            Type::Nullable(inner)
+            | Type::Set(inner)
+            | Type::Endpoint(inner)
+            | Type::Atomic(inner)
+            | Type::Delta(inner)
+            | Type::List { element: inner, .. }
+            | Type::RollingWindow { value: inner, .. } => Some(inner.as_ref()),
+            Type::Dict { key, value } => [key.as_ref(), value.as_ref()].get(index).copied(),
+            Type::Result { value, error } => [value.as_ref(), error.as_ref()].get(index).copied(),
+            // The inputs in order, then the result after the last input.
+            Type::Function(function) => match function.parameters.get(index) {
+                Some(input) => Some(input.ty()),
+                None if index == function.parameters.len() => function.result.as_ref(),
+                None => None,
+            },
+            Type::Named { arguments, .. } => match arguments.get(index)? {
+                Argument::Type(argument) => Some(argument),
+                Argument::Constant(_) | Argument::NoResult => None,
+            },
+            _ => None,
+        });
+        Self {
+            ty,
+            written,
+            ..self
+        }
+    }
+
+    /// TYPE-16: the atomic's twin, `W` for a `delta<atomic<W?>>`, which
+    /// is admitted where that delta is expected. `None` for any other type.
+    fn atomic_twin(self) -> Option<Self> {
+        let Type::Delta(of) = self.ty else {
+            return None;
+        };
+        let Type::Atomic(held) = of.as_ref() else {
+            return None;
+        };
+        let Type::Nullable(inner) = held.as_ref() else {
+            return None;
+        };
+        Some(self.child(of, 0).child(held, 0).child(inner, 0))
+    }
+
+    fn tuple_source(self) -> Option<&'a [Type]> {
+        match self.written? {
+            Type::Tuple(elements) => Some(elements),
+            _ => None,
+        }
+    }
+
+    fn pack_index(self, element: &Type) -> Option<usize> {
+        let generics = self.generics;
+        let Type::Parameter { at, .. } = element else {
+            return None;
+        };
+        generics
+            .iter()
+            .position(|generic| generic.at == *at)
+            .filter(|&index| matches!(generics[index].kind, GenericKind::Pack { .. }))
+    }
+
+    /// Whether the declared tuple needed a pack to reach this arity.
+    /// A still-forwarded pack has no settled arity to compare.
+    fn has_tuple_pack(self) -> Option<bool> {
+        let mut has_pack = false;
+        for element in self.tuple_source()? {
+            if let Some(index) = self.pack_index(element) {
+                (self.pack_length)(index)?;
+                has_pack = true;
+            }
+        }
+        Some(has_pack)
+    }
+
+    fn tuple_children(self, elements: &'a [Type]) -> impl Iterator<Item = Self> {
+        // Follow the same expansion as ranking_type: the written pack
+        // element corresponds to each of the entries it captured.
+        let written = self
+            .tuple_source()
+            .into_iter()
+            .flatten()
+            .flat_map(move |element| {
+                let length = self
+                    .pack_index(element)
+                    .and_then(self.pack_length)
+                    .unwrap_or(1);
+                std::iter::repeat_n(Some(element), length)
+            })
+            .chain(std::iter::repeat(None));
+        elements.iter().zip(written).map(move |(ty, written)| Self {
+            ty,
+            written,
+            ..self
+        })
+    }
+}
+
+/// How specific `left` is beside `right`, each a type of a candidate's
+/// signature as it is declared, so that a `Type::Parameter` in it is
+/// one of that candidate's generic parameters.
+///
+/// GEN-5: "Concrete types outrank variables; structurally constrained
+/// variables outrank unconstrained ones." GEN-12: "Compare structural
+/// specificity component by component". So `tuple<i64, T>` is more
+/// specific than `tuple<U, V>`, and `list<T>` than `T`.
+fn specificity(left: RankingType<'_>, right: RankingType<'_>) -> Specific {
+    let all = |pairs: &mut dyn Iterator<Item = Specific>| pairs.fold(Specific::Same, Specific::and);
+    let compare = |l, r, index| specificity(left.child(l, index), right.child(r, index));
+    // GEN-5, TYPE-16: a bare `W` is admitted where a `delta<atomic<W?>>`
+    // is expected, as a `T` is where a `T?` is. Beside a pattern that is
+    // no delta, variable, or nullable, the delta is compared as its twin
+    // `W`, so `tuple<T>` or `list<T>` ranks above it for a tuple or
+    // sequence written out in the call.
+    let plain = |ty: &Type| {
+        !matches!(
+            ty,
+            Type::Delta(_) | Type::Parameter { .. } | Type::Nullable(_)
+        )
+    };
+    if plain(right.ty)
+        && let Some(twin) = left.atomic_twin()
+    {
+        return specificity(twin, right);
+    }
+    if plain(left.ty)
+        && let Some(twin) = right.atomic_twin()
+    {
+        return specificity(left, twin);
+    }
+    match (left.ty, right.ty) {
+        (Type::Parameter { .. }, Type::Parameter { .. }) => Specific::Same,
+        (Type::Parameter { .. }, _) => Specific::Less,
+        (_, Type::Parameter { .. }) => Specific::More,
+        // TYPE-14: a `T` is given where a `T?` is expected, so one
+        // candidate may take `i64` where another takes `T?`. They are
+        // compared as the types under the `?`.
+        (Type::Nullable(inner), other) if !matches!(other, Type::Nullable(_)) => {
+            specificity(left.child(inner, 0), right)
+        }
+        (other, Type::Nullable(inner)) if !matches!(other, Type::Nullable(_)) => {
+            specificity(left, right.child(inner, 0))
+        }
+        (Type::Nullable(left), Type::Nullable(right))
+        | (Type::Set(left), Type::Set(right))
+        | (Type::Endpoint(left), Type::Endpoint(right))
+        | (Type::Atomic(left), Type::Atomic(right))
+        | (Type::Delta(left), Type::Delta(right))
+        | (Type::RollingWindow { value: left, .. }, Type::RollingWindow { value: right, .. }) => {
+            compare(left, right, 0)
+        }
+        (
+            Type::List {
+                element: left,
+                size: left_size,
+            },
+            Type::List {
+                element: right,
+                size: right_size,
+            },
+        ) => {
+            // GEN-5, GEN-12, TYPE-10: a sized list pattern (`list<T, N>`) is
+            // more specific than an unsized one (`list<T>`), which also
+            // admits a fixed size.
+            let fixed = |size: &Option<Constant>| {
+                size.as_ref()
+                    .is_some_and(|size| !matches!(size.value, ConstantValue::Unbounded))
+            };
+            let size = match (fixed(left_size), fixed(right_size)) {
+                (true, false) => Specific::More,
+                (false, true) => Specific::Less,
+                _ => Specific::Same,
+            };
+            compare(left, right, 0).and(size)
+        }
+        (Type::Tuple(left_elements), Type::Tuple(right_elements))
+            if left_elements.len() == right_elements.len() =>
+        {
+            // GEN-5: a fixed-length tuple pattern outranks a tuple with
+            // a pack that admits the same tuple.
+            match (left.has_tuple_pack(), right.has_tuple_pack()) {
+                (Some(false), Some(true)) => Specific::More,
+                (Some(true), Some(false)) => Specific::Less,
+                _ => all(&mut left
+                    .tuple_children(left_elements)
+                    .zip(right.tuple_children(right_elements))
+                    .map(|(left, right)| specificity(left, right))),
+            }
+        }
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: other_key,
+                value: other_value,
+            },
+        ) => compare(key, other_key, 0).and(compare(value, other_value, 1)),
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: other_value,
+                error: other_error,
+            },
+        ) => compare(value, other_value, 0).and(compare(error, other_error, 1)),
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            },
+            Type::Named {
+                module: other_module,
+                declaration: other_declaration,
+                arguments: other_arguments,
+                ..
+            },
+        ) if (module, declaration) == (other_module, other_declaration)
+            && arguments.len() == other_arguments.len() =>
+        {
+            all(&mut arguments
+                .iter()
+                .zip(other_arguments)
+                .enumerate()
+                .map(|(index, pair)| match pair {
+                    (Argument::Type(left), Argument::Type(right)) => compare(left, right, index),
+                    // A constant is as specific as a constant.
+                    _ => Specific::Same,
+                }))
+        }
+        (Type::Function(l), Type::Function(r))
+            if l.value == r.value
+                && l.parameters.len() == r.parameters.len()
+                && (l.result.is_none() && r.result_admits_none
+                    || r.result.is_none() && l.result_admits_none) =>
+        {
+            // GEN-12 prefers a written absence over a result that can
+            // bind to none. The inputs still count.
+            let result = if l.result.is_none() {
+                Specific::More
+            } else {
+                Specific::Less
+            };
+            l.parameters
+                .iter()
+                .zip(&r.parameters)
+                .enumerate()
+                .fold(result, |order, (index, (l, r))| {
+                    order.and(compare(l.ty(), r.ty(), index))
+                })
+        }
+        // GEN-12: two function types that agree in kind, arity and in
+        // whether they give a result are compared part by part: each
+        // input, then the result. So `fn(i64) -> R` is more specific
+        // than `fn(T) -> R`.
+        (Type::Function(l), Type::Function(r))
+            if l.value == r.value
+                && l.reference == r.reference
+                && l.named_pack.is_none()
+                && r.named_pack.is_none()
+                && l.parameters.len() == r.parameters.len()
+                && l.result.is_some() == r.result.is_some() =>
+        {
+            let inputs = l
+                .parameters
+                .iter()
+                .zip(&r.parameters)
+                .enumerate()
+                .map(|(index, (l, r))| compare(l.ty(), r.ty(), index));
+            let result = l
+                .result
+                .as_ref()
+                .zip(r.result.as_ref())
+                .map(|(l_result, r_result)| compare(l_result, r_result, l.parameters.len()));
+            all(&mut inputs.chain(result))
+        }
+        // Two types with no variable in them: one type, where both
+        // candidates admit the call.
+        (left, right) if left == right => Specific::Same,
+        // Of another shape. GEN-5: "Concrete types outrank variables".
+        (left, right) => match (names_parameter(left), names_parameter(right)) {
+            (false, true) => Specific::More,
+            (true, false) => Specific::Less,
+            _ => Specific::Neither,
+        },
+    }
+}
+
+/// Keep the admitted candidates no other candidate outranks.
+fn retain_preferred<C>(selected: &mut Vec<C>, outranks: impl Fn(&C, &C) -> bool) {
+    if selected.len() < 2 {
+        return;
+    }
+    let outranked: Vec<bool> = selected
+        .iter()
+        .map(|chosen| selected.iter().any(|other| outranks(other, chosen)))
+        .collect();
+    let mut position = 0;
+    selected.retain(|_| {
+        position += 1;
+        !outranked[position - 1]
+    });
+}
+
+/// The length admitted for this pack, where it is known at this call.
+fn ranked_pack_length(packs: &[TypePackArgument], index: usize) -> Option<usize> {
+    let pack = packs.iter().find(|pack| pack.parameter == index)?;
+    pack.forwarded_from.is_none().then_some(pack.types.len())
+}
+
+/// GEN-5 and GEN-10: compare tuple components at the admitted arity.
+/// Expanding a pack for ranking repeats its variable, not the concrete
+/// inferred types: inference must not make an unconstrained candidate specific.
+fn ranking_type(
+    ty: &Type,
+    generics: &[GenericParameter],
+    pack_length: &dyn Fn(usize) -> Option<usize>,
+    weight: usize,
+) -> Type {
+    let sequence = |at| {
+        let (index, generic) = generics.iter().enumerate().find(|(_, generic)| {
+            generic.at == at && matches!(generic.kind, GenericKind::Pack { .. })
+        })?;
+        Some(vec![
+            Type::Parameter {
+                at,
+                name: generic.name.clone()
+            };
+            pack_length(index)?
+        ])
+    };
+    substitute_with_packs(ty, &[], &|_, _, _| None, &sequence, weight)
+}
+
+/// GEN-3 compares alternatives with GEN-12's structural ordering.
+pub(super) fn alternative_specificity(
+    (better, better_generics, better_found): (&Type, &[GenericParameter], &[Option<Argument>]),
+    (worse, worse_generics, worse_found): (&Type, &[GenericParameter], &[Option<Argument>]),
+) -> Specific {
+    let length = |found: &[Option<Argument>], index| match found.get(index)? {
+        Some(Argument::Type(Type::Tuple(types))) => Some(types.len()),
+        _ => None,
+    };
+    let weight = |generics: &[GenericParameter], length: &dyn Fn(usize) -> Option<usize>| {
+        generics
+            .iter()
+            .enumerate()
+            .filter_map(|(index, generic)| {
+                matches!(generic.kind, GenericKind::Pack { .. })
+                    .then(|| length(index).map(|length| length.saturating_add(1)))?
+            })
+            .max()
+            .unwrap_or(1)
+    };
+    let better_length = |index| length(better_found, index);
+    let worse_length = |index| length(worse_found, index);
+    let better_expanded = ranking_type(
+        better,
+        better_generics,
+        &better_length,
+        weight(better_generics, &better_length),
+    );
+    let worse_expanded = ranking_type(
+        worse,
+        worse_generics,
+        &worse_length,
+        weight(worse_generics, &worse_length),
+    );
+    specificity(
+        RankingType {
+            ty: &better_expanded,
+            written: Some(better),
+            generics: better_generics,
+            pack_length: &better_length,
+        },
+        RankingType {
+            ty: &worse_expanded,
+            written: Some(worse),
+            generics: worse_generics,
+            pack_length: &worse_length,
+        },
+    )
+}
+
+/// True when `better` outranks `worse`, each a candidate a call admits
+/// or may admit: as specific in each of the operator's own parameters,
+/// compared place for place ([`specificity`]), and more
+/// specific in one (GEN-5, GEN-12).
+pub(super) fn outranks(
+    (better, better_packs): (&Signature, &[TypePackArgument]),
+    (worse, worse_packs): (&Signature, &[TypePackArgument]),
+    public: &Signature,
+) -> bool {
+    let pack_weight = |packs: &[TypePackArgument]| {
+        packs
+            .iter()
+            .map(|pack| pack.types.len().saturating_add(1))
+            .max()
+            .unwrap_or(1)
+    };
+    let better_length = |index| ranked_pack_length(better_packs, index);
+    let worse_length = |index| ranked_pack_length(worse_packs, index);
+    let whole = public
+        .candidate_parameters(better)
+        .zip(public.candidate_parameters(worse))
+        .filter_map(|(better_index, worse_index)| {
+            let (better_index, worse_index) = (better_index?, worse_index?);
+            let better_type = &better.parameters[better_index].ty;
+            let worse_type = &worse.parameters[worse_index].ty;
+            let better_generics = &better.generics;
+            let worse_generics = &worse.generics;
+            let better_expanded = ranking_type(
+                better_type,
+                better_generics,
+                &better_length,
+                pack_weight(better_packs),
+            );
+            let worse_expanded = ranking_type(
+                worse_type,
+                worse_generics,
+                &worse_length,
+                pack_weight(worse_packs),
+            );
+            Some(specificity(
+                RankingType {
+                    ty: &better_expanded,
+                    written: Some(better_type),
+                    generics: better_generics,
+                    pack_length: &better_length,
+                },
+                RankingType {
+                    ty: &worse_expanded,
+                    written: Some(worse_type),
+                    generics: worse_generics,
+                    pack_length: &worse_length,
+                },
+            ))
+        })
+        .fold(Specific::Same, Specific::and);
+    whole == Specific::More
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ERR-15 ranks the number of result reads before GEN-5 exactness and specificity.
+    #[test]
+    fn ranking_prefers_fewer_reads_before_matching_and_specificity() {
+        let exact = |left: &u8, right: &u8| match left.cmp(right) {
+            std::cmp::Ordering::Greater => Specific::More,
+            std::cmp::Ordering::Less => Specific::Less,
+            std::cmp::Ordering::Equal => Specific::Same,
+        };
+        let (selected, untold) = rank(
+            vec![(vec![0], 3), (vec![], 1), (vec![], 2)],
+            vec![(1, 4)],
+            false,
+            false,
+            exact,
+            |left, right| left < right,
+        );
+        assert_eq!(selected, [2]);
+        assert!(!untold);
+    }
+
+    // GEN-7 keeps a structural match in a generic body when exactness depends on the instance.
+    #[test]
+    fn pending_admission_can_change_the_selected_candidate() {
+        for generic_operand in [false, true] {
+            let (selected, untold) = rank(
+                vec![(vec![], 1)],
+                vec![(0, 2)],
+                false,
+                generic_operand,
+                |_, _| Specific::Neither,
+                |left, right| left < right,
+            );
+            assert_eq!(selected, [1]);
+            assert_eq!(untold, !generic_operand);
+        }
+    }
+
+    // FN-4 keeps role evidence in a flow-preserving probe and restores it on full rollback.
+    #[test]
+    fn rollback_restores_only_the_selection_observations_requested() {
+        let mut selector: Selector<'_, ()> = Selector::default();
+        let mark = selector.mark();
+        selector.observe_callback_pair(true);
+        selector.probe_saw_temporal = true;
+        selector.identities.insert("absent_", None);
+        selector.restore_unsettled(mark);
+        selector.restore_role(mark, true);
+        assert!(!selector.unsettled_callback_pair());
+        assert!(selector.probe_saw_temporal);
+        selector.restore_role(mark, false);
+        assert!(!selector.probe_saw_temporal);
+        assert_eq!(selector.identities.get("absent_"), Some(&None));
+    }
+}
