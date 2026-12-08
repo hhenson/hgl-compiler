@@ -3454,30 +3454,36 @@ impl<'a> Typer<'a> {
 
     /// ERR-12 and ERR-15: the nullable destination or null comparison
     /// that will read the eventually selected result.
-    pub(super) fn record_result_read(&self, value: &Expr, expected: Option<(&Type, &str)>) {
-        if self.env.instance().is_empty()
-            && matches!(
+    pub(super) fn record_result_read(&mut self, value: &Expr, expected: Option<(&Type, &str)>) {
+        if !self.env.instance().is_empty()
+            || !matches!(
                 value.kind,
                 ExprKind::Call {
                     callee: Callee::Unread | Callee::DeferredValue,
                     ..
                 }
             )
-            && let Some(call) = self
-                .results
-                .selection_details()
-                .iter_mut()
-                .rfind(|call| call.at == value.at)
-            && call.result.is_some()
         {
-            call.result_read = Some(InstanceResultRead {
+            return;
+        }
+        let index = self
+            .results
+            .selections()
+            .iter()
+            .enumerate()
+            .rfind(|(_, call)| call.at == value.at)
+            .filter(|(_, call)| call.result.is_some())
+            .map(|(index, _)| index);
+        if let Some(index) = index {
+            let read = InstanceResultRead {
                 expected: expected.map(|(ty, what)| (ty.clone(), what.to_owned())),
                 scope: hir::ConfigurationRead {
                     raise: self.raise_here(),
                     result: self.result_type().cloned(),
                     anonymous: self.env.anonymous.is_some(),
                 },
-            });
+            };
+            self.results.record_result_read(index, read);
         }
     }
 
@@ -3672,7 +3678,7 @@ pub(crate) struct Selecting {
     /// The result type used to check the body when a candidate admitted it.
     pub(super) result: Option<Type>,
     /// A place that takes the selected candidate's result in its own form.
-    result_read: Option<InstanceResultRead>,
+    pub(super) result_read: Option<InstanceResultRead>,
     /// An ERR-3 test of this call or its immutable binding.
     tag_test: Option<InstanceTagTest>,
 }
@@ -3783,7 +3789,7 @@ fn selected_call_at(value: &Expr) -> Option<Location> {
 
 /// The source place of a provisional call, including its failure scope.
 #[derive(Debug, Clone, PartialEq)]
-struct InstanceResultRead {
+pub(super) struct InstanceResultRead {
     /// The nullable type and its destination, or a comparison with null.
     expected: Option<(Type, String)>,
     scope: hir::ConfigurationRead,
@@ -6025,5 +6031,86 @@ fn is_integer_written(node: &SyntaxNode) -> bool {
             .next()
             .is_some_and(|inner| is_integer_written(&inner)),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::values::read_results::{Results, ResultsMark};
+    use hgl_diagnostics::Diagnostics;
+    use hgl_source::{SourceMap, Span};
+
+    // ERR-12 and GEN-7: a probe may reread a result selected before its mark.
+    #[test]
+    fn selection_result_read_overwrites_are_rolled_back_in_order() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "check(v)").unwrap();
+        let at = Location::new(file, Span::new(0, 8));
+        let selection = Selecting {
+            at,
+            name: at,
+            operator: OperatorRef {
+                module: 0,
+                declaration: 0,
+            },
+            operator_generics: Vec::new(),
+            form: Form::Named,
+            arguments: Vec::new(),
+            place: None,
+            among: None,
+            written: false,
+            graph: false,
+            scope: None,
+            result: Some(Type::Scalar(Scalar::I64)),
+            result_read: None,
+            tag_test: None,
+        };
+        let read = |scalar| InstanceResultRead {
+            expected: Some((
+                Type::Nullable(Box::new(Type::Scalar(scalar))),
+                "argument".into(),
+            )),
+            scope: hir::ConfigurationRead {
+                raise: hir::Raise::Execution,
+                result: None,
+                anonymous: false,
+            },
+        };
+        let selecting = RefCell::new(vec![selection.clone()]);
+        let mut diagnostics = Diagnostics::new();
+        let mut results = Results::new(&selecting, &mut diagnostics);
+        let outer = results.mark();
+        let original = read(Scalar::I64);
+        results.record_result_read(0, original.clone());
+
+        type Rollback = fn(&mut Results<'_>, &ResultsMark);
+        let rollbacks: [(&str, Rollback); 3] = [
+            ("full", |results, probe| assert!(results.take_back(probe))),
+            ("cold", |results, probe| results.discard_selections(probe)),
+            ("size", |results, probe| results.discard_size_read(probe)),
+        ];
+        for (kind, rollback) in rollbacks {
+            let probe = results.mark();
+            results.record_result_read(0, read(Scalar::Str));
+            results.record_result_read(0, read(Scalar::Bool));
+            results.record_selection(selection.clone());
+            results.record_result_read(1, read(Scalar::Str));
+            results.record_selection_scope(0, &[]);
+
+            rollback(&mut results, &probe);
+
+            let selections = results.selections();
+            assert_eq!(selections.len(), 1, "{kind}");
+            assert_eq!(
+                selections[0].result_read.as_ref(),
+                Some(&original),
+                "{kind}"
+            );
+            assert!(selections[0].scope.is_none(), "{kind}");
+        }
+
+        assert!(results.take_back(&outer));
+        assert_eq!(&*results.selections(), &[selection]);
     }
 }

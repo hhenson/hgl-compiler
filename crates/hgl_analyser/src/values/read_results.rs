@@ -1,11 +1,12 @@
 //! Results of a typing read, including the changes a speculative read can undo.
 
-use std::cell::{Cell, Ref, RefCell, RefMut};
+use std::cell::{Cell, Ref, RefCell};
+use std::sync::Arc;
 
 use hgl_diagnostics::{Code, Diagnostics, Location};
 use hgl_source::FileId;
 
-use super::{ResolvedWritten, Selecting};
+use super::{ResolvedWritten, Selecting, candidates::InstanceResultRead};
 use crate::program::DirectAnonymous;
 use crate::types::Type;
 
@@ -39,10 +40,11 @@ pub(super) struct Results<'a> {
 }
 
 // The typed sinks retain the values for their readers. The journal stores
-// only which sink changed and any previous flag needed to undo the change.
-#[derive(Clone, Copy)]
+// which sink changed and the previous value of metadata edited in place.
 enum Change {
     Selection,
+    SelectionRead(Box<SelectionReadEdit>),
+    SelectionScope(usize),
     PackBranch,
     FieldLoop,
     DeferredFit,
@@ -53,6 +55,22 @@ enum Change {
     CaptureKey,
     ListSize,
     NestedQuerySelects(bool),
+}
+
+// The previous result place can contain a whole type. Box these edits to
+// keep the journal's other entries small.
+struct SelectionReadEdit {
+    index: usize,
+    previous: Option<InstanceResultRead>,
+}
+
+impl Change {
+    fn changes_selection(&self) -> bool {
+        matches!(
+            self,
+            Self::Selection | Self::SelectionRead(_) | Self::SelectionScope(_)
+        )
+    }
 }
 
 /// The shared journal position and the two diagnostic sink offsets for a read.
@@ -117,16 +135,13 @@ impl<'a> Results<'a> {
 
     /// Keeps the cold read's reports and other results, dropping its runtime selections.
     pub(super) fn discard_selections(&mut self, mark: &ResultsMark) {
-        self.discard(mark, |change| matches!(change, Change::Selection));
+        self.discard(mark, Change::changes_selection);
     }
 
     /// Discards selections, written types and list-size deferrals from a size read.
     pub(super) fn discard_size_read(&mut self, mark: &ResultsMark) {
         self.discard(mark, |change| {
-            matches!(
-                change,
-                Change::Selection | Change::ListSize | Change::WrittenType
-            )
+            change.changes_selection() || matches!(change, Change::ListSize | Change::WrittenType)
         });
     }
 
@@ -136,31 +151,30 @@ impl<'a> Results<'a> {
         self.capture_key_reads = None;
     }
 
-    fn discard(&mut self, mark: &ResultsMark, discards: impl Fn(Change) -> bool) {
-        let end = self.changes.get_mut().len();
-        for index in (mark.changes..end).rev() {
-            let change = self.changes.get_mut()[index];
-            if discards(change) {
-                self.undo(change);
-            }
+    fn discard(&mut self, mark: &ResultsMark, discards: impl Fn(&Change) -> bool) {
+        // Extract only discarded changes, keeping the rest in order for an
+        // enclosing mark. Reverse the extracted changes so edits are undone
+        // before undoing the appends that created their selections.
+        let discarded: Vec<_> = self
+            .changes
+            .get_mut()
+            .extract_if(mark.changes.., |change| discards(change))
+            .collect();
+        for change in discarded.into_iter().rev() {
+            self.undo(change);
         }
-        let changes = self.changes.get_mut();
-        // Keep the other changes in order so an enclosing mark can undo them.
-        let mut kept = mark.changes;
-        for index in mark.changes..end {
-            let change = changes[index];
-            if !discards(change) {
-                changes[kept] = change;
-                kept += 1;
-            }
-        }
-        changes.truncate(kept);
     }
 
     fn undo(&mut self, change: Change) {
         match change {
             Change::Selection => {
                 self.selecting.borrow_mut().pop();
+            }
+            Change::SelectionRead(edit) => {
+                self.selecting.borrow_mut()[edit.index].result_read = edit.previous;
+            }
+            Change::SelectionScope(index) => {
+                self.selecting.borrow_mut()[index].scope = None;
             }
             Change::PackBranch => {
                 self.selected_pack_branches.unwrap().borrow_mut().pop();
@@ -192,10 +206,29 @@ impl<'a> Results<'a> {
         Ref::map(self.selecting.borrow(), Vec::as_slice)
     }
 
-    /// Enriches recorded selections with the result place or closing lexical scope.
-    /// Appending a selection goes through `record_selection`.
-    pub(super) fn selection_details(&self) -> RefMut<'_, [Selecting]> {
-        RefMut::map(self.selecting.borrow_mut(), Vec::as_mut_slice)
+    /// Records a result place, saving the previous one for rollback (ERR-12, ERR-15).
+    pub(super) fn record_result_read(&mut self, index: usize, read: InstanceResultRead) {
+        let previous = self.selecting.borrow_mut()[index].result_read.replace(read);
+        self.changes
+            .get_mut()
+            .push(Change::SelectionRead(Box::new(SelectionReadEdit {
+                index,
+                previous,
+            })));
+    }
+
+    /// Keeps the enclosing locals for new selections that still need their scope (GEN-7).
+    pub(super) fn record_selection_scope(&mut self, start: usize, locals: &[crate::hir::Local]) {
+        let mut selecting = self.selecting.borrow_mut();
+        let mut scope = None;
+        for (offset, call) in selecting[start..].iter_mut().enumerate() {
+            if call.scope.is_none() {
+                call.scope = Some(Arc::clone(scope.get_or_insert_with(|| Arc::from(locals))));
+                self.changes
+                    .get_mut()
+                    .push(Change::SelectionScope(start + offset));
+            }
+        }
     }
 
     /// Defers the selection of a call to its concrete graph instance (GEN-7).

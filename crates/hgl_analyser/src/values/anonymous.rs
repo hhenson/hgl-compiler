@@ -301,16 +301,9 @@ impl Typer<'_> {
                 // GEN-7: a deferred selection survives closing over its
                 // lexical scope. Diagnostics still use the local IDs from
                 // the first reading, before close renumbers them.
-                let mut selections = typer.results.selection_details();
-                let unresolved = selections[selections_before..]
-                    .iter_mut()
-                    .filter(|call| call.scope.is_none());
-                let mut scope = None;
-                for call in unresolved {
-                    call.scope = Some(std::sync::Arc::clone(
-                        scope.get_or_insert_with(|| typer.locals.clone().into()),
-                    ));
-                }
+                typer
+                    .results
+                    .record_selection_scope(selections_before, &typer.locals);
                 let body = Body {
                     locals: typer.locals.clone(),
                     statements,
