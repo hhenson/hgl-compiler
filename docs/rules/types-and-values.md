@@ -371,8 +371,10 @@ transpiler: partial
 
 - Writes scalar, nullable, atomic-nullable (`delta<atomic<W?>>`), whole atomic, tuple, list, set, dictionary and struct deltas
   with the supported properties and temporal adapters.
-- Left: List and dictionary deltas of atomic members (#1137) and generic struct
-  applications that substitute a nullable into an `atomic<T>` field are declined.
+- A list's or a dictionary's delta whose members are atomic, at any depth, holds each member's
+  delta whole: V for `atomic<V>`, the optional `delta<atomic<W?>>` for `atomic<W?>` (#1137).
+- Left: generic struct applications that substitute a nullable into an `atomic<T>` field
+  are declined, and so is a temporal list or dictionary of composite atomic members (#1396).
   Trace and publication support depend on TYPE-9.
 
 ## TYPE-17

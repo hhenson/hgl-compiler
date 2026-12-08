@@ -7,16 +7,12 @@
 # the list from a run; read the difference before it is committed.
 
 # The pin to core main 0e486902 adds these cases: #228's nullable and
-# list result text on connections, and #230's list deltas of atomic
-# nullable members, whose C++ emission is the open gap #1137.
+# list result text on connections.
 "a temporal value of `list<result<i64, error>>`" = [
     "core_conformance::result_list_text_on_connections",
 ]
 "a temporal value of `result<i64, error>?`" = [
     "core_conformance::null_result_text_on_connections",
-]
-"the type `delta<list<atomic<list<i64>?>>>`" = [
-    "core_conformance::delta_atomic_nullable_member_text",
 ]
 
 # Rejection cases the compiler does not yet reject: none.

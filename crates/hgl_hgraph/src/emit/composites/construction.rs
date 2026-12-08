@@ -410,15 +410,16 @@ impl Emitter<'_> {
                 let text = given.pop().map(|value| value.text).unwrap_or_default();
                 format!("{ty}{{{text}}}")
             }
-            Type::List { .. } => {
-                let made = format!(
-                    "::{}::list_delta_of<{}>",
-                    runtime::NAMESPACE,
-                    match self.written_type(of, value.at) {
-                        Some(list) => list,
-                        None => return "0".to_string(),
-                    }
-                );
+            Type::List { element, .. } => {
+                // A position's delta, where the library's default is not
+                // it: an atomic element's (TYPE-16).
+                let (Some(list), Some(member)) = (
+                    self.written_type(of, value.at),
+                    super::member_delta(program, element, None),
+                ) else {
+                    return "0".to_string();
+                };
+                let made = format!("::{}::list_delta_of<{list}{member}>", runtime::NAMESPACE);
                 let slots = empty.len();
                 self.made_in_order(scope, (&ty, &made), slots, given, ("(", ")"))
             }

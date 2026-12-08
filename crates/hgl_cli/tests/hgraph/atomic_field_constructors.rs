@@ -1,5 +1,6 @@
 //! Constructors and keyed literals for structs with composite `atomic<...>`
-//! fields run in value code on the hgraph target (TYPE-4, TYPE-5, TYPE-9).
+//! fields, and the deltas of lists and dictionaries of atomic members, run
+//! in value code on the hgraph target (TYPE-4, TYPE-5, TYPE-9, TYPE-16).
 
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
@@ -63,3 +64,34 @@ fn atomic_composite_field_constructors_run_on_hgraph() {
         "{stdout}"
     );
 }
+
+/// TYPE-16, hgl-compiler#1137: the delta of a list or a dictionary whose
+/// members are atomic holds each member's delta whole: an `atomic<V>`'s, V,
+/// and an `atomic<W?>`'s, the optional `delta<atomic<W?>>`, a published
+/// null its empty form and a bare W taken as one. Each is made, read by its
+/// properties, compared and written as text (FMT-5), in a growing and a
+/// fixed list, a dictionary, and a list whose element holds the atomic.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn atomic_member_deltas_run_on_hgraph() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("atomic-member-deltas");
+    write(&root, "src/demo.atomic-members.hgl", ATOMIC_MEMBERS);
+    let output = hgl_in(&["test", &argument(&root), "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// The program of `atomic_member_deltas_run_on_hgraph`.
+const ATOMIC_MEMBERS: &str = include_str!("../fixtures/demo.atomic_members.hgl");

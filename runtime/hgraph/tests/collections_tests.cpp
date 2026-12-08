@@ -229,6 +229,63 @@ TEST_CASE("get gives the value of a key, or null (ERR-6)") {
           "delta<atomic<list<i64>?>>");
 }
 
+TEST_CASE("a list's and a dictionary's delta of atomic members holds each member's delta") {
+    // TYPE-16, hgl-compiler#1137: the C++ member is the value the atomic
+    // holds; the member's delta, given as the last argument, names it.
+    using Items = hglrt::list<i64>;
+    using Opt = std::optional<Items>;
+    using AtomicOpt = hglrt::nullable_delta<Items, Items>;
+    using OptList = hglrt::list_delta<hglrt::list<Opt>, AtomicOpt>;
+    using Whole = hglrt::list_delta<hglrt::list<Items>, Items>;
+    static_assert(std::is_same_v<OptList::member_delta, AtomicOpt>);
+    static_assert(
+        std::is_same_v<hglrt::list_delta<hglrt::list<Items>>::member_delta, hglrt::delta_t<Items>>);
+    CHECK(hglrt::type_name<OptList>() == "delta<list<atomic<list<i64>?>>>");
+    CHECK(hglrt::type_name<hglrt::list_delta<std::array<Opt, 2>, AtomicOpt>>() ==
+          "delta<list<atomic<list<i64>?>, 2>>");
+    CHECK(hglrt::type_name<Whole>() == "delta<list<atomic<list<i64>>>>");
+    CHECK(hglrt::type_name<hglrt::list_delta<hglrt::list<Items>>>() == "delta<list<list<i64>>>");
+    CHECK(hglrt::type_name<hglrt::dict_delta<str, Opt, AtomicOpt>>() ==
+          "delta<dict<str, atomic<list<i64>?>>>");
+    CHECK(hglrt::type_name<hglrt::dict_delta<str, Items, Items>>() ==
+          "delta<dict<str, atomic<list<i64>>>>");
+    // An element that holds an atomic, in a list, a nullable and a tuple.
+    using Nested = hglrt::list_delta<hglrt::list<hglrt::list<Items>>, Whole>;
+    CHECK(hglrt::type_name<Nested>() == "delta<list<list<atomic<list<i64>>>>>");
+    using Maybe = hglrt::list_delta<hglrt::list<std::optional<hglrt::list<Items>>>,
+                                    hglrt::nullable_delta<hglrt::list<Items>, Whole>>;
+    CHECK(hglrt::type_name<Maybe>() == "delta<list<list<atomic<list<i64>>>?>>");
+    using Pair = hglrt::list_delta<hglrt::list<std::tuple<Items, i64>>,
+                                   std::tuple<std::optional<Items>, std::optional<i64>>>;
+    CHECK(hglrt::type_name<Pair>() == "delta<list<tuple<atomic<list<i64>>, i64>>>");
+    // A published null and a published value are two updates.
+    const auto made =
+        hglrt::list_delta_of<hglrt::list<Opt>, AtomicOpt>({{0, AtomicOpt{}}, {1, Items{1, 2}}}, {3}, {});
+    CHECK(made.updated.at(0) == AtomicOpt{});
+    CHECK(made.updated.at(1) == AtomicOpt{Items{1, 2}});
+    CHECK(hglrt::updated_of(made).size() == 2);
+    CHECK(hglrt::removed_of(made) == hglrt::set<i64>{3});
+    CHECK_FALSE(made == hglrt::list_delta_of<hglrt::list<Opt>, AtomicOpt>({{1, Items{1, 2}}}, {3}, {}));
+    CHECK(hglrt::hash_of(made) == hglrt::hash_of(OptList{made}));
+    // The host-facing text (failures, application results) keeps each
+    // member's name and writes its delta.
+    CHECK(hglrt::text_of(hglrt::list_delta_of<hglrt::list<Opt>, AtomicOpt>({{0, AtomicOpt{}}}, {3}, {})) ==
+          "delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>()], removed: [3])");
+    CHECK(hglrt::text_of(hglrt::list_delta_of<hglrt::list<Opt>, AtomicOpt>({{1, Items{1, 2}}}, {}, 2)) ==
+          "delta<list<atomic<list<i64>?>>>(updated: [1: delta<atomic<list<i64>?>>(value: [1, 2])], "
+          "removed: [], size_modified: 2)");
+    CHECK(hglrt::text_of(hglrt::list_delta_of<std::array<Opt, 2>, AtomicOpt>({}, {1}, {})) ==
+          "delta<list<atomic<list<i64>?>, 2>>(updated: [], removed: [1])");
+    CHECK(hglrt::text_of(Whole{.updated = {{0, Items{4}}}}) ==
+          "delta<list<atomic<list<i64>>>>(updated: [0: [4]], removed: [])");
+    CHECK(hglrt::text_of(hglrt::list_delta<hglrt::list<Items>>{}) ==
+          "delta<list<list<i64>>>(updated: [], removed: [])");
+    CHECK(hglrt::text_of(hglrt::dict_delta<str, Opt, AtomicOpt>{.updated = {{"a", AtomicOpt{}}}}) ==
+          "delta<dict<str, atomic<list<i64>?>>>(updated: [\"a\": delta<atomic<list<i64>?>>()], removed: [])");
+    CHECK(hglrt::text_of(hglrt::dict_delta<str, Items, Items>{.updated = {{"a", Items{1}}}}) ==
+          "delta<dict<str, atomic<list<i64>>>>(updated: [\"a\": [1]], removed: [])");
+}
+
 TEST_CASE("a struct is a key through its fields") {
     const f64 nan = std::numeric_limits<f64>::quiet_NaN();
     const Point odd{nan, 0.0};

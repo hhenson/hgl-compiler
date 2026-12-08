@@ -4377,9 +4377,6 @@ fn composite_forms_not_written_yet_are_reported() {
             "struct Tip : Mid<i64?> {}\n",
             "const fn unwrapped(box: Wrap<i64?>) -> i64? => box.inner.value\n",
             "const fn snapped(change: delta<Snapshot<list<i64>?>>) -> delta<atomic<list<i64>?>>? => change.value\n",
-            "const fn updates(change: delta<dict<str, atomic<list<i64>>>>) -> dict<str, list<i64>> => change.updated\n",
-            "const fn items(change: delta<list<atomic<list<i64>>>>) -> bool => true\n",
-            "struct Pages { lines: list<atomic<list<i64>>> }\n",
             "struct Held { value: atomic<list<i64>> }\n",
             "const fn kept(change: delta<dict<str, Held>>) -> bool => true\n",
             "test noded {\n",
@@ -4407,16 +4404,80 @@ fn composite_forms_not_written_yet_are_reported() {
             // property is the atomic's optional delta, where the template's
             // would be an optional of an optional (TYPE-16).
             "m.hgl:40:18 the hgraph target does not write the type `delta<Snapshot<list<i64>?>>` yet",
-            // TYPE-16: the delta of a dictionary's value or a list's
-            // element that is an atomic is the whole value, where the library's, given the value the atomic
-            // holds, would be that value's delta. A struct's delta is the
-            // target's own.
-            "m.hgl:41:18 the hgraph target does not write the type `delta<dict<str, atomic<list<i64>>>>` yet",
-            "m.hgl:42:16 the hgraph target does not write the type `delta<list<atomic<list<i64>>>>` yet",
-            "m.hgl:43:16 the hgraph target does not write the type `delta<list<atomic<list<i64>>>>` yet",
         ]
     );
     assert_eq!(emitted.blocked("noded").as_deref(), Some(holds_itself));
+}
+
+/// TYPE-16: the delta of a list's element or a dictionary's value that
+/// is an atomic is the whole value, `atomic<V>`'s, or the atomic's own
+/// optional, `atomic<W?>`'s, whose `value` is the whole `W?`. The
+/// library's delta of a list or a dictionary takes the member's delta
+/// as its last argument where the default, the delta of the value the
+/// atomic holds, is not it (hgl-compiler#1137): at any depth, and in a
+/// constructor. The case is core's `delta_atomic_nullable_member_text`.
+#[test]
+fn atomic_member_deltas_are_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn opt_items(change: delta<list<atomic<list<i64>?>>>) -> dict<i64, delta<atomic<list<i64>?>>> => change.updated\n",
+                "const fn items(change: delta<list<atomic<list<i64>>>>) -> dict<i64, list<i64>> => change.updated\n",
+                "const fn fixed(change: delta<list<atomic<list<i64>?>, 2>>) -> set<i64> => change.removed\n",
+                "const fn opt_book(change: delta<dict<str, atomic<list<i64>?>>>) -> dict<str, delta<atomic<list<i64>?>>> => change.updated\n",
+                "const fn book(change: delta<dict<str, atomic<list<i64>>>>) -> dict<str, list<i64>> => change.updated\n",
+                "const fn nested(change: delta<list<list<atomic<list<i64>>>>>) -> bool => true\n",
+                "struct Pages { lines: list<atomic<list<i64>>> }\n",
+                "const fn pages(change: delta<Pages>) -> bool => true\n",
+                "const fn plain(change: delta<list<list<i64>>>) -> bool => true\n",
+                "const fn made() -> delta<list<atomic<list<i64>?>>> =>\n",
+                "    delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>()], removed: [1])\n",
+                "const fn bare() -> delta<list<atomic<list<i64>?>>> => delta<list<atomic<list<i64>?>>>(updated: [0: [1, 2]])\n",
+                "const fn made_book() -> delta<dict<str, atomic<list<i64>>>> =>\n",
+                "    delta<dict<str, atomic<list<i64>>>>(updated: [\"a\": [1]])\n",
+                "test atomic_members {\n",
+                "    assert made() == made()\n",
+                "    assert bare() != made()\n",
+                "    assert made_book() == made_book()\n",
+                "}\n",
+            ),
+        )],
+        &provides_values,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("atomic_members"), None);
+    let module = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let list = "::hglrt::list<::hgraph::Int>";
+    let opt = format!("::std::optional<{list}>");
+    let atomic_opt = format!("::hglrt::nullable_delta<{list}, {list}>");
+    for written in [
+        // `atomic<list<i64>?>`: the atomic's optional.
+        format!("::hglrt::list_delta<::hglrt::list<{opt}>, {atomic_opt}>"),
+        format!("::hglrt::list_delta<::std::array<{opt}, 2>, {atomic_opt}>"),
+        format!("::hglrt::dict_delta<::hgraph::Str, {opt}, {atomic_opt}>"),
+        // `atomic<list<i64>>`: the whole list.
+        format!("::hglrt::list_delta<::hglrt::list<{list}>, {list}>"),
+        format!("::hglrt::dict_delta<::hgraph::Str, {list}, {list}>"),
+        // An element that holds an atomic: its delta, whose own member
+        // delta is the atomic's.
+        format!(
+            "::hglrt::list_delta<::hglrt::list<::hglrt::list<{list}>>, ::hglrt::list_delta<::hglrt::list<{list}>, {list}>>"
+        ),
+        // A constructor names the member's delta too.
+        format!("::hglrt::list_delta_of<::hglrt::list<{opt}>, {atomic_opt}>"),
+        // A list of no atomic keeps the library's default.
+        format!("::hglrt::list_delta<::hglrt::list<{list}>>"),
+    ] {
+        assert!(module.contains(&written), "Missing {written}");
+    }
 }
 
 /// EXPR-3: a field of an abstract struct rooted in a `var` is a place,
@@ -5222,7 +5283,7 @@ fn instantiate_emits_materialized_candidates_without_calls_or_exports() {
 /// TYPE-16: `delta<atomic<W?>>` emits `hglrt::nullable_delta<W, W>`, and
 /// a struct's field or a tuple's position holds `std::optional` of that
 /// optional delta so a published null stays distinct from no change.
-/// List and dictionary deltas of atomic members stay declined for #1137.
+/// A list's and a dictionary's delta of such members holds it (#1137).
 #[test]
 fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
     let emitted = emit(&[(
@@ -5275,9 +5336,9 @@ fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
         "expected tuple delta with optional atomic delta:\n{unit}"
     );
 
-    // List and dictionary deltas with atomic members (directly or inside a
-    // tuple) stay declined until #1137.
-    let declined = emit(&[(
+    // List and dictionary deltas with atomic members, directly or inside a
+    // tuple, name the member's delta (#1137).
+    let members = emit(&[(
         "m.hgl",
         concat!(
             "module m\n",
@@ -5286,14 +5347,25 @@ fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
             "const fn list_tuple_atomic(change: delta<list<tuple<atomic<list<i64>?>, i64>>>) -> bool => true\n",
         ),
     )]);
-    assert_eq!(
-        declined.reported,
-        [
-            "m.hgl:2:22 the hgraph target does not write the type `delta<list<atomic<list<i64>?>>>` yet",
-            "m.hgl:3:22 the hgraph target does not write the type `delta<dict<str, atomic<list<i64>?>>>` yet",
-            "m.hgl:4:28 the hgraph target does not write the type `delta<list<tuple<atomic<list<i64>?>, i64>>>` yet",
-        ]
-    );
+    assert_eq!(members.reported, Vec::<String>::new());
+    let unit = &members
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let list = "::hglrt::list<::hgraph::Int>";
+    let entry = format!("::std::tuple<::std::optional<{list}>, ::hgraph::Int>");
+    let entry_delta =
+        format!("::std::tuple<::std::optional<{list_opt}>, ::std::optional<::hgraph::Int>>");
+    for written in [
+        format!("::hglrt::list_delta<::hglrt::list<::std::optional<{list}>>, {list_opt}>"),
+        format!("::hglrt::dict_delta<::hgraph::Str, ::std::optional<{list}>, {list_opt}>"),
+        format!("::hglrt::list_delta<::hglrt::list<{entry}>, {entry_delta}>"),
+    ] {
+        assert!(unit.contains(&written), "Missing {written}:\n{unit}");
+    }
 }
 
 /// TYPE-4, TYPE-5, TYPE-6, TYPE-9: constructors and keyed literals for structs

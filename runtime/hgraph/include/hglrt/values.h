@@ -182,9 +182,6 @@ concept named_enum = std::is_enum_v<E> && requires(E value) {
     { hgl_enum(value).type } -> std::convertible_to<std::string_view>;
 };
 
-template <class L>
-struct list_delta;
-
 template <class T, class D>
 struct nullable_delta;
 
@@ -200,6 +197,12 @@ struct delta_of {
 /// `delta_of`'s type.
 template <class T>
 using delta_t = typename delta_of<T>::type;
+
+/// `delta<list<V>>` and `delta<list<V, N>>` of the list `L`, `D` a
+/// position's delta (TYPE-16): declared here, with `D`'s default, so that
+/// a list's `delta_of` can name it, and defined below.
+template <class L, class D = delta_t<typename L::value_type>>
+struct list_delta;
 
 template <class T>
 struct delta_of<std::optional<T>> {
@@ -230,14 +233,20 @@ struct delta_of<std::array<T, N>> {
 /// `size_modified`, set only when the size moves up or down, to the new
 /// size". It keeps its list's type whole in its own: the delta of a
 /// `list<i64>` is no delta of a `list<i64, 2>`. Two are equal where they name
-/// the same changes.
-template <class L>
+/// the same changes. `D`, a position's delta, is `delta_t` of the element
+/// but for an element that is an atomic or holds one: the C++ element is
+/// the value the atomic holds, whose own delta `delta_t` gives, where the
+/// atomic's is the whole value, or for `atomic<W?>` the optional of the
+/// whole `W?` (TYPE-16). The compiler writes `D` for those.
+template <class L, class D>
 struct list_delta {
     /// The list it is the delta of.
     using list_type = L;
+    /// A position's delta.
+    using member_delta = D;
 
     /// Each position updated, with its delta, by position.
-    std::map<i64, delta_t<typename L::value_type>> updated{};
+    std::map<i64, D> updated{};
     /// Each position that lost its value.
     std::set<i64> removed{};
     /// The list's new size, where it moved; a negative one written shrinks
@@ -252,8 +261,8 @@ namespace detail {
 /// The size of a growing list after publishing `delta` (TYPE-16). An
 /// explicit size takes precedence over updates, and a negative size drops
 /// up to the number held. The caller checks whether the update is allowed.
-template <class L>
-std::size_t list_size_after(std::size_t size, const list_delta<L>& delta) {
+template <class L, class D>
+std::size_t list_size_after(std::size_t size, const list_delta<L, D>& delta) {
     if (delta.size_modified.has_value()) {
         const i64 written = *delta.size_modified;
         if (written < 0) {
@@ -411,8 +420,8 @@ struct is_fixed_list<std::array<T, N>> : std::true_type {};
 
 template <class T>
 struct is_list_delta : std::false_type {};
-template <class L>
-struct is_list_delta<list_delta<L>> : std::true_type {};
+template <class L, class D>
+struct is_list_delta<list_delta<L, D>> : std::true_type {};
 
 template <class T>
 struct is_nullable_delta : std::false_type {};
@@ -484,6 +493,13 @@ struct value_form {};
 template <class T>
 struct type_named;
 
+namespace detail {
+/// The HGL name of a list's element or a dictionary's value of C++ type `V`
+/// whose delta is `D`: defined after `type_name`.
+template <class V, class D>
+std::string member_name();
+} // namespace detail
+
 /// The name of the HGL type that the C++ type `T` holds, as HGL writes it
 /// (`i64`, `list<tuple<datetime, f64>>`, `str?`): the name a list is
 /// registered with hgraph under.
@@ -523,17 +539,28 @@ std::string type_name() {
         return "list<" + type_name<typename T::value_type>() + ", " + std::to_string(std::tuple_size_v<T>) +
                ">";
     } else if constexpr (detail::is_list_delta<T>::value) {
-        return "delta<" + type_name<typename T::list_type>() + ">";
+        // Each position named by its delta, so that an atomic element keeps
+        // its name (`delta<list<atomic<list<i64>?>>>`, TYPE-16).
+        using L = typename T::list_type;
+        const std::string element = detail::member_name<typename L::value_type, typename T::member_delta>();
+        if constexpr (detail::is_fixed_list<L>::value) {
+            return "delta<list<" + element + ", " + std::to_string(std::tuple_size_v<L>) + ">>";
+        } else {
+            return "delta<list<" + element + ">>";
+        }
     } else if constexpr (detail::is_optional<T>::value) {
         return type_name<typename T::value_type>() + "?";
     } else if constexpr (detail::is_nullable_delta<T>::value) {
         // A payload whose delta is the whole of it, where its own is not,
-        // is an atomic's (`delta<atomic<W?>>`, TYPE-16).
+        // is an atomic's (`delta<atomic<W?>>`, TYPE-16); a payload whose
+        // delta is neither holds an atomic, and is named by that delta.
         using P = typename T::payload_type;
-        const std::string payload = type_name<P>();
-        return std::is_same_v<typename T::delta_type, delta_t<P>>
-                   ? "delta<" + payload + "?>"
-                   : "delta<atomic<" + payload + "?>>";
+        using D = typename T::delta_type;
+        if constexpr (std::is_same_v<D, P> && !std::is_same_v<D, delta_t<P>>) {
+            return "delta<atomic<" + type_name<P>() + "?>>";
+        } else {
+            return "delta<" + detail::member_name<P, D>() + "?>";
+        }
     } else if constexpr (detail::is_tuple<T>::value) {
         return []<std::size_t... I>(std::index_sequence<I...>) {
             std::string parts;
@@ -551,6 +578,40 @@ std::string type_name() {
         static_assert(false, "hglrt::type_name: no HGL name for this type");
     }
 }
+
+namespace detail {
+
+/// The HGL name of a list's element or a dictionary's value of C++ type `V`
+/// whose delta is `D` (TYPE-16). The C++ type of an `atomic<V>` is the `V`
+/// it holds, and its delta tells the two apart: `V`'s own delta names `V`;
+/// `V` itself, where that is not `V`'s own, names `atomic<V>`; and a delta
+/// that is a type of its own names the type it is the delta of, which an
+/// atomic it holds keeps in its name (`delta<atomic<list<i64>?>>` names
+/// `atomic<list<i64>?>`). A tuple's is named position by position.
+template <class V, class D>
+std::string member_name() {
+    if constexpr (std::is_same_v<D, delta_t<V>>) {
+        return type_name<V>();
+    } else if constexpr (std::is_same_v<D, V>) {
+        return "atomic<" + type_name<V>() + ">";
+    } else if constexpr (is_tuple<V>::value) {
+        // A tuple's delta holds an optional of each position's.
+        return []<std::size_t... I>(std::index_sequence<I...>) {
+            std::string parts;
+            ((parts += (I == 0 ? "" : ", ") +
+                       member_name<std::tuple_element_t<I, V>,
+                                   typename std::tuple_element_t<I, D>::value_type>()),
+             ...);
+            return "tuple<" + parts + ">";
+        }(std::make_index_sequence<std::tuple_size_v<V>>{});
+    } else {
+        // `delta<X>`, of which this is the X.
+        const std::string delta = type_name<D>();
+        return delta.substr(6, delta.size() - 7);
+    }
+}
+
+} // namespace detail
 
 /// The configuration of a node, a `const` parameter's value (FN-1: "a
 /// `const` parameter takes what is fixed when the graph is built. In
