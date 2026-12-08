@@ -96,6 +96,9 @@ analyser: partial
 
 transpiler: partial
 
+- `Step::Each` gives the enclosing graph one pass over fixed connection positions,
+  ordinary range bounds, or ordinary collection values. Changing membership stays
+  on the HIR path pending #1290.
 - A graph unrolls an ordinary collection or a local fixed-list connection. The current
   growing-list and dictionary forms use hgraph child graphs.
 - The legacy dynamic list and dictionary loops run. A set connection or a dynamic loop
@@ -222,6 +225,9 @@ analyser: partial
 
 transpiler: partial
 
+- An unrolled loop's pass shares the graph's locals, including outer bindings
+  carried across passes. Nonlocal fixed-list sources and temporal branch returns
+  in a pass remain unsupported (#1042).
 - Emits wiring-time and temporal switches, unrolls range and fixed-list connection loops, and
   emits the existing dynamic list and dictionary forms.
 - Left: Field traversal and the changing-membership rejection await #373, with dynamic

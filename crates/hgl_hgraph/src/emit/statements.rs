@@ -130,22 +130,36 @@ impl Emitter<'_> {
         depth: usize,
         text: &mut String,
     ) {
-        let indent = INDENT.repeat(depth);
         let mut whole = String::new();
+        self.with_statement_prelude(scope, depth, &mut whole, |emitter, scope, written| {
+            emitter.statement_text(scope, statement, depth, written)
+        });
+        self.push_stamped(scope, statement, &whole, text);
+    }
+
+    /// Collect work that must run before a statement, including the
+    /// evaluation of a composition loop's source or bounds (EXPR-16).
+    pub(super) fn with_statement_prelude(
+        &mut self,
+        scope: &mut Scope,
+        depth: usize,
+        text: &mut String,
+        write: impl FnOnce(&mut Self, &mut Scope, &mut String),
+    ) {
+        let indent = INDENT.repeat(depth);
         let mut written = String::new();
         let outer_before = std::mem::take(&mut scope.before);
         let outer_acted = std::mem::replace(&mut scope.acted, false);
         let outer_read = std::mem::replace(&mut scope.read, false);
-        self.statement_text(scope, statement, depth, &mut written);
+        write(self, scope, &mut written);
         for written in std::mem::replace(&mut scope.before, outer_before) {
             for line in written.lines() {
-                whole.push_str(&format!("{indent}{line}\n"));
+                text.push_str(&format!("{indent}{line}\n"));
             }
         }
         scope.acted = outer_acted;
         scope.read = outer_read;
-        whole.push_str(&written);
-        self.push_stamped(scope, statement, &whole, text);
+        text.push_str(&written);
     }
 
     /// Write the loop header after holding both bounds in source order
@@ -440,56 +454,22 @@ impl Emitter<'_> {
                 body: statements,
                 at,
             } => {
-                if let (ExprKind::Range { lower, upper }, [name]) =
-                    (&sequence.kind, bound.as_slice())
-                {
-                    let name = identifier(&body.locals[*name].name);
-                    let header = self.range_header(scope, lower, upper, &name);
-                    text.push_str(&format!("{indent}{header}\n"));
-                    self.with_unrolled_bindings(bound, |emitter| {
-                        emitter.statements(scope, statements, depth + 1, text)
-                    });
-                    text.push_str(&format!("{indent}}}\n"));
-                    return;
-                }
-                // CTRL-12: over a set or a dictionary (`composites`).
-                if matches!(sequence.ty, Type::Set(_) | Type::Dict { .. }) {
-                    self.composite_for(scope, bound, sequence, statements, *at, depth, text);
-                    return;
-                }
-                let (Type::List { element, .. }, [name]) = (&sequence.ty, bound.as_slice()) else {
-                    self.refuse(*at, &reasons::VALUE_FOR);
-                    return;
+                let header = match (&sequence.kind, bound.as_slice()) {
+                    (ExprKind::Range { lower, upper }, [name]) => {
+                        let name = identifier(&body.locals[*name].name);
+                        self.range_header(scope, lower, upper, &name)
+                    }
+                    _ => {
+                        let Some(header) =
+                            self.collection_header(scope, bound, sequence, *at, &indent)
+                        else {
+                            return;
+                        };
+                        header
+                    }
                 };
-                let Some(element) = self.written_type(element, *at) else {
-                    return;
-                };
-                let Some(list) = self.written_type(&sequence.ty, *at) else {
-                    return;
-                };
-                let items = self.expression(scope, sequence);
-                let local = identifier(&body.locals[*name].name);
-                let copied = scope.copies.copied(*name);
-                // A list that is not what a local or a constant holds may
-                // be part of a value that ends with the loop's first line,
-                // `rows()[0]`: it is held as a value of its own, as is one
-                // the loop could change.
-                let source = if copied || !self.refers(sequence) {
-                    let held = names::temporary("items", self.temporary());
-                    text.push_str(&format!("{indent}const {list} {held} = {items};\n"));
-                    held
-                } else {
-                    items
-                };
-                let binding = if copied {
-                    format!("const {element} {local}")
-                } else {
-                    format!("const {element}& {local}")
-                };
-                text.push_str(&format!("{indent}for ({binding} : {source})\n{indent}{{\n"));
-                self.with_unrolled_bindings(bound, |emitter| {
-                    emitter.statements(scope, statements, depth + 1, text)
-                });
+                text.push_str(&format!("{indent}{header}\n"));
+                self.statements(scope, statements, depth + 1, text);
                 text.push_str(&format!("{indent}}}\n"));
             }
             // CTRL-6: the selector is evaluated once, and each label is

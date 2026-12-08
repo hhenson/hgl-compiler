@@ -61,7 +61,6 @@ use hgl_lower::graphs::{
     may_return, named_in, parts, returning, taken,
 };
 use hgl_lower::selection::{self, Branch, Key, Lowered, Output, Selection, Site, Step};
-use hgl_lower::types::fixed_list_size;
 
 use super::Emitter;
 use super::forms::Family;
@@ -370,9 +369,8 @@ impl Emitter<'_> {
         lower(&site)
     }
 
-    /// Writes `statement` of a graph where it is an `if` or a `switch`
-    /// over a connection, as `hgl_lower::selection` lowers it with `rest`,
-    /// the statements after it, or a `for` over a connection.
+    /// Ask lowering for the graph step at this statement. A temporal
+    /// selection may take the rest of the run as its continuation.
     fn branched(
         &mut self,
         scope: &mut Scope,
@@ -405,24 +403,43 @@ impl Emitter<'_> {
                 self.statement(scope, &again, depth, text);
                 Branched::Ended
             }
-            Lowered::No => match statement {
-                Stmt::For {
-                    names,
-                    sequence,
-                    body,
-                    at,
-                } if sequence.is_connection() => {
-                    self.each(scope, (names, sequence), body, *at, depth, text);
-                    Branched::Written
-                }
-                _ => Branched::No,
-            },
+            Lowered::No => Branched::No,
         }
+    }
+
+    /// Walk adjacent HIR statements together so a return can see its
+    /// continuation in a branch or composition pass (CTRL-5, CTRL-14).
+    pub(super) fn write_steps(
+        &mut self,
+        scope: &mut Scope,
+        steps: impl IntoIterator<Item = Step>,
+        depth: usize,
+        text: &mut String,
+    ) {
+        let mut run = Vec::new();
+        for step in steps {
+            match step {
+                Step::Hir(statement) => run.push(statement),
+                step => {
+                    self.statements(scope, &run, depth, text);
+                    run.clear();
+                    self.write_step(scope, step, depth, text);
+                }
+            }
+        }
+        self.statements(scope, &run, depth, text);
     }
 
     /// Prints a step already decided by lowering.
     fn write_step(&mut self, scope: &mut Scope, step: Step, depth: usize, text: &mut String) {
         match step {
+            Step::Each(each) => self.composition_loop(scope, each, depth, text),
+            Step::Hir(Stmt::For {
+                names,
+                sequence,
+                body,
+                at,
+            }) => self.each(scope, (&names, &sequence), &body, at, depth, text),
             Step::Hir(statement) => self.statement(scope, &statement, depth, text),
             Step::Selection(selection) => {
                 if let Some(call) = self.selection(scope, selection) {
@@ -432,13 +449,7 @@ impl Emitter<'_> {
         }
     }
 
-    /// A `for` of a graph over a connection (CTRL-15): "Over a connection
-    /// of `list<T, N>` it composes its body `N` times, `item` a
-    /// connection of `T` ... Over a connection of `list<T>`, `set<T>`, or
-    /// `dict<K, V>` it makes one child for each member (CTRL-7): `item` is
-    /// a connection of `T` for a list and an ordinary `T`, the member
-    /// itself, for a set; `key` is an ordinary `K` and `value` a
-    /// connection of `V` for a dictionary."
+    /// The changing-membership HIR fallback, pending #1290.
     ///
     /// The child is a graph of its own, which hgraph's `compiled::map_sink_`
     /// runs for each key of a dictionary or each position of a list: it
@@ -466,26 +477,7 @@ impl Emitter<'_> {
         // The key hgraph gives each child, and the member's own connection.
         let (key, member, element) = match (&sequence.ty, names) {
             (Type::Dict { value, .. }, [key, member]) => (Some(*key), *member, &**value),
-            (Type::List { element, size }, [member]) => {
-                if let Some(size) = fixed_list_size(size.as_ref()) {
-                    // TYPE-4: a fixed list holds exactly its size.
-                    let hgl_analyser::ConstantValue::Int(count) = size.value else {
-                        self.unsupported(at, "a `for` over a connection of a list of this size");
-                        return;
-                    };
-                    let count = u64::try_from(count).unwrap_or(0);
-                    self.unrolled_each(
-                        scope,
-                        (*member, sequence, element, count),
-                        body,
-                        at,
-                        depth,
-                        text,
-                    );
-                    return;
-                }
-                (None, *member, &**element)
-            }
+            (Type::List { element, .. }, [member]) => (None, *member, &**element),
             // hgraph's `compiled::map_` makes its children for the keys of
             // a dictionary or the positions of a list it multiplexes, and
             // takes no set of keys alone.
@@ -674,107 +666,6 @@ impl Emitter<'_> {
             INDENT.repeat(depth),
             arguments.join(", ")
         ));
-    }
-
-    /// A `for` over a connection of `list<T, N>`, `size` its `N` (CTRL-15:
-    /// "it composes its body `N` times, `item` a connection of `T`"): the
-    /// body written once for each position, where the graph is built, in
-    /// a block of its own in which `item` is the connection of that
-    /// position, the list's child as its temporal form gives it.
-    /// Core's fixed reductions wire each step this way (RED-1, RED-2).
-    /// Their HGL bodies choose the positions and initial accumulator
-    /// for the tree and ordered forms (RED-3, RED-5, RED-6).
-    #[allow(clippy::too_many_arguments)]
-    fn unrolled_each(
-        &mut self,
-        scope: &mut Scope,
-        (item, sequence, element, size): (usize, &Expr, &Type, u64),
-        body: &[Stmt],
-        at: Location,
-        depth: usize,
-        text: &mut String,
-    ) {
-        // The list is read once for each position. A fitted pack already
-        // has one connection per position, as a local list has children.
-        let entries = match &sequence.kind {
-            ExprKind::Local(_) => None,
-            ExprKind::Sequence(entries)
-                if entries.iter().all(|entry| {
-                    matches!(entry.kind, ExprKind::Local(_) | ExprKind::PackEntry { .. })
-                }) =>
-            {
-                Some(entries.as_slice())
-            }
-            _ => {
-                self.unsupported(
-                    at,
-                    "a `for` over a connection of a fixed list that is no local",
-                );
-                return;
-            }
-        };
-        let Some(schema) = self.temporal_schema(element, at) else {
-            return;
-        };
-        let indent = INDENT.repeat(depth);
-        // Hold every connection before the first pass can rebind a local.
-        let entries: Option<Vec<_>> = entries.map(|entries| {
-            entries
-                .iter()
-                .map(|entry| {
-                    let name = names::temporary("each_entry", self.temporary());
-                    let port = self.connection(scope, entry, element);
-                    text.push_str(&format!(
-                        "{indent}const ::hgraph::Port<{schema}> {name} = {port};\n"
-                    ));
-                    name
-                })
-                .collect()
-        });
-        let name = identifier(&scope.body.locals[item].name);
-        let role = self.role(item);
-        if let Some(context) = self.temporal.as_mut() {
-            context.roles[item] = Role::Connection;
-        }
-        let before = self.control.bound.clone();
-        self.control.unrolling += 1;
-        for position in 0..size {
-            let entry = usize::try_from(position)
-                .ok()
-                .and_then(|position| entries.as_deref()?.get(position));
-            let port = if let Some(entry) = entry {
-                entry.clone()
-            } else {
-                let child = Expr {
-                    kind: ExprKind::Index {
-                        base: Box::new(sequence.clone()),
-                        index: Box::new(Expr {
-                            kind: ExprKind::Literal(hgl_analyser::hir::Value::Int(
-                                i64::try_from(position).unwrap_or(i64::MAX),
-                            )),
-                            ty: Type::Scalar(hgl_analyser::Scalar::I64),
-                            at,
-                            category: ValueCategory::Value,
-                        }),
-                    },
-                    ty: element.clone(),
-                    at,
-                    category: ValueCategory::Connection,
-                };
-                self.wiring_form(scope, &child)
-            };
-            text.push_str(&format!(
-                "{indent}{{\n{indent}{INDENT}[[maybe_unused]] const ::hgraph::Port<{schema}> {name} = {port};\n"
-            ));
-            self.control.bound.push(item);
-            self.statements(scope, body, depth + 1, text);
-            text.push_str(&format!("{indent}}}\n"));
-            self.control.bound.clone_from(&before);
-        }
-        self.control.unrolling -= 1;
-        if let Some(context) = self.temporal.as_mut() {
-            context.roles[item] = role;
-        }
     }
 
     /// Reports an ordinary value that may fail which a mapping child
@@ -1269,27 +1160,15 @@ impl Emitter<'_> {
         let mut branch_scope = Scope::cold(self.program, scope.body);
         let before = std::mem::replace(&mut self.control.bound, bound);
         self.in_context(&mut context, |emitter| {
-            // The HIR walk needs a whole run to see each return's continuation.
-            let mut run = Vec::new();
-            for step in branch.body.steps.drain(..) {
-                match step {
-                    Step::Hir(statement) => run.push(statement),
-                    Step::Selection(_) => {
-                        emitter.statements(&mut branch_scope, &run, 3, &mut text);
-                        run.clear();
-                        emitter.write_step(&mut branch_scope, step, 3, &mut text);
-                    }
-                }
-            }
             // A lone result uses the usual graph return, including its source
             // line and the owned terminal of a deferred branch.
             if let [Some(value)] = branch.sources.as_slice() {
-                run.push(Stmt::Return {
+                branch.body.steps.push(Step::Hir(Stmt::Return {
                     at: value.at,
                     value: Some(value.clone()),
-                });
+                }));
             }
-            emitter.statements(&mut branch_scope, &run, 3, &mut text);
+            emitter.write_steps(&mut branch_scope, branch.body.steps.drain(..), 3, &mut text);
             if let Some(schema) = output {
                 emitter.branch_outputs(&mut branch_scope, branch, schema, schemas, &mut text);
             }
