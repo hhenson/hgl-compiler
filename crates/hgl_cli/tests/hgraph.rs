@@ -3,10 +3,8 @@
 //!
 //! The tests that build and run C++ need hgraph's C++ SDK, which the
 //! environment variables `HGL_HGRAPH_SDK` and `HGL_HGRAPH_DEPS` name.
-//! They are ignored
-//! unless asked for: `cargo test -p hgl_cli --test hgraph -- --ignored`
-//! runs them, as the CI job for C++ does. Run with no C++ SDK named,
-//! they say so and have nothing to check.
+//! Run these ignored tests as CI does with `cargo test -p hgl_cli --test hgraph -- --ignored`.
+//! Without an SDK, they report the missing prerequisite and skip the native checks.
 
 #[path = "hgraph/atomic_field_constructors.rs"]
 mod atomic_field_constructors;
