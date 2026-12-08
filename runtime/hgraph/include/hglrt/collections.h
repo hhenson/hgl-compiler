@@ -253,12 +253,16 @@ struct set_delta {
 
 /// `delta<dict<K, V>>` (TYPE-16): "with the properties `updated`, a
 /// `dict<K, delta<V>>` of each key added or changed with its delta, and
-/// `removed`, a `set<K>`".
-template <class K, class V>
+/// `removed`, a `set<K>`". `D`, a value's delta, is `delta_t<V>` but for a
+/// value that is an atomic or holds one, as a list's delta has it
+/// (`list_delta`): the compiler writes `D` for those.
+template <class K, class V, class D = delta_t<V>>
 struct dict_delta {
     /// The dictionary it is the delta of.
     using dict_type = dict<K, V>;
-    dict<K, delta_t<V>> updated{};
+    /// A value's delta.
+    using member_delta = D;
+    dict<K, D> updated{};
     set<K> removed{};
 
     friend bool operator==(const dict_delta&, const dict_delta&) = default;
@@ -279,32 +283,32 @@ struct fields<set_delta<K>> {
     static constexpr auto members = std::tuple{&set_delta<K>::added, &set_delta<K>::removed};
 };
 
-template <class K, class V>
-struct fields<dict_delta<K, V>> {
-    static constexpr auto members = std::tuple{&dict_delta<K, V>::updated, &dict_delta<K, V>::removed};
+template <class K, class V, class D>
+struct fields<dict_delta<K, V, D>> {
+    static constexpr auto members = std::tuple{&dict_delta<K, V, D>::updated, &dict_delta<K, V, D>::removed};
 };
 
 /// `change.updated` of a list's delta (TYPE-16): "a `dict<i64, delta<V>>` of
 /// each changed position with its delta".
-template <class L>
-dict<i64, delta_t<typename L::value_type>> updated_of(const list_delta<L>& change) {
+template <class L, class D>
+dict<i64, D> updated_of(const list_delta<L, D>& change) {
     return {change.updated.begin(), change.updated.end()};
 }
 
 /// `change.removed` of a list's delta (TYPE-16): "a `set<i64>` of the
 /// positions that lost their value".
-template <class L>
-set<i64> removed_of(const list_delta<L>& change) {
+template <class L, class D>
+set<i64> removed_of(const list_delta<L, D>& change) {
     return {change.removed.begin(), change.removed.end()};
 }
 
 /// `delta<list<V>>(updated: ..., removed: ..., size_modified: ...)`, the
-/// list's type `L` (TYPE-16): a property left out is empty, or null for
-/// `size_modified`.
-template <class L>
-list_delta<L> list_delta_of(const dict<i64, delta_t<typename L::value_type>>& updated,
-                            const set<i64>& removed, std::optional<i64> size_modified) {
-    list_delta<L> made;
+/// list's type `L` and a position's delta `D` (TYPE-16, `list_delta`): a
+/// property left out is empty, or null for `size_modified`.
+template <class L, class D = delta_t<typename L::value_type>>
+list_delta<L, D> list_delta_of(const dict<i64, D>& updated, const set<i64>& removed,
+                               std::optional<i64> size_modified) {
+    list_delta<L, D> made;
     made.updated.insert(updated.begin(), updated.end());
     made.removed.insert(removed.begin(), removed.end());
     made.size_modified = size_modified;
@@ -516,12 +520,16 @@ struct value_form<set_delta<K>> {
     }
 };
 
-/// A dictionary's delta's: `delta<dict<str, i64>>`, by its properties.
-template <class K, class V>
-struct value_form<dict_delta<K, V>> {
-    static std::string name() { return "delta<" + type_name<dict<K, V>>() + ">"; }
-    static std::size_t hash(const dict_delta<K, V>& value) { return detail::fields_hash(value); }
-    static std::string text(const dict_delta<K, V>& value) {
+/// A dictionary's delta's: `delta<dict<str, i64>>`, by its properties. Its
+/// value is named by its delta, so that an atomic value keeps its name
+/// (`delta<dict<str, atomic<list<i64>?>>>`, TYPE-16).
+template <class K, class V, class D>
+struct value_form<dict_delta<K, V, D>> {
+    static std::string name() {
+        return "delta<dict<" + type_name<K>() + ", " + detail::member_name<V, D>() + ">>";
+    }
+    static std::size_t hash(const dict_delta<K, V, D>& value) { return detail::fields_hash(value); }
+    static std::string text(const dict_delta<K, V, D>& value) {
         return name() + "(updated: " + detail::dict_text(value.updated) +
                ", removed: " + detail::set_text(value.removed) + ")";
     }
@@ -602,7 +610,7 @@ struct std::hash<hglrt::set_delta<K>> {
     std::size_t operator()(const hglrt::set_delta<K>& value) const { return ::hglrt::hash_of(value); }
 };
 
-template <class K, class V>
-struct std::hash<hglrt::dict_delta<K, V>> {
-    std::size_t operator()(const hglrt::dict_delta<K, V>& value) const { return ::hglrt::hash_of(value); }
+template <class K, class V, class D>
+struct std::hash<hglrt::dict_delta<K, V, D>> {
+    std::size_t operator()(const hglrt::dict_delta<K, V, D>& value) const { return ::hglrt::hash_of(value); }
 };

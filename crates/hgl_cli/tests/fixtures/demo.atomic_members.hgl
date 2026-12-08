@@ -1,0 +1,44 @@
+# TYPE-16, FMT-5: deltas of lists and dictionaries of atomic members, made,
+# read, compared and written as text in value code (hgl-compiler#1137).
+module demo.atomic_members
+
+const fn opt_updated(change: delta<list<atomic<list<i64>?>>>) -> dict<i64, delta<atomic<list<i64>?>>> => change.updated
+const fn whole_updated(change: delta<dict<str, atomic<list<i64>>>>) -> dict<str, list<i64>> => change.updated
+
+test list_of_atomic_nullable {
+    let made = delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>(), 1: [1, 2]], removed: [3])
+    let entries = opt_updated(made)
+    assert entries[0] == delta<atomic<list<i64>?>>()
+    assert entries[0].value == null
+    assert entries[1].value == [1, 2]
+    assert made.removed == [3]
+    assert made == delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>(), 1: delta<atomic<list<i64>?>>(value: [1, 2])], removed: [3])
+    assert made != delta<list<atomic<list<i64>?>>>(updated: [1: [1, 2]], removed: [3])
+    assert convert<str>(made) ==
+        "delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>(), 1: delta<atomic<list<i64>?>>(value: [1, 2])], removed: [3])"
+}
+
+test list_of_atomic_whole {
+    let made = delta<list<atomic<list<i64>>>>(updated: [0: [4, 5]], size_modified: 1)
+    assert made.updated[0] == [4, 5]
+    assert made.size_modified == 1
+    assert convert<str>(made) == "delta<list<atomic<list<i64>>>>(updated: [0: [4, 5]], size_modified: 1)"
+    let fixed = delta<list<atomic<list<i64>>, 2>>(updated: [1: []])
+    assert convert<str>(fixed) == "delta<list<atomic<list<i64>>, 2>>(updated: [1: []])"
+}
+
+test dict_of_atomic {
+    let whole = delta<dict<str, atomic<list<i64>>>>(updated: ["a": [1]], removed: ["b"])
+    assert whole_updated(whole)["a"] == [1]
+    assert convert<str>(whole) == "delta<dict<str, atomic<list<i64>>>>(updated: [\"a\": [1]], removed: [\"b\"])"
+    let opt = delta<dict<str, atomic<tuple<i64, str>?>>>(updated: ["p": delta<atomic<tuple<i64, str>?>>()])
+    assert opt.updated["p"].value == null
+    assert convert<str>(opt) == "delta<dict<str, atomic<tuple<i64, str>?>>>(updated: [\"p\": delta<atomic<tuple<i64, str>?>>()])"
+}
+
+test nested_atomic_member {
+    let made = delta<list<list<atomic<list<i64>>>>>(updated: [0: delta<list<atomic<list<i64>>>>(updated: [0: [7]])])
+    assert made.updated[0].updated[0] == [7]
+    assert convert<str>(made) ==
+        "delta<list<list<atomic<list<i64>>>>>(updated: [0: delta<list<atomic<list<i64>>>>(updated: [0: [7]])])"
+}
