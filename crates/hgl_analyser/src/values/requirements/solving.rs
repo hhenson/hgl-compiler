@@ -684,7 +684,7 @@ impl<'a> Typer<'a> {
     /// that began the whole test, not at one tested on the way.
     ///
     /// GEN-10, GEN-16: a repeat with a requirement tested on the way is
-    /// kept ([`FlipRecord`]) for [`Typer::flip_check`], which runs the
+    /// kept ([`crate::values::requirement_solver::FlipRecord`]) for [`Typer::flip_check`], which runs the
     /// whole test again with the repeat forced the other way: a
     /// speculating run forces each meeting of the repeat under check,
     /// and reports and keeps nothing of its own.

@@ -28,7 +28,7 @@ pub(super) struct Selector<'a, P> {
     /// pair calls skip redundant committed reads during a tentative probe (FN-4).
     pub(super) probing_pair_role: u32,
     /// Set during a tentative role probe when a short-circuited inner pair
-    /// selected its temporal definition; rolled back with [`Mark`].
+    /// selected its temporal definition; rolled back with [`super::Mark`].
     pub(super) probe_saw_temporal: bool,
     /// The operator of core's module each symbol met so far stands for,
     /// by the operator's name; `None` for one the program has not.
