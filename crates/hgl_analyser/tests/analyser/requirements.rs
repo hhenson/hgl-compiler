@@ -16,6 +16,85 @@ use hgl_analyser::hir::{
 /// No lines.
 const NONE: [&str; 0] = [];
 
+/// GEN-16: answers found while probing a public requirement belong to that probe.
+#[test]
+fn solver_rollback_discards_public_requirement_answers() {
+    let checked = module(concat!(
+        "operator inner<T>(x: T) -> T\n",
+        "impl const fn inner(x: i64) -> i64 => x\n",
+        "operator outer<T>(x: T) -> T requires inner(T) -> T\n",
+        "impl const fn outer<T>(x: T) -> T => x\n",
+        "operator caller<T>(x: T) -> T\n",
+        "impl const fn caller<T>(x: T) -> T requires outer(T) -> T => x\n",
+        "const fn checked_call() -> i64 => caller(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-16: a candidate's own requirement must diagnose the negated cycle
+/// seen during an earlier, discarded check of its public contract.
+#[test]
+fn solver_rollback_reports_the_cycle_after_a_public_probe() {
+    let checked = module(concat!(
+        "operator spin<T>(x: T) -> bool\n",
+        "impl const fn spin<T>(x: T) -> bool requires (!spin(T) -> bool) && T == bool => true\n",
+        "operator outer<T>(x: T) -> T requires (spin(T) -> bool) || T == i64\n",
+        "impl const fn outer<T>(x: T) -> T requires spin(T) -> bool => x\n",
+        "impl const fn outer(x: i64) -> i64 => x\n",
+        "operator caller<T>(x: T) -> T\n",
+        "impl const fn caller<T>(x: T) -> T requires outer(T) -> T => x\n",
+        "const fn rejected() -> i64 => caller(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:31 constraint/requires.cycle GEN-16"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16: replay pairs the verdicts of committed tests after a public probe.
+#[test]
+fn solver_rollback_discards_tentative_replay_verdicts() {
+    let checked = module(concat!(
+        "operator check_a<T>(x: T) -> bool\n",
+        "operator check_b<T>(x: T) -> bool requires check_a(T) -> bool\n",
+        "impl const fn check_a<T>(x: T) -> bool requires T == i64 && check_b(T) -> bool => true\n",
+        "impl const fn check_b<T>(x: T) -> bool requires T == i64 && check_a(T) -> bool => true\n",
+        "const fn check_replay() -> bool => check_a(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:36 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-12 and GEN-16: trying a nullable result for a callback's call
+/// must leave the enclosing requirement's candidate intact.
+#[test]
+fn solver_rollback_keeps_the_candidate_during_a_nullable_probe() {
+    let checked = module(concat!(
+        "operator zero<T>() -> T\n",
+        "impl const fn zero() -> i64 => 0\n",
+        "operator make<T>() -> T\n",
+        "impl const fn make<T>() -> T requires zero() -> T => zero<T>()\n",
+        "operator apply<V>(f: const fn(V) -> V, v: V) -> V\n",
+        "impl const fn apply<V>(f: const fn(V) -> V, v: V) -> V => f(v)\n",
+        "const fn use_it() -> i64 => apply(fn(a: i64) -> i64 => {\n",
+        "    let x: i64? = make()\n",
+        "    a\n",
+        "}, 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:19 type/generic.unresolved GEN-8"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-3, GEN-7 and GEN-17: a name common to two sets keeps its
 /// declaration identity when every alternative outside it is disjoint.
 #[test]

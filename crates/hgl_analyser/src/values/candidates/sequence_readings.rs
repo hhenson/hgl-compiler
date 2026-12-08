@@ -2,11 +2,11 @@
 //! supply to the same written sequence (EXPR-9, GEN-5, WRITE-7).
 
 use super::{
-    AdmissionOptions, Candidate, Given, Place, ReflectedCall, Specific, Typer, Wanted, not_null,
-    parameter_type, ungrouped, value_of_branch,
+    AdmissionOptions, Candidate, Given, Place, Specific, Typer, Wanted, not_null, parameter_type,
+    ungrouped, value_of_branch,
 };
 use crate::hir::TypePackArgument;
-use crate::program::{OperatorRef, Program, Role};
+use crate::program::{OperatorRef, Program};
 use crate::syntax::child;
 use crate::types::{Signature, Type};
 use crate::values::requirements::each_member_sets;
@@ -272,8 +272,7 @@ impl<'a> Typer<'a> {
         candidates: &[Candidate<'a>],
         given: &[Given],
         wanted: &Wanted,
-        role: Option<Role>,
-        default: Option<&ReflectedCall>,
+        options: AdmissionOptions<'_>,
     ) -> Option<super::Selection<'a>> {
         let mut viable = Vec::new();
         let mut unknown = false;
@@ -283,11 +282,7 @@ impl<'a> Typer<'a> {
                 CandidateGroup::all(std::slice::from_ref(candidate)),
                 given,
                 wanted,
-                AdmissionOptions {
-                    template_role: role,
-                    pending_default: default,
-                    requirement_probe: false,
-                },
+                options,
             );
             unknown |= pending;
             for chosen in choices {
@@ -360,17 +355,8 @@ impl<'a> Typer<'a> {
             candidates: &candidates,
             required: &required,
         };
-        let ((mut selected, pending), diagnostics) = self.admit_reading(
-            operator,
-            group,
-            given,
-            wanted,
-            AdmissionOptions {
-                template_role: role,
-                pending_default: default,
-                requirement_probe: false,
-            },
-        );
+        let ((mut selected, pending), diagnostics) =
+            self.admit_reading(operator, group, given, wanted, options);
         if let [chosen] = selected.as_mut_slice()
             && !pending
             && !crate::syntax::suppresses_warning(
