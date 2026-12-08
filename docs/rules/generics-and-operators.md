@@ -287,6 +287,7 @@ analyser: partial
 parser: done
 
 - `<` after a name read as generic arguments or comparison; marked undecided when both parse
+- A spaced `<` after a name can compare inside a generic argument (LEX-27). A bare `>` closes the current list, and parentheses admit a greater-than comparison.
 
 analyser: done
 

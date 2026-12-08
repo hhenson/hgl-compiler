@@ -828,6 +828,27 @@ fn adjacent_less_than_starts_a_generic_callable_application() {
     );
 }
 
+/// GEN-14 and LEX-27: a spaced `<` compares within a generic argument.
+/// A bare `>` closes the list, while a parenthesized `>` compares.
+#[test]
+fn comparisons_inside_generic_value_arguments() {
+    for argument in [
+        "2 < 3",
+        "(limit < 3)",
+        "limit >= 1",
+        "limit == 2",
+        "(limit > 1)",
+        "limit < 3",
+    ] {
+        let checked = module(&format!(
+            "const limit: i64 = 2\n\
+             const fn flagged<const on: bool>() -> bool => on\n\
+             test check_value {{ assert flagged<{argument}>() }}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{argument}");
+    }
+}
+
 /// GEN-14: a qualified application uses the resolved callable and the
 /// `<` adjoining its final identifier.
 #[test]
