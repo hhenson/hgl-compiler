@@ -14,8 +14,11 @@ test list_of_atomic_nullable {
     assert made.removed == [3]
     assert made == delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>(), 1: delta<atomic<list<i64>?>>(value: [1, 2])], removed: [3])
     assert made != delta<list<atomic<list<i64>?>>>(updated: [1: [1, 2]], removed: [3])
-    assert convert<str>(made) ==
-        "delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>(), 1: delta<atomic<list<i64>?>>(value: [1, 2])], removed: [3])"
+    # One updated entry each: `updated` is a dictionary, in no order (CTRL-12).
+    assert convert<str>(delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>()], removed: [3])) ==
+        "delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>()], removed: [3])"
+    assert convert<str>(delta<list<atomic<list<i64>?>>>(updated: [1: [1, 2]])) ==
+        "delta<list<atomic<list<i64>?>>>(updated: [1: delta<atomic<list<i64>?>>(value: [1, 2])])"
 }
 
 test list_of_atomic_whole {
