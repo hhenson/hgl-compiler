@@ -12,6 +12,7 @@
 # provisional kind `compiler` until hgl-compiler#1260 writes their kinds.
 #
 # Columns: path, tests, kind, reason, separated by tabs.
+crates/hgl_cli/tests/fixtures/demo.negative_list_indices.hgl	9	compiler	Hgraph value, lifted, fixed-port and delta publication paths for list indices #1268
 crates/hgl_cli/tests/fixtures/demo.own_window_reads.hgl	6	compiler	baseline 2026-12-06
 crates/hgl_cli/tests/fixtures/demo.window_withdrawal.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_cli/tests/fixtures/test_local_declarations.hgl	10	compiler	baseline 2026-12-06

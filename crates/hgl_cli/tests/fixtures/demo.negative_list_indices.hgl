@@ -1,0 +1,74 @@
+module demo.negative_list_indices
+
+const fn entry_at(entries: list<i64>, position: i64) -> i64 => entries[position]
+
+const fn replaced(entries: list<i64>, position: i64, entry: i64) -> list<i64> {
+    var changed = entries
+    changed[position] = entry
+    return changed
+}
+
+const fn last_of_fixed(entries: list<i64, 2>) -> i64 => entries[-1]
+
+fn entry_view(position: i64) -> i64 => entry_at([1, 2], position)
+
+fn pick(entries: list<f64, 2>, position: i64) -> f64 => entries[position]
+
+fn last_of_connection(entries: list<f64, 2>) -> f64 => entries[-1]
+
+fn update_pair(slot: i64, entry: i64) -> list<i64, 2> {
+    when { return delta<list<i64, 2>>(updated: [slot: entry]) }
+}
+
+fn first_updated(slot: i64, entry: i64) -> i64 => update_pair(slot, entry)[0]
+
+# EXPR-7: -1 is the last position and -n is the first.
+test a_read_in_a_test_body {
+    assert entry_at([1, 2], -1) == 2
+    assert entry_at([1, 2], -2) == 1
+}
+
+# EXPR-7: a lifted call uses the same value subscript.
+test a_read_in_a_lifted_call {
+    assert eval entry_view(position: [-1, -2]) == [2, 1]
+}
+
+# EXPR-3: a negative subscript names the corresponding writable place.
+test an_assignment {
+    assert replaced([1, 2], -1, 5) == [1, 5]
+    assert replaced([1, 2], -2, 5) == [5, 2]
+}
+
+# EXPR-7: a constant negative index on a fixed value list.
+test a_constant_index_of_a_fixed_list {
+    assert last_of_fixed([1, 2]) == 2
+}
+
+# EXPR-7, GEN-21: a ticking index follows the selected fixed-list child.
+test a_ticking_index_of_a_fixed_list_connection {
+    assert eval pick(entries: [[1.0, 2.0], _], position: [-1, -2]) == [2.0, 1.0]
+}
+
+# EXPR-7: a constant negative index selects a fixed-list child directly.
+test a_constant_index_of_a_fixed_list_connection {
+    assert eval last_of_connection(entries: [[1.0, 2.0]]) == [2.0]
+}
+
+# EXPR-3, EXPR-7: both bounds still fail for a value read and assignment.
+test out_of_range_values {
+    assert raises("value.index_out_of_range") { entry_at([1, 2], -3) }
+    assert raises("value.index_out_of_range") { entry_at([1, 2], 2) }
+    assert raises("value.index_out_of_range") { replaced([1, 2], -3, 5) }
+    assert raises("value.index_out_of_range") { replaced([1, 2], 2, 5) }
+}
+
+# EXPR-7, GEN-21: an out-of-range live index fails in its cycle.
+test out_of_range_fixed_connections {
+    assert raises("value.index_out_of_range") { eval pick(entries: [[1.0, 2.0]], position: [-3]) }
+    assert raises("value.index_out_of_range") { eval pick(entries: [[1.0, 2.0]], position: [2]) }
+}
+
+# TYPE-16: delta positions remain absolute.
+test a_negative_delta_position_fails {
+    assert raises("value.index_out_of_range") { eval first_updated(slot: [0, -1], entry: [4, 5]) }
+}
