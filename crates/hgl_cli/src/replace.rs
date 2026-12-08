@@ -48,6 +48,16 @@ pub(crate) struct Replacement {
     pub(crate) value: String,
 }
 
+/// Application inputs supplied on the command line (RUN-2, RUN-6).
+pub(crate) struct Replacements<'a> {
+    /// The application selected by path, when named.
+    pub(crate) application: Option<&'a str>,
+    /// Entry arguments to replace.
+    pub(crate) arguments: &'a [Replacement],
+    /// Run configuration fields to supply.
+    pub(crate) configuration: &'a [Replacement],
+}
+
 /// Reads `NAME=VALUE`. The command line's parser calls this for each
 /// `--arg` and each `--config`, and prints the message of a failure.
 pub(crate) fn replacement(written: &str) -> Result<Replacement, String> {

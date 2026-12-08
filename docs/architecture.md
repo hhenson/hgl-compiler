@@ -49,7 +49,7 @@ Rules for every stage:
 | formatter | Syntax tree to source text | planned |
 | optimiser | Typed bodies to target-independent optimisation plans | The first pass plans in-place string appends (`hgl_lower::optimise`) |
 | `hgl_lower` | Lowering and optimisation of the analysed program | see [Lowering](architecture/lowering.md) |
-| `hgl_hgraph` | The hgraph target: the analysed program to C++ against hgraph's C++ API; its build driver is in `hgl_cli` | in part: it runs core's cases but those its list names; see [hgraph](architecture/hgraph.md) |
+| `hgl_hgraph` | The hgraph target emits C++ against hgraph's C++ API. `hgl_cli` calls its driver through the [target interface](architecture/cli.md#target-commands) | in part: it runs core's cases but those its list names; see [hgraph](architecture/hgraph.md) |
 
 A crate is created when its stage is built, not before.
 [rules.md](rules.md) lists each rule of the specification against the stage

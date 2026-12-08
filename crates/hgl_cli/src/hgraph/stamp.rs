@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use super::build::{Workspace, application_target, test_target_stem, write_if_changed};
 use super::plan::{Action, Program, TestCase};
-use crate::{LimitArgs, ProgramSources, Replacement};
+use crate::replace::Replacements;
+use crate::{LimitArgs, ProgramSources};
 
 const FILE: &str = ".hgl-built.json";
 const PREVIOUS: &str = ".hgl-previous-build.json";
@@ -432,13 +433,6 @@ fn remove(path: &Path) -> Result<(), String> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("{} could not be removed: {error}", path.display())),
     }
-}
-
-/// Application inputs supplied on the command line (RUN-2, RUN-6).
-pub(crate) struct Replacements<'a> {
-    pub(crate) application: Option<&'a str>,
-    pub(crate) arguments: &'a [Replacement],
-    pub(crate) configuration: &'a [Replacement],
 }
 
 /// The build key, over source and compiler content in a framed sequence.

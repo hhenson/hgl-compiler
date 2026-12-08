@@ -39,10 +39,12 @@
 //! A file that is not UTF-8 is source the language rejects (LEX-16), so it
 //! exits with status 1 and a diagnostic like any other rejection.
 
+mod case_outcome;
 mod check_json;
 mod doc;
 mod hgraph;
 mod replace;
+mod target;
 #[cfg(all(test, unix))]
 #[path = "../tests/common/executable.rs"]
 mod test_executable;
@@ -54,6 +56,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use case_outcome::CaseOutcome;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hgl_analyser::{Detail, ImportKind, ParsedFile, Program};
 use hgl_diagnostics::{Diagnostics, Severity, render};
@@ -62,8 +65,8 @@ use hgl_parser::ast::{self, AstNode};
 use hgl_parser::{Entry, HasSpan, Limits};
 use hgl_runner::{CaseKind, Problem, Report, Selection};
 use hgl_source::{FileId, SourceMap};
-use hgraph::CaseOutcome;
-use replace::Replacement;
+use replace::{Replacement, Replacements};
+use target::Target;
 use walkdir::WalkDir;
 
 /// The source was rejected.
@@ -227,7 +230,7 @@ struct EmitArgs {
     roots: Vec<PathBuf>,
 
     /// The target to write for.
-    #[arg(long, value_enum, default_value_t = Target::Hgraph)]
+    #[arg(long, value_enum, default_value_t)]
     target: Target,
 
     /// The directory to write into. It is made when it is not there,
@@ -247,7 +250,7 @@ struct BuildArgs {
     roots: Vec<PathBuf>,
 
     /// The target to build for.
-    #[arg(long, value_enum, default_value_t = Target::Hgraph)]
+    #[arg(long, value_enum, default_value_t)]
     target: Target,
 
     /// Build the test executables as well.
@@ -310,7 +313,7 @@ struct RunArgs {
     application: Option<String>,
 
     /// The target to run it on.
-    #[arg(long, value_enum, default_value_t = Target::Hgraph)]
+    #[arg(long, value_enum, default_value_t)]
     target: Target,
 
     /// Replace an argument of the application's entry: `--arg upto=5`.
@@ -376,17 +379,6 @@ fn chosen_application(paths: &[&str], named: Option<&str>) -> Result<String, Exi
             }
         }
     }
-}
-
-/// What `hgl emit` writes for, and `hgl test` and `hgl run` run on:
-/// a transpiler crate, `hgl_hgraph`. `ValueEnum` makes the variant's name,
-/// in lower case, the one value `--target` accepts; any other is
-/// refused as a usage error.
-#[derive(Clone, Copy, ValueEnum)]
-enum Target {
-    /// C++ against hgraph's C++ API, built with the SDK that
-    /// the bundle provides or `HGL_HGRAPH_SDK` and `HGL_HGRAPH_DEPS` name.
-    Hgraph,
 }
 
 /// The path of core's module (UNIT-11).
@@ -457,22 +449,27 @@ fn main() -> ExitCode {
         }
         Command::Build(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
-            on_stack_of(stack, move || match arguments.target {
-                Target::Hgraph => hgraph::build(&arguments),
+            on_stack_of(stack, move || {
+                let driver = arguments.target.driver();
+                if arguments.clean {
+                    driver.clean(&arguments)
+                } else {
+                    driver.build(&arguments)
+                }
             })
         }
         Command::Run(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
-            on_stack_of(stack, move || match arguments.target {
-                Target::Hgraph => hgraph::run(&arguments),
-            })
+            on_stack_of(stack, move || arguments.target.driver().run(&arguments))
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Command::NativeBuildChild {
             parent,
             program,
             arguments,
-        } => hgraph::native_build_child(parent, &program, &arguments),
+        } => Target::default()
+            .driver()
+            .native_build_child(parent, &program, &arguments),
     }
 }
 
@@ -1002,30 +999,10 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
         println!("nothing written: the program is rejected");
         return report(&sources, diagnostics);
     }
-    let (name, files) = match arguments.target {
-        Target::Hgraph => {
-            let file_name =
-                |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
-            let files = hgl_hgraph::transpile(&program, &file_name, &mut diagnostics).files;
-            (hgl_hgraph::TARGET, files)
-        }
-    };
-    if diagnostics.has_errors() {
-        println!("nothing written: the {name} target does not write all of the program yet");
-        return report(&sources, diagnostics);
-    }
-    match hgraph::write(&files, &arguments.out) {
-        Ok(()) => println!(
-            "wrote {} for {name} to {}",
-            count(files.len(), "file"),
-            arguments.out.display()
-        ),
-        Err(error) => {
-            eprintln!("hgl: cannot write to {}: {error}", arguments.out.display());
-            return ExitCode::from(EXIT_FAILED);
-        }
-    }
-    report(&sources, diagnostics)
+    arguments
+        .target
+        .driver()
+        .emit(&program, &sources, diagnostics, &arguments.out)
 }
 
 /// The checked program and the source positions for the target to write.
@@ -1043,7 +1020,7 @@ struct PreparedProgram {
 fn prepare_program(
     inputs: &ProgramSources,
     limits: Limits,
-    replacements: &hgraph::Replacements<'_>,
+    replacements: &Replacements<'_>,
     running: bool,
     debug: bool,
     documentation_examples: bool,
@@ -1239,8 +1216,10 @@ fn test(arguments: &TestArgs) -> ExitCode {
         integration_only: arguments.integration_only,
         source_files,
     };
-    if matches!(arguments.target, Some(Target::Hgraph)) {
-        return hgraph::test(arguments, &selection, paths.as_deref());
+    if let Some(target) = arguments.target {
+        return target
+            .driver()
+            .test(arguments, &selection, paths.as_deref());
     }
     let parsed = match paths {
         Some(paths) => ProgramSources::read_paths(&paths)
