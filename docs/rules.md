@@ -35,7 +35,8 @@ specification says which is which.
 
 The chapter entries cover C++ lowering, emission and runtime support.
 They identify the language forms the emitter reports as unsupported.
-For selection, `hgl_lower::reasons` lists the lowering refusals. The hgraph
+The control-flow chapter records the separate selection outputs for CTRL-4,
+CTRL-13 and CTRL-14. `hgl_lower::reasons` lists the remaining lowering refusals. The hgraph
 printer keeps its own capability refusal. Both catalogues carry the rule
 and tracking issue. The `selection_reasons_track_open_issues` test takes
 current open issue numbers in `HGL_OPEN_COMPILER_ISSUES` (space-separated).

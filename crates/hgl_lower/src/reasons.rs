@@ -30,14 +30,6 @@ pub const VALUE_RETURN: Reason = Reason {
     issue: 1042,
 };
 
-/// CTRL-13: An `if` over a connection whose value is used and that assigns a `var` declared before it.
-pub const VALUE_AND_VAR: Reason = Reason {
-    name: "VALUE_AND_VAR",
-    text: "an `if` over a connection whose value is used and that assigns a `var` declared before it",
-    rule: "CTRL-13",
-    issue: 1042,
-};
-
 /// CTRL-14: A `return` under a branch selected at runtime in a loop unrolled while the graph is built.
 pub const UNROLLED_RETURN: Reason = Reason {
     name: "UNROLLED_RETURN",
@@ -62,14 +54,6 @@ pub const MISSING_VALUE: Reason = Reason {
     issue: 1042,
 };
 
-/// CTRL-4: An `if` or a `switch` over a connection whose branches assign more than one `var`.
-pub const MULTIPLE_VARS: Reason = Reason {
-    name: "MULTIPLE_VARS",
-    text: "an `if` or a `switch` over a connection whose branches assign more than one `var`",
-    rule: "CTRL-4",
-    issue: 1042,
-};
-
 /// CTRL-14: An assignment in a branch selected at runtime to this.
 pub const ORDINARY_VAR: Reason = Reason {
     name: "ORDINARY_VAR",
@@ -90,11 +74,9 @@ pub const OPEN_RETURN: Reason = Reason {
 pub const SELECTION: &[&Reason] = &[
     &CASE_BINDING,
     &VALUE_RETURN,
-    &VALUE_AND_VAR,
     &UNROLLED_RETURN,
     &NO_RESULT,
     &MISSING_VALUE,
-    &MULTIPLE_VARS,
     &ORDINARY_VAR,
     &OPEN_RETURN,
 ];

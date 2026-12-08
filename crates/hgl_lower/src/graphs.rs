@@ -152,14 +152,14 @@ pub fn continued(statements: &[Stmt], rest: &[Stmt]) -> Vec<Stmt> {
     all
 }
 
-/// The locals `statements` assign, by name or by a place inside them,
+/// The locals `statements` and their final `value` assign, by name or by a place inside them,
 /// that they do not declare themselves: the `var`s of what encloses
 /// them that they change.
-pub fn assigned_outside(statements: &[Stmt]) -> Vec<usize> {
+pub fn assigned_outside(statements: &[Stmt], value: Option<&Expr>) -> Vec<usize> {
     use hgl_analyser::hir::{Node, walk_statement_nodes};
     let mut assigned = Vec::new();
     let mut declared = Vec::new();
-    walk_statement_nodes(statements, &mut |node| match node {
+    let mut visit = |node: Node| match node {
         Node::Statement(Stmt::Declare { local, .. }) => declared.push(*local),
         Node::Statement(Stmt::For { names, .. }) => declared.extend(names),
         Node::Statement(Stmt::Assign { local, .. }) => assigned.push(*local),
@@ -169,7 +169,11 @@ pub fn assigned_outside(statements: &[Stmt]) -> Vec<usize> {
             }
         }
         _ => {}
-    });
+    };
+    walk_statement_nodes(statements, &mut visit);
+    if let Some(value) = value {
+        value.walk_nodes(&mut visit);
+    }
     assigned.retain(|local| !declared.contains(local));
     assigned.sort_unstable();
     assigned.dedup();

@@ -1,0 +1,72 @@
+module audit.var_and_value
+
+# CTRL-13, CTRL-14: the expression result and the outer binding coexist (#986).
+fn choose(open: bool, value: i64) -> i64 {
+    var other = value
+    let selected = if open {
+        other = value + 1
+        value + 10
+    } else { value }
+    return selected * 100 + other
+}
+test both { assert eval choose([true, false, true], [1, 2, 3]) == [1102, 202, 1304] }
+
+# CTRL-3, CTRL-14, FN-9: the omitted arm forwards the outer port while
+# the expression stays silent. Store work runs exactly once per activation.
+fn activation(open: bool, input: i64, const watch_value: bool) -> i64 {
+    inject global_state
+    put(global_state, "visits", 0)
+    var other = input
+    let selected = if open {
+        let count = get<i64>(global_state, "visits") + 1
+        put(global_state, "visits", count)
+        other = input + count
+        input + 10
+    }
+    if watch_value { return selected }
+    return other
+}
+
+test silent_value_and_live_binding {
+    assert eval activation([false, true, _, false, true], [1, 2, 3, 4, 5], true) == [_, 12, 13, _, 15]
+    assert eval activation([false, true, _, false, true], [1, 2, 3, 4, 5], false) == [1, 3, 4, 4, 7]
+}
+
+# CTRL-4, FN-9: changing the selected child changes the size binding.
+# Both arms still forward the same flag, even when one composes store work.
+fn flag_after_selection(open: bool, qty: i64, on: bool) -> bool {
+    inject global_state
+    var size = qty
+    var enabled = on
+    if open {
+        put(global_state, "step", 1)
+        size = qty + 1
+    } else {
+        enabled = on
+    }
+    return enabled
+}
+
+test an_unchanged_binding_stays_quiet_across_activations {
+    assert eval flag_after_selection([true, false, true, _, false], [1, _, _, 4, _], [true, _, _, _, false]) == [true, _, _, _, false]
+}
+
+# EXPR-2, CTRL-13, CTRL-14: the consumed inner condition supplies both the
+# outer selector and the first binding of x, which the selected child reads.
+fn nested_key(key: bool, value: i64, on: bool) -> i64 {
+    var x: i64
+    var y = value
+    if (if key {
+        x = value + 10
+        on
+    } else {
+        x = value
+        on
+    }) {
+        y = x + 1
+    }
+    return x * 100 + y
+}
+test selector_binds_before_its_child_captures {
+    assert eval nested_key([true, false], [1, 2], [true, true]) == [1112, 203]
+}

@@ -1,0 +1,35 @@
+module audit.multiple_bindings
+
+# CTRL-4, CTRL-14: the false arm forwards both incoming bindings (#986).
+fn branch(enabled: bool, a: i64, b: i64) -> i64 {
+    var x = a
+    var y = b
+    if enabled {
+        x = a + 1
+        y = b + 10
+    }
+    return x * 100 + y
+}
+test separate { assert eval branch(enabled: [false, true, _], a: [1, 2, 3], b: [10, 20, 30]) == [110, 330, 440] }
+
+# CTRL-4, CTRL-15: select two different connection types, and observe each
+# without subscribing to its sibling. Only one input publishes per later cycle.
+const fn as_number(value: bool) -> i64 => if value { 1 } else { 0 }
+
+fn switched(route: i64, qty: i64, on: bool, const watch_qty: bool) -> i64 {
+    var size = qty
+    var enabled = on
+    switch route {
+        case 1:
+            size = qty + 10
+            enabled = !on
+        default: size = qty
+    }
+    if watch_qty { return size }
+    return as_number(enabled)
+}
+
+test independent_switch_outputs {
+    assert eval switched([1, _, _, 0, _, _], [2, 3, _, 4, _, 5], [true, _, false, true, false, _], true) == [12, 13, _, 4, _, 5]
+    assert eval switched([1, _, _, 0, _, _], [2, 3, _, 4, _, 5], [true, _, false, true, false, _], false) == [0, _, 1, 1, 0, _]
+}

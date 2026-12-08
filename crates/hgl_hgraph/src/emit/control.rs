@@ -12,7 +12,7 @@
 //! | A connection a branch reads of the graph around it (CTRL-7: "Captured temporal connections are bound whole") | an input of every branch, in the order of the locals, given to `switch_` |
 //! | An ordinary value a branch reads | an `hgraph::Scalar` of every branch, given to `compile_subgraph` |
 //! | An `if` with no `else` whose value is used (CTRL-3, CTRL-13) | the branch of `false` gives `::hglrt::never<S>(wiring_)`, a connection that never ticks |
-//! | An `if` or a `switch` that stands as a statement and assigns a `var` (CTRL-14) | each branch gives the `var` as it leaves it, and the `var` is what `switch_` gives |
+//! | Selected outer bindings and a consumed `if` value (CTRL-4, CTRL-13, CTRL-14) | one port for a single result, or a structural bundle with a typed field per connection |
 //! | One that assigns nothing (CTRL-3: "An outputless if has no synthetic result") | branches with no result, `compiled::switch_sink_` |
 //! | A `return` in a branch (CTRL-5, CTRL-14) | each branch is its statements and then the statements after the `if` or the `switch`, where it reaches them, and the graph returns what `switch_` gives |
 //! | A `switch` with no `default` (CTRL-6: "An unmatched selector uses default or fails") | a default branch given the selector, which fails as it starts (`::hglrt::unmatched`) |
@@ -28,8 +28,8 @@
 //! output is then modified: the branch's nodes run once with the values
 //! held. A deferred branch's configuration is captured by value, its
 //! boundary describes its ports before it is selected, and its checkpoint
-//! signature identifies that branch across activations. Every deferred
-//! child's return goes through `hglrt::selected_child_result`, whose node
+//! signature identifies that branch across activations. A deferred child
+//! gives multiple ports through a structural reference. Its single return goes through `hglrt::selected_child_result`, whose node
 //! owns the terminal even where the result passes a boundary input through
 //! or has forwarding topology. What the result gives while a branch is
 //! selected is hgraph's.
@@ -51,9 +51,7 @@
 //! leaves out (hgraph compiles every mapping child as the graph around it is
 //! built, where FN-9 has its calls evaluated as the child is built), a
 //! `return` under a branch selected at runtime in a loop unrolled while
-//! the graph is built, branches that assign more than one `var`, and an
-//! `if` whose value is used and whose branches return or assign a `var`
-//! declared before it.
+//! the graph is built, and a return inside a consumed `if` expression.
 
 use hgl_analyser::hir::{Expr, ExprKind, Stmt, ValueCategory, walk_statement_nodes};
 use hgl_analyser::{LocalKind, Type};
@@ -386,23 +384,8 @@ impl Emitter<'_> {
         match step {
             Step::Hir(statement) => self.statement(scope, &statement, depth, text),
             Step::Selection(selection) => {
-                let output = selection.gives.first().cloned();
-                let Some(call) = self.selection(scope, selection) else {
-                    return;
-                };
-                let indent = INDENT.repeat(depth);
-                match output {
-                    Some(Output::Var(var)) => {
-                        let name = identifier(&scope.body.locals[var].name);
-                        text.push_str(&format!("{indent}{name} = {call};\n"));
-                        if !self.control.bound.contains(&var) {
-                            self.control.bound.push(var);
-                        }
-                    }
-                    Some(Output::Returned(_)) => {
-                        text.push_str(&format!("{indent}return {call};\n"))
-                    }
-                    _ => text.push_str(&format!("{indent}{call};\n")),
+                if let Some(call) = self.selection(scope, selection) {
+                    text.push_str(&format!("{}{call};\n", INDENT.repeat(depth)));
                 }
             }
         }
@@ -886,7 +869,6 @@ impl Emitter<'_> {
         let locals = &scope.body.locals;
         let (key, at, what) = (&selection.key, selection.at, selection.form.keyword());
         let (inputs, configured) = (&selection.captures.inputs, &selection.captures.configured);
-        let result = selection.gives.first().map(|output| output.ty(locals));
         // Each branch's key as C++: a condition's value, or a `case`'s label.
         let mut labels = Vec::with_capacity(selection.branches.len());
         for branch in &selection.branches {
@@ -920,9 +902,28 @@ impl Emitter<'_> {
             let written = self.written_type(&locals[local].ty, locals[local].at)?;
             scalars.push((local, identifier(&locals[local].name), written));
         }
-        let output = match result {
-            Some(result) => Some(self.temporal_schema(result, at)?),
-            None => None,
+        let schemas: Vec<_> = selection
+            .gives
+            .iter()
+            .map(|output| self.temporal_schema(output.ty(locals), at))
+            .collect::<Option<_>>()?;
+        // CTRL-4: a structural bundle keeps a port of each field's own schema.
+        let mut structs = String::new();
+        let output = match schemas.as_slice() {
+            [] => None,
+            [schema] => Some(schema.clone()),
+            _ => {
+                let fields: Vec<_> = schemas
+                    .iter()
+                    .enumerate()
+                    .map(|(i, schema)| format!("::hgraph::Field<\"{i}\", {schema}>"))
+                    .collect();
+                structs.push_str(&format!(
+                    "{INDENT}using outputs_ = ::hgraph::UnNamedTSB<{}>;\n\n",
+                    fields.join(", ")
+                ));
+                Some("outputs_".to_string())
+            }
         };
         let returns = match &output {
             Some(schema) => format!("::hgraph::Port<{schema}>"),
@@ -936,7 +937,6 @@ impl Emitter<'_> {
             program.modules[self.module].path
         ));
         // The branches, each a child graph.
-        let mut structs = String::new();
         let mut compiled = Vec::new();
         let mut fallback = None;
         for (position, (mut branch, case)) in
@@ -960,7 +960,16 @@ impl Emitter<'_> {
                 ));
             }
             let deferred = branch.body.built.on_activation();
-            let body = self.branch_body(scope, &mut branch, (&key_type, &output))?;
+            // A deferred child's declared boundary must match the terminal
+            // it builds. A multi-output arm publishes a reference to the
+            // separately bound fields (FN-9, CTRL-4).
+            let branch_returns = if deferred && schemas.len() > 1 {
+                "::hgraph::Port<::hgraph::REF<outputs_>>"
+            } else {
+                &returns
+            };
+            let body =
+                self.branch_body(scope, &mut branch, &key_type, output.as_deref(), &schemas)?;
             let comment = match &branch.key {
                 Key::Condition(value) => {
                     format!("The branch selected while the condition is `{value}`.")
@@ -981,7 +990,7 @@ impl Emitter<'_> {
             structs.push_str(&format!(
                 "{INDENT}// {comment}\n{INDENT}struct {graph}\n{INDENT}{{\n\
                  {INDENT}{INDENT}static constexpr auto name = {label};\n\
-                 {INDENT}{INDENT}static {returns} compose({})\n{INDENT}{INDENT}{{\n{body}{INDENT}{INDENT}}}\n{INDENT}}};\n\n",
+                 {INDENT}{INDENT}static {branch_returns} compose({})\n{INDENT}{INDENT}{{\n{body}{INDENT}{INDENT}}}\n{INDENT}}};\n\n",
                 parameters.join(", ")
             ));
             let mut given = vec![WIRING.to_string()];
@@ -1083,7 +1092,14 @@ impl Emitter<'_> {
         // The call: the key, then each input and each configuration as the
         // graph being written has them.
         let key_port = self.connection(scope, key, &key.ty);
-        let mut given = vec![WIRING.to_string(), key_port];
+        // C++ call arguments can be evaluated in either order. If computing
+        // the key runs statements, take the captured ports after those run.
+        let key_arg = if selection.key_assigns {
+            "key_".to_string()
+        } else {
+            key_port.clone()
+        };
+        let mut given = vec![WIRING.to_string(), key_arg];
         given.extend(ports.iter().map(|(port, _)| port.clone()));
         for &local in configured {
             let read = Expr {
@@ -1094,7 +1110,46 @@ impl Emitter<'_> {
             };
             given.push(self.expression(scope, &read));
         }
-        Some(format!("{name}::wire_({})", given.join(", ")))
+        let call = format!("{name}::wire_({})", given.join(", "));
+        let call = if selection.key_assigns {
+            format!("[&] {{ const auto key_ = {key_port}; return {call}; }}()")
+        } else {
+            call
+        };
+        // CTRL-4: every output variable now has a binding, including one
+        // first assigned by all arms of this selection.
+        for output in &selection.gives {
+            if let Output::Var(var) = output
+                && !self.control.bound.contains(var)
+            {
+                self.control.bound.push(*var);
+            }
+        }
+        Some(match selection.gives.as_slice() {
+            [] | [Output::Value(_)] => call,
+            [Output::Returned(_)] => format!("return {call}"),
+            [Output::Var(var)] => format!("{} = {call}", identifier(&locals[*var].name)),
+            outputs => {
+                // EXPR-2: keep the call and its rebindings at the expression
+                // site. A nested selection can itself be a call argument.
+                let mut bindings = String::new();
+                let mut value = String::new();
+                for (index, output) in outputs.iter().enumerate() {
+                    let field = format!("::hglrt::field_port<{index}>(selected_)");
+                    match output {
+                        Output::Var(var) => {
+                            let name = identifier(&locals[*var].name);
+                            bindings.push_str(&format!("{name} = {field}; "));
+                        }
+                        Output::Value(_) => value = format!("return {field}; "),
+                        Output::Returned(_) => {
+                            unreachable!("a returning selection has a single output")
+                        }
+                    }
+                }
+                format!("[&] {{ const auto selected_ = {call}; {bindings}{value}}}()")
+            }
+        })
     }
 
     /// The statements of the child graph `branch`'s `compose`, which takes
@@ -1106,7 +1161,9 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         branch: &mut Branch,
-        (key_type, output): (&str, &Option<String>),
+        key_type: &str,
+        output: Option<&str>,
+        schemas: &[String],
     ) -> Option<String> {
         let indent = INDENT.repeat(3);
         let locals = &scope.body.locals;
@@ -1138,7 +1195,7 @@ impl Emitter<'_> {
                 bound.push(store);
             }
         }
-        if let Some(var) = branch.declares {
+        for &var in &branch.declares {
             let schema = self.temporal_schema(&locals[var].ty, locals[var].at)?;
             text.push_str(&format!(
                 "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {}{{}};\n",
@@ -1155,11 +1212,9 @@ impl Emitter<'_> {
         for &local in &branch.body.captures.configured {
             context.roles[local] = Role::Config;
         }
-        context.result = branch
-            .body
-            .gives
-            .first()
-            .map(|output| output.ty(locals).clone());
+        if let [output] = branch.body.gives.as_slice() {
+            context.result = Some(output.ty(locals).clone());
+        }
         context.owns_result = branch.body.built.on_activation();
         let mut branch_scope = Scope::cold(self.program, scope.body);
         let before = std::mem::replace(&mut self.control.bound, bound);
@@ -1176,7 +1231,18 @@ impl Emitter<'_> {
                     }
                 }
             }
+            // A lone result uses the usual graph return, including its source
+            // line and the owned terminal of a deferred branch.
+            if let [Some(value)] = branch.sources.as_slice() {
+                run.push(Stmt::Return {
+                    at: value.at,
+                    value: Some(value.clone()),
+                });
+            }
             emitter.statements(&mut branch_scope, &run, 3, &mut text);
+            if let Some(schema) = output {
+                emitter.branch_outputs(&mut branch_scope, branch, schema, schemas, &mut text);
+            }
         });
         self.control.bound = before;
         // What the branch wires that is a struct of its own, a lifted
@@ -1185,12 +1251,53 @@ impl Emitter<'_> {
         if let Some(outer) = self.temporal.as_mut() {
             outer.lifted.append(&mut context.lifted);
         }
-        if let (true, Some(schema)) = (branch.never, output) {
-            text.push_str(&format!(
-                "{indent}return ::{}::never<{schema}>({WIRING});\n",
-                runtime::NAMESPACE
-            ));
-        }
         Some(text)
+    }
+
+    /// CTRL-3, CTRL-4: emit a silent value or assemble a multi-output
+    /// boundary. The braced children evaluate in order, so a nested value
+    /// expression finishes rebinding locals before their ports are taken.
+    fn branch_outputs(
+        &mut self,
+        scope: &mut Scope,
+        branch: &Branch,
+        schema: &str,
+        fields: &[String],
+        text: &mut String,
+    ) {
+        let indent = INDENT.repeat(3);
+        match branch.sources.as_slice() {
+            [] | [Some(_)] => return,
+            [None] => {
+                text.push_str(&format!(
+                    "{indent}return ::hglrt::never<{schema}>({WIRING});\n"
+                ));
+                return;
+            }
+            _ => {}
+        }
+        let mut children = Vec::new();
+        for ((source, output), field) in branch.sources.iter().zip(&branch.body.gives).zip(fields) {
+            let port = match source {
+                Some(expr) => self.connection(scope, expr, output.ty(&scope.body.locals)),
+                None => format!("::hglrt::never<{field}>({WIRING})"),
+            };
+            children.push(format!("({port}).erased()"));
+        }
+        let source = format!(
+            "::hgraph::WiringPortRef::structural_source(::hgraph::schema_descriptor<{schema}>::ts_meta(), {{{}}})",
+            children.join(", ")
+        );
+        let port = if branch.body.built.on_activation() {
+            // Materialize hgraph's structural REF terminal even if the fields
+            // reconstruct an input. A deferred arm must own its terminal.
+            let refs = format!("::hgraph::REF<{schema}>");
+            format!(
+                "::hgraph::Port<{refs}>{{{WIRING}, ::hgraph::graph_wiring_detail::adapt_source_for_input({WIRING}, ::hgraph::schema_descriptor<{refs}>::ts_meta(), {source})}}"
+            )
+        } else {
+            format!("::hgraph::Port<{schema}>{{{WIRING}, {source}}}")
+        };
+        text.push_str(&format!("{indent}return {port};\n"));
     }
 }
