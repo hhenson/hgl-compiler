@@ -14,6 +14,7 @@
 #pragma once
 
 #include <hglrt/failure.h>
+#include <hglrt/structs.h>
 #include <hglrt/value_text.h>
 
 #include <hgraph/types/generated.h>
@@ -23,6 +24,25 @@
 #include <type_traits>
 
 namespace hglrt {
+
+/// CTRL-4: retain a selected binding's reference when a child bundles it
+/// with its siblings. hgraph adapts structural sources and paths through
+/// reference outputs before the structural terminal takes their designations.
+template <class S>
+hgraph::Port<hgraph::REF<S>> selection_reference(const hgraph::Port<S>& source) {
+    auto& wiring = source.checked_wiring();
+    return hgraph::Port<hgraph::REF<S>>{wiring, hgraph::graph_wiring_detail::adapt_source_for_input(
+        wiring, hgraph::schema_descriptor<hgraph::REF<S>>::ts_meta(), source.erased())};
+}
+
+/// CTRL-4, CTRL-14: a selected field is an independently retargetable
+/// output. Project its reference before presenting it as an HGL connection
+/// so another child can return it as a complete terminal.
+template <std::size_t I, class S>
+auto selection_field(const hgraph::Port<S>& bundle) {
+    const auto field = field_port<I>(bundle);
+    return selection_reference(field).template as<typename decltype(field)::schema>();
+}
 
 // ---- A branch that never ticks (CTRL-3, CTRL-13) --------------------------
 

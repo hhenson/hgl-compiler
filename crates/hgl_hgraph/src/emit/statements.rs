@@ -21,13 +21,15 @@ use hgl_analyser::hir::{
 };
 use hgl_analyser::{LocalKind, Program, Type};
 use hgl_lower::copies::Copies;
-use hgl_lower::graphs::may_return;
+use hgl_lower::graphs::{alternative_statements, always_returns, may_return};
 use hgl_lower::optimise::Optimisations;
 
 use super::Emitter;
 use super::calls::changes;
+use super::control::AlternativeBindings;
 use super::expressions::reads_an_element;
 use super::names::{self, identifier};
+use super::nodes::Kind;
 use super::types::{by_value, cpp_type};
 use super::values::INDENT;
 
@@ -321,8 +323,19 @@ impl Emitter<'_> {
                 ..
             }) => {
                 let condition = self.expression(scope, condition);
+                let mut bindings = AlternativeBindings::default();
+                let mut arm =
+                    |emitter: &mut Self, expr: &Expr, scope: &mut Scope, text: &mut String| {
+                        bindings.arm(
+                            emitter,
+                            || !always_returns(&alternative_statements(Some(expr))),
+                            |emitter| {
+                                emitter.branch(scope, expr, depth + 1, text);
+                            },
+                        );
+                    };
                 text.push_str(&format!("{indent}if ({condition})\n{indent}{{\n"));
-                self.branch(scope, then, depth + 1, text);
+                arm(self, then, scope, text);
                 text.push_str(&format!("{indent}}}\n"));
                 // An `else if` is written as one, where what its
                 // condition needs is nothing to run before it.
@@ -338,6 +351,9 @@ impl Emitter<'_> {
                     ..
                 }) = otherwise
                 {
+                    if self.kind() == Some(Kind::Graph) && condition.is_connection() {
+                        break;
+                    }
                     let before = std::mem::take(&mut scope.before);
                     let written = self.expression(scope, condition);
                     if !scope.before.is_empty() {
@@ -346,15 +362,16 @@ impl Emitter<'_> {
                     }
                     scope.before = before;
                     text.push_str(&format!("{indent}else if ({written})\n{indent}{{\n"));
-                    self.branch(scope, then, depth + 1, text);
+                    arm(self, then, scope, text);
                     text.push_str(&format!("{indent}}}\n"));
                     otherwise = next.as_deref();
                 }
                 if let Some(otherwise) = otherwise {
                     text.push_str(&format!("{indent}else\n{indent}{{\n"));
-                    self.branch(scope, otherwise, depth + 1, text);
+                    arm(self, otherwise, scope, text);
                     text.push_str(&format!("{indent}}}\n"));
                 }
+                bindings.finish(self, otherwise.is_none());
             }
             // A block that stands as a statement: its statements, and its
             // value dropped.
@@ -514,6 +531,7 @@ impl Emitter<'_> {
                 let outer = scope.hoisted.clone();
                 scope.hoisted.extend(outliving);
                 let mut first = true;
+                let mut bindings = AlternativeBindings::default();
                 for Case {
                     label,
                     body: statements,
@@ -525,7 +543,13 @@ impl Emitter<'_> {
                     first = false;
                     text.push_str(&format!("{inner}{word} ({held} == {label})\n{inner}{{\n"));
                     let rewritten = hoisted_body(statements, &scope.hoisted, &scope.body.locals);
-                    self.statements(scope, &rewritten, depth + 2, text);
+                    bindings.arm(
+                        self,
+                        || !always_returns(&rewritten),
+                        |emitter| {
+                            emitter.statements(scope, &rewritten, depth + 2, text);
+                        },
+                    );
                     text.push_str(&format!("{inner}}}\n"));
                 }
                 if let Some(statements) = default {
@@ -535,7 +559,13 @@ impl Emitter<'_> {
                         text.push_str(&format!("{inner}else\n{inner}{{\n"));
                     }
                     let rewritten = hoisted_body(statements, &scope.hoisted, &scope.body.locals);
-                    self.statements(scope, &rewritten, depth + 2, text);
+                    bindings.arm(
+                        self,
+                        || !always_returns(&rewritten),
+                        |emitter| {
+                            emitter.statements(scope, &rewritten, depth + 2, text);
+                        },
+                    );
                     text.push_str(&format!("{inner}}}\n"));
                 } else if !first && self.every_value(&selector.ty, cases) {
                     // The labels name every value the selector can hold,
@@ -559,6 +589,7 @@ impl Emitter<'_> {
                     }
                 }
                 scope.hoisted = outer;
+                bindings.finish(self, false);
                 text.push_str(&format!("{indent}}}\n"));
             }
             Stmt::Assert { condition, .. } if scope.testing => {
@@ -597,14 +628,22 @@ impl Emitter<'_> {
     /// Writes the statements of `branch`, a block or the `if` of an
     /// `else if`, `depth` levels in, its value dropped.
     fn branch(&mut self, scope: &mut Scope, branch: &Expr, depth: usize, text: &mut String) {
-        match &branch.kind {
+        let tail = match &branch.kind {
             ExprKind::Block { statements, value } => {
                 self.statements(scope, statements, depth, text);
-                if let Some(value) = value {
-                    self.statement(scope, &Stmt::Expr((**value).clone()), depth, text);
-                }
+                value.as_deref()
             }
-            _ => self.statement(scope, &Stmt::Expr(branch.clone()), depth, text),
+            _ => Some(branch),
+        };
+        if let Some(tail) = tail {
+            let statement = Stmt::Expr(tail.clone());
+            if self.kind() == Some(Kind::Graph)
+                && matches!(&tail.kind, ExprKind::If { condition, .. } if condition.is_connection())
+            {
+                self.statements(scope, &[statement], depth, text);
+            } else {
+                self.statement(scope, &statement, depth, text);
+            }
         }
     }
 

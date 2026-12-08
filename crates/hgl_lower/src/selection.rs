@@ -631,6 +631,72 @@ fn assigned(
     selection(site, (key, form), branches, None, at)
 }
 
+/// CTRL-11, CTRL-14: a first binding can cross a child boundary only
+/// when it exists on every path that reaches that boundary.
+fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
+    use hgl_analyser::hir::{BinaryOperator, Node, Value, walk_block_nodes_if};
+    let mut bound = false;
+    walk_block_nodes_if(statements, tail, &mut |node| {
+        if bound {
+            return false;
+        }
+        let binds = |expr: &Expr| binds_on_exit(var, &[], Some(expr));
+        bound = match node {
+            Node::Statement(Stmt::Assign { local, .. }) if *local == var => true,
+            Node::Expression(Expr {
+                kind:
+                    ExprKind::If {
+                        condition,
+                        then,
+                        otherwise,
+                        ..
+                    },
+                ..
+            }) => binds(condition) || (otherwise.as_deref().is_some_and(binds) && binds(then)),
+            // EXPR-6: connected Boolean operators are calls in the HIR.
+            // A scalar connective can skip its right operand.
+            Node::Expression(Expr {
+                kind:
+                    ExprKind::Binary {
+                        operator: op @ (BinaryOperator::And | BinaryOperator::Or),
+                        left,
+                        right,
+                    },
+                ..
+            }) => {
+                binds(left)
+                    || (matches!(left.kind, ExprKind::Literal(Value::Bool(b)) if b == (*op == BinaryOperator::And))
+                        && binds(right))
+            }
+            Node::Statement(Stmt::Switch {
+                selector,
+                cases,
+                default,
+                ..
+            }) => {
+                // An unmatched selector fails and cannot reach the exit (CTRL-6).
+                binds(selector)
+                    || ((!cases.is_empty() || default.is_some())
+                        && cases
+                            .iter()
+                            .all(|case| binds_on_exit(var, &case.body, None))
+                        && default
+                            .as_ref()
+                            .is_none_or(|body| binds_on_exit(var, body, None)))
+            }
+            Node::Statement(Stmt::For { sequence, .. }) => binds(sequence),
+            Node::Expression(Expr {
+                kind: ExprKind::ListComprehension { sequence, .. },
+                ..
+            }) => binds(sequence),
+            Node::Statement(Stmt::While { condition, .. }) => condition.as_ref().is_some_and(binds),
+            _ => return true,
+        };
+        false
+    });
+    bound
+}
+
 /// The selection over the connection `key` of `branches`, giving
 /// the consumed value and escaping connections, or the enclosing return.
 ///
@@ -651,20 +717,32 @@ fn selection(
     let mut read = Vec::new();
     let mut declared = Vec::new();
     let mut assigned = Vec::new();
+    let mut branch_writes = Vec::with_capacity(branches.len());
     for branch in &branches {
         let mut visit = |node| named_in(node, &mut read, &mut declared);
         walk_statement_nodes(&branch.statements, &mut visit);
         if let Some(value) = &branch.value {
             value.walk_nodes(&mut visit);
         }
+        let writes = assigned_outside(&branch.statements, branch.value.as_ref());
         if !returns {
-            assigned.extend(assigned_outside(&branch.statements, branch.value.as_ref()));
+            assigned.extend_from_slice(&writes);
         }
+        branch_writes.push(writes);
     }
     // CTRL-4, CTRL-13, CTRL-14: the expression precedes the final bindings,
     // in local order. Every arm forwards the bindings it leaves alone.
     assigned.sort_unstable();
     assigned.dedup();
+    // EXPR-2: the key runs before the children capture their inputs.
+    let mut bound = site.bound.to_vec();
+    let key_bindings = assigned_outside(&[], Some(key));
+    let key_assigns = !key_bindings.is_empty();
+    bound.extend(
+        key_bindings
+            .into_iter()
+            .filter(|&var| binds_on_exit(var, &[], Some(key))),
+    );
     for var in assigned {
         if !(site.is_connection)(var) {
             return Err(Unwritten {
@@ -672,16 +750,16 @@ fn selection(
                 reason: &reasons::ORDINARY_VAR,
             });
         }
-        read.push(var);
-        gives.push(Output::Var(var));
+        if bound.contains(&var)
+            || branches.iter().all(|branch| {
+                matches!(branch.key, Key::Unmatched)
+                    || binds_on_exit(var, &branch.statements, branch.value.as_ref())
+            })
+        {
+            read.push(var);
+            gives.push(Output::Var(var));
+        }
     }
-    // EXPR-2, CTRL-14: evaluating the key precedes binding the children.
-    // A consumed selection within it can give an outer connection its first
-    // binding. The analyser has already checked definite assignment.
-    let mut bound = site.bound.to_vec();
-    let key_bindings = assigned_outside(&[], Some(key));
-    let key_assigns = !key_bindings.is_empty();
-    bound.extend(key_bindings);
     let inputs = taken(locals, &bound, &[], read.clone(), &declared);
     let mut configured = configured(locals, site.is_connection, &read, &declared, &bound);
     // The run's store is no configuration: the statements that operate on
@@ -701,7 +779,8 @@ fn selection(
     });
     let branches = branches
         .into_iter()
-        .map(|branch| {
+        .zip(branch_writes)
+        .map(|(branch, writes)| {
             let body = branch.statements;
             let tails: Vec<_> = branch.value.iter().collect();
             let mut read = Vec::new();
@@ -725,16 +804,17 @@ fn selection(
                     reason: &reasons::OPEN_RETURN,
                 });
             }
-            let mut declares = Vec::new();
+            // Even a first binding confined to this arm needs local storage.
+            let declares = writes
+                .into_iter()
+                .filter(|var| (site.is_connection)(*var) && !bound.contains(var))
+                .collect();
             let mut sources = Vec::new();
             if !matches!(branch.key, Key::Unmatched) {
                 for output in &gives {
                     match output {
                         Output::Value(_) => sources.push(branch.value.clone()),
                         Output::Var(var) => {
-                            if !captures.inputs.contains(var) {
-                                declares.push(*var);
-                            }
                             sources.push(Some(Expr {
                                 kind: ExprKind::Local(*var),
                                 ty: locals[*var].ty.clone(),

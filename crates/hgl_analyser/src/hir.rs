@@ -2409,6 +2409,20 @@ pub fn walk_statement_nodes<'a>(statements: &'a [Stmt], visit: &mut dyn FnMut(No
     });
 }
 
+/// Walk a block's statements and tail expression. Returning false lets a
+/// visitor handle a node's alternatives separately instead of visiting both.
+pub fn walk_block_nodes_if<'a>(
+    statements: &'a [Stmt],
+    tail: Option<&'a Expr>,
+    visit: &mut dyn FnMut(Node<'a>) -> bool,
+) {
+    let mut descend = |node, _| Ok::<_, std::convert::Infallible>(visit(node));
+    let _ = walk_statement_nodes_if_at(statements, 1, &mut descend);
+    if let Some(tail) = tail {
+        let _ = tail.walk_nodes_at(1, &mut descend);
+    }
+}
+
 /// Walk statements and their descendants in the order of [`walk_statement_nodes`],
 /// giving each node's nesting depth. Each root statement starts at `depth`.
 /// An error from the visitor stops the walk. Callees own their anonymous bodies

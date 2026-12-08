@@ -70,3 +70,48 @@ fn nested_key(key: bool, value: i64, on: bool) -> i64 {
 test selector_binds_before_its_child_captures {
     assert eval nested_key([true, false], [1, 2], [true, true]) == [1112, 203]
 }
+
+# CTRL-4, CTRL-14, FN-16: sampling a re-bundled field keeps its endpoint
+# even after the inner selection switches to a different input.
+fn sampled(take: bool, ref target: i64) -> ref i64 {
+    when modified(take) { return target }
+}
+
+fn nested_sample(left: bool, middle: bool, take: bool, a: i64, b: i64) -> i64 {
+    var x = a
+    var y = b
+    if left {
+        x = a
+        y = a
+    } else if middle {
+        x = b
+        y = b + 2
+    } else {
+        x = a
+        y = a + 3
+    }
+    return sampled(take, x)
+}
+
+test nested_rebundling_preserves_designation {
+    assert eval nested_sample([false, _, _, _, _], [true, false, _, _, _], [true, _, _, _, true], [1, 2, 3, _, 5], [10, _, _, 40, _]) == [10, _, _, 40, 5]
+}
+
+# EXPR-2, CTRL-11: a partial assignment in the consumed selector is
+# usable in that arm alone. The next selection still first binds x.
+fn partial_key(open: bool, active: bool, a: i64) -> i64 {
+    var x: i64
+    if (if open {
+        x = a + 1
+        x > 0
+    } else { active }) {
+        x = a + 10
+    } else {
+        x = a
+    }
+    return x
+}
+
+test key_with_a_branch_local_first_binding {
+    assert eval partial_key([true, false, _], [false, _, true], [1, 2, 3]) == [11, 2, 13]
+}

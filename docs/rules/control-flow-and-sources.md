@@ -38,14 +38,16 @@ transpiler: done
 analyser: done
 
 - A branch's locals do not escape
-- A `var` assigned under a temporal condition has a binding before the `if`, or every branch assigns it (with CTRL-14)
+- Reading a `var` after a temporal `if` requires an incoming binding or an assignment on every continuing path (with CTRL-11 and CTRL-14).
 - Assignments to multiple outer connections are checked separately.
 
 lowering, transpiler: done
 
 - Temporal `if` and `switch` arms give the same ordered connections. Each outer
   binding takes its own typed port and forwards its incoming port in arms that
-  leave it alone. The switch fixture checks independent field publications.
+  leave it alone. A first assignment on only some paths stays in its arm.
+  Nested selections preserve each projected field's designation when they
+  forward it alone or alongside another field.
 
 ## CTRL-5
 

@@ -33,3 +33,89 @@ test independent_switch_outputs {
     assert eval switched([1, _, _, 0, _, _], [2, 3, _, 4, _, 5], [true, _, false, true, false, _], true) == [12, 13, _, 4, _, 5]
     assert eval switched([1, _, _, 0, _, _], [2, 3, _, 4, _, 5], [true, _, false, true, false, _], false) == [0, _, 1, 1, 0, _]
 }
+
+# CTRL-11, CTRL-14: the nested selection first binds both outer names.
+fn first_bindings(left: bool, middle: bool, a: i64, b: i64) -> i64 {
+    var x: i64
+    var y: i64
+    if left {
+        x = a + 1
+        y = b + 10
+    } else if middle {
+        x = a + 2
+        y = b + 20
+    } else {
+        x = a
+        y = b
+    }
+    return x * 100 + y
+}
+
+test nested_first_bindings {
+    assert eval first_bindings([true, false, _, true], [false, true, false, _], [1, 2, 3, 4], [10, 20, 30, 40]) == [220, 440, 330, 550]
+}
+
+# CTRL-1, CTRL-11: writing the first wiring-time arm cannot initialize
+# the ports captured inside its sibling's temporal selection.
+fn mixed_first_bindings(const left: bool, inner: bool, a: i64) -> i64 {
+    var x: i64
+    var y: i64
+    if left {
+        x = a
+        y = a
+    } else if inner {
+        x = a + 10
+        y = a
+    } else {
+        x = a
+        y = a + 10
+    }
+    return x * 100 + y
+}
+
+test wiring_time_siblings_bind_separately {
+    assert eval mixed_first_bindings(false, [true, false], [1, 2]) == [1101, 212]
+}
+
+# CTRL-14, CTRL-15: x exists only inside the assigning case. The
+# enclosing arm exports y, then x gets a definite binding before use.
+fn partial(open: bool, route: i64, a: i64, b: i64) -> i64 {
+    var x: i64
+    var y = b
+    if open {
+        switch route {
+            case 1:
+                x = a + 1
+                y = x + 10
+            default: y = b
+        }
+    } else {
+        x = a
+        y = x
+    }
+    x = a
+    return x * 100 + y
+}
+
+test partial_assignment_before_overwrite {
+    assert eval partial([true, _, false], [1, 0, _], [1, 2, 3], [10, 20, 30]) == [112, 220, 303]
+}
+
+# CTRL-4: forwarding a projected field through a single-output eager arm
+# keeps it a usable child terminal even when the sibling alone ticks.
+fn forward(outer: bool, inner: bool, a: i64, b: i64) -> i64 {
+    if outer {
+        var x = a
+        var y = b
+        if inner {
+            x = a + 1
+            y = b + 10
+        }
+        return x
+    }
+    return b
+}
+
+test eager_field_terminal {
+    assert eval forward([true, _, _, false], [true, _, false, _], [1, _, 3, _], [10, 20, _, 40]) == [2, _, 3, 40]
+}

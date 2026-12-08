@@ -84,6 +84,51 @@ pub(super) struct State {
     unrolling: usize,
 }
 
+/// CTRL-11: wiring-time alternatives start from the bindings of the
+/// condition and keep only those shared by all paths that continue.
+#[derive(Default)]
+pub(super) struct AlternativeBindings {
+    common: Option<Vec<usize>>,
+}
+
+impl AlternativeBindings {
+    fn include(&mut self, bound: &[usize]) {
+        match &mut self.common {
+            Some(common) => common.retain(|var| bound.contains(var)),
+            None => self.common = Some(bound.to_vec()),
+        }
+    }
+
+    /// Emit one arm without exposing its first assignments to its siblings.
+    pub(super) fn arm<'p>(
+        &mut self,
+        emitter: &mut Emitter<'p>,
+        continues: impl FnOnce() -> bool,
+        write: impl FnOnce(&mut Emitter<'p>),
+    ) {
+        if emitter.kind() != Some(Kind::Graph) {
+            write(emitter);
+            return;
+        }
+        let entry = emitter.control.bound.clone();
+        write(emitter);
+        if continues() {
+            self.include(&emitter.control.bound);
+        }
+        emitter.control.bound = entry;
+    }
+
+    /// An omitted `else` also reaches the continuation with its input bindings.
+    pub(super) fn finish(self, emitter: &mut Emitter, falls_through: bool) {
+        if let Some(mut common) = self.common {
+            if falls_through {
+                common.retain(|var| emitter.control.bound.contains(var));
+            }
+            emitter.control.bound = common;
+        }
+    }
+}
+
 /// The control family.
 pub(super) struct Control;
 
@@ -843,9 +888,19 @@ impl Emitter<'_> {
                 ));
             }
         };
-        branch(self, (then_statements, then_value), &mut text);
+        let mut bindings = AlternativeBindings::default();
+        bindings.arm(
+            self,
+            || true,
+            |emitter| branch(emitter, (then_statements, then_value), &mut text),
+        );
         text.push_str(&format!("{INDENT}}}\n{INDENT}else\n{INDENT}{{\n"));
-        branch(self, other.unwrap_or((&[], None)), &mut text);
+        bindings.arm(
+            self,
+            || true,
+            |emitter| branch(emitter, other.unwrap_or((&[], None)), &mut text),
+        );
+        bindings.finish(self, false);
         text.push_str(&format!("{INDENT}}}\n}}()"));
         if let (Some(context), Some(result)) = (self.temporal.as_mut(), result) {
             context.result = result;
@@ -1135,7 +1190,7 @@ impl Emitter<'_> {
                 let mut bindings = String::new();
                 let mut value = String::new();
                 for (index, output) in outputs.iter().enumerate() {
-                    let field = format!("::hglrt::field_port<{index}>(selected_)");
+                    let field = format!("::hglrt::selection_field<{index}>(selected_)");
                     match output {
                         Output::Var(var) => {
                             let name = identifier(&locals[*var].name);
@@ -1201,7 +1256,6 @@ impl Emitter<'_> {
                 "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {}{{}};\n",
                 identifier(&locals[var].name)
             ));
-            bound.push(var);
         }
         // The branch's own context: its connections are those of the
         // graph it is written in, and each value it is configured with is
@@ -1282,7 +1336,7 @@ impl Emitter<'_> {
                 Some(expr) => self.connection(scope, expr, output.ty(&scope.body.locals)),
                 None => format!("::hglrt::never<{field}>({WIRING})"),
             };
-            children.push(format!("({port}).erased()"));
+            children.push(format!("::hglrt::selection_reference({port}).erased()"));
         }
         let source = format!(
             "::hgraph::WiringPortRef::structural_source(::hgraph::schema_descriptor<{schema}>::ts_meta(), {{{}}})",
