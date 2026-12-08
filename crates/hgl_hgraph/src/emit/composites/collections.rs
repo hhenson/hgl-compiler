@@ -8,6 +8,7 @@ use crate::emit::Emitter;
 use crate::emit::calls::changes;
 use crate::emit::expressions::reads_an_element;
 use crate::emit::names::{self, identifier};
+use crate::emit::reasons;
 use crate::emit::statements::Scope;
 use crate::emit::values::INDENT;
 use crate::runtime;
@@ -27,7 +28,7 @@ impl Emitter<'_> {
         match &value.ty {
             Type::Set(_) => self.constructed(scope, &ty, entries),
             Type::Dict { .. } if entries.is_empty() => format!("{ty}{{}}"),
-            _ => self.missing(value.at, &format!("the type `{}`", value.ty)),
+            _ => self.missing_reason(value.at, reasons::with(&reasons::VALUE_TYPE, &[&value.ty])),
         }
     }
 
@@ -44,7 +45,8 @@ impl Emitter<'_> {
         entries: &[(Expr, Expr)],
     ) -> String {
         let Type::Dict { key, value: held } = &value.ty else {
-            return self.missing(value.at, &format!("the type `{}`", value.ty));
+            return self
+                .missing_reason(value.at, reasons::with(&reasons::VALUE_TYPE, &[&value.ty]));
         };
         let (Some(key_type), Some(value_type)) = (
             self.written_type(key, value.at),
@@ -238,7 +240,7 @@ impl Emitter<'_> {
                 format!("[[maybe_unused]] const auto& [{key}, {value}]")
             }
             _ => {
-                self.unsupported(at, "a `for` loop over this");
+                self.refuse(at, &reasons::VALUE_FOR);
                 return;
             }
         };

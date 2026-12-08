@@ -27,6 +27,7 @@ use hgl_diagnostics::Location;
 
 use super::Emitter;
 use super::names::{self, identifier};
+use super::reasons;
 use super::statements::Scope;
 use super::types::by_value;
 use crate::runtime;
@@ -47,7 +48,7 @@ impl Emitter<'_> {
         let (Some(Detail::Callable(signature)), Some(Some(body))) =
             (declared.details.get(index), declared.bodies.get(index))
         else {
-            self.unsupported(at, "a value function with no body");
+            self.refuse(at, &reasons::VALUE_FUNCTION_BODY);
             return;
         };
         let instances = self.instances;
@@ -60,7 +61,7 @@ impl Emitter<'_> {
                 instance.suffix
             );
             if let Some(at) = instance.pack_use {
-                self.unsupported(at, "a read of a pack as a whole");
+                self.refuse(at, &reasons::WHOLE_PACK_READ);
             } else {
                 self.function(
                     index,
@@ -226,7 +227,7 @@ impl Emitter<'_> {
         let (Some(Detail::Constant(ty)), Some(Some(value))) =
             (declared.details.get(index), declared.constants.get(index))
         else {
-            self.unsupported(at, "a constant with no value");
+            self.refuse(at, &reasons::CONSTANT_VALUE);
             return;
         };
         let Some(written) = self.written_type(ty, at) else {
@@ -240,7 +241,7 @@ impl Emitter<'_> {
         let mut scope = Scope::cold(program, &body);
         let value = self.expression(&mut scope, &value.value);
         if !scope.before.is_empty() {
-            self.unsupported(at, "a constant whose value propagates a failure");
+            self.refuse(at, &reasons::CONSTANT_FAILURE);
             return;
         }
         let place = self.place_of(index);

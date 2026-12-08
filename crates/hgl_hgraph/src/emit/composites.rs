@@ -29,6 +29,7 @@ use super::Emitter;
 use super::calls::changes;
 use super::expressions::integer_literal;
 use super::names;
+use super::reasons;
 use super::statements::Scope;
 use super::types::{cpp_type_in, enum_member, enum_name};
 use crate::runtime;
@@ -183,7 +184,7 @@ impl Emitter<'_> {
         from: &Expr,
     ) -> String {
         let Some(Detail::Enum(read)) = self.program.modules[module].details.get(declaration) else {
-            return self.missing(value.at, "an enum's member made from a value");
+            return self.missing_reason(value.at, &reasons::ENUM_FROM_VALUE);
         };
         self.note_enum(module, declaration);
         let kind = enum_name(self.program, module, declaration);
@@ -198,7 +199,7 @@ impl Emitter<'_> {
                 ));
             } else {
                 let Some(number) = member.value else {
-                    return self.missing(value.at, "an enum's member made from a value");
+                    return self.missing_reason(value.at, &reasons::ENUM_FROM_VALUE);
                 };
                 table.push(format!("{{{}, {member_name}}}", integer_literal(number)));
             }

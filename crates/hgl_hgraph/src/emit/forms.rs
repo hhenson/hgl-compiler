@@ -38,6 +38,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::nodes::Handler;
 
 use super::Emitter;
+use super::reasons;
 use super::statements::Scope;
 
 /// A part of the target that writes some forms. Each method answers one
@@ -218,7 +219,7 @@ impl Emitter<'_> {
     pub(super) fn temporal_schema(&mut self, ty: &Type, at: Location) -> Option<String> {
         let found = self.temporal_schema_of(ty);
         if found.is_none() {
-            self.unsupported(at, &format!("a temporal value of `{ty}`"));
+            self.refuse(at, reasons::with(&reasons::TEMPORAL_SCHEMA, &[&ty]));
         }
         found
     }
@@ -241,7 +242,7 @@ impl Emitter<'_> {
             .find_map(|family| family.read(self, ty, view))
         {
             Some(read) => read,
-            None => self.missing(at, &format!("a read of a temporal value of `{ty}`")),
+            None => self.missing_reason(at, reasons::with(&reasons::TEMPORAL_READ, &[&ty])),
         }
     }
 
@@ -260,7 +261,7 @@ impl Emitter<'_> {
         {
             Some(publish) => publish,
             None => {
-                self.unsupported(at, &format!("a publication of `{ty}`"));
+                self.refuse(at, reasons::with(&reasons::TEMPORAL_PUBLICATION, &[&ty]));
                 String::new()
             }
         }
@@ -280,7 +281,7 @@ impl Emitter<'_> {
             .find_map(|family| family.delta(self, ty, view, checked))
         {
             Some(delta) => delta,
-            None => self.missing(at, &format!("the delta of `{ty}`")),
+            None => self.missing_reason(at, reasons::with(&reasons::TEMPORAL_DELTA, &[&ty])),
         }
     }
 
@@ -292,7 +293,7 @@ impl Emitter<'_> {
             .find_map(|family| family.constant(self, ty, value))
         {
             Some(constant) => constant,
-            None => self.missing(at, &format!("a constant connection of `{ty}`")),
+            None => self.missing_reason(at, reasons::with(&reasons::CONSTANT_CONNECTION, &[&ty])),
         }
     }
 
@@ -342,7 +343,7 @@ impl Emitter<'_> {
             .find_map(|family| family.cell(self, scope, ty, value))
         {
             Some(cell) => cell,
-            None => self.missing(value.at, &format!("a trace of `{ty}`")),
+            None => self.missing_reason(value.at, reasons::with(&reasons::TRACE_CELL, &[&ty])),
         }
     }
 
