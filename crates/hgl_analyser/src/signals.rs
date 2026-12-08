@@ -56,3 +56,11 @@ impl Type {
         }
     }
 }
+
+/// True for `signal`, and for `signal?`, whose `?` marks only that the
+/// input may be left out (TYPE-14). TYPE-12: a signal is part of no other
+/// type, so a connection of either is no entry of a tuple or a list, and
+/// decides no field's type parameter (TYPE-5, EXPR-8, EXPR-9).
+pub(crate) fn is_signal(ty: &Type) -> bool {
+    matches!(ty.omission_removed(), Type::Signal)
+}

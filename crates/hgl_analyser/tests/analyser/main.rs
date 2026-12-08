@@ -64,6 +64,7 @@ mod rules;
 mod scheduled_admission;
 mod scheduler_and_alarm;
 mod signal_options;
+mod signal_positions;
 mod sizes_given;
 mod sources;
 mod strip_null;

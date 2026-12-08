@@ -21,6 +21,7 @@ pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, Expr, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
+use crate::signals::is_signal;
 use crate::syntax::{child, name_token, ungrouped};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, GenericKind, GenericParameter, Pack,
@@ -1214,6 +1215,9 @@ impl<'a> Typer<'a> {
         }
         let mut late = std::collections::HashSet::new();
         let mut tuple_evidence = Vec::new();
+        // TYPE-5: the connections of `signal` that would decide a
+        // field's type parameter, reported once inference is done.
+        let mut signal_fields: Vec<(Location, &str)> = Vec::new();
         for (step, &position) in order.iter().enumerate() {
             let Assigned {
                 slot, value: node, ..
@@ -1328,6 +1332,22 @@ impl<'a> Typer<'a> {
                     }
                     return;
                 }
+                // TYPE-5, TYPE-12: a connection of `signal` given to a
+                // field of `T` or `T?` that it would decide would make
+                // the field a `signal`, which no field is. The parameter
+                // is then not known, and no other field is judged
+                // against it (ERR-9).
+                if takes == Takes::Fields
+                    && signal_decides(
+                        (pattern, value, slots[index].name),
+                        generics,
+                        found,
+                        &mut by_argument,
+                        &mut signal_fields,
+                    )
+                {
+                    return;
+                }
                 let before: Vec<bool> = found.iter().map(Option::is_some).collect();
                 infer(pattern, actual, generics, found);
                 for (index, was) in before.into_iter().enumerate() {
@@ -1434,6 +1454,7 @@ impl<'a> Typer<'a> {
                 unfitted[position] = by_place;
             }
         }
+        self.signal_fields(signal_fields);
         // GEN-13: a generic value parameter's type may name a type
         // parameter, the `T` of `<T, const fallback: T>`. What the call
         // gives it says what that is where the places have not, in the
@@ -2089,6 +2110,40 @@ pub(super) fn fixed(generics: &[GenericParameter]) -> impl Iterator<Item = Locat
         .iter()
         .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
         .map(|generic| generic.at)
+}
+
+/// True where `value`, given to the field `name` of `pattern`, is a
+/// connection of `signal` that would decide the field's type parameter:
+/// `pattern` is one not yet found, `T`, or the nullable of one, `T?`
+/// (TYPE-5). The parameter is then marked found and not known, and the
+/// value kept in `reports`. Kept out of line: inference is on the path
+/// of every nested call, and its frame stays small.
+#[inline(never)]
+fn signal_decides<'s>(
+    (pattern, value, name): (&Type, &Expr, &'s str),
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    by_argument: &mut [bool],
+    reports: &mut Vec<(Location, &'s str)>,
+) -> bool {
+    if !is_signal(&value.ty) {
+        return false;
+    }
+    let parameter = match pattern {
+        Type::Nullable(inner) => inner,
+        other => other,
+    };
+    let Some(generic) =
+        bare_parameter(parameter, generics).filter(|&generic| found[generic].is_none())
+    else {
+        return false;
+    };
+    found[generic] = Some(Argument::Type(Type::Unknown));
+    by_argument[generic] = true;
+    if !reports.iter().any(|(at, _)| *at == value.at) {
+        reports.push((value.at, name));
+    }
+    true
 }
 
 /// The position among `generics` of the type parameter a type is, when

@@ -1072,12 +1072,17 @@ fn inner(f: const fn(i64) -> i64, tick: i64) -> i64 => tick + pick(f(1))
 /// makes the same generic instance for either result.
 #[test]
 fn open_pairs_keep_their_common_result_for_independent_calls() {
-    let mut expression = "f(1)".to_string();
-    for _ in 0..24 {
-        expression = format!("same({expression})");
-    }
-    let source = format!(
-        r#"module stable
+    // Match the analyser stack used by `hgl`: 24 nested generic calls
+    // are beyond the default Rust test thread's stack.
+    std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(|| {
+            let mut expression = "f(1)".to_string();
+            for _ in 0..24 {
+                expression = format!("same({expression})");
+            }
+            let source = format!(
+                r#"module stable
 struct Number<T> requires T == i64 {{ value: i64 }}
 const fn check_type<T>(x: T) -> i64 => Number<T>(value: 17).value
 const fn fixed(x: str) -> str => x
@@ -1087,19 +1092,23 @@ fn same<U>(x: U) -> U => x
 fn fixed_result(f: const fn(i64) -> str, t: i64) -> i64 => t + check_type(fixed(f(1)))
 fn inferred_result(f: const fn(i64) -> str, t: i64) -> i64 => t + check_type({expression})
 "#
-    );
-    let checked = check(&[("stable.hgl", &source)]);
-    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
-    for (finding, line) in checked.findings.iter().zip([8, 9]) {
-        assert_eq!(
-            finding.code, "constraint/requires.unmet",
-            "{}",
-            checked.report
-        );
-        assert!(
-            finding.at.starts_with(&format!("stable.hgl:{line}:")),
-            "{}",
-            checked.report
-        );
-    }
+            );
+            let checked = check(&[("stable.hgl", &source)]);
+            assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+            for (finding, line) in checked.findings.iter().zip([8, 9]) {
+                assert_eq!(
+                    finding.code, "constraint/requires.unmet",
+                    "{}",
+                    checked.report
+                );
+                assert!(
+                    finding.at.starts_with(&format!("stable.hgl:{line}:")),
+                    "{}",
+                    checked.report
+                );
+            }
+        })
+        .expect("a thread starts")
+        .join()
+        .expect("the analyser fits its stack");
 }
