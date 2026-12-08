@@ -830,13 +830,14 @@ impl<'a> Typer<'a> {
         let at = Location::new(self.env.file, name.span());
         let cycles_before = self.solver.cycles();
         let ((mut selected, untold), function_errors) =
-            self.with_call_requirements(operator, &given, &wanted, at, |typer| {
+            self.with_call_requirements(operator, &given, &wanted, at, |typer, frame| {
                 typer.admitted_with_function_errors(
                     operator,
                     &candidates,
                     &given,
                     &wanted,
                     pending_default,
+                    frame,
                 )
             });
         let cycled = self.solver.cycles() > cycles_before;

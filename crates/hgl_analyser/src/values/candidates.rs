@@ -40,7 +40,7 @@ use super::operators::{
     ReflectedCall, Requested, core_dictionary_fallback, dictionary_fallback_type, from_place,
     unreadable,
 };
-use super::requirements::{Condition, holds, passes_value_on};
+use super::requirements::{AdmissionFrame, Condition, holds, passes_value_on};
 use super::{Candidate, Typer};
 use crate::constant::Fault;
 use crate::declared::{
@@ -106,6 +106,7 @@ struct AdmissionOptions<'a> {
     template_role: Option<Role>,
     pending_default: Option<&'a ReflectedCall>,
     requirement_probe: bool,
+    frame: Option<AdmissionFrame>,
 }
 
 impl<'s> Admissions<'s> {
@@ -153,8 +154,9 @@ impl<'a> Typer<'a> {
         candidates: &[(usize, usize, &'a Signature)],
         given: &[Given],
         wanted: &Wanted,
+        frame: Option<AdmissionFrame>,
     ) -> (Vec<Chosen<'a>>, bool) {
-        self.admitted_with_function_errors(operator, candidates, given, wanted, None)
+        self.admitted_with_function_errors(operator, candidates, given, wanted, None, frame)
             .0
     }
 
@@ -167,6 +169,7 @@ impl<'a> Typer<'a> {
         candidates: &[Candidate<'a>],
         given: &[Given],
         wanted: &Wanted,
+        frame: Option<AdmissionFrame>,
     ) -> (Vec<Chosen<'a>>, bool) {
         self.admit_reading(
             operator,
@@ -175,6 +178,7 @@ impl<'a> Typer<'a> {
             wanted,
             AdmissionOptions {
                 requirement_probe: true,
+                frame,
                 ..AdmissionOptions::default()
             },
         )
@@ -190,9 +194,20 @@ impl<'a> Typer<'a> {
         given: &[Given],
         wanted: &Wanted,
         role: Role,
+        frame: Option<AdmissionFrame>,
     ) -> (Vec<Chosen<'a>>, bool) {
-        self.admit_candidates(operator, candidates, given, wanted, Some(role), None)
-            .0
+        self.admit_candidates(
+            operator,
+            candidates,
+            given,
+            wanted,
+            AdmissionOptions {
+                template_role: Some(role),
+                frame,
+                ..AdmissionOptions::default()
+            },
+        )
+        .0
     }
 
     /// A named call can report what rejected its callback when the rest
@@ -204,8 +219,19 @@ impl<'a> Typer<'a> {
         given: &[Given],
         wanted: &Wanted,
         pending_default: Option<&ReflectedCall>,
+        frame: Option<AdmissionFrame>,
     ) -> Selection<'a> {
-        self.admit_candidates(operator, candidates, given, wanted, None, pending_default)
+        self.admit_candidates(
+            operator,
+            candidates,
+            given,
+            wanted,
+            AdmissionOptions {
+                pending_default,
+                frame,
+                ..AdmissionOptions::default()
+            },
+        )
     }
 
     fn admit_candidates(
@@ -214,18 +240,11 @@ impl<'a> Typer<'a> {
         candidates: &[Candidate<'a>],
         given: &[Given],
         wanted: &Wanted,
-        template_role: Option<Role>,
-        pending_default: Option<&ReflectedCall>,
+        options: AdmissionOptions<'_>,
     ) -> Selection<'a> {
         if sequence_readings::may_compete(self.env.program, candidates, given, wanted)
-            && let Some(selection) = self.sequence_candidates(
-                operator,
-                candidates,
-                given,
-                wanted,
-                template_role,
-                pending_default,
-            )
+            && let Some(selection) =
+                self.sequence_candidates(operator, candidates, given, wanted, options)
         {
             return selection;
         }
@@ -234,11 +253,7 @@ impl<'a> Typer<'a> {
             CandidateGroup::all(candidates),
             given,
             wanted,
-            AdmissionOptions {
-                template_role,
-                pending_default,
-                requirement_probe: false,
-            },
+            options,
         )
     }
 
@@ -301,7 +316,7 @@ impl<'a> Typer<'a> {
                             group.for_candidate(&trial.candidate),
                             &trial.given,
                             reflected.as_ref().unwrap_or(wanted),
-                            (widening, form, options.requirement_probe),
+                            (widening, form, options),
                         );
                         if let Some(request) = &trial.request {
                             for chosen in next.known.iter_mut().map(|(_, chosen)| chosen) {
@@ -313,13 +328,7 @@ impl<'a> Typer<'a> {
                     }
                     admitted
                 } else {
-                    self.admitted_as(
-                        operator,
-                        group,
-                        given,
-                        wanted,
-                        (widening, form, options.requirement_probe),
-                    )
+                    self.admitted_as(operator, group, given, wanted, (widening, form, options))
                 };
                 fits |= admitted.fits;
                 if has_checked_children || has_results && form != ArgumentForms::Whole {
@@ -446,7 +455,7 @@ impl<'a> Typer<'a> {
             callback: None,
         };
         let mark = self.mark();
-        let (mut selected, untold) = self.admitted(operator, &candidates, given, &plain);
+        let (mut selected, untold) = self.admitted(operator, &candidates, given, &plain, None);
         self.take_back(mark, false);
         if untold || selected.len() != 1 {
             return None;
@@ -534,14 +543,14 @@ impl<'a> Typer<'a> {
         group: CandidateGroup<'_, 'a>,
         given: &[Given],
         wanted: &Wanted,
-        (widening, forms, requirement_probe): (bool, ArgumentForms, bool),
+        (widening, forms, options): (bool, ArgumentForms, AdmissionOptions<'_>),
     ) -> Admissions<'a> {
         let mut admitted = self.admitted_result_form(
             operator,
             group,
             given,
             wanted,
-            (widening, forms, requirement_probe),
+            (widening, forms, options),
             None,
         );
         // GEN-5, GEN-6: a complete fallible place may also receive a candidate
@@ -563,7 +572,7 @@ impl<'a> Typer<'a> {
                 group,
                 given,
                 &payload,
-                (widening, forms, requirement_probe),
+                (widening, forms, options),
                 Some(result),
             ));
         }
@@ -580,7 +589,7 @@ impl<'a> Typer<'a> {
         group: CandidateGroup<'_, 'a>,
         given: &[Given],
         wanted: &Wanted,
-        (widening, forms, requirement_probe): (bool, ArgumentForms, bool),
+        (widening, forms, options): (bool, ArgumentForms, AdmissionOptions<'_>),
         success: Option<&Type>,
     ) -> Admissions<'a> {
         let program = self.env.program;
@@ -928,7 +937,7 @@ impl<'a> Typer<'a> {
                     (operator_declaration, public),
                     ((module, declaration), &generics, &type_packs),
                     (given, &bound, wanted),
-                    (widening, converting, requirement_probe),
+                    (widening, converting, options),
                 );
                 admitted.fits |= !matches!(admits, Admits::Misfit | Admits::No);
                 if !matches!(admits, Admits::Yes | Admits::Unknown) {
@@ -2122,8 +2131,9 @@ impl<'a> Typer<'a> {
             &[hir::TypePackArgument],
         ),
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
-        (widening, converting, requirement_probe): (bool, bool, bool),
+        (widening, converting, options): (bool, bool, AdmissionOptions<'_>),
     ) -> Admits {
+        let requirement_probe = options.requirement_probe;
         if core_dictionary_fallback(self.env.program, module, candidate, signature)
             && !exact_dictionary_fallback(signature, given, bound)
         {
@@ -2229,7 +2239,8 @@ impl<'a> Typer<'a> {
         // GEN-16: a requirement the condition names may come back to
         // the call or the requirement this candidate is tested for: the
         // repeat names this candidate as the one left out there.
-        self.solver.testing_candidate((module, declaration));
+        self.solver
+            .testing_candidate(options.frame, (module, declaration));
         let option_guard = {
             let declared_in = &self.env.program.modules[module];
             let span = condition.span();
@@ -3353,10 +3364,13 @@ impl<'a> Typer<'a> {
         let past_requiring = self.solver.past_requiring();
         let cycles_before = self.solver.cycles();
         let diagnostics_before = self.results.diagnostics.len();
-        let (mut selected, untold) =
-            self.with_call_requirements(operator, &given, &wanted, selecting.name, |typer| {
-                typer.admitted(operator, &candidates, &given, &wanted)
-            });
+        let (mut selected, untold) = self.with_call_requirements(
+            operator,
+            &given,
+            &wanted,
+            selecting.name,
+            |typer, frame| typer.admitted(operator, &candidates, &given, &wanted, frame),
+        );
         // GEN-16: a cycle found under this call's test is its rejection
         // (`requires.cycle` at the call): the call is not judged
         // further, and no candidate is said to be missing. The report

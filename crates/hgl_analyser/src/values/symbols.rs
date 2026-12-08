@@ -445,7 +445,8 @@ impl<'a> Typer<'a> {
                 operands.extend([other.clone(), placeholder]);
             }
             let mark = self.mark();
-            let (admitted, _) = self.admitted(operator, &[candidate_info], &operands, &wanted);
+            let (admitted, _) =
+                self.admitted(operator, &[candidate_info], &operands, &wanted, None);
             self.take_back(mark, false);
             if admitted.is_empty() {
                 continue;
@@ -1310,8 +1311,8 @@ impl<'a> Typer<'a> {
         let past_requiring = self.solver.past_requiring();
         let cycles_before = self.solver.cycles();
         let (mut selected, untold) =
-            self.with_call_requirements(operator, &given, &wanted, symbol.at, |typer| {
-                typer.admitted(operator, &candidates, &given, &wanted)
+            self.with_call_requirements(operator, &given, &wanted, symbol.at, |typer, frame| {
+                typer.admitted(operator, &candidates, &given, &wanted, frame)
             });
         // GEN-16: a cycle found under this symbol's test is its
         // rejection, already reported at the symbol (`requires.cycle`):

@@ -774,8 +774,8 @@ impl<'a> Typer<'a> {
             let at = typer.at(node);
             let cycles_before = typer.solver.cycles();
             let (selected, untold) =
-                typer.with_call_requirements(operator, given, &wanted, at, |typer| {
-                    typer.admitted_for_callback(operator, candidates, given, &wanted, role)
+                typer.with_call_requirements(operator, given, &wanted, at, |typer, frame| {
+                    typer.admitted_for_callback(operator, candidates, given, &wanted, role, frame)
                 });
             // A cycle found under the callback's test leaves it untold,
             // as any call it rejects is (GEN-16).
@@ -2062,7 +2062,7 @@ fn reflected_arguments<'a>(
             };
             let possible = typer.with_callback_role(template, |typer, role| {
                 let (admitted, unknown) =
-                    typer.admitted_for_callback(operator, candidates, &given, &wanted, role);
+                    typer.admitted_for_callback(operator, candidates, &given, &wanted, role, None);
                 if unknown || !admitted.is_empty() {
                     return true;
                 }
@@ -2076,7 +2076,7 @@ fn reflected_arguments<'a>(
                     argument.type_evidence = true;
                 }
                 let (admitted, unknown) =
-                    typer.admitted_for_callback(operator, candidates, &given, &wanted, role);
+                    typer.admitted_for_callback(operator, candidates, &given, &wanted, role, None);
                 unknown || !admitted.is_empty()
             });
             typer.take_back(mark, false);

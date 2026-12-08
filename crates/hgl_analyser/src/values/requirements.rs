@@ -7,7 +7,7 @@ mod fields;
 mod finite;
 mod solver;
 
-pub(super) use solver::{Solver, SolverMark};
+pub(super) use solver::{AdmissionFrame, Solver, SolverMark};
 
 pub(super) use fields::{field_types, field_view, over_fields};
 use finite::FiniteDomains;

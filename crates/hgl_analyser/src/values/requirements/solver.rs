@@ -2,6 +2,7 @@
 //! recursion, cached answers, and replay of repeats (GEN-5, GEN-10, GEN-16).
 
 use super::*;
+use std::num::NonZeroUsize;
 
 type ReplayVerdict = (Vec<Tested>, Option<bool>);
 
@@ -25,7 +26,7 @@ const REQUIRING: usize = 128;
 /// when a checkpoint still shares the list.
 #[derive(Clone, Default)]
 #[cfg_attr(debug_assertions, derive(Debug, PartialEq))]
-pub(in crate::values) struct SolverMark {
+struct SolverProgress {
     /// How many times a requirement's test has gone past [`REQUIRING`]
     /// in this reading. A call whose candidates cannot be told for it
     /// reports the bound (GEN-13) and is not left unjudged.
@@ -53,12 +54,24 @@ pub(in crate::values) struct SolverMark {
     left_out: Rc<Vec<Rc<LeftOut>>>,
 }
 
+/// The saved progress and append positions of a speculative solver read.
+pub(in crate::values) struct SolverMark {
+    progress: SolverProgress,
+    answered_len: Option<usize>,
+    replay_len: Option<usize>,
+    candidate: Option<(usize, usize)>,
+}
+
+/// The current test an admission may attribute a candidate to (GEN-16).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::values) struct AdmissionFrame(NonZeroUsize);
+
 /// The active requirement tests, their cached answers and the records
 /// used to recognize or replay a recursive test (GEN-10, GEN-13, GEN-16).
 #[derive(Default)]
 #[cfg_attr(debug_assertions, derive(Clone, Debug, PartialEq))]
 pub(in crate::values) struct Solver {
-    progress: SolverMark,
+    progress: SolverProgress,
     /// The requirements being tested, outermost first: each operator
     /// with the types it is supplied and the output asked of it. A test
     /// that comes back to one of them does not hold: see [`REQUIRING`].
@@ -111,12 +124,31 @@ pub(in crate::values) struct Solver {
 impl Solver {
     /// Save the requirement observations a tentative read can change.
     pub(in crate::values) fn mark(&self) -> SolverMark {
-        self.progress.clone()
+        SolverMark {
+            progress: self.progress.clone(),
+            answered_len: self.admission_answered.as_ref().map(Vec::len),
+            replay_len: self.flip_run.as_ref().map(Vec::len),
+            candidate: self
+                .requirements_testing
+                .last()
+                .and_then(|test| test.candidate),
+        }
     }
 
     /// Restore the requirement observations before the tentative read.
     pub(in crate::values) fn restore(&mut self, mark: &SolverMark) {
-        self.progress.clone_from(mark);
+        self.progress.clone_from(&mark.progress);
+        // The scoped tests restore their outer frames before rollback.
+        // Answers and replay verdicts append within those frames.
+        if let Some((cache, len)) = self.admission_answered.as_mut().zip(mark.answered_len) {
+            cache.truncate(len);
+        }
+        if let Some((verdicts, len)) = self.flip_run.as_mut().zip(mark.replay_len) {
+            verdicts.truncate(len);
+        }
+        if let Some(test) = self.requirements_testing.last_mut() {
+            test.candidate = mark.candidate;
+        }
     }
 
     /// Number of recursion cycles found so far (GEN-16).
@@ -139,10 +171,20 @@ impl Solver {
         self.speculating
     }
 
-    /// Associates an admission check with the requirement it is testing (GEN-16).
-    pub(in crate::values) fn testing_candidate(&mut self, candidate: (usize, usize)) {
-        if let Some(test) = self.requirements_testing.last_mut() {
-            test.candidate = Some(candidate);
+    fn admission_frame(&self) -> Option<AdmissionFrame> {
+        NonZeroUsize::new(self.requirements_testing.len()).map(AdmissionFrame)
+    }
+
+    /// Associates the candidate with the active test owned by its admission (GEN-16).
+    pub(in crate::values) fn testing_candidate(
+        &mut self,
+        frame: Option<AdmissionFrame>,
+        candidate: (usize, usize),
+    ) {
+        if let Some(frame) = frame
+            && frame.0.get() == self.requirements_testing.len()
+        {
+            self.requirements_testing[frame.0.get() - 1].candidate = Some(candidate);
         }
     }
 
@@ -181,14 +223,15 @@ impl<'a> Typer<'a> {
         given: &[Given],
         wanted: &Wanted,
         at: Location,
-        read: impl FnOnce(&mut Self) -> T,
+        read: impl FnOnce(&mut Self, Option<AdmissionFrame>) -> T,
     ) -> T {
         self.with_requirement_root(at, |typer| {
             let step = typer.call_step(operator, given, wanted, at);
             let pushed = step
                 .map(|step| typer.solver.requirements_testing.push(step))
                 .is_some();
-            let result = read(typer);
+            let frame = typer.solver.admission_frame().filter(|_| pushed);
+            let result = read(typer, frame);
             if pushed {
                 typer.solver.requirements_testing.pop();
             }
@@ -1519,10 +1562,16 @@ impl<'a> Typer<'a> {
         let outer_cache = key
             .as_ref()
             .map(|_| self.solver.admission_answered.replace(Vec::new()));
+        // A named requirement already pushed its own test. A conversion
+        // can attribute an admission only when its call pushed a test.
+        let frame = self
+            .solver
+            .admission_frame()
+            .filter(|_| testing_requirement || step);
         // Each requirement under test is a level of the typer calling
         // itself; `stacker` gives the thread more stack where it runs low.
         let (mut selected, untold) = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
-            self.admitted_for_requirement(operator, &candidates, &given, &wanted)
+            self.admitted_for_requirement(operator, &candidates, &given, &wanted, frame)
         });
         if let Some(outer) = outer_cache {
             self.solver.admission_answered = outer;
@@ -1747,6 +1796,100 @@ mod tests {
         )
     }
 
+    fn testing(declaration: usize) -> Testing {
+        Testing {
+            operator: key(declaration).0,
+            operands: Vec::new(),
+            result: None,
+            site: site(),
+            through_fields: false,
+            negated: false,
+            candidate: None,
+        }
+    }
+
+    // GEN-16: a discarded public check cannot supply an answer to the
+    // requirement a candidate states afterward. Earlier answers still stand.
+    #[test]
+    fn rollback_truncates_answers_in_an_active_admission() {
+        let original = vec![(key(0), Answered::Stated(0))];
+        let mut solver = Solver {
+            admission_answered: Some(original.clone()),
+            ..Solver::default()
+        };
+        let outer = solver.mark();
+        solver
+            .admission_answered
+            .as_mut()
+            .unwrap()
+            .push((key(1), Answered::Unmet));
+        let inner = solver.mark();
+        solver
+            .admission_answered
+            .as_mut()
+            .unwrap()
+            .push((key(2), Answered::Unmet));
+        solver.restore(&inner);
+        assert_eq!(solver.admission_answered.as_ref().unwrap().len(), 2);
+        solver.restore(&outer);
+        assert_eq!(solver.admission_answered, Some(original));
+    }
+
+    // GEN-16: a speculative false verdict cannot flip the committed true verdict.
+    #[test]
+    fn rollback_discards_false_verdicts_from_a_replay_probe() {
+        let chain = vec![key(0), key(1)];
+        let left_out = [(chain.clone(), Some(true))];
+        let record = FlipRecord {
+            key: key(1),
+            site: site(),
+            through_fields: false,
+            depth: 2,
+        };
+        let committed = (vec![key(0)], Some(true));
+        let mut solver = Solver {
+            flip_run: Some(vec![committed.clone()]),
+            ..Solver::default()
+        };
+        let probe = solver.mark();
+        solver.flip_run.as_mut().unwrap().push((chain, Some(false)));
+        assert!(record.flips(&left_out, solver.flip_run.as_ref().unwrap()));
+        solver.restore(&probe);
+        let verdicts = solver.flip_run.unwrap();
+        assert_eq!(verdicts, [committed]);
+        assert!(!record.flips(&left_out, &verdicts));
+    }
+
+    // GEN-16: only an admission's own test may name its candidate in a cycle note.
+    #[test]
+    fn candidate_attribution_requires_its_own_frame_and_rolls_back() {
+        let mut solver = Solver {
+            requirements_testing: vec![testing(0)],
+            ..Solver::default()
+        };
+        let outer = solver.admission_frame();
+        let first = solver.mark();
+        solver.testing_candidate(outer, (0, 1));
+        let overwrite = solver.mark();
+        solver.testing_candidate(outer, (0, 2));
+        solver.testing_candidate(None, (0, 3));
+        assert_eq!(solver.requirements_testing[0].candidate, Some((0, 2)));
+
+        solver.requirements_testing.push(testing(4));
+        let inner = solver.admission_frame();
+        solver.testing_candidate(outer, (0, 5));
+        solver.testing_candidate(inner, (0, 6));
+        assert_eq!(
+            solver.requirements_testing.pop().unwrap().candidate,
+            Some((0, 6))
+        );
+        assert_eq!(solver.requirements_testing[0].candidate, Some((0, 2)));
+        solver.restore(&overwrite);
+        assert_eq!(solver.requirements_testing[0].candidate, Some((0, 1)));
+        solver.restore(&first);
+        assert_eq!(solver.requirements_testing[0].candidate, None);
+    }
+
     // GEN-16: only the same chain can reverse the verdict of a test on the way to a repeat.
     #[test]
     fn replay_compares_the_same_chain_from_the_repeats_depth() {
@@ -1792,7 +1935,7 @@ mod tests {
             steps: vec![key(2)],
         });
         let mut solver = Solver {
-            progress: SolverMark {
+            progress: SolverProgress {
                 past_requiring: 1,
                 cycles: 2,
                 spec_root: Some(root.clone()),
@@ -1816,9 +1959,12 @@ mod tests {
         ));
         assert!(Rc::ptr_eq(
             &solver.progress.flip_records,
-            &mark.flip_records
+            &mark.progress.flip_records
         ));
-        assert!(Rc::ptr_eq(&solver.progress.left_out, &mark.left_out));
+        assert!(Rc::ptr_eq(
+            &solver.progress.left_out,
+            &mark.progress.left_out
+        ));
         assert_eq!(solver.progress.flip_records.len(), 1);
         assert_eq!(solver.progress.left_out.len(), 1);
     }
