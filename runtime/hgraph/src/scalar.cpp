@@ -24,12 +24,6 @@ using detail::Number;
 using detail::number_of;
 using detail::u128;
 
-constexpr i64 least_i64 = std::numeric_limits<i64>::min();
-
-[[noreturn]] void out_of_range(std::source_location where) {
-    fail(codes::out_of_range, "an i64 result is outside the signed 64-bit range", where);
-}
-
 // ---- Exact arithmetic for numeric closeness (NUM-4, NUM-5) ---------------
 //
 // Closeness is `abs(a - b) <= max(abs, rel * max(abs(a), abs(b)))` of the
@@ -211,56 +205,13 @@ bool close(const Number& lhs, const Number& rhs, f64 abs, f64 rel) {
            at_most(apart, product(relative, rhs.magnitude));
 }
 
-/// How the `i64` `lhs` compares with the `f64` `rhs` by their exact values
-/// (NUM-2: "Mixed numeric comparison must not first round an i64 operand to
-/// f64"); unordered for a NaN.
-std::partial_ordering compare_exactly(i64 lhs, f64 rhs) {
-    if (std::isnan(rhs)) {
-        return std::partial_ordering::unordered;
-    }
-    if (rhs >= detail::i64_upper_bound) {
-        return std::partial_ordering::less;
-    }
-    if (rhs < -detail::i64_upper_bound) {
-        return std::partial_ordering::greater;
-    }
-    // `rhs` is now in [-2^63, 2^63), so its whole part is an i64.
-    const f64 whole = std::trunc(rhs);
-    const auto whole_i64 = static_cast<i64>(whole);
-    if (lhs != whole_i64) {
-        return lhs < whole_i64 ? std::partial_ordering::less : std::partial_ordering::greater;
-    }
-    const f64 fraction = rhs - whole;
-    if (fraction > 0.0) {
-        return std::partial_ordering::less;
-    }
-    if (fraction < 0.0) {
-        return std::partial_ordering::greater;
-    }
-    return std::partial_ordering::equivalent;
-}
-
 } // namespace
 
-// ---- i64 arithmetic ------------------------------------------------------
+// ---- Cold failure paths and out-of-line slow helpers -----------------------
 
-i64 add__i64_i64(i64 lhs, i64 rhs, std::source_location where) {
-    return detail::in_range(detail::checked_add(lhs, rhs), out_of_range, where);
+void detail::fail_i64_out_of_range(std::source_location where) {
+    fail(codes::out_of_range, "an i64 result is outside the signed 64-bit range", where);
 }
-
-i64 sub__i64_i64(i64 lhs, i64 rhs, std::source_location where) {
-    return detail::in_range(detail::checked_sub(lhs, rhs), out_of_range, where);
-}
-
-i64 mul__i64_i64(i64 lhs, i64 rhs, std::source_location where) {
-    return detail::in_range(detail::checked_mul(lhs, rhs), out_of_range, where);
-}
-
-i64 neg__i64(i64 value, std::source_location where) {
-    return detail::in_range(detail::checked_neg(value), out_of_range, where);
-}
-
-// ---- Division --------------------------------------------------------------
 
 error detail::division_by_zero() {
     return make_error("a division by zero", std::string{codes::division_by_zero});
@@ -270,28 +221,14 @@ void detail::fail_division_by_zero(std::source_location where) {
     raise(division_by_zero(), where);
 }
 
-f64 detail::divide(f64 lhs, f64 rhs, ZeroPolicy zero, std::source_location where) {
-    if (rhs != 0.0) {
-        return lhs / rhs;
-    }
-    switch (zero) {
-    case ZeroPolicy::fail:
-        fail_division_by_zero(where);
-    case ZeroPolicy::ieee:
-        // NUM-3: "zero divided by zero produces NaN"; the sign of an
-        // infinity "combines both operand signs".
-        if (lhs == 0.0 || std::isnan(lhs)) {
-            return std::numeric_limits<f64>::quiet_NaN();
-        }
-        return std::copysign(std::numeric_limits<f64>::infinity(),
-                             std::copysign(1.0, lhs) * std::copysign(1.0, rhs));
-    case ZeroPolicy::nan:
+f64 detail::divide_by_zero_ieee(f64 lhs, f64 rhs) {
+    // NUM-3: "zero divided by zero produces NaN"; the sign of an
+    // infinity "combines both operand signs".
+    if (lhs == 0.0 || std::isnan(lhs)) {
         return std::numeric_limits<f64>::quiet_NaN();
-    case ZeroPolicy::error:
-        break;
     }
-    // A division under `.error` gives a result, which its candidate makes.
-    throw std::logic_error("hglrt: a division under .error has no plain quotient");
+    return std::copysign(std::numeric_limits<f64>::infinity(),
+                         std::copysign(1.0, lhs) * std::copysign(1.0, rhs));
 }
 
 f64 detail::quotient(i64 lhs, i64 rhs) {
@@ -312,29 +249,6 @@ f64 detail::quotient(i64 lhs, i64 rhs) {
     const u128 sticky = scaled % divisor != 0 ? 1 : 0;
     const f64 magnitude = std::ldexp(static_cast<f64>(whole | sticky), -scale);
     return negative ? -magnitude : magnitude;
-}
-
-i64 detail::floor_quotient(i64 lhs, i64 rhs, std::source_location where) {
-    if (lhs == least_i64 && rhs == -1) {
-        out_of_range(where);
-    }
-    i64 whole = lhs / rhs;
-    if (lhs % rhs != 0 && ((lhs < 0) != (rhs < 0))) {
-        --whole;
-    }
-    return whole;
-}
-
-i64 detail::floor_remainder(i64 lhs, i64 rhs) {
-    // C++'s `%` of the least i64 by -1 is undefined; the remainder is 0.
-    if (rhs == -1) {
-        return 0;
-    }
-    i64 remainder = lhs % rhs;
-    if (remainder != 0 && ((remainder < 0) != (rhs < 0))) {
-        remainder += rhs;
-    }
-    return remainder;
 }
 
 f64 detail::floor_quotient(f64 lhs, f64 rhs) {
@@ -392,63 +306,15 @@ f64 detail::floor_remainder(f64 lhs, f64 rhs) {
     return remainder;
 }
 
-// ---- f64 arithmetic --------------------------------------------------------
+// ---- Tolerant numeric equality ---------------------------------------------
 
-f64 add__f64_f64(f64 lhs, f64 rhs) {
-    return lhs + rhs;
-}
-
-f64 sub__f64_f64(f64 lhs, f64 rhs) {
-    return lhs - rhs;
-}
-
-f64 mul__f64_f64(f64 lhs, f64 rhs) {
-    return lhs * rhs;
-}
-
-f64 neg__f64(f64 value) {
-    return -value;
-}
-
-// ---- Mixed arithmetic ------------------------------------------------------
-
-f64 add__i64_f64(i64 lhs, f64 rhs) {
-    return static_cast<f64>(lhs) + rhs;
-}
-
-f64 sub__i64_f64(i64 lhs, f64 rhs) {
-    return static_cast<f64>(lhs) - rhs;
-}
-
-f64 sub__f64_i64(f64 lhs, i64 rhs) {
-    return lhs - static_cast<f64>(rhs);
-}
-
-f64 mul__i64_f64(i64 lhs, f64 rhs) {
-    return static_cast<f64>(lhs) * rhs;
-}
-
-// ---- Numeric equality ------------------------------------------------------
-
-bool eq__i64_i64_f64_f64(i64 lhs, i64 rhs, f64 abs, f64 rel, std::source_location where) {
+bool detail::eq_tolerant(i64 lhs, i64 rhs, f64 abs, f64 rel, std::source_location where) {
     check_tolerances(abs, rel, where);
-    if (abs == 0.0 && rel == 0.0) {
-        return lhs == rhs;
-    }
     return close(number_of(lhs), number_of(rhs), abs, rel);
 }
 
-bool ne__i64_i64_f64_f64(i64 lhs, i64 rhs, f64 abs, f64 rel, std::source_location where) {
-    return !eq__i64_i64_f64_f64(lhs, rhs, abs, rel, where);
-}
-
-bool eq__f64_f64_f64_f64(f64 lhs, f64 rhs, f64 abs, f64 rel, std::source_location where) {
+bool detail::eq_tolerant(f64 lhs, f64 rhs, f64 abs, f64 rel, std::source_location where) {
     check_tolerances(abs, rel, where);
-    // IEEE `==` has NaN equal to nothing, an infinity equal to itself alone,
-    // and the two zeros equal (NUM-5).
-    if (abs == 0.0 && rel == 0.0) {
-        return lhs == rhs;
-    }
     // NUM-5: "Apply these cases before the finite closeness rule."
     if (std::isnan(lhs) || std::isnan(rhs)) {
         return false;
@@ -459,132 +325,13 @@ bool eq__f64_f64_f64_f64(f64 lhs, f64 rhs, f64 abs, f64 rel, std::source_locatio
     return close(number_of(lhs), number_of(rhs), abs, rel);
 }
 
-bool ne__f64_f64_f64_f64(f64 lhs, f64 rhs, f64 abs, f64 rel, std::source_location where) {
-    return !eq__f64_f64_f64_f64(lhs, rhs, abs, rel, where);
-}
-
-bool eq__i64_f64_f64_f64(i64 lhs, f64 rhs, f64 abs, f64 rel, std::source_location where) {
+bool detail::eq_tolerant(i64 lhs, f64 rhs, f64 abs, f64 rel, std::source_location where) {
     check_tolerances(abs, rel, where);
-    if (abs == 0.0 && rel == 0.0) {
-        return compare_exactly(lhs, rhs) == std::partial_ordering::equivalent;
-    }
     // An i64 is close to no NaN and to no infinity (NUM-5).
     if (!std::isfinite(rhs)) {
         return false;
     }
     return close(number_of(lhs), number_of(rhs), abs, rel);
-}
-
-bool ne__i64_f64_f64_f64(i64 lhs, f64 rhs, f64 abs, f64 rel, std::source_location where) {
-    return !eq__i64_f64_f64_f64(lhs, rhs, abs, rel, where);
-}
-
-// ---- Order and comparison of mixed numbers and bytes -----------------------
-
-namespace {
-
-/// What `<=>` gives for the order `order` (OPS-3, NUM-6).
-CmpResult outcome_of(std::partial_ordering order) {
-    if (order == std::partial_ordering::less) {
-        return CmpResult::less;
-    }
-    if (order == std::partial_ordering::greater) {
-        return CmpResult::greater;
-    }
-    if (order == std::partial_ordering::equivalent) {
-        return CmpResult::equivalent;
-    }
-    return CmpResult::unordered;
-}
-
-/// How the `f64` `lhs` compares with the `i64` `rhs`, exactly.
-std::partial_ordering compare_exactly(f64 lhs, i64 rhs) {
-    return 0 <=> compare_exactly(rhs, lhs);
-}
-
-/// TYPE-1, OPS-2: compare each byte as an unsigned octet.
-std::strong_ordering compare_octets(const bytes& lhs, const bytes& rhs) {
-    return std::lexicographical_compare_three_way(
-        lhs.data.begin(), lhs.data.end(), rhs.data.begin(), rhs.data.end(),
-        [](char left, char right) {
-            return static_cast<unsigned char>(left) <=> static_cast<unsigned char>(right);
-        });
-}
-
-} // namespace
-
-bool lt__i64_f64(i64 lhs, f64 rhs) {
-    return compare_exactly(lhs, rhs) < 0;
-}
-
-bool lt__f64_i64(f64 lhs, i64 rhs) {
-    return compare_exactly(lhs, rhs) < 0;
-}
-
-bool le__i64_f64(i64 lhs, f64 rhs) {
-    return compare_exactly(lhs, rhs) <= 0;
-}
-
-bool le__f64_i64(f64 lhs, i64 rhs) {
-    return compare_exactly(lhs, rhs) <= 0;
-}
-
-bool gt__i64_f64(i64 lhs, f64 rhs) {
-    return compare_exactly(lhs, rhs) > 0;
-}
-
-bool gt__f64_i64(f64 lhs, i64 rhs) {
-    return compare_exactly(lhs, rhs) > 0;
-}
-
-bool ge__i64_f64(i64 lhs, f64 rhs) {
-    return compare_exactly(lhs, rhs) >= 0;
-}
-
-bool ge__f64_i64(f64 lhs, i64 rhs) {
-    return compare_exactly(lhs, rhs) >= 0;
-}
-
-CmpResult compare__i64_f64(i64 lhs, f64 rhs) {
-    return outcome_of(compare_exactly(lhs, rhs));
-}
-
-CmpResult compare__f64_i64(f64 lhs, i64 rhs) {
-    return outcome_of(compare_exactly(lhs, rhs));
-}
-
-bool lt__bytes_bytes(const bytes& lhs, const bytes& rhs) {
-    return compare_octets(lhs, rhs) < 0;
-}
-
-bool le__bytes_bytes(const bytes& lhs, const bytes& rhs) {
-    return compare_octets(lhs, rhs) <= 0;
-}
-
-bool gt__bytes_bytes(const bytes& lhs, const bytes& rhs) {
-    return compare_octets(lhs, rhs) > 0;
-}
-
-bool ge__bytes_bytes(const bytes& lhs, const bytes& rhs) {
-    return compare_octets(lhs, rhs) >= 0;
-}
-
-CmpResult compare__bytes_bytes(const bytes& lhs, const bytes& rhs) {
-    return outcome_of(compare_octets(lhs, rhs));
-}
-
-// ---- Boolean forms ---------------------------------------------------------
-
-bool and__bool_bool(bool lhs, bool rhs) {
-    return lhs && rhs;
-}
-
-bool or__bool_bool(bool lhs, bool rhs) {
-    return lhs || rhs;
-}
-
-bool not__bool(bool value) {
-    return !value;
 }
 
 } // namespace hglrt

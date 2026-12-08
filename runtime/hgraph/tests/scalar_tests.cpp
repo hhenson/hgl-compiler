@@ -50,15 +50,76 @@ TEST_CASE("i64 arithmetic is checked (NUM-2)") {
 }
 
 TEST_CASE("a failure carries where it was raised") {
-    const int line = __LINE__ + 2;
-    try {
-        (void)hglrt::add__i64_i64(most, 1);
-        FAIL("nothing was raised");
-    } catch (const hglrt::Failure& failure) {
-        CHECK(failure.where().line() == static_cast<unsigned>(line));
-        CHECK(std::string{failure.where().file_name()}.ends_with("scalar_tests.cpp"));
-        CHECK(failure.error().message == "an i64 result is outside the signed 64-bit range");
-    }
+    const auto check_failure = [](auto&& call, unsigned expected_line, const char* expected_code,
+                                  const char* expected_message) {
+        try {
+            call();
+            FAIL("nothing was raised");
+        } catch (const hglrt::Failure& failure) {
+            CHECK(failure.where().line() == expected_line);
+            CHECK(std::string{failure.where().file_name()}.ends_with("scalar_tests.cpp"));
+            CHECK(failure.error().code == expected_code);
+            CHECK(failure.error().message == expected_message);
+        }
+    };
+
+    constexpr const char* range_msg = "an i64 result is outside the signed 64-bit range";
+    constexpr const char* zero_msg = "a division by zero";
+    constexpr const char* abs_msg = "the tolerance `abs` is not finite and nonnegative";
+    constexpr const char* rel_msg = "the tolerance `rel` is not finite and nonnegative";
+
+    // i64 arithmetic overflow (NUM-2)
+    const unsigned add_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::add__i64_i64(most, 1); }, add_line, "numeric.out_of_range", range_msg);
+    const unsigned sub_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::sub__i64_i64(least, 1); }, sub_line, "numeric.out_of_range", range_msg);
+    const unsigned mul_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::mul__i64_i64(least, -1); }, mul_line, "numeric.out_of_range", range_msg);
+    const unsigned neg_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::neg__i64(least); }, neg_line, "numeric.out_of_range", range_msg);
+
+    // Division and modulo failures (NUM-2, NUM-3, NUM-12)
+    const unsigned floordiv_range_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::floordiv__i64_i64(least, -1); }, floordiv_range_line,
+                  "numeric.out_of_range", range_msg);
+    const unsigned floordiv_zero_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::floordiv__i64_i64(7, 0); }, floordiv_zero_line,
+                  "numeric.division_by_zero", zero_msg);
+    const unsigned mod_zero_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::mod__i64_i64(7, 0); }, mod_zero_line, "numeric.division_by_zero",
+                  zero_msg);
+    const unsigned div_f64_zero_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::div__f64_f64<ZeroPolicy::fail>(1.0, 0.0); }, div_f64_zero_line,
+                  "numeric.division_by_zero", zero_msg);
+    const unsigned div_i64_zero_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::div__i64_i64<ZeroPolicy::fail>(1, 0); }, div_i64_zero_line,
+                  "numeric.division_by_zero", zero_msg);
+    const unsigned floordiv_f64_zero_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::floordiv__f64_f64<ZeroPolicy::fail>(7.0, 0.0); }, floordiv_f64_zero_line,
+                  "numeric.division_by_zero", zero_msg);
+    const unsigned mod_f64_zero_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::mod__f64_f64<ZeroPolicy::fail>(7.0, -0.0); }, mod_f64_zero_line,
+                  "numeric.division_by_zero", zero_msg);
+
+    // Invalid tolerance failures (NUM-4)
+    const unsigned eq_i64_abs_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::eq__i64_i64_f64_f64(1, 1, -1.0); }, eq_i64_abs_line,
+                  "numeric.invalid_tolerance", abs_msg);
+    const unsigned ne_i64_rel_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::ne__i64_i64_f64_f64(1, 1, 0.0, not_a_number); }, ne_i64_rel_line,
+                  "numeric.invalid_tolerance", rel_msg);
+    const unsigned eq_f64_abs_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::eq__f64_f64_f64_f64(1.0, 1.0, infinity); }, eq_f64_abs_line,
+                  "numeric.invalid_tolerance", abs_msg);
+    const unsigned ne_f64_rel_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::ne__f64_f64_f64_f64(1.0, 1.0, 0.0, -0.25); }, ne_f64_rel_line,
+                  "numeric.invalid_tolerance", rel_msg);
+    const unsigned eq_mixed_abs_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::eq__i64_f64_f64_f64(1, 1.0, not_a_number); }, eq_mixed_abs_line,
+                  "numeric.invalid_tolerance", abs_msg);
+    const unsigned ne_mixed_rel_line = __LINE__ + 1;
+    check_failure([] { (void)hglrt::ne__i64_f64_f64_f64(1, 1.0, 0.0, infinity); }, ne_mixed_rel_line,
+                  "numeric.invalid_tolerance", rel_msg);
 }
 
 TEST_CASE("i64 floor division and modulo (NUM-1, NUM-12)") {
