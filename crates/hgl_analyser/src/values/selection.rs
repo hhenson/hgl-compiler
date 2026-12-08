@@ -2,7 +2,10 @@
 //!
 //! The typer provides candidate evidence and an exact-match comparison.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+
+use hgl_diagnostics::Location;
 
 use crate::declared::{names_parameter, substitute_with_packs};
 use crate::hir::{TypePackArgument, ValueCategory};
@@ -326,6 +329,16 @@ impl<'a> RankingType<'a> {
         }
     }
 
+    /// GEN-12b: the type variable this occurrence names, or `None` for
+    /// an element of an expanded pack, whose entries need not share a type.
+    fn variable(self, at: Location) -> Option<Location> {
+        let pack = self
+            .generics
+            .iter()
+            .any(|generic| generic.at == at && matches!(generic.kind, GenericKind::Pack { .. }));
+        (!pack).then_some(at)
+    }
+
     fn pack_index(self, element: &Type) -> Option<usize> {
         let generics = self.generics;
         let Type::Parameter { at, .. } = element else {
@@ -373,17 +386,27 @@ impl<'a> RankingType<'a> {
     }
 }
 
+/// The type variables two candidates write in the same place, in the
+/// order [`specificity`] meets them; `None` for an element of a pack.
+type Occurrences = RefCell<Vec<(Option<Location>, Option<Location>)>>;
+
 /// How specific `left` is beside `right`, each a type of a candidate's
 /// signature as it is declared, so that a `Type::Parameter` in it is
-/// one of that candidate's generic parameters.
+/// one of that candidate's generic parameters. Each pair of variables
+/// written in the same place is added to `occurrences` (GEN-12b).
 ///
 /// GEN-5: "Concrete types outrank variables; structurally constrained
 /// variables outrank unconstrained ones." GEN-12: "Compare structural
 /// specificity component by component". So `tuple<i64, T>` is more
 /// specific than `tuple<U, V>`, and `list<T>` than `T`.
-fn specificity(left: RankingType<'_>, right: RankingType<'_>) -> Specific {
+fn specificity(
+    left: RankingType<'_>,
+    right: RankingType<'_>,
+    occurrences: &Occurrences,
+) -> Specific {
     let all = |pairs: &mut dyn Iterator<Item = Specific>| pairs.fold(Specific::Same, Specific::and);
-    let compare = |l, r, index| specificity(left.child(l, index), right.child(r, index));
+    let compare =
+        |l, r, index| specificity(left.child(l, index), right.child(r, index), occurrences);
     // GEN-5, TYPE-16: a bare `W` is admitted where a `delta<atomic<W?>>`
     // is expected, as a `T` is where a `T?` is. Beside a pattern that is
     // no delta, variable, or nullable, the delta is compared as its twin
@@ -398,25 +421,30 @@ fn specificity(left: RankingType<'_>, right: RankingType<'_>) -> Specific {
     if plain(right.ty)
         && let Some(twin) = left.atomic_twin()
     {
-        return specificity(twin, right);
+        return specificity(twin, right, occurrences);
     }
     if plain(left.ty)
         && let Some(twin) = right.atomic_twin()
     {
-        return specificity(left, twin);
+        return specificity(left, twin, occurrences);
     }
     match (left.ty, right.ty) {
-        (Type::Parameter { .. }, Type::Parameter { .. }) => Specific::Same,
+        (Type::Parameter { at: l, .. }, Type::Parameter { at: r, .. }) => {
+            occurrences
+                .borrow_mut()
+                .push((left.variable(*l), right.variable(*r)));
+            Specific::Same
+        }
         (Type::Parameter { .. }, _) => Specific::Less,
         (_, Type::Parameter { .. }) => Specific::More,
         // TYPE-14: a `T` is given where a `T?` is expected, so one
         // candidate may take `i64` where another takes `T?`. They are
         // compared as the types under the `?`.
         (Type::Nullable(inner), other) if !matches!(other, Type::Nullable(_)) => {
-            specificity(left.child(inner, 0), right)
+            specificity(left.child(inner, 0), right, occurrences)
         }
         (other, Type::Nullable(inner)) if !matches!(other, Type::Nullable(_)) => {
-            specificity(left, right.child(inner, 0))
+            specificity(left, right.child(inner, 0), occurrences)
         }
         (Type::Nullable(left), Type::Nullable(right))
         | (Type::Set(left), Type::Set(right))
@@ -461,7 +489,7 @@ fn specificity(left: RankingType<'_>, right: RankingType<'_>) -> Specific {
                 _ => all(&mut left
                     .tuple_children(left_elements)
                     .zip(right.tuple_children(right_elements))
-                    .map(|(left, right)| specificity(left, right))),
+                    .map(|(left, right)| specificity(left, right, occurrences))),
             }
         }
         (
@@ -655,13 +683,43 @@ pub(super) fn alternative_specificity(
             generics: worse_generics,
             pack_length: &worse_length,
         },
+        &Occurrences::default(),
     )
+}
+
+/// GEN-12: "a repeated variable counts once" (GEN-12b in hgl_spec#393's
+/// wording): how specific one candidate's sharing of variables is beside
+/// another's, over the places where both write a variable. A candidate
+/// that writes one variable in two places where the other writes
+/// independent ones is the more specific there: its first occurrence
+/// binds the variable and the later one must fit that binding. Where
+/// each shares variables the other does not, neither is.
+fn sharing(occurrences: &[(Option<Location>, Option<Location>)]) -> Specific {
+    let same = |one: Option<Location>, other: Option<Location>| one.is_some() && one == other;
+    let (mut more, mut less) = (false, false);
+    for (index, &(left, right)) in occurrences.iter().enumerate() {
+        for &(later_left, later_right) in &occurrences[index + 1..] {
+            match (same(left, later_left), same(right, later_right)) {
+                (true, false) => more = true,
+                (false, true) => less = true,
+                _ => {}
+            }
+        }
+    }
+    match (more, less) {
+        (false, false) => Specific::Same,
+        (true, false) => Specific::More,
+        (false, true) => Specific::Less,
+        (true, true) => Specific::Neither,
+    }
 }
 
 /// True when `better` outranks `worse`, each a candidate a call admits
 /// or may admit: as specific in each of the operator's own parameters,
 /// compared place for place ([`specificity`]), and more
-/// specific in one (GEN-5, GEN-12).
+/// specific in one (GEN-5, GEN-12). Where they are as specific in every
+/// place, the one that repeats a variable where the other writes
+/// independent ones outranks it ([`sharing`], GEN-12b).
 pub(super) fn outranks(
     (better, better_packs): (&Signature, &[TypePackArgument]),
     (worse, worse_packs): (&Signature, &[TypePackArgument]),
@@ -676,6 +734,7 @@ pub(super) fn outranks(
     };
     let better_length = |index| ranked_pack_length(better_packs, index);
     let worse_length = |index| ranked_pack_length(worse_packs, index);
+    let occurrences = Occurrences::default();
     let whole = public
         .candidate_parameters(better)
         .zip(public.candidate_parameters(worse))
@@ -710,10 +769,16 @@ pub(super) fn outranks(
                     generics: worse_generics,
                     pack_length: &worse_length,
                 },
+                &occurrences,
             ))
         })
         .fold(Specific::Same, Specific::and);
-    whole == Specific::More
+    // GEN-12b, condition 2: sharing parts candidates only where no
+    // other step does, so a concrete type still outranks a repeated variable.
+    match whole {
+        Specific::Same => sharing(&occurrences.borrow()) == Specific::More,
+        whole => whole == Specific::More,
+    }
 }
 
 #[cfg(test)]
@@ -755,6 +820,28 @@ mod tests {
             assert_eq!(selected, [1]);
             assert_eq!(untold, !generic_operand);
         }
+    }
+
+    // GEN-12b: sharing is a partial order on the places both candidates
+    // write a variable; an expanded pack's entries share nothing.
+    #[test]
+    fn sharing_prefers_the_finer_binding_and_ignores_pack_entries() {
+        let file = hgl_source::SourceMap::new()
+            .add("m.hgl", "")
+            .expect("an empty file is valid");
+        let at = |start| Some(Location::new(file, hgl_source::Span::new(start, start + 1)));
+        let (t, a, b) = (at(1), at(2), at(3));
+        assert_eq!(sharing(&[(t, a), (t, b)]), Specific::More);
+        assert_eq!(sharing(&[(a, t), (b, t)]), Specific::Less);
+        assert_eq!(sharing(&[(t, a), (t, a)]), Specific::Same);
+        assert_eq!(sharing(&[(a, t), (b, t), (a, t)]), Specific::Less);
+        assert_eq!(
+            sharing(&[(t, a), (t, b), (a, b)]),
+            Specific::Neither,
+            "each shares a pair the other does not"
+        );
+        assert_eq!(sharing(&[(None, a), (None, b)]), Specific::Same);
+        assert_eq!(sharing(&[(None, t), (None, t)]), Specific::Less);
     }
 
     // FN-4 keeps role evidence in a flow-preserving probe and restores it on full rollback.

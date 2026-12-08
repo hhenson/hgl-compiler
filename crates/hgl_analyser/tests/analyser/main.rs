@@ -53,6 +53,7 @@ mod public_requirements;
 mod reference_results;
 mod references;
 mod reflected_callbacks;
+mod repeated_variables;
 mod requirements;
 mod reread_budget;
 mod reserved_function_names;
