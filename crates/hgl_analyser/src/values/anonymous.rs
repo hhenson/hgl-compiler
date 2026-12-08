@@ -57,7 +57,7 @@ impl Typer<'_> {
     pub(super) fn remember_immediate_local(&mut self, local: LocalId, value: &Expr) {
         if !self.modes.graph
             || self.modes.type_query
-            || self.locals[local].category == ValueCategory::Connection
+            || self.flow.locals[local].category == ValueCategory::Connection
         {
             return;
         }
@@ -189,10 +189,10 @@ impl Typer<'_> {
         if record_keys {
             self.results.capture_key_reads = Some(Vec::new());
         }
-        let mark = self.mark();
+        let mut mark = self.mark();
         let selections_before = self.results.selections().len();
         let capture_keys_before = self.results.capture_key_reads.as_ref().map_or(0, Vec::len);
-        let first_local = mark.locals;
+        let first_local = mark.flow.locals.len();
         let immediate_values = direct_call
             .filter(|_| self.modes.graph && !self.modes.type_query)
             .map(|(_, arguments)| {
@@ -229,12 +229,12 @@ impl Typer<'_> {
         let outer_knows_values = outer_flow
             .as_ref()
             .is_some_and(|scope| scope.immediate_values.is_some());
-        let temporal = self.temporal.take();
-        let dynamic = self.dynamic.take();
+        self.flow.temporal = None;
+        self.flow.dynamic = None;
         let (output, needs_pack_inputs, live_result, nested_call) = self.with_env(env, |typer| {
-            typer.must_return = false;
-            typer.returned = false;
-            typer.unsure = false;
+            typer.flow.must_return = false;
+            typer.flow.returned = false;
+            typer.flow.unsure = false;
             let count = parameters.len();
             for (name, ty) in parameters {
                 let at = Location::new(typer.env.file, name.span());
@@ -246,7 +246,7 @@ impl Typer<'_> {
                     true,
                 );
                 if specialization == Some(true) {
-                    typer.locals[local].category = ValueCategory::Connection;
+                    typer.flow.locals[local].category = ValueCategory::Connection;
                 }
             }
             let mut statements = typer.check_body(
@@ -291,7 +291,7 @@ impl Typer<'_> {
                 .and_then(|(at, _)| {
                     let body = flow::ImmediateCall {
                         first_local,
-                        locals: typer.locals.clone(),
+                        locals: typer.flow.locals.clone(),
                         statements: statements.take()?,
                         calls: std::mem::take(&mut typer.anonymous_flow.as_mut()?.immediate_calls),
                     };
@@ -303,9 +303,9 @@ impl Typer<'_> {
                 // the first reading, before close renumbers them.
                 typer
                     .results
-                    .record_selection_scope(selections_before, &typer.locals);
+                    .record_selection_scope(selections_before, &typer.flow.locals);
                 let body = Body {
-                    locals: typer.locals.clone(),
+                    locals: typer.flow.locals.clone(),
                     statements,
                 };
                 close(body, first_local, count, specialization == Some(false))
@@ -313,15 +313,13 @@ impl Typer<'_> {
             if output.is_none() {
                 typer.results.discard_selections(&mark.results);
             }
-            typer.restore_read(&mark, false);
+            typer.restore_read(&mut mark, false);
             (output, needs_pack_inputs, live_result, nested_call)
         });
         self.anonymous_flow = outer_flow;
         if let Some((call, scope)) = nested_call.zip(self.anonymous_flow.as_mut()) {
             scope.immediate_calls.push(call);
         }
-        self.temporal = temporal;
-        self.dynamic = dynamic;
         (output, needs_pack_inputs, live_result)
     }
 

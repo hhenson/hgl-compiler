@@ -16,7 +16,7 @@ impl Typer<'_> {
     pub(super) fn provisional_type(&self, value: &Expr, since: usize) -> Option<Type> {
         let calls = self.results.selections();
         let calls = &calls[since..];
-        if self.provisional_locals.is_empty() && calls.is_empty() {
+        if self.flow.provisional_locals.is_empty() && calls.is_empty() {
             return None;
         }
         let positions = calls.iter().map(|call| (call.at, call)).collect();
@@ -79,7 +79,7 @@ impl Typer<'_> {
         }
         let partial = match &value.kind {
             ExprKind::Local(id) | ExprKind::DeferredPresent(id) => {
-                self.provisional_locals.get(id)?.clone()
+                self.flow.provisional_locals.get(id)?.clone()
             }
             ExprKind::Tuple(entries) => {
                 let mut types = Vec::with_capacity(entries.len());
@@ -220,7 +220,7 @@ impl Typer<'_> {
                 let mut found = false;
                 value.walk(&mut |part| {
                     found |= calls.contains_key(&part.at) || matches!(part.kind,
-                        ExprKind::Local(id) | ExprKind::DeferredPresent(id) if self.provisional_locals.contains_key(&id));
+                        ExprKind::Local(id) | ExprKind::DeferredPresent(id) if self.flow.provisional_locals.contains_key(&id));
                 });
                 if !found {
                     return None;

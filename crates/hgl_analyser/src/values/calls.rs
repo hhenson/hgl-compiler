@@ -207,12 +207,12 @@ impl PairEvaluation {
 impl PairScope {
     fn of(typer: &Typer<'_>) -> Self {
         Self {
-            locals: typer.locals.clone(),
-            assigned: typer.assigned.clone(),
-            facts: typer.present.clone(),
-            aliases: typer.aliases.clone(),
-            children: typer.bound_children.clone(),
-            captures: typer.captures.clone(),
+            locals: typer.flow.locals.clone(),
+            assigned: typer.flow.assigned.clone(),
+            facts: typer.flow.present.clone(),
+            aliases: typer.flow.aliases.clone(),
+            children: typer.flow.bound_children.clone(),
+            captures: typer.flow.captures.clone(),
             anonymous: typer.env.anonymous.clone(),
             immediate_values: typer
                 .anonymous_flow
@@ -223,12 +223,12 @@ impl PairScope {
             naming: typer.modes.naming,
             binding_child: typer.modes.binding_child,
             designating: typer.modes.designating,
-            dynamic: typer.dynamic,
-            range_bindings: typer.unrolled_range_bindings.clone(),
-            generic_bindings: typer.bound.clone(),
+            dynamic: typer.flow.dynamic,
+            range_bindings: typer.flow.unrolled_range_bindings.clone(),
+            generic_bindings: typer.flow.bound.clone(),
             instance: typer.env.inputs.arguments.clone(),
             evaluation: PairEvaluation::of(typer),
-            returned: typer.returned,
+            returned: typer.flow.returned,
             projected_locals: Self::can_project_locals(typer),
         }
     }
@@ -237,11 +237,11 @@ impl PairScope {
     // that the resolver did not record in the call's written subtree.
     fn can_project_locals(typer: &Typer<'_>) -> bool {
         typer.env.inputs.pack_inputs.is_none()
-            && typer.pack_passes.is_empty()
+            && typer.flow.pack_passes.is_empty()
             && typer.env.inputs.pack_functions.is_empty()
-            && typer.aliases.is_empty()
-            && typer.bound_children.is_empty()
-            && typer.captures.is_empty()
+            && typer.flow.aliases.is_empty()
+            && typer.flow.bound_children.is_empty()
+            && typer.flow.captures.is_empty()
             && typer.modes.hook.is_none()
     }
 
@@ -258,16 +258,16 @@ impl PairScope {
         let ignored_fact = |fact: &Fact| {
             project_locals
                 && fact_local(fact)
-                    .and_then(|local| typer.locals.get(local))
+                    .and_then(|local| typer.flow.locals.get(local))
                     .is_some_and(|local| phases.local_unread_in(typer, local, call))
         };
-        let dynamic_matches = self.dynamic == typer.dynamic
+        let dynamic_matches = self.dynamic == typer.flow.dynamic
             || (project_locals
-                && [self.dynamic, typer.dynamic]
+                && [self.dynamic, typer.flow.dynamic]
                     .into_iter()
                     .flatten()
                     .all(|outside| {
-                        typer.locals.iter().take(outside).all(|local| {
+                        typer.flow.locals.iter().take(outside).all(|local| {
                             local.kind != LocalKind::Var
                                 || phases.local_unread_in(typer, local, call)
                         })
@@ -285,11 +285,11 @@ impl PairScope {
             }
             _ => false,
         };
-        self.locals.len() == typer.locals.len()
+        self.locals.len() == typer.flow.locals.len()
             && self
                 .locals
                 .iter()
-                .zip(&typer.locals)
+                .zip(&typer.flow.locals)
                 .all(|(probed, current)| {
                     probed == current
                         || (project_locals
@@ -303,21 +303,24 @@ impl PairScope {
                                     && probed.category == ValueCategory::Value
                                     && current.category == ValueCategory::Connection)))
                 })
-            && self.assigned.iter().zip(&typer.assigned).enumerate().all(
-                |(index, (probed, current))| {
+            && self
+                .assigned
+                .iter()
+                .zip(&typer.flow.assigned)
+                .enumerate()
+                .all(|(index, (probed, current))| {
                     probed == current
                         || (project_locals
-                            && phases.local_unread_in(typer, &typer.locals[index], call))
-                },
-            )
+                            && phases.local_unread_in(typer, &typer.flow.locals[index], call))
+                })
             && self
                 .facts
                 .iter()
                 .filter(|fact| !ignored_fact(fact))
-                .eq(typer.present.iter().filter(|fact| !ignored_fact(fact)))
-            && self.aliases == typer.aliases
-            && self.children == typer.bound_children
-            && self.captures == typer.captures
+                .eq(typer.flow.present.iter().filter(|fact| !ignored_fact(fact)))
+            && self.aliases == typer.flow.aliases
+            && self.children == typer.flow.bound_children
+            && self.captures == typer.flow.captures
             && anonymous_matches
             && self.hook == typer.modes.hook
             && self.callable == typer.modes.callable
@@ -325,13 +328,13 @@ impl PairScope {
             && self.binding_child == typer.modes.binding_child
             && self.designating == typer.modes.designating
             && dynamic_matches
-            && self.range_bindings == typer.unrolled_range_bindings
-            && self.generic_bindings == typer.bound
+            && self.range_bindings == typer.flow.unrolled_range_bindings
+            && self.generic_bindings == typer.flow.bound
             && self.instance.as_deref().unwrap_or_default() == typer.env.instance()
             && self
                 .evaluation
                 .matches(&PairEvaluation::of(typer), ignore_value_mode)
-            && self.returned == typer.returned
+            && self.returned == typer.flow.returned
     }
 }
 
@@ -415,7 +418,7 @@ impl<'a> Typer<'a> {
     /// uses the function type in its local binding.
     pub(super) fn call_has_no_result(&self, callee: &Callee) -> bool {
         match callee {
-            Callee::Parameter { parameter, .. } => self.locals.get(*parameter).is_some_and(
+            Callee::Parameter { parameter, .. } => self.flow.locals.get(*parameter).is_some_and(
                 |local| matches!(&local.ty, Type::Function(template) if template.result.is_none()),
             ),
             callee => callee.has_result(self.env.program) == Some(false),
@@ -442,7 +445,7 @@ impl<'a> Typer<'a> {
         }
         if direct.kind() == SyntaxKind::NameExpr
             && let Some(index) = self.local_of(&direct)
-            && let Type::Function(template) = self.locals[index].ty.clone()
+            && let Type::Function(template) = self.flow.locals[index].ty.clone()
             && let Some(name) = name_token(&direct)
         {
             return self.call_function_parameter(&name, &list, index, &template);
@@ -1258,7 +1261,7 @@ impl<'a> Typer<'a> {
             return ValueCategory::Value;
         }
         if let Some(local) = self.local_of(&node) {
-            return match &self.locals[local].ty {
+            return match &self.flow.locals[local].ty {
                 Type::Function(template) if !template.value => ValueCategory::Connection,
                 _ => ValueCategory::Value,
             };
@@ -1561,7 +1564,7 @@ impl<'a> Typer<'a> {
             && let [argument] = arguments.as_slice()
             && let ExprKind::EndpointOf(input) = argument.value.kind
         {
-            if Some(input) == self.out {
+            if Some(input) == self.flow.out {
                 self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::ENDPOINT_ARGUMENT,
@@ -1570,7 +1573,7 @@ impl<'a> Typer<'a> {
                     "TIME-9",
                 ));
             } else if self.modes.hook == Some(Hook::Start) {
-                let input_name = self.locals[input].name.clone();
+                let input_name = self.flow.locals[input].name.clone();
                 self.input_lifecycle(Location::new(self.env.file, name.span()), &input_name);
             }
             return (
@@ -2402,20 +2405,21 @@ impl<'a> Typer<'a> {
                     type_pack: None,
                     listed,
                 };
-                let previous = std::mem::take(&mut self.present);
-                self.present
+                let previous = std::mem::take(&mut self.flow.present);
+                self.flow
+                    .present
                     .extend(source.facts.iter().filter_map(|fact| match fact {
                         hir::ArgumentFact::Present(at) => {
-                            self.declared.get(at).copied().map(Fact::Present)
+                            self.flow.declared.get(at).copied().map(Fact::Present)
                         }
                         hir::ArgumentFact::Valid(at) => {
-                            self.declared.get(at).copied().map(Fact::Valid)
+                            self.flow.declared.get(at).copied().map(Fact::Valid)
                         }
                         hir::ArgumentFact::Success(at) => {
-                            self.declared.get(at).copied().map(Fact::Success)
+                            self.flow.declared.get(at).copied().map(Fact::Success)
                         }
                         hir::ArgumentFact::Failure(at) => {
-                            self.declared.get(at).copied().map(Fact::Failure)
+                            self.flow.declared.get(at).copied().map(Fact::Failure)
                         }
                     }));
                 argument.value = self
@@ -2426,7 +2430,7 @@ impl<'a> Typer<'a> {
                         Takes::Parameters,
                     )
                     .value;
-                self.present = previous;
+                self.flow.present = previous;
                 continue;
             }
             if !matches!(ty, Type::Function(_))

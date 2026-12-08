@@ -230,7 +230,7 @@ impl<'a> Typer<'a> {
         ) && let Some(name) = name_token(node)
         {
             if let Some(local) = self.local_of(node)
-                && let Type::Function(actual) = &self.locals[local].ty
+                && let Type::Function(actual) = &self.flow.locals[local].ty
             {
                 let callee = Callee::Parameter {
                     parameter: local,
@@ -1129,7 +1129,7 @@ impl<'a> Typer<'a> {
         let captured = function
             .captures
             .iter()
-            .map(|&local| self.locals[local].category)
+            .map(|&local| self.flow.locals[local].category)
             .fold(ValueCategory::Value, super::lifting::join_categories);
         let mut temporal = captured == ValueCategory::Connection || saw_temporal;
         super::forwarded_packs::walk_nested_calls(&function.body.statements, &mut |value| {
@@ -1352,6 +1352,7 @@ impl<'a> Typer<'a> {
             pack_captures,
             specialization: AnonymousSpecialization {
                 pack_pass_keys: self
+                    .flow
                     .pack_passes
                     .iter()
                     .map(|(_, key)| key.clone())
@@ -1644,7 +1645,7 @@ impl<'a> Typer<'a> {
         at: Location,
         deferred: Option<&SyntaxNode>,
     ) -> bool {
-        if !matches!(self.locals[local].ty, Type::Function(_))
+        if !matches!(self.flow.locals[local].ty, Type::Function(_))
             || deferred.is_some_and(|node| self.is_call_operand(node))
         {
             return false;

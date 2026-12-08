@@ -56,8 +56,8 @@ impl<'a> Typer<'a> {
         // injects, nothing wakes it: the node is dormant, and the
         // selector is warned of (`node.no_activation`, ERR-10) ... A
         // node that is dormant by design acknowledges the warning."
-        if !self.driven && !self.acknowledges(codes::NODE_NO_ACTIVATION) {
-            for selector in std::mem::take(&mut self.undriven) {
+        if !self.flow.driven && !self.acknowledges(codes::NODE_NO_ACTIVATION) {
+            for selector in std::mem::take(&mut self.flow.undriven) {
                 self.results.diagnostics.emit(
                     warning(
                         Category::Phase,
@@ -83,7 +83,7 @@ impl<'a> Typer<'a> {
         }
         self.plain_cycle_reads(&statements);
         Some(Body {
-            locals: self.locals,
+            locals: self.flow.locals,
             statements,
         })
     }
@@ -121,7 +121,7 @@ impl<'a> Typer<'a> {
                 _ => {
                     // Each pass of the source begins here: nothing has
                     // returned.
-                    self.returned = false;
+                    self.flow.returned = false;
                     self.modes.generating = true;
                     self.append_statement(&statement, &mut statements);
                     self.modes.generating = false;
@@ -129,7 +129,7 @@ impl<'a> Typer<'a> {
             }
         }
         Some(Body {
-            locals: self.locals,
+            locals: self.flow.locals,
             statements,
         })
     }
@@ -277,7 +277,8 @@ impl<'a> Typer<'a> {
                     _ => None,
                 };
                 let earlier = other.and_then(|other| {
-                    self.locals
+                    self.flow
+                        .locals
                         .iter()
                         .find(|local| local.kind == LocalKind::Inject && local.name == other)
                         .map(|local| (other, local.at))
@@ -299,7 +300,7 @@ impl<'a> Typer<'a> {
                 }
                 let local = self.declare(name.text(), at, LocalKind::Inject, ty, true);
                 if is_out {
-                    self.out = Some(local);
+                    self.flow.out = Some(local);
                 }
                 Stmt::Inject { local, config, at }
             })
@@ -445,7 +446,7 @@ impl<'a> Typer<'a> {
             _ => Hook::When,
         };
         // Each hook is run from its beginning: nothing has returned.
-        self.returned = false;
+        self.flow.returned = false;
         self.with_position(
             |modes| &mut modes.hook,
             Some(hook),
@@ -462,7 +463,7 @@ impl<'a> Typer<'a> {
             .children()
             .find(|part| part.kind() != SyntaxKind::Block)
             .filter(|_| hook == Hook::When);
-        let frame = self.present.len();
+        let frame = self.flow.present.len();
         // TIME-3: "`valid()` requires all temporal inputs to be valid.
         // Omitting either selector uses the same default as its
         // zero-argument form." So a `when` whose header sets no
@@ -491,20 +492,23 @@ impl<'a> Typer<'a> {
         let record = (hook == Hook::When).then(|| self.header_of(condition.as_ref()));
         // The body is judged by the record of the header as it stands.
         if let Some(record) = &record {
-            self.present.truncate(frame);
+            self.flow.present.truncate(frame);
             self.admit(record);
         }
         if rejected {
             let inputs = self.temporal_inputs();
-            self.present.extend(inputs.iter().copied().map(Fact::Valid));
-            self.present
+            self.flow
+                .present
+                .extend(inputs.iter().copied().map(Fact::Valid));
+            self.flow
+                .present
                 .extend(inputs.into_iter().map(children::all_valid_fact));
         }
         // ERR-12, TIME-4: the body is reached only where the condition
         // holds.
         if let Some(condition) = &condition {
             let (when_true, _) = self.null_tests(condition);
-            self.present.extend(when_true);
+            self.flow.present.extend(when_true);
         }
         let body = match block {
             Some(block) => {
@@ -516,7 +520,7 @@ impl<'a> Typer<'a> {
             }
             None => Vec::new(),
         };
-        self.present.truncate(frame);
+        self.flow.present.truncate(frame);
         // TIME-3: "The empty selection `modified([])` makes every
         // temporal input passive for its handler: it subscribes to none,
         // and selects a wake from the node's scheduler or alarm", where
@@ -537,8 +541,8 @@ impl<'a> Typer<'a> {
             } if inputs.is_empty())
         });
         for selector in empty {
-            if !self.undriven.contains(&selector.at) {
-                self.undriven.push(selector.at);
+            if !self.flow.undriven.contains(&selector.at) {
+                self.flow.undriven.push(selector.at);
             }
         }
         Stmt::Hook {
@@ -587,8 +591,10 @@ impl<'a> Typer<'a> {
             .copied()
             .filter(|local| self.is_temporal_input(*local))
             .collect();
-        self.present.extend(admitted.into_iter().map(Fact::Valid));
-        self.present.extend(
+        self.flow
+            .present
+            .extend(admitted.into_iter().map(Fact::Valid));
+        self.flow.present.extend(
             header
                 .required_entries
                 .iter()
@@ -753,7 +759,7 @@ impl<'a> Typer<'a> {
         self.input_read(
             local,
             at,
-            children::read_whole_all_valid(&self.locals[local].ty),
+            children::read_whole_all_valid(&self.flow.locals[local].ty),
         );
     }
 
@@ -795,7 +801,7 @@ impl<'a> Typer<'a> {
         packed: Option<(Option<hir::PackKey>, String)>,
     ) {
         let is_packed = packed.is_some();
-        let (key, name) = packed.unwrap_or_else(|| (None, self.locals[local].name.clone()));
+        let (key, name) = packed.unwrap_or_else(|| (None, self.flow.locals[local].name.clone()));
         if self.modes.initializer == Some(Initializer::State) {
             self.results.diagnostics.emit(error(
                 Category::Phase,
@@ -845,7 +851,7 @@ impl<'a> Typer<'a> {
         // a collection "admits no child's read", and a whole read is one
         // of every child.
         if is_packed
-            && self.present.iter().any(|fact| {
+            && self.flow.present.iter().any(|fact| {
                 matches!(fact, Fact::DeferredPackGuard { pack, all_valid }
                 if *pack == local && (!needs_all_valid || *all_valid))
             })
@@ -857,11 +863,12 @@ impl<'a> Typer<'a> {
         let valid = pack_path
             .as_ref()
             .map_or(Fact::Valid(local), |path| Fact::ChildValid(path.clone()));
-        let is_valid = self.present.contains(&valid) || self.present.contains(&Fact::Valid(local));
+        let is_valid =
+            self.flow.present.contains(&valid) || self.flow.present.contains(&Fact::Valid(local));
         if needs_all_valid {
             let direct = children::all_valid_fact(local);
             let all_valid = pack_path.map_or_else(|| direct.clone(), Fact::AllValid);
-            if self.present.contains(&all_valid) || self.present.contains(&direct) {
+            if self.flow.present.contains(&all_valid) || self.flow.present.contains(&direct) {
                 return;
             }
             let given = if is_valid {
@@ -886,8 +893,8 @@ impl<'a> Typer<'a> {
                 )),
             );
             // One report for one input on a path.
-            self.present.push(valid);
-            self.present.push(all_valid);
+            self.flow.present.push(valid);
+            self.flow.present.push(all_valid);
             return;
         }
         if is_valid {
@@ -909,7 +916,7 @@ impl<'a> Typer<'a> {
             )),
         );
         // One report for one input on a path.
-        self.present.push(valid);
+        self.flow.present.push(valid);
     }
 
     /// Reports a temporal input used in `start` (TIME-5): "`start`
@@ -1135,7 +1142,7 @@ impl<'a> Typer<'a> {
                 .filter(|&local| self.is_temporal_input(local))
                 .map(|local| Expr {
                     kind: ExprKind::EndpointOf(local),
-                    ty: self.locals[local].ty.omission_removed().clone(),
+                    ty: self.flow.locals[local].ty.omission_removed().clone(),
                     at,
                     category: ValueCategory::Unsettled,
                 }),
@@ -1198,7 +1205,7 @@ impl<'a> Typer<'a> {
     /// parameter, or `out` of a `ref` result. FN-16, proposed:
     /// "otherwise `out` of a `ref` result is as a `ref` parameter is".
     pub(super) fn designates(&self, local: LocalId) -> bool {
-        self.is_reference(local) || (Some(local) == self.out && self.env.signature.reference)
+        self.is_reference(local) || (Some(local) == self.flow.out && self.env.signature.reference)
     }
 
     /// Reports, at `at`, a read in a hook of `local`, an endpoint whose
@@ -1217,7 +1224,7 @@ impl<'a> Typer<'a> {
         read: RefRead,
         at: Location,
     ) {
-        let name = &self.locals[local].name;
+        let name = &self.flow.locals[local].name;
         let what = if self.is_reference(local) {
             format!("the `ref` parameter `{name}`")
         } else {
@@ -1257,7 +1264,7 @@ impl<'a> Typer<'a> {
         at: Location,
         entry: Option<(&Type, &SyntaxNode)>,
     ) {
-        let ty = entry.map_or(&self.locals[local].ty, |(ty, _)| ty);
+        let ty = entry.map_or(&self.flow.locals[local].ty, |(ty, _)| ty);
         let hook = matches!(self.modes.hook, Some(Hook::When | Hook::Stop));
         // A `ref` one is reported as a `ref` parameter (`ref_read`).
         if !matches!(ty.omission_removed(), Type::Signal)
@@ -1269,7 +1276,7 @@ impl<'a> Typer<'a> {
         }
         let name = match entry {
             Some((_, written)) => written.text().to_string(),
-            None => self.locals[local].name.clone(),
+            None => self.flow.locals[local].name.clone(),
         };
         let diagnostic = error(
             Category::Type,

@@ -55,11 +55,11 @@ impl<'a> Typer<'a> {
                         continue;
                     }
                     // Keep only the diagnostics from each read.
-                    let mark = self.mark();
+                    let mut mark = self.mark();
                     let value = self.expression(&identity, Some(expected));
                     self.fit(value, expected, "the identity's domain");
                     self.results.discard_selections(&mark.results);
-                    self.restore_read(&mark, false);
+                    self.restore_read(&mut mark, false);
                 }
             }
         }
@@ -97,9 +97,9 @@ impl<'a> Typer<'a> {
     /// is read apart from the body. A generic parameter's default is
     /// checked again when an omitted argument gives it a concrete type.
     pub(super) fn defaults(mut self) -> Vec<Option<DefaultExpr>> {
-        self.locals.clear();
-        self.declared.clear();
-        self.assigned.clear();
+        self.flow.locals.clear();
+        self.flow.declared.clear();
+        self.flow.assigned.clear();
         let signature = self.env.signature;
         let syntax = self.env.declaration.syntax.clone();
         signature
@@ -284,12 +284,12 @@ impl<'a> Typer<'a> {
 
     /// Keep local IDs relative to this default alone (UNIT-7).
     fn take_default(&mut self, value: Expr) -> DefaultExpr {
-        self.declared.clear();
-        self.assigned.clear();
-        self.returned = false;
+        self.flow.declared.clear();
+        self.flow.assigned.clear();
+        self.flow.returned = false;
         DefaultExpr {
             value,
-            locals: std::mem::take(&mut self.locals),
+            locals: std::mem::take(&mut self.flow.locals),
         }
     }
 
@@ -314,12 +314,13 @@ impl<'a> Typer<'a> {
                     _ => None,
                 })
         };
-        let instance = if self.field_passes.is_empty() {
+        let instance = if self.flow.field_passes.is_empty() {
             &[][..]
         } else {
             self.env.instance()
         };
         let arguments: Vec<_> = self
+            .flow
             .field_passes
             .iter()
             .chain(instance)

@@ -71,10 +71,10 @@ pub(super) fn result_is_live(
     calls: &[(Location, Rc<ImmediateCall>)],
 ) -> bool {
     let mut range_aliases = HashMap::new();
-    remember_range_aliases(body, &typer.locals, &mut range_aliases);
+    remember_range_aliases(body, &typer.flow.locals, &mut range_aliases);
     let mut flow = Flow {
         typer,
-        locals: &typer.locals,
+        locals: &typer.flow.locals,
         calls,
         call_categories: HashMap::new(),
         replaying: false,

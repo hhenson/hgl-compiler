@@ -278,14 +278,17 @@ impl<'a> Typer<'a> {
         (given, at): (ValueCategory, Location),
         inside: bool,
     ) {
-        if self.locals[local].category == ValueCategory::Unsettled && !inside {
-            self.locals[local].category = given;
+        if self.flow.locals[local].category == ValueCategory::Unsettled && !inside {
+            self.flow.locals[local].category = given;
         }
         // Declared before the nearest `if` selected at runtime.
-        let chosen_at_runtime = self.temporal.is_some_and(|outside| local < outside);
-        if let Some(report) =
-            assignment_category(&self.locals[local], (given, at), inside, chosen_at_runtime)
-        {
+        let chosen_at_runtime = self.flow.temporal.is_some_and(|outside| local < outside);
+        if let Some(report) = assignment_category(
+            &self.flow.locals[local],
+            (given, at),
+            inside,
+            chosen_at_runtime,
+        ) {
             self.results.diagnostics.emit(report);
         }
     }
@@ -299,7 +302,7 @@ impl<'a> Typer<'a> {
             .filter(|_| !self.modes.type_query)
             .and_then(|body| body.immediate_values.as_deref())
             .map(|locals| ImmediateValues::new(self.env.program, self.env.instance(), locals));
-        self.category_with_reached_locals(&self.locals, value, known, None)
+        self.category_with_reached_locals(&self.flow.locals, value, known, None)
     }
 
     /// Classify an immediately invoked result with the reached writes in
@@ -329,7 +332,7 @@ impl<'a> Typer<'a> {
     pub(super) fn constants_of(&mut self, kind: &ExprKind) {
         check_const_arguments(
             self.env.program,
-            &self.locals,
+            &self.flow.locals,
             kind,
             self.results.diagnostics,
         );
@@ -943,9 +946,9 @@ pub(super) fn record_with(
                     if let Some(typer) = typer.as_deref_mut() {
                         // The normal call checks read the concrete local
                         // scope, including iteration bindings settled here.
-                        std::mem::swap(&mut typer.locals, locals);
+                        std::mem::swap(&mut typer.flow.locals, locals);
                         let selected = typer.settle_symbol(&value.kind);
-                        std::mem::swap(&mut typer.locals, locals);
+                        std::mem::swap(&mut typer.flow.locals, locals);
                         if let Some((kind, ty)) = selected {
                             value.kind = kind;
                             value.ty = ty;
@@ -972,9 +975,9 @@ pub(super) fn record_with(
                     if let Some(typer) = typer.as_deref_mut() {
                         // Inference and admission use the concrete locals
                         // of the graph, as ordinary call checking does.
-                        std::mem::swap(&mut typer.locals, locals);
+                        std::mem::swap(&mut typer.flow.locals, locals);
                         settling |= typer.settle_function_call(value);
-                        std::mem::swap(&mut typer.locals, locals);
+                        std::mem::swap(&mut typer.flow.locals, locals);
                     }
                     return;
                 }
@@ -989,9 +992,9 @@ pub(super) fn record_with(
                         ) =>
                 {
                     if let Some(typer) = typer.as_deref_mut() {
-                        std::mem::swap(&mut typer.locals, locals);
+                        std::mem::swap(&mut typer.flow.locals, locals);
                         let selected = typer.settle_operator(value);
-                        std::mem::swap(&mut typer.locals, locals);
+                        std::mem::swap(&mut typer.flow.locals, locals);
                         if let Some((kind, ty)) = selected {
                             value.kind = kind;
                             value.ty = ty;
@@ -1036,9 +1039,9 @@ pub(super) fn record_with(
                     } = &value.kind
                         && let Some(typer) = typer.as_deref_mut()
                     {
-                        std::mem::swap(&mut typer.locals, locals);
+                        std::mem::swap(&mut typer.flow.locals, locals);
                         let member = typer.settle_member(base, name, *at, *variant_proven);
-                        std::mem::swap(&mut typer.locals, locals);
+                        std::mem::swap(&mut typer.flow.locals, locals);
                         if let Some((kind, ty)) = member {
                             value.kind = kind;
                             value.ty = ty;

@@ -53,6 +53,7 @@ use dependent_packs::MemberFault;
 use endpoints::endpoint_argument;
 use env::{BodyKind, Env, InstanceInputs};
 use modes::Modes;
+use read_flow::Flow;
 use read_results::{Results, ResultsMark};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
@@ -135,6 +136,7 @@ mod operators;
 // `requires`, and what a generic body may call by it (GEN-3, GEN-7, GEN-16).
 mod provisional_types;
 mod quantifiers;
+mod read_flow;
 mod read_results;
 mod requirements;
 pub(crate) use requirements::{bounded_instance_key, check_requirement_operands};
@@ -254,7 +256,7 @@ pub(crate) fn check(
                     found,
                     diagnostics,
                 );
-                header.bound = header.bindings();
+                header.flow.bound = header.bindings();
                 header.check_declaration_size_expressions();
             }
             let mut check_return = None;
@@ -928,11 +930,11 @@ struct Typer<'a> {
     anonymous_flow: Option<AnonymousFlow>,
     /// The kind of body and the context of the current read.
     modes: Modes,
+    /// The locals, facts and control state of the current read.
+    flow: Flow,
     /// Known immutable graph bindings needed by direct anonymous calls.
     /// Initialized only for a graph that writes such a call.
     graph_immediate_values: OnceCell<Option<ImmediateBindings>>,
-    /// The parameters and locals found so far.
-    locals: Vec<Local>,
     /// Operand categories learned while probing one pair's arguments.
     pair_phases: Option<calls::PairPhases>,
     /// An open callback can change a committed named-pair selection (FN-4).
@@ -945,11 +947,6 @@ struct Typer<'a> {
     /// Set during a tentative role probe when a short-circuited inner pair
     /// selected its temporal definition; rolled back with [`Mark`].
     probe_saw_temporal: bool,
-    /// The local each declaration is, by where its name is declared.
-    declared: HashMap<Location, LocalId>,
-    /// For each local, whether every path to here has given it a value
-    /// (EXPR-3).
-    assigned: Vec<bool>,
     /// How many more expressions of the construct being read may be
     /// read a second time: see [`REREADS`].
     rereads: u32,
@@ -962,63 +959,6 @@ struct Typer<'a> {
     construct: Location,
     /// True once the construct's allowance has been spent and reported.
     spent: bool,
-    /// True when every path to here has returned from the function
-    /// (CTRL-5).
-    returned: bool,
-    /// True once a statement this pass does not read has been met: it
-    /// may return, so the function is not said to end with no value.
-    unsure: bool,
-    /// Inside a branch of an `if` whose condition is a connection, how
-    /// many locals there were where the nearest such `if` began: a
-    /// `var` before that is declared outside it (CTRL-14).
-    temporal: Option<usize>,
-    /// True once a `return` with a value stands in a branch selected at
-    /// runtime: the graph's result is then the continuation's where the
-    /// branch is not selected, so every path returns (CTRL-14).
-    must_return: bool,
-    /// For a switch or a conditional whose tail would return on every
-    /// path, the switches whose enum coverage must still be proved
-    /// (CTRL-6, CTRL-14).
-    returning_tails: HashMap<Location, Vec<Location>>,
-    /// Inside a composition loop that makes one child for each member,
-    /// how many locals there were where the outermost such loop began:
-    /// a `var` before that is declared outside it (CTRL-15).
-    dynamic: Option<usize>,
-    /// Names of active graph range passes with constant bounds (CTRL-16).
-    unrolled_range_bindings: Vec<LocalId>,
-    /// The local that is a node's injected `out`, its result (TIME-7).
-    out: Option<LocalId>,
-    /// What tests have proved where the pass is reading: a binding is
-    /// not null (ERR-12), or a temporal input is valid (TIME-4). A
-    /// binding that is refined is immutable, and an input's validity
-    /// does not change within an evaluation, so what is proved holds to
-    /// the end of the block it is proved in: the list grows as tests
-    /// are met, and is cut back to where it stood when a branch or a
-    /// block ends.
-    present: Vec<Fact>,
-    /// Inferred bindings whose type depends on per-instance operator selection.
-    provisional_locals: HashMap<LocalId, Type>,
-    /// The locals a capability has been bound to, each with the
-    /// capability it is: `let bound = clock` (TIME-8: "Binding one to a
-    /// `let` ... [is a use]"). The local is then the capability under
-    /// another name, and is held to the same rule, whether or not core
-    /// has given the capability a type.
-    aliases: HashMap<LocalId, LocalId>,
-    /// Where each inferred `let` holding a child endpoint comes from
-    /// (ERR-14). Known paths still require the same guards at a read.
-    bound_children: HashMap<LocalId, children::ChildOrigin>,
-    /// The locals a capture is bound to, each with what its `.value`
-    /// is (ERR-7: "What it gives is bound with `let` and read through
-    /// two connections").
-    captures: HashMap<LocalId, CapturedOutput>,
-    /// True once `start` has used the node's scheduler or alarm, which
-    /// may then wake it (TIME-3).
-    driven: bool,
-    /// Where the node writes `modified([])`, which subscribes to no
-    /// input: the node's scheduler or alarm is what wakes the handler
-    /// (TIME-3). The hooks may be written in any order, so each is
-    /// judged when the whole node has been read.
-    undriven: Vec<Location>,
     /// The requirements being tested, outermost first: each operator
     /// with the types it is supplied and the output asked of it. A test
     /// that comes back to one of them does not hold: see [`REQUIRING`].
@@ -1105,22 +1045,6 @@ struct Typer<'a> {
     /// Log of `type(...)` cache insertions in `constants`, with their previous
     /// value, so speculative rollbacks (`take_back`) restore the cache cleanly.
     type_query_locations: Vec<(Location, Option<crate::constant::QueryType>)>,
-    /// Active computed-pack passes, from the outermost to the current one.
-    pack_passes: Vec<(String, hir::PackKey)>,
-    /// CTRL-16 field names in the currently expanded struct loop passes.
-    field_passes: Vec<(Location, Argument)>,
-    /// The loops being read over a value of a generic struct parameter
-    /// (CTRL-12, GEN-10): where each binds its field value, with the
-    /// type it loops over.
-    field_items: Vec<(Location, String, Type)>,
-    /// Packs bound by `let`. Only their individual entries reach lowering.
-    bound_packs: HashMap<LocalId, forwarded_packs::BoundPack>,
-    /// The generic value parameters of the declaration being read that
-    /// its `requires` binds, each where it is declared with the constant
-    /// it is bound to (GEN-3: "A positive conjunctive equality may bind
-    /// one unresolved generic from known data"): `M` of `requires M ==
-    /// .slow` is `.slow` where the body gives it to an option.
-    bound: Vec<(Location, crate::types::Argument)>,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -1220,7 +1144,7 @@ impl<'a> Typer<'a> {
             };
             self.declare(&parameter.name, parameter.at, kind, ty, true);
         }
-        self.bound = self.bindings();
+        self.flow.bound = self.bindings();
         self.applications();
     }
 
@@ -1254,34 +1178,17 @@ impl<'a> Typer<'a> {
             results: Results::new(selecting, diagnostics),
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
-            locals: Vec::new(),
             pair_phases: None,
             unsettled_callback_pair: false,
             callback_captures: Vec::new(),
             probing_pair_role: 0,
             probe_saw_temporal: false,
-            declared: HashMap::new(),
-            assigned: Vec::new(),
             rereads: allowance(&declaration.syntax),
             expressing: 0,
             construct: declaration.at,
             spent: false,
-            returned: false,
-            unsure: false,
             modes: Modes::default(),
-            temporal: None,
-            must_return: false,
-            returning_tails: HashMap::new(),
-            dynamic: None,
-            unrolled_range_bindings: Vec::new(),
-            out: None,
-            present: Vec::new(),
-            provisional_locals: HashMap::new(),
-            aliases: HashMap::new(),
-            bound_children: HashMap::new(),
-            captures: HashMap::new(),
-            driven: false,
-            undriven: Vec::new(),
+            flow: Flow::default(),
             under_test: Vec::new(),
             admission_answered: None,
             past_requiring: 0,
@@ -1299,11 +1206,6 @@ impl<'a> Typer<'a> {
             candidates: HashMap::new(),
             constants: Default::default(),
             type_query_locations: Vec::new(),
-            pack_passes: Vec::new(),
-            field_passes: Vec::new(),
-            field_items: Vec::new(),
-            bound_packs: HashMap::new(),
-            bound: Vec::new(),
         }
     }
 
@@ -1434,35 +1336,36 @@ impl<'a> Typer<'a> {
         ty: Type,
         assigned: bool,
     ) -> LocalId {
-        let local = self.locals.len();
-        self.locals.push(Local {
+        let local = self.flow.locals.len();
+        self.flow.locals.push(Local {
             name: name.to_string(),
             at,
             kind,
             ty,
             category: ValueCategory::Value,
         });
-        self.assigned.push(assigned);
-        self.declared.insert(at, local);
+        self.flow.assigned.push(assigned);
+        self.flow.declared.insert(at, local);
         local
     }
 
     /// Installs the lexical scope used for operator selection in an instance.
     /// Contextual operands can read these bindings by name (EXPR-5, GEN-7).
     fn use_instance_locals(&mut self, locals: Vec<Local>) {
-        self.locals = locals;
+        self.flow.locals = locals;
         self.index_instance_locals();
     }
 
     /// Rebuilds lookup tables for the concrete locals of the current graph.
     fn index_instance_locals(&mut self) {
-        self.declared = self
+        self.flow.declared = self
+            .flow
             .locals
             .iter()
             .enumerate()
             .map(|(id, local)| (local.at, id))
             .collect();
-        self.assigned = vec![true; self.locals.len()];
+        self.flow.assigned = vec![true; self.flow.locals.len()];
     }
 
     /// What a reading may change, as it stands now: see
@@ -1470,18 +1373,7 @@ impl<'a> Typer<'a> {
     fn mark(&self) -> Mark {
         Mark {
             results: self.results.mark(),
-            locals: self.locals.len(),
-            local_values: self.locals.clone(),
-            declared: self.declared.clone(),
-            aliases: self.aliases.clone(),
-            assigned: self.assigned.clone(),
-            returned: self.returned,
-            unsure: self.unsure,
-            must_return: self.must_return,
-            returning_tails: self.returning_tails.clone(),
-            driven: self.driven,
-            undriven: self.undriven.clone(),
-            present: self.present.len(),
+            flow: self.flow.clone(),
             type_queries: self.type_query_locations.len(),
             immediate_calls: self
                 .anonymous_flow
@@ -1508,11 +1400,11 @@ impl<'a> Typer<'a> {
     /// declare a local, assign one, or return. An expression read twice,
     /// first to learn something and then where it stands, must leave
     /// one reading's worth of each.
-    fn take_back(&mut self, mark: Mark, keep_flow: bool) -> bool {
+    fn take_back(&mut self, mut mark: Mark, keep_flow: bool) -> bool {
         self.unsettled_callback_pair = mark.unsettled_callback_pair;
         let clean = self.results.take_back(&mark.results);
         self.restore_type_queries(mark.type_queries);
-        self.restore_read(&mark, keep_flow);
+        self.restore_read(&mut mark, keep_flow);
         #[cfg(debug_assertions)]
         mark.rollback.check(self, keep_flow);
         clean
@@ -1533,55 +1425,34 @@ impl<'a> Typer<'a> {
     }
 
     /// Restores the surrounding scope after an anonymous function's
-    /// body or a tentative read, keeping the current diagnostics.
-    fn restore_read(&mut self, mark: &Mark, keep_flow: bool) {
+    /// body or a tentative read and consumes the saved flow. The current
+    /// diagnostics stand.
+    fn restore_read(&mut self, mark: &mut Mark, keep_flow: bool) {
         if let Some(scope) = self.anonymous_flow.as_mut() {
             scope.immediate_calls.truncate(mark.immediate_calls);
         }
-        // Declarations made by the reading go with it. Unless flow is kept,
-        // saved values and aliases also restore locals declared before it.
-        if self.locals.len() > mark.locals {
-            self.locals.truncate(mark.locals);
-            // What was noted of a local that is taken back goes with it:
-            // its number is given to the next local declared.
-            self.aliases.retain(|local, _| *local < mark.locals);
-            self.provisional_locals
-                .retain(|local, _| *local < mark.locals);
-            self.bound_children.retain(|local, _| *local < mark.locals);
-            self.bound_packs.retain(|local, _| *local < mark.locals);
-            self.captures.retain(|local, _| *local < mark.locals);
+        let local_count = mark.flow.locals.len();
+        if self.flow.locals.len() > local_count {
+            // A later declaration can reuse the number of a discarded local.
             if let Some(known) = self
                 .anonymous_flow
                 .as_mut()
                 .and_then(|scope| scope.immediate_values.as_mut())
             {
-                known.retain(|(local, _)| *local < mark.locals);
+                known.retain(|(local, _)| *local < local_count);
             }
             if let Some(known) = self
                 .graph_immediate_values
                 .get_mut()
                 .and_then(Option::as_mut)
             {
-                known.retain(|(local, _)| *local < mark.locals);
+                known.retain(|(local, _)| *local < local_count);
             }
         }
-        self.declared.clone_from(&mark.declared);
-        self.present.truncate(mark.present);
-        if keep_flow {
-            self.aliases.retain(|local, _| *local < mark.locals);
-            self.assigned.truncate(mark.locals);
-        } else {
-            self.locals.clone_from(&mark.local_values);
-            self.aliases.clone_from(&mark.aliases);
-            self.assigned = mark.assigned.clone();
-            self.returned = mark.returned;
-            self.unsure = mark.unsure;
-            self.must_return = mark.must_return;
-            self.returning_tails = mark.returning_tails.clone();
+        self.flow.restore(std::mem::take(&mut mark.flow), keep_flow);
+        if !keep_flow {
             self.probe_saw_temporal = mark.probe_saw_temporal;
         }
-        self.driven = mark.driven;
-        self.undriven = mark.undriven.clone();
         self.spec_root = mark.spec_root.clone();
         self.flip_records = mark.flip_records.clone();
         self.left_out = mark.left_out.clone();
@@ -1687,30 +1558,8 @@ const BOOL: Type = Type::Scalar(Scalar::Bool);
 struct Mark {
     /// The reading's result and diagnostic checkpoint.
     results: ResultsMark,
-    /// How many locals there are.
-    locals: usize,
-    /// The locals' types and categories as well as their number.
-    local_values: Vec<Local>,
-    /// The complete local lookup, including entries written before this reading.
-    declared: HashMap<Location, LocalId>,
-    /// Capability aliases, including assignments to locals declared before this reading (TIME-8).
-    aliases: HashMap<LocalId, LocalId>,
-    /// What is assigned.
-    assigned: Vec<bool>,
-    /// Whether every path has returned.
-    returned: bool,
-    /// Whether a statement not read has been met.
-    unsure: bool,
-    /// Whether a runtime-selected branch has returned (CTRL-14).
-    must_return: bool,
-    /// The conditional tails whose enum coverage remains to be proved.
-    returning_tails: HashMap<Location, Vec<Location>>,
-    /// Whether the node's scheduler or alarm has been used (TIME-3).
-    driven: bool,
-    /// The selectors whose activation still needs an explanation (TIME-3).
-    undriven: Vec<Location>,
-    /// How many bindings are proved not null.
-    present: usize,
+    /// The flow state when the reading started.
+    flow: Flow,
     /// How many `type(...)` cache insertions have been logged.
     type_queries: usize,
     /// Number of direct-call bodies kept by the enclosing immediate read.
@@ -1743,29 +1592,7 @@ struct RollbackState {
     anonymous_immediate_values: Option<ImmediateBindings>,
     anonymous_immediate_calls: Option<Vec<(Location, usize)>>,
     modes: Modes,
-    locals: Vec<Local>,
-    declared: HashMap<Location, LocalId>,
-    assigned: Vec<bool>,
-    returned: bool,
-    unsure: bool,
-    temporal: Option<usize>,
-    must_return: bool,
-    returning_tails: HashMap<Location, Vec<Location>>,
-    dynamic: Option<usize>,
-    unrolled_range_bindings: Vec<LocalId>,
-    out: Option<LocalId>,
-    present: Vec<Fact>,
-    provisional_locals: HashMap<LocalId, Type>,
-    aliases: HashMap<LocalId, LocalId>,
-    bound_children: HashMap<LocalId, children::ChildOrigin>,
-    captures: HashMap<LocalId, CapturedOutput>,
-    driven: bool,
-    undriven: Vec<Location>,
-    pack_passes: Vec<(String, hir::PackKey)>,
-    field_passes: Vec<(Location, Argument)>,
-    field_items: Vec<(Location, String, Type)>,
-    bound_packs: HashMap<LocalId, forwarded_packs::BoundPack>,
-    bound: Vec<(Location, Argument)>,
+    flow: Flow,
     under_test: Vec<requirements::Tested>,
     admission_answered: Option<Vec<(requirements::Tested, requirements::Answered)>>,
     past_requiring: u32,
@@ -1804,29 +1631,7 @@ impl RollbackState {
                     .collect()
             }),
             modes: typer.modes.clone(),
-            locals: typer.locals.clone(),
-            declared: typer.declared.clone(),
-            assigned: typer.assigned.clone(),
-            returned: typer.returned,
-            unsure: typer.unsure,
-            temporal: typer.temporal,
-            must_return: typer.must_return,
-            returning_tails: typer.returning_tails.clone(),
-            dynamic: typer.dynamic,
-            unrolled_range_bindings: typer.unrolled_range_bindings.clone(),
-            out: typer.out,
-            present: typer.present.clone(),
-            provisional_locals: typer.provisional_locals.clone(),
-            aliases: typer.aliases.clone(),
-            bound_children: typer.bound_children.clone(),
-            captures: typer.captures.clone(),
-            driven: typer.driven,
-            undriven: typer.undriven.clone(),
-            pack_passes: typer.pack_passes.clone(),
-            field_passes: typer.field_passes.clone(),
-            field_items: typer.field_items.clone(),
-            bound_packs: typer.bound_packs.clone(),
-            bound: typer.bound.clone(),
+            flow: typer.flow.clone(),
             under_test: typer.under_test.clone(),
             admission_answered: typer.admission_answered.clone(),
             past_requiring: typer.past_requiring,
@@ -1849,8 +1654,8 @@ impl RollbackState {
         }
     }
 
-    fn check(&self, typer: &Typer<'_>, keep_flow: bool) {
-        let current = Self::of(typer);
+    fn check(mut self, typer: &Typer<'_>, keep_flow: bool) {
+        let mut current = Self::of(typer);
         let mut changed = Vec::new();
         // HGL type equality is not reflexive for unevaluated constants. Where
         // equality fails, compare representations to separate that from a leak.
@@ -1870,22 +1675,6 @@ impl RollbackState {
             anonymous_immediate_values,
             anonymous_immediate_calls,
             modes,
-            declared,
-            temporal,
-            dynamic,
-            unrolled_range_bindings,
-            out,
-            present,
-            provisional_locals,
-            bound_children,
-            captures,
-            driven,
-            undriven,
-            pack_passes,
-            field_passes,
-            field_items,
-            bound_packs,
-            bound,
             under_test,
             admission_answered,
             past_requiring,
@@ -1905,40 +1694,9 @@ impl RollbackState {
             probing_pair_role,
         );
         if !keep_flow {
-            unchanged!(
-                locals,
-                aliases,
-                assigned,
-                returned,
-                unsure,
-                must_return,
-                returning_tails,
-                probe_saw_temporal,
-            );
-        } else {
-            let local_identity_changed = self.locals.len() != current.locals.len()
-                || self
-                    .locals
-                    .iter()
-                    .zip(&current.locals)
-                    .any(|(before, after)| {
-                        before.name != after.name
-                            || before.at != after.at
-                            || before.kind != after.kind
-                            || (before.ty != after.ty
-                                && format!("{:?}", before.ty) != format!("{:?}", after.ty))
-                    });
-            if local_identity_changed {
-                changed.push("locals");
-            }
-            if current
-                .aliases
-                .keys()
-                .any(|local| *local >= self.locals.len())
-            {
-                changed.push("aliases");
-            }
+            unchanged!(probe_saw_temporal);
         }
+        self.flow.check(&mut current.flow, keep_flow, &mut changed);
         self.results.check(&current.results, &mut changed);
         assert!(
             changed.is_empty(),
