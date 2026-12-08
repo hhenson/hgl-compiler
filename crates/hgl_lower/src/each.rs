@@ -63,19 +63,6 @@ pub(crate) fn lower(
                 reason: &reasons::LOOP_SIZE,
             });
         };
-        match &sequence.kind {
-            ExprKind::Local(_) => {}
-            ExprKind::Sequence(entries)
-                if entries.iter().all(|entry| {
-                    matches!(entry.kind, ExprKind::Local(_) | ExprKind::PackEntry { .. })
-                }) => {}
-            _ => {
-                return Err(Unwritten {
-                    at,
-                    reason: &reasons::LOOP_NONLOCAL,
-                });
-            }
-        }
         Over::Positions {
             list: sequence.clone(),
             count: u64::try_from(count).unwrap_or(0),

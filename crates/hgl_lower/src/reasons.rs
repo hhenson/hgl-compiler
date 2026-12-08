@@ -78,16 +78,8 @@ pub const LOOP_SIZE: Reason = Reason {
     issue: Some(1041),
 };
 
-/// CTRL-15: wiring a nonlocal fixed-list result before the passes (#1042).
-pub const LOOP_NONLOCAL: Reason = Reason {
-    name: "LOOP_NONLOCAL",
-    text: "a `for` over a connection of a fixed list that is no local",
-    rule: Some("CTRL-15"),
-    issue: Some(1042),
-};
-
 /// Refusals for graph composition loops in lowering.
-pub const EACH: &[&Reason] = &[&LOOP_SIZE, &LOOP_NONLOCAL];
+pub const EACH: &[&Reason] = &[&LOOP_SIZE];
 
 /// Refusals for selection in lowering.
 pub const SELECTION: &[&Reason] = &[

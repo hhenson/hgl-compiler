@@ -102,7 +102,7 @@ transpiler: partial
 
 - Graph returns choose a connection, hook returns publish and exit the evaluation, and
   ordinary functions return values.
-- Left: C++ declines an early return inside an ordinary call argument (#985) and some temporal branch continuations and nonlocal loops (#986). The analyser also rejects a valued source return under the proposed SOURCE-4.
+- Left: C++ declines an early return inside an ordinary call argument (#985) and some temporal branch continuations (#986). The analyser also rejects a valued source return under the proposed SOURCE-4.
 
 ## FN-8
 

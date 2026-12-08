@@ -110,3 +110,17 @@ test the_instruments_change_only_when_one_arrives {
         Fill(instrument: "MSFT", quantity: -50),
     ]) == [["AAPL"], ["AAPL", "MSFT"], _]
 }
+
+/** Bought and sold quantities as signed changes to one position. */
+fn signed_changes(bought: i64, sold: i64) -> list<i64, 2> => [bought, -sold]
+
+/** Reconcile an opening position with both sides of the day's trading. */
+export fn closing_position(opening: i64, bought: i64, sold: i64) -> i64 {
+    var position = opening
+    for change in signed_changes(bought, sold) { position = position + change }
+    return position
+}
+
+test buys_and_sales_reconcile_to_the_close {
+    assert eval closing_position([100], [8], [3]) == [105]
+}
