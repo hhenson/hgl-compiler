@@ -246,7 +246,7 @@ impl Emitter<'_> {
         let place = self.place_of(index);
         let comment = format!("// const {}: {ty} (UNIT-13), {place}\n", declaration.name);
         // The HGL file and line of the value, which a failure of it names.
-        let init = format!("{INDENT}static const {written} value = {value};\n");
+        let init = format!("{INDENT}static const {written} value_ = {value};\n");
         let init = match self.line_directive(at) {
             Some(directive) => super::stamped(&directive, &init),
             None => init,
@@ -257,7 +257,7 @@ impl Emitter<'_> {
         );
         self.piece.text = within(
             namespace.as_deref(),
-            &format!("{comment}const {written}& {name}()\n{{\n{init}{INDENT}return value;\n}}\n"),
+            &format!("{comment}const {written}& {name}()\n{{\n{init}{INDENT}return value_;\n}}\n"),
         );
     }
 }

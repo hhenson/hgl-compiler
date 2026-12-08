@@ -3,92 +3,84 @@
 
 #include <hglrt/hglrt.h>
 
-// Names this file writes, which no macro of a header above takes.
-#undef Basket
-#undef counts
-#undef demo
-#undef name
-#undef nested
-#undef value
-
-namespace hgl::demo::nested::m_
+namespace hgl::demo_hgl::nested_hgl::m_
 {
 
-struct Basket;
+struct Basket_hgl;
 namespace d_
 {
-struct Basket;
+struct Basket_hgl;
 }  // namespace d_
-}  // namespace hgl::demo::nested::m_
+}  // namespace hgl::demo_hgl::nested_hgl::m_
 
 template <>
-struct hglrt::delta_of<::hgl::demo::nested::m_::Basket>
+struct hglrt::delta_of<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl>
 {
-    using type = ::hgl::demo::nested::m_::d_::Basket;
+    using type = ::hgl::demo_hgl::nested_hgl::m_::d_::Basket_hgl;
 };
 
-namespace hgl::demo::nested::m_
+namespace hgl::demo_hgl::nested_hgl::m_
 {
 
 // struct Basket (TYPE-3), module demo.nested, line 128
-struct Basket
+struct Basket_hgl
 {
-    ::hgraph::Str name;
-    ::hglrt::list<::hgraph::Int> counts;
+    ::hgraph::Str name_hgl;
+    ::hglrt::list<::hgraph::Int> counts_hgl;
 
-    friend bool operator==(const struct Basket&, const struct Basket&) = default;
+    friend bool operator==(const struct Basket_hgl&, const struct Basket_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Basket> (TYPE-16)
-struct Basket
+struct Basket_hgl
 {
-    ::std::optional<::hgraph::Str> name;
-    ::std::optional<::hglrt::list_delta<::hglrt::list<::hgraph::Int>>> counts;
+    ::std::optional<::hgraph::Str> name_hgl;
+    ::std::optional<::hglrt::list_delta<::hglrt::list<::hgraph::Int>>> counts_hgl;
 
-    friend bool operator==(const struct Basket&, const struct Basket&) = default;
+    friend bool operator==(const struct Basket_hgl&, const struct Basket_hgl&) = default;
 };
 }  // namespace d_
 
-}  // namespace hgl::demo::nested::m_
+}  // namespace hgl::demo_hgl::nested_hgl::m_
 
 template <>
-struct hglrt::fields<::hgl::demo::nested::m_::Basket>
+struct hglrt::fields<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::nested::m_::Basket::name, &::hgl::demo::nested::m_::Basket::counts};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::nested_hgl::m_::Basket_hgl::name_hgl, &::hgl::demo_hgl::nested_hgl::m_::Basket_hgl::counts_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::nested::m_::d_::Basket>
+struct hglrt::fields<::hgl::demo_hgl::nested_hgl::m_::d_::Basket_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::nested::m_::d_::Basket::name, &::hgl::demo::nested::m_::d_::Basket::counts};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::nested_hgl::m_::d_::Basket_hgl::name_hgl, &::hgl::demo_hgl::nested_hgl::m_::d_::Basket_hgl::counts_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::nested::m_::Basket>
+struct std::hash<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::nested::m_::Basket& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::nested_hgl::m_::Basket_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::nested::m_::d_::Basket>
+struct std::hash<::hgl::demo_hgl::nested_hgl::m_::d_::Basket_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::nested::m_::d_::Basket& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::nested_hgl::m_::d_::Basket_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `Basket` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
-struct hgraph::native_bundle<::hgl::demo::nested::m_::Basket>
+struct hgraph::native_bundle<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl>
 {
     using schema = ::hgraph::NominalBundle<"demo.nested", "Basket", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"name", ::hgraph::Str>, ::hgraph::Field<"counts", ::hglrt::list_value<::hgraph::Int>>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::nested::m_::Basket>::members;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl>::members;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::nested::m_::Basket>
+struct hglrt::type_named<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl>
 {
     static constexpr ::std::string_view name = "demo.nested::Basket";
     static constexpr ::std::array<::std::string_view, 2> fields{"name", "counts"};
     static constexpr bool delta = false;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::nested::m_::d_::Basket>
+struct hglrt::type_named<::hgl::demo_hgl::nested_hgl::m_::d_::Basket_hgl>
 {
     static constexpr ::std::string_view name = "delta<demo.nested::Basket>";
     static constexpr ::std::array<::std::string_view, 2> fields{"name", "counts"};

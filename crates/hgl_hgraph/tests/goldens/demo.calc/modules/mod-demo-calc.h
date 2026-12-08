@@ -3,22 +3,13 @@
 
 #include <hglrt/hglrt.h>
 
-// Names this file writes, which no macro of a header above takes.
-#undef a
-#undef b
-#undef calc
-#undef demo
-#undef total
-#undef twice
-#undef value
-
-namespace hgl::demo::calc::m_
+namespace hgl::demo_hgl::calc_hgl::m_
 {
 
 // total(a: i64, b: i64) -> i64 (`const fn`), module demo.calc, line 4
-::hgraph::Int total(::hgraph::Int a, ::hgraph::Int b);
+::hgraph::Int total_hgl(::hgraph::Int a_hgl, ::hgraph::Int b_hgl);
 
 // twice(value: i64) -> i64 (`const fn`), module demo.calc, line 6
-::hgraph::Int twice(::hgraph::Int value);
+::hgraph::Int twice_hgl(::hgraph::Int value_hgl);
 
-}  // namespace hgl::demo::calc::m_
+}  // namespace hgl::demo_hgl::calc_hgl::m_

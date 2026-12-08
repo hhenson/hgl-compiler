@@ -517,7 +517,7 @@ impl Emitter<'_> {
                                     return self.missing(at, &format!("the type `{list_type}`"));
                                 };
                                 value = format!(
-                                    "[](const auto& entries) {{ return {list_cpp}(entries.begin(), entries.end()); }}({value})"
+                                    "[](const auto& entries_) {{ return {list_cpp}(entries_.begin(), entries_.end()); }}({value})"
                                 );
                                 read = list_type;
                             }

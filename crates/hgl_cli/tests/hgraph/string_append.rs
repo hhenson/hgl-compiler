@@ -29,15 +29,18 @@ fn emits_a_string_append_without_concatenating_the_prefix() {
     let written = fs::read_to_string(out.join("modules/mod-demo-string_append.cpp")).unwrap();
 
     let (_, loop_body) = written.split_once("// join_pieces(").unwrap();
-    let (loop_body, _) = loop_body.split_once("return text;").unwrap();
-    assert!(loop_body.contains("text.append(item);"), "{loop_body}");
+    let (loop_body, _) = loop_body.split_once("return text_hgl;").unwrap();
+    assert!(
+        loop_body.contains("text_hgl.append(item_hgl);"),
+        "{loop_body}"
+    );
     assert!(!loop_body.contains("add__str_str"), "{loop_body}");
 
     let (_, joined) = written.split_once("// joined(").unwrap();
-    let (joined, _) = joined.split_once("return text;").unwrap();
+    let (joined, _) = joined.split_once("return text_hgl;").unwrap();
     let mut remaining = joined;
     for letter in "abc0123456789".chars() {
-        let append = format!("text.append(::hgraph::Str{{\"{letter}\"}});");
+        let append = format!("text_hgl.append(::hgraph::Str{{\"{letter}\"}});");
         let (_, next) = remaining
             .split_once(&append)
             .unwrap_or_else(|| panic!("{joined}"));
@@ -45,13 +48,18 @@ fn emits_a_string_append_without_concatenating_the_prefix() {
     }
     assert!(!joined.contains("add__str_str"), "{joined}");
 
-    for place in ["saved", "held", "record.text", "::hglrt::item(items, 0)"] {
+    for place in [
+        "saved_hgl",
+        "held_hgl",
+        "record_hgl.text_hgl",
+        "::hglrt::item(items_hgl, 0)",
+    ] {
         assert!(
             written.contains(&format!("{place} = ::hglrt::add__str_str(")),
             "{place}"
         );
     }
-    assert!(written.contains("text = ::hglrt::add__str_str(text, ::hgraph::Str{\"+\"});"));
+    assert!(written.contains("text_hgl = ::hglrt::add__str_str(text_hgl, ::hgraph::Str{\"+\"});"));
 }
 
 /// FMT-5: repeated appends in each ordinary Core collection conversion
@@ -95,11 +103,14 @@ const fn render(a: list<i64>, b: list<i64, 2>, c: list<i64?>, d: list<i64?, 2>,
         let (body, _) = traversal
             .split_once("\n    }")
             .unwrap_or_else(|| panic!("{candidate}"));
-        assert!(body.contains("text.append(separator);"), "{candidate}");
-        assert!(body.contains("text.append(::hgl::"), "{candidate}");
+        assert!(
+            body.contains("text_hgl.append(separator_hgl);"),
+            "{candidate}"
+        );
+        assert!(body.contains("text_hgl.append(::hgl::"), "{candidate}");
         let expected_appends = if signature.contains("dict<") { 4 } else { 2 };
         assert_eq!(
-            body.matches("text.append(").count(),
+            body.matches("text_hgl.append(").count(),
             expected_appends,
             "{candidate}"
         );

@@ -1,23 +1,17 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include <hglrt/host.h>
 
-// Names this file writes, which no macro of a header above takes.
-#undef calc
-#undef demo
-#undef overflows
-#undef sums
-
-namespace hgl::demo::calc::m_::t_
+namespace hgl::demo_hgl::calc_hgl::m_::t_
 {
-void sums();
-void overflows();
-}  // namespace hgl::demo::calc::m_::t_
+void sums_hgl();
+void overflows_hgl();
+}  // namespace hgl::demo_hgl::calc_hgl::m_::t_
 
 namespace
 {
 // Each test, by its identity, `module.path::name` (TST-15).
-const ::hglrt::testing::Registration test_0{"demo.calc::sums", &::hgl::demo::calc::m_::t_::sums};
-const ::hglrt::testing::Registration test_1{"demo.calc::overflows", &::hgl::demo::calc::m_::t_::overflows};
+const ::hglrt::testing::Registration test_0_{"demo.calc::sums", &::hgl::demo_hgl::calc_hgl::m_::t_::sums_hgl};
+const ::hglrt::testing::Registration test_1_{"demo.calc::overflows", &::hgl::demo_hgl::calc_hgl::m_::t_::overflows_hgl};
 }  // namespace
 
 int main(int argc, char **argv)

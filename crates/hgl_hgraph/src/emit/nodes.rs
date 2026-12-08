@@ -1625,7 +1625,7 @@ impl Placed {
     /// Distinguish a physical reader variant without changing the
     /// node identity that a failure reports (ERR-4, ERR-15).
     pub(super) fn add_input_variant(&mut self, number: usize) {
-        let suffix = names::reader_suffix(number);
+        let suffix = names::reader_suffix(number, self.name.ends_with('_'));
         self.name.push_str(&suffix);
         self.structs.push_str(&suffix);
     }

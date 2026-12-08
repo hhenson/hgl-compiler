@@ -3,25 +3,18 @@
 
 #include <hglrt/hglrt.h>
 
-// Names this file writes, which no macro of a header above takes.
-#undef Mode
-#undef activity
-#undef demo
-#undef ignore
-#undef listen
-
-namespace hgl::demo::activity::m_
+namespace hgl::demo_hgl::activity_hgl::m_
 {
 
 // enum Mode (TYPE-7)
-enum class Mode
+enum class Mode_hgl
 {
-    listen,
-    ignore,
+    listen_hgl,
+    ignore_hgl,
 };
-constexpr ::hglrt::EnumNames<Mode, 2> hgl_enum(Mode) noexcept
+constexpr ::hglrt::EnumNames<Mode_hgl, 2> hgl_enum(Mode_hgl) noexcept
 {
-    return {"demo.activity::Mode", {{Mode::listen, "listen"}, {Mode::ignore, "ignore"}}};
+    return {"demo.activity::Mode", {{Mode_hgl::listen_hgl, "listen"}, {Mode_hgl::ignore_hgl, "ignore"}}};
 }
 
-}  // namespace hgl::demo::activity::m_
+}  // namespace hgl::demo_hgl::activity_hgl::m_
