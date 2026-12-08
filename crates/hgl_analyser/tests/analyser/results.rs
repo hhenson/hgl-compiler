@@ -12,6 +12,40 @@ use hgl_analyser::hir::{Callee, ExprKind, Stmt};
 /// No lines.
 const NONE: [&str; 0] = [];
 
+/// The provisional `check` result and the nullable destination used to probe it.
+const NULLABLE_PROBE: &str = concat!(
+    "operator check<T>(value: T) -> i64\n",
+    "impl const fn check<T>(value: T) -> i64 => 5\n",
+    "operator accept_nullable<U>(value: U?) -> i64\n",
+    "impl const fn accept_nullable<U>(value: U?) -> i64 => 0\n",
+);
+
+/// ERR-12 and GEN-7: a nullable input probe takes back the read it recorded
+/// for a provisional result that was selected before the probe began.
+#[test]
+fn nullable_probe_preserves_a_preexisting_selection() {
+    let checked = module(&format!(
+        "{NULLABLE_PROBE}const fn valid_probe<T>(v: T) -> i64 => accept_nullable<i64>(check(v))\n"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// EXPR-5 and GEN-7: the failed nullable probe reports the type mismatch
+/// at the declaration without leaking its rejected result read to the instance.
+#[test]
+fn nullable_probe_discards_a_rejected_result_read() {
+    let checked = module(&format!(
+        "{NULLABLE_PROBE}const fn rejected_body<T>(v: T) -> i64 => accept_nullable<str>(check(v))\n\
+         const fn valid_caller() -> i64 => rejected_body(1)\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:64 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+}
+
 /// The chapter's `examples.results`, less its module line.
 const RESULTS: &str = concat!(
     "const fn checked(value: i64) -> result<i64, error> {\n",

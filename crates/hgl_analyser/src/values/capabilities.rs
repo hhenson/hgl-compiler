@@ -87,7 +87,7 @@ impl<'a> Typer<'a> {
             let literal = name.parent().and_then(|pair| pair.parent()).unwrap();
             let at = self.at(&literal);
             let role = |typer: &Self| {
-                let mut roles = typer.capture_key_reads.as_deref()?[start..]
+                let mut roles = typer.results.capture_key_reads.as_deref()?[start..]
                     .iter()
                     .filter_map(|(read, field)| (*read == at).then_some(*field));
                 let first = roles.next()?;
@@ -127,7 +127,7 @@ impl<'a> Typer<'a> {
     }
 
     fn report_capability_capture(&mut self, name: &SyntaxNode, local: LocalId) {
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Injectable,
                 codes::CAPABILITY_AS_VALUE,

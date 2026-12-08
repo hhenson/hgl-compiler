@@ -562,7 +562,7 @@ impl<'a> Typer<'a> {
         // A construction that writes its generic arguments,
         // `Sized<str>(value: "x")`, writes a type, of which the same
         // has been reported ([`applications`]).
-        if unmet_reported(self.diagnostics, at) {
+        if unmet_reported(self.results.diagnostics, at) {
             return true;
         }
         // GEN-16: a cycle found under the test of this `requires` is
@@ -586,7 +586,7 @@ impl<'a> Typer<'a> {
                 if let Some(note) = self.cycle_note() {
                     report = report.with_rule("GEN-3, GEN-16").with_note(note);
                 }
-                self.diagnostics.emit(report);
+                self.results.diagnostics.emit(report);
             }
             // GEN-7: a generic body "is judged once, where it is declared,
             // by what its `requires` states, and never again for the
@@ -606,6 +606,7 @@ impl<'a> Typer<'a> {
                 self.report_past_requiring(past_requiring, at);
             }
             None if unvalued && !passes_on(generics, &own) => self
+                .results
                 .diagnostics
                 .emit(untold(program, callee, at, &condition)),
             _ => {}
@@ -650,7 +651,7 @@ impl<'a> Typer<'a> {
             self.pack_member_fault(at, &fault);
             return true;
         }
-        if unmet_reported(self.diagnostics, at) {
+        if unmet_reported(self.results.diagnostics, at) {
             return true;
         }
         // GEN-16: a cycle found under the test of this `requires` is
@@ -688,7 +689,7 @@ impl<'a> Typer<'a> {
                 "this compiler cannot judge the condition for these type packs",
             ),
         };
-        self.diagnostics.emit(report);
+        self.results.diagnostics.emit(report);
         true
     }
 
@@ -734,8 +735,9 @@ impl<'a> Typer<'a> {
         if self.cycles > cycles_before {
             return false;
         }
-        if !unmet_reported(self.diagnostics, at) {
-            self.diagnostics
+        if !unmet_reported(self.results.diagnostics, at) {
+            self.results
+                .diagnostics
                 .emit(unmet(self.env.program, callee, at, &condition));
         }
         true
@@ -829,7 +831,7 @@ impl<'a> Typer<'a> {
             .collect();
         let mut combinations = domains.ordinary_trials(&memberships);
         if !memberships.is_empty() && combinations.is_empty() {
-            self.diagnostics.emit(untold_with_reason(
+            self.results.diagnostics.emit(untold_with_reason(
                 program,
                 callee,
                 at,
@@ -846,7 +848,7 @@ impl<'a> Typer<'a> {
         let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
         if combinations.len() > remaining {
-            self.diagnostics.emit(untold_with_reason(
+            self.results.diagnostics.emit(untold_with_reason(
                 program,
                 callee,
                 at,
@@ -883,7 +885,7 @@ impl<'a> Typer<'a> {
                 via: None,
             };
             if let Some(report) = argument_fails(program, &made, &given, &own) {
-                self.diagnostics.emit(if combination.is_empty() {
+                self.results.diagnostics.emit(if combination.is_empty() {
                     report
                 } else {
                     report.with_note(format!(
@@ -898,7 +900,7 @@ impl<'a> Typer<'a> {
                 member_trials.push(Vec::new());
             }
             let Some(rest) = remaining.checked_sub(member_trials.len()) else {
-                self.diagnostics.emit(untold_with_reason(
+                self.results.diagnostics.emit(untold_with_reason(
                     program,
                     callee,
                     at,
@@ -998,7 +1000,7 @@ impl<'a> Typer<'a> {
             };
             let declared_in = &program.modules[callee.0];
             let declared = &declared_in.declarations[callee.1];
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Constraint,
                     codes::REQUIRES_UNMET,
@@ -1019,7 +1021,7 @@ impl<'a> Typer<'a> {
             return !reflected;
         }
         if !combinations.is_empty() && remaining == crate::INSTANCES {
-            self.diagnostics.emit(untold_with_reason(
+            self.results.diagnostics.emit(untold_with_reason(
                 program,
                 callee,
                 at,
@@ -1710,7 +1712,7 @@ impl<'a> Typer<'a> {
         let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
             return;
         };
-        if unmet_reported(self.diagnostics, at) {
+        if unmet_reported(self.results.diagnostics, at) {
             return;
         }
         // GEN-16: a cycle found under the test of this `requires` is
@@ -1724,7 +1726,7 @@ impl<'a> Typer<'a> {
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
             // is not told, at the application that makes the instance.
             None => match self.past_requiring_since(past_requiring, at) {
-                Some(report) if !limit_reported(self.diagnostics, at) => report,
+                Some(report) if !limit_reported(self.results.diagnostics, at) => report,
                 Some(_) => return,
                 None if unvalued => untold(program, callee, at, &condition),
                 None => return,
@@ -1732,7 +1734,7 @@ impl<'a> Typer<'a> {
             Some(true) => return,
         };
         let name = &program.modules[callee.0].declarations[callee.1].name;
-        self.diagnostics.emit(report.with_related(
+        self.results.diagnostics.emit(report.with_related(
             made,
             format!(
                 "`{name}` is called here, with the generic arguments this call gives the \
@@ -1780,7 +1782,7 @@ impl<'a> Typer<'a> {
         else {
             return true;
         };
-        if unmet_reported(self.diagnostics, at) {
+        if unmet_reported(self.results.diagnostics, at) {
             return true;
         }
         // GEN-16: a cycle found under the test of this `requires` is
@@ -1789,10 +1791,11 @@ impl<'a> Typer<'a> {
             return true;
         }
         if held == Some(false) {
-            self.diagnostics
+            self.results
+                .diagnostics
                 .emit(unmet(self.env.program, callee, at, &condition));
         } else if held.is_none() {
-            self.diagnostics.emit(untold_with_reason(
+            self.results.diagnostics.emit(untold_with_reason(
                 self.env.program,
                 callee,
                 at,
@@ -2229,7 +2232,7 @@ impl<'a> Typer<'a> {
             }
             Some(Answered::Unmet) if report_unmet => {
                 for &(_, at) in uses.iter().filter(|(used, _)| *used == index) {
-                    if !unmet_reported(self.diagnostics, at) {
+                    if !unmet_reported(self.results.diagnostics, at) {
                         let mut report = unmet(program, (module, declaration), at, condition);
                         // GEN-16: the test that began at this
                         // requirement left a candidate out as a repeat:
@@ -2238,7 +2241,7 @@ impl<'a> Typer<'a> {
                         if let Some(note) = self.cycle_note() {
                             report = report.with_rule("GEN-3, GEN-16").with_note(note);
                         }
-                        self.diagnostics.emit(report);
+                        self.results.diagnostics.emit(report);
                     }
                 }
                 hir::Answer::Unread
@@ -2397,13 +2400,13 @@ impl<'a> Typer<'a> {
                 continue;
             }
             self.cycles += 1;
-            if !cycle_reported(self.diagnostics, at) {
+            if !cycle_reported(self.results.diagnostics, at) {
                 let rule = if record.through_fields {
                     "GEN-10"
                 } else {
                     "GEN-16"
                 };
-                self.diagnostics.emit(cycle_flip(
+                self.results.diagnostics.emit(cycle_flip(
                     self.env.program,
                     record.key.0,
                     at,
@@ -2581,8 +2584,8 @@ impl<'a> Typer<'a> {
             // reading never came to, and reports nothing of its own.
             if !self.answering {
                 let at = self.test_root.unwrap_or(self.requirements_testing[0].site);
-                if !cycle_reported(self.diagnostics, at) {
-                    self.diagnostics.emit(cycle(
+                if !cycle_reported(self.results.diagnostics, at) {
+                    self.results.diagnostics.emit(cycle(
                         self.env.program,
                         operator,
                         at,
@@ -2816,8 +2819,8 @@ impl<'a> Typer<'a> {
         };
         // ERR-9: a construction that writes its type, `Box<i64>(x: 1)`,
         // is judged as the type and as the call, which start together.
-        if !limit_reported(self.diagnostics, at) {
-            instance_limit(&[at], report.message, self.diagnostics);
+        if !limit_reported(self.results.diagnostics, at) {
+            instance_limit(&[at], report.message, self.results.diagnostics);
         }
         true
     }
@@ -3639,7 +3642,7 @@ impl<'a> Typer<'a> {
                 // in the public signature with the requirement's operand types.
                 let requested = self.output_requested(operator, public, inferred, &supplied, false);
                 if let Some(unfit) = requested.unfit {
-                    self.diagnostics.emit(unfit.diagnostic(public, at));
+                    self.results.diagnostics.emit(unfit.diagnostic(public, at));
                     return (self.unselected(given, form), Type::Unknown);
                 }
                 operator_generics = requested.generics;
@@ -5307,7 +5310,7 @@ pub(super) fn instances_hold(
                                 &chain,
                                 call.name,
                                 reports,
-                                typer.diagnostics,
+                                typer.results.diagnostics,
                             );
                         };
                     // ERR-9: "Failure during argument evaluation precedes
@@ -5324,7 +5327,7 @@ pub(super) fn instances_hold(
                             // What the call is held to once its candidate
                             // is selected (`Typer::called`): a `var`
                             // parameter's place among them (FN-15).
-                            let mark = typer.diagnostics.len();
+                            let mark = typer.results.diagnostics.len();
                             let (kind, ty) = typer.called(
                                 call.operator,
                                 *chosen,
@@ -5348,8 +5351,8 @@ pub(super) fn instances_hold(
                                 },
                                 |ty| placed(substitute_within(ty, &map), &declared),
                             );
-                            let reports = typer.diagnostics.as_slice()[mark..].to_vec();
-                            typer.diagnostics.truncate(mark);
+                            let reports = typer.results.diagnostics.as_slice()[mark..].to_vec();
+                            typer.results.diagnostics.truncate(mark);
                             let fails = !reports.is_empty();
                             rejected(&mut typer, reports);
                             if fails {
@@ -5422,19 +5425,19 @@ pub(super) fn instances_hold(
                     let env = super::Env::new(program, unit, item, &empty, found)
                         .with_test_candidates(test_candidates);
                     let mut typer = Typer::from_env(env, found.selecting, diagnostics);
-                    let before = typer.diagnostics.len();
+                    let before = typer.results.diagnostics.len();
                     for &root in &from {
                         if forwarded {
-                            let reported = typer.diagnostics.len();
+                            let reported = typer.results.diagnostics.len();
                             typer.check_forwarded_packs(root, callee, &generics, &type_packs);
-                            if typer.diagnostics.len() == reported {
+                            if typer.results.diagnostics.len() == reported {
                                 typer.pack_requires_met(root, callee, &generics, &type_packs);
                             }
                         } else {
                             typer.instance_met((root, at), callee, &generics);
                         }
                     }
-                    if forwarded && typer.diagnostics.len() != before {
+                    if forwarded && typer.results.diagnostics.len() != before {
                         continue;
                     }
                 }

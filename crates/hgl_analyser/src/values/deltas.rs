@@ -139,7 +139,7 @@ impl<'a> Typer<'a> {
         };
         let member = properties.iter().position(|(property, _)| property == name);
         let Some(member) = member else {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Name,
                     codes::MEMBER_UNKNOWN,
@@ -218,7 +218,7 @@ impl<'a> Typer<'a> {
                 // A name that is no property of the delta. An argument
                 // with no name has none to report.
                 if let Some(name) = &name {
-                    self.diagnostics.emit(
+                    self.results.diagnostics.emit(
                         error(
                             Category::Name,
                             codes::DELTA_ARGUMENT_NAME,
@@ -239,7 +239,7 @@ impl<'a> Typer<'a> {
             if std::mem::replace(&mut given[position], true)
                 && let Some(name) = &name
             {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::DELTA_DUPLICATE_ARGUMENT,
                     Location::new(self.env.file, name.span()),
@@ -250,12 +250,12 @@ impl<'a> Typer<'a> {
             let (property, expected) = &properties[position];
             let read = self.expression(&value, Some(expected));
             let place = format!("the property `{property}`");
-            let before = self.diagnostics.len();
+            let before = self.results.diagnostics.len();
             let fitted = self.fit(read, expected, &place);
             if forbidden {
                 // The operand is already rejected; what the property's
                 // type reports of the argument is not kept.
-                self.diagnostics.truncate(before);
+                self.results.diagnostics.truncate(before);
             }
             arguments.push(hir::Argument {
                 parameter: Some(position),
@@ -303,7 +303,7 @@ impl<'a> Typer<'a> {
                      constructor"
                 ),
             };
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Name,
                     codes::DELTA_ARGUMENT_NAME,
@@ -388,7 +388,7 @@ impl<'a> Typer<'a> {
                 Some(size) => format!("its positions are 0 to {}", size - 1),
                 None => "a position is 0 or more".to_string(),
             };
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::DELTA_INDEX_BOUNDS,
                 at,
@@ -430,7 +430,7 @@ impl<'a> Typer<'a> {
                 } else {
                     changed
                 };
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Type,
                         codes::DELTA_OVERLAP,

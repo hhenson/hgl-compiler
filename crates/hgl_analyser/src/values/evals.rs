@@ -108,7 +108,7 @@ impl<'a> Typer<'a> {
                 // other."
                 for name in tokens(&node).filter(|token| token.kind() == SyntaxKind::Ident) {
                     if name.text() != "global_state" && name.text() != RUN_CONFIG {
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Phase,
                             codes::APPLICATION_STATEMENT,
                             Location::new(self.env.file, name.span()),
@@ -124,12 +124,12 @@ impl<'a> Typer<'a> {
                 statements.extend(self.inject(&node));
                 continue;
             }
-            let reported = self.diagnostics.len();
+            let reported = self.results.diagnostics.len();
             let statement = self.statement(&node);
             // A call that is itself rejected is not judged again
             // (ERR-9).
-            if self.diagnostics.len() == reported && !self.puts_to_the_store(&statement) {
-                self.diagnostics.emit(
+            if self.results.diagnostics.len() == reported && !self.puts_to_the_store(&statement) {
+                self.results.diagnostics.emit(
                     error(
                         Category::Phase,
                         codes::APPLICATION_STATEMENT,
@@ -141,7 +141,7 @@ impl<'a> Typer<'a> {
                     )
                     .with_note("`inject global_state`, and then `put(global_state, key, value)`"),
                 );
-            } else if self.diagnostics.len() == reported {
+            } else if self.results.diagnostics.len() == reported {
                 // "its value is read as a constant's is (UNIT-13)": the
                 // store is `put`'s own argument, and is read by nothing
                 // the call is given. A value that reads the store,
@@ -150,7 +150,7 @@ impl<'a> Typer<'a> {
                 // `run_config` after that `inject`, and no other
                 // capability."
                 for at in self.reads_of_the_store(&statement) {
-                    self.diagnostics.emit(
+                    self.results.diagnostics.emit(
                         error(
                             Category::Phase,
                             codes::APPLICATION_STATEMENT,
@@ -264,7 +264,7 @@ impl<'a> Typer<'a> {
         // part: an `eval`, and so a comparison with one (ERR-9). A type
         // known in part is known to be no `bool`: the list of `[]`.
         if !open(&condition.ty) && condition.ty != BOOL {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 condition.at,
@@ -275,7 +275,7 @@ impl<'a> Typer<'a> {
             // "Wiring-time": known when the test's graph is built, and
             // no connection, whose value is known only as the graph
             // runs.
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::CONNECTION_AS_CONSTANT,
@@ -416,7 +416,7 @@ impl<'a> Typer<'a> {
                 Some(word) => Location::new(self.env.file, word.span()),
                 None => at,
             };
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::RUN_POSITION,
@@ -447,7 +447,7 @@ impl<'a> Typer<'a> {
             // A call of a name nothing binds is left for the prelude,
             // and is not judged (ERR-9).
             if !self.unbound(called.as_ref()) {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Type,
                         codes::EVAL_TARGET,
@@ -473,7 +473,7 @@ impl<'a> Typer<'a> {
             self.env.program.modules[module].details.get(declaration)
             && signature.parameters.iter().any(|parameter| parameter.var)
         {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::EVAL_TARGET,
                 self.at(&target),
@@ -557,7 +557,7 @@ impl<'a> Typer<'a> {
             }
             let statement = holder.is_some_and(|parent| parent.kind() == SyntaxKind::ExprStmt);
             if !statement {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Type,
                         codes::EVAL_NO_RESULT,
@@ -741,7 +741,7 @@ impl<'a> Typer<'a> {
                 Some(brace) => Location::new(self.env.file, brace.span()),
                 None => self.at(&braces),
             };
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::RUN_CONFIGURATION,
@@ -793,7 +793,7 @@ impl<'a> Typer<'a> {
             }
             _ => {
                 if !self.unbound(called.as_ref()) {
-                    self.diagnostics.emit(
+                    self.results.diagnostics.emit(
                         error(
                             Category::Type,
                             codes::RUN_ENTRY,
@@ -833,7 +833,7 @@ impl<'a> Typer<'a> {
             TraceStyle::Dense => "dense",
             TraceStyle::Timed(_) => "timed",
         };
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::TRACE_STYLE,
@@ -1011,7 +1011,7 @@ impl<'a> Typer<'a> {
         match &time.ty {
             Type::Scalar(scalar @ (Scalar::Duration | Scalar::Datetime)) => match key {
                 Some(first) if first != scalar => {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
                         time.at,
@@ -1028,7 +1028,7 @@ impl<'a> Typer<'a> {
                 None => *key = Some(*scalar),
             },
             ty if !open(ty) => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     time.at,
@@ -1057,7 +1057,7 @@ impl<'a> Typer<'a> {
         };
         if let Some(now) = now {
             if last.is_some_and(|before| now <= before) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TRACE_KEY_ORDER,
                     time.at,
@@ -1074,7 +1074,7 @@ impl<'a> Typer<'a> {
 
     /// Reports a `_` where none stands (EXPR-8, TST-7).
     pub(super) fn placeholder(&mut self, hole: &SyntaxNode, message: &str, rule: &'static str) {
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TRACE_PLACEHOLDER,
             self.at(hole),

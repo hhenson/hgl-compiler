@@ -306,7 +306,7 @@ impl<'a> Typer<'a> {
         } else {
             error(Category::Type, codes::TYPE_MISMATCH, at, message, "EXPR-5")
         };
-        self.diagnostics.emit(diagnostic);
+        self.results.diagnostics.emit(diagnostic);
     }
 
     /// True when an argument of type `later` widens a generic parameter
@@ -350,9 +350,7 @@ impl<'a> Typer<'a> {
                 || crate::constant::type_has_instance_query(ty))
             && crate::declared::same_type(expected, ty) != Some(false)
         {
-            if let Some(deferred) = self.deferred_type_fit {
-                deferred.set(true);
-            }
+            self.results.defer_type_fit();
             return true;
         }
         match expected {

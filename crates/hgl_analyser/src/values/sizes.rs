@@ -164,7 +164,7 @@ impl Typer<'_> {
             return;
         };
         if let Some(wrong) = resolved_size_mismatch(&ty, &[Scalar::I64]) {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::LIST_SIZE,
                 self.at(&size),
@@ -201,7 +201,7 @@ impl Typer<'_> {
                 // value. One this pass resolved, as a constant expression
                 // or a live connection, says something new here.
                 if !matches!(resolved, ResolvedSize::Constant(_)) {
-                    this.diagnostics.emit(error(
+                    this.results.diagnostics.emit(error(
                         Category::Type,
                         codes::ROLLING_WINDOW_SIZE_KIND,
                         this.at(size_node),
@@ -243,7 +243,7 @@ impl Typer<'_> {
                     | (WindowSizeKind::Time, WindowSizeKind::Ticks)
             )
         {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::ROLLING_WINDOW_SIZE_KIND,
@@ -304,8 +304,8 @@ impl Typer<'_> {
                     .descendants()
                     .any(|node| node.kind() == SyntaxKind::FnExpr);
             let lambda_phase_only = has_lambda
-                && this.diagnostics.len() > mark.diagnostics
-                && this.diagnostics.as_slice()[mark.diagnostics..]
+                && this.results.diagnostics.len() > mark.results.diagnostics
+                && this.results.diagnostics.as_slice()[mark.results.diagnostics..]
                     .iter()
                     .all(|d| {
                         matches!(
@@ -332,7 +332,7 @@ impl Typer<'_> {
         // If expecting a specific count type rejected an expression that has a
         // clean non-count candidate (such as Core's `date + tenor -> date`),
         // re-evaluate without expectation so TYPE-10 can report the wrong kind.
-        if self.diagnostics.len() > mark.diagnostics && expected.is_some() {
+        if self.results.diagnostics.len() > mark.results.diagnostics && expected.is_some() {
             self.take_back(mark, false);
             let fallback = evaluate(self, None);
             if fallback.2 || fallback.3 {
@@ -342,13 +342,10 @@ impl Typer<'_> {
             mark = fallback.0;
             expr = fallback.1;
         }
-        let clean = self.diagnostics.len() == mark.diagnostics;
+        let clean = self.results.diagnostics.len() == mark.results.diagnostics;
         self.unsettled_callback_pair = mark.unsettled_callback_pair;
-        self.unsettled_list_size = mark.unsettled_list_size;
         self.restore_type_queries(mark.type_queries);
-        if let Some(target) = self.resolved_written {
-            target.borrow_mut().truncate(mark.resolved_written);
-        }
+        self.results.discard_size_read(&mark.results);
         self.restore_read(&mark, false);
         if !clean {
             return None;
@@ -391,10 +388,10 @@ impl Typer<'_> {
             self.take_back(mark, false);
             // An instance can give this extent a concrete callback or operator.
             if category == ValueCategory::Unsettled {
-                self.unsettled_list_size = true;
+                self.results.defer_list_size();
             }
             if category == ValueCategory::Connection {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::LIST_SIZE,
                     self.at(&size),

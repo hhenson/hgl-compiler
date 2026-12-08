@@ -483,7 +483,7 @@ impl<'a> Typer<'a> {
         // out, is each candidate's to say (GEN-6: "A call is matched
         // against each candidate's own signature").
         let options = options_of(public, &candidates);
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let unit = &program.modules[operator.module];
         let dependent = dependent_slot(unit, public);
         let dependent_pack =
@@ -504,7 +504,7 @@ impl<'a> Typer<'a> {
             pack.as_ref(),
             before_spread,
         );
-        let named_generics = self.diagnostics.len() == reported
+        let named_generics = self.results.diagnostics.len() == reported
             && self.operator_generic_arguments(
                 public,
                 written.iter().map(|(key, node, _)| (key, node)),
@@ -621,7 +621,7 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         self.constants_given(&given, public);
-        if self.diagnostics.len() == reported {
+        if self.results.diagnostics.len() == reported {
             self.missing_configuration(
                 public,
                 &given,
@@ -632,7 +632,7 @@ impl<'a> Typer<'a> {
         // An argument given to no parameter, or rejected itself, has
         // been reported, and one whose type is not known says nothing
         // of the candidates: the call is then not judged (ERR-9).
-        let faulty = self.diagnostics.len() != reported;
+        let faulty = self.results.diagnostics.len() != reported;
         let unknown = given
             .iter()
             .any(|given| !given.by_place && !given.by_function && open(given.ty()));
@@ -682,7 +682,7 @@ impl<'a> Typer<'a> {
                 Ok(DictionaryFallback::Value) => true,
                 Ok(DictionaryFallback::Omitted) => false,
                 Err(report) => {
-                    self.diagnostics.emit(*report);
+                    self.results.diagnostics.emit(*report);
                     return (self.unselected(given, Form::Named), Type::Unknown);
                 }
             };
@@ -750,7 +750,8 @@ impl<'a> Typer<'a> {
         let pending_default = match unfit {
             Some(Unfit::Unresolved { .. }) if trial_call.is_some() => trial_call.as_ref(),
             Some(unfit) => {
-                self.diagnostics
+                self.results
+                    .diagnostics
                     .emit(unfit.diagnostic(public, Location::new(self.env.file, name.span())));
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
@@ -893,9 +894,9 @@ impl<'a> Typer<'a> {
                 // GEN-16: a cycle an earlier pass of the call reported
                 // is not reported again.
                 if report.code.as_str() != crate::codes::REQUIRES_CYCLE
-                    || !cycle_reported(self.diagnostics, report.primary)
+                    || !cycle_reported(self.results.diagnostics, report.primary)
                 {
-                    self.diagnostics.emit(report);
+                    self.results.diagnostics.emit(report);
                 }
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
@@ -914,7 +915,7 @@ impl<'a> Typer<'a> {
                     && candidates.iter().any(|(module, declaration, _)| program.modules[*module].declarations[*declaration]
                         .syntax.descendants().any(|node| crate::laws::predicate(&node).is_some()));
                 if formal_law {
-                    self.diagnostics.emit(self.no_one_candidate(
+                    self.results.diagnostics.emit(self.no_one_candidate(
                         (name.text(), Location::new(self.env.file, name.span())),
                         public,
                         (&given, &wanted),
@@ -956,7 +957,7 @@ impl<'a> Typer<'a> {
             }
             if selected.is_empty() && !function_errors.is_empty() {
                 for diagnostic in function_errors {
-                    self.diagnostics.emit(diagnostic);
+                    self.results.diagnostics.emit(diagnostic);
                 }
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
@@ -966,14 +967,14 @@ impl<'a> Typer<'a> {
                 (&given, &wanted),
                 (!candidates.is_empty(), &selected),
             );
-            self.diagnostics.emit(diagnostic);
+            self.results.diagnostics.emit(diagnostic);
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         let Some(chosen) = selected.pop() else {
             return (self.unselected(given, Form::Named), Type::Unknown);
         };
         if let Some(diagnostic) = self.ambiguous_result_reads(&chosen, at) {
-            self.diagnostics.emit(diagnostic);
+            self.results.diagnostics.emit(diagnostic);
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         let unresolved = nullable_place
@@ -1010,7 +1011,8 @@ impl<'a> Typer<'a> {
         let mut request =
             self.argument_output_requested(operator, public, call.found.clone(), given, call.said);
         if let Some(unfit) = request.unfit.take() {
-            self.diagnostics
+            self.results
+                .diagnostics
                 .emit(unfit.diagnostic(public, Location::new(self.env.file, call.name.span())));
             return Err(());
         }
@@ -1154,14 +1156,14 @@ impl<'a> Typer<'a> {
             self.pack_member_fault(at, &missing);
             return Err(());
         }
-        let before = self.diagnostics.len();
+        let before = self.results.diagnostics.len();
         self.pack_requires_met(
             at,
             (operator.module, operator.declaration),
             &generics,
             &resolved.packs,
         );
-        if self.diagnostics.len() != before {
+        if self.results.diagnostics.len() != before {
             return Err(());
         }
         if let Some(result) = &public.result
@@ -1200,13 +1202,13 @@ impl<'a> Typer<'a> {
         form: (Form, Location),
         unresolved: Option<Diagnostic>,
     ) -> (ExprKind, Type) {
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let (mut kind, ty) = self.called(operator, chosen, given, operator_generics, form);
         if let Some(diagnostic) = unresolved
             && let ExprKind::Call { callee, .. } = &mut kind
         {
-            if self.diagnostics.len() == reported && !open(&ty) {
-                self.diagnostics.emit(diagnostic);
+            if self.results.diagnostics.len() == reported && !open(&ty) {
+                self.results.diagnostics.emit(diagnostic);
             }
             *callee = Callee::Unread;
             return (kind, Type::Unknown);
@@ -2082,7 +2084,7 @@ impl<'a> Typer<'a> {
         // candidate's input fixes, as a literal is.
         if !by_place
             && schema.is_none()
-            && self.diagnostics.len() == mark.diagnostics
+            && self.results.diagnostics.len() == mark.results.diagnostics
             && matches!(value.ty, Type::Unknown)
             && matches!(value.kind, ExprKind::Call { .. })
             && self.calls_operator(&node)
@@ -2093,7 +2095,9 @@ impl<'a> Typer<'a> {
         // the candidate is known. Its first reading, when it reports
         // nothing, is taken back but for what it assigned, which a
         // later argument may read.
-        let retried = by_place && self.diagnostics.len() == mark.diagnostics && self.may_reread();
+        let retried = by_place
+            && self.results.diagnostics.len() == mark.results.diagnostics
+            && self.may_reread();
         if retried {
             self.take_back(mark, true);
         }
@@ -2200,7 +2204,7 @@ impl<'a> Typer<'a> {
                 }
             }
             rejected.extend(
-                self.diagnostics.as_slice()[mark.diagnostics..]
+                self.results.diagnostics.as_slice()[mark.results.diagnostics..]
                     .iter()
                     .filter(|diagnostic| {
                         diagnostic.severity == Severity::Error
@@ -2212,7 +2216,7 @@ impl<'a> Typer<'a> {
         }
         let fits = rejected.is_empty();
         for diagnostic in rejected {
-            self.diagnostics.emit(diagnostic);
+            self.results.diagnostics.emit(diagnostic);
         }
         fits
     }
@@ -2284,7 +2288,7 @@ impl<'a> Typer<'a> {
                                 .positional_limit
                                 .is_some_and(|maximum| fixed + positional.len() >= maximum)
                         {
-                            self.diagnostics.emit(error(
+                            self.results.diagnostics.emit(error(
                                 Category::Type,
                                 codes::ARGUMENT_UNEXPECTED,
                                 at,
@@ -2298,7 +2302,7 @@ impl<'a> Typer<'a> {
                 }
                 (_, None) => {
                     if named_seen {
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Type,
                             codes::ARGUMENT_ORDER,
                             at,
@@ -2316,7 +2320,7 @@ impl<'a> Typer<'a> {
                             .positional_limit
                             .is_some_and(|maximum| position >= maximum)
                     {
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Type,
                             codes::ARGUMENT_UNEXPECTED,
                             at,
@@ -2353,7 +2357,7 @@ impl<'a> Typer<'a> {
                         !(options.configuration.contains(text) && !brace)
                     };
                 if !known && !captured {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Name,
                         codes::ARGUMENT_UNKNOWN,
                         at,
@@ -2377,7 +2381,7 @@ impl<'a> Typer<'a> {
                     || key.name().unwrap_or_default(),
                     |index| public.parameters[index].name.as_str(),
                 );
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
                     at,
@@ -2440,7 +2444,7 @@ impl<'a> Typer<'a> {
             };
             let generic = &signature.generics[index];
             if found[index].is_some() {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
                     self.at(node),
@@ -2463,10 +2467,10 @@ impl<'a> Typer<'a> {
                     ty,
                 )
             {
-                self.diagnostics.emit(report);
+                self.results.diagnostics.emit(report);
             } else if let Some(why) = Self::not_constant(&read) {
                 let name = &generic.name;
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_CONSTANT,
                     self.at(node),
@@ -2504,7 +2508,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             missing = true;
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_MISSING,
                 at,

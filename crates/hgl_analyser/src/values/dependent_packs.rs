@@ -626,7 +626,7 @@ impl Typer<'_> {
         let Detail::Callable(signature) = &unit.details[declaration] else {
             return;
         };
-        let before = self.diagnostics.len();
+        let before = self.results.diagnostics.len();
         for parameter in &signature.parameters {
             let Type::Function(template) = &parameter.ty else {
                 continue;
@@ -646,7 +646,7 @@ impl Typer<'_> {
                 }
             }
         }
-        if self.diagnostics.len() == before {
+        if self.results.diagnostics.len() == before {
             let map: Vec<_> = signature
                 .generics
                 .iter()
@@ -672,7 +672,8 @@ impl Typer<'_> {
                 format!("`{key}` must be a compile-time `str` or `i64` pack key"),
             ),
         };
-        self.diagnostics
+        self.results
+            .diagnostics
             .emit(error(Category::Type, code, at, message, "GEN-17"));
     }
 
@@ -717,7 +718,7 @@ impl Typer<'_> {
         let report = match *fault {
             Fault::Deferred => return,
             Fault::Order(index)
-                if self.diagnostics.as_slice().iter().any(|reported| {
+                if self.results.diagnostics.as_slice().iter().any(|reported| {
                     reported.primary == at(index) && reported.code.as_str() == codes::ARGUMENT_ORDER
                 }) =>
             {
@@ -785,7 +786,7 @@ impl Typer<'_> {
                 "GEN-10",
             ),
         };
-        self.diagnostics.emit(report);
+        self.results.diagnostics.emit(report);
     }
 }
 

@@ -58,6 +58,7 @@ impl<'a> Typer<'a> {
                     let mark = self.mark();
                     let value = self.expression(&identity, Some(expected));
                     self.fit(value, expected, "the identity's domain");
+                    self.results.discard_selections(&mark.results);
                     self.restore_read(&mark, false);
                 }
             }
@@ -109,7 +110,7 @@ impl<'a> Typer<'a> {
                     return None;
                 }
                 let written = default_at(&syntax, parameter)?;
-                let reported = self.diagnostics.len();
+                let reported = self.results.diagnostics.len();
                 // FN-1 has already rejected a temporal shape in a
                 // value declaration or a `const` parameter.
                 let invalid_shape = shaped(&parameter.ty)
@@ -145,7 +146,7 @@ impl<'a> Typer<'a> {
                 // `null`": it has no payload a constant could supply.
                 let signal = matches!(parameter.ty.omission_removed(), Type::Signal);
                 if signal && !matches!(value.kind, ExprKind::Literal(Value::Null)) {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
                         value.at,
@@ -159,7 +160,7 @@ impl<'a> Typer<'a> {
                 // Calls the constant reader cannot evaluate are still
                 // checked by the ordinary expression reader.
                 if !invalid_shape
-                    && self.diagnostics.len() == reported
+                    && self.results.diagnostics.len() == reported
                     && self
                         .typed_in(self.env.file, &written, Some(expected))
                         .is_ok_and(|constant| constant.evaluation_failed())
@@ -174,7 +175,7 @@ impl<'a> Typer<'a> {
     // UNIT-8, ERR-9: the catalogue's proposed constant.failure row
     // covers parameter and field defaults as well as module constants.
     fn report_failed_default(&mut self, at: Location, name: &str) {
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::CONSTANT_FAILURE,
             at,
@@ -261,7 +262,7 @@ impl<'a> Typer<'a> {
                     parameter_default_type(&ty, field.null_default).clone()
                 };
                 let invalid_shape = shaped(&ty);
-                let reported = self.diagnostics.len();
+                let reported = self.results.diagnostics.len();
                 let value = self.expression(&written, Some(&expected));
                 let place = format!("the field `{}`", field.name);
                 let value = self.fit_default(value, &ty, &expected, &place);
@@ -269,7 +270,7 @@ impl<'a> Typer<'a> {
                 // with the same evaluation order as a parameter default.
                 if !invalid_shape
                     && !judged
-                    && self.diagnostics.len() == reported
+                    && self.results.diagnostics.len() == reported
                     && self
                         .typed_in(self.env.file, &written, Some(&expected))
                         .is_ok_and(|constant| constant.evaluation_failed())
@@ -480,7 +481,7 @@ impl<'a> Typer<'a> {
                         self.env.program,
                         expr_at.file,
                         query,
-                        Some(self.diagnostics),
+                        Some(self.results.diagnostics),
                     );
                     let previous = self.constants.remember_type(query_at, result);
                     self.type_query_locations.push((query_at, previous));
@@ -520,9 +521,9 @@ impl<'a> Typer<'a> {
         // A field-name argument can fail at the same source in several passes.
         if let Some(report) = report
             && (!self.env.module.field_name_arguments.contains(&expr_at)
-                || !self.diagnostics.as_slice().contains(&report))
+                || !self.results.diagnostics.as_slice().contains(&report))
         {
-            self.diagnostics.emit(report);
+            self.results.diagnostics.emit(report);
         }
         ConstantValue::Unknown
     }
@@ -592,7 +593,7 @@ impl<'a> Typer<'a> {
                                     (generics, &resolved_args),
                                     expected.as_ref(),
                                     place.as_deref(),
-                                    self.diagnostics,
+                                    self.results.diagnostics,
                                 )
                             } else {
                                 self.resolve_deferred_value(
@@ -1119,14 +1120,15 @@ pub(super) fn check_default_names(
         }
         let mut typer = Typer::bare(program, module, declaration, signature, found, diagnostics);
         typer.modes.lexical_default_dependencies = true;
-        typer.default_name_visits = Some(Vec::new());
+        typer.results.default_name_visits = Some(Vec::new());
         let mark = typer.mark();
-        let before = typer.diagnostics.len();
+        let before = typer.results.diagnostics.len();
         typer.expression(&default, expected);
         // Open pack expansion and cold branches need not elaborate all
         // expressions. Visit still-unread call sites in source-tree order:
         // a containing call first supplies a reference's FN-17 template.
         // Keep only the namespace diagnostics from these speculative reads.
+        let mut visited = 0;
         for site in default.descendants().skip(1).filter(|node| {
             matches!(
                 node.kind(),
@@ -1136,10 +1138,11 @@ pub(super) fn check_default_names(
                     | SyntaxKind::FnExpr
             )
         }) {
-            if let Some(visits) = &mut typer.default_name_visits {
-                for at in visits.drain(..) {
-                    pending.retain(|other| *other != at);
+            if let Some(visits) = &typer.results.default_name_visits {
+                for at in &visits[visited..] {
+                    pending.retain(|other| other != at);
                 }
+                visited = visits.len();
             }
             if pending.is_empty() {
                 break;
@@ -1153,7 +1156,7 @@ pub(super) fn check_default_names(
             }
         }
         // The normal default reader owns all other diagnostics.
-        let selected: Vec<_> = typer.diagnostics.as_slice()[before..]
+        let selected: Vec<_> = typer.results.diagnostics.as_slice()[before..]
             .iter()
             .filter(|report| {
                 module.paired_default_names.values().any(|readings| {
@@ -1164,8 +1167,8 @@ pub(super) fn check_default_names(
             .collect();
         typer.take_back(mark, false);
         for report in selected {
-            if !typer.diagnostics.as_slice().contains(&report) {
-                typer.diagnostics.emit(report);
+            if !typer.results.diagnostics.as_slice().contains(&report) {
+                typer.results.diagnostics.emit(report);
             }
         }
     }

@@ -460,7 +460,7 @@ impl<'a> Typer<'a> {
                 .contains_key(&(self.env.file, name.span().start))
         {
             if used {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     self.at(node),
@@ -575,7 +575,7 @@ impl<'a> Typer<'a> {
                         .with_related(*at, format!("`{}` is bound here", name.text()))
                         .with_related(hidden, "this function or operator is hidden by the binding");
                 }
-                self.diagnostics.emit(report);
+                self.results.diagnostics.emit(report);
             }
             return self.unread_call(&list);
         };
@@ -717,7 +717,7 @@ impl<'a> Typer<'a> {
             .iter()
             .any(|&declaration| kind_of(declaration) == DeclarationKind::NativeType);
         if native {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::CALL_NOT_CALLABLE,
@@ -750,7 +750,7 @@ impl<'a> Typer<'a> {
             } else {
                 ("a value function", "FN-3")
             };
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::FunctionKind,
                 codes::CALL_ROLE,
                 Location::new(self.env.file, name.span()),
@@ -786,7 +786,7 @@ impl<'a> Typer<'a> {
             kind: NamedKind::Enum,
         };
         if let Some(spread) = super::forwarded_packs::spread_operands(list).next() {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_UNEXPECTED,
                 self.at(&spread),
@@ -843,7 +843,7 @@ impl<'a> Typer<'a> {
         if !matches!(value.ty, Type::Scalar(Scalar::I64 | Scalar::Str)) {
             // What is not known has been reported (ERR-9).
             if !open(&value.ty) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     value.at,
@@ -867,7 +867,7 @@ impl<'a> Typer<'a> {
                 member,
             },
             Some(Err(missing)) => {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Name,
                         codes::MEMBER_UNKNOWN,
@@ -952,10 +952,10 @@ impl<'a> Typer<'a> {
             .as_ref()
             .filter(|phases| phases.contains(at))
             .map(|_| PairScope::of(self));
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let (kind, ty) = self.call_function(name, list, (module, selected), expected, generics);
         if !self.spent
-            && self.diagnostics.len() == reported
+            && self.results.diagnostics.len() == reported
             && whole(&ty)
             && let Some(scope) = scope
             && let Some(phases) = &mut self.pair_phases
@@ -1338,7 +1338,7 @@ impl<'a> Typer<'a> {
     /// no named parameter, no brace entry can bind to it.
     pub(super) fn reject_configuration(&mut self, form: &SyntaxToken, list: &SyntaxNode) {
         for (name, value) in Self::configuration_entries(list) {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Name,
                 codes::ARGUMENT_UNKNOWN,
                 Location::new(self.env.file, name.span()),
@@ -1562,7 +1562,7 @@ impl<'a> Typer<'a> {
             && let ExprKind::EndpointOf(input) = argument.value.kind
         {
             if Some(input) == self.out {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::ENDPOINT_ARGUMENT,
                     argument.value.at,
@@ -1590,7 +1590,7 @@ impl<'a> Typer<'a> {
             && let ExprKind::ChildEndpointOf(child) = &argument.value.kind
             && self.deferred_pack_selection(child).is_none()
         {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Phase,
                 codes::ENDPOINT_ARGUMENT,
                 argument.value.at,
@@ -1689,7 +1689,7 @@ impl<'a> Typer<'a> {
                     listed,
                 })
                 .collect();
-            let reported = self.diagnostics.len();
+            let reported = self.results.diagnostics.len();
             let arguments = self.bind(name, list, &slots, Takes::Parameters);
             let ty = signature.result.as_ref().map_or(Type::Unknown, known);
             if computed {
@@ -1700,7 +1700,7 @@ impl<'a> Typer<'a> {
             // it is held to that. Not where something else was
             // reported of the call (ERR-9), nor where the function has
             // generic parameters this pass does not resolve.
-            if generics.is_empty() && self.diagnostics.len() == reported {
+            if generics.is_empty() && self.results.diagnostics.len() == reported {
                 let at =
                     Location::new(self.env.file, Span::new(name.span().start, list.span().end));
                 if !self.function_laws_met(at, (module, declaration), &[], &[], &arguments) {
@@ -1743,7 +1743,7 @@ impl<'a> Typer<'a> {
             .map(|generic| generic.name.as_str())
             .collect();
         let callee = &program.modules[module].declarations[declaration];
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let braces_only = dependent_slot(&program.modules[module], signature).is_some();
         let mut values = self.named_generics(list, signature, &mut found, braces_only);
         values.extend(self.dependent_written_values(given, signature));
@@ -1906,7 +1906,7 @@ impl<'a> Typer<'a> {
             &mut found,
         );
 
-        if !faulty && self.diagnostics.len() == reported && !unknown {
+        if !faulty && self.results.diagnostics.len() == reported && !unknown {
             let resolved_map: Vec<(Location, &Argument)> = generics
                 .iter()
                 .zip(&found)
@@ -1927,7 +1927,7 @@ impl<'a> Typer<'a> {
                     let shown_actual = display_sized_type(actual);
                     let expected = crate::declared::substitute_within(pattern, &resolved_map);
                     let shown_expected = display_sized_type(&expected);
-                    self.diagnostics.emit(
+                    self.results.diagnostics.emit(
                         error(
                             Category::Type,
                             codes::TYPE_MISMATCH,
@@ -1976,7 +1976,7 @@ impl<'a> Typer<'a> {
             })
             .map(|generic| generic.name.as_str())
             .collect();
-        let judged = !faulty && self.diagnostics.len() == reported && !unknown;
+        let judged = !faulty && self.results.diagnostics.len() == reported && !unknown;
         let at = Location::new(self.env.file, Span::new(name.span().start, list.span().end));
         let requires_rejects = judged
             && !unresolved.is_empty()
@@ -1984,7 +1984,7 @@ impl<'a> Typer<'a> {
         let reports_unresolved = judged && !unresolved.is_empty() && !requires_rejects;
         if reports_unresolved {
             let names: Vec<String> = unresolved.iter().map(|name| format!("`{name}`")).collect();
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::GENERIC_UNRESOLVED,
@@ -2028,7 +2028,7 @@ impl<'a> Typer<'a> {
             (at, name.text()),
             signature,
             (&own, &resolved),
-            self.diagnostics,
+            self.results.diagnostics,
         );
         let type_packs: Vec<_> = type_packs.into_iter().flatten().collect();
         crate::key_types::call_keys(
@@ -2036,7 +2036,7 @@ impl<'a> Typer<'a> {
             (at, name.text()),
             signature,
             (&own, &resolved, &type_packs),
-            self.diagnostics,
+            self.results.diagnostics,
         );
         let pack_types = PackTypes::new(generics, &type_packs);
         let ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
@@ -2089,7 +2089,7 @@ impl<'a> Typer<'a> {
             requirements,
             defer_pack_members,
             test_candidates: self.env.test_candidates,
-            contextual: if !faulty && self.diagnostics.len() == reported {
+            contextual: if !faulty && self.results.diagnostics.len() == reported {
                 contextual
             } else {
                 Vec::new()
@@ -2145,7 +2145,7 @@ impl<'a> Typer<'a> {
             }) {
                 continue;
             }
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::TYPE_NOT_ORDINARY,
@@ -2332,7 +2332,7 @@ impl<'a> Typer<'a> {
             for index in dependent {
                 found[index] = None;
             }
-            let before = self.diagnostics.len();
+            let before = self.results.diagnostics.len();
             self.generic_values(
                 &name,
                 declared,
@@ -2340,7 +2340,7 @@ impl<'a> Typer<'a> {
                 (&[], &defaulted),
                 &mut found,
             );
-            if self.diagnostics.len() != before {
+            if self.results.diagnostics.len() != before {
                 call.kind = ExprKind::Unread;
                 return true;
             }
@@ -2355,7 +2355,7 @@ impl<'a> Typer<'a> {
             .map(|generic| generic.at)
             .collect();
         let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
-        let before = self.diagnostics.len();
+        let before = self.results.diagnostics.len();
         if listed {
             self.check_value_type_arguments(
                 &declared.name,
@@ -2443,19 +2443,19 @@ impl<'a> Typer<'a> {
             (call.at, &declared.name),
             signature,
             (&own, &resolved),
-            self.diagnostics,
+            self.results.diagnostics,
         );
         crate::key_types::call_keys(
             self.env.program,
             (call.at, &declared.name),
             signature,
             (&own, &resolved, &packs),
-            self.diagnostics,
+            self.results.diagnostics,
         );
         let callee = (*module, *declaration);
         // GEN-10: the same quantified check applies when a graph
         // completes the pack types that source typing could not see.
-        if self.diagnostics.len() == before {
+        if self.results.diagnostics.len() == before {
             if let Some(missing) = pack_types.written_member_fault(owner, *declaration, &map) {
                 self.pack_member_fault(call.at, &missing);
             } else if packs.is_empty() {

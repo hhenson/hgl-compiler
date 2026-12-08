@@ -109,18 +109,16 @@ pub(super) enum BoundPack {
 impl<'a> Typer<'a> {
     /// A concrete membership condition selects this arm's source reports.
     pub(super) fn report_pack_branch(&mut self, branch: &SyntaxNode) {
-        if let Some(selected) = self.selected_pack_branches {
-            selected
-                .borrow_mut()
-                .extend(branch.ancestors().filter_map(|arm| {
-                    let parent = arm.parent()?;
-                    (is_pack_key_if(&parent) && parent.children().skip(1).any(|child| child == arm))
-                        .then(|| self.at(&arm))
-                }));
-        }
+        let file = self.env.file;
+        self.results
+            .record_pack_branches(branch.ancestors().filter_map(|arm| {
+                let parent = arm.parent()?;
+                (is_pack_key_if(&parent) && parent.children().skip(1).any(|child| child == arm))
+                    .then(|| Location::new(file, arm.span()))
+            }));
         if let Some(reports) = self.env.program.pack_branch_reports.get(&self.at(branch)) {
             for report in reports {
-                self.diagnostics.emit(report.clone());
+                self.results.diagnostics.emit(report.clone());
             }
         }
     }
@@ -130,13 +128,13 @@ impl<'a> Typer<'a> {
     pub(super) fn unread_pack_call(&mut self, list: &SyntaxNode) -> Option<(ExprKind, Type)> {
         let mut spreads = spread_operands(list).peekable();
         spreads.peek()?;
-        let before = self.diagnostics.len();
+        let before = self.results.diagnostics.len();
         for spread in spreads.map(ungrouped) {
             if spread.kind() == SyntaxKind::PackComprehension {
                 self.check_pack_comprehension(&spread);
             }
         }
-        if self.diagnostics.len() != before {
+        if self.results.diagnostics.len() != before {
             return Some((ExprKind::Unread, Type::Unknown));
         }
         Some(self.unread_call(list))
@@ -168,7 +166,7 @@ impl<'a> Typer<'a> {
         if self.env.inputs.pack_inputs.is_some() && !computed {
             return None;
         }
-        let before = self.diagnostics.len();
+        let before = self.results.diagnostics.len();
         for spread in spreads {
             let operand = ungrouped(spread.clone());
             if operand.kind() == SyntaxKind::PackComprehension {
@@ -179,7 +177,7 @@ impl<'a> Typer<'a> {
                 .local_of(&operand)
                 .is_some_and(|local| self.names_pack(local));
             if !pack {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     self.at(&spread),
@@ -188,7 +186,7 @@ impl<'a> Typer<'a> {
                 ));
             }
         }
-        if self.diagnostics.len() != before {
+        if self.results.diagnostics.len() != before {
             return Some((ExprKind::Unread, Type::Unknown));
         }
         let ty = result
@@ -263,7 +261,7 @@ impl<'a> Typer<'a> {
             .children()
             .find(|part| crate::read::is_type(part.kind()))
         {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 self.at(&annotation),
@@ -461,7 +459,7 @@ impl<'a> Typer<'a> {
         if let Some((_, pack)) = operand {
             self.check_key_pack(&pack);
         } else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 self.at(&iterable),
@@ -478,7 +476,7 @@ impl<'a> Typer<'a> {
             if let Some(condition) = entry.children().next()
                 && self.reads_runtime_binding(&condition)
             {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     self.at(&condition),
@@ -542,7 +540,7 @@ impl<'a> Typer<'a> {
         if let Some(binding) = self.env.bindings.get(&(self.env.file, name.span().start))
             && self.is_type_pack(binding)
         {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 self.at(node),
@@ -576,7 +574,7 @@ impl<'a> Typer<'a> {
                 kind: LocalKind::PackIterationKey,
             }) = self.env.bindings.get(&(self.env.file, name.span().start))
         {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Name,
                     codes::BINDING_IMMUTABLE,
@@ -622,7 +620,7 @@ impl<'a> Typer<'a> {
             }
             Err(Fault::Reported | Fault::Failed) => false,
             _ => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     self.at(&key),
@@ -650,7 +648,7 @@ impl<'a> Typer<'a> {
         };
         let valid = self.is_type_pack(binding);
         if !valid {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 Location::new(self.env.file, name.span()),
@@ -840,7 +838,7 @@ impl<'a> Typer<'a> {
                     self.bound.truncate(before);
                 }
                 Ok(None) => {}
-                Err((condition, _)) => self.diagnostics.emit(error(
+                Err((condition, _)) => self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     self.at(&condition),

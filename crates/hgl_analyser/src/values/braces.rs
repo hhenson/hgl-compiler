@@ -47,12 +47,12 @@ impl Typer<'_> {
                 if public.parameters[slot].pack.is_some() || targets.as_slice() == [slot] {
                     continue;
                 }
-                let before = self.diagnostics.len();
+                let before = self.results.diagnostics.len();
                 let actual = ready
                     .as_ref()
                     .map(|value| value.ty.clone())
                     .unwrap_or_else(|| self.expression(node, Some(&Type::Unknown)).ty);
-                if self.diagnostics.len() == before && whole(&actual) && !open(&actual) {
+                if self.results.diagnostics.len() == before && whole(&actual) && !open(&actual) {
                     sources[slot] = if ready.is_some() {
                         Some(actual)
                     } else {

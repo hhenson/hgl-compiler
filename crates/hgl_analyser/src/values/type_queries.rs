@@ -205,7 +205,7 @@ fn query_type_with_bindings_inner(
         // concrete application after those arguments have also been placed.
         ty = program.specialize_type(&ty, &map);
     }
-    let new_errors = typer.diagnostics.as_slice()[before..]
+    let new_errors = typer.results.diagnostics.as_slice()[before..]
         .iter()
         .any(|report| report.severity == Severity::Error);
     let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
@@ -216,7 +216,7 @@ fn query_type_with_bindings_inner(
     } else if declaration_pass
         && !signature.generics.is_empty()
         && !type_has_deferred_query(&ty)
-        && (!selecting.borrow().is_empty() || typer.nested_query_selects)
+        && (!selecting.borrow().is_empty() || typer.results.nested_query_selects)
     {
         // Capture only parameters used by the operand. The argument taking
         // this default is not an input unless the default actually names it.

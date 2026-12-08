@@ -53,6 +53,7 @@ use dependent_packs::MemberFault;
 use endpoints::endpoint_argument;
 use env::{BodyKind, Env, InstanceInputs};
 use modes::Modes;
+use read_results::{Results, ResultsMark};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
 pub(crate) use constants::{ParameterDefaultRead, generic_default, reread_parameter_default};
@@ -134,6 +135,7 @@ mod operators;
 // `requires`, and what a generic body may call by it (GEN-3, GEN-7, GEN-16).
 mod provisional_types;
 mod quantifiers;
+mod read_results;
 mod requirements;
 pub(crate) use requirements::{bounded_instance_key, check_requirement_operands};
 // The result forms, the parts of a result and of an error, and `capture` (ERR-2 to ERR-7).
@@ -270,12 +272,12 @@ pub(crate) fn check(
                     let mut typer =
                         Typer::new(program, module, declaration, signature, found, diagnostics)
                             .record_direct_anonymous(&direct);
-                    typer.deferred_type_fit = Some(&deferred_fit);
-                    typer.generic_field_loop = Some(&generic_field_loop);
+                    typer.results.deferred_type_fit = Some(&deferred_fit);
+                    typer.results.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
                     } else {
-                        typer.inferred_key_exprs = Some(&body_inferred_keys);
+                        typer.results.inferred_key_exprs = Some(&body_inferred_keys);
                     }
                     typer.body()
                 }
@@ -292,12 +294,12 @@ pub(crate) fn check(
                     let mut typer =
                         Typer::new(program, module, declaration, signature, found, diagnostics)
                             .record_direct_anonymous(&direct);
-                    typer.deferred_type_fit = Some(&deferred_fit);
-                    typer.generic_field_loop = Some(&generic_field_loop);
+                    typer.results.deferred_type_fit = Some(&deferred_fit);
+                    typer.results.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
                     } else {
-                        typer.inferred_key_exprs = Some(&body_inferred_keys);
+                        typer.results.inferred_key_exprs = Some(&body_inferred_keys);
                     }
                     if crate::phases::is_source(declaration) {
                         typer.source()
@@ -314,20 +316,20 @@ pub(crate) fn check(
                     let mut typer =
                         Typer::new(program, module, declaration, signature, found, diagnostics)
                             .record_direct_anonymous(&direct);
-                    typer.deferred_type_fit = Some(&deferred_fit);
-                    typer.generic_field_loop = Some(&generic_field_loop);
+                    typer.results.deferred_type_fit = Some(&deferred_fit);
+                    typer.results.generic_field_loop = Some(&generic_field_loop);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
                     } else {
-                        typer.inferred_key_exprs = Some(&body_inferred_keys);
+                        typer.results.inferred_key_exprs = Some(&body_inferred_keys);
                     }
-                    let reported = typer.diagnostics.len();
+                    let reported = typer.results.diagnostics.len();
                     let (body, pending) = typer.graph();
                     if typer.unsettled_callback_pair {
                         callback_phase_bodies.push((index, position));
                         typer.check_open_pair_reports(found, reported);
                     }
-                    if typer.unsettled_list_size {
+                    if typer.results.unsettled_list_size {
                         deferred_list_sizes.push((index, position));
                     }
                     check_return = pending;
@@ -802,12 +804,12 @@ pub(crate) fn reread_instance_body(
     };
     let mut typer = Typer::read(env, found.selecting, diagnostics);
     let selected = RefCell::new(Vec::new());
-    typer.selected_pack_branches = Some(&selected);
+    typer.results.selected_pack_branches = Some(&selected);
     // FN-17, GEN-17: a concrete pack may reveal a pair that the source
     // reading could not visit. Use this instance's actual callback bindings.
     let body =
         if owner.phases[declaration] == Some(Phase::Graph) && typer.mark_open_instance_captures() {
-            let before = typer.diagnostics.len();
+            let before = typer.results.diagnostics.len();
             let (body, _) = typer.graph();
             if typer.unsettled_callback_pair {
                 typer.check_open_pair_reports(found, before);
@@ -920,6 +922,8 @@ struct Tables<'a> {
 struct Typer<'a> {
     /// The fixed context shared by this read and its helpers.
     env: Rc<Env<'a>>,
+    /// The outputs produced by the read and their rollback journal.
+    results: Results<'a>,
     /// Immediate-call values and observations local to an anonymous body.
     anonymous_flow: Option<AnonymousFlow>,
     /// The kind of body and the context of the current read.
@@ -927,16 +931,12 @@ struct Typer<'a> {
     /// Known immutable graph bindings needed by direct anonymous calls.
     /// Initialized only for a graph that writes such a call.
     graph_immediate_values: OnceCell<Option<ImmediateBindings>>,
-    /// The committed pack branches a concrete body actually read (CTRL-16).
-    selected_pack_branches: Option<&'a RefCell<Vec<Location>>>,
     /// The parameters and locals found so far.
     locals: Vec<Local>,
     /// Operand categories learned while probing one pair's arguments.
     pair_phases: Option<calls::PairPhases>,
     /// An open callback can change a committed named-pair selection (FN-4).
     unsettled_callback_pair: bool,
-    /// A local size needs the concrete graph body to decide its category.
-    unsettled_list_size: bool,
     /// Hypothetical capture categories used only to check an open graph declaration.
     callback_captures: Vec<ValueCategory>,
     /// Nesting depth of `anonymous_pair_category` role probes; lets nested
@@ -996,8 +996,6 @@ struct Typer<'a> {
     /// are met, and is cut back to where it stood when a branch or a
     /// block ends.
     present: Vec<Fact>,
-    /// A nested descriptor's cold operand selected an overload provisionally.
-    nested_query_selects: bool,
     /// Inferred bindings whose type depends on per-instance operator selection.
     provisional_locals: HashMap<LocalId, Type>,
     /// The locals a capability has been bound to, each with the
@@ -1107,26 +1105,6 @@ struct Typer<'a> {
     /// Log of `type(...)` cache insertions in `constants`, with their previous
     /// value, so speculative rollbacks (`take_back`) restore the cache cleanly.
     type_query_locations: Vec<(Location, Option<crate::constant::QueryType>)>,
-    /// A committed field loop needs the concrete struct layout (CTRL-12).
-    generic_field_loop: Option<&'a Cell<bool>>,
-    /// A committed fit in this declaration depends on a concrete Type identity.
-    deferred_type_fit: Option<&'a Cell<bool>>,
-    /// Non-generic written types whose deferred `type(...)` arguments resolved
-    /// during body typing, written back to `Module::written` afterwards.
-    resolved_written: Option<&'a RefCell<ResolvedWritten>>,
-    /// Unannotated `{...}` / `{k: v}` expressions in generic bodies whose
-    /// key/element type still names a generic parameter or pack member.
-    inferred_key_exprs: Option<&'a RefCell<Vec<Location>>>,
-    /// Where the checked bodies of directly invoked anonymous functions
-    /// are kept for the cycle check, once the typed call has dropped them.
-    direct_anonymous: Option<&'a RefCell<Vec<DirectAnonymous>>>,
-    /// See [`Tables::selecting`].
-    selecting: &'a RefCell<Vec<Selecting>>,
-    /// UNIT-7 names visited in a committed reading during the lexical default audit.
-    default_name_visits: Option<Vec<Location>>,
-    /// For a possible capability capture, whether a braced literal was read
-    /// with a struct schema. Tentative argument readings are rolled back.
-    capture_key_reads: Option<Vec<(Location, bool)>>,
     /// Active computed-pack passes, from the outermost to the current one.
     pack_passes: Vec<(String, hir::PackKey)>,
     /// CTRL-16 field names in the currently expanded struct loop passes.
@@ -1143,7 +1121,6 @@ struct Typer<'a> {
     /// one unresolved generic from known data"): `M` of `requires M ==
     /// .slow` is `.slow` where the body gives it to an option.
     bound: Vec<(Location, crate::types::Argument)>,
-    diagnostics: &'a mut Diagnostics,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -1274,13 +1251,12 @@ impl<'a> Typer<'a> {
         let declaration = env.declaration;
         Typer {
             env: Rc::new(env),
+            results: Results::new(selecting, diagnostics),
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
-            selected_pack_branches: None,
             locals: Vec::new(),
             pair_phases: None,
             unsettled_callback_pair: false,
-            unsettled_list_size: false,
             callback_captures: Vec::new(),
             probing_pair_role: 0,
             probe_saw_temporal: false,
@@ -1300,7 +1276,6 @@ impl<'a> Typer<'a> {
             unrolled_range_bindings: Vec::new(),
             out: None,
             present: Vec::new(),
-            nested_query_selects: false,
             provisional_locals: HashMap::new(),
             aliases: HashMap::new(),
             bound_children: HashMap::new(),
@@ -1324,34 +1299,25 @@ impl<'a> Typer<'a> {
             candidates: HashMap::new(),
             constants: Default::default(),
             type_query_locations: Vec::new(),
-            generic_field_loop: None,
-            deferred_type_fit: None,
-            resolved_written: None,
-            inferred_key_exprs: None,
-            direct_anonymous: None,
-            selecting,
-            default_name_visits: None,
-            capture_key_reads: None,
             pack_passes: Vec::new(),
             field_passes: Vec::new(),
             field_items: Vec::new(),
             bound_packs: HashMap::new(),
             bound: Vec::new(),
-            diagnostics,
         }
     }
 
     /// Records resolved non-generic body written types so `Module::written`
     /// is updated after typing the module.
     fn record_resolved_written(mut self, target: &'a RefCell<ResolvedWritten>) -> Self {
-        self.resolved_written = Some(target);
+        self.results.resolved_written = Some(target);
         self
     }
 
     /// Keeps the checked bodies of directly invoked anonymous functions
     /// so the cycle check can read their calls (UNIT-8).
     fn record_direct_anonymous(mut self, target: &'a RefCell<Vec<DirectAnonymous>>) -> Self {
-        self.direct_anonymous = Some(target);
+        self.results.direct_anonymous = Some(target);
         self
     }
 
@@ -1376,11 +1342,8 @@ impl<'a> Typer<'a> {
                 |entry| entry.at,
             );
         let resolved = self.resolve_deferred_in_type(at, written);
-        if let Some(target) = self.resolved_written {
-            target
-                .borrow_mut()
-                .push(((self.env.file, start), resolved.clone()));
-        }
+        self.results
+            .record_written((self.env.file, start), &resolved);
         Some(Cow::Owned(resolved))
     }
 
@@ -1417,7 +1380,7 @@ impl<'a> Typer<'a> {
             .absent_type_uses
             .and_then(|uses| uses.get(&(self.env.file, start)))
         {
-            self.diagnostics.emit(absent_type_argument(*at));
+            self.results.diagnostics.emit(absent_type_argument(*at));
         }
     }
 
@@ -1506,8 +1469,7 @@ impl<'a> Typer<'a> {
     /// [`Typer::take_back`].
     fn mark(&self) -> Mark {
         Mark {
-            diagnostics: self.diagnostics.len(),
-            warnings: self.diagnostics.warning_mark(),
+            results: self.results.mark(),
             locals: self.locals.len(),
             local_values: self.locals.clone(),
             declared: self.declared.clone(),
@@ -1520,31 +1482,12 @@ impl<'a> Typer<'a> {
             driven: self.driven,
             undriven: self.undriven.clone(),
             present: self.present.len(),
-            selecting: self.selecting.borrow().len(),
             type_queries: self.type_query_locations.len(),
-            nested_query_selects: self.nested_query_selects,
-            generic_field_loop: self.generic_field_loop.is_some_and(Cell::get),
-            deferred_type_fit: self.deferred_type_fit.is_some_and(Cell::get),
             immediate_calls: self
                 .anonymous_flow
                 .as_ref()
                 .map_or(0, |scope| scope.immediate_calls.len()),
             unsettled_callback_pair: self.unsettled_callback_pair,
-            unsettled_list_size: self.unsettled_list_size,
-            selected_pack_branches: self
-                .selected_pack_branches
-                .map_or(0, |selected| selected.borrow().len()),
-            resolved_written: self
-                .resolved_written
-                .map_or(0, |target| target.borrow().len()),
-            inferred_key_exprs: self
-                .inferred_key_exprs
-                .map_or(0, |target| target.borrow().len()),
-            direct_anonymous: self
-                .direct_anonymous
-                .map_or(0, |target| target.borrow().len()),
-            default_name_visits: self.default_name_visits.as_ref().map_or(0, Vec::len),
-            capture_key_reads: self.capture_key_reads.as_ref().map_or(0, Vec::len),
             probe_saw_temporal: self.probe_saw_temporal,
             cycles: self.cycles,
             spec_root: self.spec_root.clone(),
@@ -1566,49 +1509,9 @@ impl<'a> Typer<'a> {
     /// first to learn something and then where it stands, must leave
     /// one reading's worth of each.
     fn take_back(&mut self, mark: Mark, keep_flow: bool) -> bool {
-        if let Some(reads) = &mut self.capture_key_reads {
-            reads.truncate(mark.capture_key_reads);
-        }
-        if let Some(visits) = &mut self.default_name_visits {
-            visits.truncate(mark.default_name_visits);
-        }
-        self.nested_query_selects = mark.nested_query_selects;
         self.unsettled_callback_pair = mark.unsettled_callback_pair;
-        self.unsettled_list_size = mark.unsettled_list_size;
-        if let Some(selected) = self.selected_pack_branches {
-            selected.borrow_mut().truncate(mark.selected_pack_branches);
-        }
-        if let Some(deferred) = self.generic_field_loop {
-            deferred.set(mark.generic_field_loop);
-        }
-        if let Some(deferred) = self.deferred_type_fit {
-            deferred.set(mark.deferred_type_fit);
-        }
-        self.diagnostics.restore_warnings(mark.warnings);
-        let clean = self.diagnostics.len() == mark.diagnostics;
-        // A construct's spent allowance is reported once, and the report
-        // stands though the reading it was spent in is taken back.
-        let spent: Vec<_> = self.diagnostics.as_slice()[mark.diagnostics..]
-            .iter()
-            .filter(|diagnostic| {
-                diagnostic.code == hgl_diagnostics::Code::Local(crate::codes::local::READING_LIMIT)
-            })
-            .cloned()
-            .collect();
-        self.diagnostics.truncate(mark.diagnostics);
-        for diagnostic in spent {
-            self.diagnostics.emit(diagnostic);
-        }
+        let clean = self.results.take_back(&mark.results);
         self.restore_type_queries(mark.type_queries);
-        if let Some(target) = self.resolved_written {
-            target.borrow_mut().truncate(mark.resolved_written);
-        }
-        if let Some(target) = self.inferred_key_exprs {
-            target.borrow_mut().truncate(mark.inferred_key_exprs);
-        }
-        if let Some(target) = self.direct_anonymous {
-            target.borrow_mut().truncate(mark.direct_anonymous);
-        }
         self.restore_read(&mark, keep_flow);
         #[cfg(debug_assertions)]
         mark.rollback.check(self, keep_flow);
@@ -1632,9 +1535,6 @@ impl<'a> Typer<'a> {
     /// Restores the surrounding scope after an anonymous function's
     /// body or a tentative read, keeping the current diagnostics.
     fn restore_read(&mut self, mark: &Mark, keep_flow: bool) {
-        // A call the reading put to be selected for each instance goes
-        // with it: the reading that stands puts its own.
-        self.selecting.borrow_mut().truncate(mark.selecting);
         if let Some(scope) = self.anonymous_flow.as_mut() {
             scope.immediate_calls.truncate(mark.immediate_calls);
         }
@@ -1713,7 +1613,7 @@ impl<'a> Typer<'a> {
         self.rereads = 0;
         if !self.spent && !self.speculating {
             self.spent = true;
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 crate::local_error(
                     hgl_diagnostics::Category::Type,
                     crate::codes::local::READING_LIMIT,
@@ -1785,10 +1685,8 @@ const BOOL: Type = Type::Scalar(Scalar::Bool);
 
 /// What a reading may change, at one moment: see [`Typer::take_back`].
 struct Mark {
-    /// Pending warnings from successful argument readings.
-    warnings: usize,
-    /// How many diagnostics there are.
-    diagnostics: usize,
+    /// The reading's result and diagnostic checkpoint.
+    results: ResultsMark,
     /// How many locals there are.
     locals: usize,
     /// The locals' types and categories as well as their number.
@@ -1813,29 +1711,11 @@ struct Mark {
     undriven: Vec<Location>,
     /// How many bindings are proved not null.
     present: usize,
-    /// How many calls are put to be selected for each instance.
-    selecting: usize,
     /// How many `type(...)` cache insertions have been logged.
     type_queries: usize,
-    /// Whether a nested cold operand already required instance selection.
-    nested_query_selects: bool,
-    /// Whether a struct traversal was deferred before this tentative reading.
-    generic_field_loop: bool,
-    /// Whether a fit was deferred before this tentative reading.
-    deferred_type_fit: bool,
     /// Number of direct-call bodies kept by the enclosing immediate read.
     immediate_calls: usize,
     unsettled_callback_pair: bool,
-    unsettled_list_size: bool,
-    /// Number of selected pack branches before a tentative read (CTRL-16).
-    selected_pack_branches: usize,
-    /// How many body-level resolved written types have been recorded.
-    resolved_written: usize,
-    inferred_key_exprs: usize,
-    /// How many direct anonymous bodies the cycle check has kept (UNIT-8).
-    direct_anonymous: usize,
-    default_name_visits: usize,
-    capture_key_reads: usize,
     /// Whether the active role probe already observed a temporal pair call.
     probe_saw_temporal: bool,
     /// How many requirement tests have come back to themselves under
@@ -1904,18 +1784,7 @@ struct RollbackState {
     callback_captures: Vec<ValueCategory>,
     probing_pair_role: u32,
     probe_saw_temporal: bool,
-    selected_pack_branches: Option<Vec<Location>>,
-    unsettled_list_size: bool,
-    nested_query_selects: bool,
-    generic_field_loop: Option<bool>,
-    deferred_type_fit: Option<bool>,
-    resolved_written: Option<ResolvedWritten>,
-    inferred_key_exprs: Option<Vec<Location>>,
-    direct_anonymous: Option<Vec<DirectAnonymous>>,
-    selecting: Vec<Selecting>,
-    default_name_visits: Option<Vec<Location>>,
-    capture_key_reads: Option<Vec<(Location, bool)>>,
-    diagnostics: Diagnostics,
+    results: read_results::ResultsState,
 }
 
 #[cfg(debug_assertions)]
@@ -1976,24 +1845,7 @@ impl RollbackState {
             callback_captures: typer.callback_captures.clone(),
             probing_pair_role: typer.probing_pair_role,
             probe_saw_temporal: typer.probe_saw_temporal,
-            selected_pack_branches: typer
-                .selected_pack_branches
-                .map(|selected| selected.borrow().clone()),
-            unsettled_list_size: typer.unsettled_list_size,
-            nested_query_selects: typer.nested_query_selects,
-            generic_field_loop: typer.generic_field_loop.map(Cell::get),
-            deferred_type_fit: typer.deferred_type_fit.map(Cell::get),
-            resolved_written: typer
-                .resolved_written
-                .map(|resolved| resolved.borrow().clone()),
-            inferred_key_exprs: typer
-                .inferred_key_exprs
-                .map(|inferred| inferred.borrow().clone()),
-            direct_anonymous: typer.direct_anonymous.map(|direct| direct.borrow().clone()),
-            selecting: typer.selecting.borrow().clone(),
-            default_name_visits: typer.default_name_visits.clone(),
-            capture_key_reads: typer.capture_key_reads.clone(),
-            diagnostics: typer.diagnostics.clone(),
+            results: typer.results.snapshot(),
         }
     }
 
@@ -2051,17 +1903,6 @@ impl RollbackState {
             unsettled_callback_pair,
             callback_captures,
             probing_pair_role,
-            selected_pack_branches,
-            unsettled_list_size,
-            nested_query_selects,
-            generic_field_loop,
-            deferred_type_fit,
-            resolved_written,
-            inferred_key_exprs,
-            direct_anonymous,
-            selecting,
-            default_name_visits,
-            capture_key_reads,
         );
         if !keep_flow {
             unchanged!(
@@ -2098,21 +1939,7 @@ impl RollbackState {
                 changed.push("aliases");
             }
         }
-        // EXPR-5's reading.limit report deliberately survives its rollback.
-        let mut expected_diagnostics = self.diagnostics.clone();
-        for diagnostic in current
-            .diagnostics
-            .as_slice()
-            .iter()
-            .skip(expected_diagnostics.len())
-        {
-            if diagnostic.code == hgl_diagnostics::Code::Local(crate::codes::local::READING_LIMIT) {
-                expected_diagnostics.emit(diagnostic.clone());
-            }
-        }
-        if expected_diagnostics != current.diagnostics {
-            changed.push("diagnostics");
-        }
+        self.results.check(&current.results, &mut changed);
         assert!(
             changed.is_empty(),
             "a taken-back reading changed non-cache state at {:?}: {changed:?}",

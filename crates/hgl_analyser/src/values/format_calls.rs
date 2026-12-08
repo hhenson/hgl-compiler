@@ -264,7 +264,7 @@ impl Typer<'_> {
                 if (self.modes.graph || self.modes.value_code)
                     && !self.is_fixed(&pattern.value, &[])
                 {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::ARGUMENT_CONSTANT,
                         pattern.value.at,
@@ -275,7 +275,7 @@ impl Typer<'_> {
                 return;
             }
         };
-        let before = self.diagnostics.len();
+        let before = self.results.diagnostics.len();
         let Some(parts) = self.checked_places(&pattern.value, &text) else {
             return;
         };
@@ -417,14 +417,14 @@ impl Typer<'_> {
                     if let Some(note) = self.cycle_note() {
                         report = report.with_rule("FMT-5, GEN-16").with_note(note);
                     }
-                    self.diagnostics.emit(report);
+                    self.results.diagnostics.emit(report);
                 }
             }
         }
         if !missing {
             for (argument, used) in arguments.iter().zip(used) {
                 if !used && argument.pack.is_some() {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::FORMAT_UNUSED,
                         argument.value.at,
@@ -434,7 +434,7 @@ impl Typer<'_> {
                 }
             }
         }
-        if self.diagnostics.as_slice()[before..]
+        if self.results.diagnostics.as_slice()[before..]
             .iter()
             .any(|diagnostic| diagnostic.severity == Severity::Error)
         {
@@ -679,7 +679,8 @@ impl Typer<'_> {
                 ))
             })
             .unwrap_or(pattern.at);
-        self.diagnostics
+        self.results
+            .diagnostics
             .emit(error(Category::Type, code, at, message, rule));
     }
 }
