@@ -5,9 +5,7 @@
 
 mod fields;
 mod finite;
-mod solver;
-
-pub(super) use solver::{AdmissionFrame, Solver, SolverMark};
+mod solving;
 
 pub(super) use fields::{field_types, field_view, over_fields};
 use finite::FiniteDomains;
@@ -2566,33 +2564,6 @@ fn indexes_a_bound_name(module: &crate::Module, file: FileId, operand: &SyntaxNo
     module.uses.iter().any(|used| used.at == at)
 }
 
-/// What answers a requirement: see [`Typer::answered`].
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Answered {
-    /// Nothing: no one value candidate takes the types supplied, or
-    /// gives what the arrow states.
-    Unmet,
-    /// A requirement the enclosing declaration states (GEN-7): its
-    /// position among that declaration's requirements.
-    Stated(usize),
-    /// The one most-specific value candidate that takes the types
-    /// supplied (GEN-5).
-    Selected {
-        /// The position of its module in `Program::modules`.
-        module: usize,
-        /// Its position in that module's `declarations`.
-        declaration: usize,
-        /// What each of its generic parameters stands for.
-        generics: Vec<Argument>,
-        /// The selected types of each heterogeneous pack (GEN-10).
-        type_packs: Vec<hir::TypePackArgument>,
-        /// The requirement it answers, as it was under test, while its
-        /// own are answered; `None` for FMT-5's conversion, which is a
-        /// call and not a requirement.
-        tested: Option<Box<Tested>>,
-    },
-}
-
 /// Why FMT-5 finds no conversion to text ([`Typer::text_converter`]).
 pub(super) enum Unconverted {
     /// No one candidate of `convert` gives the text.
@@ -2600,10 +2571,6 @@ pub(super) enum Unconverted {
     /// Which candidate does cannot be told.
     Untold,
 }
-
-/// A requirement under test: its operator, the types it is supplied
-/// with, and the output asked of it ([`Typer::answered`]).
-pub(super) type Tested = (OperatorRef, Vec<Type>, Option<Type>);
 
 /// A named operator requirement of a declaration (GEN-16): `add_(T, T)
 /// -> T` requires that `add_` is callable with two values of `T`, and

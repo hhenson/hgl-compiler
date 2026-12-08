@@ -20,7 +20,7 @@ use crate::hir::{
     Argument, BinaryOperator, Callee, DeferredOperator, DeferredOption, Expr, ExprKind, Form,
     UnaryOperator, Value, ValueCategory,
 };
-use crate::program::{Binding, DeclarationKind, OperatorRef};
+use crate::program::{Binding, OperatorRef};
 use crate::syntax::{child, tokens, ungrouped};
 use crate::types::{Detail, Scalar, Signature, Type};
 use crate::{codes, error};
@@ -1084,23 +1084,7 @@ impl<'a> Typer<'a> {
         at: Location,
     ) -> Option<OperatorRef> {
         let program = self.env.program;
-        let found = self.identities.entry(name).or_insert_with(|| {
-            let core = program.core()?;
-            let module = &program.modules[core];
-            let declaration = module
-                .scope
-                .get(name)?
-                .iter()
-                .copied()
-                .find(|&declaration| {
-                    module.declarations[declaration].kind == DeclarationKind::Operator
-                })?;
-            Some(OperatorRef {
-                module: core,
-                declaration,
-            })
-        });
-        let identity = (*found)?;
+        let identity = self.selection.identity(program, name)?;
         let core = &program.modules[identity.module];
         let declaration = &core.declarations[identity.declaration];
         if core.path != self.env.module.path && !declaration.is_public() {

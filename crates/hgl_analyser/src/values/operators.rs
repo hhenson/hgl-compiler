@@ -1977,45 +1977,8 @@ impl<'a> Typer<'a> {
     /// "Library membership and registration order grant no priority."
     pub(super) fn value_candidates(&mut self, operator: OperatorRef) -> Vec<Candidate<'a>> {
         let all = self.modes.graph || self.modes.value_code;
-        let key = (operator.module, operator.declaration, all);
-        if let Some(found) = self.candidates.get(&key) {
-            return found.clone();
-        }
-        let program = self.env.program;
-        let mut candidates = Vec::new();
-        for (module, declared) in program.modules.iter().enumerate() {
-            for (declaration, candidate) in declared.declarations.iter().enumerate() {
-                // TST-1: a test-declared candidate is visible to every test
-                // of its module and to the bodies those tests call.
-                if candidate.test_owner.is_some()
-                    && self
-                        .env
-                        .test_candidates
-                        .map(crate::TestCandidateScope::module)
-                        != Some(module)
-                {
-                    continue;
-                }
-                // GEN-5: "A call in a value function or a runtime body
-                // selects among the value candidates. A call in a test's
-                // or an application's value code (TST-3, UNIT-14)
-                // selects among all of them ... A call in composition
-                // selects among all of them".
-                let admitted = match candidate.kind.candidate() {
-                    Some((Role::Value, Some(of))) => of == operator,
-                    Some((Role::Temporal, Some(of))) => all && of == operator,
-                    _ => false,
-                };
-                if !admitted {
-                    continue;
-                }
-                if let Some(Detail::Callable(signature)) = declared.details.get(declaration) {
-                    candidates.push((module, declaration, signature));
-                }
-            }
-        }
-        self.candidates.insert(key, candidates.clone());
-        candidates
+        self.selection
+            .candidates(self.env.program, operator, all, self.env.test_candidates)
     }
 
     /// One argument of an operator's call, read with nothing expected

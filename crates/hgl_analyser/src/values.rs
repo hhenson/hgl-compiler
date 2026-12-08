@@ -43,8 +43,7 @@ use hgl_source::FileId;
 
 use crate::hir::{self, Expr, Local, LocalId, ValueCategory};
 use crate::program::{
-    Binding, Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, OperatorRef, Phase,
-    Program, Role,
+    Binding, Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, Phase, Program, Role,
 };
 use crate::types::{Argument, CallArguments, Detail, Scalar, Signature, Type};
 use anonymous::{Anonymous, AnonymousFlow, ImmediateBindings};
@@ -55,7 +54,8 @@ use env::{BodyKind, Env, InstanceInputs};
 use modes::Modes;
 use read_flow::Flow;
 use read_results::{Results, ResultsMark};
-use requirements::{Solver, SolverMark};
+use requirement_solver::{Solver, SolverMark};
+use selection::{Candidate, SelectionMark, Selector};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
 pub(crate) use constants::{ParameterDefaultRead, generic_default, reread_parameter_default};
@@ -139,7 +139,9 @@ mod provisional_types;
 mod quantifiers;
 mod read_flow;
 mod read_results;
+mod requirement_solver;
 mod requirements;
+mod selection;
 pub(crate) use requirements::{bounded_instance_key, check_requirement_operands};
 // The result forms, the parts of a result and of an error, and `capture` (ERR-2 to ERR-7).
 mod results;
@@ -328,7 +330,7 @@ pub(crate) fn check(
                     }
                     let reported = typer.results.diagnostics.len();
                     let (body, pending) = typer.graph();
-                    if typer.unsettled_callback_pair {
+                    if typer.selection.unsettled_callback_pair() {
                         callback_phase_bodies.push((index, position));
                         typer.check_open_pair_reports(found, reported);
                     }
@@ -814,7 +816,7 @@ pub(crate) fn reread_instance_body(
         if owner.phases[declaration] == Some(Phase::Graph) && typer.mark_open_instance_captures() {
             let before = typer.results.diagnostics.len();
             let (body, _) = typer.graph();
-            if typer.unsettled_callback_pair {
+            if typer.selection.unsettled_callback_pair() {
                 typer.check_open_pair_reports(found, before);
                 // Keep selected pack arms from the same reading as the returned body.
                 selected.borrow_mut().clear();
@@ -936,18 +938,8 @@ struct Typer<'a> {
     /// Known immutable graph bindings needed by direct anonymous calls.
     /// Initialized only for a graph that writes such a call.
     graph_immediate_values: OnceCell<Option<ImmediateBindings>>,
-    /// Operand categories learned while probing one pair's arguments.
-    pair_phases: Option<calls::PairPhases>,
-    /// An open callback can change a committed named-pair selection (FN-4).
-    unsettled_callback_pair: bool,
-    /// Hypothetical capture categories used only to check an open graph declaration.
-    callback_captures: Vec<ValueCategory>,
-    /// Nesting depth of `anonymous_pair_category` role probes; lets nested
-    /// pair calls skip redundant committed reads during a tentative probe (FN-4).
-    probing_pair_role: u32,
-    /// Set during a tentative role probe when a short-circuited inner pair
-    /// selected its temporal definition; rolled back with [`Mark`].
-    probe_saw_temporal: bool,
+    /// Candidate lookup and callback phase evidence for the read.
+    selection: Selector<'a, calls::PairPhases>,
     /// How many more expressions of the construct being read may be
     /// read a second time: see [`REREADS`].
     rereads: u32,
@@ -962,14 +954,6 @@ struct Typer<'a> {
     spent: bool,
     /// The active requirement tests and their rollback state.
     solver: Solver,
-    /// The operator of core's module each symbol met so far stands for,
-    /// by the operator's name; `None` for one the program has not.
-    identities: HashMap<&'static str, Option<OperatorRef>>,
-    /// The candidates of each operator called so far, by the operator's
-    /// module and declaration and whether the temporal ones are among
-    /// them. A chain of symbols asks for the same operator's at every
-    /// link.
-    candidates: HashMap<(usize, usize, bool), Vec<Candidate<'a>>>,
     /// The values of the module constants this function's constants
     /// have named (UNIT-13): a constant named twice is read once.
     constants: crate::constant::Constants,
@@ -1094,11 +1078,6 @@ impl<'a> Typer<'a> {
             results: Results::new(selecting, diagnostics),
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
-            pair_phases: None,
-            unsettled_callback_pair: false,
-            callback_captures: Vec::new(),
-            probing_pair_role: 0,
-            probe_saw_temporal: false,
             rereads: allowance(&declaration.syntax),
             expressing: 0,
             construct: declaration.at,
@@ -1106,8 +1085,7 @@ impl<'a> Typer<'a> {
             modes: Modes::default(),
             flow: Flow::default(),
             solver: Solver::default(),
-            identities: HashMap::new(),
-            candidates: HashMap::new(),
+            selection: Selector::default(),
             constants: Default::default(),
             type_query_locations: Vec::new(),
         }
@@ -1283,8 +1261,7 @@ impl<'a> Typer<'a> {
                 .anonymous_flow
                 .as_ref()
                 .map_or(0, |scope| scope.immediate_calls.len()),
-            unsettled_callback_pair: self.unsettled_callback_pair,
-            probe_saw_temporal: self.probe_saw_temporal,
+            selection: self.selection.mark(),
             solver: self.solver.mark(),
             #[cfg(debug_assertions)]
             rollback: Box::new(RollbackState::of(self)),
@@ -1301,7 +1278,7 @@ impl<'a> Typer<'a> {
     /// first to learn something and then where it stands, must leave
     /// one reading's worth of each.
     fn take_back(&mut self, mut mark: Mark, keep_flow: bool) -> bool {
-        self.unsettled_callback_pair = mark.unsettled_callback_pair;
+        self.selection.restore_unsettled(mark.selection);
         let clean = self.results.take_back(&mark.results);
         self.restore_type_queries(mark.type_queries);
         self.restore_read(&mut mark, keep_flow);
@@ -1350,9 +1327,7 @@ impl<'a> Typer<'a> {
             }
         }
         self.flow.restore(std::mem::take(&mut mark.flow), keep_flow);
-        if !keep_flow {
-            self.probe_saw_temporal = mark.probe_saw_temporal;
-        }
+        self.selection.restore_role(mark.selection, keep_flow);
         self.solver.restore(&mark.solver);
     }
 
@@ -1458,9 +1433,8 @@ struct Mark {
     type_queries: usize,
     /// Number of direct-call bodies kept by the enclosing immediate read.
     immediate_calls: usize,
-    unsettled_callback_pair: bool,
-    /// Whether the active role probe already observed a temporal pair call.
-    probe_saw_temporal: bool,
+    /// Selection observations that a tentative read can change.
+    selection: SelectionMark,
     /// Requirement observations that a tentative read can change.
     solver: SolverMark,
     /// All other non-cache state, retained only where debug assertions run.
@@ -1479,11 +1453,7 @@ struct RollbackState {
     modes: Modes,
     flow: Flow,
     solver: Solver,
-    pair_phases: Option<calls::PairPhases>,
-    unsettled_callback_pair: bool,
-    callback_captures: Vec<ValueCategory>,
-    probing_pair_role: u32,
-    probe_saw_temporal: bool,
+    selection: selection::SelectionSnapshot<calls::PairPhases>,
     results: read_results::ResultsState,
 }
 
@@ -1506,11 +1476,7 @@ impl RollbackState {
             modes: typer.modes.clone(),
             flow: typer.flow.clone(),
             solver: typer.solver.clone(),
-            pair_phases: typer.pair_phases.clone(),
-            unsettled_callback_pair: typer.unsettled_callback_pair,
-            callback_captures: typer.callback_captures.clone(),
-            probing_pair_role: typer.probing_pair_role,
-            probe_saw_temporal: typer.probe_saw_temporal,
+            selection: typer.selection.snapshot(),
             results: typer.results.snapshot(),
         }
     }
@@ -1531,20 +1497,17 @@ impl RollbackState {
                 )*
             };
         }
+        if keep_flow {
+            current.selection.keep_role_evidence(&self.selection);
+        }
         unchanged!(
             env,
             anonymous_immediate_values,
             anonymous_immediate_calls,
             modes,
             solver,
-            pair_phases,
-            unsettled_callback_pair,
-            callback_captures,
-            probing_pair_role,
+            selection,
         );
-        if !keep_flow {
-            unchanged!(probe_saw_temporal);
-        }
         self.flow.check(&mut current.flow, keep_flow, &mut changed);
         self.results.check(&current.results, &mut changed);
         assert!(
@@ -1554,10 +1517,6 @@ impl RollbackState {
         );
     }
 }
-
-/// A value candidate of an operator: the positions of its module and of
-/// its declaration there, and its signature.
-type Candidate<'a> = (usize, usize, &'a Signature);
 
 /// What the `.value` of a capture is (ERR-7).
 #[derive(Debug, Clone, PartialEq)]
