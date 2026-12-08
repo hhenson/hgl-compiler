@@ -71,10 +71,20 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "examples.abstract_category",
         "GEN-3: `abstract struct` category in requires (#1071)",
     ),
+    (
+        "hgl_core/spec/collection-operations.md",
+        "examples.collections",
+        "COLL-1 to COLL-5, SET-3: declared by hgl_core#281 and hgl_core#282",
+    ),
+    (
+        "hgl_core/spec/testing-and-eval.md",
+        "examples.eval_signal",
+        "CEVAL-2, TST-5: a `signal` input's `bool` replay in an eval (#1286)",
+    ),
 ];
 
 /// The rejection cases of core the compiler does not yet reject, each as
-/// `(file, declaration)`, the file under `tests/conformance/`: the
+/// `(file, declaration)`, the file under `tests/conformance/language/rejected/`: the
 /// `[rejections]` of `crates/hgl_hgraph/ci/unsupported_cases.toml`, which
 /// `hgl_build_tool check-core` reads too, so that the two agree. Each is
 /// listed under a reason that names the rule not yet built.
@@ -89,7 +99,7 @@ fn unrejected() -> Vec<(String, String)> {
         .take_while(|line| !line.trim_start().starts_with('['))
         .filter_map(|line| {
             let name = line.trim().strip_prefix('"')?.strip_suffix("\",")?;
-            let rest = name.strip_prefix("conformance::")?;
+            let rest = name.strip_prefix("conformance.language.rejected::")?;
             let (file, declaration) = rest.rsplit_once("::")?;
             Some((file.to_string(), declaration.to_string()))
         })
@@ -255,35 +265,76 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
     assert!(rejections > 0, "no example states a rejection");
 }
 
-/// UNIT-1, CONF-3: core's conformance cases are the parts of one module,
-/// and assemble into it with no name declared twice. Its source
-/// rejections are a module of their own, `conformance.rejections`.
-#[test]
-fn the_conformance_cases_assemble_into_one_module() {
-    let samples: Vec<common::Sample> = hgl_files("hgl_core/tests/conformance")
-        .into_iter()
-        .filter(|sample| !sample.origin.contains("/rejections/"))
-        .collect();
-    let files: Vec<(&str, &str)> = samples
-        .iter()
-        .map(|sample| (sample.origin.as_str(), sample.text.as_str()))
-        .collect();
-    let checked = check(&files);
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+/// The modules of core's conformance packs other than the rejected root,
+/// each with the directory under `tests/conformance/` its parts are in.
+const PACK_MODULES: [(&str, &str); 3] = [
+    ("conformance.language.accepted", "language/accepted/"),
+    ("conformance.runtime", "runtime/"),
+    ("conformance.runtime.realtime", "runtime/realtime/"),
+];
 
-    assert_eq!(checked.modules().len(), 1);
-    let module = checked.modules()[0];
-    assert_eq!(module.path, "conformance");
-    assert_eq!(module.files.len(), samples.len());
-    assert!(
-        module.files.iter().all(|file| file.part.is_some()),
-        "each case file is a named part"
-    );
-    assert!(!module.declarations.is_empty());
-    assert!(!module.tests.is_empty());
+/// The language pack's rejected root, under `tests/conformance/`.
+const REJECTED_ROOT: &str = "language/rejected/";
+
+/// Whether a conformance sample's file is under `tests/conformance/root`.
+fn under(sample: &common::Sample, root: &str) -> bool {
+    sample.origin.contains(&format!("conformance/{root}"))
 }
 
-/// TST-12, CONF-3: core's source rejections, `conformance.rejections`,
+/// UNIT-1, CONF-3: each module of core's conformance packs, the accepted
+/// language cases, the runtime cases and the real-time tier, is the named
+/// parts in its own directory, and assembles alone with no name declared
+/// twice. The language pack's rejections are a module of their own,
+/// `conformance.language.rejected`.
+#[test]
+fn each_conformance_pack_module_assembles_from_its_parts() {
+    let samples = hgl_files("hgl_core/tests/conformance");
+    let mut modules: BTreeMap<String, Vec<&common::Sample>> = BTreeMap::new();
+    for sample in samples
+        .iter()
+        .filter(|sample| !under(sample, REJECTED_ROOT))
+    {
+        modules
+            .entry(header(&sample.text).0)
+            .or_default()
+            .push(sample);
+    }
+    assert_eq!(
+        modules.keys().map(String::as_str).collect::<Vec<_>>(),
+        PACK_MODULES.map(|(module, _)| module),
+    );
+    for (path, root) in PACK_MODULES {
+        let parts = &modules[path];
+        let files: Vec<(&str, &str)> = parts
+            .iter()
+            .map(|sample| (sample.origin.as_str(), sample.text.as_str()))
+            .collect();
+        let checked = check(&files);
+        assert!(checked.findings.is_empty(), "{path}: {}", checked.report);
+        assert_eq!(checked.modules().len(), 1, "{path}");
+        let module = checked.modules()[0];
+        assert_eq!(module.path, path);
+        assert_eq!(module.files.len(), parts.len(), "{path}");
+        assert!(
+            module.files.iter().all(|file| file.part.is_some()),
+            "each case file of {path} is a named part"
+        );
+        // The module's parts are in its directory, and not below it.
+        assert!(
+            parts.iter().all(|sample| {
+                sample
+                    .origin
+                    .split_once("conformance/")
+                    .and_then(|(_, file)| file.strip_prefix(root))
+                    .is_some_and(|file| !file.contains('/'))
+            }),
+            "each part of {path} is a file of {root}"
+        );
+        assert!(!module.tests.is_empty(), "{path} holds cases");
+    }
+}
+
+/// TST-12, CONF-3: core's source rejections, `conformance.language.rejected`,
 /// are each rejected with the code their `# expect-error` annotation
 /// names, on the line it applies to, and with nothing else.
 /// The mapping cases include a call without a split argument (MAP-3)
@@ -292,7 +343,7 @@ fn the_conformance_cases_assemble_into_one_module() {
 fn the_conformance_rejections_are_rejected_as_annotated() {
     let samples: Vec<common::Sample> = hgl_files("hgl_core/tests/conformance")
         .into_iter()
-        .filter(|sample| sample.origin.contains("/rejections/"))
+        .filter(|sample| under(sample, REJECTED_ROOT))
         .collect();
     assert!(!samples.is_empty(), "core states source rejections");
     let files: Vec<(&str, &str)> = samples
@@ -307,7 +358,7 @@ fn the_conformance_rejections_are_rejected_as_annotated() {
         .map(|(file, declaration)| {
             let (name, text) = files
                 .iter()
-                .find(|(name, _)| name.ends_with(&format!("conformance/{file}")))
+                .find(|(name, _)| name.ends_with(&format!("conformance/{REJECTED_ROOT}{file}")))
                 .unwrap_or_else(|| panic!("no rejection file {file}"));
             (name.to_string(), declaration_lines(text, &declaration))
         })
@@ -338,5 +389,6 @@ fn the_conformance_rejections_are_rejected_as_annotated() {
     found.sort();
     assert!(!expected.is_empty());
     assert_eq!(found, expected, "{}", checked.report);
-    assert_eq!(checked.modules()[0].path, "conformance.rejections");
+    assert_eq!(checked.modules().len(), 1);
+    assert_eq!(checked.modules()[0].path, "conformance.language.rejected");
 }

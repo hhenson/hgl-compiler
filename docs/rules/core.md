@@ -775,7 +775,7 @@ runner: planned
 
 runner: planned
 
-- `conformance` and `conformance.rejections` assembled from parts; never shipped
+- `conformance.language.accepted`, `conformance.language.rejected`, `conformance.runtime` and `conformance.runtime.realtime` each assembled from its parts; never shipped
 
 ## CONF-4
 
@@ -1108,6 +1108,12 @@ transpiler: planned
 
 - #370.
 
+## SET-3
+
+transpiler: planned
+
+- `difference`'s value and temporal candidates on the hgraph target (#1338). Core's `examples.collections` is a pending module of the analyser corpus until core declares them (hgl_core#282).
+
 ## OUT-1
 
 transpiler: done
@@ -1284,3 +1290,189 @@ transpiler: partial
 
 - The bundled HGL value candidate calls `format` and `write` with flushing.
 - Left: the HGL graph candidate and its options (#434).
+
+## COLL-1
+
+transpiler: planned
+
+- `len`'s native value candidates (#1337). Core declares none yet (hgl_core#281); `examples.collections` is a pending module of the analyser corpus.
+
+## COLL-2
+
+transpiler: planned
+
+- `has` of a dictionary (#1337).
+
+## COLL-3
+
+transpiler: planned
+
+- `has` of a set (#1337).
+
+## COLL-4
+
+transpiler: planned
+
+- `remove` of a dictionary and of a set, through a `var` place as `append` (#1337).
+
+## COLL-5
+
+transpiler: planned
+
+- Lifted `len` and `has` in a graph, and `remove` rejected with a connection (#1337).
+
+## LIFT-1
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-2
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-3
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-4
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-5
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-6
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-7
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-8
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-9
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-10
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-11
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-12
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-13
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-14
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-15
+
+transpiler: planned
+
+- Needs a provider fixture that core does not have yet, as LIFT-23 says. No compiler code or test cites the rule (#1409).
+
+## LIFT-16
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-17
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-18
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-19
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-20
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-21
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-22
+
+transpiler: planned
+
+- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+
+## LIFT-23
+
+transpiler: planned
+
+- Needs a provider fixture that core does not have yet, as LIFT-23 says. No compiler code or test cites the rule (#1409).
+
+## TADD-1
+
+transpiler: planned
+
+- OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
+
+## TADD-2
+
+transpiler: planned
+
+- OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
+
+## TADD-3
+
+transpiler: planned
+
+- OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).

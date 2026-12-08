@@ -2,14 +2,18 @@
 
 use super::*;
 
-const DISCOVERY: &str =
-    "not run  executable  conformance::ready\nnot run  executable  conformance::pending\n";
-const PASSING: &str = "passed   executable  conformance::ready\n";
-const PENDING: &str = "not run  executable  conformance::pending\n";
+const DISCOVERY: &str = "not run  executable  conformance.runtime::ready\nnot run  executable  conformance.runtime::pending\n";
+const PASSING: &str = "passed   executable  conformance.runtime::ready\n";
+const PENDING: &str = "not run  executable  conformance.runtime::pending\n";
 const REASON: &str = "    fixture.hgl:3:4: the hgraph target does not write a graph switch yet\n";
-const REJECTION: &str = "spec/hgl_core/tests/conformance/rejections/children.hgl:46 fn whole";
-const NOT_REJECTED: &str = "    expected phase/payload.unguarded on line 49 of spec/hgl_core/tests/conformance/rejections/children.hgl: not reported\n";
+const REJECTION: &str =
+    "spec/hgl_core/tests/conformance/language/rejected/children.hgl:46 fn whole";
+const NOT_REJECTED: &str = "    expected phase/payload.unguarded on line 49 of spec/hgl_core/tests/conformance/language/rejected/children.hgl: not reported\n";
+const REJECTED: &Suite = &SUITES[0];
+const RUNTIME: &Suite = &SUITES[2];
 
+/// `suite` and the rejections listed for it travel together: the listed
+/// names are keyed by the suite's module.
 fn checked(
     inventory: &str,
     rows: &str,
@@ -17,7 +21,7 @@ fn checked(
     (rejected, failed_rejections): (usize, usize),
     (passed, failed, waiting): (usize, usize, usize),
     statuses: (i32, i32),
-    unrejected: &BTreeSet<&str>,
+    (suite, unrejected): (&Suite, &BTreeSet<&str>),
 ) -> Vec<String> {
     let discovered = Run {
         status: statuses.0,
@@ -30,25 +34,24 @@ fn checked(
              executable cases: {passed} passed, {failed} failed, {waiting} not run\n"
         ),
     };
-    let mut expected = BTreeMap::from([("conformance::pending", "a graph switch")]);
+    let mut expected = BTreeMap::from([("conformance.runtime::pending", "a graph switch")]);
     expected.extend(
         unrejected
             .iter()
             .map(|&name| (name, "a whole read needs `all_valid` (TIME-1)")),
     );
-    verify(&discovered, &execution, &expected, unrejected).unwrap()
+    verify(suite, &discovered, &execution, &expected, unrejected).unwrap()
 }
 
 #[test]
-fn each_invocation_has_only_its_own_suite_root() {
-    // Explicitly naming core would also select its examples (TST-14, SDOC-9).
-    for suite in SUITES {
+fn each_invocation_has_only_its_own_suite_root_and_no_integration_tier() {
+    // Explicitly naming core would also select its examples (TST-14, SDOC-9),
+    // and `--integration` would run the real-time tier in the normal check.
+    for suite in &SUITES {
         let root = Path::new("pinned-core");
-        let expected = vec![
-            OsString::from("test"),
-            root.join("tests").join(suite).into_os_string(),
-            OsString::from("--integration"),
-        ];
+        let mut suite_root = root.join("tests");
+        suite_root.extend(suite.root.split('/'));
+        let expected = vec![OsString::from("test"), suite_root.into_os_string()];
         assert_eq!(suite_args(root, suite, false), expected);
         assert_eq!(
             suite_args(root, suite, true),
@@ -72,7 +75,7 @@ fn accepts_only_the_reviewed_case_and_source_located_reason() {
             (0, 0),
             counts,
             (2, code),
-            &no_rejections,
+            (RUNTIME, &no_rejections),
         )
     };
     assert!(problems(REASON, (1, 0, 1), 2).is_empty());
@@ -99,7 +102,7 @@ fn detects_failed_new_missing_and_newly_passing_cases() {
             (0, 0),
             (0, 1, 1),
             (2, 1),
-            &no_rejections
+            (RUNTIME, &no_rejections)
         )
         .is_empty()
     );
@@ -112,12 +115,12 @@ fn detects_failed_new_missing_and_newly_passing_cases() {
             (0, 0),
             (1, 0, 1),
             (2, 2),
-            &no_rejections
+            (RUNTIME, &no_rejections)
         )
         .is_empty()
     );
 
-    let reduced = "not run  executable  conformance::ready\n";
+    let reduced = "not run  executable  conformance.runtime::ready\n";
     assert!(
         !checked(
             reduced,
@@ -126,7 +129,7 @@ fn detects_failed_new_missing_and_newly_passing_cases() {
             (0, 0),
             (1, 0, 0),
             (2, 0),
-            &no_rejections
+            (RUNTIME, &no_rejections)
         )
         .is_empty()
     );
@@ -139,7 +142,7 @@ fn detects_failed_new_missing_and_newly_passing_cases() {
             (0, 0),
             (2, 0, 0),
             (2, 0),
-            &no_rejections
+            (RUNTIME, &no_rejections)
         )
         .is_empty()
     );
@@ -152,9 +155,15 @@ fn a_suite_that_did_not_list_cases_is_rejected() {
         stdout: "no case was run\n".into(),
     };
     assert!(
-        !verify(&stopped, &stopped, &BTreeMap::new(), &BTreeSet::new())
-            .unwrap()
-            .is_empty()
+        !verify(
+            RUNTIME,
+            &stopped,
+            &stopped,
+            &BTreeMap::new(),
+            &BTreeSet::new()
+        )
+        .unwrap()
+        .is_empty()
     );
 }
 
@@ -174,13 +183,13 @@ fn rejection_problems(
         rejection_counts,
         (1, 0, 1),
         (status, status),
-        &listed,
+        (REJECTED, &listed),
     )
 }
 
 #[test]
 fn a_listed_rejection_must_fail_by_not_being_rejected() {
-    let name = BTreeSet::from(["conformance::rejections/children.hgl::whole"]);
+    let name = BTreeSet::from(["conformance.language.rejected::children.hgl::whole"]);
     let failed = format!("FAILED   rejection   {REJECTION}\n");
     assert!(rejection_problems(&failed, NOT_REJECTED, (0, 1), name.clone()).is_empty());
 
@@ -194,15 +203,15 @@ fn a_listed_rejection_must_fail_by_not_being_rejected() {
 
 #[test]
 fn a_listed_rejection_finds_a_const_function_by_its_name() {
-    let row = "FAILED   rejection   spec/hgl_core/tests/conformance/rejections/instances.hgl:21 const fn climbed\n";
-    let detail = "    expected type/generic.instance_limit on line 23 of spec/hgl_core/tests/conformance/rejections/instances.hgl: not reported\n";
-    let listed = BTreeSet::from(["conformance::rejections/instances.hgl::climbed"]);
+    let row = "FAILED   rejection   spec/hgl_core/tests/conformance/language/rejected/instances.hgl:21 const fn climbed\n";
+    let detail = "    expected type/generic.instance_limit on line 23 of spec/hgl_core/tests/conformance/language/rejected/instances.hgl: not reported\n";
+    let listed = BTreeSet::from(["conformance.language.rejected::instances.hgl::climbed"]);
     assert!(rejection_problems(row, detail, (0, 1), listed).is_empty());
 }
 
 #[test]
 fn accepts_the_hgraph_targets_words_even_when_every_case_is_listed() {
-    let rows = "not run  executable  conformance::pending\n";
+    let rows = "not run  executable  conformance.runtime::pending\n";
     let reason = "    fixture.hgl:3:4: the hgraph target does not write an eval yet\n";
     let counts =
         "rejection cases: 0 passed, 0 failed\nexecutable cases: 0 passed, 0 failed, 1 not run\n";
@@ -214,9 +223,9 @@ fn accepts_the_hgraph_targets_words_even_when_every_case_is_listed() {
         status: 2,
         stdout: format!("{rows}{reason}{counts}"),
     };
-    let expected = BTreeMap::from([("conformance::pending", "an eval")]);
+    let expected = BTreeMap::from([("conformance.runtime::pending", "an eval")]);
     assert!(
-        verify(&inventory, &result, &expected, &BTreeSet::new())
+        verify(RUNTIME, &inventory, &result, &expected, &BTreeSet::new())
             .unwrap()
             .is_empty()
     );
@@ -227,7 +236,7 @@ fn accepts_the_hgraph_targets_words_even_when_every_case_is_listed() {
         stdout: result.stdout.replace("hgraph target", "other target"),
     };
     assert!(
-        !verify(&inventory, &other, &expected, &BTreeSet::new())
+        !verify(RUNTIME, &inventory, &other, &expected, &BTreeSet::new())
             .unwrap()
             .is_empty()
     );
@@ -238,13 +247,89 @@ fn accepts_the_hgraph_targets_words_even_when_every_case_is_listed() {
 fn writes_only_hgraph_gaps_and_preserves_rejection_comments() -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let file = scratch.path().join("unsupported_cases.toml");
-    let old = "# Header\n\n\"stale reason\" = [\"conformance::stale\"]\n\n# Rejection header\n[rejections]\n\"missing\" = [\"conformance::x::name\"]\n";
+    let old = "# Header\n\n\"stale reason\" = [\"conformance.runtime::stale\"]\n\n# Rejection header\n[rejections]\n\"missing\" = [\"conformance.runtime::x::name\"]\n";
     let known = toml::from_str(old)?;
-    let gaps = BTreeMap::from([("conformance::pending", "an \"eval\"")]);
+    let gaps = BTreeMap::from([("conformance.runtime::pending", "an \"eval\"")]);
     write_list(&file, old, &gaps, &known)?;
     assert_eq!(
         fs::read_to_string(&file)?,
-        "# Header\n\n\"an \\\"eval\\\"\" = [\n    \"conformance::pending\",\n]\n\n# Rejection header\n[rejections]\n\"missing\" = [\"conformance::x::name\"]\n",
+        "# Header\n\n\"an \\\"eval\\\"\" = [\n    \"conformance.runtime::pending\",\n]\n\n# Rejection header\n[rejections]\n\"missing\" = [\"conformance.runtime::x::name\"]\n",
     );
+    Ok(())
+}
+
+#[test]
+fn a_rejection_key_keeps_the_nested_path_under_its_own_root() {
+    let nested = "spec/hgl_core/tests/conformance/language/rejected/programs/bell.hgl:5 fn cold";
+    assert_eq!(
+        rejection_key(REJECTED, nested).as_deref(),
+        Some("conformance.language.rejected::programs/bell.hgl::cold"),
+    );
+    assert_eq!(rejection_key(RUNTIME, nested), None);
+    let other = "spec/hgl_core/tests/conformance/language/rejected_more/bell.hgl:5 fn cold";
+    assert_eq!(rejection_key(REJECTED, other), None);
+}
+
+#[test]
+fn a_rejection_only_root_lists_no_executable_case() {
+    // The language pack's rejected root alone (TST-14): its runner reports
+    // no executable case and exits 0 in both runs.
+    let rows = format!("passed   rejection   {REJECTION}\n");
+    let counts = "rejection cases: 1 passed, 0 failed\nexecutable cases: none selected\n";
+    let run = |stdout: String| Run { status: 0, stdout };
+    let inventory = run(rows.clone());
+    let result = run(format!("{rows}{counts}"));
+    let none = BTreeSet::new();
+    assert!(
+        verify(REJECTED, &inventory, &result, &BTreeMap::new(), &none)
+            .unwrap()
+            .is_empty()
+    );
+    // The same output from a root that must list executable cases.
+    assert!(
+        !verify(RUNTIME, &inventory, &result, &BTreeMap::new(), &none)
+            .unwrap()
+            .is_empty()
+    );
+    // Zero counts written in the long form do not match an empty selection.
+    let long =
+        "rejection cases: 1 passed, 0 failed\nexecutable cases: 0 passed, 0 failed, 0 not run\n";
+    assert!(
+        !verify(
+            REJECTED,
+            &inventory,
+            &run(format!("{rows}{long}")),
+            &BTreeMap::new(),
+            &none
+        )
+        .unwrap()
+        .is_empty()
+    );
+    // A rejected root that lists no rejection case.
+    let only = run(PASSING.to_owned());
+    let counts =
+        "rejection cases: 0 passed, 0 failed\nexecutable cases: 1 passed, 0 failed, 0 not run\n";
+    let passing = run(format!("{PASSING}{counts}"));
+    assert!(
+        !verify(
+            REJECTED,
+            &Run { status: 2, ..only },
+            &passing,
+            &BTreeMap::new(),
+            &none
+        )
+        .unwrap()
+        .is_empty()
+    );
+}
+
+#[test]
+fn listed_names_belong_to_a_suite_module() -> Result<()> {
+    let known: KnownGaps = toml::from_str(
+        "\"an eval\" = [\"conformance.runtime::pending\"]\n[rejections]\n\"missing\" = [\"conformance.language.rejected::programs/bell.hgl::cold\"]\n",
+    )?;
+    assert!(listed_cases(&known).is_ok());
+    let old: KnownGaps = toml::from_str("\"an eval\" = [\"conformance::pending\"]\n")?;
+    assert!(listed_cases(&old).is_err());
     Ok(())
 }

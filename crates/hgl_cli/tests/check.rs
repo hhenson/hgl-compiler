@@ -329,29 +329,45 @@ fn unrejected() -> Vec<String> {
         .collect()
 }
 
-/// UNIT-1, CONF-3: core's conformance cases are the parts of one module.
-/// Its source rejections, in `rejections/`, are a module of their own,
-/// `conformance.rejections`, which `hgl check` rejects and `hgl test`
-/// passes, each case rejected as its annotation says (TST-12, TST-14),
-/// but for those listed as not yet rejected (`unrejected`), each of which
-/// fails as no other does.
+/// The modules of core's conformance packs other than the language pack's
+/// rejected root, each with its directory under `tests/conformance/`, one
+/// of its parts and one of its tests.
+const PACK_MODULES: [(&str, &str, &str, &str); 3] = [
+    (
+        "conformance.language.accepted",
+        "language/accepted",
+        "generic_resolution",
+        "a_nullable_place_leaves_a_bare_result_to_the_arguments",
+    ),
+    (
+        "conformance.runtime",
+        "runtime",
+        "scalar_eval",
+        "runs_are_independent",
+    ),
+    (
+        "conformance.runtime.realtime",
+        "runtime/realtime",
+        "host_clock",
+        "a_run_stops_at_its_configurations_end",
+    ),
+];
+
+/// UNIT-1, CONF-3: core's conformance packs are modules of named parts,
+/// each in its own directory: the language pack's accepted cases, the
+/// runtime cases and the real-time tier each assemble alone. The language
+/// pack's rejections, `conformance.language.rejected`, are a module of
+/// their own, which `hgl test` passes, each case rejected as its
+/// annotation says (TST-12, TST-14), but for those listed as not yet
+/// rejected (`unrejected`), each of which fails as no other does.
 #[test]
-fn the_conformance_cases_are_one_module() {
+fn each_conformance_pack_is_its_own_module() {
     let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/tests/conformance");
     assert!(
         core.is_dir(),
         "no conformance cases; run `git submodule update --init`"
     );
-    // The cases less the rejections, as they are.
-    let cases = scratch("conformance");
-    for entry in fs::read_dir(&core).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|extension| extension == "hgl") {
-            let name = path.file_name().unwrap().to_str().unwrap().to_string();
-            write(&cases, &name, &fs::read_to_string(&path).unwrap());
-        }
-    }
-    let rejections = core.join("rejections");
+    let rejections = core.join("language").join("rejected");
     let tested = hgl(&["test", &argument(&rejections), "--rejections-only"]);
     assert_eq!(text(&tested.stderr), "");
     let stdout = text(&tested.stdout);
@@ -367,23 +383,38 @@ fn the_conformance_cases_are_one_module() {
     assert!(
         stdout.contains(&format!(
             "rejection cases: {} passed, {} failed\n",
-            95 - listed.len(),
+            97 - listed.len(),
             listed.len()
         )),
         "{stdout}"
     );
-    let output = hgl(&["check", &argument(&cases), "--modules"]);
-    assert_eq!(text(&output.stderr), "");
-    assert_eq!(output.status.code(), Some(0));
-    let stdout = text(&output.stdout);
-    assert!(stdout.starts_with("module conformance\n"), "{stdout}");
-    assert_eq!(stdout.matches("\nmodule ").count(), 0, "{stdout}");
-    assert!(stdout.contains(" part scalar_eval\n"), "{stdout}");
-    assert!(
-        stdout.contains("\n  test runs_are_independent\n"),
-        "{stdout}"
-    );
-    assert!(stdout.contains(" in 1 module: no errors\n"), "{stdout}");
+
+    for (module, directory, part, test) in PACK_MODULES {
+        // The module's own files, as they are, and none from below them.
+        let source = directory
+            .split('/')
+            .fold(core.clone(), |path, step| path.join(step));
+        let cases = scratch(&module.replace('.', "_"));
+        for entry in fs::read_dir(&source).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|extension| extension == "hgl") {
+                let name = path.file_name().unwrap().to_str().unwrap().to_string();
+                write(&cases, &name, &fs::read_to_string(&path).unwrap());
+            }
+        }
+        let output = hgl(&["check", &argument(&cases), "--modules"]);
+        assert_eq!(text(&output.stderr), "", "{module}");
+        assert_eq!(output.status.code(), Some(0), "{module}");
+        let stdout = text(&output.stdout);
+        assert!(
+            stdout.starts_with(&format!("module {module}\n")),
+            "{stdout}"
+        );
+        assert_eq!(stdout.matches("\nmodule ").count(), 0, "{stdout}");
+        assert!(stdout.contains(&format!(" part {part}\n")), "{stdout}");
+        assert!(stdout.contains(&format!("\n  test {test}\n")), "{stdout}");
+        assert!(stdout.contains(" in 1 module: no errors\n"), "{stdout}");
+    }
 }
 
 /// UNIT-11: "every module binds its public declarations without a
