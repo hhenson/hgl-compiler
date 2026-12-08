@@ -332,10 +332,9 @@ impl Family for Endpoints {
                 else {
                     return None;
                 };
-                // The library names each member as core names the
-                // property, and every HGL name is written through
-                // `identifier`: core's are plain, and kept as they are.
-                let property = identifier(&native.properties.get(*member)?.name);
+                // The library names each capability method directly as core
+                // names the property (`evaluation_time`, `start`, `end`, `length`).
+                let property = &native.properties.get(*member)?.name;
                 let base = emitter.expression(scope, base);
                 scope.acted = true;
                 Some(format!("({base}).{property}()"))

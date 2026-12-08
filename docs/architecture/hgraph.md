@@ -123,21 +123,22 @@ the test host names those statements in HGL itself. `hgl_hgraph`'s own
 tests write no names, and so no directive, but one.
 
 Every C++ name an HGL name gives is made by one function,
-`emit::names::identifier`: a plain name (a letter first, a letter or
-digit last, no `__`, a lowercase letter in it, none of the words the
-C++ standard keeps: its keywords, alternative tokens, attribute tokens,
-the identifiers it gives a meaning in places, and its own library's
-lowercase macros) is written as it is, and any other with each `_` as
-`_1` and a `_` after it, so no two names give one identifier and none
-is reserved. The macros one platform's headers define (`issubnormal`,
-`htobe16`, `min`) are not listed: every generated file `#undef`s each
-plain name of the program it writes, once, after its last `#include`
-(`emit::names::program_names`, `assemble::undefined`), and units are
-compiled as strict C++23 (`-std=c++23`, never GNU's dialect, in which
-`typeof` is a keyword and `linux` a macro). The target's own
-namespaces, `m_`, `t_`, `c_` and `i_`, are of a form no name gives, and
-so are the names it makes for what a statement holds, `argument_00_` (a
-`0` after the `_`).
+`emit::names::identifier`: a simple name (starting with an ASCII letter,
+not ending with `_`, and containing no `__`) is written `{name}_hgl`,
+and any other name replaces each `_` with `_1` and appends `_1hgl`. No
+two HGL names give one C++ identifier, none contains `__` or starts with
+`_` followed by an uppercase letter, and none can collide with a C++
+keyword, alternative token, attribute token, standard library macro,
+platform header macro (`issubnormal`, `htobe16`, `min`, `FMT_BASE_H_`),
+or runtime library hook (`hgl_enum`, `hgl_name`). Generated files
+therefore emit no `#undef` list, and units are compiled as strict C++23
+(`-std=c++23`). The target's own namespaces (`m_`, `t_`, `c_`, `i_`,
+`n_`, `w_`, `d_`) and generated locals/types (`impl_`, `out_`, `wiring_`,
+`argument_00_`) all end with `_`, which no HGL identifier from
+`identifier` ever ends with. Externally visible strings — node names for
+`ErrorContext::node` (ERR-8), type/field/enum display names, test
+identities, and `#line` source locations — are written directly as string
+literals from the HGL source names and do not use the C++ suffix.
 
 ## Temporal forms: what a construct lane reads
 
@@ -162,11 +163,11 @@ state never leave its unit. A generic one is written for each instance
 and inside nominal bundles when it interns nodes. When an opaque HGL
 configuration can hide an `f64`, `nodes::opaque_float_configuration` selects
 `Wiring::add_unique_node` to preserve the zero signs (NUM-2).
-The target's own names in this code end with `_` after a part that has
-an `_` not followed by `1`, or a plain word: `wiring_`, `state_`,
-`kept_`, `out_`, `state_type_`, `capability_03_`; `names::identifier`
-gives no HGL name one of them, and every HGL name is written through it,
-a struct's generic parameter through `names::template_parameter`. The
+The target's own names in this code all end with `_` (`wiring_`,
+`state_`, `kept_`, `out_`, `state_type_`, `capability_03_`);
+`names::identifier` ends every HGL name with `_hgl` or `_1hgl` so no
+HGL name collides with them, and a struct's generic parameter uses
+`names::template_parameter` (`_p_`). The
 standard library is named from the global namespace, `::std::optional`,
 so that a module, a type or a parameter named `std` hides none of it;
 a specialization of `std::hash`, written in the global namespace, names

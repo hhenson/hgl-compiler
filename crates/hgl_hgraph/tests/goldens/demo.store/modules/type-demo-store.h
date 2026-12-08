@@ -3,94 +3,84 @@
 
 #include <hglrt/hglrt.h>
 
-// Names this file writes, which no macro of a header above takes.
-#undef Quote
-#undef ask
-#undef bid
-#undef demo
-#undef members
-#undef name
-#undef store
-#undef value
-
-namespace hgl::demo::store::m_
+namespace hgl::demo_hgl::store_hgl::m_
 {
 
-struct Quote;
+struct Quote_hgl;
 namespace d_
 {
-struct Quote;
+struct Quote_hgl;
 }  // namespace d_
-}  // namespace hgl::demo::store::m_
+}  // namespace hgl::demo_hgl::store_hgl::m_
 
 template <>
-struct hglrt::delta_of<::hgl::demo::store::m_::Quote>
+struct hglrt::delta_of<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>
 {
-    using type = ::hgl::demo::store::m_::d_::Quote;
+    using type = ::hgl::demo_hgl::store_hgl::m_::d_::Quote_hgl;
 };
 
-namespace hgl::demo::store::m_
+namespace hgl::demo_hgl::store_hgl::m_
 {
 
 // struct Quote (TYPE-3), module demo.store, line 8
-struct Quote
+struct Quote_hgl
 {
-    ::hgraph::Int bid;
-    ::hgraph::Int ask;
+    ::hgraph::Int bid_hgl;
+    ::hgraph::Int ask_hgl;
 
-    friend bool operator==(const struct Quote&, const struct Quote&) = default;
+    friend bool operator==(const struct Quote_hgl&, const struct Quote_hgl&) = default;
 };
 
 namespace d_
 {
 // delta<Quote> (TYPE-16)
-struct Quote
+struct Quote_hgl
 {
-    ::std::optional<::hgraph::Int> bid;
-    ::std::optional<::hgraph::Int> ask;
+    ::std::optional<::hgraph::Int> bid_hgl;
+    ::std::optional<::hgraph::Int> ask_hgl;
 
-    friend bool operator==(const struct Quote&, const struct Quote&) = default;
+    friend bool operator==(const struct Quote_hgl&, const struct Quote_hgl&) = default;
 };
 }  // namespace d_
 
-}  // namespace hgl::demo::store::m_
+}  // namespace hgl::demo_hgl::store_hgl::m_
 
 template <>
-struct hglrt::fields<::hgl::demo::store::m_::Quote>
+struct hglrt::fields<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::store::m_::Quote::bid, &::hgl::demo::store::m_::Quote::ask};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::store_hgl::m_::Quote_hgl::bid_hgl, &::hgl::demo_hgl::store_hgl::m_::Quote_hgl::ask_hgl};
 };
 template <>
-struct hglrt::fields<::hgl::demo::store::m_::d_::Quote>
+struct hglrt::fields<::hgl::demo_hgl::store_hgl::m_::d_::Quote_hgl>
 {
-    static constexpr auto members = ::std::tuple{&::hgl::demo::store::m_::d_::Quote::bid, &::hgl::demo::store::m_::d_::Quote::ask};
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::store_hgl::m_::d_::Quote_hgl::bid_hgl, &::hgl::demo_hgl::store_hgl::m_::d_::Quote_hgl::ask_hgl};
 };
 template <>
-struct std::hash<::hgl::demo::store::m_::Quote>
+struct std::hash<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::store::m_::Quote& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::store_hgl::m_::Quote_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
-struct std::hash<::hgl::demo::store::m_::d_::Quote>
+struct std::hash<::hgl::demo_hgl::store_hgl::m_::d_::Quote_hgl>
 {
-    ::std::size_t operator()(const ::hgl::demo::store::m_::d_::Quote& value) const { return ::hglrt::hash_of(value); }
+    ::std::size_t operator()(const ::hgl::demo_hgl::store_hgl::m_::d_::Quote_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 // TYPE-9: `Quote` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
-struct hgraph::native_bundle<::hgl::demo::store::m_::Quote>
+struct hgraph::native_bundle<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>
 {
     using schema = ::hgraph::NominalBundle<"demo.store", "Quote", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"bid", ::hgraph::Int>, ::hgraph::Field<"ask", ::hgraph::Int>>;
-    static constexpr auto members = ::hglrt::fields<::hgl::demo::store::m_::Quote>::members;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>::members;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::store::m_::Quote>
+struct hglrt::type_named<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>
 {
     static constexpr ::std::string_view name = "demo.store::Quote";
     static constexpr ::std::array<::std::string_view, 2> fields{"bid", "ask"};
     static constexpr bool delta = false;
 };
 template <>
-struct hglrt::type_named<::hgl::demo::store::m_::d_::Quote>
+struct hglrt::type_named<::hgl::demo_hgl::store_hgl::m_::d_::Quote_hgl>
 {
     static constexpr ::std::string_view name = "delta<demo.store::Quote>";
     static constexpr ::std::array<::std::string_view, 2> fields{"bid", "ask"};

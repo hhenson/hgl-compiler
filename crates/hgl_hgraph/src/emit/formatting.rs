@@ -158,11 +158,13 @@ impl Emitter<'_> {
                         )),
                         ordinary => {
                             formatting::marked_payload(self.program, ordinary).map(|payload| {
+                                let ticked_field = names::identifier("ticked");
+                                let value_field = names::identifier("value");
                                 (
                                     payload,
-                                    format!("{held}.ticked"),
-                                    format!("{held}.value"),
-                                    format!("(*{held}.value)"),
+                                    format!("{held}.{ticked_field}"),
+                                    format!("{held}.{value_field}"),
+                                    format!("(*{held}.{value_field})"),
                                 )
                             })
                         }

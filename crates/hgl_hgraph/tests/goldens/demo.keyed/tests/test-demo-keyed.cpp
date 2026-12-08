@@ -1,50 +1,35 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include <hglrt/host.h>
 
-// Names this file writes, which no macro of a header above takes.
-#undef a_dictionary_of_sets
-#undef a_dictionary_relayed_whole_publishes_each_entry
-#undef a_dictionary_ticks_only_where_it_changes
-#undef a_lifted_call_reads_the_dictionary_whole
-#undef a_lifted_call_reads_the_set_whole
-#undef a_set_of_texts
-#undef a_set_relayed_whole_publishes_its_change
-#undef a_set_ticks_only_where_it_changes
-#undef an_entry_of_a_dictionary_is_read_checked
-#undef demo
-#undef ignored_removals_establish_only_missing_dictionary_validity
-#undef keyed
-#undef two_writes_of_a_set_are_one_change
-
-namespace hgl::demo::keyed::m_::t_
+namespace hgl::demo_hgl::keyed_hgl::m_::t_
 {
-void a_set_ticks_only_where_it_changes();
-void two_writes_of_a_set_are_one_change();
-void a_lifted_call_reads_the_set_whole();
-void a_set_relayed_whole_publishes_its_change();
-void a_set_of_texts();
-void a_dictionary_ticks_only_where_it_changes();
-void ignored_removals_establish_only_missing_dictionary_validity();
-void a_lifted_call_reads_the_dictionary_whole();
-void a_dictionary_relayed_whole_publishes_each_entry();
-void a_dictionary_of_sets();
-void an_entry_of_a_dictionary_is_read_checked();
-}  // namespace hgl::demo::keyed::m_::t_
+void a_set_ticks_only_where_it_changes_hgl();
+void two_writes_of_a_set_are_one_change_hgl();
+void a_lifted_call_reads_the_set_whole_hgl();
+void a_set_relayed_whole_publishes_its_change_hgl();
+void a_set_of_texts_hgl();
+void a_dictionary_ticks_only_where_it_changes_hgl();
+void ignored_removals_establish_only_missing_dictionary_validity_hgl();
+void a_lifted_call_reads_the_dictionary_whole_hgl();
+void a_dictionary_relayed_whole_publishes_each_entry_hgl();
+void a_dictionary_of_sets_hgl();
+void an_entry_of_a_dictionary_is_read_checked_hgl();
+}  // namespace hgl::demo_hgl::keyed_hgl::m_::t_
 
 namespace
 {
 // Each test, by its identity, `module.path::name` (TST-15).
-const ::hglrt::testing::Registration test_0{"demo.keyed::a_set_ticks_only_where_it_changes", &::hgl::demo::keyed::m_::t_::a_set_ticks_only_where_it_changes};
-const ::hglrt::testing::Registration test_1{"demo.keyed::two_writes_of_a_set_are_one_change", &::hgl::demo::keyed::m_::t_::two_writes_of_a_set_are_one_change};
-const ::hglrt::testing::Registration test_2{"demo.keyed::a_lifted_call_reads_the_set_whole", &::hgl::demo::keyed::m_::t_::a_lifted_call_reads_the_set_whole};
-const ::hglrt::testing::Registration test_3{"demo.keyed::a_set_relayed_whole_publishes_its_change", &::hgl::demo::keyed::m_::t_::a_set_relayed_whole_publishes_its_change};
-const ::hglrt::testing::Registration test_4{"demo.keyed::a_set_of_texts", &::hgl::demo::keyed::m_::t_::a_set_of_texts};
-const ::hglrt::testing::Registration test_5{"demo.keyed::a_dictionary_ticks_only_where_it_changes", &::hgl::demo::keyed::m_::t_::a_dictionary_ticks_only_where_it_changes};
-const ::hglrt::testing::Registration test_6{"demo.keyed::ignored_removals_establish_only_missing_dictionary_validity", &::hgl::demo::keyed::m_::t_::ignored_removals_establish_only_missing_dictionary_validity};
-const ::hglrt::testing::Registration test_7{"demo.keyed::a_lifted_call_reads_the_dictionary_whole", &::hgl::demo::keyed::m_::t_::a_lifted_call_reads_the_dictionary_whole};
-const ::hglrt::testing::Registration test_8{"demo.keyed::a_dictionary_relayed_whole_publishes_each_entry", &::hgl::demo::keyed::m_::t_::a_dictionary_relayed_whole_publishes_each_entry};
-const ::hglrt::testing::Registration test_9{"demo.keyed::a_dictionary_of_sets", &::hgl::demo::keyed::m_::t_::a_dictionary_of_sets};
-const ::hglrt::testing::Registration test_10{"demo.keyed::an_entry_of_a_dictionary_is_read_checked", &::hgl::demo::keyed::m_::t_::an_entry_of_a_dictionary_is_read_checked};
+const ::hglrt::testing::Registration test_0_{"demo.keyed::a_set_ticks_only_where_it_changes", &::hgl::demo_hgl::keyed_hgl::m_::t_::a_set_ticks_only_where_it_changes_hgl};
+const ::hglrt::testing::Registration test_1_{"demo.keyed::two_writes_of_a_set_are_one_change", &::hgl::demo_hgl::keyed_hgl::m_::t_::two_writes_of_a_set_are_one_change_hgl};
+const ::hglrt::testing::Registration test_2_{"demo.keyed::a_lifted_call_reads_the_set_whole", &::hgl::demo_hgl::keyed_hgl::m_::t_::a_lifted_call_reads_the_set_whole_hgl};
+const ::hglrt::testing::Registration test_3_{"demo.keyed::a_set_relayed_whole_publishes_its_change", &::hgl::demo_hgl::keyed_hgl::m_::t_::a_set_relayed_whole_publishes_its_change_hgl};
+const ::hglrt::testing::Registration test_4_{"demo.keyed::a_set_of_texts", &::hgl::demo_hgl::keyed_hgl::m_::t_::a_set_of_texts_hgl};
+const ::hglrt::testing::Registration test_5_{"demo.keyed::a_dictionary_ticks_only_where_it_changes", &::hgl::demo_hgl::keyed_hgl::m_::t_::a_dictionary_ticks_only_where_it_changes_hgl};
+const ::hglrt::testing::Registration test_6_{"demo.keyed::ignored_removals_establish_only_missing_dictionary_validity", &::hgl::demo_hgl::keyed_hgl::m_::t_::ignored_removals_establish_only_missing_dictionary_validity_hgl};
+const ::hglrt::testing::Registration test_7_{"demo.keyed::a_lifted_call_reads_the_dictionary_whole", &::hgl::demo_hgl::keyed_hgl::m_::t_::a_lifted_call_reads_the_dictionary_whole_hgl};
+const ::hglrt::testing::Registration test_8_{"demo.keyed::a_dictionary_relayed_whole_publishes_each_entry", &::hgl::demo_hgl::keyed_hgl::m_::t_::a_dictionary_relayed_whole_publishes_each_entry_hgl};
+const ::hglrt::testing::Registration test_9_{"demo.keyed::a_dictionary_of_sets", &::hgl::demo_hgl::keyed_hgl::m_::t_::a_dictionary_of_sets_hgl};
+const ::hglrt::testing::Registration test_10_{"demo.keyed::an_entry_of_a_dictionary_is_read_checked", &::hgl::demo_hgl::keyed_hgl::m_::t_::an_entry_of_a_dictionary_is_read_checked_hgl};
 }  // namespace
 
 int main(int argc, char **argv)

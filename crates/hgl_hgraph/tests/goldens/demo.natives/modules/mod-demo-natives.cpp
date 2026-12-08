@@ -2,67 +2,48 @@
 #include "mod-demo-natives.h"
 #include "mod-core.h"
 
-// Names this file writes, which no macro of a header above takes.
-#undef InvalidPolicy
-#undef Rounding
-#undef ZeroPolicy
-#undef a
-#undef b
-#undef core
-#undef demo
-#undef fail
-#undef half_even
-#undef nan
-#undef natives
-#undef natives_are_called
-#undef ratio
-#undef same
-#undef text
-#undef value
-#undef whole
-
-namespace hgl::demo::natives::m_
+namespace hgl::demo_hgl::natives_hgl::m_
 {
 
 // ratio(a: f64, b: f64) -> f64 (`const fn`), module demo.natives, line 8
-::hgraph::Float ratio([[maybe_unused]] ::hgraph::Float a, [[maybe_unused]] ::hgraph::Float b)
+::hgraph::Float ratio_hgl([[maybe_unused]] ::hgraph::Float a_hgl, [[maybe_unused]] ::hgraph::Float b_hgl)
 {
-    return ::hglrt::div__f64_f64<::hglrt::ZeroPolicy::nan>(a, b);
+    return ::hglrt::div__f64_f64<::hglrt::ZeroPolicy::nan>(a_hgl, b_hgl);
 }
 
 // text(value: i64) -> str (`const fn`), module demo.natives, line 10
-::hgraph::Str text([[maybe_unused]] ::hgraph::Int value)
+::hgraph::Str text_hgl([[maybe_unused]] ::hgraph::Int value_hgl)
 {
-    return ::hglrt::convert_i64<::hgraph::Str>(value);
+    return ::hglrt::convert_i64<::hgraph::Str>(value_hgl);
 }
 
 // whole(value: f64) -> i64 (`const fn`), module demo.natives, line 12
-::hgraph::Int whole([[maybe_unused]] ::hgraph::Float value)
+::hgraph::Int whole_hgl([[maybe_unused]] ::hgraph::Float value_hgl)
 {
-    return ::hglrt::convert_f64_Rounding_i64_<::hglrt::InvalidPolicy::fail>(value, ::hglrt::Rounding::half_even, ::std::nullopt);
+    return ::hglrt::convert_f64_Rounding_i64_<::hglrt::InvalidPolicy::fail>(value_hgl, ::hglrt::Rounding::half_even, ::std::nullopt);
 }
 
 // same(a: str, b: str) -> bool (`const fn`), module demo.natives, line 14
-::hgraph::Bool same([[maybe_unused]] const ::hgraph::Str& a, [[maybe_unused]] const ::hgraph::Str& b)
+::hgraph::Bool same_hgl([[maybe_unused]] const ::hgraph::Str& a_hgl, [[maybe_unused]] const ::hgraph::Str& b_hgl)
 {
-    return ::hgl::core::m_::c_::i_::eq_1_1T_1T_d55_::of_str(a, b);
+    return ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d55_::of_str_hgl(a_hgl, b_hgl);
 }
 
-}  // namespace hgl::demo::natives::m_
+}  // namespace hgl::demo_hgl::natives_hgl::m_
 
-namespace hgl::demo::natives::m_::t_
+namespace hgl::demo_hgl::natives_hgl::m_::t_
 {
 
-void natives_are_called()
+void natives_are_called_hgl()
 {
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__f64_f64_f64_f64(::hgl::demo::natives::m_::ratio(1.0, 2.0), 0.5, 0.0, 0.0));
+    ::hglrt::testing::check(::hglrt::eq__f64_f64_f64_f64(::hgl::demo_hgl::natives_hgl::m_::ratio_hgl(1.0, 2.0), 0.5, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hgl::core::m_::c_::i_::eq_1_1T_1T_d55_::of_str(::hgl::demo::natives::m_::text(42), ::hgraph::Str{"42"}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d55_::of_str_hgl(::hgl::demo_hgl::natives_hgl::m_::text_hgl(42), ::hgraph::Str{"42"}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo::natives::m_::whole(2.5), 2, 0.0, 0.0));
+    ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::natives_hgl::m_::whole_hgl(2.5), 2, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hgl::demo::natives::m_::same(::hgraph::Str{"a"}, ::hgraph::Str{"a"}));
+    ::hglrt::testing::check(::hgl::demo_hgl::natives_hgl::m_::same_hgl(::hgraph::Str{"a"}, ::hgraph::Str{"a"}));
 }
 
-}  // namespace hgl::demo::natives::m_::t_
+}  // namespace hgl::demo_hgl::natives_hgl::m_::t_

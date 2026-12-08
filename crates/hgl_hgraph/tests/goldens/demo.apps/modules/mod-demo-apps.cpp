@@ -2,30 +2,10 @@
 #include "mod-demo-apps.h"
 #include "mod-core.h"
 
-// Names this file writes, which no macro of a header above takes.
-#undef GlobalState
-#undef apps
-#undef bounded
-#undef core
-#undef demo
-#undef every
-#undef global_state
-#undef kept
-#undef limit
-#undef limited
-#undef name
-#undef quiet
-#undef reset
-#undef seeded
-#undef seen
-#undef ticks
-#undef value
-#undef values
-
-namespace hgl::demo::apps::m_
+namespace hgl::demo_hgl::apps_hgl::m_
 {
 
-namespace n_::ticks
+namespace n_::ticks_hgl
 {
 // ticks(const values: list<i64>, const every: duration = ...) -> i64 (source), module demo.apps, line 8
 struct impl_
@@ -37,11 +17,11 @@ struct impl_
     using body_type_ = ::hglrt::generator<yielded_type_>;
 
     // The body (SOURCE-1), given its configuration by value.
-    static body_type_ body_([[maybe_unused]] ::hglrt::list<::hgraph::Int> values, [[maybe_unused]] ::hgraph::TimeDelta every)
+    static body_type_ body_([[maybe_unused]] ::hglrt::list<::hgraph::Int> values_hgl, [[maybe_unused]] ::hgraph::TimeDelta every_hgl)
     {
-        for (const ::hgraph::Int& value : values)
+        for (const ::hgraph::Int& value_hgl : values_hgl)
         {
-            co_yield yielded_type_{every, value};
+            co_yield yielded_type_{every_hgl, value_hgl};
         }
         co_return;
     }
@@ -55,16 +35,16 @@ struct impl_
         ::std::optional<body_type_::iterator> at_{};
     };
 
-    static void start(::hgraph::Scalar<"values", ::hglrt::list<::hgraph::Int>> values, ::hgraph::Scalar<"every", ::hgraph::TimeDelta> every, ::hgraph::State<state_type_> state_)
+    static void start(::hgraph::Scalar<"values", ::hglrt::list<::hgraph::Int>> values_hgl, ::hgraph::Scalar<"every", ::hgraph::TimeDelta> every_hgl, ::hgraph::State<state_type_> state_)
     {
         state_.set(state_type_{});
         state_type_& kept_ = state_.modify();
-        kept_.frame_.emplace(body_(values.value(), every.value()));
+        kept_.frame_.emplace(body_(values_hgl.value(), every_hgl.value()));
     }
 
     // SOURCE-3: what is due now is published, and the node asks for
     // a wake at the next target.
-    static void eval([[maybe_unused]] ::hgraph::Scalar<"values", ::hglrt::list<::hgraph::Int>> values, [[maybe_unused]] ::hgraph::Scalar<"every", ::hgraph::TimeDelta> every, ::hgraph::State<state_type_> state_, ::hgraph::DateTime now_, ::hgraph::NodeScheduler scheduler_, ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+    static void eval([[maybe_unused]] ::hgraph::Scalar<"values", ::hglrt::list<::hgraph::Int>> values_hgl, [[maybe_unused]] ::hgraph::Scalar<"every", ::hgraph::TimeDelta> every_hgl, ::hgraph::State<state_type_> state_, ::hgraph::DateTime now_, ::hgraph::NodeScheduler scheduler_, ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
         state_type_& kept_ = state_.modify();
         ::hglrt::resume(
@@ -95,148 +75,148 @@ struct impl_
         kept_.frame_.reset();
     }
 };
-}  // namespace n_::ticks
-}  // namespace hgl::demo::apps::m_
+}  // namespace n_::ticks_hgl
+}  // namespace hgl::demo_hgl::apps_hgl::m_
 
 // The state of the node, as hgraph holds it (TIME-6).
 template <>
-struct hgraph::scalar_descriptor<::hgl::demo::apps::m_::n_::ticks::impl_::state_type_>
+struct hgraph::scalar_descriptor<::hgl::demo_hgl::apps_hgl::m_::n_::ticks_hgl::impl_::state_type_>
 {
     [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
     [[nodiscard]] static const ValueTypeMetaData* value_meta()
     {
-        return TypeRegistry::instance().register_scalar<::hgl::demo::apps::m_::n_::ticks::impl_::state_type_>("hgl:demo.apps::ticks.state");
+        return TypeRegistry::instance().register_scalar<::hgl::demo_hgl::apps_hgl::m_::n_::ticks_hgl::impl_::state_type_>("hgl:demo.apps::ticks.state");
     }
 };
 
-namespace hgl::demo::apps::m_
+namespace hgl::demo_hgl::apps_hgl::m_
 {
 namespace w_
 {
 // ticks(const values: list<i64>, const every: duration = ...) -> i64 (source), module demo.apps, line 8
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> ticks(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values, ::hgraph::TimeDelta every)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> ticks_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl, ::hgraph::TimeDelta every_hgl)
 {
-    return ::hgraph::wire<::hgl::demo::apps::m_::n_::ticks::impl_>(wiring_, values, every);
+    return ::hgraph::wire<::hgl::demo_hgl::apps_hgl::m_::n_::ticks_hgl::impl_>(wiring_, values_hgl, every_hgl);
 }
 }  // namespace w_
 
-namespace n_::limited
+namespace n_::limited_hgl
 {
 // limited(value: i64) -> i64 (node), module demo.apps, line 15
 struct impl_
 {
     static constexpr auto name = "demo.apps::limited";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_, [[maybe_unused]] ::hgraph::GlobalStateView capability_01_)
+    static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_, [[maybe_unused]] ::hgraph::GlobalStateView capability_01_)
     {
-        [[maybe_unused]] const ::hglrt::GlobalState global_state{capability_01_};
+        [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{capability_01_};
         // when, line 17 (TIME-3)
         {
-            if (::hgl::core::m_::c_::i_::le_1_1T_1T_d59_::of_i64(::hglrt::checked_value(value), ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state, ::hglrt::checked_store_key(::hgraph::Str{"limit"})), ::std::source_location::current())))
+            if (::hgl::core_hgl::m_::c_::i_::le_1_1T_1T_1hgl_d59_::of_i64_hgl(::hglrt::checked_value(value_hgl), ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"limit"})), ::std::source_location::current())))
             {
-                out_.set(::hglrt::checked_value(value));
+                out_.set(::hglrt::checked_value(value_hgl));
                 return;
             }
         }
     }
 };
-}  // namespace n_::limited
+}  // namespace n_::limited_hgl
 namespace w_
 {
 // limited(value: i64) -> i64 (node), module demo.apps, line 15
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> limited(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> limited_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo::apps::m_::n_::limited::impl_>(wiring_, value);
+    return ::hgraph::wire<::hgl::demo_hgl::apps_hgl::m_::n_::limited_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
-namespace n_::seeded
+namespace n_::seeded_hgl
 {
 // seeded(const limit: i64, const values: list<i64>) -> i64 (graph), module demo.apps, line 24
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Int limit, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Int limit_hgl, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
     {
-        [[maybe_unused]] const ::hglrt::GlobalState global_state{wiring_.global_state()};
-        ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state, ::hglrt::checked_store_key(::hgraph::Str{"limit"}), limit);
-        [[maybe_unused]] const ::hgraph::Int seen = ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state, ::hglrt::checked_store_key(::hgraph::Str{"limit"})), ::std::source_location::current());
-        return ::hgl::demo::apps::m_::w_::limited(wiring_, ::hgl::demo::apps::m_::w_::ticks(wiring_, values, ::hgl::core::m_::c_::mul_1_1i64_1duration_d51_(seen, ::hgraph::TimeDelta{1000000})));
+        [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
+        ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"limit"}), limit_hgl);
+        [[maybe_unused]] const ::hgraph::Int seen_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"limit"})), ::std::source_location::current());
+        return ::hgl::demo_hgl::apps_hgl::m_::w_::limited_hgl(wiring_, ::hgl::demo_hgl::apps_hgl::m_::w_::ticks_hgl(wiring_, values_hgl, ::hgl::core_hgl::m_::c_::mul_1_1i64_1duration_1hgl_d51_(seen_hgl, ::hgraph::TimeDelta{1000000})));
     }
 };
-}  // namespace n_::seeded
+}  // namespace n_::seeded_hgl
 namespace w_
 {
 // seeded(const limit: i64, const values: list<i64>) -> i64 (graph), module demo.apps, line 24
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> seeded(::hgraph::Wiring& wiring_, ::hgraph::Int limit, const ::hglrt::list<::hgraph::Int>& values)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> seeded_hgl(::hgraph::Wiring& wiring_, ::hgraph::Int limit_hgl, const ::hglrt::list<::hgraph::Int>& values_hgl)
 {
-    return ::hgl::demo::apps::m_::n_::seeded::impl_::compose(wiring_, limit, values);
+    return ::hgl::demo_hgl::apps_hgl::m_::n_::seeded_hgl::impl_::compose(wiring_, limit_hgl, values_hgl);
 }
 }  // namespace w_
 
-namespace n_::bounded
+namespace n_::bounded_hgl
 {
 // bounded(const values: list<i64>) -> i64 (graph), module demo.apps, line 32
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
     {
-        return ::hgl::demo::apps::m_::w_::limited(wiring_, ::hgl::demo::apps::m_::w_::ticks(wiring_, values, ::hgraph::TimeDelta{1000000}));
+        return ::hgl::demo_hgl::apps_hgl::m_::w_::limited_hgl(wiring_, ::hgl::demo_hgl::apps_hgl::m_::w_::ticks_hgl(wiring_, values_hgl, ::hgraph::TimeDelta{1000000}));
     }
 };
-}  // namespace n_::bounded
+}  // namespace n_::bounded_hgl
 namespace w_
 {
 // bounded(const values: list<i64>) -> i64 (graph), module demo.apps, line 32
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> bounded(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> bounded_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl)
 {
-    return ::hgl::demo::apps::m_::n_::bounded::impl_::compose(wiring_, values);
+    return ::hgl::demo_hgl::apps_hgl::m_::n_::bounded_hgl::impl_::compose(wiring_, values_hgl);
 }
 }  // namespace w_
 
-namespace n_::kept
+namespace n_::kept_hgl
 {
 // kept(value: i64) (node), module demo.apps, line 37
 struct impl_
 {
     static constexpr auto name = "demo.apps::kept";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value, [[maybe_unused]] ::hgraph::GlobalStateView capability_01_)
+    static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::GlobalStateView capability_01_)
     {
-        [[maybe_unused]] const ::hglrt::GlobalState global_state{capability_01_};
+        [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{capability_01_};
         // when, line 39 (TIME-3)
         {
-            ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state, ::hglrt::checked_store_key(::hgraph::Str{"last"}), ::hglrt::checked_value(value));
+            ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"last"}), ::hglrt::checked_value(value_hgl));
         }
     }
 };
-}  // namespace n_::kept
+}  // namespace n_::kept_hgl
 namespace w_
 {
 // kept(value: i64) (node), module demo.apps, line 37
-void kept(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value)
+void kept_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    ::hgraph::wire<::hgl::demo::apps::m_::n_::kept::impl_>(wiring_, value);
+    ::hgraph::wire<::hgl::demo_hgl::apps_hgl::m_::n_::kept_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
-namespace n_::quiet
+namespace n_::quiet_hgl
 {
 // quiet(const values: list<i64>) (graph), module demo.apps, line 43
 struct impl_
 {
-    static void compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values)
+    static void compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
     {
-        ::hgl::demo::apps::m_::w_::kept(wiring_, ::hgl::demo::apps::m_::w_::ticks(wiring_, values, ::hgraph::TimeDelta{1000000}));
+        ::hgl::demo_hgl::apps_hgl::m_::w_::kept_hgl(wiring_, ::hgl::demo_hgl::apps_hgl::m_::w_::ticks_hgl(wiring_, values_hgl, ::hgraph::TimeDelta{1000000}));
     }
 };
-}  // namespace n_::quiet
+}  // namespace n_::quiet_hgl
 namespace w_
 {
 // quiet(const values: list<i64>) (graph), module demo.apps, line 43
-void quiet(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values)
+void quiet_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl)
 {
-    ::hgl::demo::apps::m_::n_::quiet::impl_::compose(wiring_, values);
+    ::hgl::demo_hgl::apps_hgl::m_::n_::quiet_hgl::impl_::compose(wiring_, values_hgl);
 }
 }  // namespace w_
 
-}  // namespace hgl::demo::apps::m_
+}  // namespace hgl::demo_hgl::apps_hgl::m_

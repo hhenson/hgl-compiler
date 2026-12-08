@@ -3,16 +3,10 @@
 
 #include <hglrt/hglrt.h>
 
-// Names this file writes, which no macro of a header above takes.
-#undef bad
-#undef demo
-#undef failing
-#undef store
-
-namespace hgl::demo::store::failing::m_
+namespace hgl::demo_hgl::store_hgl::failing_hgl::m_
 {
 
 // bad() -> i64 (`const fn`), module demo.store.failing, line 5
-::hgraph::Int bad();
+::hgraph::Int bad_hgl();
 
-}  // namespace hgl::demo::store::failing::m_
+}  // namespace hgl::demo_hgl::store_hgl::failing_hgl::m_

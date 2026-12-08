@@ -202,6 +202,27 @@ pub(super) fn enum_name(program: &Program, module: usize, declaration: usize) ->
     )
 }
 
+/// The C++ enumerator expression for member `member` of enum `declaration`
+/// in `module`, qualified from the global namespace: the runtime library's
+/// own enumerator name where the library declares the enum (such as
+/// `::hglrt::ZeroPolicy::nan`), and [`identifier`] for every emitted enum.
+pub(super) fn enum_member(
+    program: &Program,
+    module: usize,
+    declaration: usize,
+    member: &str,
+) -> String {
+    let name = &program.modules[module].declarations[declaration].name;
+    if Some(module) == program.core() && runtime::declares_enum(name) {
+        return format!("::{}::{name}::{member}", runtime::NAMESPACE);
+    }
+    format!(
+        "{}::{}",
+        enum_name(program, module, declaration),
+        identifier(member)
+    )
+}
+
 impl Emitter<'_> {
     /// The C++ type of `ty`, or, for one not written yet, the reason
     /// reported at `at` and `None`.

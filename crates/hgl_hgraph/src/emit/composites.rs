@@ -28,9 +28,9 @@ use hgl_analyser::{ConstantValue, Detail, NamedKind, Program, Type};
 use super::Emitter;
 use super::calls::changes;
 use super::expressions::integer_literal;
-use super::names::{self, identifier};
+use super::names;
 use super::statements::Scope;
-use super::types::{cpp_type_in, enum_name};
+use super::types::{cpp_type_in, enum_member, enum_name};
 use crate::runtime;
 
 pub(crate) use self::layouts::Layout;
@@ -190,7 +190,7 @@ impl Emitter<'_> {
         let by_name = from.ty == Type::Scalar(hgl_analyser::Scalar::Str);
         let mut table = Vec::new();
         for member in &read.members {
-            let member_name = format!("{kind}::{}", identifier(&member.name));
+            let member_name = enum_member(self.program, module, declaration, &member.name);
             if by_name {
                 table.push(format!(
                     "{{{}, {member_name}}}",
