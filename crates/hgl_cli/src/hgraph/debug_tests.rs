@@ -12,8 +12,9 @@ use serde::Serialize;
 
 use super::application::{DebugLaunch, debug_path};
 use super::commands::{BuildRequest, TestFailure, build_error};
-use super::plan::{Action, CaseOutcome, TestCase};
+use super::plan::{Action, TestCase};
 use super::{BuildSession, Description, Interrupt, sdk, select_tests};
+use crate::case_outcome::CaseOutcome;
 use crate::{EXIT_FAILED, EXIT_REJECTED, ProgramSources, TestArgs, write_problems};
 
 /// The JSON contract read by IDEs. A launch never starts in this command.

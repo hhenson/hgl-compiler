@@ -1,5 +1,13 @@
 # CLI
 
+## Target commands
+
+The CLI selects a `TargetDriver` in `crates/hgl_cli/src/target.rs` for
+`emit`, `build`, `run`, and `test --target`. `build --clean` calls the
+driver's `clean` operation, which clears generated artifacts and rebuilds
+while holding the same workspace lock. The hgraph implementation is in
+`crates/hgl_cli/src/hgraph.rs` and `hgraph/` pending the driver move (#1255).
+
 ## Running an application
 
 `hgl run ROOT... [--application PATH] [--arg NAME=VALUE]... [--config
