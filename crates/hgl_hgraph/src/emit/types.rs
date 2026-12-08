@@ -27,6 +27,7 @@ use super::Emitter;
 use super::composites;
 use super::expressions::integer_literal;
 use super::names::{self, identifier};
+use super::reasons;
 use crate::runtime;
 
 /// The C++ type of `ty`, qualified from the global namespace, or `None`
@@ -229,7 +230,7 @@ impl Emitter<'_> {
     pub(super) fn written_type(&mut self, ty: &Type, at: Location) -> Option<String> {
         let written = self.named_type(ty);
         if written.is_none() {
-            self.unsupported(at, &format!("the type `{ty}`"));
+            self.refuse(at, reasons::with(&reasons::VALUE_TYPE, &[&ty]));
         }
         written
     }
@@ -316,7 +317,7 @@ impl Emitter<'_> {
         match declaration.kind {
             DeclarationKind::Enum => {
                 let Some(Detail::Enum(read)) = declared.details.get(index) else {
-                    self.unsupported(at, "an enum");
+                    self.refuse(at, &reasons::ENUM_DECLARATION);
                     return;
                 };
                 if Some(self.module) == self.program.core()
@@ -364,7 +365,7 @@ impl Emitter<'_> {
                     .map(|member| member.value)
                     .collect::<Option<Vec<_>>>()
                 else {
-                    self.unsupported(at, "an enum with unresolved member numbers");
+                    self.refuse(at, &reasons::ENUM_MEMBER_NUMBERS);
                     return;
                 };
                 // TYPE-7: an enum's C++ ordinal stays separate from
@@ -389,7 +390,7 @@ impl Emitter<'_> {
                 ));
             }
             DeclarationKind::Struct => self.struct_declaration(index),
-            _ => self.unsupported(at, "a native type"),
+            _ => self.refuse(at, &reasons::NATIVE_TYPE),
         }
     }
 }

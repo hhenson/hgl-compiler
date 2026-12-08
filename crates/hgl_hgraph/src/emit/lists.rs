@@ -36,6 +36,7 @@ use super::forms::Family;
 use super::graphs::WIRING;
 use super::names;
 use super::nodes::{Kind, OUT, Role};
+use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
@@ -153,17 +154,14 @@ impl Emitter<'_> {
         (binding, sequence, entry): (usize, &Expr, &Expr),
     ) -> String {
         let Type::List { element, size } = &value.ty else {
-            return self.missing(value.at, "this list comprehension");
+            return self.missing_reason(value.at, &reasons::VALUE_LIST_COMPREHENSION);
         };
         let Some(result) = self.written_type(&value.ty, value.at) else {
             return "0".to_string();
         };
         let fixed = if let Some(size) = fixed_list_size(size.as_ref()) {
             let ConstantValue::Int(count) = size.value else {
-                return self.missing(
-                    value.at,
-                    "a list comprehension with an unresolved fixed size",
-                );
+                return self.missing_reason(value.at, &reasons::LIST_COMPREHENSION_SIZE);
             };
             let Some(element) = self.written_type(element, value.at) else {
                 return "0".to_string();

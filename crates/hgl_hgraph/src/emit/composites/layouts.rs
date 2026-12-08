@@ -12,6 +12,7 @@ use hgl_lower::types::inherited;
 use crate::emit::Emitter;
 use crate::emit::expressions::integer_literal;
 use crate::emit::names::{self, identifier, module_namespace};
+use crate::emit::reasons;
 use crate::emit::types::{cpp_type, cpp_type_in, enum_member};
 use crate::emit::values::INDENT;
 use crate::runtime;
@@ -749,7 +750,7 @@ impl Emitter<'_> {
         let declaration = &declared.declarations[index];
         let at = declaration.at;
         let Some(Detail::Struct(read)) = declared.details.get(index) else {
-            self.unsupported(at, "a struct");
+            self.refuse(at, &reasons::STRUCT_DECLARATION);
             return;
         };
         // TYPE-6: a struct may hold itself only through a nullable
@@ -760,12 +761,12 @@ impl Emitter<'_> {
         if read.members.iter().any(|member| {
             holds_this((self.module, index), &member.ty) && !matches!(member.ty, Type::Nullable(_))
         }) {
-            self.unsupported(at, "a struct that holds itself");
+            self.refuse(at, &reasons::RECURSIVE_STRUCT);
             return;
         }
         let queries = layout_queries(program, (self.module, index));
         let Some((template, parameters)) = template_head(program, &read.generics, &queries) else {
-            self.unsupported(at, "a generic parameter of this kind of a struct");
+            self.refuse(at, &reasons::STRUCT_GENERIC_PARAMETER);
             return;
         };
         // A generic value parameter's type, an enum of another module's
@@ -792,10 +793,7 @@ impl Emitter<'_> {
             .map(|member| program.holds_type_value(&member.ty))
             .collect::<Result<Vec<_>, _>>();
         let Ok(stored) = stored else {
-            self.unsupported(
-                at,
-                "a struct whose stored generic types exceed compiler limits",
-            );
+            self.refuse(at, &reasons::STORED_GENERIC_TYPE_LIMIT);
             return;
         };
         // TYPE-6: a struct that holds itself has no delta of its own:
@@ -809,7 +807,10 @@ impl Emitter<'_> {
         let mut holds = BTreeSet::new();
         for member in &read.members {
             let Some(ty) = cpp_type_in(program, &member.ty, Some(&queries)) else {
-                self.unsupported(member.at, &format!("the type `{}`", member.ty));
+                self.refuse(
+                    member.at,
+                    reasons::with(&reasons::VALUE_TYPE, &[&member.ty]),
+                );
                 return;
             };
             let property = if !has_delta {
@@ -818,7 +819,13 @@ impl Emitter<'_> {
                 cpp_type_in(program, &property_type(&member.ty), Some(&queries))
             };
             let Some(property) = property else {
-                self.unsupported(member.at, &format!("the type `delta<{}>`", member.ty));
+                self.refuse(
+                    member.at,
+                    reasons::with(
+                        &reasons::VALUE_TYPE,
+                        &[&format_args!("delta<{}>", member.ty)],
+                    ),
+                );
                 return;
             };
             self.note_types(&member.ty);
@@ -833,7 +840,7 @@ impl Emitter<'_> {
         // An abstract struct reads each field through a function of its
         // name, which C++ does not let a class's own name be.
         if is_abstract && members.iter().any(|(member, _, _)| *member == name) {
-            self.unsupported(at, "an abstract struct with a field of its own name");
+            self.refuse(at, &reasons::ABSTRACT_STRUCT_FIELD_NAME);
             return;
         }
         let place = self.place_of(index);
@@ -862,7 +869,7 @@ impl Emitter<'_> {
         for ancestor in &ancestors {
             self.note_types(ancestor);
             let Some(written) = cpp_type_in(program, ancestor, Some(&queries)) else {
-                self.unsupported(at, &format!("the type `{ancestor}`"));
+                self.refuse(at, reasons::with(&reasons::VALUE_TYPE, &[&ancestor]));
                 return;
             };
             // An abstract struct converts to each struct it inherits

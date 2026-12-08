@@ -34,6 +34,7 @@ use super::Emitter;
 use super::calls::{changes, may_fail};
 use super::control::AlternativeBindings;
 use super::names::{self, identifier};
+use super::reasons;
 use super::statements::Scope;
 use super::types::enum_member;
 use crate::runtime;
@@ -106,7 +107,7 @@ impl Emitter<'_> {
                 let Some(hgl_analyser::Detail::Enum(read)) =
                     self.program.modules[*module].details.get(*declaration)
                 else {
-                    return self.missing(value.at, "this member");
+                    return self.missing_reason(value.at, &reasons::ENUM_MEMBER);
                 };
                 self.note_enum(*module, *declaration);
                 enum_member(
@@ -222,7 +223,7 @@ impl Emitter<'_> {
                 match self.nullable_equality(scope, *operator == BinaryOperator::Equal, left, right)
                 {
                     Some(written) => written,
-                    None => self.missing(value.at, "this expression"),
+                    None => self.missing_reason(value.at, &reasons::VALUE_EXPRESSION),
                 }
             }
             ExprKind::ListComprehension {
@@ -244,7 +245,7 @@ impl Emitter<'_> {
             ExprKind::Index { base, index } => match &base.ty {
                 Type::Tuple(_) => {
                     let ExprKind::Literal(Value::Int(position)) = index.kind else {
-                        return self.missing(index.at, "a tuple's position that is no literal");
+                        return self.missing_reason(index.at, &reasons::TUPLE_POSITION);
                     };
                     let base = self.expression(scope, base);
                     format!("::std::get<{position}>({base})")
@@ -283,14 +284,14 @@ impl Emitter<'_> {
                 }
                 // ERR-6: a dictionary's value for a key (`composites`).
                 Type::Dict { .. } => self.dict_read(scope, value, base, index),
-                _ => self.missing(value.at, "this read of an element"),
+                _ => self.missing_reason(value.at, &reasons::ELEMENT_READ),
             },
             ExprKind::Block {
                 statements,
                 value: inner,
             } if statements.is_empty() => match inner {
                 Some(inner) => self.expression(scope, inner),
-                None => self.missing(value.at, "a block with no value"),
+                None => self.missing_reason(value.at, &reasons::EMPTY_VALUE_BLOCK),
             },
             ExprKind::Block { .. } => self.evaluated(scope, value),
             // CTRL-10: an `if` that gives a value. One whose branches are
@@ -394,7 +395,7 @@ impl Emitter<'_> {
                 match part {
                     ErrorPart::Message => format!("({base}).message"),
                     ErrorPart::Code => format!("({base}).code"),
-                    _ => self.missing(value.at, "this part of an error"),
+                    _ => self.missing_reason(value.at, &reasons::ERROR_PART),
                 }
             }
             // ERR-5, ERR-12 and ERR-15: the HIR records the form
@@ -420,15 +421,15 @@ impl Emitter<'_> {
                 let operand = self.expression(scope, read);
                 self.nullable_payload(Raise::Execution, &operand, &value.ty, value.at)
             }
-            ExprKind::Eval { .. } => self.missing(value.at, "an eval"),
+            ExprKind::Eval { .. } => self.missing_reason(value.at, &reasons::VALUE_EVAL),
             // TST-4: the harness's own comparison of two traces; what
             // either side lacks is reported first.
             ExprKind::TraceCompare { left, right, .. } => {
                 self.expression(scope, left);
                 self.expression(scope, right);
-                self.missing(value.at, "a comparison of traces")
+                self.missing_reason(value.at, &reasons::TRACE_COMPARISON)
             }
-            ExprKind::Trace(_) => self.missing(value.at, "a trace"),
+            ExprKind::Trace(_) => self.missing_reason(value.at, &reasons::TRACE_VALUE),
             // A struct, a set, a dictionary and a delta (`composites`).
             ExprKind::Construct { arguments, .. } => self.construct(scope, value, arguments),
             ExprKind::Field { base, member } => self.field(scope, value, base, *member),
@@ -442,15 +443,8 @@ impl Emitter<'_> {
                 declaration,
                 value: from,
             } => self.enum_from(scope, value, (*module, *declaration), from),
-            _ => self.missing(value.at, "this expression"),
+            _ => self.missing_reason(value.at, &reasons::VALUE_EXPRESSION),
         }
-    }
-
-    /// Reports `what` at `at` as not written yet, and gives what stands
-    /// in its place.
-    pub(super) fn missing(&mut self, at: Location, what: &str) -> String {
-        self.unsupported(at, what);
-        "0".to_string()
     }
 
     /// The entries of a tuple or a list, each as its place expects, in
@@ -494,10 +488,10 @@ impl Emitter<'_> {
     /// yet.
     fn evaluated(&mut self, scope: &mut Scope, value: &Expr) -> String {
         let Some(statements) = returning(value) else {
-            return self.missing(value.at, "a block or an `if` with statements, as a value");
+            return self.missing_reason(value.at, &reasons::VALUE_BLOCK_STATEMENTS);
         };
         if hgl_lower::graphs::returning(Some(value)) {
-            return self.missing(value.at, "a block or an `if` that returns, as a value");
+            return self.missing_reason(value.at, &reasons::VALUE_BLOCK_RETURN);
         }
         let Some(ty) = self.written_type(&value.ty, value.at) else {
             return "0".to_string();
@@ -601,7 +595,7 @@ impl Emitter<'_> {
                     names::string(&identity),
                     names::string(&ty.canonical_spelling()),
                 ),
-                None => self.missing(at, "a type value that is not resolved"),
+                None => self.missing_reason(at, &reasons::UNRESOLVED_TYPE_VALUE),
             },
             Value::Int(number) => integer_literal(*number),
             // `{:?}` writes the shortest text that reads back as the
@@ -653,9 +647,9 @@ impl Emitter<'_> {
             Value::Duration(micros) => format!("::hgraph::TimeDelta{{{micros}}}"),
             Value::Temporal(temporal) => match temporal_literal(temporal, ty) {
                 Some(written) => written,
-                None => self.missing(at, &format!("a literal of `{ty}`")),
+                None => self.missing_reason(at, reasons::with(&reasons::TEMPORAL_LITERAL, &[&ty])),
             },
-            _ => self.missing(at, "this literal"),
+            _ => self.missing_reason(at, &reasons::VALUE_LITERAL),
         }
     }
 }

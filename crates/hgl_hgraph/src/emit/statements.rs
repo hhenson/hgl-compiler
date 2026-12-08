@@ -30,6 +30,7 @@ use super::control::AlternativeBindings;
 use super::expressions::reads_an_element;
 use super::names::{self, identifier};
 use super::nodes::Kind;
+use super::reasons;
 use super::types::{by_value, cpp_type};
 use super::values::INDENT;
 
@@ -296,7 +297,7 @@ impl Emitter<'_> {
                 let written = self.place_held(scope, place, holds);
                 scope.assigning = None;
                 let Some(written) = written else {
-                    self.unsupported(*at, "an assignment to this place");
+                    self.refuse(*at, &reasons::VALUE_ASSIGNMENT);
                     return;
                 };
                 // Where the indices are held, the place is also checked
@@ -415,9 +416,9 @@ impl Emitter<'_> {
                 if !scope.before.is_empty() {
                     // What the condition needs run before it would be
                     // run once, and not again for each pass.
-                    self.unsupported(
+                    self.refuse(
                         statement_at(statement, &body.locals),
-                        "a `?` in a loop's condition",
+                        &reasons::LOOP_CONDITION_FAILURE,
                     );
                     return;
                 }
@@ -457,7 +458,7 @@ impl Emitter<'_> {
                     return;
                 }
                 let (Type::List { element, .. }, [name]) = (&sequence.ty, bound.as_slice()) else {
-                    self.unsupported(*at, "a `for` loop over this");
+                    self.refuse(*at, &reasons::VALUE_FOR);
                     return;
                 };
                 let Some(element) = self.written_type(element, *at) else {
@@ -629,13 +630,13 @@ impl Emitter<'_> {
                 self.statements(scope, statements, depth + 1, text);
                 text.push_str(&format!("{indent}}});\n"));
             }
-            Stmt::Assert { at, .. } => self.unsupported(*at, "`assert` here"),
-            Stmt::AssertRaises { at, .. } => self.unsupported(*at, "this `assert raises`"),
-            Stmt::While { at, .. } => self.unsupported(*at, "a `while` with no condition"),
-            Stmt::Yield { at, .. } => self.unsupported(*at, "a `yield`"),
-            Stmt::Hook { at, .. } => self.unsupported(*at, "a hook"),
-            Stmt::Inject { at, .. } => self.unsupported(*at, "an injected capability"),
-            Stmt::Unread { at } => self.unsupported(*at, "this statement"),
+            Stmt::Assert { at, .. } => self.refuse(*at, &reasons::VALUE_ASSERT),
+            Stmt::AssertRaises { at, .. } => self.refuse(*at, &reasons::VALUE_ASSERT_RAISES),
+            Stmt::While { at, .. } => self.refuse(*at, &reasons::WHILE_CONDITION),
+            Stmt::Yield { at, .. } => self.refuse(*at, &reasons::VALUE_YIELD),
+            Stmt::Hook { at, .. } => self.refuse(*at, &reasons::VALUE_HOOK),
+            Stmt::Inject { at, .. } => self.refuse(*at, &reasons::VALUE_INJECT),
+            Stmt::Unread { at } => self.refuse(*at, &reasons::VALUE_STATEMENT),
         }
     }
 

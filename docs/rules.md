@@ -36,10 +36,13 @@ specification says which is which.
 The chapter entries cover C++ lowering, emission and runtime support.
 They identify the language forms the emitter reports as unsupported.
 The control-flow chapter records the separate selection outputs for CTRL-4,
-CTRL-13 and CTRL-14. `hgl_lower::reasons` lists the remaining lowering refusals. The hgraph
-printer keeps its own capability refusal. Both catalogues carry the rule
-and tracking issue. The `selection_reasons_track_open_issues` test takes
-current open issue numbers in `HGL_OPEN_COMPILER_ISSUES` (space-separated).
+CTRL-13 and CTRL-14. `hgl_lower::reasons` lists the remaining selection
+lowering refusals. `hgl_hgraph::emit::reasons` lists the target's selection
+capability refusal and refusals from its value writer and type forms.
+The catalogues record the rule and tracking issue where they apply.
+`catalogues_match_their_refusal_sites` checks the catalogues against the
+source. `refusal_reasons_track_open_issues` takes current open issue numbers
+in `HGL_OPEN_COMPILER_ISSUES` (space-separated).
 Core cases skipped on that target are listed with their reasons in
 `crates/hgl_hgraph/ci/unsupported_cases.toml`. The `hgl_build_tool check-core`
 command checks the list against the actual run

@@ -1,17 +1,148 @@
-//! hgraph limitations when printing lowered selection graphs.
+//! Named refusals from the hgraph C++ emitter.
+
+use std::fmt::{self, Display};
+
 use hgl_lower::reasons::Reason;
 
-/// CAP-1: hgraph cannot keep a capability as an ordinary child configuration.
-pub(super) const CHILD_CAPABILITY: Reason = Reason {
-    name: "CHILD_CAPABILITY",
-    text: "a `{name}` read as configuration of a selected branch",
-    rule: "CAP-1",
-    issue: 1042,
-};
+// Declare each reason and put it in the test inventory in the same place.
+macro_rules! catalogue {
+    ($($name:ident = $text:literal, $rule:expr, $issue:expr;)*) => {
+        $(
+            #[doc = $text]
+            pub(super) const $name: Reason = Reason {
+                name: stringify!($name),
+                text: $text,
+                rule: $rule,
+                issue: $issue,
+            };
+        )*
 
-/// Selection refusals specific to this target.
-#[cfg(test)]
-const SELECTION: &[&Reason] = &[&CHILD_CAPABILITY];
+        #[cfg(test)]
+        const CATALOGUE: &[&Reason] = &[$(&$name),*];
+    };
+}
+
+catalogue! {
+    CHILD_CAPABILITY = "a `{name}` read as configuration of a selected branch", Some("CAP-1"), Some(1042);
+    VALUE_FUNCTION_BODY = "a value function with no body", Some("FN-1"), None;
+    WHOLE_PACK_READ = "a read of a pack as a whole", Some("GEN-10"), None;
+    CONSTANT_VALUE = "a constant with no value", Some("UNIT-13"), None;
+    CONSTANT_FAILURE = "a constant whose value propagates a failure", Some("UNIT-13"), None;
+    VALUE_TYPE = "the type `{}`", Some("TYPE-1"), None;
+    ENUM_DECLARATION = "an enum", Some("TYPE-7"), None;
+    ENUM_MEMBER_NUMBERS = "an enum with unresolved member numbers", Some("TYPE-7"), None;
+    NATIVE_TYPE = "a native type", Some("NATIVE-7"), Some(519);
+    TEMPORAL_SCHEMA = "a temporal value of `{}`", Some("TYPE-9"), None;
+    TEMPORAL_READ = "a read of a temporal value of `{}`", Some("TIME-1"), None;
+    TEMPORAL_PUBLICATION = "a publication of `{}`", Some("TIME-7"), None;
+    TEMPORAL_DELTA = "the delta of `{}`", Some("END-3"), None;
+    CONSTANT_CONNECTION = "a constant connection of `{}`", Some("FN-3"), Some(449);
+    TRACE_CELL = "a trace of `{}`", Some("TST-5"), None;
+    ENUM_MEMBER = "this member", Some("TYPE-7"), None;
+    VALUE_EXPRESSION = "this expression", None, None;
+    TUPLE_POSITION = "a tuple's position that is no literal", Some("EXPR-7"), None;
+    ELEMENT_READ = "this read of an element", Some("EXPR-7"), None;
+    EMPTY_VALUE_BLOCK = "a block with no value", Some("EXPR-5"), None;
+    ERROR_PART = "this part of an error", None, None;
+    VALUE_EVAL = "an eval", Some("TST-3"), Some(837);
+    TRACE_COMPARISON = "a comparison of traces", Some("TST-4"), None;
+    TRACE_VALUE = "a trace", None, None;
+    VALUE_BLOCK_STATEMENTS = "a block or an `if` with statements, as a value", Some("EXPR-5"), None;
+    VALUE_BLOCK_RETURN = "a block or an `if` that returns, as a value", Some("CTRL-13"), None;
+    UNRESOLVED_TYPE_VALUE = "a type value that is not resolved", Some("TYPE-18"), None;
+    TEMPORAL_LITERAL = "a literal of `{}`", Some("TYPE-2"), None;
+    VALUE_LITERAL = "this literal", Some("TYPE-1"), None;
+    VALUE_ASSIGNMENT = "an assignment to this place", Some("EXPR-3"), None;
+    LOOP_CONDITION_FAILURE = "a `?` in a loop's condition", Some("CTRL-12"), None;
+    VALUE_FOR = "a `for` loop over this", Some("CTRL-12"), None;
+    VALUE_ASSERT = "`assert` here", Some("TST-7"), None;
+    VALUE_ASSERT_RAISES = "this `assert raises`", Some("TST-8"), None;
+    WHILE_CONDITION = "a `while` with no condition", Some("CTRL-12"), None;
+    VALUE_YIELD = "a `yield`", None, None;
+    VALUE_HOOK = "a hook", None, None;
+    VALUE_INJECT = "an injected capability", Some("CAP-1"), None;
+    VALUE_STATEMENT = "this statement", None, None;
+    TEMPORAL_CALL_IN_VALUE_CODE = "a call of a temporal function", Some("FN-1"), None;
+    ANONYMOUS_CALL_CAPTURE = "an anonymous function with no enclosing capture", Some("FN-17"), None;
+    REQUIRED_CALL = "an operation a generic declaration requires", Some("GEN-7"), None;
+    UNRESOLVED_FUNCTION_ARGUMENT = "an unresolved function argument", Some("FN-17"), None;
+    VALUE_CALL = "this call", None, None;
+    VALUE_CALL_INSTANCE = "a call of an instance that is not written", Some("GEN-2"), None;
+    NATIVE_FUNCTION = "the native function `{}`", Some("NATIVE-7"), Some(519);
+    ASSIGNING_CALL_EXPRESSION = "a call that assigns a place, inside an expression", Some("FN-15"), None;
+    VALUE_PACK_ARGUMENT = "an argument given to a pack", Some("GEN-10"), None;
+    VALUE_CALL_ENDPOINT_CAPTURE = "this captured endpoint", Some("FN-14"), None;
+    VAR_ARGUMENT_PLACE = "this place given to a `var` parameter", Some("FN-15"), None;
+    VALUE_CALL_PACK = "a call of a function with a pack", Some("GEN-10"), None;
+    RECURSIVE_DEFAULT = "a default that leaves itself out", None, None;
+    MISSING_CALL_ARGUMENT = "a call that leaves out `{}`", Some("UNIT-8"), None;
+    NATIVE_CANDIDATE = "the candidate `{}`", Some("NATIVE-7"), None;
+    NO_RESULT_TEMPLATE_ARGUMENT = "a generic argument with no result", Some("GEN-2"), None;
+    CONSTANT_TEMPLATE_ARGUMENT = "the generic argument `{}`", Some("GEN-13"), None;
+    DEFAULT_FAILURE = "a default that propagates a failure", Some("UNIT-8"), None;
+    CALLABLE_SIZE_LIMIT = "a function argument to `{}` whose specialization copies more than {} nodes", Some("FN-17"), None;
+    CALLABLE_DEPTH_LIMIT = "a function argument to `{}` with a specialized body deeper than {} nodes", Some("FN-17"), None;
+    CALLABLE_GROWTH_LIMIT = "a function argument to `{}` with more than {} deeper specializations on one call chain", Some("FN-17"), None;
+    FORMAT_PATTERN = "a format call without a pattern", Some("FMT-2"), None;
+    UNRESOLVED_FORMAT_PATTERN = "a format pattern whose text is not known here", Some("FMT-2"), None;
+    UNCHECKED_FORMAT_PATTERN = "an unchecked format pattern", Some("FMT-2"), None;
+    FORMAT_NOT_VALID_OPTION = "a format call without its not_valid option", Some("FMT-8"), None;
+    FORMAT_TICKED_OPTION = "a format call without its ticked option", Some("FMT-8"), None;
+    UNCHECKED_FORMAT_PLACE = "an unchecked format place", Some("FMT-4"), None;
+    UNCHECKED_CHRONO_SPECIFIER = "an unchecked chrono specifier", Some("FMT-7"), None;
+    TEXT_CONVERSION = "the text conversion of `{}`", Some("FMT-5"), None;
+    FORMAT_CYCLE_CONTEXT = "an {engine_time} format place without a lifted node's cycle context", Some("FMT-9"), None;
+    ENUM_FROM_VALUE = "an enum's member made from a value", Some("TYPE-7"), None;
+    STRUCT_CONSTRUCTION = "this construction", Some("TYPE-5"), None;
+    UNKNOWN_STRUCT_ARGUMENT = "an argument given to no field", Some("TYPE-5"), None;
+    GENERIC_FIELD_DEFAULT = "a default of a generic struct's field", Some("TYPE-5"), Some(728);
+    MISSING_STRUCT_ARGUMENT = "a construction that leaves out `{}`", Some("TYPE-5"), None;
+    STRUCT_FIELD = "this field", Some("TYPE-3"), None;
+    DELTA_PROPERTY = "this property of a delta", Some("TYPE-16"), None;
+    VALUE_PROPERTY = "this property", None, None;
+    DELTA_CONSTRUCTION = "this delta", Some("TYPE-16"), None;
+    UNKNOWN_DELTA_ARGUMENT = "an argument given to no property", Some("TYPE-16"), None;
+    LIST_CONVERSION = "this conversion", Some("TYPE-10"), None;
+    STRUCT_DECLARATION = "a struct", Some("TYPE-3"), None;
+    RECURSIVE_STRUCT = "a struct that holds itself", Some("TYPE-6"), Some(1357);
+    STRUCT_GENERIC_PARAMETER = "a generic parameter of this kind of a struct", Some("GEN-2"), None;
+    STORED_GENERIC_TYPE_LIMIT = "a struct whose stored generic types exceed compiler limits", Some("GEN-2"), None;
+    ABSTRACT_STRUCT_FIELD_NAME = "an abstract struct with a field of its own name", Some("TYPE-3"), None;
+    VALUE_LIST_COMPREHENSION = "this list comprehension", Some("EXPR-9"), None;
+    LIST_COMPREHENSION_SIZE = "a list comprehension with an unresolved fixed size", Some("TYPE-10"), None;
+}
+
+/// A named reason with the values its diagnostic displays at this site.
+pub(super) struct Refusal<'a> {
+    reason: &'a Reason,
+    details: &'a [&'a dyn Display],
+}
+
+impl<'a> From<&'a Reason> for Refusal<'a> {
+    fn from(reason: &'a Reason) -> Self {
+        with(reason, &[])
+    }
+}
+
+/// Supplies a value for each `{}` in the reason's wording, in order.
+pub(super) fn with<'a>(reason: &'a Reason, details: &'a [&'a dyn Display]) -> Refusal<'a> {
+    Refusal { reason, details }
+}
+
+impl Display for Refusal<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut parts = self.reason.text.split("{}");
+        for detail in self.details {
+            f.write_str(parts.next().ok_or(fmt::Error)?)?;
+            write!(f, "{detail}")?;
+        }
+        f.write_str(parts.next().ok_or(fmt::Error)?)?;
+        if parts.next().is_some() {
+            return Err(fmt::Error);
+        }
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -19,50 +150,90 @@ mod tests {
 
     use super::*;
 
-    // Check the named refusals at their production call sites. Check both
-    // directions so an unlisted reason cannot skip the tracker check.
+    const LOWERING: &[&Reason] = hgl_lower::reasons::SELECTION;
+
+    // Check the catalogue in both directions so stale entries and
+    // uncatalogued names cannot escape the tracker check.
     #[test]
-    fn selection_catalogues_match_their_refusal_sites() {
-        for (catalogue, source) in [
-            (
-                hgl_lower::reasons::SELECTION,
-                include_str!("../../../hgl_lower/src/selection.rs"),
-            ),
-            (SELECTION, include_str!("control.rs")),
-        ] {
-            let referenced: BTreeSet<_> = source
-                .match_indices("reasons::")
-                .filter_map(|(at, prefix)| {
-                    let name = source[at + prefix.len()..]
-                        .split(|c: char| !c.is_ascii_uppercase() && c != '_')
-                        .next()?;
-                    (!name.is_empty()).then_some(name)
-                })
-                .collect();
-            let names: BTreeSet<_> = catalogue.iter().map(|reason| reason.name).collect();
-            assert_eq!(names.len(), catalogue.len(), "duplicate selection reason");
-            assert_eq!(names, referenced);
+    fn catalogues_match_their_refusal_sites() {
+        let value_and_type_writers = [
+            include_str!("values.rs"),
+            include_str!("types.rs"),
+            include_str!("forms.rs"),
+            include_str!("expressions.rs"),
+            include_str!("statements.rs"),
+            include_str!("calls.rs"),
+            include_str!("formatting.rs"),
+            include_str!("lists.rs"),
+            include_str!("composites.rs"),
+            include_str!("composites/collections.rs"),
+            include_str!("composites/construction.rs"),
+            include_str!("composites/layouts.rs"),
+        ];
+        let target = value_and_type_writers
+            .into_iter()
+            .chain([include_str!("control.rs")]);
+        check_sites(CATALOGUE, target);
+        check_sites(
+            LOWERING,
+            [include_str!("../../../hgl_lower/src/selection.rs")],
+        );
+
+        // These shared files still have a graph wiring fallback. List
+        // comprehensions also have a separate graph writer below the
+        // value writer. Their remaining refusals belong to those families.
+        for source in value_and_type_writers
+            .into_iter()
+            .map(|source| source.split("fn list_comprehension_port(").next().unwrap())
+        {
+            let source = source
+                .replace(".missing(at, otherwise)", "")
+                .replace(".missing(value.at, unwired(value))", "");
+            assert!(!source.contains(".unsupported("));
+            assert!(!source.contains(".missing("));
         }
+    }
+
+    fn check_sites<'a>(catalogue: &[&Reason], sources: impl IntoIterator<Item = &'a str>) {
+        let referenced: BTreeSet<_> = sources
+            .into_iter()
+            .flat_map(|source| {
+                source
+                    .match_indices("reasons::")
+                    .filter_map(|(at, prefix)| {
+                        let name = source[at + prefix.len()..]
+                            .split(|c: char| {
+                                !c.is_ascii_uppercase() && !c.is_ascii_digit() && c != '_'
+                            })
+                            .next()?;
+                        (!name.is_empty()).then_some(name)
+                    })
+            })
+            .collect();
+        let names: BTreeSet<_> = catalogue.iter().map(|reason| reason.name).collect();
+        assert_eq!(names.len(), catalogue.len(), "duplicate refusal reason");
+        assert_eq!(names, referenced);
     }
 
     // The caller supplies current issue numbers from the tracker. Ordinary
     // workspace tests can run offline and without tracker credentials.
     #[test]
     #[ignore = "requires a current HGL_OPEN_COMPILER_ISSUES list from the issue tracker"]
-    fn selection_reasons_track_open_issues() {
+    fn refusal_reasons_track_open_issues() {
         let open = std::env::var("HGL_OPEN_COMPILER_ISSUES")
             .expect("space-separated open compiler issue numbers");
         let open: BTreeSet<u32> = open
             .split_whitespace()
             .map(|n| n.parse().expect("an issue number"))
             .collect();
-        for reason in hgl_lower::reasons::SELECTION.iter().chain(SELECTION) {
-            assert!(
-                open.contains(&reason.issue),
-                "{} refers to closed or missing issue #{}",
-                reason.name,
-                reason.issue
-            );
+        for reason in CATALOGUE.iter().chain(LOWERING) {
+            if let Some(issue) = reason.issue {
+                assert!(
+                    open.contains(&issue),
+                    "{} refers to closed or missing issue #{issue}",
+                    reason.name
+                );
+            }
         }
     }
 }
