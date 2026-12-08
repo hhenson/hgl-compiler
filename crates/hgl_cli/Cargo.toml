@@ -22,7 +22,7 @@ hgl_analyser.workspace = true
 hgl_doc.workspace = true
 hgl_runner.workspace = true
 hgl_driver.workspace = true
-hgl_hgraph_driver.workspace = true
+hgl_targets.workspace = true
 clap.workspace = true
 tempfile.workspace = true
 

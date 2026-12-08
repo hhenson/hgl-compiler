@@ -404,11 +404,11 @@ dependencies = [
  "hgl_doc",
  "hgl_driver",
  "hgl_hgraph",
- "hgl_hgraph_driver",
  "hgl_lexer",
  "hgl_parser",
  "hgl_runner",
  "hgl_source",
+ "hgl_targets",
  "pulldown-cmark",
  "serde_json",
  "shlex",
@@ -533,6 +533,15 @@ dependencies = [
 [[package]]
 name = "hgl_source"
 version = "2026.12.2"
+
+[[package]]
+name = "hgl_targets"
+version = "2026.12.2"
+dependencies = [
+ "clap",
+ "hgl_driver",
+ "hgl_hgraph_driver",
+]
 
 [[package]]
 name = "hybrid-array"

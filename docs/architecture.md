@@ -46,6 +46,7 @@ Rules for every stage:
 | `hgl_runner` | The cases of a program and the outcome of each | rejection cases (`# expect-error`); executable cases handed to a target to run; see [Test runner](architecture/runner.md) |
 | `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl run`; see [CLI](architecture/cli.md) |
 | `hgl_driver` | Shared source discovery, program preparation, reports, and target interface | see [Target commands](architecture/cli.md#target-commands) |
+| `hgl_targets` | Registers target drivers, their command-line names, and the default target's version text | see [Target commands](architecture/cli.md#target-commands) |
 | `hgl_build_tool` | Workspace commands for the Core conformance gate, release packaging and checks | implemented |
 | formatter | Syntax tree to source text | planned |
 | optimiser | Typed bodies to target-independent optimisation plans | The first pass plans in-place string appends (`hgl_lower::optimise`) |
@@ -153,7 +154,7 @@ the job the way the design needs is dropped.
 
 | Crate | Used by | For |
 | --- | --- | --- |
-| `clap` | `hgl_cli`, `hgl_build_tool` | command-line parsing and help text |
+| `clap` | `hgl_cli`, `hgl_targets`, `hgl_build_tool` | command-line parsing and help text |
 | `serde` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_doc`, `hgl_runner`, `hgl_build_tool` | documentation, built test records and release metadata |
 | `serde_json` | `hgl_cli`, `hgl_hgraph_driver`, `hgl_doc`, `hgl_build_tool` | check diagnostics, API documentation, native build records and release metadata as JSON |
 | `blake3` | `hgl_hgraph_driver`, `hgl_doc`, `hgl_cli`'s tests | content fingerprints for native build reuse and stable filenames for long documentation module names |
@@ -170,7 +171,7 @@ the job the way the design needs is dropped.
 | `shlex` | `hgl_cli`'s tests | a checked document's `$ hgl ...` line split into arguments as a POSIX shell splits it |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
 | `tempfile` | `hgl_cli`, `hgl_hgraph_driver`, `hgl_build_tool` | temporary files and atomic staging for documentation, builds, releases and tests |
-| `walkdir` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | source discovery, SDK and release-tree inspection, and checked-document discovery |
+| `walkdir` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | source discovery, SDK and release-tree inspection, checked-document discovery, and the CLI source guard |
 | `dirs` | `hgl_hgraph_driver` | the user's cache directory, where the hgraph target's builds are kept |
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
 | `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them |

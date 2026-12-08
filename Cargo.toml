@@ -33,6 +33,7 @@ hgl_runner = { path = "crates/hgl_runner" }
 hgl_driver = { path = "crates/hgl_driver" }
 hgl_hgraph = { path = "crates/hgl_hgraph" }
 hgl_hgraph_driver = { path = "crates/hgl_hgraph_driver" }
+hgl_targets = { path = "crates/hgl_targets" }
 clap = { version = "4.6", features = ["derive"] }
 regex = "1"
 # Splitting a command a checked document shows into words, as a shell does.

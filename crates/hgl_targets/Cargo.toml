@@ -1,0 +1,16 @@
+[package]
+name = "hgl_targets"
+description = "The compiler's registered targets and their command-line names."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+clap.workspace = true
+hgl_driver.workspace = true
+hgl_hgraph_driver.workspace = true
+
+[lints]
+workspace = true
