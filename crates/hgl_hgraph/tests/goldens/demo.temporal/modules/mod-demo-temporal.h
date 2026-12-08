@@ -84,4 +84,10 @@ namespace w_
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> bumped_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl);
 }  // namespace w_
 
+namespace w_
+{
+// startup_pair() -> tuple<i64, str> (graph), module demo.temporal, line 130
+::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> startup_pair_hgl(::hgraph::Wiring& wiring_);
+}  // namespace w_
+
 }  // namespace hgl::demo_hgl::temporal_hgl::m_
