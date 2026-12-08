@@ -280,7 +280,7 @@ impl<'a> Typer<'a> {
             Type::Unknown,
             true,
         );
-        self.bound_packs.insert(local, binding);
+        self.flow.bound_packs.insert(local, binding);
         self.end_construct(outer);
         true
     }
@@ -295,20 +295,20 @@ impl<'a> Typer<'a> {
             self.computed_arguments(comprehension, &mut entries);
             let mut locals = Vec::with_capacity(entries.len());
             for entry in entries {
-                let local = self.locals.len();
+                let local = self.flow.locals.len();
                 let category = if self.modes.graph {
                     self.category(&entry.value)
                 } else {
                     ValueCategory::Value
                 };
-                self.locals.push(Local {
+                self.flow.locals.push(Local {
                     name: format!("{PACK_ENTRY_LOCAL_PREFIX}{local}"),
                     at: entry.value.at,
                     kind: LocalKind::Let,
                     ty: entry.value.ty.clone(),
                     category,
                 });
-                self.assigned.push(true);
+                self.flow.assigned.push(true);
                 statements.push(Stmt::Declare {
                     local,
                     value: Some(entry.value),
@@ -330,12 +330,12 @@ impl<'a> Typer<'a> {
 
     /// Whether a name denotes a parameter pack or a computed pack binding.
     pub(super) fn names_pack(&self, local: LocalId) -> bool {
-        self.bound_packs.contains_key(&local) || self.parameter_pack(local).is_some()
+        self.flow.bound_packs.contains_key(&local) || self.parameter_pack(local).is_some()
     }
 
     /// The owning parameter or comprehension, through any `let` binding.
     pub(super) fn pack_origin(&self, local: LocalId) -> LocalId {
-        match self.bound_packs.get(&local) {
+        match self.flow.bound_packs.get(&local) {
             Some(BoundPack::Alias(origin)) => *origin,
             _ => local,
         }
@@ -344,7 +344,8 @@ impl<'a> Typer<'a> {
     /// A pack parameter is the local for that exact lexical declaration.
     pub(super) fn parameter_pack(&self, local: LocalId) -> Option<&'a Parameter> {
         let parameter = self.env.signature.parameters.get(local)?;
-        (self.locals[local].at == parameter.at && parameter.pack.is_some()).then_some(parameter)
+        (self.flow.locals[local].at == parameter.at && parameter.pack.is_some())
+            .then_some(parameter)
     }
 
     /// The FN-19 `total` example iterates a homogeneous positional parameter
@@ -359,7 +360,7 @@ impl<'a> Typer<'a> {
         }
         let at = self.at(node);
         let input = self.is_temporal_input(pack);
-        let local_category = self.locals[pack].category;
+        let local_category = self.flow.locals[pack].category;
         let payload = |ty: &Type| {
             if input && self.modes.hook.is_some() {
                 super::fit::hook_payload_type(ty)
@@ -520,8 +521,8 @@ impl<'a> Typer<'a> {
             // A loop without a known iterable is judged where it is
             // written. Its iteration binding does not settle a guard.
             LocalKind::Iteration => local.is_some_and(|local| {
-                self.locals[local].ty != Type::Unknown
-                    && !self.unrolled_range_bindings.contains(&local)
+                self.flow.locals[local].ty != Type::Unknown
+                    && !self.flow.unrolled_range_bindings.contains(&local)
             }),
             LocalKind::Let
             | LocalKind::Var
@@ -700,7 +701,7 @@ impl<'a> Typer<'a> {
             } else {
                 self.local_of(&spread).is_some_and(|local| {
                     matches!(
-                        self.bound_packs.get(&self.pack_origin(local)),
+                        self.flow.bound_packs.get(&self.pack_origin(local)),
                         Some(BoundPack::Deferred)
                     )
                 })
@@ -722,6 +723,7 @@ impl<'a> Typer<'a> {
         // UNIT-12: a nested duplicate has already been reported by the
         // resolver. Its body still names the outer key, so don't expand it.
         if self
+            .flow
             .pack_passes
             .iter()
             .any(|(active, _)| active == name.text())
@@ -756,7 +758,7 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let local = self.pack_origin(local);
-            if let Some(BoundPack::Entries(entries)) = self.bound_packs.get(&local) {
+            if let Some(BoundPack::Entries(entries)) = self.flow.bound_packs.get(&local) {
                 let at = self.at(&source);
                 forwarded.extend(entries.iter().map(|(key, entry)| ForwardedArgument {
                     key: key.clone(),
@@ -764,14 +766,14 @@ impl<'a> Typer<'a> {
                     source: source.clone(),
                     value: Expr {
                         kind: ExprKind::Local(*entry),
-                        ty: self.locals[*entry].ty.clone(),
+                        ty: self.flow.locals[*entry].ty.clone(),
                         at,
-                        category: self.locals[*entry].category,
+                        category: self.flow.locals[*entry].category,
                     },
                 }));
                 continue;
             }
-            let category = self.locals[local].category;
+            let category = self.flow.locals[local].category;
             let temporal =
                 (self.modes.hook.is_some() && self.is_temporal_input(local)).then_some(local);
             for input in inputs
@@ -816,15 +818,16 @@ impl<'a> Typer<'a> {
             return;
         };
         let key_binding = Location::new(self.env.file, name.span());
-        let before = self.bound.len();
+        let before = self.flow.bound.len();
         for key in pack.keys.iter().cloned() {
             let Some(argument) = pack_key_argument(&key) else {
                 continue;
             };
             match self.selected_pack_entry(ungrouped(entry.clone()), (key_binding, &argument)) {
                 Ok(Some(source)) => {
-                    self.bound.push((key_binding, argument));
-                    self.pack_passes
+                    self.flow.bound.push((key_binding, argument));
+                    self.flow
+                        .pack_passes
                         .push((name.text().to_string(), key.clone()));
                     self.report_pack_branch(&source);
                     let value = self.expression(&source, None);
@@ -834,8 +837,8 @@ impl<'a> Typer<'a> {
                         source,
                         value,
                     });
-                    self.pack_passes.pop();
-                    self.bound.truncate(before);
+                    self.flow.pack_passes.pop();
+                    self.flow.bound.truncate(before);
                 }
                 Ok(None) => {}
                 Err((condition, _)) => self.results.diagnostics.emit(error(
@@ -884,7 +887,7 @@ impl<'a> Typer<'a> {
 
     /// CTRL-16 also applies to a constant condition nested in an entry.
     pub(super) fn active_pack_condition(&self, node: &SyntaxNode) -> Option<bool> {
-        if self.pack_passes.is_empty() {
+        if self.flow.pack_passes.is_empty() {
             return None;
         }
         self.read_pack_condition(node, None).ok()
@@ -910,7 +913,7 @@ impl<'a> Typer<'a> {
         left: &SyntaxNode,
         right: &SyntaxNode,
     ) -> Option<bool> {
-        if self.bound.is_empty()
+        if self.flow.bound.is_empty()
             || !matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
         {
             return None;
@@ -947,10 +950,13 @@ impl<'a> Typer<'a> {
 
     /// The lexical constant for a key bound while reading a concrete pass.
     pub(super) fn bound_pack_key(&self, declared: Location) -> Option<&ConstantValue> {
-        self.bound.iter().find_map(|(at, argument)| match argument {
-            Argument::Constant(constant) if *at == declared => Some(&constant.value),
-            _ => None,
-        })
+        self.flow
+            .bound
+            .iter()
+            .find_map(|(at, argument)| match argument {
+                Argument::Constant(constant) if *at == declared => Some(&constant.value),
+                _ => None,
+            })
     }
 
     fn pack_pass_constant(
@@ -964,7 +970,7 @@ impl<'a> Typer<'a> {
             .env
             .instance()
             .iter()
-            .chain(&self.bound)
+            .chain(&self.flow.bound)
             .map(|(at, value)| (*at, value))
             .chain(key)
             .collect();
@@ -1001,7 +1007,7 @@ impl<'a> Typer<'a> {
             .env
             .inputs
             .pack_inputs
-            .filter(|_| !self.pack_passes.is_empty())
+            .filter(|_| !self.flow.pack_passes.is_empty())
         else {
             return ty.clone();
         };
@@ -1011,7 +1017,12 @@ impl<'a> Typer<'a> {
         ) {
             return ty.clone();
         }
-        let bound: Vec<_> = self.bound.iter().map(|(at, value)| (*at, value)).collect();
+        let bound: Vec<_> = self
+            .flow
+            .bound
+            .iter()
+            .map(|(at, value)| (*at, value))
+            .collect();
         match inputs.types.project(ty, &bound) {
             Ok(ty) => ty,
             Err(fault) => {

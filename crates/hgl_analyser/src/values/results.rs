@@ -262,7 +262,7 @@ impl<'a> Typer<'a> {
             ("error", Some(local)) => Fact::Failure(local),
             _ => return false,
         };
-        self.present.contains(&fact)
+        self.flow.present.contains(&fact)
     }
 
     /// `binding.value` or `binding.error` (ERR-3): "`binding.value` is
@@ -304,7 +304,7 @@ impl<'a> Typer<'a> {
             let message = match binding {
                 Some(local) => format!(
                     "`.{}` is read where `{}` is {tag}, and nothing here proves it one",
-                    name, self.locals[local].name
+                    name, self.flow.locals[local].name
                 ),
                 _ => format!(
                     "`.{}` is read of a binding a guard has proved {tag}, and this is no \

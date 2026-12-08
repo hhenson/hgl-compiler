@@ -2829,14 +2829,14 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
         let read = self.read_constant(node, expected)?;
-        if self.env.instance().is_empty() && self.bound.is_empty() {
+        if self.env.instance().is_empty() && self.flow.bound.is_empty() {
             return Ok(read);
         }
         Ok(read.substituted(&|at| {
             self.env
                 .instance()
                 .iter()
-                .chain(&self.bound)
+                .chain(&self.flow.bound)
                 .find(|(declared, _)| *declared == at)
                 .and_then(|(_, given)| match given {
                     Argument::Constant(given) => Some(given.value.clone()),
@@ -3040,7 +3040,7 @@ impl<'a> Typer<'a> {
         }
         // Each combination of members, as an instance would have it.
         let was_trying = std::mem::replace(&mut self.modes.trying_member, true);
-        let bound = self.bound.clone();
+        let bound = self.flow.bound.clone();
         let no_packs = PackTypes::new(&[], &[]);
         let mut failed = None;
         let mut tried = 0;
@@ -3969,11 +3969,11 @@ pub(crate) fn select_in_instance(
             && !test.keeps_result_type
             && let Some(local) = test.local
             && matches!(expression.ty, Type::Result { .. })
-            && typer.locals[local].ty != expression.ty
+            && typer.flow.locals[local].ty != expression.ty
         {
             // EXPR-3 and ERR-3: a tag-only local takes the selected
             // result type from its initializer.
-            typer.locals[local].ty = expression.ty.clone();
+            typer.flow.locals[local].ty = expression.ty.clone();
             retagged.insert(local);
         }
     });
@@ -3982,11 +3982,11 @@ pub(crate) fn select_in_instance(
             if let ExprKind::Local(local) = expression.kind
                 && retagged.contains(&local)
             {
-                expression.ty = typer.locals[local].ty.clone();
+                expression.ty = typer.flow.locals[local].ty.clone();
             }
         });
     }
-    body.locals = typer.locals;
+    body.locals = typer.flow.locals;
     changed_results
 }
 

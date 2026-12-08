@@ -1743,7 +1743,7 @@ impl<'a> Typer<'a> {
             return false;
         }
         if let Some(local) = self.local_of(node) {
-            return matches!(self.locals[local].ty, Type::Function(_));
+            return matches!(self.flow.locals[local].ty, Type::Function(_));
         }
         name_token(node)
             .and_then(|name| self.declarations(&name))

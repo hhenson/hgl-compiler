@@ -463,23 +463,25 @@ impl<'a> Typer<'a> {
     fn scalar_logic(&mut self, operator: BinaryOperator, left: Expr, right: &SyntaxNode) -> Expr {
         let what = format!("an operand of `{}`", operator.symbol());
         let left = self.fit(left, &BOOL, &what);
-        let before = self.assigned.clone();
-        let before_returned = self.returned;
+        let before = self.flow.assigned.clone();
+        let before_returned = self.flow.returned;
         let (when_true, when_false) = self.null_tests(&left);
-        let frame = self.present.len();
-        self.present.extend(if operator == BinaryOperator::And {
-            when_true
-        } else {
-            when_false
-        });
+        let frame = self.flow.present.len();
+        self.flow
+            .present
+            .extend(if operator == BinaryOperator::And {
+                when_true
+            } else {
+                when_false
+            });
         let right = self.expression(right, Some(&BOOL));
-        self.present.truncate(frame);
-        self.assigned = joined(
-            (&self.assigned, self.returned),
+        self.flow.present.truncate(frame);
+        self.flow.assigned = joined(
+            (&self.flow.assigned, self.flow.returned),
             (&before, before_returned),
-            self.locals.len(),
+            self.flow.locals.len(),
         );
-        self.returned = before_returned;
+        self.flow.returned = before_returned;
         let right = self.fit(right, &BOOL, &what);
         scalar_link(operator, left, right)
     }
@@ -521,8 +523,8 @@ impl<'a> Typer<'a> {
         let scalar_flow = match form {
             Form::Binary(operator) if scalar => {
                 self.results.diagnostics.len() != reported
-                    || !self.assigned.starts_with(&mark.assigned)
-                    || self.returned != mark.returned
+                    || !self.flow.assigned.starts_with(&mark.flow.assigned)
+                    || self.flow.returned != mark.flow.returned
                     || self.guards_refine_later_operands(operator, &given)
             }
             _ => false,
@@ -611,13 +613,13 @@ impl<'a> Typer<'a> {
                 when_false
             };
             facts.iter().any(|fact| {
-                if self.present.contains(fact) {
+                if self.flow.present.contains(fact) {
                     return false;
                 }
                 let super::Fact::Present(local) = fact else {
                     return true;
                 };
-                let declaration = self.locals[*local].at;
+                let declaration = self.flow.locals[*local].at;
                 operands[position + 1..].iter().any(|operand| {
                     operand
                         .node

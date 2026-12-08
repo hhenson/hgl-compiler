@@ -346,7 +346,7 @@ impl Typer<'_> {
         self.unsettled_callback_pair = mark.unsettled_callback_pair;
         self.restore_type_queries(mark.type_queries);
         self.results.discard_size_read(&mark.results);
-        self.restore_read(&mark, false);
+        self.restore_read(&mut mark, false);
         if !clean {
             return None;
         }

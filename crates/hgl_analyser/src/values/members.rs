@@ -316,7 +316,7 @@ impl<'a> Typer<'a> {
         // ERR-7: a capture is "read through two connections".
         let captured = match &base.kind {
             ExprKind::Local(local) | ExprKind::DeferredPresent(local) => {
-                self.captures.get(local).cloned()
+                self.flow.captures.get(local).cloned()
             }
             ExprKind::Capture(call) => Some(captured_output(program, call)),
             _ => None,
@@ -680,7 +680,7 @@ impl<'a> Typer<'a> {
         let root = ungrouped(base.clone());
         if let Some(named) = self.local_of(&root).filter(|&local| self.names_pack(local)) {
             let pack = self.pack_origin(named);
-            if self.bound_packs.contains_key(&pack) {
+            if self.flow.bound_packs.contains_key(&pack) {
                 return self.bound_pack_entry(pack, named, node, &index);
             }
             let (kind, ty) = self.pack_entry(pack, named, &index);
@@ -707,7 +707,7 @@ impl<'a> Typer<'a> {
                     && self.env.inputs.pack_inputs.is_none()
                     && self.reads_children()
                     && super::children::following_projection(node).is_some()
-                    && self.present.iter().any(|fact| {
+                    && self.flow.present.iter().any(|fact| {
                         matches!(fact, Fact::DeferredChildGuard { pack: guarded, key: entry }
                             if *guarded == pack && key.as_ref() == Some(entry))
                     });
@@ -784,7 +784,7 @@ impl<'a> Typer<'a> {
             self.pack_member_fault(
                 self.at(index),
                 &MemberFault::Missing {
-                    pack: self.locals[named].name.clone(),
+                    pack: self.flow.locals[named].name.clone(),
                     key,
                 },
             );
@@ -812,7 +812,7 @@ impl<'a> Typer<'a> {
             PackEntryKey::Deferred => return (ExprKind::DeferredPackRead, Type::Unknown),
             PackEntryKey::Rejected => return (ExprKind::Unread, Type::Unknown),
         };
-        let Some(BoundPack::Entries(entries)) = self.bound_packs.get(&pack) else {
+        let Some(BoundPack::Entries(entries)) = self.flow.bound_packs.get(&pack) else {
             return (ExprKind::DeferredPackRead, Type::Unknown);
         };
         let local = wanted.and_then(|key| {
@@ -827,7 +827,7 @@ impl<'a> Typer<'a> {
             self.pack_member_fault(
                 self.at(index),
                 &MemberFault::Missing {
-                    pack: self.locals[named].name.clone(),
+                    pack: self.flow.locals[named].name.clone(),
                     key,
                 },
             );
@@ -862,12 +862,14 @@ impl<'a> Typer<'a> {
             }
         };
         let value = source.substituted(&|at| {
-            self.env.instance().iter().chain(&self.bound).find_map(
-                |(declared, given)| match given {
+            self.env
+                .instance()
+                .iter()
+                .chain(&self.flow.bound)
+                .find_map(|(declared, given)| match given {
                     Argument::Constant(given) if *declared == at => Some(given.value.clone()),
                     _ => None,
-                },
-            )
+                })
         });
         // GEN-17 reports the written key. A generic parameter used as
         // the key instead names the value this instance supplies.
@@ -914,13 +916,13 @@ impl<'a> Typer<'a> {
             part.kind() == SyntaxKind::NameExpr
                 && self
                     .local_of(&part)
-                    .is_some_and(|local| self.unrolled_range_bindings.contains(&local))
+                    .is_some_and(|local| self.flow.unrolled_range_bindings.contains(&local))
         }) {
             return false;
         }
         let value = self.expression(index, None);
         matches!(value.ty, Type::Scalar(Scalar::Str | Scalar::I64))
-            && self.is_fixed(&value, &self.unrolled_range_bindings)
+            && self.is_fixed(&value, &self.flow.unrolled_range_bindings)
     }
 
     /// The entry awaits either its concrete pack or its constant key.

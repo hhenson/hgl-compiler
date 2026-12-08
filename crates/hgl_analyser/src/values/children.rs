@@ -182,7 +182,7 @@ impl Typer<'_> {
             // A `T?` is no collection, though a test against null has
             // refined the read to its T (ERR-12): it publishes whole.
             ExprKind::Local(local)
-                if self.is_temporal_input(*local) && collection(&self.locals[*local].ty) =>
+                if self.is_temporal_input(*local) && collection(&self.flow.locals[*local].ty) =>
             {
                 Some((
                     ChildOrigin {
@@ -197,6 +197,7 @@ impl Typer<'_> {
                 self.packed_child_root(value)
             }
             ExprKind::BoundChild(local) => self
+                .flow
                 .bound_children
                 .get(local)
                 .map(|origin| (origin.clone(), value.at)),
@@ -330,7 +331,7 @@ impl Typer<'_> {
     fn reads_atomic(&self, value: &Expr) -> bool {
         match &value.kind {
             ExprKind::BoundChild(local) => matches!(
-                &self.locals[*local].ty,
+                &self.flow.locals[*local].ty,
                 Type::Endpoint(payload) if is_atomic_field(payload)
             ),
             ExprKind::Field { base, member } => self
@@ -363,7 +364,7 @@ impl Typer<'_> {
         let window = |ty: &Type| matches!(ty, Type::RollingWindow { .. });
         match &value.kind {
             ExprKind::BoundChild(local) => matches!(
-                &self.locals[*local].ty,
+                &self.flow.locals[*local].ty,
                 Type::Endpoint(payload) if window(payload)
             ),
             ExprKind::Field { base, member } => self
@@ -400,9 +401,9 @@ impl Typer<'_> {
         }
         match &value.kind {
             ExprKind::Local(local) => {
-                (self.is_temporal_input(*local) || Some(*local) == self.out)
+                (self.is_temporal_input(*local) || Some(*local) == self.flow.out)
                     && matches!(
-                        self.locals[*local].ty.omission_removed(),
+                        self.flow.locals[*local].ty.omission_removed(),
                         Type::RollingWindow { .. }
                     )
             }
@@ -428,8 +429,8 @@ impl Typer<'_> {
         }
         match &value.kind {
             ExprKind::Local(local) => {
-                (self.is_temporal_input(*local) || Some(*local) == self.out)
-                    && can_be_partial(self.locals[*local].ty.omission_removed())
+                (self.is_temporal_input(*local) || Some(*local) == self.flow.out)
+                    && can_be_partial(self.flow.locals[*local].ty.omission_removed())
             }
             ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => self
                 .packed_read_type(value)
@@ -445,7 +446,7 @@ impl Typer<'_> {
     /// indices (TIME-7).
     pub(super) fn rooted_at_out(&self, value: &Expr) -> bool {
         match &value.kind {
-            ExprKind::Local(local) => Some(*local) == self.out,
+            ExprKind::Local(local) => Some(*local) == self.flow.out,
             ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.rooted_at_out(base),
             _ => false,
         }
@@ -600,7 +601,7 @@ impl Typer<'_> {
             |base| format!("`all_valid({})`", base.text()),
         );
         if whole {
-            if self.present.contains(&Fact::AllValid(path.clone())) {
+            if self.flow.present.contains(&Fact::AllValid(path.clone())) {
                 return;
             }
             self.results.diagnostics.emit(
@@ -620,12 +621,12 @@ impl Typer<'_> {
                 )),
             );
             // One report for one child on a path.
-            self.present.push(Fact::ChildValid(path.clone()));
-            self.present.push(Fact::AllValid(path));
+            self.flow.present.push(Fact::ChildValid(path.clone()));
+            self.flow.present.push(Fact::AllValid(path));
             return;
         }
-        let admitted = self.present.contains(&Fact::ChildValid(path.clone()))
-            || self.present.contains(&Fact::AllValid(path.parent()));
+        let admitted = self.flow.present.contains(&Fact::ChildValid(path.clone()))
+            || self.flow.present.contains(&Fact::AllValid(path.parent()));
         if admitted {
             return;
         }
@@ -634,7 +635,7 @@ impl Typer<'_> {
         if self.env.inputs.pack_inputs.is_none()
             && path.entry.is_some()
             && path.steps.len() == 1
-            && self.present.contains(&Fact::DeferredPackGuard {
+            && self.flow.present.contains(&Fact::DeferredPackGuard {
                 pack: path.input,
                 all_valid: true,
             })
@@ -668,7 +669,7 @@ impl Typer<'_> {
             )),
         );
         // One report for one child on a path.
-        self.present.push(Fact::ChildValid(path));
+        self.flow.present.push(Fact::ChildValid(path));
     }
 
     /// The child an endpoint operation, or an `endpoint<T>` parameter,
@@ -707,7 +708,7 @@ impl Typer<'_> {
         }
         let local = self.local_of(&root)?;
         let projection = matches!(named.kind(), SyntaxKind::IndexExpr | SyntaxKind::MemberExpr);
-        if !self.bound_children.contains_key(&local)
+        if !self.flow.bound_children.contains_key(&local)
             && !(projection && self.is_temporal_input(local))
         {
             return None;
@@ -866,7 +867,7 @@ impl Typer<'_> {
                 .input_of(child)
                 .or_else(|| self.deferred_pack_selection(child).map(|entry| entry.pack))
         {
-            let name = self.locals[input].name.clone();
+            let name = self.flow.locals[input].name.clone();
             self.input_lifecycle(at, &name);
         }
     }

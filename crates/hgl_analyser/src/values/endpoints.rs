@@ -265,8 +265,8 @@ impl<'a> Typer<'a> {
         {
             let given: Vec<String> = inputs
                 .iter()
-                .filter(|input| Some(**input) != self.out)
-                .map(|input| self.locals[*input].name.clone())
+                .filter(|input| Some(**input) != self.flow.out)
+                .map(|input| self.flow.locals[*input].name.clone())
                 .collect();
             for input in given {
                 self.input_lifecycle(at, &input);
@@ -285,7 +285,7 @@ impl<'a> Typer<'a> {
                 self.results.diagnostics.emit(activity_in_stop(
                     operation,
                     at,
-                    &self.locals[input].name,
+                    &self.flow.locals[input].name,
                 ));
             }
         }
@@ -298,7 +298,7 @@ impl<'a> Typer<'a> {
             && let Some(inputs) = &inputs
         {
             for (input, given) in inputs.iter().zip(&arguments) {
-                let ty = &self.locals[*input].ty;
+                let ty = &self.flow.locals[*input].ty;
                 if !all_valid_shape(ty) {
                     self.results
                         .diagnostics
@@ -307,7 +307,7 @@ impl<'a> Typer<'a> {
             }
         }
         let writes = operation == EndpointOperation::Invalidate;
-        if let (Some(inputs), Some(out)) = (&inputs, self.out)
+        if let (Some(inputs), Some(out)) = (&inputs, self.flow.out)
             && inputs.contains(&out)
         {
             match self.modes.hook {
@@ -332,7 +332,7 @@ impl<'a> Typer<'a> {
             // TYPE-16). For a scalar it is the value published".
             EndpointOperation::DeltaValue => {
                 let input = inputs.as_ref().and_then(|inputs| inputs.first()).copied();
-                let of = input.map(|input| self.locals[input].ty.clone());
+                let of = input.map(|input| self.flow.locals[input].ty.clone());
                 // TYPE-16: "`signal`: None". An input that may be left
                 // out is its shape under a `?`.
                 let none = of
@@ -491,7 +491,7 @@ impl<'a> Typer<'a> {
             } else if let Some(local) = self.endpoint_named(operation, argument) {
                 Expr {
                     kind: ExprKind::EndpointOf(local),
-                    ty: self.locals[local].ty.clone(),
+                    ty: self.flow.locals[local].ty.clone(),
                     at: self.at(argument),
                     category: ValueCategory::Unsettled,
                 }
@@ -500,7 +500,7 @@ impl<'a> Typer<'a> {
             };
             let written = argument.text().to_string();
             if self.modes.hook == Some(Hook::Start)
-                && !matches!(&input.kind, ExprKind::EndpointOf(local) if Some(*local) == self.out)
+                && !matches!(&input.kind, ExprKind::EndpointOf(local) if Some(*local) == self.flow.out)
             {
                 self.input_lifecycle(at, &written);
             }
@@ -622,7 +622,7 @@ impl<'a> Typer<'a> {
         // written (EXPR-5). What is not known has been reported.
         let other: Vec<String> = inputs
             .iter()
-            .map(|input| &self.locals[*input])
+            .map(|input| &self.flow.locals[*input])
             .filter(|input| whole(held) && whole(&input.ty) && input.ty != *held)
             .map(|input| format!("`{}` holds `{}`", input.name, input.ty))
             .collect();
@@ -718,7 +718,7 @@ impl<'a> Typer<'a> {
             .flatten()
             .filter(|&local| {
                 self.modes.hook.is_some()
-                    && (self.is_temporal_input(local) || Some(local) == self.out)
+                    && (self.is_temporal_input(local) || Some(local) == self.flow.out)
             });
         let Some(local) = local else {
             self.results.diagnostics.emit(
@@ -747,7 +747,7 @@ impl<'a> Typer<'a> {
         };
         Expr {
             kind: ExprKind::EndpointOf(local),
-            ty: Type::Endpoint(Box::new(self.locals[local].ty.clone())),
+            ty: Type::Endpoint(Box::new(self.flow.locals[local].ty.clone())),
             at,
             category: ValueCategory::Unsettled,
         }
@@ -803,9 +803,9 @@ impl<'a> Typer<'a> {
         match local {
             Some(local)
                 if if output_only {
-                    Some(local) == self.out
+                    Some(local) == self.flow.out
                 } else {
-                    self.is_temporal_input(local) || (!input_only && Some(local) == self.out)
+                    self.is_temporal_input(local) || (!input_only && Some(local) == self.flow.out)
                 } =>
             {
                 Some(local)
@@ -835,13 +835,16 @@ impl<'a> Typer<'a> {
                 // Read for what it reports itself. The argument is
                 // rejected already, so what it reads of an input is not
                 // judged as well (ERR-9).
-                let frame = self.present.len();
+                let frame = self.flow.present.len();
                 let inputs = self.temporal_inputs();
-                self.present.extend(inputs.iter().copied().map(Fact::Valid));
-                self.present
+                self.flow
+                    .present
+                    .extend(inputs.iter().copied().map(Fact::Valid));
+                self.flow
+                    .present
                     .extend(inputs.into_iter().map(children::all_valid_fact));
                 self.expression(node, Some(&Type::Unknown));
-                self.present.truncate(frame);
+                self.flow.present.truncate(frame);
                 None
             }
         }
@@ -882,7 +885,7 @@ impl Typer<'_> {
                 ExprKind::Endpoint {
                     inputs: Some(inputs),
                     ..
-                } => inputs.first().map(|&input| &self.locals[input].ty),
+                } => inputs.first().map(|&input| &self.flow.locals[input].ty),
                 ExprKind::ChildEndpoint { child, .. } => Some(&child.ty),
                 // `removed_value`, of any window.
                 _ => {

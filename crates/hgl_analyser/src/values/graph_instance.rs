@@ -225,7 +225,7 @@ impl GraphDestinations {
         let mut typer = Typer::from_env(env, found.selecting, diagnostics);
         typer.modes.graph = true;
         record_with(program, body, true, Some(&mut typer), Some(place_required));
-        typer.locals.clone_from(&body.locals);
+        typer.flow.locals.clone_from(&body.locals);
         if !self.expressions.is_empty()
             || !self.list_assignments.is_empty()
             || !self.unsettled_iterations.is_empty()
@@ -277,12 +277,12 @@ impl GraphDestinations {
                 value: Some(value),
             }) => (
                 value,
-                typer.locals[*local].ty.clone(),
+                typer.flow.locals[*local].ty.clone(),
                 "the type written for it",
                 false,
             ),
             NodeMut::Statement(Stmt::Assign { local, value, .. }) => {
-                let expected = typer.locals[*local].ty.clone();
+                let expected = typer.flow.locals[*local].ty.clone();
                 if self.list_assignments.contains(&value.at)
                     && let Type::List { element, size } = &expected
                     && matches!(&value.ty, Type::List { size: given, .. } if given == size)
@@ -1073,7 +1073,7 @@ fn check_control(
             }) => {
                 // This statement starts at its local name (the same
                 // span the declaration check reports for a child write).
-                let end = at.span.start + typer.locals[*local].name.len() as u32;
+                let end = at.span.start + typer.flow.locals[*local].name.len() as u32;
                 let written =
                     Location::new(at.file, Span::new(at.span.start, end.min(at.span.end)));
                 scopes.check_write(
@@ -1119,7 +1119,7 @@ impl Boundaries {
         inside: bool,
         written: Location,
     ) {
-        let binding = &typer.locals[local];
+        let binding = &typer.flow.locals[local];
         let report = if outside(binding, self.children.get(&at)) {
             Some(child_loop_write(binding, written))
         } else {

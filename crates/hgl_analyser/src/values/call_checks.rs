@@ -64,10 +64,10 @@ impl<'a> Typer<'a> {
         // a graph are held to CTRL-14 and CTRL-15, like other assignments.
         if self.modes.graph {
             for (local, at, inside) in assigned {
-                if self.dynamic.is_some_and(|outside| local < outside) {
+                if self.flow.dynamic.is_some_and(|outside| local < outside) {
                     self.results
                         .diagnostics
-                        .emit(child_loop_write(&self.locals[local], at));
+                        .emit(child_loop_write(&self.flow.locals[local], at));
                 } else {
                     self.assigned_category(local, (ValueCategory::Value, at), inside);
                 }
@@ -406,7 +406,7 @@ impl<'a> Typer<'a> {
             let assignable = matches!(
                 &root.kind,
                 ExprKind::Local(local) if matches!(
-                    self.locals[*local].kind,
+                    self.flow.locals[*local].kind,
                     LocalKind::Var | LocalKind::State | LocalKind::Cache
                 )
             );
@@ -425,7 +425,7 @@ impl<'a> Typer<'a> {
             }
             match &root.kind {
                 ExprKind::Local(local) | ExprKind::DeferredPresent(local) => {
-                    let declared = &self.locals[*local];
+                    let declared = &self.flow.locals[*local];
                     if !matches!(
                         declared.kind,
                         LocalKind::Var | LocalKind::State | LocalKind::Cache
@@ -465,7 +465,7 @@ impl<'a> Typer<'a> {
                     }
                 }
                 ExprKind::PackEntry { pack, .. } => {
-                    let declared = &self.locals[*pack];
+                    let declared = &self.flow.locals[*pack];
                     reports.push(
                         error(
                             Category::Name,
@@ -705,7 +705,7 @@ impl<'a> Typer<'a> {
                             .inputs
                             .const_inputs
                             .iter()
-                            .any(|(parameter, _)| *parameter == self.locals[local].at)
+                            .any(|(parameter, _)| *parameter == self.flow.locals[local].at)
                     })
         })
     }
@@ -753,7 +753,7 @@ impl<'a> Typer<'a> {
             };
             given.push((
                 argument.value.at,
-                self.locals[capability].name.clone(),
+                self.flow.locals[capability].name.clone(),
                 format!("`{}` is written as {open}", parameter.name),
             ));
         }

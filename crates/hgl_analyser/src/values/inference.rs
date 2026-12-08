@@ -1758,20 +1758,21 @@ impl<'a> Typer<'a> {
                     && unfound_type;
                 let reported = self.results.diagnostics.len();
                 let facts = depends_on_instance.then(|| {
-                    self.present
+                    self.flow
+                        .present
                         .iter()
                         .filter_map(|fact| match fact {
                             Fact::Present(local) => {
-                                Some(hir::ArgumentFact::Present(self.locals[*local].at))
+                                Some(hir::ArgumentFact::Present(self.flow.locals[*local].at))
                             }
                             Fact::Valid(local) => {
-                                Some(hir::ArgumentFact::Valid(self.locals[*local].at))
+                                Some(hir::ArgumentFact::Valid(self.flow.locals[*local].at))
                             }
                             Fact::Success(local) => {
-                                Some(hir::ArgumentFact::Success(self.locals[*local].at))
+                                Some(hir::ArgumentFact::Success(self.flow.locals[*local].at))
                             }
                             Fact::Failure(local) => {
-                                Some(hir::ArgumentFact::Failure(self.locals[*local].at))
+                                Some(hir::ArgumentFact::Failure(self.flow.locals[*local].at))
                             }
                             // Child reads consume these only in hooks
                             // (TIME-1); replay is graph composition.

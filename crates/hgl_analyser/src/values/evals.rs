@@ -61,7 +61,7 @@ impl<'a> Typer<'a> {
         self.modes.value_code = true;
         let statements = self.read_statements(test_statements(&self.env.declaration.syntax));
         Some(Body {
-            locals: self.locals,
+            locals: self.flow.locals,
             statements,
         })
     }
@@ -90,7 +90,7 @@ impl<'a> Typer<'a> {
             |typer| typer.store_statements(written),
         );
         Some(Body {
-            locals: self.locals,
+            locals: self.flow.locals,
             statements,
         })
     }
@@ -192,8 +192,8 @@ impl<'a> Typer<'a> {
             }
             argument.value.walk(&mut |part| {
                 if let ExprKind::Local(local) = &part.kind
-                    && self.locals[*local].kind == LocalKind::Inject
-                    && self.locals[*local].name != RUN_CONFIG
+                    && self.flow.locals[*local].kind == LocalKind::Inject
+                    && self.flow.locals[*local].name != RUN_CONFIG
                 {
                     reads.push(part.at);
                 }
@@ -228,8 +228,8 @@ impl<'a> Typer<'a> {
                 matches!(
                     &argument.value.kind,
                     ExprKind::Local(local)
-                        if self.locals[*local].kind == LocalKind::Inject
-                            && self.locals[*local].name == "global_state"
+                        if self.flow.locals[*local].kind == LocalKind::Inject
+                            && self.flow.locals[*local].name == "global_state"
                 )
             });
         put && on_store
@@ -299,7 +299,7 @@ impl<'a> Typer<'a> {
             SyntaxKind::EvalExpr | SyntaxKind::RunExpr => true,
             SyntaxKind::NameExpr => self
                 .local_of(node)
-                .is_some_and(|local| matches!(self.locals[local].ty, Type::Trace { .. })),
+                .is_some_and(|local| matches!(self.flow.locals[local].ty, Type::Trace { .. })),
             _ => false,
         }
     }
@@ -611,7 +611,8 @@ impl<'a> Typer<'a> {
         if !self.env.integration() {
             return None;
         }
-        self.locals
+        self.flow
+            .locals
             .iter()
             .position(|local| local.kind == LocalKind::Inject && local.name == RUN_CONFIG)
     }
@@ -820,7 +821,7 @@ impl<'a> Typer<'a> {
         };
         Some(Run {
             real_time,
-            locals: self.locals,
+            locals: self.flow.locals,
             call,
             at,
         })
