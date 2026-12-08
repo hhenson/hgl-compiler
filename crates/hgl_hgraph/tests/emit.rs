@@ -74,6 +74,32 @@ fn emit_with(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool) -> Emitted
 /// [`emit_with`], where `named` gives the target the files' names, so that
 /// it sets the HGL file and line of each statement with `#line`.
 fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bool) -> Emitted {
+    let (sources, program, mut diagnostics) = analysed(files);
+    let before = diagnostics.len();
+    let file_name = |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
+    let file_name: Option<hgl_hgraph::FileName> = named.then_some(&file_name);
+    let output = transpile_for(&program, provides, file_name, &mut diagnostics);
+    let reported = diagnostics.as_slice()[before..]
+        .iter()
+        .map(|diagnostic| {
+            let source = sources.file(diagnostic.primary.file);
+            format!(
+                "{}:{} {}",
+                source.name(),
+                source.line_col(diagnostic.primary.span.start),
+                diagnostic.message
+            )
+        })
+        .collect();
+    Emitted {
+        sources,
+        output,
+        reported,
+    }
+}
+
+/// The checked input to the printer, including locations for its diagnostics.
+fn analysed(files: &[(&str, &str)]) -> (SourceMap, hgl_analyser::Program, Diagnostics) {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -97,27 +123,48 @@ fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bo
         "the program is accepted:\n{}",
         render::to_string(&sources, &diagnostics)
     );
-    let before = diagnostics.len();
-    let file_name = |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
-    let file_name: Option<hgl_hgraph::FileName> = named.then_some(&file_name);
-    let output = transpile_for(&program, provides, file_name, &mut diagnostics);
-    let reported = diagnostics.as_slice()[before..]
-        .iter()
-        .map(|diagnostic| {
-            let source = sources.file(diagnostic.primary.file);
-            format!(
-                "{}:{} {}",
-                source.name(),
-                source.line_col(diagnostic.primary.span.start),
-                diagnostic.message
-            )
-        })
-        .collect();
-    Emitted {
-        sources,
-        output,
-        reported,
-    }
+    (sources, program, diagnostics)
+}
+
+/// CAP-1, TIME-8: a selected child cannot keep a capability as ordinary
+/// configuration. The analyser restricts source uses, so exercise this
+/// target limit directly at the checked-program boundary.
+#[test]
+fn selection_refuses_a_captured_capability_at_the_selection() {
+    let (_, mut program, mut diagnostics) = analysed(&[(
+        "m.hgl",
+        "module m
+fn choose(gate: bool, const setting: i64, value: i64) -> i64 {
+    if gate { let held = setting
+        return value }
+    return value
+}
+",
+    )]);
+    let clock = program.capability_type("clock").unwrap();
+    let module = program.module_index("m").unwrap();
+    let body = program.modules[module].bodies[0].as_mut().unwrap();
+    body.locals
+        .iter_mut()
+        .find(|local| local.name == "setting")
+        .unwrap()
+        .ty = clock;
+    let hgl_analyser::hir::Stmt::Expr(selection) = &body.statements[0] else {
+        panic!("if")
+    };
+    let at = selection.at;
+    transpile_for(
+        &program,
+        &hgl_hgraph::runtime::provides,
+        None,
+        &mut diagnostics,
+    );
+    assert!(diagnostics.as_slice().iter().any(|diagnostic| {
+        diagnostic.primary == at
+            && diagnostic
+                .message
+                .contains("a `Clock` read as configuration of a selected branch")
+    }));
 }
 
 /// The natives of core these tests take the runtime library to define,

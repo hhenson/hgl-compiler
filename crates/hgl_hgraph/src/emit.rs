@@ -65,6 +65,7 @@ mod names;
 mod nodes;
 mod nullables;
 pub(crate) mod readers;
+mod reasons;
 mod reduction;
 mod references;
 mod scalars;

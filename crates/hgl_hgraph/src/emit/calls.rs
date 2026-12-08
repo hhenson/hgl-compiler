@@ -47,6 +47,7 @@ use hgl_analyser::{
     Program, Role, Signature, Type,
 };
 use hgl_diagnostics::Location;
+pub(super) use hgl_lower::calls::may_fail;
 use hgl_lower::calls::{DefaultValue, LeftOut, left_out, runtime_arguments};
 use hgl_lower::copies::place_of;
 use hgl_lower::instances::CallableLimit;
@@ -1007,23 +1008,4 @@ pub(super) fn changes(value: &Expr) -> bool {
             matches!(&inner.kind, ExprKind::Block { statements, .. } if !statements.is_empty());
     });
     found
-}
-
-/// True where evaluating `value` may fail or do anything at all: any
-/// expression but a literal, a local, an enum's member, a field of one of
-/// those, and a tuple, a list, a set or a dictionary made of those.
-pub(super) fn may_fail(value: &Expr) -> bool {
-    match &value.kind {
-        // LEX-12: a literal that names a zone is checked by the run's
-        // provider where it is evaluated.
-        ExprKind::Literal(Value::Temporal(temporal)) => temporal.zone.is_some(),
-        ExprKind::Literal(_) | ExprKind::Local(_) | ExprKind::EnumMember { .. } => false,
-        ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => entries.iter().any(may_fail),
-        ExprKind::Pairs(entries) => entries
-            .iter()
-            .any(|(key, value)| may_fail(key) || may_fail(value)),
-        // A field of a struct or a property of a delta is read as it is.
-        ExprKind::Widen(inner) | ExprKind::Field { base: inner, .. } => may_fail(inner),
-        _ => true,
-    }
 }
