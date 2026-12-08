@@ -81,3 +81,11 @@ test the_midpoint_uses_both_sides_of_the_selected_venue {
     assert eval venue_mid([false, true, _, false], [9.0, _, 7.0, 8.0], [11.0, _, _, 12.0],
                           [19.0, 20.0, 22.0, _], [21.0, 24.0, _, _]) == [10.0, 22.0, 23.0, 10.0]
 }
+
+/** The previous close and its venue, available once as a session opens. */
+export fn opening_reference(const previous_close: f64, const venue: str) -> tuple<f64, str> =>
+    (previous_close, venue)
+
+test the_opening_reference_publishes_once {
+    assert eval opening_reference(previous_close: 100.0, venue: "XNYS") == [(100.0, "XNYS")]
+}

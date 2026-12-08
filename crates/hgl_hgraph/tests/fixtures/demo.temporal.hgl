@@ -100,6 +100,7 @@ test handlers_run_in_order {
 
 test sources_and_constants {
     assert eval counted_ticks(values: [10, 20, 30]) == [50, 1, 2, 3]
+    assert eval startup_pair() == [(1, "a")]
 }
 
 test the_clock_is_read {
@@ -124,3 +125,6 @@ test a_held_value_is_as_it_was {
     assert eval chosen(value: [true]) == [false]
     assert eval bumped(value: [1, 2]) == [2, 3]
 }
+
+# FN-3: a whole tuple wired to its result is published once at graph start.
+fn startup_pair() -> tuple<i64, str> => (1, "a")

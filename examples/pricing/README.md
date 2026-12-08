@@ -189,6 +189,20 @@ use examples.pricing::{session}
 eval session(bids: [99.0, 99.5, 100.0, 100.5], asks: [101.0, 101.5])
 ```
 
+The previous close and its venue can supply an opening reference before
+live quotes arrive. The graph publishes this configured pair once at
+startup. [FN-3][functions]
+
+```hgl
+/** The previous close and its venue, available once as a session opens. */
+export fn opening_reference(const previous_close: f64, const venue: str) -> tuple<f64, str> =>
+    (previous_close, venue)
+
+test the_opening_reference_publishes_once {
+    assert eval opening_reference(previous_close: 100.0, venue: "XNYS") == [(100.0, "XNYS")]
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -199,8 +213,9 @@ passed   executable  examples.pricing::a_value_function_is_called_with_values
 passed   executable  examples.pricing::the_price_waits_for_both_sides
 passed   executable  examples.pricing::the_widest_spread_is_published_when_it_grows
 passed   executable  examples.pricing::the_midpoint_uses_both_sides_of_the_selected_venue
+passed   executable  examples.pricing::the_opening_reference_publishes_once
 rejection cases: 0 passed, 0 failed
-executable cases: 4 passed, 0 failed, 0 not run
+executable cases: 5 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

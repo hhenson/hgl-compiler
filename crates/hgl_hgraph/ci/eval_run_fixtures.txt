@@ -110,7 +110,7 @@ crates/hgl_hgraph/tests/fixtures/demo.store.unbuilt.hgl	0	compiler	baseline 2026
 crates/hgl_hgraph/tests/fixtures/demo.string_append.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.struct_iteration.hgl	4	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.structs.hgl	25	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.temporal.hgl	8	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.temporal.hgl	8	golden	Temporal emission, including whole tuple constant connections (FN-3, #1267)
 crates/hgl_hgraph/tests/fixtures/demo.timing.hgl	17	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.type_argument_kinds.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.type_values.hgl	27	compiler	baseline 2026-12-06

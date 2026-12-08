@@ -477,8 +477,8 @@ fn configurations_are_written() {
 }
 
 /// Temporal code over the scalars, as the target writes it: a graph and
-/// its lifted calls (FN-6), a constant connection (FN-3), nodes with
-/// state, handlers tested in order and capabilities (TIME-3, TIME-6,
+/// its lifted calls (FN-6), scalar and tuple constant connections (FN-3),
+/// nodes with state, handlers tested in order and capabilities (TIME-3, TIME-6,
 /// CAP-2, CAP-3), a source (SOURCE-1), and the evals of them, dense and
 /// timed, compared, one of them given a configuration (TST-4 to TST-8, RUN-6,
 /// CRUN-2). Everything is written, and each test

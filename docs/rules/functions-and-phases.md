@@ -41,7 +41,10 @@ transpiler: partial
 - A supported set or dictionary publishes once at graph start where a connection is
   expected. This includes empty collections, nested values, and values bound to a `let`
   or returned from a graph.
-- Left: C++ declines an ordinary growing list wired as a constant connection (#818).
+- A nonempty tuple with supported member forms publishes all its positions together
+  at graph start (TIME-7).
+- Left: ordinary growing lists (#818) and ordinary structs (#449) wired as
+  constant connections. Empty tuple endpoints and fieldless structs are under #1173.
 
 ## FN-4
 
