@@ -158,6 +158,18 @@ impl Solver {
         Rc::make_mut(&mut self.progress.flip_records).clear();
         Rc::make_mut(&mut self.progress.left_out).clear();
     }
+
+    // Replay pairs verdicts by the chain containing this test. The
+    // ordinary check has no verdict log (GEN-10, GEN-16).
+    fn replay_chain(&self, testing: &Testing) -> Option<Vec<Tested>> {
+        self.flip_run.is_some().then(|| {
+            self.requirements_testing
+                .iter()
+                .map(Testing::key)
+                .chain([testing.key()])
+                .collect()
+        })
+    }
 }
 
 impl<'a> Typer<'a> {
@@ -535,17 +547,9 @@ impl<'a> Typer<'a> {
                     file,
                 );
                 let at = self.solver.test_root;
-                // The chain this answer stands under, itself included
-                // (GEN-10, GEN-16).
-                let chain: Vec<Tested> = self
-                    .solver
-                    .requirements_testing
-                    .iter()
-                    .map(Testing::key)
-                    .chain([testing.key()])
-                    .collect();
                 match step {
                     Step::Hold | Step::Fail => {
+                        let chain = self.solver.replay_chain(&testing);
                         self.flip_record(chain, Some(matches!(step, Step::Hold)));
                         if rooted {
                             self.solver.test_root = None;
@@ -704,15 +708,7 @@ impl<'a> Typer<'a> {
             .solver
             .test_root
             .unwrap_or(Location::new(supplied.0, site.span()));
-        // The chain this test stands under, itself included, which
-        // tells its other way from any other test's (GEN-10, GEN-16).
-        let chain: Vec<Tested> = self
-            .solver
-            .requirements_testing
-            .iter()
-            .map(Testing::key)
-            .chain([testing.key()])
-            .collect();
+        let chain = self.solver.replay_chain(&testing);
         match step {
             Step::Hold => {
                 self.flip_record(chain, Some(true));
@@ -759,8 +755,8 @@ impl<'a> Typer<'a> {
     /// the chain of requirements it stands under, for
     /// [`Typer::flip_check`] to pair the two ways (GEN-10, GEN-16).
     /// `None` is a test no verdict was told of.
-    fn flip_record(&mut self, chain: Vec<Tested>, verdict: Option<bool>) {
-        if let Some(run) = &mut self.solver.flip_run {
+    fn flip_record(&mut self, chain: Option<Vec<Tested>>, verdict: Option<bool>) {
+        if let (Some(run), Some(chain)) = (&mut self.solver.flip_run, chain) {
             run.push((chain, verdict));
         }
     }
@@ -849,7 +845,7 @@ impl<'a> Typer<'a> {
         );
         self.solver.requirements_testing.pop();
         self.flip_record(
-            [root_key].into(),
+            Some(vec![root_key]),
             answered
                 .as_ref()
                 .map(|answered| !matches!(answered, Answered::Unmet)),
@@ -956,10 +952,17 @@ impl<'a> Typer<'a> {
         // of the same test; the whole run reads one way, so each
         // meeting is forced alike.
         let key = (operator, testing.operands.clone(), testing.result.clone());
-        if let Some((forced_key, forced_holds)) = self.solver.flip_verdict.clone()
-            && forced_key == key
+        if let Some((forced_key, forced_holds)) = self.solver.flip_verdict.as_ref()
+            && *forced_key == key
         {
-            return (testing, if forced_holds { Step::Hold } else { Step::Fail });
+            return (
+                testing,
+                if *forced_holds {
+                    Step::Hold
+                } else {
+                    Step::Fail
+                },
+            );
         }
         // GEN-16: with a `!` on the way, the program rejects where the
         // whole test began. The test that began it is not told, so it
