@@ -29,7 +29,7 @@ specification says which is which.
 | optimiser | `hgl_lower::optimise` | Plans changes that preserve a program's result and evaluation order |
 | transpiler | `hgl_lower`, `hgl_hgraph` | The generated program and the runtime it runs on. A rule here may need a change to the runtime, not to generated code |
 | runner | `hgl_runner` | `hgl test`: selects cases, matches `# expect-error`, runs eval |
-| driver | `hgl_cli` | The `hgl` command: source roots, target, entry and run configuration |
+| driver | `hgl_cli`, `hgl_driver`, `hgl_hgraph_driver` | Source roots, target selection, entry and run configuration, and native build and execution |
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
 | docs | none | Documentation extraction |
 

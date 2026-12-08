@@ -41,7 +41,7 @@ use sdk::{Description, Toolchain};
 use stamp::{PreviousBuild, Stamp};
 
 /// Connects the CLI target interface to hgraph's emitter and build driver.
-pub(super) struct Hgraph;
+pub struct Hgraph;
 
 impl TargetDriver for Hgraph {
     fn emit(

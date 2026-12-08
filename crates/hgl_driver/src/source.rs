@@ -1,0 +1,287 @@
+//! Discovers source inputs, then snapshots and parses them with core.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use hgl_analyser::{ParsedFile, Program};
+use hgl_diagnostics::Diagnostics;
+use hgl_lexer::{lex, literal};
+use hgl_parser::ast::{self, AstNode};
+use hgl_parser::{Entry, HasSpan, Limits};
+use hgl_source::{FileId, SourceMap};
+use walkdir::WalkDir;
+
+use crate::EXIT_FAILED;
+
+/// The path of core's module (UNIT-11).
+pub const CORE_MODULE: &str = Program::CORE;
+
+/// Read the original bytes. The lexer diagnoses non-UTF-8 source (LEX-16).
+pub fn read_source(path: &Path) -> Result<Vec<u8>, ExitCode> {
+    fs::read(path).map_err(|error| {
+        eprintln!("hgl: cannot read {}: {error}", path.display());
+        ExitCode::from(EXIT_FAILED)
+    })
+}
+
+/// The source files of a program: each root that is a file, and every
+/// `.hgl` file under each root that is a directory.
+///
+/// The compiler finds a module by the `module` line of its files, so the
+/// names and the layout of the files mean nothing to it (owner decision,
+/// 2026-11-13). The files come back in a fixed order, by name within each
+/// directory, so that a run prints the same thing on every machine; the
+/// analyser's result does not depend on the order (UNIT-1).
+fn find_sources(roots: &[PathBuf]) -> Result<Vec<PathBuf>, ExitCode> {
+    discover_sources(roots, |_, _, _| {})
+}
+
+/// Visits every way a file is reached and returns each source once. The
+/// visitor gets the written path, canonical identity and first path used
+/// for that source, so a path selector can match an alternate spelling.
+pub fn discover_sources(
+    roots: &[PathBuf],
+    mut visit: impl FnMut(&Path, &Path, &Path),
+) -> Result<Vec<PathBuf>, ExitCode> {
+    let mut found = Vec::new();
+    // A file reached twice, through two roots or a link, is read once.
+    // `canonicalize` gives a file's one true path, whatever path led to it.
+    let mut seen = HashMap::new();
+    let mut add = |path: PathBuf, found: &mut Vec<PathBuf>| {
+        let identity = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let index = if let Some(&index) = seen.get(&identity) {
+            index
+        } else {
+            let index = found.len();
+            seen.insert(identity.clone(), index);
+            found.push(path.clone());
+            index
+        };
+        visit(&path, &identity, &found[index]);
+    };
+    for root in roots {
+        if root.is_file() {
+            add(root.clone(), &mut found);
+            continue;
+        }
+        let contains_source =
+            walk_sources(root, |path| add(path, &mut found)).map_err(|error| {
+                eprintln!("hgl: cannot read {}: {error}", root.display());
+                ExitCode::from(EXIT_FAILED)
+            })?;
+        if !contains_source {
+            eprintln!("hgl: no .hgl file under {}", root.display());
+            return Err(ExitCode::from(EXIT_FAILED));
+        }
+    }
+    Ok(found)
+}
+
+/// Visit sources in name order, keeping the written path even through a link.
+/// Each walker handles ordinary directories. A linked directory gets its own
+/// walker so loop detection never needs to open a directory above a root.
+fn walk_sources(root: &Path, mut visit: impl FnMut(PathBuf)) -> io::Result<bool> {
+    let entries = |dir: &Path| {
+        WalkDir::new(dir)
+            .min_depth(1)
+            .sort_by_file_name()
+            .into_iter()
+    };
+    let mut walks = vec![(root.canonicalize()?, entries(root))];
+    let mut found = false;
+    while let Some((_, walk)) = walks.last_mut() {
+        let Some(entry) = walk.next() else {
+            walks.pop();
+            continue;
+        };
+        let entry = entry?;
+        let mut kind = entry.file_type();
+        let path = entry.into_path();
+        if kind.is_symlink() {
+            kind = fs::metadata(&path)
+                .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", path.display())))?
+                .file_type();
+            if kind.is_dir() {
+                let target = path.canonicalize()?;
+                let parent = path
+                    .parent()
+                    .expect("a non-root entry has a parent")
+                    .canonicalize()?;
+                // The active route includes the source parent of each link crossed.
+                // A sibling alias remains eligible after its walker has finished.
+                if parent.starts_with(&target)
+                    || walks
+                        .iter()
+                        .any(|(ancestor, _)| ancestor.starts_with(&target))
+                {
+                    return Err(io::Error::other(format!(
+                        "File system loop found: {} points to an ancestor {}",
+                        path.display(),
+                        target.display()
+                    )));
+                }
+                walks.push((parent, entries(&path)));
+            }
+        }
+        if kind.is_file() && path.extension().is_some_and(|ext| ext == "hgl") {
+            found = true;
+            visit(path);
+        }
+    }
+    Ok(found)
+}
+
+/// A program read for checking.
+pub struct Parsed {
+    /// Source text for the parsed files and their diagnostics.
+    pub sources: SourceMap,
+    /// The parsed files: those found under the roots, in the order
+    /// found, and then core's when the compiler supplied them.
+    pub files: Vec<ParsedFile>,
+    /// What the lexer and parser reported.
+    pub diagnostics: Diagnostics,
+    /// How many of `files` are core's, supplied by the compiler.
+    pub supplied: usize,
+}
+
+/// The source inputs, read once so a build key and the parser see the
+/// same bytes even when a file changes during the build.
+pub struct ProgramSources {
+    /// Written filenames and their original bytes, in discovery order.
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+impl ProgramSources {
+    /// Discovers a program's sources and reads their bytes once.
+    pub fn read(roots: &[PathBuf]) -> Result<Self, ExitCode> {
+        Self::read_paths(&find_sources(roots)?)
+    }
+
+    /// Reads a source list that has already been discovered and ordered.
+    pub fn read_paths(paths: &[PathBuf]) -> Result<Self, ExitCode> {
+        let files = paths
+            .iter()
+            .map(|path| Ok((path.display().to_string(), read_source(path)?)))
+            .collect::<Result<_, ExitCode>>()?;
+        Ok(Self { files })
+    }
+}
+
+/// Finds, reads, lexes and parses the source files and the supplied core.
+pub fn parse_program(
+    roots: &[PathBuf],
+    limits: Limits,
+    documentation_examples: bool,
+) -> Result<Parsed, ExitCode> {
+    parse_sources(
+        &ProgramSources::read(roots)?,
+        limits,
+        None,
+        documentation_examples,
+    )
+}
+
+/// Parses the snapshot, with supplied core if the sources have no core
+/// module. RUN-2 may substitute the new text of one named file. SDOC-9
+/// examples are parsed only from the explicit inputs and for test analysis.
+pub fn parse_sources(
+    inputs: &ProgramSources,
+    limits: Limits,
+    replaced: Option<(&str, &str)>,
+    documentation_examples: bool,
+) -> Result<Parsed, ExitCode> {
+    let mut sources = SourceMap::new();
+    let mut diagnostics = Diagnostics::new();
+    let mut files = Vec::new();
+    let parse_file =
+        |sources: &SourceMap, file: FileId, limits: Limits, diagnostics: &mut Diagnostics| {
+            let tokens = lex(sources, file, diagnostics);
+            literal::validate_literals(sources, file, &tokens, diagnostics);
+            let parse = hgl_parser::parse(
+                sources,
+                file,
+                &tokens,
+                Entry::SourceFile,
+                limits,
+                diagnostics,
+            );
+            ParsedFile::new(file, parse.syntax()).with_source(sources.file(file).clone())
+        };
+    for (name, bytes) in &inputs.files {
+        let file = match replaced {
+            Some((replaced, text)) if replaced == name => sources.add(name, text),
+            _ => sources.add_bytes(name, bytes.clone()),
+        }
+        .map_err(|error| {
+            eprintln!("hgl: {error}");
+            ExitCode::from(EXIT_FAILED)
+        })?;
+        let mut parsed = parse_file(&sources, file, limits, &mut diagnostics);
+        if documentation_examples {
+            parsed.examples = hgl_parser::documentation::parse_examples(
+                &sources,
+                file,
+                &parsed.root,
+                limits,
+                &mut diagnostics,
+            );
+        }
+        files.push(parsed);
+    }
+    // A program that brings its own `module core` is checked with that
+    // one: this is how core itself is checked.
+    let has_core = files.iter().any(|file| {
+        ast::SourceFile::cast(file.root.clone())
+            .and_then(|source| source.module_decl())
+            .and_then(|module| module.path())
+            .is_some_and(|path| path.dotted() == CORE_MODULE)
+    });
+    let mut supplied = 0;
+    if !has_core {
+        for (name, text) in hgl_analyser::CORE_FILES {
+            let file = match sources.add(name, text) {
+                Ok(file) => file,
+                Err(error) => {
+                    eprintln!("hgl: {error}");
+                    return Err(ExitCode::from(EXIT_FAILED));
+                }
+            };
+            // The limits given are for the program's own source. Core's
+            // files are the compiler's, and are read under the default
+            // ones whatever the program is held to.
+            let mut supplied_diagnostics = Diagnostics::new();
+            let mut parsed = parse_file(&sources, file, Limits::DEFAULT, &mut supplied_diagnostics);
+            // TST-14: only explicit source contributes named tests and
+            // their diagnostics. Core's ordinary declarations still check.
+            parsed.compiler_supplied = true;
+            parsed.omit.extend(
+                parsed
+                    .root
+                    .descendants()
+                    .filter_map(ast::TestDecl::cast)
+                    .map(|test| test.syntax().span()),
+            );
+            for diagnostic in supplied_diagnostics.as_slice() {
+                let span = diagnostic.primary.span;
+                if !parsed
+                    .omit
+                    .iter()
+                    .any(|omitted| omitted.start <= span.start && span.end <= omitted.end)
+                {
+                    diagnostics.emit(diagnostic.clone());
+                }
+            }
+            files.push(parsed);
+            supplied += 1;
+        }
+    }
+    Ok(Parsed {
+        sources,
+        files,
+        diagnostics,
+        supplied,
+    })
+}

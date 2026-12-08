@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 /// The case outcome and the details the CLI prints under its row.
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) enum CaseOutcome {
+pub enum CaseOutcome {
     /// The selected case passed.
     Passed,
     /// The selected case failed, with details for its report.
@@ -20,7 +20,7 @@ pub(crate) enum CaseOutcome {
 
 impl CaseOutcome {
     /// Formats the runner's outcome for the CLI's report.
-    pub(crate) fn from_runner(outcome: &Outcome, sources: &SourceMap) -> Self {
+    pub fn from_runner(outcome: &Outcome, sources: &SourceMap) -> Self {
         match outcome {
             Outcome::Passed => Self::Passed,
             Outcome::FailedRun(reason) => Self::Failed(reason.clone()),
@@ -62,7 +62,7 @@ impl CaseOutcome {
 }
 
 /// Formats a source location for case and application reports.
-pub(crate) fn place(sources: &SourceMap, at: Location) -> String {
+pub fn place(sources: &SourceMap, at: Location) -> String {
     let source = sources.file(at.file);
     format!("{}:{}", source.name(), source.line_col(at.span.start))
 }
