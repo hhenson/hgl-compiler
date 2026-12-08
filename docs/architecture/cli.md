@@ -2,11 +2,16 @@
 
 ## Target commands
 
-The CLI selects a `TargetDriver` for `emit`, `build`, `run`, and
-`test --target`. The interface, shared program preparation, and reports
-live in `hgl_driver`. `build --clean` calls the driver's `clean` operation,
-which clears generated artifacts and rebuilds while holding the same
-workspace lock. The hgraph implementation lives in `hgl_hgraph_driver`.
+The CLI uses `hgl_targets` to select a `TargetDriver` for `emit`, `build`,
+`run`, and `test --target`. That crate owns the accepted target names,
+the default driver, and the compiler version text. The interface, shared
+program preparation, and reports live in `hgl_driver`. `build --clean`
+calls the driver's `clean` operation, which clears generated artifacts
+and rebuilds while holding the same workspace lock. The hgraph
+implementation lives in `hgl_hgraph_driver`.
+
+The integration test `target_boundary` checks filenames and contents under
+`crates/hgl_cli/src` for `cmake`, `ninja`, and `hgraph`, ignoring case.
 
 ## Running an application
 

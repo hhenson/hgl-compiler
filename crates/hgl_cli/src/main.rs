@@ -32,16 +32,14 @@
 //! | 1      | The source was rejected, a case failed, or the application's run failed; the reasons are on standard error. |
 //! | 2      | The command could not run: bad arguments, unreadable file, a selected test or an application that was not run. |
 //!
-//! On the hgraph target, a real-time application run that stops cleanly after
-//! an interrupt exits with status 0 and prints the publications recorded
-//! before it stopped.
+//! A real-time application run that stops cleanly after an interrupt exits
+//! with status 0 and prints the publications recorded before it stopped.
 //!
 //! A file that is not UTF-8 is source the language rejects (LEX-16), so it
 //! exits with status 1 and a diagnostic like any other rejection.
 
 mod check_json;
 mod doc;
-mod target;
 mod test_paths;
 
 use std::path::{Path, PathBuf};
@@ -64,7 +62,7 @@ use hgl_lexer::{Token, TokenKind, lex, literal};
 use hgl_parser::{Entry, Limits};
 use hgl_runner::Selection;
 use hgl_source::{FileId, SourceMap};
-use target::Target;
+use hgl_targets::Target;
 
 /// The whole command line. `#[derive(Parser)]` makes `Cli::parse()`
 /// available, which reads the process arguments into this struct or prints
@@ -72,7 +70,7 @@ use target::Target;
 #[derive(Parser)]
 #[command(
     name = "hgl",
-    version = hgl_hgraph_driver::COMPILER_VERSION_WITH_SDK,
+    version = hgl_targets::COMPILER_VERSION,
     about = "HGL compiler (experimental; makes no conformance claim)"
 )]
 struct Cli {
@@ -725,7 +723,7 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
 /// FAILED   executable  examples.rejection::wrong
 ///     cases/rolling.hgl:31:5: the assertion does not hold
 /// not run  executable  examples.rejection::later
-///     cases/rolling.hgl:40:18: the hgraph target does not write a temporal value of `set<list<bool>>` yet
+///     cases/rolling.hgl:40:18: the <target> target does not write a temporal value of `set<list<bool>>` yet
 /// rejection cases: 1 passed, 1 failed
 /// executable cases: 1 passed, 1 failed, 1 not run
 /// ```
