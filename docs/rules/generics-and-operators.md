@@ -260,7 +260,8 @@ analyser: partial
 - A callback result explicitly absent is more specific than one that can bind to none (GEN-1), except when GEN-5 prefers keeping the value of an anonymous callback's body. The inputs still take part in the comparison.
 - Two function types of one kind and arity that both give a result, or both give none, are compared part for part, each input and then the result: `fn(i64) -> R` outranks `fn(T) -> R` (#851). One with a reflected pack is not
 - A `ref` mark adds no priority: candidates are compared by their types, which hold none (FN-16)
-- Left: a repeated variable counting once; temporal bodies
+- A repeated variable counts once: where two admitted candidates are as specific in every place and the earlier rank steps leave them, the one that writes one type variable in places where the other writes independent ones outranks it, at the top of a parameter or inside its type, in either declaration order and with no declaration tie warning; `rel<T>(a: T, b: T)` is selected over `rel<A, B>(a: A, b: B)` for `rel(1, 2)`, and the second alone takes `rel(1, "x")`. A concrete place still outranks a variable first. Where each shares variables the other does not, neither outranks (owner ruling `q-cfbf4330`, hgl_spec#393 GEN-12b; #1367)
+- Left: temporal bodies; a type pack or a value parameter written twice is not counted as repeated
 
 ## GEN-13
 
