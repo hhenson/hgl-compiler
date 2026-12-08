@@ -173,7 +173,7 @@ runner: planned
 
 runner: done
 
-- `# expect-error` annotations read from line comments; the owner of each case
+- `# expect-error` annotations read from line comments, one before a declaration's documentation comment applying to the declaration's first line (hgl_spec#350); the owner of each case
 
 diagnostics: done
 
