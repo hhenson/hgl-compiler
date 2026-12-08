@@ -267,6 +267,23 @@ TEST_CASE("a list's and a dictionary's delta of atomic members holds each member
     CHECK(hglrt::removed_of(made) == hglrt::set<i64>{3});
     CHECK_FALSE(made == hglrt::list_delta_of<hglrt::list<Opt>, AtomicOpt>({{1, Items{1, 2}}}, {3}, {}));
     CHECK(hglrt::hash_of(made) == hglrt::hash_of(OptList{made}));
+    // The host-facing text (failures, application results) keeps each
+    // member's name and writes its delta.
+    CHECK(hglrt::text_of(hglrt::list_delta_of<hglrt::list<Opt>, AtomicOpt>({{0, AtomicOpt{}}}, {3}, {})) ==
+          "delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>()], removed: [3])");
+    CHECK(hglrt::text_of(hglrt::list_delta_of<hglrt::list<Opt>, AtomicOpt>({{1, Items{1, 2}}}, {}, 2)) ==
+          "delta<list<atomic<list<i64>?>>>(updated: [1: delta<atomic<list<i64>?>>(value: [1, 2])], "
+          "removed: [], size_modified: 2)");
+    CHECK(hglrt::text_of(hglrt::list_delta_of<std::array<Opt, 2>, AtomicOpt>({}, {1}, {})) ==
+          "delta<list<atomic<list<i64>?>, 2>>(updated: [], removed: [1])");
+    CHECK(hglrt::text_of(Whole{.updated = {{0, Items{4}}}}) ==
+          "delta<list<atomic<list<i64>>>>(updated: [0: [4]], removed: [])");
+    CHECK(hglrt::text_of(hglrt::list_delta<hglrt::list<Items>>{}) ==
+          "delta<list<list<i64>>>(updated: [], removed: [])");
+    CHECK(hglrt::text_of(hglrt::dict_delta<str, Opt, AtomicOpt>{.updated = {{"a", AtomicOpt{}}}}) ==
+          "delta<dict<str, atomic<list<i64>?>>>(updated: [\"a\": delta<atomic<list<i64>?>>()], removed: [])");
+    CHECK(hglrt::text_of(hglrt::dict_delta<str, Items, Items>{.updated = {{"a", Items{1}}}}) ==
+          "delta<dict<str, atomic<list<i64>>>>(updated: [\"a\": [1]], removed: [])");
 }
 
 TEST_CASE("a struct is a key through its fields") {
