@@ -63,7 +63,7 @@ pub fn run_on(
             Limits::default(),
             &mut front_end,
         );
-        parsed.push(ParsedFile::new(file, tree.syntax()));
+        parsed.push(ParsedFile::new(file, tree.syntax()).with_source(sources.file(file).clone()));
     }
     let report = run(&sources, &parsed, &front_end, selection, executor);
 

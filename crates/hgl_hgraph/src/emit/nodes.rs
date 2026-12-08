@@ -451,7 +451,7 @@ impl Emitter<'_> {
         let program = self.program;
         let declaration = &program.modules[self.module].declarations[index];
         let placed_at = declaration.at;
-        let end = declaration.syntax.text_range().end().into();
+        let end = declaration.span().end;
         let mut context = Context::new(Kind::Hook(Hook::When), body.locals.len());
         let store_keys = super::store::Keys::of(self, index, signature, body);
         context.run_recorder = store_keys.recorder;
@@ -1153,29 +1153,19 @@ impl Emitter<'_> {
         true
     }
 
-    /// The line, counted from 1, that `at` is on in the module's file
-    /// it is in.
+    /// The line, counted from 1, that `at` is on in a file declared by the
+    /// current module, read from the analysed program's `hgl_source` line table.
+    /// Returns `0` when `at.file` has no declaration in `self.module` (#1375).
     pub(super) fn line_of(&self, at: Location) -> usize {
         let declared = &self.program.modules[self.module];
-        let Some(declaration) = declared
+        if !declared
             .declarations
             .iter()
-            .find(|declaration| declaration.at.file == at.file)
-        else {
+            .any(|declaration| declaration.at.file == at.file)
+        {
             return 0;
-        };
-        let root = declaration
-            .syntax
-            .ancestors()
-            .last()
-            .unwrap_or_else(|| declaration.syntax.clone());
-        let text = root.text().to_string();
-        let before = (at.span.start as usize).min(text.len());
-        text.as_bytes()[..before]
-            .iter()
-            .filter(|byte| **byte == b'\n')
-            .count()
-            + 1
+        }
+        self.program.line_of(at).unwrap_or(0)
     }
 
     /// The wiring function of the temporal function `placed`, of
@@ -1421,9 +1411,13 @@ impl Emitter<'_> {
 }
 
 /// True where a configuration of `ty` can hide an `f64` from hgraph's
-/// wiring comparison. hgraph distinguishes the signs of native Float zeros.
+/// wiring comparison. hgraph distinguishes the signs of native Float zeros,
+/// directly and inside nominal bundles (`structs::bundled`, hgraph#1834,
+/// hgraph#1866).
 pub(super) fn opaque_float_configuration(program: &hgl_analyser::Program, ty: &Type) -> bool {
-    !matches!(ty, Type::Scalar(hgl_analyser::Scalar::F64)) && holds_f64(program, ty, 0)
+    !matches!(ty, Type::Scalar(hgl_analyser::Scalar::F64))
+        && super::structs::bundled(program, ty).is_none()
+        && holds_f64(program, ty, 0)
 }
 
 /// True where a value of `ty` holds an `f64`: is one, or holds one in a
@@ -1631,7 +1625,7 @@ impl Placed {
     /// Distinguish a physical reader variant without changing the
     /// node identity that a failure reports (ERR-4, ERR-15).
     pub(super) fn add_input_variant(&mut self, number: usize) {
-        let suffix = names::reader_suffix(number);
+        let suffix = names::reader_suffix(number, self.name.ends_with('_'));
         self.name.push_str(&suffix);
         self.structs.push_str(&suffix);
     }

@@ -1,5 +1,5 @@
 # libhglrt, the C++ runtime library of the HGL compiler's hgraph target
-# (docs/architecture.md, "The C++ runtime library"), and its unit tests.
+# (docs/architecture/hgraph.md, "The C++ runtime library"), and its unit tests.
 #
 # Built once for each hgraph SDK, against hgraph's runtime and wiring
 # libraries alone. The SDK and its dependencies are found through

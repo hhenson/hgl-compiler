@@ -21,8 +21,8 @@ use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::pieces::{Found, Reach, Used, blocked};
 
 use crate::emit::{
-    APPLICATION, Piece, RESTORE, Written, module_namespace, program_names, restore_after,
-    test_identifier, test_namespace,
+    APPLICATION, Piece, RESTORE, Written, module_namespace, restore_after, test_identifier,
+    test_namespace,
 };
 use crate::{
     Application, Executable, File, GENERATED_HEADER, Output, Test, Unit, application_path,
@@ -164,7 +164,6 @@ pub(crate) fn output(
     let mut units = Vec::new();
     let mut unit_of = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
-    let mut test_unit_of = vec![None; written.len()];
     // For each test of each module, where its statements start in the
     // module's unit.
     let mut test_lines: Vec<Vec<Vec<(usize, Location)>>> = written
@@ -318,9 +317,6 @@ pub(crate) fn output(
             };
             let text = unit_text(program, index, &content, &included, &mut test_lines[index]);
             unit_of.insert(owner, units.len());
-            if !content.tests.is_empty() {
-                test_unit_of[index] = Some(units.len());
-            }
             files.push(File {
                 path: source.clone(),
                 text,
@@ -458,30 +454,8 @@ pub(crate) fn output(
         }
     }
 
-    // No macro of a platform's headers takes a name the files write.
-    // The lines a unit's block adds move each test's statements in it.
-    let names = program_names(program);
-    let unit_sources: BTreeMap<_, _> = test_unit_of
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, unit)| {
-            Some((
-                program.modules[index].path.as_str(),
-                units[unit?].source.as_str(),
-            ))
-        })
-        .collect();
     for file in &mut files {
-        let (text, added) = undefined(&file.text, &names);
-        file.text = restored(&text, &file.path);
-        for test in tests
-            .iter_mut()
-            .filter(|test| unit_sources.get(test.module.as_str()) == Some(&file.path.as_str()))
-        {
-            for (line, _) in &mut test.statements {
-                *line += added;
-            }
-        }
+        file.text = restored(&file.text, &file.path);
     }
     let output = Output {
         files,
@@ -730,72 +704,6 @@ fn types_header(program: &Program, index: usize, typed: &[&Piece]) -> String {
     text
 }
 
-/// `text` with an `#undef` of each of `names` it writes, after its last
-/// `#include`, and how many lines that adds: a header included there may
-/// define any as a macro, and none is one where the file writes it. A
-/// macro already expanded in those headers is not changed by it, and
-/// `#undef` of a name no macro has does nothing.
-fn undefined(text: &str, names: &BTreeSet<String>) -> (String, usize) {
-    let split = text.rfind("#include ").map_or(0, |at| {
-        text[at..].find('\n').map_or(text.len(), |end| at + end + 1)
-    });
-    let (head, body) = text.split_at(split);
-    let written: BTreeSet<&str> = identifiers(body)
-        .into_iter()
-        .filter(|word| names.contains(*word))
-        .collect();
-    if written.is_empty() {
-        return (text.to_string(), 0);
-    }
-    let mut block =
-        String::from("\n// Names this file writes, which no macro of a header above takes.\n");
-    for name in written {
-        block.push_str(&format!("#undef {name}\n"));
-    }
-    let added = block.matches('\n').count();
-    (format!("{head}{block}{body}"), added)
-}
-
-/// The identifiers of C++ text, outside its comments and its string and
-/// character literals, in the order written.
-fn identifiers(text: &str) -> Vec<&str> {
-    let bytes = text.as_bytes();
-    let mut found = Vec::new();
-    let mut at = 0;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'/' if bytes.get(at + 1) == Some(&b'/') => {
-                while at < bytes.len() && bytes[at] != b'\n' {
-                    at += 1;
-                }
-            }
-            quote @ (b'"' | b'\'') => {
-                at += 1;
-                while at < bytes.len() && bytes[at] != quote {
-                    at += if bytes[at] == b'\\' { 2 } else { 1 };
-                }
-                at += 1;
-            }
-            byte if byte.is_ascii_alphabetic() || byte == b'_' => {
-                let begin = at;
-                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
-                    at += 1;
-                }
-                found.push(&text[begin..at]);
-            }
-            byte if byte.is_ascii_digit() => {
-                while at < bytes.len()
-                    && (bytes[at].is_ascii_alphanumeric() || matches!(bytes[at], b'_' | b'.'))
-                {
-                    at += 1;
-                }
-            }
-            _ => at += 1,
-        }
-    }
-    found
-}
-
 /// The declarations of `pieces`, in the namespace `namespace`, the
 /// types' first: a function may name a type declared after it (UNIT-6).
 /// Nothing where none declares anything.
@@ -841,7 +749,7 @@ fn entry(program: &Program, index: usize, clear: &[(usize, &Piece)]) -> String {
         let identity = crate::emit::string(&format!("{}::{}", module.path, test.name));
         let name = test_identifier(test, *index);
         text.push_str(&format!(
-            "const {registration} test_{position}{{{identity}, &{tested}::{name}}};\n"
+            "const {registration} test_{position}_{{{identity}, &{tested}::{name}}};\n"
         ));
     }
     text.push_str("}  // namespace\n");

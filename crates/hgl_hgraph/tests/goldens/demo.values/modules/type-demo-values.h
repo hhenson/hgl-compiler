@@ -3,41 +3,30 @@
 
 #include <hglrt/hglrt.h>
 
-// Names this file writes, which no macro of a header above takes.
-#undef Level
-#undef Side
-#undef buy
-#undef demo
-#undef high
-#undef hold
-#undef low
-#undef sell
-#undef values
-
-namespace hgl::demo::values::m_
+namespace hgl::demo_hgl::values_hgl::m_
 {
 
 // enum Side (TYPE-7)
-enum class Side
+enum class Side_hgl
 {
-    buy,
-    sell,
-    hold,
+    buy_hgl,
+    sell_hgl,
+    hold_hgl,
 };
-constexpr ::hglrt::EnumNames<Side, 3> hgl_enum(Side) noexcept
+constexpr ::hglrt::EnumNames<Side_hgl, 3> hgl_enum(Side_hgl) noexcept
 {
-    return {"demo.values::Side", {{Side::buy, "buy"}, {Side::sell, "sell"}, {Side::hold, "hold"}}};
+    return {"demo.values::Side", {{Side_hgl::buy_hgl, "buy"}, {Side_hgl::sell_hgl, "sell"}, {Side_hgl::hold_hgl, "hold"}}};
 }
 
 // enum Level (TYPE-7)
-enum class Level
+enum class Level_hgl
 {
-    low,
-    high,
+    low_hgl,
+    high_hgl,
 };
-constexpr ::hglrt::EnumNames<Level, 2> hgl_enum(Level) noexcept
+constexpr ::hglrt::EnumNames<Level_hgl, 2> hgl_enum(Level_hgl) noexcept
 {
-    return {"demo.values::Level", {{Level::low, "low"}, {Level::high, "high"}}};
+    return {"demo.values::Level", {{Level_hgl::low_hgl, "low"}, {Level_hgl::high_hgl, "high"}}};
 }
 
-}  // namespace hgl::demo::values::m_
+}  // namespace hgl::demo_hgl::values_hgl::m_

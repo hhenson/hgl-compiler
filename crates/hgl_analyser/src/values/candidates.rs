@@ -217,7 +217,7 @@ impl<'a> Typer<'a> {
         template_role: Option<Role>,
         pending_default: Option<&ReflectedCall>,
     ) -> Selection<'a> {
-        if sequence_readings::may_compete(self.program, candidates, given, wanted)
+        if sequence_readings::may_compete(self.env.program, candidates, given, wanted)
             && let Some(selection) = self.sequence_candidates(
                 operator,
                 candidates,
@@ -466,7 +466,7 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         pending_default: Option<&ReflectedCall>,
     ) -> FunctionTrials<'a> {
-        let program = self.program;
+        let program = self.env.program;
         let Some(Detail::Callable(public)) = program.modules[operator.module]
             .details
             .get(operator.declaration)
@@ -495,10 +495,11 @@ impl<'a> Typer<'a> {
                     let request = match call {
                         Some(call) => {
                             let mark = self.mark();
-                            let before = self.diagnostics.len();
+                            let before = self.results.diagnostics.len();
                             let result =
                                 self.trial_reflected_call(operator, public, &call, &mut arguments);
-                            let diagnostics = self.diagnostics.as_slice()[before..].to_vec();
+                            let diagnostics =
+                                self.results.diagnostics.as_slice()[before..].to_vec();
                             self.take_back(mark, false);
                             match result {
                                 Ok(request) => Some(request),
@@ -582,7 +583,7 @@ impl<'a> Typer<'a> {
         (widening, forms, requirement_probe): (bool, ArgumentForms, bool),
         success: Option<&Type>,
     ) -> Admissions<'a> {
-        let program = self.program;
+        let program = self.env.program;
         let operator_declaration =
             &program.modules[operator.module].declarations[operator.declaration];
         let Some(Detail::Callable(public)) = program.modules[operator.module]
@@ -684,7 +685,7 @@ impl<'a> Typer<'a> {
                     return false;
                 };
                 let partial = Condition {
-                    program: self.program,
+                    program,
                     value_of: &|_| None,
                     constant: &|_, _| None,
                     type_of: &|name| (name == generic.name).then(|| ty.clone()),
@@ -699,9 +700,7 @@ impl<'a> Typer<'a> {
                     category: &|node, category| {
                         (node.kind() == SyntaxKind::NamedType
                             && node.text().to_string().trim() == generic.name)
-                            .then(|| {
-                                super::requirements::category_holds(self.program, ty, category)
-                            })
+                            .then(|| super::requirements::category_holds(program, ty, category))
                             .flatten()
                     },
                     unvalued: &std::cell::Cell::new(false),
@@ -1039,7 +1038,8 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         given: &[Given],
     ) -> bool {
-        let declaration = &self.program.modules[operator.module].declarations[operator.declaration];
+        let declaration =
+            &self.env.program.modules[operator.module].declarations[operator.declaration];
         if child(&declaration.syntax, SyntaxKind::RequiresClause).is_none() {
             return true;
         }
@@ -1078,7 +1078,7 @@ impl<'a> Typer<'a> {
             if found[index].is_none()
                 && let Some(constant) = self.default_constant(declaration, generic)
                 && let Some(argument) =
-                    defaulted_argument(self.program, constant, index, &own, &found)
+                    defaulted_argument(self.env.program, constant, index, &own, &found)
             {
                 found[index] = Some(argument);
             }
@@ -1145,7 +1145,7 @@ impl<'a> Typer<'a> {
         if !given.iter().any(literal) {
             return PackLiteralFit::default();
         }
-        let sets = super::requirements::each_member_sets(self.program, module, candidate);
+        let sets = super::requirements::each_member_sets(self.env.program, module, candidate);
         if sets.is_empty() {
             return PackLiteralFit::default();
         }
@@ -1160,7 +1160,7 @@ impl<'a> Typer<'a> {
             let Some(generic) = type_pack(&signature.parameters[index], &signature.generics) else {
                 continue;
             };
-            let reflected = self.program.modules[module]
+            let reflected = self.env.program.modules[module]
                 .dependent_packs
                 .get(&signature.parameters[index].at)
                 .and_then(|dependent| {
@@ -1496,7 +1496,7 @@ impl<'a> Typer<'a> {
         admitted: Admissions<'a>,
         template_role: Option<Role>,
     ) -> (Vec<Chosen<'a>>, bool) {
-        let program = self.program;
+        let program = self.env.program;
         let Some(Detail::Callable(public)) = program.modules[operator.module]
             .details
             .get(operator.declaration)
@@ -1528,7 +1528,8 @@ impl<'a> Typer<'a> {
         // when an exact candidate may win only after substitution.
         let generic_operand = !possible.is_empty()
             && given.iter().any(|given| {
-                self.signature
+                self.env
+                    .signature
                     .generics
                     .iter()
                     .any(|generic| mentions(given.ty(), &[generic.at]))
@@ -1550,10 +1551,10 @@ impl<'a> Typer<'a> {
         }
         // GEN-5: of candidates with the same parameter types, prefer
         // the one the operands can call directly (FN-4, FN-6).
-        if (self.graph || self.value_code) && selected.len() > 1 {
+        if (self.modes.graph || self.modes.value_code) && selected.len() > 1 {
             let preferred = template_role.unwrap_or_else(|| {
                 preferred_call_role(
-                    self.graph,
+                    self.modes.graph,
                     given.iter().map(|given| self.category(&given.value)),
                 )
             });
@@ -1760,15 +1761,15 @@ impl<'a> Typer<'a> {
         let operator_generics = public_generics.unwrap_or(operator_generics);
         let signature: &Signature = &taken;
         for warning in sequence_warnings {
-            self.diagnostics.defer_warning(warning);
+            self.results.diagnostics.defer_warning(warning);
         }
-        let program = self.program;
-        let reported = self.diagnostics.len();
+        let program = self.env.program;
+        let reported = self.results.diagnostics.len();
         // GEN-5: in a test's or an application's value code "a temporal
         // candidate it selects rejects" (TST-3, UNIT-14), the code
         // proposed as `call.role`.
-        if self.value_code
-            && !self.graph
+        if self.modes.value_code
+            && !self.modes.graph
             && matches!(
                 program.modules[module].declarations[declaration]
                     .kind
@@ -1777,7 +1778,7 @@ impl<'a> Typer<'a> {
             )
         {
             let name = &program.modules[operator.module].declarations[operator.declaration].name;
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::FunctionKind,
                     codes::CALL_ROLE,
@@ -1836,7 +1837,7 @@ impl<'a> Typer<'a> {
         // candidate the call resolved to.
         for (index, parameter) in signature.parameters.iter().enumerate() {
             if parameter.var && !bound.contains(&Place::Parameter(index)) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::ARGUMENT_MISSING,
                     at,
@@ -1851,7 +1852,7 @@ impl<'a> Typer<'a> {
         let mut operator_generics = operator_generics;
         // The GEN-7 portion is held: generic-body calls keep their original
         // metadata even when this pass is reading a concrete instance.
-        let public = (self.signature.generics.is_empty() && !operator_generics.is_empty())
+        let public = (self.env.signature.generics.is_empty() && !operator_generics.is_empty())
             .then(|| {
                 program.modules[operator.module]
                     .details
@@ -2005,7 +2006,7 @@ impl<'a> Typer<'a> {
                 generics,
                 type_packs,
                 requirements,
-                test_candidates: self.test_candidates,
+                test_candidates: self.env.test_candidates,
             },
             arguments,
             form,
@@ -2027,13 +2028,13 @@ impl<'a> Typer<'a> {
                     (at, callee_name),
                     declared_signature,
                     (&own, callee.generics(), callee.type_packs()),
-                    self.diagnostics,
+                    self.results.diagnostics,
                 );
             }
         }
         let deferred = selecting.is_some();
         let kind = if let Some(selecting) = selecting {
-            if self.graph {
+            if self.modes.graph {
                 self.constants_of(&kind);
             }
             let braced = selecting
@@ -2051,12 +2052,12 @@ impl<'a> Typer<'a> {
                     value: given.value.clone(),
                 })
                 .collect();
-            if self.diagnostics.len() == reported {
-                self.selecting.borrow_mut().push(*selecting);
+            if self.results.diagnostics.len() == reported {
+                self.results.record_selection(*selecting);
             }
             // GEN-5 and FN-6: a value-only operator keeps its call's
             // phase even when GEN-7 defers candidate selection.
-            let value_only = self.graph
+            let value_only = self.modes.graph
                 && self
                     .value_candidates(operator)
                     .iter()
@@ -2123,7 +2124,7 @@ impl<'a> Typer<'a> {
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
         (widening, converting, requirement_probe): (bool, bool, bool),
     ) -> Admits {
-        if core_dictionary_fallback(self.program, module, candidate, signature)
+        if core_dictionary_fallback(self.env.program, module, candidate, signature)
             && !exact_dictionary_fallback(signature, given, bound)
         {
             return Admits::Misfit;
@@ -2232,7 +2233,7 @@ impl<'a> Typer<'a> {
             testing.candidate = Some((module, declaration));
         }
         let option_guard = {
-            let declared_in = &self.program.modules[module];
+            let declared_in = &self.env.program.modules[module];
             let span = condition.span();
             signature.generics.iter().any(|generic| {
                 matches!(generic.kind, GenericKind::Value(_))
@@ -2263,7 +2264,7 @@ impl<'a> Typer<'a> {
             }
             // A bare member in a constraint can also parse as an
             // index. The read table resolves whether it is a type.
-            SyntaxKind::IndexExpr => self.program.modules[module].written.iter().any(|read| {
+            SyntaxKind::IndexExpr => self.env.program.modules[module].written.iter().any(|read| {
                 read.at.file == candidate.at.file
                     && read.at.span.start == node.span().start
                     && matches!(read.ty, Type::PackMember { .. })
@@ -2298,7 +2299,7 @@ impl<'a> Typer<'a> {
                 Argument::Constant(_) | Argument::NoResult => None,
             }
         };
-        let declared_in = &self.program.modules[module];
+        let declared_in = &self.env.program.modules[module];
         let file = declared_in.files[candidate.file].file;
         let written = |node: &SyntaxNode| -> Option<Type> {
             let start = node.span().start;
@@ -2314,7 +2315,7 @@ impl<'a> Typer<'a> {
         // where the reading of the condition comes to it, so a side the
         // Boolean connectives never reach, or an option's relation that
         // settles the condition first, tests nothing (GEN-15, GEN-6).
-        let program = self.program;
+        let program = self.env.program;
         let typer = RefCell::new(self);
         let callable = |node: &SyntaxNode| -> Option<bool> {
             let start = node.span().start;
@@ -2618,7 +2619,7 @@ impl<'a> Typer<'a> {
         (given, bound): (&[Given], &[Place]),
         wanted: &Wanted,
     ) -> Option<Result<Vec<Given>, Vec<Diagnostic>>> {
-        let program = self.program;
+        let program = self.env.program;
         let candidate = &program.modules[module].declarations[declaration];
         let functions = given
             .iter()
@@ -2682,7 +2683,7 @@ impl<'a> Typer<'a> {
                 return None;
             }
             let mark = self.mark();
-            let reported = self.diagnostics.len();
+            let reported = self.results.diagnostics.len();
             let value = if let Some(reading) = &given.dependent_callback {
                 let unit = &program.modules[operator.module];
                 let Detail::Callable(public) = &unit.details[operator.declaration] else {
@@ -2767,7 +2768,7 @@ impl<'a> Typer<'a> {
             } else {
                 self.operator_function_argument(&given.node, &template, &CallbackInputs::default())
             };
-            let mut errors = self.diagnostics.as_slice()[reported..].to_vec();
+            let mut errors = self.results.diagnostics.as_slice()[reported..].to_vec();
             if !self.take_back(mark, false) {
                 let partial = in_instance(signature, &map);
                 let value_candidate = candidate.kind.role() == Some(Role::Value);
@@ -2799,7 +2800,7 @@ impl<'a> Typer<'a> {
                     && let Some(name) = name_token(&node)
                     && let Some((module, names)) = self.declarations(&name)
                     && names.iter().any(|&index| {
-                        self.program.modules[module].declarations[index].kind
+                        self.env.program.modules[module].declarations[index].kind
                             == crate::program::DeclarationKind::Operator
                     })
                 {
@@ -2819,7 +2820,7 @@ impl<'a> Typer<'a> {
     /// The constant expression `node` comes to, as
     /// [`Typer::read_constant`] reads it, with what the instance being
     /// read gives each generic value parameter of the declaration in
-    /// place ([`Typer::instance`]), and what the declaration's `requires`
+    /// place ([`super::Env::instance`]), and what the declaration's `requires`
     /// binds one to ([`Typer::bound`]): `mode: M` in an instance for `M =
     /// .medium` is `.medium`, and under `requires M == .slow` is `.slow`.
     pub(super) fn given_constant(
@@ -2828,13 +2829,14 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
         let read = self.read_constant(node, expected)?;
-        if self.instance.is_empty() && self.bound.is_empty() {
+        if self.env.instance().is_empty() && self.flow.bound.is_empty() {
             return Ok(read);
         }
         Ok(read.substituted(&|at| {
-            self.instance
+            self.env
+                .instance()
                 .iter()
-                .chain(&self.bound)
+                .chain(&self.flow.bound)
                 .find(|(declared, _)| *declared == at)
                 .and_then(|(_, given)| match given {
                     Argument::Constant(given) => Some(given.value.clone()),
@@ -2886,12 +2888,7 @@ impl<'a> Typer<'a> {
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
-        let own: Vec<_> = self
-            .signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect();
+        let own: Vec<_> = self.env.generic_locations();
         if own.is_empty() {
             return Settled::Elsewhere;
         }
@@ -2964,7 +2961,7 @@ impl<'a> Typer<'a> {
         if admits_without_membership && (!generic_operands || provisional.is_none()) {
             return Settled::Elsewhere;
         }
-        let program = self.program;
+        let program = self.env.program;
         let Some(Detail::Callable(public)) = program.modules[operator.module]
             .details
             .get(operator.declaration)
@@ -2981,7 +2978,7 @@ impl<'a> Typer<'a> {
             place: wanted.place.cloned(),
             among: wanted.among.clone(),
             written: wanted.written,
-            graph: self.graph,
+            graph: self.modes.graph,
             scope: None,
             result: None,
             result_read: None,
@@ -3042,13 +3039,12 @@ impl<'a> Typer<'a> {
             return Settled::Rejected(proof_limit(self));
         }
         // Each combination of members, as an instance would have it.
-        let before = std::mem::take(&mut self.instance);
-        let was_trying = std::mem::replace(&mut self.trying_member, true);
-        let bound = self.bound.clone();
+        let was_trying = std::mem::replace(&mut self.modes.trying_member, true);
+        let bound = self.flow.bound.clone();
         let no_packs = PackTypes::new(&[], &[]);
         let mut failed = None;
         let mut tried = 0;
-        'ordinary: for combination in &ordinary_trials {
+        for combination in &ordinary_trials {
             let bindings: Vec<_> = bound
                 .iter()
                 .chain(combination)
@@ -3074,54 +3070,61 @@ impl<'a> Typer<'a> {
                 failed = Some((Vec::new(), Vec::new(), proof_limit(self)));
                 break;
             }
-            self.instance = combination.clone();
-            for members in member_trials {
-                let mark = self.mark();
-                let selected = if members.is_empty() {
-                    self.select_at_instance(&record, &no_packs, None)
-                } else {
-                    // Stated member types can use symbolic keys. They
-                    // supply just those members, without a pack's arity.
-                    let known = |pack, _: &str, key: &Constant| {
-                        members.iter().find_map(|((at, given), ty)| {
-                            (*at == pack && given.value.same(&key.value) == Some(true))
-                                .then(|| ty.clone())
+            let env = (*self.env)
+                .clone()
+                .with_arguments(combination.iter().cloned().collect());
+            let rejected = self.with_env(env, |typer| {
+                member_trials.into_iter().find_map(|members| {
+                    let mark = typer.mark();
+                    let selected = if members.is_empty() {
+                        typer.select_at_instance(&record, combination, &no_packs, None)
+                    } else {
+                        // Stated member types can use symbolic keys. They
+                        // supply just those members, without a pack's arity.
+                        let known = |pack, _: &str, key: &Constant| {
+                            members.iter().find_map(|((at, given), ty)| {
+                                (*at == pack && given.value.same(&key.value) == Some(true))
+                                    .then(|| ty.clone())
+                            })
+                        };
+                        let bound = members.iter().map(|(_, ty)| weight(ty)).max().unwrap_or(1);
+                        let declared: Vec<_> = bindings.iter().map(|(at, _)| *at).collect();
+                        typer.select_with_types(&record, combination, None, &|ty| {
+                            placed(
+                                substitute_with_members(ty, &bindings, &known, bound),
+                                &declared,
+                            )
                         })
                     };
-                    let bound = members.iter().map(|(_, ty)| weight(ty)).max().unwrap_or(1);
-                    let declared: Vec<_> = bindings.iter().map(|(at, _)| *at).collect();
-                    self.select_with_types(&record, None, &|ty| {
-                        placed(
-                            substitute_with_members(ty, &bindings, &known, bound),
-                            &declared,
-                        )
-                    })
-                };
-                let outcome = match selected {
-                    // What a call is held to once its candidate is selected
-                    // (`Typer::called`): a `var` parameter's place among them.
-                    AtInstance::Selected(chosen, given) => {
-                        let start = self.diagnostics.len();
-                        self.called(operator, *chosen, given, Vec::new(), (form, name));
-                        self.diagnostics.as_slice()[start..].first().cloned()
-                    }
-                    AtInstance::Rejected(report) => Some(report),
-                    AtInstance::Untold => Some(unsettled(self)),
-                };
-                self.take_back(mark, false);
-                if let Some(report) = outcome {
-                    failed = Some((combination.clone(), members, report));
-                    break 'ordinary;
-                }
+                    let outcome = match selected {
+                        // What a call is held to once its candidate is selected
+                        // (`Typer::called`): a `var` parameter's place among them.
+                        AtInstance::Selected(chosen, given) => {
+                            let start = typer.results.diagnostics.len();
+                            typer.called(operator, *chosen, given, Vec::new(), (form, name));
+                            typer.results.diagnostics.as_slice()[start..]
+                                .first()
+                                .cloned()
+                        }
+                        AtInstance::Rejected(report) => Some(report),
+                        AtInstance::Untold => Some(unsettled(typer)),
+                    };
+                    typer.take_back(mark, false);
+                    outcome.map(|report| (combination.clone(), members, report))
+                })
+            });
+            if rejected.is_some() {
+                failed = rejected;
+                break;
             }
         }
-        self.instance = before;
-        self.trying_member = was_trying;
+        self.modes.trying_member = was_trying;
         if let Some((combination, pack_members, report)) = failed {
             let mut members: Vec<String> = combination
                 .iter()
                 .map(|(at, member)| {
                     let parameter = self
+                        .env
                         .signature
                         .generics
                         .iter()
@@ -3138,6 +3141,7 @@ impl<'a> Typer<'a> {
             let reflected = !pack_members.is_empty();
             members.extend(pack_members.into_iter().map(|((pack, key), ty)| {
                 let name = self
+                    .env
                     .signature
                     .generics
                     .iter()
@@ -3228,14 +3232,14 @@ impl<'a> Typer<'a> {
         // result type must recheck those consumers, just as a provisional
         // candidate's result does.
         record.result = Some(gives.clone());
-        self.selecting.borrow_mut().push(record);
+        self.results.record_selection(record);
         Settled::Deferred(gives)
     }
 
     /// The candidate the call `selecting` selects in one instance of the
     /// generic declaration it is written in, read with what the
     /// instance gives that declaration's generic parameters
-    /// ([`Typer::instance`]). `values` is each argument's value in the
+    /// ([`super::Env::instance`]). `values` is each argument's value in the
     /// instance, in the order written, where the call is to be built;
     /// without them each is the value the generic body read, of its type
     /// in the instance.
@@ -3245,19 +3249,19 @@ impl<'a> Typer<'a> {
     pub(super) fn select_at_instance(
         &mut self,
         selecting: &Selecting,
+        arguments: &[(Location, Argument)],
         packs: &PackTypes<'_>,
         values: Option<Vec<Expr>>,
     ) -> AtInstance<'a> {
-        let own: Vec<Location> = self.instance.iter().map(|(at, _)| *at).collect();
-        let given_types: Vec<(Location, Argument)> = self.instance.clone();
-        let map: Vec<(Location, &Argument)> = given_types
+        let own: Vec<Location> = arguments.iter().map(|(at, _)| *at).collect();
+        let map: Vec<(Location, &Argument)> = arguments
             .iter()
             .map(|(at, argument)| (*at, argument))
             .collect();
         // GEN-17: a reflected member supplies its concrete type before
         // the requested result and operands are matched against candidates.
         let in_place = |ty: &Type| placed(packs.project(ty, &map).unwrap_or(Type::Unknown), &own);
-        self.select_with_types(selecting, values, &in_place)
+        self.select_with_types(selecting, arguments, values, &in_place)
     }
 
     /// Select against a concrete instance or against one combination of
@@ -3265,12 +3269,13 @@ impl<'a> Typer<'a> {
     fn select_with_types(
         &mut self,
         selecting: &Selecting,
+        arguments: &[(Location, Argument)],
         values: Option<Vec<Expr>>,
         in_place: &impl Fn(&Type) -> Type,
     ) -> AtInstance<'a> {
-        self.graph = selecting.graph;
+        self.modes.graph = selecting.graph;
         let operator = selecting.operator;
-        let program = self.program;
+        let program = self.env.program;
         let Some(Detail::Callable(public)) = program.modules[operator.module]
             .details
             .get(operator.declaration)
@@ -3283,11 +3288,7 @@ impl<'a> Typer<'a> {
         }
 
         let mut values = values.map(Vec::into_iter);
-        let instance: Vec<_> = self
-            .instance
-            .iter()
-            .map(|(at, value)| (*at, value))
-            .collect();
+        let instance: Vec<_> = arguments.iter().map(|(at, value)| (*at, value)).collect();
         let argument_in_place = |value: &Argument| match crate::instance::placed(value, &instance) {
             Argument::Type(ty) => Argument::Type(in_place(&ty)),
             value => value,
@@ -3367,7 +3368,7 @@ impl<'a> Typer<'a> {
         }
         let test_root = self.test_root.replace(selecting.name);
         let cycles_before = self.cycles;
-        let diagnostics_before = self.diagnostics.len();
+        let diagnostics_before = self.results.diagnostics.len();
         let step = self
             .call_step(operator, &given, &wanted, selecting.name)
             .map(|step| self.requirements_testing.push(step))
@@ -3395,7 +3396,7 @@ impl<'a> Typer<'a> {
             // diagnostics alone: one an earlier pass of the same call
             // reported is left where it stands, and nothing below a
             // mark this trial's caller took is disturbed.
-            let emitted = self.diagnostics.as_slice()[diagnostics_before..]
+            let emitted = self.results.diagnostics.as_slice()[diagnostics_before..]
                 .iter()
                 .position(|earlier| {
                     earlier.code == hgl_diagnostics::Code::Catalogued(crate::codes::REQUIRES_CYCLE)
@@ -3403,9 +3404,9 @@ impl<'a> Typer<'a> {
                         && earlier.primary.span.start == selecting.name.span.start
                 });
             let report = emitted
-                .map(|offset| self.diagnostics.remove(diagnostics_before + offset))
+                .map(|offset| self.results.diagnostics.remove(diagnostics_before + offset))
                 .unwrap_or_else(|| {
-                    super::requirements::cycle(self.program, operator, selecting.name, None)
+                    super::requirements::cycle(self.env.program, operator, selecting.name, None)
                 });
             return AtInstance::Rejected(report);
         }
@@ -3453,30 +3454,36 @@ impl<'a> Typer<'a> {
 
     /// ERR-12 and ERR-15: the nullable destination or null comparison
     /// that will read the eventually selected result.
-    pub(super) fn record_result_read(&self, value: &Expr, expected: Option<(&Type, &str)>) {
-        if self.instance.is_empty()
-            && matches!(
+    pub(super) fn record_result_read(&mut self, value: &Expr, expected: Option<(&Type, &str)>) {
+        if !self.env.instance().is_empty()
+            || !matches!(
                 value.kind,
                 ExprKind::Call {
                     callee: Callee::Unread | Callee::DeferredValue,
                     ..
                 }
             )
-            && let Some(call) = self
-                .selecting
-                .borrow_mut()
-                .iter_mut()
-                .rfind(|call| call.at == value.at)
-            && call.result.is_some()
         {
-            call.result_read = Some(InstanceResultRead {
+            return;
+        }
+        let index = self
+            .results
+            .selections()
+            .iter()
+            .enumerate()
+            .rfind(|(_, call)| call.at == value.at)
+            .filter(|(_, call)| call.result.is_some())
+            .map(|(index, _)| index);
+        if let Some(index) = index {
+            let read = InstanceResultRead {
                 expected: expected.map(|(ty, what)| (ty.clone(), what.to_owned())),
                 scope: hir::ConfigurationRead {
                     raise: self.raise_here(),
                     result: self.result_type().cloned(),
-                    anonymous: self.anonymous.is_some(),
+                    anonymous: self.env.anonymous.is_some(),
                 },
-            });
+            };
+            self.results.record_result_read(index, read);
         }
     }
 
@@ -3525,12 +3532,13 @@ impl<'a> Typer<'a> {
     /// other rejects". It points at the option in the generic body.
     pub(super) fn option_fails(&mut self, selecting: &Selecting) -> Option<Diagnostic> {
         // In composition the candidates are the temporal ones too (GEN-5).
-        self.graph = selecting.graph;
+        self.modes.graph = selecting.graph;
         let operator = selecting.operator;
-        let program = self.program;
-        let own: Vec<Location> = self.instance.iter().map(|(at, _)| *at).collect();
+        let program = self.env.program;
+        let own: Vec<Location> = self.env.instance().iter().map(|(at, _)| *at).collect();
         let given = |at: Location| {
-            self.instance
+            self.env
+                .instance()
                 .iter()
                 .find(|(declared, _)| *declared == at)
                 .and_then(|(_, given)| match given {
@@ -3563,7 +3571,7 @@ impl<'a> Typer<'a> {
             return Some(error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_CONSTANT,
-                Location::new(self.file, node.span()),
+                Location::new(self.env.file, node.span()),
                 format!(
                     "`{name}` of `{operator_name}` is a generic value parameter, and what it is \
                      given, `{}`, {why}",
@@ -3636,7 +3644,7 @@ pub(super) enum AtInstance<'a> {
 /// an applicable generic candidate or a stated membership authorises.
 /// Each instance selects its own with its types ([`Typer::select_per_instance`];
 /// GEN-3, GEN-7: "Each instance then selects its own candidate").
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Selecting {
     /// Where the call is written, matching the corresponding body expression.
     pub(crate) at: Location,
@@ -3670,7 +3678,7 @@ pub(crate) struct Selecting {
     /// The result type used to check the body when a candidate admitted it.
     pub(super) result: Option<Type>,
     /// A place that takes the selected candidate's result in its own form.
-    result_read: Option<InstanceResultRead>,
+    pub(super) result_read: Option<InstanceResultRead>,
     /// An ERR-3 test of this call or its immutable binding.
     tag_test: Option<InstanceTagTest>,
 }
@@ -3685,7 +3693,7 @@ impl Selecting {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct InstanceTagTest {
     success: bool,
     at: Location,
@@ -3780,8 +3788,8 @@ fn selected_call_at(value: &Expr) -> Option<Location> {
 }
 
 /// The source place of a provisional call, including its failure scope.
-#[derive(Debug, Clone)]
-struct InstanceResultRead {
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct InstanceResultRead {
     /// The nullable type and its destination, or a comparison with null.
     expected: Option<(Type, String)>,
     scope: hir::ConfigurationRead,
@@ -3860,29 +3868,38 @@ pub(crate) fn select_in_instance(
     // What is reported here has been reported where the program was
     // checked, if it is to be at all.
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let mut typer = Typer::bare(
-        program,
-        unit,
-        &unit.declarations[declaration],
-        &signature,
-        super::Tables {
-            bindings: &bindings,
-            written: &written,
-            calls: &arguments,
-            selecting: &selecting,
+    let found = super::Tables {
+        bindings: &bindings,
+        written: &written,
+        calls: &arguments,
+        selecting: &selecting,
+    };
+    let env = super::Env {
+        inputs: super::InstanceInputs {
+            arguments: Some(
+                signature
+                    .generics
+                    .iter()
+                    .map(|generic| generic.at)
+                    .zip(generics.iter().cloned())
+                    .collect(),
+            ),
+            ..Default::default()
         },
-        &mut diagnostics,
-    );
-    typer.test_candidates = test_candidates.or(typer.test_candidates);
-    typer.instance = signature
-        .generics
-        .iter()
-        .map(|generic| generic.at)
-        .zip(generics.iter().cloned())
-        .collect();
+        ..super::Env::new(
+            program,
+            unit,
+            &unit.declarations[declaration],
+            &signature,
+            found,
+        )
+        .with_test_candidates(test_candidates)
+    };
+    let mut typer = Typer::from_env(env, found.selecting, &mut diagnostics);
     // The instance's own locals, which its arguments read: each has a
     // value where a call reads it (EXPR-3).
     typer.use_instance_locals(body.locals.clone());
+    let selection_env = std::rc::Rc::clone(&typer.env);
     let mut retagged = HashSet::new();
     let mut changed_results = Vec::new();
     hir::walk_statements_mut(&mut body.statements, &mut |expression| {
@@ -3916,7 +3933,7 @@ pub(crate) fn select_in_instance(
             .map(|argument| argument.value.clone())
             .collect();
         let AtInstance::Selected(chosen, given) =
-            typer.select_at_instance(call, packs, Some(values))
+            typer.select_at_instance(call, selection_env.instance(), packs, Some(values))
         else {
             return;
         };
@@ -3925,7 +3942,7 @@ pub(crate) fn select_in_instance(
             .iter()
             .map(|argument| crate::instance::placed(argument, &map))
             .collect();
-        let before = typer.diagnostics.len();
+        let before = typer.results.diagnostics.len();
         let (kind, ty) = typer.called(
             call.operator,
             *chosen,
@@ -3942,7 +3959,7 @@ pub(crate) fn select_in_instance(
         let selected = typer.fit_selected_result(call, selected, |ty| substitute_within(ty, &map));
         if call.result.is_some()
             && expression.ty != selected.ty
-            && typer.diagnostics.len() == before
+            && typer.results.diagnostics.len() == before
         {
             changed_results.push(call.at);
         }
@@ -3952,11 +3969,11 @@ pub(crate) fn select_in_instance(
             && !test.keeps_result_type
             && let Some(local) = test.local
             && matches!(expression.ty, Type::Result { .. })
-            && typer.locals[local].ty != expression.ty
+            && typer.flow.locals[local].ty != expression.ty
         {
             // EXPR-3 and ERR-3: a tag-only local takes the selected
             // result type from its initializer.
-            typer.locals[local].ty = expression.ty.clone();
+            typer.flow.locals[local].ty = expression.ty.clone();
             retagged.insert(local);
         }
     });
@@ -3965,11 +3982,11 @@ pub(crate) fn select_in_instance(
             if let ExprKind::Local(local) = expression.kind
                 && retagged.contains(&local)
             {
-                expression.ty = typer.locals[local].ty.clone();
+                expression.ty = typer.flow.locals[local].ty.clone();
             }
         });
     }
-    body.locals = typer.locals;
+    body.locals = typer.flow.locals;
     changed_results
 }
 
@@ -4138,7 +4155,7 @@ struct Found {
 }
 
 /// One argument of an operator's call, before a candidate is selected.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Given {
     /// How it is written: in a position, or by a name. Which parameter
     /// of a candidate that is, is the candidate's to say (GEN-6).
@@ -4168,7 +4185,7 @@ pub(super) struct Given {
 }
 
 /// Context from the enclosing operator for an independent bare callback trial.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct DependentCallback {
     /// The public callback template, with the ordinary enclosing inputs resolved.
     pub(super) template: FunctionType,
@@ -4231,7 +4248,7 @@ impl Given {
 }
 
 /// How a call writes an argument.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Key {
     /// With no name: the place it stands in, from 0.
     Position(usize),
@@ -4437,7 +4454,7 @@ impl CallbackOption<'_> {
             return typer.given_constant(node, Some(expected));
         }
         let read = crate::constant::Typed::of(self.value.value.clone(), Some(self.ty.clone()));
-        crate::constant::fit(read, Some(expected), typer.program).or_else(|fault| {
+        crate::constant::fit(read, Some(expected), typer.env.program).or_else(|fault| {
             // EXPR-5 contextualizes literals in the candidate's type.
             // Read in the definition scope so a named constant keeps its type.
             if let CallbackOptionSource::Default {
@@ -4522,7 +4539,7 @@ impl CallbackRequest<'_> {
         }
         // Bind the receiver's packs with the same public callback type
         // as final selection and the original, unsplit argument types.
-        let declared = &typer.program.modules[module].declarations[declaration];
+        let declared = &typer.env.program.modules[module].declarations[declaration];
         let actual =
             operator_callback_type(public, taken, declared.kind.role() == Some(Role::Value));
         let callback = Expr {
@@ -4536,7 +4553,7 @@ impl CallbackRequest<'_> {
                 generics: generics.to_vec(),
                 type_packs: packs.to_vec(),
                 requirements: Vec::new(),
-                test_candidates: typer.test_candidates,
+                test_candidates: typer.env.test_candidates,
             })),
             at: declared.at,
             category: hir::ValueCategory::Value,
@@ -4881,7 +4898,7 @@ fn instance<'s>(
         }
         if let Some(default) = defaults(generic) {
             found[index] = Some(defaulted_argument(
-                typer.program,
+                typer.env.program,
                 default,
                 index,
                 &own,
@@ -5031,7 +5048,7 @@ fn candidate_bindings(
     }
     // OPS-4, OPS-7: `convert<E>` states the enum even when the result's
     // place says nothing. The policy still selects `E` or `result<E, error>`.
-    if Some(module) == typer.program.core()
+    if Some(module) == typer.env.program.core()
         && declaration.name == "convert"
         && let Some(result) = signature.result.as_ref()
         && let Some([one, two]) = wanted.among.as_deref()
@@ -5178,13 +5195,13 @@ fn candidate_bindings(
     }
     super::inference::settle_tuple_inputs(&tuple_inputs, generics, &mut found);
     for pack in
-        super::inference::tuple_pack_bindings(generics, &mut found, &typer.signature.generics)
+        super::inference::tuple_pack_bindings(generics, &mut found, &typer.env.signature.generics)
     {
         if !super::inference::tuple_pack_fits(
             &pack,
             &generics[pack.parameter],
-            &typer.signature.generics,
-            typer.program,
+            &typer.env.signature.generics,
+            typer.env.program,
         ) {
             return None;
         }
@@ -5244,7 +5261,7 @@ fn candidate_bindings(
     // GEN-10: reflected packs are known before a positive existential
     // equality chooses its first binding. Unresolved non-pack arguments
     // remain placeholders during this projection.
-    let owner = &typer.program.modules[module];
+    let owner = &typer.env.program.modules[module];
     // A preliminary static-argument trial has only the inputs that do
     // not depend on the bare callback. Reflect its keys on the complete
     // pass after the candidate has resolved it (FN-17, GEN-17).
@@ -5288,7 +5305,7 @@ fn candidate_bindings(
             })
             .collect();
         let reflected = operator_packs(
-            typer.program,
+            typer.env.program,
             (module, signature),
             &provisional,
             given,
@@ -5303,7 +5320,7 @@ fn candidate_bindings(
     }
     let bind = |found: &mut [Option<Argument>]| {
         super::quantifiers::bind(
-            &typer.program.modules[module],
+            &typer.env.program.modules[module],
             declaration,
             generics,
             &type_packs,
@@ -6014,5 +6031,86 @@ fn is_integer_written(node: &SyntaxNode) -> bool {
             .next()
             .is_some_and(|inner| is_integer_written(&inner)),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::values::read_results::{Results, ResultsMark};
+    use hgl_diagnostics::Diagnostics;
+    use hgl_source::{SourceMap, Span};
+
+    // ERR-12 and GEN-7: a probe may reread a result selected before its mark.
+    #[test]
+    fn selection_result_read_overwrites_are_rolled_back_in_order() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "check(v)").unwrap();
+        let at = Location::new(file, Span::new(0, 8));
+        let selection = Selecting {
+            at,
+            name: at,
+            operator: OperatorRef {
+                module: 0,
+                declaration: 0,
+            },
+            operator_generics: Vec::new(),
+            form: Form::Named,
+            arguments: Vec::new(),
+            place: None,
+            among: None,
+            written: false,
+            graph: false,
+            scope: None,
+            result: Some(Type::Scalar(Scalar::I64)),
+            result_read: None,
+            tag_test: None,
+        };
+        let read = |scalar| InstanceResultRead {
+            expected: Some((
+                Type::Nullable(Box::new(Type::Scalar(scalar))),
+                "argument".into(),
+            )),
+            scope: hir::ConfigurationRead {
+                raise: hir::Raise::Execution,
+                result: None,
+                anonymous: false,
+            },
+        };
+        let selecting = RefCell::new(vec![selection.clone()]);
+        let mut diagnostics = Diagnostics::new();
+        let mut results = Results::new(&selecting, &mut diagnostics);
+        let outer = results.mark();
+        let original = read(Scalar::I64);
+        results.record_result_read(0, original.clone());
+
+        type Rollback = fn(&mut Results<'_>, &ResultsMark);
+        let rollbacks: [(&str, Rollback); 3] = [
+            ("full", |results, probe| assert!(results.take_back(probe))),
+            ("cold", |results, probe| results.discard_selections(probe)),
+            ("size", |results, probe| results.discard_size_read(probe)),
+        ];
+        for (kind, rollback) in rollbacks {
+            let probe = results.mark();
+            results.record_result_read(0, read(Scalar::Str));
+            results.record_result_read(0, read(Scalar::Bool));
+            results.record_selection(selection.clone());
+            results.record_result_read(1, read(Scalar::Str));
+            results.record_selection_scope(0, &[]);
+
+            rollback(&mut results, &probe);
+
+            let selections = results.selections();
+            assert_eq!(selections.len(), 1, "{kind}");
+            assert_eq!(
+                selections[0].result_read.as_ref(),
+                Some(&original),
+                "{kind}"
+            );
+            assert!(selections[0].scope.is_none(), "{kind}");
+        }
+
+        assert!(results.take_back(&outer));
+        assert_eq!(&*results.selections(), &[selection]);
     }
 }

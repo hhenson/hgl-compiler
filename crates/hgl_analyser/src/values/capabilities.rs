@@ -24,11 +24,15 @@ impl<'a> Typer<'a> {
     /// is a parameter of a capability's type; and for a local one of
     /// those has been bound to, that one.
     pub(super) fn capability(&self, local: LocalId) -> Option<LocalId> {
-        if let Some(capability) = self.aliases.get(&local) {
+        if let Some(capability) = self.flow.aliases.get(&local) {
             return Some(*capability);
         }
-        let own = (self.locals[local].kind == LocalKind::Inject && Some(local) != self.out)
-            || self.program.is_capability_type(&self.locals[local].ty);
+        let own = (self.flow.locals[local].kind == LocalKind::Inject
+            && Some(local) != self.flow.out)
+            || self
+                .env
+                .program
+                .is_capability_type(&self.flow.locals[local].ty);
         own.then_some(local)
     }
 
@@ -63,7 +67,7 @@ impl<'a> Typer<'a> {
             // A capture of the enclosing anonymous function has already
             // been checked. The resolver reports injected names (FN-14).
             if self.is_capture(local)
-                || self.locals[local].kind == LocalKind::Inject
+                || self.flow.locals[local].kind == LocalKind::Inject
                 || !self.is_capability(local)
             {
                 continue;
@@ -87,7 +91,7 @@ impl<'a> Typer<'a> {
             let literal = name.parent().and_then(|pair| pair.parent()).unwrap();
             let at = self.at(&literal);
             let role = |typer: &Self| {
-                let mut roles = typer.capture_key_reads.as_deref()?[start..]
+                let mut roles = typer.results.capture_key_reads.as_deref()?[start..]
                     .iter()
                     .filter_map(|(read, field)| (*read == at).then_some(*field));
                 let first = roles.next()?;
@@ -127,7 +131,7 @@ impl<'a> Typer<'a> {
     }
 
     fn report_capability_capture(&mut self, name: &SyntaxNode, local: LocalId) {
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Injectable,
                 codes::CAPABILITY_AS_VALUE,
@@ -135,7 +139,7 @@ impl<'a> Typer<'a> {
                 format!(
                     "`{}` is a capability, and is not retained: this is a capture of an \
                          anonymous function",
-                    self.locals[local].name
+                    self.flow.locals[local].name
                 ),
                 "TIME-8",
             )
@@ -221,10 +225,10 @@ impl<'a> Typer<'a> {
                 let target = (place.kind() == SyntaxKind::NameExpr)
                     .then(|| self.local_of(&place))
                     .flatten()?;
-                if Some(target) == self.out {
+                if Some(target) == self.flow.out {
                     return Some("what the node publishes");
                 }
-                match self.locals[target].kind {
+                match self.flow.locals[target].kind {
                     LocalKind::State => Some("the value of a `state`"),
                     LocalKind::Cache => Some("the value of a `cache`"),
                     _ => None,
@@ -252,7 +256,7 @@ impl<'a> Typer<'a> {
                     .and_then(|name| self.declarations(&name))
                     .is_some_and(|(module, declarations)| {
                         declarations.iter().any(|&declaration| {
-                            self.program.modules[module].declarations[declaration].kind
+                            self.env.program.modules[module].declarations[declaration].kind
                                 == DeclarationKind::Struct
                         })
                     });

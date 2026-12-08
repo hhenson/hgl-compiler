@@ -29,7 +29,7 @@ impl<'a> Typer<'a> {
     /// read from its body, so that one written after the initialiser
     /// being read counts.
     fn injects_a_wake(&self) -> bool {
-        let Some(body) = child(&self.declaration.syntax, SyntaxKind::Block) else {
+        let Some(body) = child(&self.env.declaration.syntax, SyntaxKind::Block) else {
             return false;
         };
         body.children()
@@ -44,12 +44,12 @@ impl<'a> Typer<'a> {
     /// neither its scheduler nor its alarm (TIME-9: "A node that injects
     /// neither rejects it (`inject.no_scheduler`)").
     fn no_scheduler(&mut self, selector: Location) {
-        let note = if crate::phases::is_source(self.declaration) {
+        let note = if crate::phases::is_source(self.env.declaration) {
             "a source injects neither: its `yield time: value` sets its next evaluation"
         } else {
             "`inject scheduler` or `inject alarm` gives the node one"
         };
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Injectable,
                 codes::INJECT_NO_SCHEDULER,
@@ -77,12 +77,12 @@ impl<'a> Typer<'a> {
     /// node that injects one the rule does not place the selector, and
     /// it is left as it is.
     pub(super) fn scheduled_outside_hooks(&mut self, selector: Location) {
-        let what = if self.testing {
+        let what = if self.env.testing() {
             "a test"
-        } else if self.graph {
+        } else if self.modes.graph {
             "a graph"
         } else if matches!(
-            self.declaration.kind,
+            self.env.declaration.kind,
             DeclarationKind::Function(Role::Temporal)
                 | DeclarationKind::Implementation(Role::Temporal, _)
         ) {
@@ -91,12 +91,12 @@ impl<'a> Typer<'a> {
                 self.no_scheduler(selector);
             }
             return;
-        } else if self.declaration.kind == DeclarationKind::Constant {
+        } else if self.env.declaration.kind == DeclarationKind::Constant {
             "a constant"
         } else {
             "a value function"
         };
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Phase,
                 codes::SCHEDULED_OUTSIDE_NODE,
@@ -131,7 +131,7 @@ impl<'a> Typer<'a> {
         if let Some(unread) = self.unread_pack_call(list) {
             return unread;
         }
-        let at = Location::new(self.file, name.span());
+        let at = Location::new(self.env.file, name.span());
         self.reject_configuration(name, list);
         let arguments = endpoint_arguments(list);
         // How many it takes: a selector may stand with none, and with
@@ -144,7 +144,7 @@ impl<'a> Typer<'a> {
             _ => (1, 1),
         };
         if arguments.len() < fewest {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_MISSING,
                 at,
@@ -153,7 +153,7 @@ impl<'a> Typer<'a> {
             ));
         }
         for surplus in arguments.iter().skip(most) {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_UNEXPECTED,
                 self.at(surplus),
@@ -175,12 +175,12 @@ impl<'a> Typer<'a> {
         // (`inject.no_scheduler`), and so do `start` and `stop`
         // (`scheduled.lifecycle`)."
         if operation == EndpointOperation::Scheduled
-            && let Some(hook @ (Hook::Start | Hook::Stop)) = self.hook
+            && let Some(hook @ (Hook::Start | Hook::Stop)) = self.modes.hook
         {
             // The selector: `scheduled()`, its name to its `)`.
             let selector = list.parent().map_or(at, |call| self.at(&call));
             let hook = if hook == Hook::Start { "start" } else { "stop" };
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::SCHEDULED_LIFECYCLE,
@@ -241,7 +241,7 @@ impl<'a> Typer<'a> {
                     | EndpointOperation::LastModified
             )
         {
-            let reported = self.diagnostics.len();
+            let reported = self.results.diagnostics.len();
             if let Some(found) = self.read_child_endpoint(only, true, false) {
                 return self.child_operation(operation, at, only, found, reported);
             }
@@ -260,13 +260,13 @@ impl<'a> Typer<'a> {
             )
         };
         // TIME-5: `start` "gives none to an endpoint operation".
-        if self.hook == Some(Hook::Start)
+        if self.modes.hook == Some(Hook::Start)
             && let Some(inputs) = &inputs
         {
             let given: Vec<String> = inputs
                 .iter()
-                .filter(|input| Some(**input) != self.out)
-                .map(|input| self.locals[*input].name.clone())
+                .filter(|input| Some(**input) != self.flow.out)
+                .map(|input| self.flow.locals[*input].name.clone())
                 .collect();
             for input in given {
                 self.input_lifecycle(at, &input);
@@ -274,7 +274,7 @@ impl<'a> Typer<'a> {
         }
         // TIME-5: every input is passive in stop; neither operation
         // may change its subscription there.
-        if self.hook == Some(Hook::Stop)
+        if self.modes.hook == Some(Hook::Stop)
             && matches!(
                 operation,
                 EndpointOperation::Activate | EndpointOperation::Passivate
@@ -282,8 +282,11 @@ impl<'a> Typer<'a> {
             && let Some(inputs) = &inputs
         {
             for &input in inputs {
-                self.diagnostics
-                    .emit(activity_in_stop(operation, at, &self.locals[input].name));
+                self.results.diagnostics.emit(activity_in_stop(
+                    operation,
+                    at,
+                    &self.flow.locals[input].name,
+                ));
             }
         }
         // TIME-9: "`all_valid` takes only a collection or a window;
@@ -295,18 +298,19 @@ impl<'a> Typer<'a> {
             && let Some(inputs) = &inputs
         {
             for (input, given) in inputs.iter().zip(&arguments) {
-                let ty = &self.locals[*input].ty;
+                let ty = &self.flow.locals[*input].ty;
                 if !all_valid_shape(ty) {
-                    self.diagnostics
+                    self.results
+                        .diagnostics
                         .emit(invalid_all_valid_shape(ty, self.at(given)));
                 }
             }
         }
         let writes = operation == EndpointOperation::Invalidate;
-        if let (Some(inputs), Some(out)) = (&inputs, self.out)
+        if let (Some(inputs), Some(out)) = (&inputs, self.flow.out)
             && inputs.contains(&out)
         {
-            match self.hook {
+            match self.modes.hook {
                 Some(Hook::Start) => self.out_lifecycle(
                     at,
                     "`out` is neither read nor written in `start`".to_string(),
@@ -328,7 +332,7 @@ impl<'a> Typer<'a> {
             // TYPE-16). For a scalar it is the value published".
             EndpointOperation::DeltaValue => {
                 let input = inputs.as_ref().and_then(|inputs| inputs.first()).copied();
-                let of = input.map(|input| self.locals[input].ty.clone());
+                let of = input.map(|input| self.flow.locals[input].ty.clone());
                 // TYPE-16: "`signal`: None". An input that may be left
                 // out is its shape under a `?`.
                 let none = of
@@ -341,7 +345,7 @@ impl<'a> Typer<'a> {
                     self.ref_read(input, None, RefRead::Delta, at);
                     Type::Unknown
                 } else if none {
-                    self.diagnostics.emit(
+                    self.results.diagnostics.emit(
                         error(
                             Category::Shape,
                             codes::DELTA_UNSUPPORTED_SHAPE,
@@ -361,7 +365,7 @@ impl<'a> Typer<'a> {
                     // or nullable place. A delta is not a whole payload
                     // read of every child of a collection.
                     if let Some(input) = input.filter(|&input| self.is_temporal_input(input))
-                        && self.hook != Some(Hook::Start)
+                        && self.modes.hook != Some(Hook::Start)
                     {
                         self.delta_read(input, at);
                     }
@@ -385,7 +389,7 @@ impl<'a> Typer<'a> {
         }
         let base = ungrouped(node.children().next()?);
         let pack = self.local_of(&base)?;
-        (self.is_temporal_input(pack) && self.signature.parameters.get(pack)?.pack.is_some())
+        (self.is_temporal_input(pack) && self.env.signature.parameters.get(pack)?.pack.is_some())
             .then_some((pack, base))
     }
 
@@ -396,13 +400,13 @@ impl<'a> Typer<'a> {
         argument: &SyntaxNode,
         given: Option<&CallArguments>,
     ) -> Option<(ExprKind, Type)> {
-        self.hook?;
+        self.modes.hook?;
         let argument = endpoint_argument(argument);
         self.pack_endpoint_base(&argument)?;
-        self.evaluating = false;
+        self.modes.take_eval();
         let (kind, ty) = self.packed_endpoint(
             EndpointOperation::IsActive,
-            Location::new(self.file, name.span()),
+            Location::new(self.env.file, name.span()),
             std::iter::once(&argument),
         );
         self.endpoint_generics(name, given, &kind);
@@ -456,17 +460,20 @@ impl<'a> Typer<'a> {
         let mut inputs = Vec::new();
         for argument in arguments {
             let input = if let Some((pack, base)) = self.pack_endpoint_base(argument) {
-                let before = self.naming.replace(self.at(&base));
-                let mut input = self.expression(argument, None);
-                self.naming = before;
+                let naming = Some(self.at(&base));
+                let mut input = self.with_position(
+                    |modes| &mut modes.naming,
+                    naming,
+                    |typer| typer.expression(argument, None),
+                );
                 input.ty = match &input.kind {
                     ExprKind::PackEntry { key, .. } => self.packed_input_type(pack, Some(key)),
                     // GEN-7: a heterogeneous pack's entries get their types in its instance.
                     ExprKind::DeferredPackRead
                         if operation == EndpointOperation::IsActive
                             && type_pack(
-                                &self.signature.parameters[pack],
-                                &self.signature.generics,
+                                &self.env.signature.parameters[pack],
+                                &self.env.signature.generics,
                             )
                             .is_some() =>
                     {
@@ -484,7 +491,7 @@ impl<'a> Typer<'a> {
             } else if let Some(local) = self.endpoint_named(operation, argument) {
                 Expr {
                     kind: ExprKind::EndpointOf(local),
-                    ty: self.locals[local].ty.clone(),
+                    ty: self.flow.locals[local].ty.clone(),
                     at: self.at(argument),
                     category: ValueCategory::Unsettled,
                 }
@@ -492,22 +499,24 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let written = argument.text().to_string();
-            if self.hook == Some(Hook::Start)
-                && !matches!(&input.kind, ExprKind::EndpointOf(local) if Some(*local) == self.out)
+            if self.modes.hook == Some(Hook::Start)
+                && !matches!(&input.kind, ExprKind::EndpointOf(local) if Some(*local) == self.flow.out)
             {
                 self.input_lifecycle(at, &written);
             }
-            if self.hook == Some(Hook::Stop)
+            if self.modes.hook == Some(Hook::Stop)
                 && matches!(
                     operation,
                     EndpointOperation::Activate | EndpointOperation::Passivate
                 )
             {
-                self.diagnostics
+                self.results
+                    .diagnostics
                     .emit(activity_in_stop(operation, at, &written));
             }
             if operation == EndpointOperation::AllValid && !all_valid_shape(&input.ty) {
-                self.diagnostics
+                self.results
+                    .diagnostics
                     .emit(invalid_all_valid_shape(&input.ty, input.at));
             }
             inputs.push(input);
@@ -536,10 +545,10 @@ impl<'a> Typer<'a> {
             return;
         };
         let [(at, argument)] = given.arguments.as_slice() else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_COUNT,
-                Location::new(self.file, name.span()),
+                Location::new(self.env.file, name.span()),
                 format!(
                     "`{}` takes 1 generic argument and is given {}",
                     name.text(),
@@ -553,7 +562,7 @@ impl<'a> Typer<'a> {
             Argument::Type(held) => held,
             Argument::NoResult => return,
             Argument::Constant(_) => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_KIND,
                     *at,
@@ -570,7 +579,7 @@ impl<'a> Typer<'a> {
         // written either (EXPR-5).
         if let ExprKind::ChildEndpoint { child, .. } = kind {
             if whole(held) && whole(&child.ty) && child.ty != *held {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     *at,
@@ -587,7 +596,7 @@ impl<'a> Typer<'a> {
         if let ExprKind::PackedEndpoint { inputs, .. } = kind {
             for input in inputs {
                 if whole(held) && whole(&input.ty) && input.ty != *held {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
                         *at,
@@ -613,12 +622,12 @@ impl<'a> Typer<'a> {
         // written (EXPR-5). What is not known has been reported.
         let other: Vec<String> = inputs
             .iter()
-            .map(|input| &self.locals[*input])
+            .map(|input| &self.flow.locals[*input])
             .filter(|input| whole(held) && whole(&input.ty) && input.ty != *held)
             .map(|input| format!("`{}` holds `{}`", input.name, input.ty))
             .collect();
         if !other.is_empty() {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 *at,
@@ -648,11 +657,11 @@ impl<'a> Typer<'a> {
         if given == 0 {
             return;
         }
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_COUNT,
-                Location::new(self.file, name.span()),
+                Location::new(self.env.file, name.span()),
                 format!(
                     "`{}` takes no generic arguments and is given {given}",
                     name.text()
@@ -681,8 +690,8 @@ impl<'a> Typer<'a> {
         let named = endpoint_argument(node);
         // TIME-9: "a child of one, `parts[1]`, `quote.bid` or
         // `parts[i]`", in a hook.
-        let reported = self.diagnostics.len();
-        if self.hook.is_some()
+        let reported = self.results.diagnostics.len();
+        if self.modes.hook.is_some()
             && let Some(found) = self.read_child_endpoint(&named, defer_child, true)
         {
             if let Some(child) = found {
@@ -695,7 +704,7 @@ impl<'a> Typer<'a> {
                     category: ValueCategory::Unsettled,
                 };
             }
-            if self.diagnostics.len() != reported {
+            if self.results.diagnostics.len() != reported {
                 return Expr {
                     kind: ExprKind::Unread,
                     ty: Type::Unknown,
@@ -708,10 +717,11 @@ impl<'a> Typer<'a> {
             .then(|| self.local_of(&named))
             .flatten()
             .filter(|&local| {
-                self.hook.is_some() && (self.is_temporal_input(local) || Some(local) == self.out)
+                self.modes.hook.is_some()
+                    && (self.is_temporal_input(local) || Some(local) == self.flow.out)
             });
         let Some(local) = local else {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::ENDPOINT_ARGUMENT,
@@ -721,7 +731,7 @@ impl<'a> Typer<'a> {
                         .to_string(),
                     "TIME-9",
                 )
-                .with_note(if self.hook.is_some() {
+                .with_note(if self.modes.hook.is_some() {
                     "a state, a `const` parameter and an expression have no endpoint"
                 } else {
                     "an endpoint is given in a node's hook: a graph and a value function have \
@@ -737,7 +747,7 @@ impl<'a> Typer<'a> {
         };
         Expr {
             kind: ExprKind::EndpointOf(local),
-            ty: Type::Endpoint(Box::new(self.locals[local].ty.clone())),
+            ty: Type::Endpoint(Box::new(self.flow.locals[local].ty.clone())),
             at,
             category: ValueCategory::Unsettled,
         }
@@ -755,7 +765,7 @@ impl<'a> Typer<'a> {
                 category: ValueCategory::Unsettled,
             };
         }
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Phase,
             codes::ENDPOINT_ARGUMENT,
             at,
@@ -793,15 +803,15 @@ impl<'a> Typer<'a> {
         match local {
             Some(local)
                 if if output_only {
-                    Some(local) == self.out
+                    Some(local) == self.flow.out
                 } else {
-                    self.is_temporal_input(local) || (!input_only && Some(local) == self.out)
+                    self.is_temporal_input(local) || (!input_only && Some(local) == self.flow.out)
                 } =>
             {
                 Some(local)
             }
             _ => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::ENDPOINT_ARGUMENT,
                     self.at(node),
@@ -811,7 +821,7 @@ impl<'a> Typer<'a> {
                         format!(
                             "`{}` takes a temporal input of `{}` by its name{}",
                             operation.name(),
-                            self.declaration.name,
+                            self.env.declaration.name,
                             if input_only { "" } else { ", or `out`" }
                         )
                     },
@@ -825,13 +835,16 @@ impl<'a> Typer<'a> {
                 // Read for what it reports itself. The argument is
                 // rejected already, so what it reads of an input is not
                 // judged as well (ERR-9).
-                let frame = self.present.len();
+                let frame = self.flow.present.len();
                 let inputs = self.temporal_inputs();
-                self.present.extend(inputs.iter().copied().map(Fact::Valid));
-                self.present
+                self.flow
+                    .present
+                    .extend(inputs.iter().copied().map(Fact::Valid));
+                self.flow
+                    .present
                     .extend(inputs.into_iter().map(children::all_valid_fact));
                 self.expression(node, Some(&Type::Unknown));
-                self.present.truncate(frame);
+                self.flow.present.truncate(frame);
                 None
             }
         }
@@ -856,7 +869,7 @@ impl Typer<'_> {
                 "TYPE-11",
             )
         };
-        let program = self.program;
+        let program = self.env.program;
         walk_statement_nodes(statements, &mut |node| {
             let Node::Expression(value) = node else {
                 return;
@@ -872,7 +885,7 @@ impl Typer<'_> {
                 ExprKind::Endpoint {
                     inputs: Some(inputs),
                     ..
-                } => inputs.first().map(|&input| &self.locals[input].ty),
+                } => inputs.first().map(|&input| &self.flow.locals[input].ty),
                 ExprKind::ChildEndpoint { child, .. } => Some(&child.ty),
                 // `removed_value`, of any window.
                 _ => {
@@ -904,7 +917,7 @@ impl Typer<'_> {
             }
         });
         for report in reports {
-            self.diagnostics.emit(report);
+            self.results.diagnostics.emit(report);
         }
     }
 }

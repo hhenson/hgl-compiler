@@ -621,9 +621,9 @@ impl Emitter<'_> {
              struct {name}\n{{\n\
              {INDENT}static constexpr auto name = {};\n\
              {INDENT}static void start(::hgraph::State<::hgraph::Int> {STATE}) {{ {STATE}.set(::hgraph::Int{{0}}); }}\n\
-             {INDENT}static void eval(::hgraph::In<\"dictionary\", {dictionary}, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary, ::hgraph::In<\"key\", {keyed}> key, ::hgraph::State<::hgraph::Int> {STATE}, ::hgraph::Out<::hgraph::REF<{entry}>> {OUT})\n\
+             {INDENT}static void eval(::hgraph::In<\"dictionary\", {dictionary}, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_, ::hgraph::In<\"key\", {keyed}> key_, ::hgraph::State<::hgraph::Int> {STATE}, ::hgraph::Out<::hgraph::REF<{entry}>> {OUT})\n\
              {INDENT}{{\n\
-             {INDENT}{INDENT}::{namespace}::select_entry(dictionary, key, {STATE}.modify(), {OUT});\n\
+             {INDENT}{INDENT}::{namespace}::select_entry(dictionary_, key_, {STATE}.modify(), {OUT});\n\
              {INDENT}}}\n}};\n",
             names::string(&format!("{graph}:entry"))
         );

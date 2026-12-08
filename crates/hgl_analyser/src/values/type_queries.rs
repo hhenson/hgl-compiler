@@ -167,23 +167,22 @@ fn query_type_with_bindings_inner(
     let mut discard = Diagnostics::new();
     let diagnostics = sink.unwrap_or(&mut discard);
     let before = diagnostics.len();
-    // Use `Typer::bare` (skipping `bindings()` and `applications()`) so a
-    // `type(...)` query inside a `requires` clause or declaration header cannot
-    // recurse back into `query_type_into`.
-    let mut typer = Typer::bare(
-        program,
-        module,
-        declaration,
-        signature,
-        Tables {
-            bindings: &bindings,
-            written: &written,
-            calls: &calls,
-            selecting: &selecting,
+    // Skip lexical prechecks so a TYPE-18 query in a requirement or
+    // declaration header cannot recurse back into query_type_into.
+    let found = Tables {
+        bindings: &bindings,
+        written: &written,
+        calls: &calls,
+        selecting: &selecting,
+    };
+    let env = super::Env {
+        inputs: super::InstanceInputs {
+            arguments: Some(instance.iter().cloned().collect()),
+            ..Default::default()
         },
-        diagnostics,
-    );
-    typer.instance = instance.to_vec();
+        ..super::Env::new(program, module, declaration, signature, found)
+    };
+    let mut typer = Typer::from_env(env, found.selecting, diagnostics);
     for parameter in &signature.parameters {
         let ty = match parameter.pack {
             Some(_) => Type::Unknown,
@@ -196,18 +195,17 @@ fn query_type_with_bindings_inner(
         };
         typer.declare(&parameter.name, parameter.at, kind, ty, true);
     }
-    typer.type_query = true;
     let Some(operand) = query.children().next() else {
         return QueryType::Unresolved;
     };
-    let mut ty = typer.expression(&operand, None).ty;
+    let mut ty = typer.in_type_query(|typer| typer.expression(&operand, None).ty);
     if !map.is_empty() {
         // A nested constructor can keep ordinary value expressions such as
         // N*2+1 in its nominal arguments. The enclosing Type describes the
         // concrete application after those arguments have also been placed.
         ty = program.specialize_type(&ty, &map);
     }
-    let new_errors = typer.diagnostics.as_slice()[before..]
+    let new_errors = typer.results.diagnostics.as_slice()[before..]
         .iter()
         .any(|report| report.severity == Severity::Error);
     let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
@@ -218,7 +216,7 @@ fn query_type_with_bindings_inner(
     } else if declaration_pass
         && !signature.generics.is_empty()
         && !type_has_deferred_query(&ty)
-        && (!selecting.borrow().is_empty() || typer.nested_query_selects)
+        && (!selecting.borrow().is_empty() || typer.results.nested_query_selects)
     {
         // Capture only parameters used by the operand. The argument taking
         // this default is not an input unless the default actually names it.

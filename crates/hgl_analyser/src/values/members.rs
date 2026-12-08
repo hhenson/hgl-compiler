@@ -301,7 +301,7 @@ impl<'a> Typer<'a> {
         let (Some(base), Some(name)) = (node.children().next(), tokens(node).last()) else {
             return (ExprKind::Unread, Type::Unknown);
         };
-        let program = self.program;
+        let program = self.env.program;
         // `Side.buy`: the base names an enum.
         if base.kind() == SyntaxKind::NameExpr
             && let Some(enum_name) = name_token(&base)
@@ -316,7 +316,7 @@ impl<'a> Typer<'a> {
         // ERR-7: a capture is "read through two connections".
         let captured = match &base.kind {
             ExprKind::Local(local) | ExprKind::DeferredPresent(local) => {
-                self.captures.get(local).cloned()
+                self.flow.captures.get(local).cloned()
             }
             ExprKind::Capture(call) => Some(captured_output(program, call)),
             _ => None,
@@ -324,9 +324,9 @@ impl<'a> Typer<'a> {
         if let Some(output) = captured {
             return self.captured(base, &name, output);
         }
-        let at = Location::new(self.file, name.span());
+        let at = Location::new(self.env.file, name.span());
         let variant_proven = self.payload_proven(&base, name.text());
-        let deferred_graph = self.graph
+        let deferred_graph = self.modes.graph
             && !matches!(base.kind, ExprKind::Unread)
             && not_null(Some(&base.ty)).is_some_and(|ty| match ty {
                 Type::Unknown => true,
@@ -343,8 +343,8 @@ impl<'a> Typer<'a> {
                 Type::Named {
                     kind: NamedKind::Struct,
                     ..
-                } if !self.testing
-                    && self.hook.is_none()
+                } if !self.env.testing()
+                    && self.modes.hook.is_none()
                     && self.category(&base) == ValueCategory::Unsettled =>
                 {
                     self.struct_field_is_atomic(ty, name.text())
@@ -384,9 +384,9 @@ impl<'a> Typer<'a> {
                 ValueCategory::Value => {}
             }
         }
-        if self.graph
-            && !self.testing
-            && self.hook.is_none()
+        if self.modes.graph
+            && !self.env.testing()
+            && self.modes.hook.is_none()
             && self.category(base) == ValueCategory::Unsettled
             && not_null(Some(&base.ty)).is_some_and(|ty| self.struct_field_is_atomic(ty, name))
         {
@@ -403,7 +403,7 @@ impl<'a> Typer<'a> {
         at: Location,
         variant_proven: bool,
     ) -> (ExprKind, Type) {
-        let program = self.program;
+        let program = self.env.program;
         // What the member is read from, in the form that place takes it:
         // each form taken is read again for its member.
         loop {
@@ -474,7 +474,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .position(|property| property.name == name)
             else {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::MEMBER_UNKNOWN,
                     at,
@@ -494,7 +494,7 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         };
         let Some(member) = read.members.iter().position(|member| member.name == name) else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Name,
                 codes::MEMBER_UNKNOWN,
                 at,
@@ -507,7 +507,10 @@ impl<'a> Typer<'a> {
         // place. Where a pack's place is not filled in, it is not
         // known.
         let map: Vec<(Location, &Argument)> = fixed(&read.generics).zip(arguments).collect();
-        let ty = self.program.specialize_type(&read.members[member].ty, &map);
+        let ty = self
+            .env
+            .program
+            .specialize_type(&read.members[member].ty, &map);
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let ty = placed(ty, &own);
         let ty = if atomic {
@@ -537,9 +540,9 @@ impl<'a> Typer<'a> {
     /// True when reading a field of `base` reads an ordinary struct value
     /// rather than a temporal connection or a hook's input/`out` endpoint.
     fn ordinary_field_read(&self, base: &Expr) -> bool {
-        if self.hook.is_some() {
+        if self.modes.hook.is_some() {
             self.steps_of(base).is_none() && !self.rooted_at_out(base)
-        } else if !self.graph || self.testing {
+        } else if !self.modes.graph || self.env.testing() {
             true
         } else {
             self.category(base) == ValueCategory::Value
@@ -559,7 +562,8 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
-        let Some(Detail::Struct(read)) = self.program.modules[*module].details.get(*declaration)
+        let Some(Detail::Struct(read)) =
+            self.env.program.modules[*module].details.get(*declaration)
         else {
             return false;
         };
@@ -567,7 +571,7 @@ impl<'a> Typer<'a> {
             return false;
         };
         let map: Vec<(Location, &Argument)> = fixed(&read.generics).zip(arguments).collect();
-        let specialized = self.program.specialize_type(&member.ty, &map);
+        let specialized = self.env.program.specialize_type(&member.ty, &map);
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let placed_ty = placed(specialized, &own);
         is_atomic_field(&placed_ty) || placed_ty == Type::Unknown
@@ -580,7 +584,7 @@ impl<'a> Typer<'a> {
         module: usize,
         declaration: usize,
     ) -> (ExprKind, Type) {
-        let program = self.program;
+        let program = self.env.program;
         let declared = &program.modules[module].declarations[declaration];
         let ty = Type::Named {
             name: declared.name.clone(),
@@ -606,11 +610,11 @@ impl<'a> Typer<'a> {
                 (kind, ty)
             }
             None => {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Name,
                         codes::MEMBER_UNKNOWN,
-                        Location::new(self.file, name.span()),
+                        Location::new(self.env.file, name.span()),
                         format!("`{}` has no member `{}`", declared.name, name.text()),
                         "TYPE-7",
                     )
@@ -637,7 +641,7 @@ impl<'a> Typer<'a> {
                 module,
                 declaration,
                 ..
-            }) if self.program.modules[*module].declarations[*declaration].kind
+            }) if self.env.program.modules[*module].declarations[*declaration].kind
                 == DeclarationKind::Enum =>
             {
                 self.enum_member(&name, *module, *declaration)
@@ -649,7 +653,7 @@ impl<'a> Typer<'a> {
                     Some(expected) => format!("a `{expected}` is expected here"),
                     None => "nothing here says which".to_string(),
                 };
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::ENUM_CONTEXT,
                     self.at(node),
@@ -676,7 +680,7 @@ impl<'a> Typer<'a> {
         let root = ungrouped(base.clone());
         if let Some(named) = self.local_of(&root).filter(|&local| self.names_pack(local)) {
             let pack = self.pack_origin(named);
-            if self.bound_packs.contains_key(&pack) {
+            if self.flow.bound_packs.contains_key(&pack) {
                 return self.bound_pack_entry(pack, named, node, &index);
             }
             let (kind, ty) = self.pack_entry(pack, named, &index);
@@ -686,7 +690,7 @@ impl<'a> Typer<'a> {
             if !matches!(kind, ExprKind::Unread)
                 && input
                 && !child
-                && self.naming != Some(self.at(&root))
+                && self.modes.naming != Some(self.at(&root))
             {
                 // FN-19 selects one input. In a hook its payload has
                 // the same admission and lifecycle requirements (TIME-1,
@@ -700,17 +704,17 @@ impl<'a> Typer<'a> {
                 // admission to the instance, which can see the actual child.
                 let guarded_projection = matches!(kind, ExprKind::DeferredPackRead)
                     && ty == Type::Unknown
-                    && self.pack_inputs.is_none()
+                    && self.env.inputs.pack_inputs.is_none()
                     && self.reads_children()
                     && super::children::following_projection(node).is_some()
-                    && self.present.iter().any(|fact| {
+                    && self.flow.present.iter().any(|fact| {
                         matches!(fact, Fact::DeferredChildGuard { pack: guarded, key: entry }
                             if *guarded == pack && key.as_ref() == Some(entry))
                     });
                 // An unresolved key or shape can affect what admits the
                 // read. Its instance decides it where both are known.
                 if !guarded_projection
-                    && (key.is_some() || !matches!(self.hook, Some(Hook::When | Hook::Stop)))
+                    && (key.is_some() || !matches!(self.modes.hook, Some(Hook::When | Hook::Stop)))
                 {
                     self.pack_input_read(
                         pack,
@@ -721,7 +725,7 @@ impl<'a> Typer<'a> {
                 }
                 self.signal_read(pack, at, Some((&ty, node)));
             }
-            let ty = if input && self.hook.is_some() {
+            let ty = if input && self.modes.hook.is_some() {
                 hook_payload_type(&ty)
             } else {
                 ty
@@ -767,7 +771,7 @@ impl<'a> Typer<'a> {
             PackEntryKey::Rejected => return (ExprKind::Unread, Type::Unknown),
         };
         let unread = (ExprKind::Unread, Type::Unknown);
-        let Some(inputs) = &self.pack_inputs else {
+        let Some(inputs) = &self.env.inputs.pack_inputs else {
             return self.deferred_pack_entry(pack);
         };
         let entry = wanted.as_ref().and_then(|key| {
@@ -780,7 +784,7 @@ impl<'a> Typer<'a> {
             self.pack_member_fault(
                 self.at(index),
                 &MemberFault::Missing {
-                    pack: self.locals[named].name.clone(),
+                    pack: self.flow.locals[named].name.clone(),
                     key,
                 },
             );
@@ -808,7 +812,7 @@ impl<'a> Typer<'a> {
             PackEntryKey::Deferred => return (ExprKind::DeferredPackRead, Type::Unknown),
             PackEntryKey::Rejected => return (ExprKind::Unread, Type::Unknown),
         };
-        let Some(BoundPack::Entries(entries)) = self.bound_packs.get(&pack) else {
+        let Some(BoundPack::Entries(entries)) = self.flow.bound_packs.get(&pack) else {
             return (ExprKind::DeferredPackRead, Type::Unknown);
         };
         let local = wanted.and_then(|key| {
@@ -823,7 +827,7 @@ impl<'a> Typer<'a> {
             self.pack_member_fault(
                 self.at(index),
                 &MemberFault::Missing {
-                    pack: self.locals[named].name.clone(),
+                    pack: self.flow.locals[named].name.clone(),
                     key,
                 },
             );
@@ -834,7 +838,7 @@ impl<'a> Typer<'a> {
     fn pack_entry_key(&mut self, index: &SyntaxNode) -> PackEntryKey {
         let at = self.at(index);
         let text = constant_text(index);
-        let source = match self.typed_in(self.file, index, None) {
+        let source = match self.typed_in(self.env.file, index, None) {
             Ok(read)
                 if read.ty().is_none_or(|ty| {
                     !whole(ty) || matches!(ty, Type::Scalar(Scalar::Str | Scalar::I64))
@@ -858,9 +862,10 @@ impl<'a> Typer<'a> {
             }
         };
         let value = source.substituted(&|at| {
-            self.instance
+            self.env
+                .instance()
                 .iter()
-                .chain(&self.bound)
+                .chain(&self.flow.bound)
                 .find_map(|(declared, given)| match given {
                     Argument::Constant(given) if *declared == at => Some(given.value.clone()),
                     _ => None,
@@ -881,8 +886,9 @@ impl<'a> Typer<'a> {
             // constant reader holds that value by its declaration even
             // when it cannot work it out for this lookup.
             _ if named_key(&value) => return PackEntryKey::Deferred,
-            _ if self.pack_inputs.is_none()
+            _ if self.env.inputs.pack_inputs.is_none()
                 && self
+                    .env
                     .signature
                     .generics
                     .iter()
@@ -910,19 +916,19 @@ impl<'a> Typer<'a> {
             part.kind() == SyntaxKind::NameExpr
                 && self
                     .local_of(&part)
-                    .is_some_and(|local| self.unrolled_range_bindings.contains(&local))
+                    .is_some_and(|local| self.flow.unrolled_range_bindings.contains(&local))
         }) {
             return false;
         }
         let value = self.expression(index, None);
         matches!(value.ty, Type::Scalar(Scalar::Str | Scalar::I64))
-            && self.is_fixed(&value, &self.unrolled_range_bindings)
+            && self.is_fixed(&value, &self.flow.unrolled_range_bindings)
     }
 
     /// The entry awaits either its concrete pack or its constant key.
     fn deferred_pack_entry(&self, pack: usize) -> (ExprKind, Type) {
-        let parameter = &self.signature.parameters[pack];
-        let ty = if type_pack(parameter, &self.signature.generics).is_some() {
+        let parameter = &self.env.signature.parameters[pack];
+        let ty = if type_pack(parameter, &self.env.signature.generics).is_some() {
             Type::Unknown
         } else {
             parameter.ty.clone()
@@ -948,7 +954,7 @@ impl<'a> Typer<'a> {
         } else {
             format!("this is `{shape}`. Brackets read a list, a tuple, or a dictionary")
         };
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             at,
@@ -987,7 +993,7 @@ impl<'a> Typer<'a> {
         };
         match found {
             Ok(ConstantValue::Int(position)) => {
-                if let Some(ty) = tuple_element(self.program, elements, position) {
+                if let Some(ty) = tuple_element(self.env.program, elements, position) {
                     index.kind = ExprKind::Literal(Value::Int(position));
                     index.ty = integer.clone();
                     return ty;
@@ -999,12 +1005,12 @@ impl<'a> Typer<'a> {
             _ => return Type::Unknown,
         }
         if report {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TUPLE_INDEX,
                 index.at,
                 if elements.iter().any(|ty| matches!(ty, Type::Parameter { at, .. }
-                    if super::requirements::type_pack_bounds(self.program, *at).is_some())) {
+                    if super::requirements::type_pack_bounds(self.env.program, *at).is_some())) {
                     "the index must select an element for every admitted tuple-pack length; its element is not determined here".to_string()
                 } else if elements.is_empty() {
                     // EXPR-8: no index selects an element of the empty

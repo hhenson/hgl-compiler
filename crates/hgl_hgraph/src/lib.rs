@@ -32,7 +32,7 @@
 //! | `assert condition`, `assert raises("code") { ... }` | `::hglrt::testing::check(condition)`, `::hglrt::testing::raises("code", ...)`, after `::hglrt::testing::statement()` |
 //!
 //! Every other form is reported as not written yet: anything temporal
-//! among them. `docs/architecture.md`
+//! among them. `docs/architecture/hgraph.md`
 //! says what is covered and how the target's progress is counted.
 
 mod assemble;

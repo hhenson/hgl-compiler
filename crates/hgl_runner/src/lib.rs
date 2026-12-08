@@ -40,6 +40,7 @@ mod annotation;
 mod owner;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
@@ -394,13 +395,25 @@ fn prepare_cases(
     }
 
     // 3. The surviving source: every owner left out (TST-13).
+    // Attach each file's `hgl_source::SourceFile` once via `Arc` so every
+    // rejection-case analysis shares the line table and text without copying.
+    let shared_sources: Vec<Arc<hgl_source::SourceFile>> = files
+        .iter()
+        .map(|parsed| {
+            parsed
+                .source
+                .clone()
+                .unwrap_or_else(|| Arc::new(sources.file(parsed.file).clone()))
+        })
+        .collect();
     let without = |kept: Option<usize>| -> Vec<ParsedFile> {
         files
             .iter()
-            .map(|parsed| {
+            .zip(&shared_sources)
+            .map(|(parsed, source)| {
                 // Retain source scope (TST-14) and documentation
                 // examples of surviving declarations (SDOC-9).
-                let mut file = parsed.clone();
+                let mut file = parsed.clone().with_shared_source(Arc::clone(source));
                 file.omit.extend(
                     owning
                         .iter()

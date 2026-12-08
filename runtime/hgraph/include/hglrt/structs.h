@@ -420,15 +420,41 @@ namespace detail {
 template <class T>
 concept native_struct = requires { hgraph::native_bundle<T>::members; };
 
-/// A field of a nullable struct, a scalar's or an enum's, whose delta's
-/// property holds the field's own type (`delta<F>?`, TYPE-16).
+template <class T>
+void apply_struct_delta(T& value, const delta_t<T>& delta);
+
+/// Applies `property` (a field's `delta<F>`, TYPE-16) to `field` of a
+/// nullable struct: scalars, enums and atomics assign directly; optionals
+/// reset on null or apply to their payload; nested structs apply recursively.
 template <class F, class P>
 void apply_part(F& field, const P& property) {
-    static_assert(std::is_same_v<F, P>, "hglrt: a field of a nullable struct is a scalar or an enum");
-    field = property;
+    if constexpr (std::is_same_v<F, P>) {
+        field = property;
+    } else if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
+        using Payload = typename F::value_type;
+        using Delta = typename P::delta_type;
+        static_assert(std::is_same_v<Payload, typename P::payload_type>,
+                      "hglrt: nullable field delta payload must match the field's payload type");
+        if (!property.value.has_value()) {
+            field.reset();
+        } else if constexpr (std::is_same_v<Payload, Delta>) {
+            field = *property.value;
+        } else {
+            if (!field.has_value()) {
+                field.emplace();
+            }
+            apply_part(*field, *property.value);
+        }
+    } else if constexpr (native_struct<F> && std::is_same_v<P, delta_t<F>>) {
+        apply_struct_delta(field, property);
+    } else {
+        static_assert(
+            std::is_same_v<F, P>,
+            "hglrt: a field of a nullable struct must be a scalar, enum, optional, nested struct or atomic");
+    }
 }
 
-/// `delta` applied to `value`: each field it holds replaces the field.
+/// `delta` applied to `value`: each field it holds updates the field.
 template <class T>
 void apply_struct_delta(T& value, const delta_t<T>& delta) {
     constexpr auto count = std::tuple_size_v<std::remove_cvref_t<decltype(members_of<T>)>>;
@@ -475,7 +501,10 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
     template <class O>
     static void whole(const O& out, const std::optional<T>& value, std::source_location) {
         if (value.has_value()) {
-            out.set(*value);
+            // Box the aggregate through `hgraph::Value` so nested bundles and
+            // `std::optional` members use hgraph's nominal bundle layout rather
+            // than the raw C++ struct bytes (`static_node_core.h`).
+            out.set(hgraph::Value{*value}.view());
         } else {
             out.set(hgraph::Null);
         }

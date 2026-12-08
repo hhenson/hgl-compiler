@@ -12,9 +12,9 @@ use std::fs;
 use std::path::Path;
 
 use common::checked::{
-    Checked, Document, checked_document, checked_documents, commands, example_directories,
-    example_sections, examples_index, index, links, run_commands, shown_code, sources_accepted,
-    unregistered,
+    Checked, Document, architecture_stage_links, checked_document, checked_documents, commands,
+    documentation_files, documentation_links, example_directories, example_sections,
+    examples_index, index, links, run_commands, shown_code, sources_accepted, unregistered,
 };
 use common::{scratch, workspace, write};
 
@@ -68,6 +68,20 @@ fn every_example_has_its_sections() {
 #[test]
 fn the_index_links_every_example_once() {
     assert_none(index(&examples_index(), &example_directories()));
+}
+
+#[test]
+fn documentation_links_and_headings_resolve() {
+    assert_none(documentation_links(&documentation_files()));
+}
+
+#[test]
+fn architecture_index_links_every_stage_document() {
+    let docs = workspace().join("docs");
+    assert_none(architecture_stage_links(
+        &docs.join("architecture.md"),
+        &docs.join("architecture"),
+    ));
 }
 
 #[test]
@@ -350,5 +364,31 @@ fn an_unlisted_directory_fails() {
     assert_one(
         index(&index_path, &[one]),
         "is not under a feature area's heading",
+    );
+}
+
+#[test]
+fn a_broken_documentation_link_or_heading_fails() {
+    let root = scratch("doc-links");
+    let index_path = Path::new(&write(
+        &root,
+        "architecture.md",
+        "# Architecture\n\nSee [Lexer](architecture/lexer.md#missing).\n",
+    ))
+    .to_path_buf();
+    let stage_path = Path::new(&write(
+        &root,
+        "architecture/lexer.md",
+        "# Lexer\n\n## Encoding\n",
+    ))
+    .to_path_buf();
+    let other_path = Path::new(&write(&root, "architecture/parser.md", "# Parser\n")).to_path_buf();
+    assert_one(
+        documentation_links(&[index_path.clone(), stage_path, other_path]),
+        "names no heading `#missing`",
+    );
+    assert_one(
+        architecture_stage_links(&index_path, &root.join("architecture")),
+        "is not linked from",
     );
 }

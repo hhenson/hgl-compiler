@@ -71,10 +71,10 @@ pub(super) fn result_is_live(
     calls: &[(Location, Rc<ImmediateCall>)],
 ) -> bool {
     let mut range_aliases = HashMap::new();
-    remember_range_aliases(body, &typer.locals, &mut range_aliases);
+    remember_range_aliases(body, &typer.flow.locals, &mut range_aliases);
     let mut flow = Flow {
         typer,
-        locals: &typer.locals,
+        locals: &typer.flow.locals,
         calls,
         call_categories: HashMap::new(),
         replaying: false,
@@ -118,9 +118,13 @@ fn remember_range_aliases(
 
 impl Flow<'_, '_> {
     fn known(&self) -> ImmediateValues<'_> {
-        ImmediateValues::new(self.typer.program, &self.typer.instance, &self.bindings)
-            .with_ranges(&self.ranges, &self.range_aliases)
-            .with_call_categories(&self.call_categories)
+        ImmediateValues::new(
+            self.typer.env.program,
+            self.typer.env.instance(),
+            &self.bindings,
+        )
+        .with_ranges(&self.ranges, &self.range_aliases)
+        .with_call_categories(&self.call_categories)
     }
 
     fn category(&self, value: &Expr) -> ValueCategory {

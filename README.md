@@ -114,7 +114,7 @@ this `hgl` writes for and stop if it is missing or differs; set
 `HGL_HGRAPH_ALLOW_TAG_MISMATCH=1` to continue with a warning. The target
 builds with GCC 15 or later on Linux or Apple clang 21 or later on macOS,
 and uses CMake and Ninja. See
-[docs/architecture.md](docs/architecture.md#hgraph).
+[docs/architecture/hgraph.md](docs/architecture/hgraph.md).
 `--target` takes no other value. `--target unknown` is refused
 before anything is read, with `error: invalid value 'unknown' for
 '--target <TARGET>'` and the values it takes, and status 2.

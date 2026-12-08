@@ -3,16 +3,10 @@
 
 #include <hglrt/hglrt.h>
 
-// Names this file writes, which no macro of a header above takes.
-#undef apps
-#undef backtest
-#undef demo
-#undef limit
-
-namespace hgl::demo::apps::backtest::m_
+namespace hgl::demo_hgl::apps_hgl::backtest_hgl::m_
 {
 
 // const limit: i64 (UNIT-13), module demo.apps.backtest, line 5
-const ::hgraph::Int& limit();
+const ::hgraph::Int& limit_hgl();
 
-}  // namespace hgl::demo::apps::backtest::m_
+}  // namespace hgl::demo_hgl::apps_hgl::backtest_hgl::m_

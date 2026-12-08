@@ -134,12 +134,12 @@ impl<'a> Typer<'a> {
         at: Location,
         of: &Type,
     ) -> (ExprKind, Type) {
-        let Some(properties) = self.program.delta_properties(of) else {
+        let Some(properties) = self.env.program.delta_properties(of) else {
             return (ExprKind::Unread, Type::Unknown);
         };
         let member = properties.iter().position(|(property, _)| property == name);
         let Some(member) = member else {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Name,
                     codes::MEMBER_UNKNOWN,
@@ -182,7 +182,7 @@ impl<'a> Typer<'a> {
         // The delta is recorded where the constructor starts.
         let written = self.written_type_at(node.span().start);
         let properties = match written.as_deref() {
-            Some(Type::Delta(of)) => self.program.delta_properties(of),
+            Some(Type::Delta(of)) => self.env.program.delta_properties(of),
             _ => None,
         };
         if let Some(ty) = written.as_deref()
@@ -202,7 +202,7 @@ impl<'a> Typer<'a> {
         // cannot be used, so no argument is fitted against them: a type
         // mismatch there would cascade from that rejection (ERR-9).
         let forbidden = matches!(&ty, Type::Delta(of)
-            if self.program.holds_type_value(of) == Ok(true));
+            if self.env.program.holds_type_value(of) == Ok(true));
         let mut given = vec![false; properties.len()];
         let mut arguments = Vec::new();
         // Each property given, with its value as written and its type,
@@ -218,11 +218,11 @@ impl<'a> Typer<'a> {
                 // A name that is no property of the delta. An argument
                 // with no name has none to report.
                 if let Some(name) = &name {
-                    self.diagnostics.emit(
+                    self.results.diagnostics.emit(
                         error(
                             Category::Name,
                             codes::DELTA_ARGUMENT_NAME,
-                            Location::new(self.file, name.span()),
+                            Location::new(self.env.file, name.span()),
                             format!("`{ty}` has no property `{}`", name.text()),
                             "TYPE-16",
                         )
@@ -239,10 +239,10 @@ impl<'a> Typer<'a> {
             if std::mem::replace(&mut given[position], true)
                 && let Some(name) = &name
             {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::DELTA_DUPLICATE_ARGUMENT,
-                    Location::new(self.file, name.span()),
+                    Location::new(self.env.file, name.span()),
                     format!("`{}` is given twice", name.text()),
                     "TYPE-16",
                 ));
@@ -250,12 +250,12 @@ impl<'a> Typer<'a> {
             let (property, expected) = &properties[position];
             let read = self.expression(&value, Some(expected));
             let place = format!("the property `{property}`");
-            let before = self.diagnostics.len();
+            let before = self.results.diagnostics.len();
             let fitted = self.fit(read, expected, &place);
             if forbidden {
                 // The operand is already rejected; what the property's
                 // type reports of the argument is not kept.
-                self.diagnostics.truncate(before);
+                self.results.diagnostics.truncate(before);
             }
             arguments.push(hir::Argument {
                 parameter: Some(position),
@@ -280,13 +280,13 @@ impl<'a> Typer<'a> {
             .filter_map(|(name, _)| name)
             .collect();
         let places = if names.is_empty() {
-            vec![(Location::new(self.file, node.span()), None)]
+            vec![(Location::new(self.env.file, node.span()), None)]
         } else {
             names
                 .iter()
                 .map(|name| {
                     (
-                        Location::new(self.file, name.span()),
+                        Location::new(self.env.file, name.span()),
                         Some(name.text().to_string()),
                     )
                 })
@@ -303,7 +303,7 @@ impl<'a> Typer<'a> {
                      constructor"
                 ),
             };
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Name,
                     codes::DELTA_ARGUMENT_NAME,
@@ -388,7 +388,7 @@ impl<'a> Typer<'a> {
                 Some(size) => format!("its positions are 0 to {}", size - 1),
                 None => "a position is 0 or more".to_string(),
             };
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::DELTA_INDEX_BOUNDS,
                 at,
@@ -430,7 +430,7 @@ impl<'a> Typer<'a> {
                 } else {
                     changed
                 };
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Type,
                         codes::DELTA_OVERLAP,

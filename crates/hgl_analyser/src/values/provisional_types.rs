@@ -14,9 +14,9 @@ impl Typer<'_> {
     /// Replace provisional call results with unknowns. None means the
     /// declaration already knows the result type of this expression.
     pub(super) fn provisional_type(&self, value: &Expr, since: usize) -> Option<Type> {
-        let calls = self.selecting.borrow();
+        let calls = self.results.selections();
         let calls = &calls[since..];
-        if self.provisional_locals.is_empty() && calls.is_empty() {
+        if self.flow.provisional_locals.is_empty() && calls.is_empty() {
             return None;
         }
         let positions = calls.iter().map(|call| (call.at, call)).collect();
@@ -29,7 +29,7 @@ impl Typer<'_> {
             // result left open by the operator signature and its inputs.
             let operator = call.operator;
             let Detail::Callable(public) =
-                &self.program.modules[operator.module].details[operator.declaration]
+                &self.env.program.modules[operator.module].details[operator.declaration]
             else {
                 return Some(Type::Unknown);
             };
@@ -38,7 +38,7 @@ impl Typer<'_> {
                 return (result != &value.ty).then(|| result.clone());
             }
             let mut found = vec![None; public.generics.len()];
-            if let Some(written) = self.calls.get(&(value.at.file, value.at.span.start)) {
+            if let Some(written) = self.env.calls.get(&(value.at.file, value.at.span.start)) {
                 for (slot, (_, arg)) in found.iter_mut().zip(&written.arguments) {
                     *slot = Some(arg.clone());
                 }
@@ -70,7 +70,7 @@ impl Typer<'_> {
                 .map(|g| g.at)
                 .zip(&bindings)
                 .collect();
-            let projected = self.program.specialize_type(result, &map);
+            let projected = self.env.program.specialize_type(result, &map);
             return (projected != value.ty || projected == Type::Unknown).then_some(projected);
         }
         let project = |part: &Expr| self.project_result(part, calls);
@@ -79,7 +79,7 @@ impl Typer<'_> {
         }
         let partial = match &value.kind {
             ExprKind::Local(id) | ExprKind::DeferredPresent(id) => {
-                self.provisional_locals.get(id)?.clone()
+                self.flow.provisional_locals.get(id)?.clone()
             }
             ExprKind::Tuple(entries) => {
                 let mut types = Vec::with_capacity(entries.len());
@@ -141,11 +141,11 @@ impl Typer<'_> {
                     ..
                 } = &base
                     && let Detail::Struct(read) =
-                        &self.program.modules[*module].details[*declaration]
+                        &self.env.program.modules[*module].details[*declaration]
                     && let Some(field) = read.members.get(*member)
                 {
                     let map: Vec<_> = read.generics.iter().map(|g| g.at).zip(arguments).collect();
-                    self.program.specialize_type(&field.ty, &map)
+                    self.env.program.specialize_type(&field.ty, &map)
                 } else {
                     Type::Unknown
                 }
@@ -154,7 +154,7 @@ impl Typer<'_> {
                 callee, arguments, ..
             } if callee.declaration().is_some() => {
                 let (module, declaration) = callee.declaration()?;
-                let Detail::Callable(sig) = &self.program.modules[module].details[declaration]
+                let Detail::Callable(sig) = &self.env.program.modules[module].details[declaration]
                 else {
                     return None;
                 };
@@ -171,7 +171,7 @@ impl Typer<'_> {
                 )?;
                 // Explicit function type arguments take precedence over inference.
                 if matches!(callee, hir::Callee::Function { .. })
-                    && let Some(written) = self.calls.get(&(value.at.file, value.at.span.start))
+                    && let Some(written) = self.env.calls.get(&(value.at.file, value.at.span.start))
                 {
                     for (slot, binding) in projected
                         .iter_mut()
@@ -182,7 +182,7 @@ impl Typer<'_> {
                     }
                 }
                 let map: Vec<_> = sig.generics.iter().map(|g| g.at).zip(&projected).collect();
-                self.program.specialize_type(result, &map)
+                self.env.program.specialize_type(result, &map)
             }
             ExprKind::Construct {
                 module,
@@ -196,7 +196,7 @@ impl Typer<'_> {
                 if !infer_types {
                     return None;
                 }
-                let Detail::Struct(read) = &self.program.modules[*module].details[*declaration]
+                let Detail::Struct(read) = &self.env.program.modules[*module].details[*declaration]
                 else {
                     return None;
                 };
@@ -220,7 +220,7 @@ impl Typer<'_> {
                 let mut found = false;
                 value.walk(&mut |part| {
                     found |= calls.contains_key(&part.at) || matches!(part.kind,
-                        ExprKind::Local(id) | ExprKind::DeferredPresent(id) if self.provisional_locals.contains_key(&id));
+                        ExprKind::Local(id) | ExprKind::DeferredPresent(id) if self.flow.provisional_locals.contains_key(&id));
                 });
                 if !found {
                     return None;

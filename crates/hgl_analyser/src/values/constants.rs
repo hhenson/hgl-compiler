@@ -34,7 +34,7 @@ impl<'a> Typer<'a> {
     /// GEN-9: the identity is read independently against every concrete
     /// domain named by its clause, allowing the usual EXPR-5 widening.
     pub(super) fn property_identities(mut self) {
-        for clause in crate::laws::clauses(&self.declaration.syntax) {
+        for clause in crate::laws::clauses(&self.env.declaration.syntax) {
             for property in clause
                 .children()
                 .filter(|part| part.kind() == SyntaxKind::OperatorProperty)
@@ -46,7 +46,8 @@ impl<'a> Typer<'a> {
                     continue;
                 };
                 for domain in crate::laws::domains(&clause) {
-                    let Some(&expected) = self.written.get(&(self.file, domain.span().start))
+                    let Some(&expected) =
+                        self.env.written.get(&(self.env.file, domain.span().start))
                     else {
                         continue;
                     };
@@ -54,10 +55,11 @@ impl<'a> Typer<'a> {
                         continue;
                     }
                     // Keep only the diagnostics from each read.
-                    let mark = self.mark();
+                    let mut mark = self.mark();
                     let value = self.expression(&identity, Some(expected));
                     self.fit(value, expected, "the identity's domain");
-                    self.restore_read(mark, false);
+                    self.results.discard_selections(&mark.results);
+                    self.restore_read(&mut mark, false);
                 }
             }
         }
@@ -69,7 +71,7 @@ impl<'a> Typer<'a> {
     /// It reads no parameter, local, temporal value, or capability."
     /// The typer is made with no parameter, so none is in scope.
     pub(super) fn constant(mut self, expected: &Type) -> Option<DefaultExpr> {
-        let syntax = self.declaration.syntax.clone();
+        let syntax = self.env.declaration.syntax.clone();
         // The expression is what follows the type: the one child that
         // is no type.
         let ty = crate::read::type_child(&syntax);
@@ -82,7 +84,7 @@ impl<'a> Typer<'a> {
             expected
         };
         let value = self.expression(&written, Some(expected));
-        let place = format!("the constant `{}`", self.declaration.name);
+        let place = format!("the constant `{}`", self.env.declaration.name);
         let value = self.fit(value, expected, &place);
         Some(self.take_default(value))
     }
@@ -95,11 +97,11 @@ impl<'a> Typer<'a> {
     /// is read apart from the body. A generic parameter's default is
     /// checked again when an omitted argument gives it a concrete type.
     pub(super) fn defaults(mut self) -> Vec<Option<DefaultExpr>> {
-        self.locals.clear();
-        self.declared.clear();
-        self.assigned.clear();
-        let signature = self.signature;
-        let syntax = self.declaration.syntax.clone();
+        self.flow.locals.clear();
+        self.flow.declared.clear();
+        self.flow.assigned.clear();
+        let signature = self.env.signature;
+        let syntax = self.env.declaration.syntax.clone();
         signature
             .parameters
             .iter()
@@ -108,18 +110,19 @@ impl<'a> Typer<'a> {
                     return None;
                 }
                 let written = default_at(&syntax, parameter)?;
-                let reported = self.diagnostics.len();
+                let reported = self.results.diagnostics.len();
                 // FN-1 has already rejected a temporal shape in a
                 // value declaration or a `const` parameter.
                 let invalid_shape = shaped(&parameter.ty)
-                    && (parameter.constant || self.declaration.kind.role() == Some(Role::Value));
+                    && (parameter.constant
+                        || self.env.declaration.kind.role() == Some(Role::Value));
                 // TYPE-12 permits a native value parameter to borrow an
                 // endpoint. UNIT-7/8 still hold its cold default to that
                 // place: keep the endpoint expectation so the existing
                 // TIME-9 reader checks the binding, even for an unknown T.
                 let borrowed_endpoint = matches!(parameter.ty, Type::Endpoint(_))
                     && matches!(
-                        self.declaration.kind,
+                        self.env.declaration.kind,
                         DeclarationKind::NativeFunction(Role::Value)
                             | DeclarationKind::NativeImplementation(Role::Value)
                             | DeclarationKind::NativeCandidate(Role::Value, _)
@@ -143,7 +146,7 @@ impl<'a> Typer<'a> {
                 // `null`": it has no payload a constant could supply.
                 let signal = matches!(parameter.ty.omission_removed(), Type::Signal);
                 if signal && !matches!(value.kind, ExprKind::Literal(Value::Null)) {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
                         value.at,
@@ -157,9 +160,9 @@ impl<'a> Typer<'a> {
                 // Calls the constant reader cannot evaluate are still
                 // checked by the ordinary expression reader.
                 if !invalid_shape
-                    && self.diagnostics.len() == reported
+                    && self.results.diagnostics.len() == reported
                     && self
-                        .typed_in(self.file, &written, Some(expected))
+                        .typed_in(self.env.file, &written, Some(expected))
                         .is_ok_and(|constant| constant.evaluation_failed())
                 {
                     self.report_failed_default(value.at, &parameter.name);
@@ -172,7 +175,7 @@ impl<'a> Typer<'a> {
     // UNIT-8, ERR-9: the catalogue's proposed constant.failure row
     // covers parameter and field defaults as well as module constants.
     fn report_failed_default(&mut self, at: Location, name: &str) {
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::CONSTANT_FAILURE,
             at,
@@ -224,7 +227,7 @@ impl<'a> Typer<'a> {
     /// does: a window's arrival (TYPE-11) and an atomic's whole payload
     /// (TYPE-9).
     pub(super) fn field_defaults(mut self, read: &StructType) -> Vec<Option<DefaultExpr>> {
-        let syntax = self.declaration.syntax.clone();
+        let syntax = self.env.declaration.syntax.clone();
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         read.fields
             .iter()
@@ -259,7 +262,7 @@ impl<'a> Typer<'a> {
                     parameter_default_type(&ty, field.null_default).clone()
                 };
                 let invalid_shape = shaped(&ty);
-                let reported = self.diagnostics.len();
+                let reported = self.results.diagnostics.len();
                 let value = self.expression(&written, Some(&expected));
                 let place = format!("the field `{}`", field.name);
                 let value = self.fit_default(value, &ty, &expected, &place);
@@ -267,9 +270,9 @@ impl<'a> Typer<'a> {
                 // with the same evaluation order as a parameter default.
                 if !invalid_shape
                     && !judged
-                    && self.diagnostics.len() == reported
+                    && self.results.diagnostics.len() == reported
                     && self
-                        .typed_in(self.file, &written, Some(&expected))
+                        .typed_in(self.env.file, &written, Some(&expected))
                         .is_ok_and(|constant| constant.evaluation_failed())
                 {
                     self.report_failed_default(value.at, &field.name);
@@ -281,12 +284,12 @@ impl<'a> Typer<'a> {
 
     /// Keep local IDs relative to this default alone (UNIT-7).
     fn take_default(&mut self, value: Expr) -> DefaultExpr {
-        self.declared.clear();
-        self.assigned.clear();
-        self.returned = false;
+        self.flow.declared.clear();
+        self.flow.assigned.clear();
+        self.flow.returned = false;
         DefaultExpr {
             value,
-            locals: std::mem::take(&mut self.locals),
+            locals: std::mem::take(&mut self.flow.locals),
         }
     }
 
@@ -301,7 +304,8 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         let parameter = |at: Location| {
-            self.signature
+            self.env
+                .signature
                 .generics
                 .iter()
                 .find(|generic| generic.at == at)
@@ -310,12 +314,13 @@ impl<'a> Typer<'a> {
                     _ => None,
                 })
         };
-        let instance = if self.field_passes.is_empty() {
+        let instance = if self.flow.field_passes.is_empty() {
             &[][..]
         } else {
-            self.instance.as_slice()
+            self.env.instance()
         };
         let arguments: Vec<_> = self
+            .flow
             .field_passes
             .iter()
             .chain(instance)
@@ -334,7 +339,7 @@ impl<'a> Typer<'a> {
     ) -> Result<Typed, Fault> {
         let binding = |file: FileId, offset: u32| self.binding_at(file, offset);
         let scope = Scope {
-            program: self.program,
+            program: self.env.program,
             file,
             binding: &binding,
             parameter,
@@ -356,7 +361,7 @@ impl<'a> Typer<'a> {
         let Some(written) = self.node_at(at) else {
             return;
         };
-        let generics = &self.signature.generics;
+        let generics = &self.env.signature.generics;
         let map: Vec<_> = generics
             .iter()
             .map(|generic| generic.at)
@@ -388,7 +393,7 @@ impl<'a> Typer<'a> {
     ) -> Result<ConstantValue, Fault> {
         let expected = expected.filter(|expected| whole(expected));
         self.typed_in(file, node, expected)
-            .and_then(|read| crate::constant::fit(read, expected, self.program))
+            .and_then(|read| crate::constant::fit(read, expected, self.env.program))
     }
 
     /// Read a public operator default in its definition scope, with the
@@ -416,7 +421,7 @@ impl<'a> Typer<'a> {
         };
         let expected = whole(expected).then_some(expected);
         let read = self.typed_in_scope(file, node, expected, &parameter, &[])?;
-        let value = crate::constant::fit(read, expected, self.program)?;
+        let value = crate::constant::fit(read, expected, self.env.program)?;
         Ok(value.substituted(
             &|at| match map.iter().find(|(declared, _)| *declared == at)?.1 {
                 Argument::Constant(given) => Some(given.value.clone()),
@@ -431,7 +436,7 @@ impl<'a> Typer<'a> {
         node: &SyntaxNode,
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
-        self.read_in(self.file, node, expected)
+        self.read_in(self.env.file, node, expected)
     }
 
     /// Resolves a deferred `type(...)` generic argument value in the current
@@ -466,17 +471,18 @@ impl<'a> Typer<'a> {
         let node = if let Some(node) = self.node_at(expr_at) {
             self.remember_type_queries_in(&node);
             node
-        } else if let Some((_, _, node)) = super::type_queries::find_node(self.program, expr_at) {
+        } else if let Some((_, _, node)) = super::type_queries::find_node(self.env.program, expr_at)
+        {
             let mut queries = Vec::new();
             super::type_queries::outermost_type_queries(&node, &mut queries);
             for query in &queries {
                 let query_at = Location::new(expr_at.file, query.span());
                 if self.constants.remembered_type(query_at).is_none() {
                     let result = super::type_queries::query_type_into(
-                        self.program,
+                        self.env.program,
                         expr_at.file,
                         query,
-                        Some(self.diagnostics),
+                        Some(self.results.diagnostics),
                     );
                     let previous = self.constants.remember_type(query_at, result);
                     self.type_query_locations.push((query_at, previous));
@@ -515,10 +521,10 @@ impl<'a> Typer<'a> {
         };
         // A field-name argument can fail at the same source in several passes.
         if let Some(report) = report
-            && (!self.module.field_name_arguments.contains(&expr_at)
-                || !self.diagnostics.as_slice().contains(&report))
+            && (!self.env.module.field_name_arguments.contains(&expr_at)
+                || !self.results.diagnostics.as_slice().contains(&report))
         {
-            self.diagnostics.emit(report);
+            self.results.diagnostics.emit(report);
         }
         ConstantValue::Unknown
     }
@@ -547,7 +553,7 @@ impl<'a> Typer<'a> {
                 arguments,
                 kind,
             } => {
-                let generics = match self.program.modules[*module].details.get(*declaration) {
+                let generics = match self.env.program.modules[*module].details.get(*declaration) {
                     Some(Detail::Struct(read)) => read.generics.as_slice(),
                     _ => &[],
                 };
@@ -583,12 +589,12 @@ impl<'a> Typer<'a> {
                                 constant.value
                             {
                                 super::type_queries::applied_default(
-                                    self.program,
+                                    self.env.program,
                                     default,
                                     (generics, &resolved_args),
                                     expected.as_ref(),
                                     place.as_deref(),
-                                    self.diagnostics,
+                                    self.results.diagnostics,
                                 )
                             } else {
                                 self.resolve_deferred_value(
@@ -902,33 +908,27 @@ pub(crate) fn reread_parameter_default(
         .collect();
     let calls = applied_calls.iter().map(|(at, call)| (*at, call)).collect();
     let selecting = RefCell::new(Vec::new());
-    let mut typer = Typer::bare(
-        program,
-        owner,
-        declared,
-        &signature,
-        Tables {
-            bindings: &bindings,
-            written: &written,
-            calls: &calls,
-            selecting: &selecting,
+    let found = Tables {
+        bindings: &bindings,
+        written: &written,
+        calls: &calls,
+        selecting: &selecting,
+    };
+    let env = super::Env {
+        inputs: super::InstanceInputs {
+            arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
+            guarded_pack_faults: Some(&guarded_pack_faults),
+            // UNIT-7: the types and keys are visible before the values.
+            pack_inputs: (!type_packs.is_empty()).then_some(PackInputs {
+                values: &[],
+                types: &packs,
+            }),
+            ..Default::default()
         },
-        diagnostics,
-    );
-    typer.instance = map
-        .iter()
-        .map(|(at, argument)| (*at, (*argument).clone()))
-        .collect();
-    typer.lexical_default_dependencies = lexical;
-    typer.guarded_pack_faults = Some(&guarded_pack_faults);
-    if !type_packs.is_empty() {
-        // UNIT-7: the types and keys are visible, but the formal pack's
-        // values are still out of scope.
-        typer.pack_inputs = Some(PackInputs {
-            values: &[],
-            types: &packs,
-        });
-    }
+        ..super::Env::new(program, owner, declared, &signature, found)
+    };
+    let mut typer = Typer::from_env(env, found.selecting, diagnostics);
+    typer.modes.lexical_default_dependencies = lexical;
     typer.defaults().pop().flatten()
 }
 
@@ -994,18 +994,14 @@ impl Program {
             calls: &calls,
             selecting: &selecting,
         };
-        let mut typer = Typer::bare(
-            self,
-            owner,
-            declared,
-            &signature,
-            defaults,
-            &mut diagnostics,
-        );
-        typer.instance = map
-            .iter()
-            .map(|(at, argument)| (*at, (*argument).clone()))
-            .collect();
+        let env = super::Env {
+            inputs: super::InstanceInputs {
+                arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
+                ..Default::default()
+            },
+            ..super::Env::new(self, owner, declared, &signature, defaults)
+        };
+        let mut typer = Typer::from_env(env, defaults.selecting, &mut diagnostics);
         let value = typer.expression(&initialized, Some(expected));
         let value = typer.fit(value, expected, &format!("the field `{}`", member.name));
         let parameter = |at| {
@@ -1124,15 +1120,16 @@ pub(super) fn check_default_names(
             continue;
         }
         let mut typer = Typer::bare(program, module, declaration, signature, found, diagnostics);
-        typer.lexical_default_dependencies = true;
-        typer.default_name_visits = Some(Vec::new());
+        typer.modes.lexical_default_dependencies = true;
+        typer.results.default_name_visits = Some(Vec::new());
         let mark = typer.mark();
-        let before = typer.diagnostics.len();
+        let before = typer.results.diagnostics.len();
         typer.expression(&default, expected);
         // Open pack expansion and cold branches need not elaborate all
         // expressions. Visit still-unread call sites in source-tree order:
         // a containing call first supplies a reference's FN-17 template.
         // Keep only the namespace diagnostics from these speculative reads.
+        let mut visited = 0;
         for site in default.descendants().skip(1).filter(|node| {
             matches!(
                 node.kind(),
@@ -1142,10 +1139,11 @@ pub(super) fn check_default_names(
                     | SyntaxKind::FnExpr
             )
         }) {
-            if let Some(visits) = &mut typer.default_name_visits {
-                for at in visits.drain(..) {
-                    pending.retain(|other| *other != at);
+            if let Some(visits) = &typer.results.default_name_visits {
+                for at in &visits[visited..] {
+                    pending.retain(|other| other != at);
                 }
+                visited = visits.len();
             }
             if pending.is_empty() {
                 break;
@@ -1159,7 +1157,7 @@ pub(super) fn check_default_names(
             }
         }
         // The normal default reader owns all other diagnostics.
-        let selected: Vec<_> = typer.diagnostics.as_slice()[before..]
+        let selected: Vec<_> = typer.results.diagnostics.as_slice()[before..]
             .iter()
             .filter(|report| {
                 module.paired_default_names.values().any(|readings| {
@@ -1170,8 +1168,8 @@ pub(super) fn check_default_names(
             .collect();
         typer.take_back(mark, false);
         for report in selected {
-            if !typer.diagnostics.as_slice().contains(&report) {
-                typer.diagnostics.emit(report);
+            if !typer.results.diagnostics.as_slice().contains(&report) {
+                typer.results.diagnostics.emit(report);
             }
         }
     }

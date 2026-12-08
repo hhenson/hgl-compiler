@@ -37,6 +37,8 @@ mod nullable_default;
 mod nullable_dict;
 #[path = "hgraph/nullable_equality.rs"]
 mod nullable_equality;
+#[path = "hgraph/nullable_struct_fields.rs"]
+mod nullable_struct_fields;
 #[path = "hgraph/rebind_place.rs"]
 mod rebind_place;
 #[path = "hgraph/recursive_nullable.rs"]
@@ -493,7 +495,7 @@ fn emit_writes_a_nullable_recursive_struct_indirectly() {
     );
     let types = text(&std::fs::read(out.join("modules/type-demo-recursive.h")).unwrap());
     assert!(
-        types.contains("::hglrt::recursive<::hgl::demo::recursive::m_::Link>"),
+        types.contains("::hglrt::recursive<::hgl::demo_hgl::recursive_hgl::m_::Link_hgl>"),
         "{types}"
     );
     // TYPE-6: a struct that holds itself has no delta of its own.
@@ -1911,8 +1913,9 @@ fn reflected_eval_inputs_are_replayed_on_the_sdk() {
 /// that holds a list, one that holds a set, one with an optional field,
 /// nullables and lists of them, and a nullable tested
 /// against null (ERR-12), given to sources, nodes, lifted calls and a
-/// branch. It also checks that a native Float and an opaque tuple each
-/// preserve both zero signs in separate nodes (NUM-2).
+/// branch. It also checks that a native Float, a bundled struct and an
+/// opaque tuple or non-bundled struct each preserve both zero signs in
+/// separate nodes (NUM-2).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn configurations_run_on_the_sdk() {
@@ -6568,9 +6571,10 @@ fn an_invalid_dynamic_enum_construction_reports_enum_no_member() {
     );
 }
 
-/// Plain names that a platform's compiler or headers take, a GNU keyword
-/// and the macros of glibc's headers among them, are built as they are
-/// written: units are strict C++23, and each file `#undef`s its names.
+/// HGL names that a platform's compiler or headers take — GNU keywords,
+/// glibc and Darwin macros, C++ standard library macros, and emitter-owned
+/// names — build and run without any `#undef` list because generated HGL
+/// identifiers carry the collision-proof `_hgl`/`_1hgl` suffix.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn names_a_platform_takes_are_built() {
@@ -6583,12 +6587,20 @@ fn names_a_platform_takes_are_built() {
         "src/demo.names.hgl",
         concat!(
             "module demo.names\n",
+            "struct hgl_name { hgl_enum: i64\n name: i64\n major: i64\n minor: i64 }\n",
             "const fn issubnormal(typeof: i64) -> i64 => typeof\n",
             "const fn htobe16(alloca: i64, major: i64) -> i64 => alloca + major\n",
-            "const fn linux(unix: i64) -> i64 => unix\n",
+            "const fn linux(unix: i64, min: i64, max: i64) -> i64 => unix + min + max\n",
+            "const fn check(verify: i64, BIG_ENDIAN: i64, FMT_BASE_H: i64) -> i64 => verify + BIG_ENDIAN + FMT_BASE_H\n",
+            "const fn out(kept: i64, wiring: i64, frame: i64, errno: i64, EOF: i64) -> i64 => kept + wiring + frame + errno + EOF\n",
             "test each_is_its_own {\n",
             "    let timerclear = issubnormal(1)\n",
-            "    assert htobe16(timerclear, 2) == 3 && linux(4) == 4\n",
+            "    let std = hgl_name(hgl_enum: 1, name: 2, major: 3, minor: 4)\n",
+            "    assert htobe16(timerclear, 2) == 3\n",
+            "    assert linux(4, 5, 6) == 15\n",
+            "    assert check(1, 2, 3) == 6\n",
+            "    assert out(1, 2, 3, 4, 5) == 15\n",
+            "    assert std.hgl_enum + std.name + std.major + std.minor == 10\n",
             "}\n",
         ),
     );
@@ -6735,7 +6747,7 @@ fn check_backtest_line_table(executable: &str) {
     assert!(
         owners
             .iter()
-            .all(|name| name.contains("::count_of::impl_::eval(")),
+            .all(|name| name.contains("::count_of_hgl::impl_::eval(")),
         "{locations}"
     );
 }
@@ -6784,8 +6796,8 @@ fn debug_overrides_keep_the_on_disk_eval_line() {
                 .unwrap()
         };
         assert_eq!(preceding("::Bounds bounds_ ="), directive);
-        assert_eq!(preceding("::record::"), directive);
-        let config = preceding("::RunConfig run_config =");
+        assert_eq!(preceding("::record_hgl::"), directive);
+        let config = preceding("::RunConfig run_config_hgl =");
         if inject.is_empty() {
             assert!(
                 config.ends_with(r#""modules/mod-demo-backtest.cpp""#),
@@ -7732,7 +7744,7 @@ fn selected_children_use_the_run_store_at_startup_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 12 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

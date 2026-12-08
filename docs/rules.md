@@ -38,7 +38,7 @@ They identify the language forms the emitter reports as unsupported.
 Core cases skipped on that target are listed with their reasons in
 `crates/hgl_hgraph/ci/unsupported_cases.toml`. The `hgl_build_tool check-core`
 command checks the list against the actual run
-([architecture](architecture.md#hgraph)).
+([architecture](architecture/hgraph.md)).
 
 Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
@@ -89,7 +89,7 @@ shadowing (UNIT-10, UNIT-12).
 
 What `hgl_hgraph` writes of value code, value functions and the tests of
 them, and the rules it follows doing so. Core cases it skips are listed
-in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture.md#hgraph)).
+in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hgraph.md)).
 
 | What it writes | Rules |
 | --- | --- |

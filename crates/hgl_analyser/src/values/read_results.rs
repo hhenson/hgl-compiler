@@ -1,0 +1,529 @@
+//! Results of a typing read, including the changes a speculative read can undo.
+
+use std::cell::{Cell, Ref, RefCell};
+use std::sync::Arc;
+
+use hgl_diagnostics::{Code, Diagnostics, Location};
+use hgl_source::FileId;
+
+use super::{ResolvedWritten, Selecting, candidates::InstanceResultRead};
+use crate::program::DirectAnonymous;
+use crate::types::Type;
+
+/// The read's results and the driver sinks where they are collected.
+pub(super) struct Results<'a> {
+    /// The ordered diagnostics sink shared with the other analyser passes.
+    pub(super) diagnostics: &'a mut Diagnostics,
+    /// Where deferred candidate selections are collected (GEN-7).
+    selecting: &'a RefCell<Vec<Selecting>>,
+    /// The committed pack branches a concrete body actually read (CTRL-16).
+    pub(super) selected_pack_branches: Option<&'a RefCell<Vec<Location>>>,
+    /// Whether a generic field loop needs a concrete struct layout (CTRL-12).
+    pub(super) generic_field_loop: Option<&'a Cell<bool>>,
+    /// Whether a type check needs a concrete Type identity (TYPE-18).
+    pub(super) deferred_type_fit: Option<&'a Cell<bool>>,
+    /// Resolved types to write back to the module's written table (TYPE-18).
+    pub(super) resolved_written: Option<&'a RefCell<ResolvedWritten>>,
+    /// Inferred brace keys that need a concrete generic argument.
+    pub(super) inferred_key_exprs: Option<&'a RefCell<Vec<Location>>>,
+    /// Directly invoked anonymous bodies for cycle checking (UNIT-8).
+    pub(super) direct_anonymous: Option<&'a RefCell<Vec<DirectAnonymous>>>,
+    /// Names seen during the lexical default audit (UNIT-7).
+    pub(super) default_name_visits: Option<Vec<Location>>,
+    /// Observed classifications of keys during a capability capture check.
+    pub(super) capture_key_reads: Option<Vec<(Location, bool)>>,
+    /// Whether a list size needs the concrete graph body (TYPE-10).
+    pub(super) unsettled_list_size: bool,
+    /// Whether a nested cold operand selected an overload provisionally (TYPE-18).
+    pub(super) nested_query_selects: bool,
+    changes: RefCell<Vec<Change>>,
+}
+
+// The typed sinks retain the values for their readers. The journal stores
+// which sink changed and the previous value of metadata edited in place.
+enum Change {
+    Selection,
+    SelectionRead(Box<SelectionReadEdit>),
+    SelectionScope(usize),
+    PackBranch,
+    FieldLoop,
+    DeferredFit,
+    WrittenType,
+    InferredKey,
+    DirectAnonymous,
+    DefaultName,
+    CaptureKey,
+    ListSize,
+    NestedQuerySelects(bool),
+}
+
+// The previous result place can contain a whole type. Box these edits to
+// keep the journal's other entries small.
+struct SelectionReadEdit {
+    index: usize,
+    previous: Option<InstanceResultRead>,
+}
+
+impl Change {
+    fn changes_selection(&self) -> bool {
+        matches!(
+            self,
+            Self::Selection | Self::SelectionRead(_) | Self::SelectionScope(_)
+        )
+    }
+}
+
+/// The shared journal position and the two diagnostic sink offsets for a read.
+pub(super) struct ResultsMark {
+    changes: usize,
+    /// Number of ordered diagnostic reports before the read.
+    pub(super) diagnostics: usize,
+    warnings: usize,
+}
+
+impl<'a> Results<'a> {
+    /// Starts recording a read using the supplied driver sinks.
+    pub(super) fn new(
+        selecting: &'a RefCell<Vec<Selecting>>,
+        diagnostics: &'a mut Diagnostics,
+    ) -> Self {
+        Self {
+            diagnostics,
+            selecting,
+            selected_pack_branches: None,
+            generic_field_loop: None,
+            deferred_type_fit: None,
+            resolved_written: None,
+            inferred_key_exprs: None,
+            direct_anonymous: None,
+            default_name_visits: None,
+            capture_key_reads: None,
+            unsettled_list_size: false,
+            nested_query_selects: false,
+            changes: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Saves one position in the results journal and the diagnostic sink.
+    pub(super) fn mark(&self) -> ResultsMark {
+        ResultsMark {
+            changes: self.changes.borrow().len(),
+            diagnostics: self.diagnostics.len(),
+            warnings: self.diagnostics.warning_mark(),
+        }
+    }
+
+    /// Discards a tentative reading, keeping spent reading-limit reports (EXPR-5).
+    pub(super) fn take_back(&mut self, mark: &ResultsMark) -> bool {
+        while self.changes.get_mut().len() > mark.changes {
+            let change = self.changes.get_mut().pop().unwrap();
+            self.undo(change);
+        }
+        self.diagnostics.restore_warnings(mark.warnings);
+        let clean = self.diagnostics.len() == mark.diagnostics;
+        let spent: Vec<_> = self.diagnostics.as_slice()[mark.diagnostics..]
+            .iter()
+            .filter(|diagnostic| diagnostic.code == Code::Local(crate::codes::local::READING_LIMIT))
+            .cloned()
+            .collect();
+        self.diagnostics.truncate(mark.diagnostics);
+        for diagnostic in spent {
+            self.diagnostics.emit(diagnostic);
+        }
+        clean
+    }
+
+    /// Keeps the cold read's reports and other results, dropping its runtime selections.
+    pub(super) fn discard_selections(&mut self, mark: &ResultsMark) {
+        self.discard(mark, Change::changes_selection);
+    }
+
+    /// Discards selections, written types and list-size deferrals from a size read.
+    pub(super) fn discard_size_read(&mut self, mark: &ResultsMark) {
+        self.discard(mark, |change| {
+            change.changes_selection() || matches!(change, Change::ListSize | Change::WrittenType)
+        });
+    }
+
+    /// Ends the anonymous body's local key audit after it has been checked.
+    pub(super) fn finish_capture_keys(&mut self, mark: &ResultsMark) {
+        self.discard(mark, |change| matches!(change, Change::CaptureKey));
+        self.capture_key_reads = None;
+    }
+
+    fn discard(&mut self, mark: &ResultsMark, discards: impl Fn(&Change) -> bool) {
+        // Extract only discarded changes, keeping the rest in order for an
+        // enclosing mark. Reverse the extracted changes so edits are undone
+        // before undoing the appends that created their selections.
+        let discarded: Vec<_> = self
+            .changes
+            .get_mut()
+            .extract_if(mark.changes.., |change| discards(change))
+            .collect();
+        for change in discarded.into_iter().rev() {
+            self.undo(change);
+        }
+    }
+
+    fn undo(&mut self, change: Change) {
+        match change {
+            Change::Selection => {
+                self.selecting.borrow_mut().pop();
+            }
+            Change::SelectionRead(edit) => {
+                self.selecting.borrow_mut()[edit.index].result_read = edit.previous;
+            }
+            Change::SelectionScope(index) => {
+                self.selecting.borrow_mut()[index].scope = None;
+            }
+            Change::PackBranch => {
+                self.selected_pack_branches.unwrap().borrow_mut().pop();
+            }
+            Change::FieldLoop => self.generic_field_loop.unwrap().set(false),
+            Change::DeferredFit => self.deferred_type_fit.unwrap().set(false),
+            Change::WrittenType => {
+                self.resolved_written.unwrap().borrow_mut().pop();
+            }
+            Change::InferredKey => {
+                self.inferred_key_exprs.unwrap().borrow_mut().pop();
+            }
+            Change::DirectAnonymous => {
+                self.direct_anonymous.unwrap().borrow_mut().pop();
+            }
+            Change::DefaultName => {
+                self.default_name_visits.as_mut().unwrap().pop();
+            }
+            Change::CaptureKey => {
+                self.capture_key_reads.as_mut().unwrap().pop();
+            }
+            Change::ListSize => self.unsettled_list_size = false,
+            Change::NestedQuerySelects(previous) => self.nested_query_selects = previous,
+        }
+    }
+
+    /// The pending candidate selections in the order handlers recorded them.
+    pub(super) fn selections(&self) -> Ref<'_, [Selecting]> {
+        Ref::map(self.selecting.borrow(), Vec::as_slice)
+    }
+
+    /// Records a result place, saving the previous one for rollback (ERR-12, ERR-15).
+    pub(super) fn record_result_read(&mut self, index: usize, read: InstanceResultRead) {
+        let previous = self.selecting.borrow_mut()[index].result_read.replace(read);
+        self.changes
+            .get_mut()
+            .push(Change::SelectionRead(Box::new(SelectionReadEdit {
+                index,
+                previous,
+            })));
+    }
+
+    /// Keeps the enclosing locals for new selections that still need their scope (GEN-7).
+    pub(super) fn record_selection_scope(&mut self, start: usize, locals: &[crate::hir::Local]) {
+        let mut selecting = self.selecting.borrow_mut();
+        let mut scope = None;
+        for (offset, call) in selecting[start..].iter_mut().enumerate() {
+            if call.scope.is_none() {
+                call.scope = Some(Arc::clone(scope.get_or_insert_with(|| Arc::from(locals))));
+                self.changes
+                    .get_mut()
+                    .push(Change::SelectionScope(start + offset));
+            }
+        }
+    }
+
+    /// Defers the selection of a call to its concrete graph instance (GEN-7).
+    pub(super) fn record_selection(&mut self, call: Selecting) {
+        self.selecting.borrow_mut().push(call);
+        self.changes.get_mut().push(Change::Selection);
+    }
+
+    /// Records the source arms selected by a concrete pack read (CTRL-16).
+    pub(super) fn record_pack_branches(&mut self, arms: impl Iterator<Item = Location>) {
+        if let Some(target) = self.selected_pack_branches {
+            let mut selected = target.borrow_mut();
+            for arm in arms {
+                selected.push(arm);
+                self.changes.get_mut().push(Change::PackBranch);
+            }
+        }
+    }
+
+    /// Records the need for a concrete struct layout (CTRL-12).
+    pub(super) fn defer_field_loop(&self) {
+        if self
+            .generic_field_loop
+            .is_some_and(|flag| !flag.replace(true))
+        {
+            self.changes.borrow_mut().push(Change::FieldLoop);
+        }
+    }
+
+    /// Records the need for a concrete Type identity (TYPE-18).
+    pub(super) fn defer_type_fit(&self) {
+        if self
+            .deferred_type_fit
+            .is_some_and(|flag| !flag.replace(true))
+        {
+            self.changes.borrow_mut().push(Change::DeferredFit);
+        }
+    }
+
+    /// Records a written type for the driver to resolve in the module table (TYPE-18).
+    pub(super) fn record_written(&mut self, at: (FileId, u32), ty: &Type) {
+        if let Some(target) = self.resolved_written {
+            target.borrow_mut().push((at, ty.clone()));
+            self.changes.get_mut().push(Change::WrittenType);
+        }
+    }
+
+    /// Records an inferred key that needs a check in an instance.
+    pub(super) fn record_inferred_key(&mut self, at: Location) {
+        if let Some(target) = self.inferred_key_exprs {
+            target.borrow_mut().push(at);
+            self.changes.get_mut().push(Change::InferredKey);
+        }
+    }
+
+    /// Keeps a directly called body for cycle checking (UNIT-8).
+    pub(super) fn record_direct_body(&mut self, at: Location, statements: &[crate::hir::Stmt]) {
+        if let Some(target) = self.direct_anonymous {
+            let body = DirectAnonymous {
+                at,
+                statements: statements.to_vec(),
+            };
+            let mut kept = target.borrow_mut();
+            if !kept.contains(&body) {
+                kept.push(body);
+                self.changes.get_mut().push(Change::DirectAnonymous);
+            }
+        }
+    }
+
+    /// Records a name reached by the lexical default audit (UNIT-7).
+    pub(super) fn visit_default_name(&mut self, at: Location) {
+        if let Some(visits) = &mut self.default_name_visits {
+            visits.push(at);
+            self.changes.get_mut().push(Change::DefaultName);
+        }
+    }
+
+    /// Records whether a brace key is a field in the active capture audit.
+    pub(super) fn record_capture_key(&mut self, at: Location, field: bool) {
+        if let Some(reads) = &mut self.capture_key_reads {
+            reads.push((at, field));
+            self.changes.get_mut().push(Change::CaptureKey);
+        }
+    }
+
+    /// Records a list size that needs the concrete instance body (TYPE-10).
+    pub(super) fn defer_list_size(&mut self) {
+        if !std::mem::replace(&mut self.unsettled_list_size, true) {
+            self.changes.get_mut().push(Change::ListSize);
+        }
+    }
+
+    /// Changes the nested cold operand's selection flag (TYPE-18).
+    pub(super) fn set_nested_query_selects(&mut self, selected: bool) -> bool {
+        let previous = std::mem::replace(&mut self.nested_query_selects, selected);
+        if previous != selected {
+            self.changes
+                .get_mut()
+                .push(Change::NestedQuerySelects(previous));
+        }
+        previous
+    }
+}
+
+/// A debug snapshot of the results, including the contents of the driver sinks.
+#[cfg(debug_assertions)]
+pub(super) struct ResultsState {
+    changes: usize,
+    selected_pack_branches: Option<Vec<Location>>,
+    unsettled_list_size: bool,
+    nested_query_selects: bool,
+    generic_field_loop: Option<bool>,
+    deferred_type_fit: Option<bool>,
+    resolved_written: Option<ResolvedWritten>,
+    inferred_key_exprs: Option<Vec<Location>>,
+    direct_anonymous: Option<Vec<DirectAnonymous>>,
+    selecting: Vec<Selecting>,
+    default_name_visits: Option<Vec<Location>>,
+    capture_key_reads: Option<Vec<(Location, bool)>>,
+    diagnostics: Diagnostics,
+}
+
+#[cfg(debug_assertions)]
+impl Results<'_> {
+    /// Captures the journal and its typed views for the rollback assertion.
+    pub(super) fn snapshot(&self) -> ResultsState {
+        ResultsState {
+            changes: self.changes.borrow().len(),
+            selected_pack_branches: self
+                .selected_pack_branches
+                .map(|selected| selected.borrow().clone()),
+            unsettled_list_size: self.unsettled_list_size,
+            nested_query_selects: self.nested_query_selects,
+            generic_field_loop: self.generic_field_loop.map(Cell::get),
+            deferred_type_fit: self.deferred_type_fit.map(Cell::get),
+            resolved_written: self
+                .resolved_written
+                .map(|resolved| resolved.borrow().clone()),
+            inferred_key_exprs: self
+                .inferred_key_exprs
+                .map(|inferred| inferred.borrow().clone()),
+            direct_anonymous: self.direct_anonymous.map(|direct| direct.borrow().clone()),
+            selecting: self.selections().to_vec(),
+            default_name_visits: self.default_name_visits.clone(),
+            capture_key_reads: self.capture_key_reads.clone(),
+            diagnostics: self.diagnostics.clone(),
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+impl ResultsState {
+    /// Checks the results once a speculative reading has been taken back.
+    pub(super) fn check(&self, current: &Self, changed: &mut Vec<&'static str>) {
+        // Unevaluated HGL types may compare unequal to their own clone.
+        // Compare their representations before reporting a changed result.
+        macro_rules! unchanged {
+            ($($field:ident),* $(,)?) => {
+                $(
+                    if self.$field != current.$field
+                        && format!("{:?}", self.$field) != format!("{:?}", current.$field)
+                    {
+                        changed.push(stringify!($field));
+                    }
+                )*
+            };
+        }
+        unchanged!(
+            changes,
+            selected_pack_branches,
+            unsettled_list_size,
+            nested_query_selects,
+            generic_field_loop,
+            deferred_type_fit,
+            resolved_written,
+            inferred_key_exprs,
+            direct_anonymous,
+            selecting,
+            default_name_visits,
+            capture_key_reads,
+        );
+        // EXPR-5's reading.limit report deliberately survives its rollback.
+        let mut expected_diagnostics = self.diagnostics.clone();
+        for diagnostic in current
+            .diagnostics
+            .as_slice()
+            .iter()
+            .skip(expected_diagnostics.len())
+        {
+            if diagnostic.code == hgl_diagnostics::Code::Local(crate::codes::local::READING_LIMIT) {
+                expected_diagnostics.emit(diagnostic.clone());
+            }
+        }
+        if expected_diagnostics != current.diagnostics {
+            changed.push("diagnostics");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hgl_diagnostics::{Category, Diagnostic};
+    use hgl_source::{SourceMap, Span};
+
+    #[test]
+    fn partial_size_rollback_keeps_results_for_the_enclosing_mark() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "abc").unwrap();
+        let earlier = Location::new(file, Span::new(0, 1));
+        let later = Location::new(file, Span::new(1, 2));
+        let selecting = RefCell::new(Vec::new());
+        let written = RefCell::new(Vec::new());
+        let bodies = RefCell::new(Vec::new());
+        let mut reports = Diagnostics::new();
+        let mut results = Results::new(&selecting, &mut reports);
+        results.resolved_written = Some(&written);
+        results.direct_anonymous = Some(&bodies);
+
+        // UNIT-8: a repeated observation is one body for the cycle check.
+        results.record_direct_body(earlier, &[]);
+        let outer = results.mark();
+        let size = results.mark();
+        results.record_direct_body(earlier, &[]);
+        results.record_written((file, 1), &Type::Unknown);
+        results.record_direct_body(later, &[]);
+        results.defer_list_size();
+        results.set_nested_query_selects(true);
+
+        // TYPE-10 and TYPE-18: restore the size's list flag and written type.
+        results.discard_size_read(&size);
+        assert!(written.borrow().is_empty());
+        assert!(!results.unsettled_list_size);
+        assert!(results.nested_query_selects);
+        assert_eq!(bodies.borrow().len(), 2);
+        assert!(results.take_back(&outer));
+        assert!(!results.nested_query_selects);
+        assert_eq!(bodies.borrow().len(), 1);
+        assert_eq!(bodies.borrow()[0].at, earlier);
+    }
+
+    #[test]
+    fn rollback_preserves_diagnostic_order_and_the_spent_allowance() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "abc").unwrap();
+        let at = Location::new(file, Span::new(0, 1));
+        let selecting = RefCell::new(Vec::new());
+        let mut diagnostics = Diagnostics::new();
+        let mut results = Results::new(&selecting, &mut diagnostics);
+        let ordinary = |message| {
+            Diagnostic::error(
+                Category::Type,
+                Code::Catalogued("type.mismatch"),
+                at,
+                message,
+            )
+        };
+        let warning = |at, message| {
+            Diagnostic::warning(
+                Category::Phase,
+                Code::Catalogued("node.no_activation"),
+                at,
+                message,
+            )
+        };
+        results.diagnostics.emit(ordinary("before"));
+        results
+            .diagnostics
+            .defer_warning(warning(at, "earlier warning"));
+        let mark = results.mark();
+        results.diagnostics.emit(ordinary("discarded"));
+        results.diagnostics.defer_warning(warning(
+            Location::new(file, Span::new(1, 2)),
+            "discarded warning",
+        ));
+        // EXPR-5: the construct's spent reread allowance survives rollback.
+        results.diagnostics.emit(Diagnostic::error(
+            Category::Type,
+            Code::Local(crate::codes::local::READING_LIMIT),
+            at,
+            "reading limit",
+        ));
+        assert!(!results.take_back(&mark));
+        results.diagnostics.emit(ordinary("after"));
+        results.diagnostics.publish_warnings();
+        let messages: Vec<_> = results
+            .diagnostics
+            .as_slice()
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            ["before", "reading limit", "after", "earlier warning"]
+        );
+    }
+}

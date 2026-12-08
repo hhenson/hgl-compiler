@@ -248,16 +248,15 @@ impl<'a> Typer<'a> {
         // expression, and a `yield` inside it is reported.
         let valued =
             value_use.is_used() && matches!(node.kind(), SyntaxKind::Block | SyntaxKind::IfExpr);
-        self.valued += u32::from(valued);
-        let read = match node.kind() {
-            SyntaxKind::Block => self.block(node, expected, value_use, fit),
-            SyntaxKind::IfExpr => self.conditional(node, expected, value_use, fit),
+        let read = |typer: &mut Self| match node.kind() {
+            SyntaxKind::Block => typer.block(node, expected, value_use, fit),
+            SyntaxKind::IfExpr => typer.conditional(node, expected, value_use, fit),
             _ => {
-                let value = self.expression_with_fit(node, expected, value_use, fit);
+                let value = typer.expression_with_fit(node, expected, value_use, fit);
                 let outcome = if value_use == ValueUse::Inferred
                     && value.ty == Type::Unknown
                     && let ExprKind::Call { callee, .. } = &value.kind
-                    && self.call_has_no_result(callee)
+                    && typer.call_has_no_result(callee)
                 {
                     Outcome::Nothing
                 } else {
@@ -266,8 +265,11 @@ impl<'a> Typer<'a> {
                 (value, outcome)
             }
         };
-        self.valued -= u32::from(valued);
-        read
+        if valued {
+            self.with_position(|modes| &mut modes.valued, self.modes.valued + 1, read)
+        } else {
+            read(self)
+        }
     }
 
     /// CTRL-10: "A block whose last statement is an expression has that
@@ -286,9 +288,9 @@ impl<'a> Typer<'a> {
         let at = self.at(node);
         // ERR-12: what a null test proves inside the block holds to its
         // end.
-        let frame = self.present.len();
+        let frame = self.flow.present.len();
         let (expression, outcome) = self.block_read(node, expected, value_use, at, fit);
-        self.present.truncate(frame);
+        self.flow.present.truncate(frame);
         (expression, outcome)
     }
 
@@ -305,7 +307,7 @@ impl<'a> Typer<'a> {
         let (value, outcome) = match last {
             // CTRL-5: what follows a `return` is not reached. It is read
             // for what it reports itself, and is not the block's value.
-            Some(last) if self.returned => {
+            Some(last) if self.flow.returned => {
                 let (value, _) = self.flow(&last, Some(&Type::Unknown), ValueUse::Discarded);
                 (Some(Box::new(value)), Outcome::Returns)
             }
@@ -313,7 +315,7 @@ impl<'a> Typer<'a> {
                 let (value, outcome) = self.flow_with_fit(&last, expected, value_use, fit);
                 match (outcome, expected) {
                     (Outcome::Value(_), Some(expected)) if !open(expected) => {
-                        let reported = self.diagnostics.len();
+                        let reported = self.results.diagnostics.len();
                         // A branch of a graph's `if` or `switch` gives
                         // its connection across a reference as the
                         // place it stands in does (TIME-10).
@@ -323,7 +325,7 @@ impl<'a> Typer<'a> {
                             pattern_type.as_ref().unwrap_or(expected),
                             "the value of this block",
                         );
-                        let ty = if self.diagnostics.len() == reported {
+                        let ty = if self.results.diagnostics.len() == reported {
                             value.ty.clone()
                         } else {
                             expected.clone()
@@ -337,7 +339,7 @@ impl<'a> Typer<'a> {
         };
         // CTRL-5: a block that has returned on every path comes to
         // that, whatever follows the `return`.
-        let outcome = if self.returned {
+        let outcome = if self.flow.returned {
             Outcome::Returns
         } else {
             outcome
@@ -376,7 +378,7 @@ impl<'a> Typer<'a> {
             return self.take(value, taken);
         }
         if !open(&value.ty) && value.ty != BOOL {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 value.at,
@@ -390,14 +392,22 @@ impl<'a> Typer<'a> {
     /// The rule that says what an `if` is where this one stands:
     /// CTRL-13 in a graph, CTRL-10 in a value function and a hook.
     fn conditional_rule(&self) -> &'static str {
-        if self.graph { "CTRL-13" } else { "CTRL-10" }
+        if self.modes.graph {
+            "CTRL-13"
+        } else {
+            "CTRL-10"
+        }
     }
 
     /// The rule that says what a loop and a `switch` are where this one
     /// stands: CTRL-15 in a graph, CTRL-12 in a value function and a
     /// hook.
     fn loop_rule(&self) -> &'static str {
-        if self.graph { "CTRL-15" } else { "CTRL-12" }
+        if self.modes.graph {
+            "CTRL-15"
+        } else {
+            "CTRL-12"
+        }
     }
 
     /// One branch of an `if`, read from what is assigned before the
@@ -410,19 +420,19 @@ impl<'a> Typer<'a> {
         (before, before_returned, proved): (&[bool], bool, &[Fact]),
         fit: ExpressionFit,
     ) -> Branch {
-        self.assigned = restored(before, self.locals.len(), true);
-        self.returned = before_returned;
+        self.flow.assigned = restored(before, self.flow.locals.len(), true);
+        self.flow.returned = before_returned;
         // ERR-12: what the condition proves holds in the branch, and no
         // further.
-        let frame = self.present.len();
-        self.present.extend_from_slice(proved);
+        let frame = self.flow.present.len();
+        self.flow.present.extend_from_slice(proved);
         let (value, outcome) = self.flow_with_fit(node, expected, value_use, fit);
-        self.present.truncate(frame);
+        self.flow.present.truncate(frame);
         Branch {
             value,
             outcome,
-            assigned: self.assigned.clone(),
-            returned: self.returned,
+            assigned: self.flow.assigned.clone(),
+            returned: self.flow.returned,
         }
     }
 
@@ -450,7 +460,7 @@ impl<'a> Typer<'a> {
         let mut parts = node.children();
         let (Some(condition), Some(then)) = (parts.next(), parts.next()) else {
             self.forget();
-            self.unsure = true;
+            self.flow.unsure = true;
             let unread = Expr {
                 kind: ExprKind::Unread,
                 ty: Type::Unknown,
@@ -462,7 +472,7 @@ impl<'a> Typer<'a> {
         let otherwise = parts.next();
         let guard = ungrouped(condition.clone());
         let mut checked_condition = None;
-        let selected = if self.lexical_default_dependencies {
+        let selected = if self.modes.lexical_default_dependencies {
             None
         } else if guard.kind() == SyntaxKind::PackKeyMembership {
             let (kind, _) = self.pack_key_membership(&guard);
@@ -470,7 +480,7 @@ impl<'a> Typer<'a> {
                 ExprKind::Literal(hir::Value::Bool(selected)) => Some(selected),
                 kind => {
                     // An unresolved guard leaves both alternatives to its instance.
-                    self.unsure = true;
+                    self.flow.unsure = true;
                     for assignment in then
                         .descendants()
                         .chain(otherwise.iter().flat_map(SyntaxNode::descendants))
@@ -482,7 +492,7 @@ impl<'a> Typer<'a> {
                         {
                             // Recheck the continuation with actual assignments
                             // once the branch is known (CTRL-11, CTRL-16).
-                            self.assigned[local] = true;
+                            self.flow.assigned[local] = true;
                         }
                     }
                     let ty = expected.cloned().unwrap_or(Type::Unknown);
@@ -506,7 +516,7 @@ impl<'a> Typer<'a> {
             self.active_field_condition(&condition)
                 .or_else(|| self.active_pack_condition(&condition))
                 .or_else(|| {
-                    if self.field_passes.is_empty() {
+                    if self.flow.field_passes.is_empty() {
                         return None;
                     }
                     // TYPE-18: check the guard in this pass's lexical scope
@@ -555,7 +565,7 @@ impl<'a> Typer<'a> {
         // CTRL-1: "A wiring-time condition chooses which branch to
         // compose. A temporal condition in composition selects a child
         // graph at runtime."
-        let selects = if self.graph {
+        let selects = if self.modes.graph {
             self.category(&condition)
         } else {
             ValueCategory::Value
@@ -564,15 +574,15 @@ impl<'a> Typer<'a> {
         // outside (CTRL-14). The nearest such `if` says which are: one
         // inside another has its own, and a `var` of the outer branch
         // is declared before the inner.
-        let outer = self.temporal;
+        let outer = self.flow.temporal;
         if selects == ValueCategory::Connection {
-            self.temporal = Some(self.locals.len());
+            self.flow.temporal = Some(self.flow.locals.len());
         }
         // ERR-12: the bindings the condition proves are not null, where
         // it holds and where it does not.
         let (when_true, when_false) = self.null_tests(&condition);
-        let before = self.assigned.clone();
-        let before_returned = self.returned;
+        let before = self.flow.assigned.clone();
+        let before_returned = self.flow.returned;
         let (in_then, in_else) = (
             (before.as_slice(), before_returned, when_true.as_slice()),
             (before.as_slice(), before_returned, when_false.as_slice()),
@@ -615,7 +625,7 @@ impl<'a> Typer<'a> {
                 (then, Some(other))
             }
         };
-        self.temporal = outer;
+        self.flow.temporal = outer;
         // ERR-12: "including after a terminating null branch". Where
         // one branch returns, what follows the `if` is reached only
         // through the other, and what that one's side of the condition
@@ -624,38 +634,38 @@ impl<'a> Typer<'a> {
             .as_ref()
             .map_or(before_returned, |other| other.returned);
         if then.returned && !else_returned {
-            self.present.extend_from_slice(&when_false);
+            self.flow.present.extend_from_slice(&when_false);
         } else if else_returned && !then.returned && other.is_some() {
-            self.present.extend_from_slice(&when_true);
+            self.flow.present.extend_from_slice(&when_true);
         }
 
         // What is assigned after: by every branch that does not return.
-        let count = self.locals.len();
+        let count = self.flow.locals.len();
         match &other {
             Some(other) => {
-                self.assigned = joined(
+                self.flow.assigned = joined(
                     (&then.assigned, then.returned),
                     (&other.assigned, other.returned),
                     count,
                 );
-                self.returned = then.returned && other.returned;
+                self.flow.returned = then.returned && other.returned;
             }
             None => {
-                self.assigned = joined(
+                self.flow.assigned = joined(
                     (&then.assigned, then.returned),
                     (&before, before_returned),
                     count,
                 );
-                self.returned = then.returned && before_returned;
+                self.flow.returned = then.returned && before_returned;
             }
         }
 
         // CTRL-14: a final conditional can supply a continuation only
         // through both arms. Reuse each arm's ordinary flow result;
         // any arm still waiting for a switch must prove its coverage.
-        if self.graph {
-            self.returning_tails.remove(&at);
-            if !self.returned
+        if self.modes.graph {
+            self.flow.returning_tails.remove(&at);
+            if !self.flow.returned
                 && let Some(other) = &other
             {
                 let covered = |branch: &Branch| {
@@ -667,7 +677,7 @@ impl<'a> Typer<'a> {
                 };
                 if let (Some(then), Some(other)) = (covered(&then), covered(other)) {
                     let switches = then.iter().chain(other).copied().collect();
-                    self.returning_tails.insert(at, switches);
+                    self.flow.returning_tails.insert(at, switches);
                 }
             }
         }
@@ -700,7 +710,7 @@ impl<'a> Typer<'a> {
             // connection gives a connection of `T` whatever the
             // condition is. Otherwise, where the condition or the
             // branch is not settled, neither is the type.
-            (Outcome::Value(ty), None) if self.graph => {
+            (Outcome::Value(ty), None) if self.modes.graph => {
                 Outcome::Value(no_else_type(ty, selects, self.category(&then.value)))
             }
             // "With no `else` it is as if its `else` were null: its
@@ -777,7 +787,7 @@ impl<'a> Typer<'a> {
             *other = widened;
             return float;
         }
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             other.at,
@@ -791,16 +801,16 @@ impl<'a> Typer<'a> {
     /// loop's body, which may run no times"; nor does a `return` in it
     /// end every path.
     pub(super) fn loop_body(&mut self, block: Option<&SyntaxNode>) -> Vec<Stmt> {
-        let before = self.assigned.clone();
-        let before_returned = self.returned;
+        let before = self.flow.assigned.clone();
+        let before_returned = self.flow.returned;
         // ERR-12: a body may run no times, so what a null test proves
         // inside it is proved of nothing after the loop.
-        let frame = self.present.len();
+        let frame = self.flow.present.len();
         let statements =
             block.map_or_else(Vec::new, |block| self.read_statements(block.children()));
-        self.present.truncate(frame);
-        self.assigned = restored(&before, self.locals.len(), true);
-        self.returned = before_returned;
+        self.flow.present.truncate(frame);
+        self.flow.assigned = restored(&before, self.flow.locals.len(), true);
+        self.flow.returned = before_returned;
         statements
     }
 
@@ -815,19 +825,19 @@ impl<'a> Typer<'a> {
         let condition = match condition {
             Some(condition) => Some(self.condition(&condition)),
             // CTRL-15: "the form with no condition is a source's".
-            None if self.generating => None,
+            None if self.modes.generating => None,
             None => {
                 let keyword = tokens(node)
                     .next()
-                    .map_or(at, |keyword| Location::new(self.file, keyword.span()));
-                self.diagnostics.emit(error(
+                    .map_or(at, |keyword| Location::new(self.env.file, keyword.span()));
+                self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::WHILE_CONDITION,
                     keyword,
                     format!(
                         "a `while` with no condition is for a source that yields: in a {} it \
                          has one",
-                        if self.graph {
+                        if self.modes.graph {
                             "graph"
                         } else {
                             "value function"
@@ -841,21 +851,21 @@ impl<'a> Typer<'a> {
         // CTRL-15: "The condition of a `while` is an ordinary `bool`,
         // tested while the graph is built: a connection there rejects
         // (FN-3)".
-        if self.graph
+        if self.modes.graph
             && let Some(condition) = &condition
             && let Some(report) = while_connection(condition, self.category(condition))
         {
-            self.diagnostics.emit(report);
+            self.results.diagnostics.emit(report);
         }
         // ERR-12: the body is reached only where the condition holds,
         // so what it proves is not null is not null there.
-        let frame = self.present.len();
+        let frame = self.flow.present.len();
         if let Some(condition) = &condition {
             let (when_true, _) = self.null_tests(condition);
-            self.present.extend(when_true);
+            self.flow.present.extend(when_true);
         }
         let body = self.loop_body(child(node, SyntaxKind::Block).as_ref());
-        self.present.truncate(frame);
+        self.flow.present.truncate(frame);
         Stmt::While {
             condition,
             body,
@@ -891,7 +901,7 @@ impl<'a> Typer<'a> {
             names.pop();
         }
         let sequence = self.loop_iterable(&sequence);
-        if !self.graph
+        if !self.modes.graph
             && matches!(names.len(), 1 | 2)
             && let Type::Named {
                 module,
@@ -900,28 +910,29 @@ impl<'a> Typer<'a> {
                 ..
             } = &sequence.ty
             && let Some(Detail::Struct(layout)) =
-                self.program.modules[*module].details.get(*declaration)
+                self.env.program.modules[*module].details.get(*declaration)
         {
             return self.field_loop(node, sequence, &names, &layout.members);
         }
         // CTRL-12, GEN-7: check a category-bound loop without assuming any
         // field type. The instance reads this syntax with its nominal layout.
         let mut field_item = None;
-        let types = if !self.graph
+        let types = if !self.modes.graph
             && matches!(names.len(), 1 | 2)
             && matches!(
                 sequence.ty,
                 Type::Parameter { .. } | Type::PackMember { .. }
             )
-            && super::requirements::category_holds(self.program, &sequence.ty, SyntaxKind::KwStruct)
-                == Some(true)
+            && super::requirements::category_holds(
+                self.env.program,
+                &sequence.ty,
+                SyntaxKind::KwStruct,
+            ) == Some(true)
         {
-            if let Some(deferred) = self.generic_field_loop {
-                deferred.set(true);
-            }
+            self.results.defer_field_loop();
             let mut types = vec![Type::Scalar(Scalar::Str)];
             if let Some(value) = names.get(1) {
-                let at = Location::new(self.file, value.span());
+                let at = Location::new(self.env.file, value.span());
                 types.push(Type::Parameter {
                     name: value.text().to_string(),
                     at,
@@ -934,41 +945,41 @@ impl<'a> Typer<'a> {
         };
         // CTRL-15: what the loop binds, and whether it makes one child
         // for each member.
-        let over = if self.graph {
+        let over = if self.modes.graph {
             self.category(&sequence)
         } else {
             ValueCategory::Value
         };
         let (categories, children) = bound_by_loop(over, &sequence.ty, names.len());
-        let outside = self.locals.len();
+        let outside = self.flow.locals.len();
         let names: Vec<LocalId> = names
             .iter()
             .zip(types)
             .map(|(name, ty)| {
-                let at = Location::new(self.file, name.span());
+                let at = Location::new(self.env.file, name.span());
                 self.declare(name.text(), at, LocalKind::Iteration, ty, true)
             })
             .collect();
         for (local, category) in names.iter().zip(categories) {
-            self.locals[*local].category = category;
+            self.flow.locals[*local].category = category;
         }
         // Each such loop says which `var`s are outside it: one declared
         // in an enclosing loop's body is outside the loop nested there.
         // A loop that makes no children keeps the boundary of the one
         // it stands in.
-        let outer = self.dynamic;
+        let outer = self.flow.dynamic;
         if children {
-            self.dynamic = Some(outside);
+            self.flow.dynamic = Some(outside);
         }
         let range_scope = self.enter_range_bindings(&sequence, &names);
         // GEN-10: a positive `each` over the struct's field types makes
         // its operations known for the field value in the body.
-        let field_items = self.field_items.len();
-        self.field_items.extend(field_item);
+        let field_items = self.flow.field_items.len();
+        self.flow.field_items.extend(field_item);
         let body = self.loop_body(child(node, SyntaxKind::Block).as_ref());
-        self.field_items.truncate(field_items);
-        self.unrolled_range_bindings.truncate(range_scope);
-        self.dynamic = outer;
+        self.flow.field_items.truncate(field_items);
+        self.flow.unrolled_range_bindings.truncate(range_scope);
+        self.flow.dynamic = outer;
         Stmt::For {
             names,
             sequence,
@@ -994,7 +1005,7 @@ impl<'a> Typer<'a> {
             names.pop();
         }
         let [name] = names.as_slice() else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 at,
@@ -1014,7 +1025,7 @@ impl<'a> Typer<'a> {
                         .is_some_and(|argument| !has_token(&argument, SyntaxKind::Colon))
             })
         else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 self.at(iterable),
@@ -1035,7 +1046,7 @@ impl<'a> Typer<'a> {
                 category: ValueCategory::Unsettled,
             });
         };
-        let name_at = Location::new(self.file, name.span());
+        let name_at = Location::new(self.env.file, name.span());
         let mut passes = Vec::new();
         for key in pack.keys.iter().cloned() {
             let Some(argument) = super::forwarded_packs::pack_key_argument(&key) else {
@@ -1043,15 +1054,15 @@ impl<'a> Typer<'a> {
             };
             // Each pass binds the key as its constant and composes the
             // body, as a computed spread's pass reads its entry (FN-19).
-            let before = self.bound.len();
-            self.bound.push((name_at, argument));
-            self.pack_passes.push((name.text().to_string(), key));
+            let before = self.flow.bound.len();
+            self.flow.bound.push((name_at, argument));
+            self.flow.pack_passes.push((name.text().to_string(), key));
             passes.push(pass_block(
                 self.loop_body(child(node, SyntaxKind::Block).as_ref()),
                 at,
             ));
-            self.pack_passes.pop();
-            self.bound.truncate(before);
+            self.flow.pack_passes.pop();
+            self.flow.bound.truncate(before);
         }
         pass_block(passes, at)
     }
@@ -1068,32 +1079,32 @@ impl<'a> Typer<'a> {
     ) -> Stmt {
         let at = self.at(node);
         let body = child(node, SyntaxKind::Block);
-        let held = self.locals.len();
+        let held = self.flow.locals.len();
         let base = Expr {
             kind: ExprKind::Local(held),
             ty: sequence.ty.clone(),
             at: sequence.at,
             category: ValueCategory::Value,
         };
-        self.locals.push(Local {
+        self.flow.locals.push(Local {
             name: format!("{FIELD_LOOP_LOCAL_PREFIX}{held}"),
             at: base.at,
             kind: LocalKind::Let,
             ty: base.ty.clone(),
             category: ValueCategory::Value,
         });
-        self.assigned.push(true);
+        self.flow.assigned.push(true);
         let mut statements = vec![Stmt::Declare {
             local: held,
             value: Some(sequence),
         }];
         let name = &names[0];
-        let name_at = Location::new(self.file, name.span());
+        let name_at = Location::new(self.env.file, name.span());
         let type_queries = self.type_query_locations.len();
         // A written type inside the loop may differ in every pass.
         // Each HIR binding keeps its own type. The module's written
         // table can store only one type at a source location.
-        let outer_written = self.resolved_written.take();
+        let outer_written = self.results.resolved_written.take();
         for field in members {
             let name_ty = Type::Scalar(Scalar::Str);
             let name_local = self.declare(
@@ -1113,7 +1124,7 @@ impl<'a> Typer<'a> {
                 }),
             }];
             if let Some(value) = names.get(1) {
-                let value_at = Location::new(self.file, value.span());
+                let value_at = Location::new(self.env.file, value.span());
                 let (kind, ty) = self.member_value(base.clone(), &field.name, value_at, false);
                 let local = self.declare(
                     value.text(),
@@ -1132,7 +1143,7 @@ impl<'a> Typer<'a> {
                     }),
                 });
             }
-            self.field_passes.push((
+            self.flow.field_passes.push((
                 name_at,
                 Argument::Constant(Constant {
                     text: name.text().to_string(),
@@ -1140,20 +1151,20 @@ impl<'a> Typer<'a> {
                 }),
             ));
             pass.extend(self.loop_body(body.as_ref()));
-            self.field_passes.pop();
+            self.flow.field_passes.pop();
             // TYPE-18: the next pass reads the same syntax with a
             // different field binding. Keep only the enclosing queries.
             self.restore_type_queries(type_queries);
             statements.push(pass_block(pass, at));
         }
-        self.resolved_written = outer_written;
+        self.results.resolved_written = outer_written;
         pass_block(statements, at)
     }
 
     /// CTRL-16: a constant branch in a struct pass is checked only where
     /// selected. An ordinary runtime condition keeps its usual typing.
     fn active_field_condition(&self, condition: &SyntaxNode) -> Option<bool> {
-        if self.field_passes.is_empty() {
+        if self.flow.field_passes.is_empty() {
             return None;
         }
         match self.read_constant(condition, Some(&BOOL)) {
@@ -1165,13 +1176,13 @@ impl<'a> Typer<'a> {
     /// CTRL-16: a graph range with fixed bounds gives each pass a
     /// constant name. Track it only while reading that pass's body.
     fn enter_range_bindings(&mut self, sequence: &Expr, names: &[LocalId]) -> usize {
-        let scope = self.unrolled_range_bindings.len();
-        if self.graph
+        let scope = self.flow.unrolled_range_bindings.len();
+        if self.modes.graph
             && let ExprKind::Range { lower, upper } = &sequence.kind
-            && self.is_fixed(lower, &self.unrolled_range_bindings)
-            && self.is_fixed(upper, &self.unrolled_range_bindings)
+            && self.is_fixed(lower, &self.flow.unrolled_range_bindings)
+            && self.is_fixed(upper, &self.flow.unrolled_range_bindings)
         {
-            self.unrolled_range_bindings.extend_from_slice(names);
+            self.flow.unrolled_range_bindings.extend_from_slice(names);
         }
         scope
     }
@@ -1199,10 +1210,10 @@ impl<'a> Typer<'a> {
             let expected = Type::Scalar(Scalar::I64);
             let value = self.expression(node, Some(&expected));
             let value = self.fit(value, &expected, name);
-            if self.graph
+            if self.modes.graph
                 && let Some(report) = range_connection(&value, name, self.category(&value))
             {
-                self.diagnostics.emit(report);
+                self.results.diagnostics.emit(report);
             }
             Box::new(value)
         };
@@ -1234,11 +1245,11 @@ impl<'a> Typer<'a> {
         ) else {
             return (ExprKind::Unread, Type::Unknown);
         };
-        let before_sequence = self.diagnostics.len();
+        let before_sequence = self.results.diagnostics.len();
         let mut sequence = self.loop_iterable(&sequence_node);
         let binding_ty = self.loop_bindings(&sequence, 1).remove(0);
-        let sequence_reported = self.diagnostics.len() != before_sequence;
-        let over = if self.graph {
+        let sequence_reported = self.results.diagnostics.len() != before_sequence;
+        let over = if self.modes.graph {
             self.category(&sequence)
         } else {
             ValueCategory::Value
@@ -1246,12 +1257,12 @@ impl<'a> Typer<'a> {
         let (item_category, _) = bound_by_loop(over, &sequence.ty, 1);
         let binding = self.declare(
             name.text(),
-            Location::new(self.file, name.span()),
+            Location::new(self.env.file, name.span()),
             LocalKind::Iteration,
             binding_ty,
             true,
         );
-        self.locals[binding].category = item_category[0];
+        self.flow.locals[binding].category = item_category[0];
         let (element, expected_size) = match not_null(expected) {
             Some(Type::List { element, size }) => (Some(&**element), size.as_ref()),
             _ => (None, None),
@@ -1259,12 +1270,12 @@ impl<'a> Typer<'a> {
         let fixed = expected_size.filter(|size| !matches!(size.value, ConstantValue::Unbounded));
         // It is possible to make no entries. What happens in an entry
         // cannot prove a binding assigned, present, or returned after it.
-        let before = self.assigned.clone();
-        let returned = self.returned;
-        let present = self.present.len();
+        let before = self.flow.assigned.clone();
+        let returned = self.flow.returned;
+        let present = self.flow.present.len();
         let range_scope = self.enter_range_bindings(&sequence, &[binding]);
         let value = self.expression_with_fit(&entry, element, ValueUse::Required, fit);
-        self.unrolled_range_bindings.truncate(range_scope);
+        self.flow.unrolled_range_bindings.truncate(range_scope);
         let value = match element {
             Some(element) => {
                 let pattern_type = fit.input_type(&value, element);
@@ -1276,21 +1287,22 @@ impl<'a> Typer<'a> {
             }
             None => value,
         };
-        self.present.truncate(present);
-        self.assigned = restored(&before, self.locals.len(), true);
-        self.returned = returned;
+        self.flow.present.truncate(present);
+        self.flow.assigned = restored(&before, self.flow.locals.len(), true);
+        self.flow.returned = returned;
         let size = if sequence_reported {
             fixed.cloned()
-        } else if self.graph || fixed.is_some() {
+        } else if self.modes.graph || fixed.is_some() {
             self.comprehension_size(&sequence_node, &sequence, over, fixed)
         } else {
             None
         };
         // EXPR-17: an ordinary range result has the same list shape as
         // its entries written out. A temporal result uses the pass count.
-        let range_entry =
-            (self.graph && fixed.is_none() && matches!(sequence.kind, ExprKind::Range { .. }))
-                .then(|| self.category(&value));
+        let range_entry = (self.modes.graph
+            && fixed.is_none()
+            && matches!(sequence.kind, ExprKind::Range { .. }))
+        .then(|| self.category(&value));
         let pending_range =
             range_entry == Some(ValueCategory::Unsettled) && !sequence_reported && size.is_some();
         if pending_range && let Type::List { size: extent, .. } = &mut sequence.ty {
@@ -1299,7 +1311,7 @@ impl<'a> Typer<'a> {
             *extent = size.clone();
         }
         let ty = if pending_range
-            || self.graph && !sequence_reported && size.is_none() && open(&sequence.ty)
+            || self.modes.graph && !sequence_reported && size.is_none() && open(&sequence.ty)
         {
             // The fixed list's size and the type of the binding can
             // still depend on instance selection.
@@ -1316,7 +1328,7 @@ impl<'a> Typer<'a> {
         };
         (
             ExprKind::ListComprehension {
-                composition: self.graph,
+                composition: self.modes.graph,
                 binding,
                 sequence: Box::new(sequence),
                 entry: Box::new(value),
@@ -1352,7 +1364,7 @@ impl<'a> Typer<'a> {
                 }
                 _ => None,
             }
-        } else if (!self.graph || over != ValueCategory::Value)
+        } else if (!self.modes.graph || over != ValueCategory::Value)
             && let Some(size) = fixed_list_extent(&sequence.ty)
         {
             if crate::constant::worked_out(&size.value) {
@@ -1362,7 +1374,7 @@ impl<'a> Typer<'a> {
                 });
             }
             None
-        } else if !self.graph
+        } else if !self.modes.graph
             && let ExprKind::Sequence(entries) = &sequence.kind
             && matches!(sequence.ty, Type::List { .. })
         {
@@ -1372,8 +1384,9 @@ impl<'a> Typer<'a> {
         };
         let Some(value) = size.filter(crate::constant::worked_out) else {
             if !open(&sequence.ty) {
-                self.diagnostics
-                    .emit(comprehension_extent_error(sequence.at, self.graph));
+                self.results
+                    .diagnostics
+                    .emit(comprehension_extent_error(sequence.at, self.modes.graph));
             }
             return expected.cloned();
         };
@@ -1397,7 +1410,7 @@ impl<'a> Typer<'a> {
             } else {
                 format!("this is `{ty}`, and `for` with two names loops over a dictionary")
             };
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 sequence.at,
@@ -1419,7 +1432,7 @@ impl<'a> Typer<'a> {
         else {
             return None;
         };
-        match self.program.modules[*module].details.get(*declaration) {
+        match self.env.program.modules[*module].details.get(*declaration) {
             Some(Detail::Enum(read)) => Some(read.members.len()),
             _ => None,
         }
@@ -1437,7 +1450,7 @@ impl<'a> Typer<'a> {
         {
             return (selector.ty.clone(), members);
         }
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             selector.at,
@@ -1475,9 +1488,9 @@ impl<'a> Typer<'a> {
         // case selected, and over a connection each case is a child
         // graph selected at runtime ... a case's assignments and returns
         // follow CTRL-14."
-        let outer = self.temporal;
-        if self.graph && self.category(&selector) == ValueCategory::Connection {
-            self.temporal = Some(self.locals.len());
+        let outer = self.flow.temporal;
+        if self.modes.graph && self.category(&selector) == ValueCategory::Connection {
+            self.flow.temporal = Some(self.flow.locals.len());
         }
         let (of, members) = self.switch_type(&selector);
         // ERR-3: where the selector is a direct guard, its two sides
@@ -1485,8 +1498,8 @@ impl<'a> Typer<'a> {
         // saved bool, a test of anything else, or a test of a
         // connection proves nothing.
         let (when_true, when_false) = self.null_tests(&selector);
-        let before = self.assigned.clone();
-        let before_returned = self.returned;
+        let before = self.flow.assigned.clone();
+        let before_returned = self.flow.returned;
         // What is assigned at the end of each case, whether it has
         // returned, and what the selector proves in it (ERR-3).
         let mut ends: Vec<(Vec<bool>, bool)> = Vec::new();
@@ -1501,8 +1514,8 @@ impl<'a> Typer<'a> {
                     let Some(written) = inside.next() else {
                         continue;
                     };
-                    self.assigned = restored(&before, self.locals.len(), false);
-                    self.returned = before_returned;
+                    self.flow.assigned = restored(&before, self.flow.locals.len(), false);
+                    self.flow.returned = before_returned;
                     let label = self.expression(&written, Some(&of));
                     let label = self.fit(label, &of, "the selector");
                     // CTRL-6: "Switch labels are typed source constants,
@@ -1511,8 +1524,8 @@ impl<'a> Typer<'a> {
                     let read = self.read_constant(&written, Some(&of));
                     // FN-3: "Where a constant is required, a `switch`
                     // label ... a connection rejects."
-                    if self.graph && self.category(&label) == ValueCategory::Connection {
-                        self.diagnostics.emit(error(
+                    if self.modes.graph && self.category(&label) == ValueCategory::Connection {
+                        self.results.diagnostics.emit(error(
                             Category::Phase,
                             codes::CONNECTION_AS_CONSTANT,
                             label.at,
@@ -1533,7 +1546,7 @@ impl<'a> Typer<'a> {
                         // program's own, is a label: whether it repeats
                         // another is left unjudged (CTRL-6, "compared by
                         // resolved value").
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Type,
                             codes::SWITCH_LABEL_CONSTANT,
                             label.at,
@@ -1547,7 +1560,7 @@ impl<'a> Typer<'a> {
                     let case_type = if of == Type::Unknown { &label.ty } else { &of };
                     let value = constant
                         .as_ref()
-                        .and_then(|constant| self::label(self.program, constant, case_type));
+                        .and_then(|constant| self::label(self.env.program, constant, case_type));
                     if let Some(constant) = constant {
                         match seen
                             .iter()
@@ -1557,6 +1570,7 @@ impl<'a> Typer<'a> {
                             .find(|(other, _)| other.equals(&constant) == Some(true))
                         {
                             Some((_, first)) => self
+                                .results
                                 .diagnostics
                                 .emit(duplicate_switch_label(label.at, *first)),
                             None => seen.push((constant, label.at)),
@@ -1573,17 +1587,17 @@ impl<'a> Typer<'a> {
                     // case and of itself after the `switch`; what the
                     // selector proves in the case survives it on paths
                     // that do not return (ERR-3).
-                    let frame = self.present.len();
-                    self.present.extend_from_slice(case_facts);
+                    let frame = self.flow.present.len();
+                    self.flow.present.extend_from_slice(case_facts);
                     let body = self.read_statements(inside);
-                    self.present.truncate(frame);
-                    ends.push((self.assigned.clone(), self.returned));
+                    self.flow.present.truncate(frame);
+                    ends.push((self.flow.assigned.clone(), self.flow.returned));
                     end_facts.push((case_facts, false));
                     cases.push(hir::Case { label, value, body });
                 }
                 SyntaxKind::SwitchDefault => {
-                    self.assigned = restored(&before, self.locals.len(), false);
-                    self.returned = before_returned;
+                    self.flow.assigned = restored(&before, self.flow.locals.len(), false);
+                    self.flow.returned = before_returned;
                     // ERR-3: a `default` takes the selector values no
                     // case names (CTRL-6): the one side the cases
                     // leave, which proves that side's fact. Where they
@@ -1596,11 +1610,11 @@ impl<'a> Typer<'a> {
                         (true, false) => &when_false,
                         _ => &[],
                     };
-                    let frame = self.present.len();
-                    self.present.extend_from_slice(default_facts);
+                    let frame = self.flow.present.len();
+                    self.flow.present.extend_from_slice(default_facts);
                     let body = self.read_statements(part.children());
-                    self.present.truncate(frame);
-                    ends.push((self.assigned.clone(), self.returned));
+                    self.flow.present.truncate(frame);
+                    ends.push((self.flow.assigned.clone(), self.flow.returned));
                     end_facts.push((default_facts, true_taken && false_taken));
                     default = Some(body);
                 }
@@ -1613,16 +1627,16 @@ impl<'a> Typer<'a> {
             .count();
         let exhaustive = default.is_some() || members.is_some_and(|count| covered == count);
         let cases_return = !ends.is_empty() && ends.iter().all(|(_, returned)| *returned);
-        if self.graph {
+        if self.modes.graph {
             if open(&selector.ty) && default.is_none() && cases_return {
-                self.returning_tails.insert(at, vec![at]);
+                self.flow.returning_tails.insert(at, vec![at]);
             } else {
-                self.returning_tails.remove(&at);
+                self.flow.returning_tails.remove(&at);
             }
         }
-        let count = self.locals.len();
+        let count = self.flow.locals.len();
         if exhaustive && !ends.is_empty() {
-            self.assigned = (0..count)
+            self.flow.assigned = (0..count)
                 .map(|local| {
                     // A local a later case declares is not assigned
                     // at the end of an earlier one.
@@ -1631,10 +1645,10 @@ impl<'a> Typer<'a> {
                     })
                 })
                 .collect();
-            self.returned = cases_return;
+            self.flow.returned = cases_return;
         } else {
-            self.assigned = restored(&before, count, false);
-            self.returned = before_returned;
+            self.flow.assigned = restored(&before, count, false);
+            self.flow.returned = before_returned;
         }
         // ERR-3: "Track ... terminating branches, and merges": what the
         // selector proves holds after the `switch` where every path
@@ -1666,8 +1680,8 @@ impl<'a> Typer<'a> {
                 .collect(),
             None => Vec::new(),
         };
-        self.present.extend(merged);
-        self.temporal = outer;
+        self.flow.present.extend(merged);
+        self.flow.temporal = outer;
         Stmt::Switch {
             selector,
             cases,
@@ -1680,7 +1694,7 @@ impl<'a> Typer<'a> {
     pub(super) fn returning_statement(&self, tail: Option<&Stmt>) -> Option<&[Location]> {
         match tail? {
             Stmt::Expr(value) => self.returning_expression(value),
-            Stmt::Switch { at, .. } => self.returning_tails.get(at).map(Vec::as_slice),
+            Stmt::Switch { at, .. } => self.flow.returning_tails.get(at).map(Vec::as_slice),
             _ => None,
         }
     }
@@ -1692,7 +1706,7 @@ impl<'a> Typer<'a> {
                 None => self.returning_statement(statements.last()),
             }
         } else {
-            self.returning_tails.get(&tail.at).map(Vec::as_slice)
+            self.flow.returning_tails.get(&tail.at).map(Vec::as_slice)
         }
     }
 }

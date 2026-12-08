@@ -432,9 +432,9 @@ impl Emitter<'_> {
              struct {name}\n\
              {{\n\
              {INDENT}static constexpr auto name = {};\n\
-             {INDENT}static void eval(::hgraph::In<\"list\", {list}, ::hgraph::InputValidity::Unchecked> list, ::hgraph::In<\"index\", {keyed}> index, ::hgraph::Out<::hgraph::REF<{element}>> {OUT})\n\
+             {INDENT}static void eval(::hgraph::In<\"list\", {list}, ::hgraph::InputValidity::Unchecked> list_, ::hgraph::In<\"index\", {keyed}> index_, ::hgraph::Out<::hgraph::REF<{element}>> {OUT})\n\
              {INDENT}{{\n\
-             {INDENT}{INDENT}::{namespace}::select_element(list, index, {OUT});\n\
+             {INDENT}{INDENT}::{namespace}::select_element(list_, index_, {OUT});\n\
              {INDENT}}}\n\
              }};\n",
             names::string(&format!("{graph}:element"))

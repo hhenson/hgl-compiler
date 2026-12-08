@@ -198,29 +198,34 @@ impl GraphDestinations {
             None
         };
         let selecting = RefCell::new(Vec::new());
-        let mut typer = Typer::bare(
-            program,
-            owner,
-            &owner.declarations[declaration],
-            reading.as_ref().unwrap_or(signature),
-            Tables {
-                bindings: &bindings,
-                written: &written,
-                calls: &calls,
-                selecting: &selecting,
+        let found = Tables {
+            bindings: &bindings,
+            written: &written,
+            calls: &calls,
+            selecting: &selecting,
+        };
+        let env = super::Env {
+            inputs: super::InstanceInputs {
+                arguments: self.replay_source.then(|| {
+                    map.iter()
+                        .map(|(at, argument)| (*at, (*argument).clone()))
+                        .collect()
+                }),
+                ..Default::default()
             },
-            diagnostics,
-        );
-        typer.test_candidates = test_candidates.or(typer.test_candidates);
-        if self.replay_source {
-            typer.instance = map
-                .iter()
-                .map(|(at, argument)| (*at, (*argument).clone()))
-                .collect();
-        }
-        typer.graph = true;
+            ..super::Env::new(
+                program,
+                owner,
+                &owner.declarations[declaration],
+                reading.as_ref().unwrap_or(signature),
+                found,
+            )
+            .with_test_candidates(test_candidates)
+        };
+        let mut typer = Typer::from_env(env, found.selecting, diagnostics);
+        typer.modes.graph = true;
         record_with(program, body, true, Some(&mut typer), Some(place_required));
-        typer.locals.clone_from(&body.locals);
+        typer.flow.locals.clone_from(&body.locals);
         if !self.expressions.is_empty()
             || !self.list_assignments.is_empty()
             || !self.unsettled_iterations.is_empty()
@@ -262,7 +267,7 @@ impl GraphDestinations {
             NodeMut::Statement(Stmt::Return {
                 value: Some(value), ..
             }) => {
-                let Some(expected) = &typer.signature.result else {
+                let Some(expected) = &typer.env.signature.result else {
                     return;
                 };
                 (value, expected.clone(), "the function's result", true)
@@ -272,12 +277,12 @@ impl GraphDestinations {
                 value: Some(value),
             }) => (
                 value,
-                typer.locals[*local].ty.clone(),
+                typer.flow.locals[*local].ty.clone(),
                 "the type written for it",
                 false,
             ),
             NodeMut::Statement(Stmt::Assign { local, value, .. }) => {
-                let expected = typer.locals[*local].ty.clone();
+                let expected = typer.flow.locals[*local].ty.clone();
                 if self.list_assignments.contains(&value.at)
                     && let Type::List { element, size } = &expected
                     && matches!(&value.ty, Type::List { size: given, .. } if given == size)
@@ -329,7 +334,7 @@ impl GraphDestinations {
                     if self.unsettled_iterations.contains(&bound.at)
                         && let Some(report) = range_connection(bound, name, typer.category(bound))
                     {
-                        typer.diagnostics.emit(report);
+                        typer.results.diagnostics.emit(report);
                     }
                 }
                 return;
@@ -479,7 +484,7 @@ impl GraphDestinations {
                 ty: Type::Delta(of),
                 ..
             }) => {
-                let Some(properties) = typer.program.delta_properties(of) else {
+                let Some(properties) = typer.env.program.delta_properties(of) else {
                     return;
                 };
                 for argument in arguments {
@@ -612,6 +617,7 @@ impl GraphDestinations {
             over == ValueCategory::Connection && crate::constant::worked_out(&extent.value)
         }) else {
             typer
+                .results
                 .diagnostics
                 .emit(comprehension_extent_error(sequence.at, true));
             return;
@@ -699,6 +705,7 @@ impl GraphDestinations {
                 if let Some((first, seen_at_source)) = members.get_mut(&member) {
                     if replayed || !*seen_at_source {
                         typer
+                            .results
                             .diagnostics
                             .emit(duplicate_switch_label(case.label.at, *first));
                     }
@@ -745,14 +752,14 @@ impl GraphDestinations {
         else {
             return;
         };
-        let Detail::Struct(structure) = &typer.program.modules[*module].details[*declaration]
+        let Detail::Struct(structure) = &typer.env.program.modules[*module].details[*declaration]
         else {
             return;
         };
-        let Some(types) = typer.program.field_types(ty) else {
+        let Some(types) = typer.env.program.field_types(ty) else {
             return;
         };
-        let before = typer.diagnostics.len();
+        let before = typer.results.diagnostics.len();
         for argument in arguments {
             let Some(slot) = argument.parameter else {
                 continue;
@@ -785,7 +792,7 @@ impl GraphDestinations {
         }
         // GEN-3, ERR-9: an inferred application checks its requirements
         // once its arguments fit and its type is concrete.
-        if completed && infer_types && typer.diagnostics.len() == before {
+        if completed && infer_types && typer.results.diagnostics.len() == before {
             typer.requires_met(at, (*module, *declaration), generic_arguments);
         }
     }
@@ -803,7 +810,7 @@ impl GraphDestinations {
             let template = match callee {
                 Callee::Anonymous(function) => &function.template,
                 Callee::Parameter { parameter, .. } => {
-                    let Some(slot) = typer.signature.parameters.get(*parameter) else {
+                    let Some(slot) = typer.env.signature.parameters.get(*parameter) else {
                         return;
                     };
                     let Type::Function(template) = &slot.ty else {
@@ -828,7 +835,7 @@ impl GraphDestinations {
             }
             return;
         };
-        let owner = &typer.program.modules[module];
+        let owner = &typer.env.program.modules[module];
         let Detail::Callable(signature) = &owner.details[declaration] else {
             return;
         };
@@ -1041,7 +1048,7 @@ fn check_control(
     hir::walk_statement_nodes(statements, &mut |node| {
         match node {
             Node::Expression(Expr { kind, at, .. }) => {
-                if let Some(selected) = Selected::of(typer.program, kind) {
+                if let Some(selected) = Selected::of(typer.env.program, kind) {
                     for (local, written, inside) in typer.places_given(&selected) {
                         scopes.check_write(
                             typer,
@@ -1056,7 +1063,7 @@ fn check_control(
             }
             Node::Statement(Stmt::Return { value, at }) => {
                 if scopes.children.contains_key(at) {
-                    typer.diagnostics.emit(child_loop_return(*at));
+                    typer.results.diagnostics.emit(child_loop_return(*at));
                 } else if check_return && value.is_some() && scopes.runtime.contains_key(at) {
                     needs_continuation = true;
                 }
@@ -1066,7 +1073,7 @@ fn check_control(
             }) => {
                 // This statement starts at its local name (the same
                 // span the declaration check reports for a child write).
-                let end = at.span.start + typer.locals[*local].name.len() as u32;
+                let end = at.span.start + typer.flow.locals[*local].name.len() as u32;
                 let written =
                     Location::new(at.file, Span::new(at.span.start, end.min(at.span.end)));
                 scopes.check_write(
@@ -1090,12 +1097,15 @@ fn check_control(
         }
     });
     if needs_continuation
-        && let Some(result) = &typer.signature.result
+        && let Some(result) = &typer.env.signature.result
         && !open(result)
     {
-        let at = typer.declaration.at;
-        let name = format!("`{}`", typer.declaration.name);
-        typer.diagnostics.emit(missing_return(at, &name, result));
+        let at = typer.env.declaration.at;
+        let name = format!("`{}`", typer.env.declaration.name);
+        typer
+            .results
+            .diagnostics
+            .emit(missing_return(at, &name, result));
     }
 }
 
@@ -1109,7 +1119,7 @@ impl Boundaries {
         inside: bool,
         written: Location,
     ) {
-        let binding = &typer.locals[local];
+        let binding = &typer.flow.locals[local];
         let report = if outside(binding, self.children.get(&at)) {
             Some(child_loop_write(binding, written))
         } else {
@@ -1121,7 +1131,7 @@ impl Boundaries {
             )
         };
         if let Some(report) = report {
-            typer.diagnostics.emit(report);
+            typer.results.diagnostics.emit(report);
         }
     }
 }

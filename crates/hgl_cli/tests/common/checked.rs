@@ -239,6 +239,8 @@ struct Citation {
 pub struct Document {
     /// The document as a path relative to the workspace, for messages.
     name: String,
+    /// The file's path, against which fragment-only links resolve.
+    path: PathBuf,
     /// The directory it is in, against which its links resolve.
     directory: PathBuf,
     /// The directory of its sources.
@@ -255,6 +257,7 @@ impl Document {
         let text = read_text(&checked.document);
         let mut document = Document {
             name: relative_name(&checked.document),
+            path: checked.document.clone(),
             directory: checked
                 .document
                 .parent()
@@ -845,4 +848,160 @@ pub fn sources_accepted(checked: &Checked) -> Vec<String> {
             String::from_utf8_lossy(&ran.stderr)
         )]
     }
+}
+
+/// Every Markdown file of the workspace's architecture and reference
+/// documentation: `README.md`, `AGENTS.md`, and every `.md` under `docs/`.
+pub fn documentation_files() -> Vec<PathBuf> {
+    let root = workspace();
+    let mut files = vec![root.join("README.md"), root.join("AGENTS.md")];
+    let mut docs: Vec<PathBuf> = WalkDir::new(root.join("docs"))
+        .sort_by_file_name()
+        .into_iter()
+        .map(|entry| entry.expect("a directory entry").into_path())
+        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "md"))
+        .collect();
+    docs.sort();
+    files.extend(docs);
+    files
+}
+
+/// GitHub-style heading anchor slug for `heading`.
+fn heading_slug(heading: &str) -> String {
+    heading
+        .trim()
+        .chars()
+        .filter_map(|ch| {
+            if ch == ' ' {
+                Some('-')
+            } else if ch == '-' || ch == '_' || ch.is_alphanumeric() {
+                Some(ch.to_ascii_lowercase())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Unique heading anchor slugs in `headings`, adding `-1`, `-2`, ...
+/// on duplicates just as GitHub Flavored Markdown does.
+fn heading_anchors(headings: &[Heading]) -> BTreeSet<String> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut anchors = BTreeSet::new();
+    for heading in headings {
+        let base = heading_slug(&heading.text);
+        let count = counts.entry(base.clone()).or_default();
+        let slug = if *count == 0 {
+            base
+        } else {
+            format!("{base}-{count}")
+        };
+        *count += 1;
+        anchors.insert(slug);
+    }
+    anchors
+}
+
+/// Checks every local link and `#fragment` heading anchor across `files`,
+/// returning `path:line: what` for each broken target or missing heading.
+pub fn documentation_links(files: &[PathBuf]) -> Vec<String> {
+    let documents: Vec<(PathBuf, Document)> = files
+        .iter()
+        .map(|path| {
+            let dir = path.parent().expect("a document is in a directory");
+            let doc = Document::read(&Checked::new(path, dir));
+            let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+            (canonical, doc)
+        })
+        .collect();
+    let anchors_by_file: BTreeMap<&PathBuf, BTreeSet<String>> = documents
+        .iter()
+        .map(|(canonical, doc)| (canonical, heading_anchors(&doc.headings)))
+        .collect();
+    let mut problems = Vec::new();
+    for (_, doc) in &documents {
+        problems.extend(check_doc_links(doc, &anchors_by_file));
+    }
+    problems
+}
+
+/// Checks the links of one parsed `doc` against `anchors_by_file`.
+fn check_doc_links(
+    doc: &Document,
+    anchors_by_file: &BTreeMap<&PathBuf, BTreeSet<String>>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for link in &doc.links {
+        if link.destination.contains("://") || link.destination.starts_with("mailto:") {
+            continue;
+        }
+        let (path_part, fragment) = match link.destination.split_once('#') {
+            Some((path, frag)) => (path, Some(frag)),
+            None => (link.destination.as_str(), None),
+        };
+        let target = if path_part.is_empty() {
+            doc.path.clone()
+        } else {
+            doc.directory.join(path_part)
+        };
+        let Ok(canonical) = target.canonicalize() else {
+            problems.push(doc.at(
+                link.line,
+                format!("the link `{}` names nothing", link.destination),
+            ));
+            continue;
+        };
+        if let Some(anchor) = fragment
+            && !anchor.is_empty()
+            && let Some(anchors) = anchors_by_file.get(&canonical)
+            && !anchors.contains(anchor)
+        {
+            problems.push(doc.at(
+                link.line,
+                format!(
+                    "the link `{}` names no heading `#{anchor}`",
+                    link.destination
+                ),
+            ));
+        }
+    }
+    problems
+}
+
+/// Checks that `architecture_index` links every `.md` stage document in
+/// `stage_dir`, so no split stage file is left unlinked.
+pub fn architecture_stage_links(architecture_index: &Path, stage_dir: &Path) -> Vec<String> {
+    let dir = architecture_index
+        .parent()
+        .expect("architecture index is in a directory");
+    let doc = Document::read(&Checked::new(architecture_index, dir));
+    let linked: BTreeSet<PathBuf> = doc
+        .links
+        .iter()
+        .filter_map(|link| local_path(&link.destination))
+        .filter_map(|path| dir.join(path).canonicalize().ok())
+        .collect();
+    let entries = fs::read_dir(stage_dir)
+        .unwrap_or_else(|error| panic!("cannot list {}: {error}", stage_dir.display()));
+    let mut stages: Vec<PathBuf> = entries
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+        .collect();
+    stages.sort();
+    stages
+        .into_iter()
+        .filter_map(|stage| {
+            let canonical = stage.canonicalize().unwrap_or_else(|_| stage.clone());
+            (!linked.contains(&canonical)).then(|| {
+                doc.at(
+                    1,
+                    format!(
+                        "{} is not linked from {}",
+                        relative_name(&stage),
+                        relative_name(architecture_index)
+                    ),
+                )
+            })
+        })
+        .collect()
 }

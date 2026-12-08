@@ -55,15 +55,13 @@ impl<'a> Typer<'a> {
     /// takes is read as composition is (`Typer::eval`). TST-17: an
     /// integration test "may inject `run_config`, before its other
     /// statements ... Its value code may read `run_config` then".
-    pub(super) fn test(mut self, integration: bool) -> Option<Body> {
-        child(&self.declaration.syntax, SyntaxKind::Block)?;
-        self.graph = false;
-        self.testing = true;
-        self.value_code = true;
-        self.integration = integration;
-        let statements = self.read_statements(test_statements(&self.declaration.syntax));
+    pub(super) fn test(mut self) -> Option<Body> {
+        child(&self.env.declaration.syntax, SyntaxKind::Block)?;
+        self.modes.graph = false;
+        self.modes.value_code = true;
+        let statements = self.read_statements(test_statements(&self.env.declaration.syntax));
         Some(Body {
-            locals: self.locals,
+            locals: self.flow.locals,
             statements,
         })
     }
@@ -83,11 +81,21 @@ impl<'a> Typer<'a> {
     /// is where a node uses a capability before its graph runs: with
     /// no parameter and no input, each is value code.
     pub(super) fn store(mut self, written: &[StoreStatement]) -> Option<Body> {
-        self.hook = Some(Hook::Start);
-        self.applying = true;
         // UNIT-14: "Those statements ... are value code", whose operators
         // select among all candidates (GEN-5).
-        self.value_code = true;
+        self.modes.value_code = true;
+        let statements = self.with_position(
+            |modes| &mut modes.hook,
+            Some(Hook::Start),
+            |typer| typer.store_statements(written),
+        );
+        Some(Body {
+            locals: self.flow.locals,
+            statements,
+        })
+    }
+
+    fn store_statements(&mut self, written: &[StoreStatement]) -> Vec<Stmt> {
         let mut statements = Vec::new();
         for store in written {
             let Some(node) = store.syntax.children().next() else {
@@ -100,10 +108,10 @@ impl<'a> Typer<'a> {
                 // other."
                 for name in tokens(&node).filter(|token| token.kind() == SyntaxKind::Ident) {
                     if name.text() != "global_state" && name.text() != RUN_CONFIG {
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Phase,
                             codes::APPLICATION_STATEMENT,
-                            Location::new(self.file, name.span()),
+                            Location::new(self.env.file, name.span()),
                             format!(
                                 "an application injects `run_config` and `global_state`, and \
                                  not `{}`",
@@ -116,12 +124,12 @@ impl<'a> Typer<'a> {
                 statements.extend(self.inject(&node));
                 continue;
             }
-            let reported = self.diagnostics.len();
+            let reported = self.results.diagnostics.len();
             let statement = self.statement(&node);
             // A call that is itself rejected is not judged again
             // (ERR-9).
-            if self.diagnostics.len() == reported && !self.puts_to_the_store(&statement) {
-                self.diagnostics.emit(
+            if self.results.diagnostics.len() == reported && !self.puts_to_the_store(&statement) {
+                self.results.diagnostics.emit(
                     error(
                         Category::Phase,
                         codes::APPLICATION_STATEMENT,
@@ -133,7 +141,7 @@ impl<'a> Typer<'a> {
                     )
                     .with_note("`inject global_state`, and then `put(global_state, key, value)`"),
                 );
-            } else if self.diagnostics.len() == reported {
+            } else if self.results.diagnostics.len() == reported {
                 // "its value is read as a constant's is (UNIT-13)": the
                 // store is `put`'s own argument, and is read by nothing
                 // the call is given. A value that reads the store,
@@ -142,7 +150,7 @@ impl<'a> Typer<'a> {
                 // `run_config` after that `inject`, and no other
                 // capability."
                 for at in self.reads_of_the_store(&statement) {
-                    self.diagnostics.emit(
+                    self.results.diagnostics.emit(
                         error(
                             Category::Phase,
                             codes::APPLICATION_STATEMENT,
@@ -162,10 +170,7 @@ impl<'a> Typer<'a> {
             }
             statements.push(statement);
         }
-        Some(Body {
-            locals: self.locals,
-            statements,
-        })
+        statements
     }
 
     /// Where a `put` on the store reads the store again, in what it is
@@ -187,8 +192,8 @@ impl<'a> Typer<'a> {
             }
             argument.value.walk(&mut |part| {
                 if let ExprKind::Local(local) = &part.kind
-                    && self.locals[*local].kind == LocalKind::Inject
-                    && self.locals[*local].name != RUN_CONFIG
+                    && self.flow.locals[*local].kind == LocalKind::Inject
+                    && self.flow.locals[*local].name != RUN_CONFIG
                 {
                     reads.push(part.at);
                 }
@@ -212,8 +217,8 @@ impl<'a> Typer<'a> {
         let Some((module, declaration)) = callee.declaration() else {
             return false;
         };
-        let put = Some(module) == self.program.core()
-            && self.program.modules[module].declarations[declaration].name == "put";
+        let put = Some(module) == self.env.program.core()
+            && self.env.program.modules[module].declarations[declaration].name == "put";
         // The store is `put`'s first parameter, wherever its argument
         // is written: `put(key: "limit", store: global_state, value: 3)`.
         let on_store = arguments
@@ -223,8 +228,8 @@ impl<'a> Typer<'a> {
                 matches!(
                     &argument.value.kind,
                     ExprKind::Local(local)
-                        if self.locals[*local].kind == LocalKind::Inject
-                            && self.locals[*local].name == "global_state"
+                        if self.flow.locals[*local].kind == LocalKind::Inject
+                            && self.flow.locals[*local].name == "global_state"
                 )
             });
         put && on_store
@@ -259,7 +264,7 @@ impl<'a> Typer<'a> {
         // part: an `eval`, and so a comparison with one (ERR-9). A type
         // known in part is known to be no `bool`: the list of `[]`.
         if !open(&condition.ty) && condition.ty != BOOL {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 condition.at,
@@ -270,7 +275,7 @@ impl<'a> Typer<'a> {
             // "Wiring-time": known when the test's graph is built, and
             // no connection, whose value is known only as the graph
             // runs.
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::CONNECTION_AS_CONSTANT,
@@ -294,7 +299,7 @@ impl<'a> Typer<'a> {
             SyntaxKind::EvalExpr | SyntaxKind::RunExpr => true,
             SyntaxKind::NameExpr => self
                 .local_of(node)
-                .is_some_and(|local| matches!(self.locals[local].ty, Type::Trace { .. })),
+                .is_some_and(|local| matches!(self.flow.locals[local].ty, Type::Trace { .. })),
             _ => false,
         }
     }
@@ -405,13 +410,13 @@ impl<'a> Typer<'a> {
     pub(super) fn eval(&mut self, node: &SyntaxNode) -> (ExprKind, Type) {
         let at = self.at(node);
         let real_time = node.kind() == SyntaxKind::RunExpr;
-        if real_time && !self.integration {
+        if real_time && !self.env.integration() {
             // "the word": the first token of the form.
             let word = match node.first_token() {
-                Some(word) => Location::new(self.file, word.span()),
+                Some(word) => Location::new(self.env.file, word.span()),
                 None => at,
             };
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::RUN_POSITION,
@@ -442,7 +447,7 @@ impl<'a> Typer<'a> {
             // A call of a name nothing binds is left for the prelude,
             // and is not judged (ERR-9).
             if !self.unbound(called.as_ref()) {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Type,
                         codes::EVAL_TARGET,
@@ -465,10 +470,10 @@ impl<'a> Typer<'a> {
         // target of an `eval`": an eval lifts a value function (TST-8),
         // and that one is not lifted.
         if let Some(Detail::Callable(signature)) =
-            self.program.modules[module].details.get(declaration)
+            self.env.program.modules[module].details.get(declaration)
             && signature.parameters.iter().any(|parameter| parameter.var)
         {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::EVAL_TARGET,
                 self.at(&target),
@@ -484,17 +489,24 @@ impl<'a> Typer<'a> {
         let name = called.name.clone();
         // TST-5: the call an eval takes is composition's: "Composition
         // and eval choose the temporal definition if one exists" (FN-4).
-        let composing = std::mem::replace(&mut self.graph, true);
-        self.evaluating = true;
-        let (kind, ty) = self.call_function(
-            &called.name,
-            &called.arguments,
-            (module, declaration),
-            None,
-            called.generics,
+        let composing = std::mem::replace(&mut self.modes.graph, true);
+        // Starting a new target call consumes any pending eval, as the
+        // target calls themselves do when they begin reading arguments.
+        self.modes.take_eval();
+        let (kind, ty) = self.with_position(
+            |modes| &mut modes.evaluating,
+            true,
+            |typer| {
+                typer.call_function(
+                    &called.name,
+                    &called.arguments,
+                    (module, declaration),
+                    None,
+                    called.generics,
+                )
+            },
         );
-        self.evaluating = false;
-        self.graph = composing;
+        self.modes.graph = composing;
         // The call is held to what any call in a graph is: a `const`
         // parameter is given no connection (FN-3).
         self.constants_of(&kind);
@@ -524,7 +536,7 @@ impl<'a> Typer<'a> {
             _ => &[],
         };
         let has_result = matches!(
-            self.program.modules[module].details.get(declaration),
+            self.env.program.modules[module].details.get(declaration),
             Some(Detail::Callable(signature)) if signature.result_at_call(generics).is_some()
         );
         let call = Expr {
@@ -545,7 +557,7 @@ impl<'a> Typer<'a> {
             }
             let statement = holder.is_some_and(|parent| parent.kind() == SyntaxKind::ExprStmt);
             if !statement {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Type,
                         codes::EVAL_NO_RESULT,
@@ -596,10 +608,11 @@ impl<'a> Typer<'a> {
     /// `run_config` ... a field the statement does not name is the
     /// injected configuration's." `None` anywhere else.
     fn injected_run_config(&self) -> Option<LocalId> {
-        if !self.integration {
+        if !self.env.integration() {
             return None;
         }
-        self.locals
+        self.flow
+            .locals
             .iter()
             .position(|local| local.kind == LocalKind::Inject && local.name == RUN_CONFIG)
     }
@@ -614,6 +627,7 @@ impl<'a> Typer<'a> {
         let generic = match target.kind() {
             SyntaxKind::TypedConstructor => true,
             SyntaxKind::UndecidedConstructor => self
+                .env
                 .module
                 .decisions
                 .iter()
@@ -644,7 +658,7 @@ impl<'a> Typer<'a> {
                 Some(Called {
                     name,
                     arguments,
-                    generics: self.calls.get(&(self.file, start)).copied(),
+                    generics: self.env.calls.get(&(self.env.file, start)).copied(),
                 })
             }
             _ => None,
@@ -657,7 +671,7 @@ impl<'a> Typer<'a> {
     fn evaluated(&self, name: &SyntaxToken) -> Option<(usize, usize)> {
         let (module, declarations) = self.declarations(name)?;
         let kind_of =
-            |declaration: usize| self.program.modules[module].declarations[declaration].kind;
+            |declaration: usize| self.env.program.modules[module].declarations[declaration].kind;
         let of_role = |role: Role| {
             declarations.iter().copied().find(|&declaration| {
                 matches!(
@@ -677,8 +691,9 @@ impl<'a> Typer<'a> {
     fn unbound(&self, called: Option<&Called<'a>>) -> bool {
         called.is_some_and(|called| {
             !self
+                .env
                 .bindings
-                .contains_key(&(self.file, called.name.span().start))
+                .contains_key(&(self.env.file, called.name.span().start))
         })
     }
 
@@ -697,8 +712,8 @@ impl<'a> Typer<'a> {
     /// given is read as value code is: a `const` parameter takes a
     /// value, and a temporal call there is `call.role`.
     pub(super) fn run_statement(mut self, store: Option<&Body>) -> Option<Run> {
-        self.graph = false;
-        self.value_code = true;
+        self.modes.graph = false;
+        self.modes.value_code = true;
         // RUN-6: the resolver exposes the application's injection to
         // the entry arguments. Give the same declaration its typed local.
         if let Some(configuration) = store.and_then(|body| {
@@ -719,15 +734,15 @@ impl<'a> Typer<'a> {
                 true,
             );
         }
-        let form = self.declaration.syntax.children().next()?;
+        let form = self.env.declaration.syntax.children().next()?;
         let at = self.at(&form);
         let real_time = form.kind() == SyntaxKind::RunExpr;
         if let Some(braces) = child(&form, SyntaxKind::OperatorConfig) {
             let brace = match braces.first_token() {
-                Some(brace) => Location::new(self.file, brace.span()),
+                Some(brace) => Location::new(self.env.file, brace.span()),
                 None => self.at(&braces),
             };
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::RUN_CONFIGURATION,
@@ -752,7 +767,7 @@ impl<'a> Typer<'a> {
         // "An entry is a temporal function with no temporal
         // parameters." A signature not read is not judged.
         let entry = function.filter(|&(module, declaration)| {
-            let module = &self.program.modules[module];
+            let module = &self.env.program.modules[module];
             let temporal = module.declarations[declaration].kind.role() == Some(Role::Temporal);
             let inputs = match module.details.get(declaration) {
                 Some(Detail::Callable(signature)) => signature
@@ -779,7 +794,7 @@ impl<'a> Typer<'a> {
             }
             _ => {
                 if !self.unbound(called.as_ref()) {
-                    self.diagnostics.emit(
+                    self.results.diagnostics.emit(
                         error(
                             Category::Type,
                             codes::RUN_ENTRY,
@@ -806,7 +821,7 @@ impl<'a> Typer<'a> {
         };
         Some(Run {
             real_time,
-            locals: self.locals,
+            locals: self.flow.locals,
             call,
             at,
         })
@@ -819,7 +834,7 @@ impl<'a> Typer<'a> {
             TraceStyle::Dense => "dense",
             TraceStyle::Timed(_) => "timed",
         };
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::TRACE_STYLE,
@@ -997,7 +1012,7 @@ impl<'a> Typer<'a> {
         match &time.ty {
             Type::Scalar(scalar @ (Scalar::Duration | Scalar::Datetime)) => match key {
                 Some(first) if first != scalar => {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
                         time.at,
@@ -1014,7 +1029,7 @@ impl<'a> Typer<'a> {
                 None => *key = Some(*scalar),
             },
             ty if !open(ty) => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     time.at,
@@ -1043,7 +1058,7 @@ impl<'a> Typer<'a> {
         };
         if let Some(now) = now {
             if last.is_some_and(|before| now <= before) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TRACE_KEY_ORDER,
                     time.at,
@@ -1060,7 +1075,7 @@ impl<'a> Typer<'a> {
 
     /// Reports a `_` where none stands (EXPR-8, TST-7).
     pub(super) fn placeholder(&mut self, hole: &SyntaxNode, message: &str, rule: &'static str) {
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TRACE_PLACEHOLDER,
             self.at(hole),

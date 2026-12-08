@@ -57,7 +57,7 @@ use super::anonymous::{anonymous_arguments, anonymous_signature};
 use super::expressions::{integer_literal, reads_an_element};
 use super::names::{self, identifier};
 use super::statements::Scope;
-use super::types::enum_name;
+use super::types::enum_member;
 
 /// The concrete signature and C++ name at a value call site.
 struct ValueTarget<'a> {
@@ -502,7 +502,7 @@ impl Emitter<'_> {
                     return self.missing(at, &format!("the type `{list_type}`"));
                 };
                 let list = format!(
-                    "[](const auto& entries) {{ return {ty}(entries.begin(), entries.end()); }}({value})"
+                    "[](const auto& entries_) {{ return {ty}(entries_.begin(), entries_.end()); }}({value})"
                 );
                 written.push((
                     index,
@@ -928,11 +928,7 @@ fn constant_value(program: &Program, value: &ConstantValue) -> Option<String> {
         ConstantValue::Bool(flag) => Some(flag.to_string()),
         ConstantValue::Member(member) => {
             let (module, declaration) = member.of.as_ref()?.declared;
-            Some(format!(
-                "{}::{}",
-                enum_name(program, module, declaration),
-                identifier(&member.name)
-            ))
+            Some(enum_member(program, module, declaration, &member.name))
         }
         _ => None,
     }

@@ -78,13 +78,13 @@ impl<'a> Typer<'a> {
         fit: ExpressionFit,
     ) -> Expr {
         self.expressing += 1;
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let mut value = self.expression_read(node, expected, value_use, fit);
         // A call with a settled type already has a result. Only an
         // unknown type needs the callee's signature to distinguish absence.
         if value_use == ValueUse::Required
             && value.ty == Type::Unknown
-            && self.diagnostics.len() == reported
+            && self.results.diagnostics.len() == reported
             && let ExprKind::Call { callee, .. } = &value.kind
             && self.call_has_no_result(callee)
         {
@@ -93,7 +93,7 @@ impl<'a> Typer<'a> {
             } else {
                 "FN-7"
             };
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 value.at,
@@ -103,6 +103,8 @@ impl<'a> Typer<'a> {
         }
         self.expressing -= 1;
         if self
+            .env
+            .inputs
             .unsettled_results
             .is_some_and(|calls| calls.contains(&value.at))
         {
@@ -164,133 +166,133 @@ impl<'a> Typer<'a> {
             return self.read_literal_part(node, &lifted, fit);
         }
         let at = self.at(node);
-        let (kind, ty) = match node.kind() {
-            SyntaxKind::Literal => self.literal(node, expected),
-            SyntaxKind::TypeOfExpr => {
-                let (ty, _) = self.type_query_operand(node);
-                (
-                    ExprKind::Literal(Value::Type(Box::new(ty))),
-                    Type::TypeValue,
-                )
-            }
-            SyntaxKind::NameExpr => return self.name(node),
-            // "Parentheses select grouping" (EXPR-1): the expression
-            // inside, where it stands.
-            SyntaxKind::ParenExpr => {
-                if let Some(inner) = node.children().next() {
-                    return self.expression_with_fit(&inner, expected, value_use, fit);
+        let (kind, ty) =
+            match node.kind() {
+                SyntaxKind::Literal => self.literal(node, expected),
+                SyntaxKind::TypeOfExpr => {
+                    let (ty, _) = self.type_query_operand(node);
+                    (
+                        ExprKind::Literal(Value::Type(Box::new(ty))),
+                        Type::TypeValue,
+                    )
                 }
-                (ExprKind::Unread, Type::Unknown)
-            }
-            SyntaxKind::TupleExpr | SyntaxKind::SequencePair => self.tuple(node, expected, fit),
-            SyntaxKind::SequenceExpr => self.sequence(node, expected, fit),
-            SyntaxKind::SetExpr => {
-                let context =
-                    not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || open(ty));
-                let (kind, ty) = self.sequence(node, context, fit);
-                let ty = match ty {
-                    Type::List { element, .. } => {
-                        let set = Type::Set(element);
-                        self.check_collection_constants(node.children(), &set);
-                        self.check_inferred_key(&set, at);
-                        set
+                SyntaxKind::NameExpr => return self.name(node),
+                // "Parentheses select grouping" (EXPR-1): the expression
+                // inside, where it stands.
+                SyntaxKind::ParenExpr => {
+                    if let Some(inner) = node.children().next() {
+                        return self.expression_with_fit(&inner, expected, value_use, fit);
                     }
-                    other => other,
-                };
-                (kind, ty)
-            }
-            SyntaxKind::KeyedExpr => self.keyed_literal(node, not_null(expected), fit),
-            SyntaxKind::ListComprehension => self.list_comprehension(node, expected, fit),
-            SyntaxKind::PackComprehension => {
-                self.check_pack_comprehension(node);
-                (ExprKind::Unread, Type::Unknown)
-            }
-            SyntaxKind::PackKeyMembership => self.pack_key_membership(node),
-            SyntaxKind::UnaryExpr => self.unary(node, expected),
-            SyntaxKind::BinaryExpr => self.binary(node, expected),
-            SyntaxKind::CallExpr => self.call(node, expected, value_use.is_used(), fit),
-            SyntaxKind::TypedConstructor => self.typed_constructor(node, expected),
-            SyntaxKind::DeltaConstructor => self.delta_constructor(node),
-            SyntaxKind::UndecidedConstructor => {
-                // GEN-14: the resolver decided what the node is. One
-                // that is comparisons is for a later part.
-                let constructor = self
-                    .module
-                    .decisions
-                    .iter()
-                    .any(|decision| decision.at == at && decision.constructor == Some(true));
-                if constructor {
-                    self.typed_constructor(node, expected)
-                } else {
                     (ExprKind::Unread, Type::Unknown)
                 }
-            }
-            SyntaxKind::MemberExpr => self.member(node),
-            SyntaxKind::TypeCall => self.type_call(node),
-            // The body has its own scope and result (FN-7, FN-14).
-            // The function itself has no general callable type.
-            SyntaxKind::FnExpr => {
-                let parameters = self.anonymous_parameters(node);
-                let result = child(node, SyntaxKind::ReturnType)
-                    .and_then(|annotation| self.anonymous_type(&annotation))
-                    .unwrap_or(Type::Unknown);
-                self.anonymous_body(node, parameters, &result);
-                (ExprKind::Unread, Type::Unknown)
-            }
-            SyntaxKind::ImpliedMember => self.implied_member(node, expected),
-            SyntaxKind::IndexExpr => self.index(node),
-            // TST-3: "Eval traces are test-local values." An `eval`
-            // anywhere but in a named test is not read.
-            SyntaxKind::EvalExpr if self.testing => self.eval(node),
-            // TST-17: "beside `eval` it writes `run call` (RUN-3),
-            // whose value is the run's output as an eval's is."
-            SyntaxKind::RunExpr if self.testing => self.eval(node),
-            // A block or an `if` whose value is used.
-            SyntaxKind::Block | SyntaxKind::IfExpr => {
-                let (value, outcome) = self.flow_with_fit(node, expected, value_use, fit);
-                // CTRL-10: "A block whose last statement is an
-                // expression has that expression's value and type; any
-                // other block has none."
-                if value_use == ValueUse::Required && matches!(outcome, Outcome::Nothing) {
-                    self.diagnostics.emit(error(
-                        Category::Type,
-                        codes::TYPE_MISMATCH,
-                        at,
-                        "this has no value: a block's value is its last statement, when that \
-                         is an expression"
-                            .to_string(),
-                        "CTRL-10",
-                    ));
-                }
-                // TYPE-14: what is null alone is of the type its place
-                // expects, and rejects where nothing gives it one.
-                if matches!(outcome, Outcome::Null) {
-                    let mut value = value;
-                    match expected {
-                        Some(expected) if !open(expected) => {
-                            value.ty = nullable(expected.clone());
+                SyntaxKind::TupleExpr | SyntaxKind::SequencePair => self.tuple(node, expected, fit),
+                SyntaxKind::SequenceExpr => self.sequence(node, expected, fit),
+                SyntaxKind::SetExpr => {
+                    let context =
+                        not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || open(ty));
+                    let (kind, ty) = self.sequence(node, context, fit);
+                    let ty = match ty {
+                        Type::List { element, .. } => {
+                            let set = Type::Set(element);
+                            self.check_collection_constants(node.children(), &set);
+                            self.check_inferred_key(&set, at);
+                            set
                         }
-                        Some(_) => {}
-                        None => self.diagnostics.emit(error(
+                        other => other,
+                    };
+                    (kind, ty)
+                }
+                SyntaxKind::KeyedExpr => self.keyed_literal(node, not_null(expected), fit),
+                SyntaxKind::ListComprehension => self.list_comprehension(node, expected, fit),
+                SyntaxKind::PackComprehension => {
+                    self.check_pack_comprehension(node);
+                    (ExprKind::Unread, Type::Unknown)
+                }
+                SyntaxKind::PackKeyMembership => self.pack_key_membership(node),
+                SyntaxKind::UnaryExpr => self.unary(node, expected),
+                SyntaxKind::BinaryExpr => self.binary(node, expected),
+                SyntaxKind::CallExpr => self.call(node, expected, value_use.is_used(), fit),
+                SyntaxKind::TypedConstructor => self.typed_constructor(node, expected),
+                SyntaxKind::DeltaConstructor => self.delta_constructor(node),
+                SyntaxKind::UndecidedConstructor => {
+                    // GEN-14: the resolver decided what the node is. One
+                    // that is comparisons is for a later part.
+                    let constructor =
+                        self.env.module.decisions.iter().any(|decision| {
+                            decision.at == at && decision.constructor == Some(true)
+                        });
+                    if constructor {
+                        self.typed_constructor(node, expected)
+                    } else {
+                        (ExprKind::Unread, Type::Unknown)
+                    }
+                }
+                SyntaxKind::MemberExpr => self.member(node),
+                SyntaxKind::TypeCall => self.type_call(node),
+                // The body has its own scope and result (FN-7, FN-14).
+                // The function itself has no general callable type.
+                SyntaxKind::FnExpr => {
+                    let parameters = self.anonymous_parameters(node);
+                    let result = child(node, SyntaxKind::ReturnType)
+                        .and_then(|annotation| self.anonymous_type(&annotation))
+                        .unwrap_or(Type::Unknown);
+                    self.anonymous_body(node, parameters, &result);
+                    (ExprKind::Unread, Type::Unknown)
+                }
+                SyntaxKind::ImpliedMember => self.implied_member(node, expected),
+                SyntaxKind::IndexExpr => self.index(node),
+                // TST-3: "Eval traces are test-local values." An `eval`
+                // anywhere but in a named test is not read.
+                SyntaxKind::EvalExpr if self.env.testing() => self.eval(node),
+                // TST-17: "beside `eval` it writes `run call` (RUN-3),
+                // whose value is the run's output as an eval's is."
+                SyntaxKind::RunExpr if self.env.testing() => self.eval(node),
+                // A block or an `if` whose value is used.
+                SyntaxKind::Block | SyntaxKind::IfExpr => {
+                    let (value, outcome) = self.flow_with_fit(node, expected, value_use, fit);
+                    // CTRL-10: "A block whose last statement is an
+                    // expression has that expression's value and type; any
+                    // other block has none."
+                    if value_use == ValueUse::Required && matches!(outcome, Outcome::Nothing) {
+                        self.results.diagnostics.emit(error(
                             Category::Type,
-                            codes::NULL_CONTEXT,
+                            codes::TYPE_MISMATCH,
                             at,
-                            "this is null when its condition does not hold, and nothing here \
-                             gives that a type: write the type"
+                            "this has no value: a block's value is its last statement, when that \
+                         is an expression"
                                 .to_string(),
-                            "TYPE-14",
-                        )),
+                            "CTRL-10",
+                        ));
+                    }
+                    // TYPE-14: what is null alone is of the type its place
+                    // expects, and rejects where nothing gives it one.
+                    if matches!(outcome, Outcome::Null) {
+                        let mut value = value;
+                        match expected {
+                            Some(expected) if !open(expected) => {
+                                value.ty = nullable(expected.clone());
+                            }
+                            Some(_) => {}
+                            None => self.results.diagnostics.emit(error(
+                                Category::Type,
+                                codes::NULL_CONTEXT,
+                                at,
+                                "this is null when its condition does not hold, and nothing here \
+                             gives that a type: write the type"
+                                    .to_string(),
+                                "TYPE-14",
+                            )),
+                        }
+                        return value;
                     }
                     return value;
                 }
-                return value;
-            }
-            _ => (ExprKind::Unread, Type::Unknown),
-        };
+                _ => (ExprKind::Unread, Type::Unknown),
+            };
         if matches!(kind, ExprKind::Unread) && node.kind() != SyntaxKind::FnExpr {
             self.forget();
         }
-        if self.graph {
+        if self.modes.graph {
             self.constants_of(&kind);
         }
         let value = Expr {
@@ -322,68 +324,62 @@ impl<'a> Typer<'a> {
             };
             return (ty, known);
         }
-        let mark = self.mark();
-        // A cold block may assign an existing local, including
-        // its graph category or capability alias (TYPE-18).
-        let locals = self.locals.clone();
-        let aliases = self.aliases.clone();
-        let returns = (self.must_return, self.returning_tails.clone());
-        let lifecycle = (self.hook, self.initializing, self.caching);
-        let querying = self.type_query;
-        let enclosing_selection = std::mem::take(&mut self.nested_query_selects);
-        self.type_query = true;
-        self.hook = None;
-        self.initializing = false;
-        self.caching = false;
-        let operand = query
-            .children()
-            .next()
-            .map(|node| self.expression(&node, None));
-        let provisional_result = operand
-            .as_ref()
-            .and_then(|value| self.provisional_type(value, mark.selecting))
-            .is_some();
-        let ty = operand.map_or(Type::Unknown, |value| value.ty);
-        let new_errors = self.diagnostics.as_slice()[mark.diagnostics..]
-            .iter()
-            .any(|report| report.severity == hgl_diagnostics::Severity::Error);
-        // The outer descriptor can contain this query as a nominal argument.
-        // Retain its need for selection without adding its calls to runtime HIR.
-        let selects = provisional_result || self.nested_query_selects;
-        self.nested_query_selects = enclosing_selection || (querying && selects);
-        // TYPE-18 evaluates nothing of the operand. Its local
-        // effects and deferred calls do not belong to the body.
-        self.restore_read(mark, false);
-        self.locals = locals;
-        self.aliases = aliases;
-        (self.must_return, self.returning_tails) = returns;
-        (self.hook, self.initializing, self.caching) = lifecycle;
-        self.type_query = querying;
+        let mut mark = self.mark();
+        // A cold block may assign an existing local or its capability alias (TYPE-18).
+        let querying = self.modes.type_query;
+        let enclosing_selection = self.results.set_nested_query_selects(false);
+        let selections_before = self.results.selections().len();
+        let (ty, new_errors, selects) = self.in_type_query(|typer| {
+            let operand = query
+                .children()
+                .next()
+                .map(|node| typer.expression(&node, None));
+            let provisional_result = operand
+                .as_ref()
+                .and_then(|value| typer.provisional_type(value, selections_before))
+                .is_some();
+            let ty = operand.map_or(Type::Unknown, |value| value.ty);
+            let new_errors = typer.results.diagnostics.as_slice()[mark.results.diagnostics..]
+                .iter()
+                .any(|report| report.severity == hgl_diagnostics::Severity::Error);
+            // The outer descriptor can contain this query as a nominal argument.
+            // Retain its need for selection without adding its calls to runtime HIR.
+            let selects = provisional_result || typer.results.nested_query_selects;
+            typer
+                .results
+                .set_nested_query_selects(enclosing_selection || (querying && selects));
+            typer.results.discard_selections(&mark.results);
+            // TYPE-18 evaluates nothing of the operand. Its local
+            // effects and deferred calls do not belong to the body.
+            typer.restore_read(&mut mark, false);
+            (ty, new_errors, selects)
+        });
         let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
         let result = if new_errors {
             crate::constant::QueryType::Reported
         } else if !querying
             && selects
-            && self.instance.is_empty()
-            && self.pack_inputs.is_none()
-            && !self.signature.generics.is_empty()
+            && self.env.instance().is_empty()
+            && self.env.inputs.pack_inputs.is_none()
+            && !self.env.signature.generics.is_empty()
         {
             // GEN-7, TYPE-18: an open generic body's provisional operator
             // result cannot settle a Type-valued argument or its requirements.
             // Reread the cold operand with the concrete body and its locals.
             crate::constant::QueryType::InstanceDependent(
-                self.signature
+                self.env
+                    .signature
                     .generics
                     .iter()
                     .map(super::type_queries::query_binding)
                     .collect(),
             )
         } else if has_unknown {
-            if self.diagnostics.has_errors() {
+            if self.results.diagnostics.has_errors() {
                 crate::constant::QueryType::Reported
-            } else if !self.signature.generics.is_empty()
-                && self.instance.is_empty()
-                && self.pack_inputs.is_none()
+            } else if !self.env.signature.generics.is_empty()
+                && self.env.instance().is_empty()
+                && self.env.inputs.pack_inputs.is_none()
             {
                 // TYPE-18, GEN-8: the operand of a cold query in a generic
                 // body may select its result only in the concrete instance.
@@ -422,7 +418,7 @@ impl<'a> Typer<'a> {
     /// What a form this pass does not read assigns is not followed, so
     /// every `var` may have a value after it.
     pub(super) fn forget(&mut self) {
-        self.assigned.fill(true);
+        self.flow.assigned.fill(true);
     }
 
     /// A literal, with the type its form gives it. `null` has the type
@@ -464,7 +460,7 @@ impl<'a> Typer<'a> {
                                         Type::Atomic(inner) if matches!(**inner, Type::Nullable(_))
                                     )
                         );
-                        self.diagnostics.emit(if optional {
+                        self.results.diagnostics.emit(if optional {
                             report.with_note(format!("a published null is `{expected}()`"))
                         } else {
                             report
@@ -476,7 +472,7 @@ impl<'a> Typer<'a> {
                     // "`null` has the nullable type its place expects,
                     // and rejects where nothing gives it one."
                     None => {
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Type,
                             codes::NULL_CONTEXT,
                             self.at(node),
@@ -501,10 +497,10 @@ impl<'a> Typer<'a> {
     /// pass has read.
     pub(super) fn local_of(&self, node: &SyntaxNode) -> Option<LocalId> {
         let name = name_token(node)?;
-        match self.bindings.get(&(self.file, name.span().start))? {
+        match self.env.bindings.get(&(self.env.file, name.span().start))? {
             // FN-14 and ERR-9: a forbidden capture was already reported
             // by the resolver, so it supplies no type to this use.
-            Binding::Local { at, kind } => self.declared.get(at).copied().filter(|&local| {
+            Binding::Local { at, kind } => self.flow.declared.get(at).copied().filter(|&local| {
                 !self.is_capture(local) || (kind.capture_allowed() && !self.is_capability(local))
             }),
             Binding::Declarations { .. } => None,
@@ -517,10 +513,10 @@ impl<'a> Typer<'a> {
     fn name(&mut self, node: &SyntaxNode) -> Expr {
         let at = self.at(node);
         if crate::syntax::is_keyed_field_name(node)
-            && let Some(reports) = self.module.contextual_type_reports.get(&at)
+            && let Some(reports) = self.env.module.contextual_type_reports.get(&at)
         {
             for report in reports {
-                self.diagnostics.emit(report.clone());
+                self.results.diagnostics.emit(report.clone());
             }
         }
         let unread = Expr {
@@ -531,13 +527,13 @@ impl<'a> Typer<'a> {
         };
         if let Some(local) = self.local_of(node) {
             if self.names_pack(local) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     at,
                     format!(
                         "`{}` is a pack and cannot be read as an ordinary value",
-                        self.locals[local].name
+                        self.flow.locals[local].name
                     ),
                     "FN-19",
                 ));
@@ -554,7 +550,7 @@ impl<'a> Typer<'a> {
         // UNIT-13: "A constant is read by its name wherever an ordinary
         // value is." Its type is the one it is written with.
         if let Some((module, &[declaration])) = self.declarations(&name) {
-            let owner = &self.program.modules[module];
+            let owner = &self.env.program.modules[module];
             if let Some(Detail::Constant(ty)) = owner.details.get(declaration) {
                 return Expr {
                     kind: ExprKind::Constant {
@@ -586,7 +582,7 @@ impl<'a> Typer<'a> {
             }
         }
         let Some(Binding::Local { at: declared, kind }) =
-            self.bindings.get(&(self.file, name.span().start))
+            self.env.bindings.get(&(self.env.file, name.span().start))
         else {
             return unread;
         };
@@ -611,6 +607,7 @@ impl<'a> Typer<'a> {
             return unread;
         }
         let Some(generic) = self
+            .env
             .signature
             .generics
             .iter()
@@ -633,7 +630,8 @@ impl<'a> Typer<'a> {
         };
         Expr {
             kind: self
-                .instance
+                .env
+                .instance()
                 .iter()
                 .find_map(|(parameter, argument)| {
                     // A contextual argument reread in an instance can
@@ -641,7 +639,7 @@ impl<'a> Typer<'a> {
                     if parameter == declared
                         && let Argument::Constant(given) = argument
                     {
-                        self.program.constant(&given.value, &ty, at)
+                        self.env.program.constant(&given.value, &ty, at)
                     } else {
                         None
                     }
@@ -658,7 +656,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-13: a type name does not denote an ordinary value.
     fn reject_type_name_value(&mut self, name: &str, at: Location, declared: Location) {
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
@@ -675,25 +673,25 @@ impl<'a> Typer<'a> {
     pub(super) fn read_local(&mut self, local: LocalId, node: &SyntaxNode) -> Expr {
         let at = self.at(node);
         // TYPE-18 obtains a declared type without evaluating the local.
-        if !self.type_query && !self.assigned[local] {
-            self.diagnostics.emit(
+        if !self.modes.type_query && !self.flow.assigned[local] {
+            self.results.diagnostics.emit(
                 error(
                     Category::Name,
                     codes::BINDING_UNASSIGNED,
                     at,
                     format!(
                         "`{}` is read before it is given a value",
-                        self.locals[local].name
+                        self.flow.locals[local].name
                     ),
                     "EXPR-3",
                 )
-                .with_related(self.locals[local].at, "declared here"),
+                .with_related(self.flow.locals[local].at, "declared here"),
             );
             // One report for one `var`.
-            self.assigned[local] = true;
+            self.flow.assigned[local] = true;
         }
-        if self.bound_children.contains_key(&local)
-            && let Type::Endpoint(payload) = &self.locals[local].ty
+        if self.flow.bound_children.contains_key(&local)
+            && let Type::Endpoint(payload) = &self.flow.locals[local].ty
         {
             let value = self.child_read(
                 node,
@@ -706,9 +704,9 @@ impl<'a> Typer<'a> {
             );
             // ERR-12 refines the value read by this alias. Where the
             // alias names its endpoint, ERR-14 still takes the locator.
-            if self.naming != Some(at)
-                && self.binding_child != Some(at)
-                && self.present.contains(&Fact::Present(local))
+            if self.modes.naming != Some(at)
+                && self.modes.binding_child != Some(at)
+                && self.flow.present.contains(&Fact::Present(local))
                 && let Type::Nullable(inner) = &value.ty
             {
                 return Expr {
@@ -721,13 +719,14 @@ impl<'a> Typer<'a> {
             return value;
         }
         if self.is_temporal_input(local)
-            && (self.hook.is_some() || self.initializing || self.caching)
+            && (self.modes.hook.is_some() || self.modes.initializer.is_some())
         {
             // TIME-1: where a child is read, `parts[1]`, the read is the
             // child's, judged where the child is (`child_read`); and a
             // child named as an endpoint, `valid(parts[1])`, is not read.
-            let child = self.reads_children() && self.continues_chain(node, &self.locals[local].ty);
-            if !child && self.naming != Some(at) {
+            let child =
+                self.reads_children() && self.continues_chain(node, &self.flow.locals[local].ty);
+            if !child && self.modes.naming != Some(at) {
                 // FN-16: "A `ref` parameter and its children ... are
                 // endpoints, not values". A child of one is reported where
                 // it is read (`child_read`).
@@ -740,10 +739,10 @@ impl<'a> Typer<'a> {
         }
         // FN-16, proposed: "a read of its value rejects", of `out` of a
         // `ref` result, a part of it among them.
-        if Some(local) == self.out
-            && self.signature.reference
+        if Some(local) == self.flow.out
+            && self.env.signature.reference
             && self.reads_children()
-            && self.naming != Some(at)
+            && self.modes.naming != Some(at)
         {
             self.ref_read(local, None, RefRead::Value, at);
         }
@@ -752,13 +751,13 @@ impl<'a> Typer<'a> {
         // neither reads nor writes it". Nor does a `state`'s or a
         // `cache`'s initializer, which gives it its first value on
         // every start (TIME-6), before the node has published.
-        if Some(local) == self.out {
-            if self.hook == Some(Hook::Start) {
+        if Some(local) == self.flow.out {
+            if self.modes.hook == Some(Hook::Start) {
                 self.out_lifecycle(
                     at,
                     "`out` is neither read nor written in `start`".to_string(),
                 );
-            } else if self.initializing || self.caching {
+            } else if self.modes.initializer.is_some() {
                 self.out_lifecycle(
                     at,
                     "`out` is read in a `when` and in `stop`, and a `state` or a `cache` is \
@@ -771,14 +770,14 @@ impl<'a> Typer<'a> {
         // may wake a handler that subscribes to no input. "Any use in
         // `start` counts; what a function given the capability does
         // with it is not followed."
-        if self.hook == Some(Hook::Start)
+        if self.modes.hook == Some(Hook::Start)
             && self.capability(local).is_some_and(|capability| {
-                let injected = &self.locals[capability];
+                let injected = &self.flow.locals[capability];
                 injected.kind == LocalKind::Inject
                     && matches!(injected.name.as_str(), "scheduler" | "alarm")
             })
         {
-            self.driven = true;
+            self.flow.driven = true;
         }
         // TIME-8: "A capability is used within the node that injects it
         // and is not retained". An injected capability other than `out`,
@@ -787,14 +786,14 @@ impl<'a> Typer<'a> {
         if self.is_capability(local)
             && let Some(how) = self.retained(node)
         {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Injectable,
                     codes::CAPABILITY_AS_VALUE,
                     at,
                     format!(
                         "`{}` is a capability, and is not retained: this is {how}",
-                        self.locals[local].name
+                        self.flow.locals[local].name
                     ),
                     "TIME-8",
                 )
@@ -806,24 +805,30 @@ impl<'a> Typer<'a> {
         }
         // ERR-12: "Refine that same binding to T on paths proving a
         // non-null T? value".
-        let present = self.present.contains(&Fact::Present(local));
-        let ty = match &self.locals[local].ty {
+        let present = self.flow.present.contains(&Fact::Present(local));
+        let ty = match &self.flow.locals[local].ty {
             Type::Nullable(inner) if present => inner.as_ref().clone(),
             ty => ty.clone(),
         };
         // GEN-3, GEN-7: while one member of a stated membership is tried,
         // a read sees the member where its type names a generic parameter.
-        let ty = if self.trying_member {
-            let map: Vec<_> = self.instance.iter().map(|(at, arg)| (*at, arg)).collect();
+        let ty = if self.modes.trying_member {
+            let map: Vec<_> = self
+                .env
+                .instance()
+                .iter()
+                .map(|(at, arg)| (*at, arg))
+                .collect();
             crate::declared::substitute_within(&ty, &map)
         } else {
             ty
         };
         if let Some((_, Argument::Constant(value))) = self
+            .flow
             .field_passes
             .iter()
-            .find(|(binding, _)| *binding == self.locals[local].at)
-            && let Some(kind) = self.program.constant(&value.value, &ty, at)
+            .find(|(binding, _)| *binding == self.flow.locals[local].at)
+            && let Some(kind) = self.env.program.constant(&value.value, &ty, at)
         {
             return Expr {
                 kind,
@@ -833,9 +838,11 @@ impl<'a> Typer<'a> {
             };
         }
         if let Some((_, value)) = self
+            .env
+            .inputs
             .const_inputs
             .iter()
-            .find(|(parameter, _)| *parameter == self.locals[local].at)
+            .find(|(parameter, _)| *parameter == self.flow.locals[local].at)
         {
             return Expr {
                 at,
@@ -848,8 +855,8 @@ impl<'a> Typer<'a> {
         } else {
             ExprKind::Local(local)
         };
-        let endpoint = self.is_temporal_input(local) || Some(local) == self.out;
-        let ty = if self.hook.is_some() && endpoint {
+        let endpoint = self.is_temporal_input(local) || Some(local) == self.flow.out;
+        let ty = if self.modes.hook.is_some() && endpoint {
             hook_payload_type(&ty)
         } else {
             ty
@@ -865,7 +872,7 @@ impl<'a> Typer<'a> {
     /// An ordinary binding may still be unknown where a generic
     /// graph is read. Keep its null test until this instance is known.
     fn deferred_presence(&self, local: LocalId) -> bool {
-        self.graph && self.locals[local].category != ValueCategory::Connection
+        self.modes.graph && self.flow.locals[local].category != ValueCategory::Connection
     }
 
     /// The bindings the condition `condition` proves are not null: those
@@ -879,12 +886,12 @@ impl<'a> Typer<'a> {
         // parameter, or an iteration binding".
         let immutable = |local: LocalId| {
             matches!(
-                self.locals[local].kind,
+                self.flow.locals[local].kind,
                 LocalKind::Parameter | LocalKind::Let | LocalKind::Iteration
             )
         };
-        let payload = |local: LocalId| match &self.locals[local].ty {
-            Type::Endpoint(payload) if self.bound_children.contains_key(&local) => payload,
+        let payload = |local: LocalId| match &self.flow.locals[local].ty {
+            Type::Endpoint(payload) if self.flow.bound_children.contains_key(&local) => payload,
             ty => ty,
         };
         let refinable = |local: LocalId| {
@@ -901,9 +908,9 @@ impl<'a> Typer<'a> {
         // operand of the connective the test is the right operand of:
         // `outcome != null && is_ok(outcome)`.
         let tagged = |local: LocalId, known: &[Fact]| {
-            let binding = &self.locals[local];
+            let binding = &self.flow.locals[local];
             let present = Fact::Present(local);
-            let present = self.present.contains(&present) || known.contains(&present);
+            let present = self.flow.present.contains(&present) || known.contains(&present);
             let ty = match payload(local) {
                 Type::Nullable(inner) if present => inner,
                 ty => ty,
@@ -936,14 +943,15 @@ impl<'a> Typer<'a> {
     /// that are not `const` (FN-1). A parameter's local has its
     /// position among the parameters.
     pub(super) fn temporal_inputs(&self) -> Vec<LocalId> {
-        (0..self.signature.parameters.len())
+        (0..self.env.signature.parameters.len())
             .filter(|&local| self.is_temporal_input(local))
             .collect()
     }
 
     /// True when `local` is a temporal input of a temporal function.
     pub(super) fn is_temporal_input(&self, local: LocalId) -> bool {
-        self.signature
+        self.env
+            .signature
             .parameters
             .get(local)
             .is_some_and(|parameter| {
@@ -968,11 +976,10 @@ impl<'a> Typer<'a> {
             }) if !items.is_empty() => Some((module, declaration, arguments)),
             _ => None,
         };
-        if let Some(reads) = &mut self.capture_key_reads {
-            reads.push((Location::new(self.file, node.span()), schema.is_some()));
-        }
+        self.results
+            .record_capture_key(self.at(node), schema.is_some());
         if let Some((module, declaration, arguments)) = schema {
-            let declared = &self.program.modules[*module].declarations[*declaration];
+            let declared = &self.env.program.modules[*module].declarations[*declaration];
             if let Some(name) = tokens(&declared.syntax).find(|token| token.text() == declared.name)
             {
                 return self.construct(
@@ -1008,7 +1015,7 @@ impl<'a> Typer<'a> {
             sequence_element(&known[side].iter().collect::<Vec<_>>(), has_null[side])
         });
         if (key.is_none() || value.is_none()) && !expected.is_some_and(open) {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::SEQUENCE_CONTEXT,
                 self.at(node),
@@ -1027,10 +1034,9 @@ impl<'a> Typer<'a> {
     }
 
     fn check_inferred_key(&mut self, ty: &Type, at: Location) {
-        if crate::key_types::check_inferred_key(self.program, ty, at, self.diagnostics)
-            && let Some(target) = self.inferred_key_exprs
+        if crate::key_types::check_inferred_key(self.env.program, ty, at, self.results.diagnostics)
         {
-            target.borrow_mut().push(at);
+            self.results.record_inferred_key(at);
         }
     }
 
@@ -1268,7 +1274,7 @@ impl<'a> Typer<'a> {
                 && let ConstantValue::Int(size) = size.value
                 && i64::try_from(elements.len()) != Ok(size)
             {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     self.at(node),
@@ -1340,14 +1346,14 @@ impl<'a> Typer<'a> {
         // inferred type, even when another entry supplies a type now.
         // Leave a hole for the instance's join rather than fixing the
         // types of this list and of every place that infers from it.
-        let pending = self.graph && !misplaced && known.iter().any(|ty| !whole(ty));
+        let pending = self.modes.graph && !misplaced && known.iter().any(|ty| !whole(ty));
         // EXPR-9: "Entries of two types reject, and so do entries that
         // give no type: `[]`, `[null]`." Where what the place expects
         // is not known, neither is the sequence, and nothing is
         // reported.
         let Some(mut of) = sequence_element(&known, has_null) else {
             if unexpected {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::SEQUENCE_CONTEXT,
                     self.at(node),
@@ -1368,11 +1374,11 @@ impl<'a> Typer<'a> {
             // can widen integer literals but cannot convert i64 values.
             let known: Vec<&Type> = known.into_iter().filter(|ty| whole(ty)).collect();
             if let Some(joined) = sequence_element(&known, has_null) {
-                let before = self.diagnostics.len();
+                let before = self.results.diagnostics.len();
                 for entry in read.iter().flatten().filter(|entry| whole(&entry.ty)) {
                     self.fit(entry.clone(), &joined, "an element, as the first is,");
                 }
-                rejected = self.diagnostics.len() != before;
+                rejected = self.results.diagnostics.len() != before;
                 if rejected {
                     // Keep the explicit error on the source entry. There
                     // is no pending join to recheck for this sequence.

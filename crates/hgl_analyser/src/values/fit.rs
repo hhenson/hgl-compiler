@@ -182,7 +182,7 @@ impl<'a> Typer<'a> {
             } => ExprKind::CheckedChild { read, result: true },
             _ if self.window_read(&value) => ExprKind::CheckedWindow(Box::new(value)),
             _ if self.checked_whole_read(&value) => ExprKind::CheckedWhole(Box::new(value)),
-            _ if reads_delta(&value) || (!nullable && reads_cycle(self.program, &value)) => {
+            _ if reads_delta(&value) || (!nullable && reads_cycle(self.env.program, &value)) => {
                 ExprKind::CheckedDelta(Box::new(value))
             }
             _ => return value,
@@ -306,7 +306,7 @@ impl<'a> Typer<'a> {
         } else {
             error(Category::Type, codes::TYPE_MISMATCH, at, message, "EXPR-5")
         };
-        self.diagnostics.emit(diagnostic);
+        self.results.diagnostics.emit(diagnostic);
     }
 
     /// True when an argument of type `later` widens a generic parameter
@@ -325,7 +325,7 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
-        let declared = &self.program.modules[*module].declarations[*declaration];
+        let declared = &self.env.program.modules[*module].declarations[*declaration];
         declared.kind == DeclarationKind::Struct
             && has_token(&declared.syntax, SyntaxKind::KwAbstract)
             && whole(decided)
@@ -343,16 +343,14 @@ impl<'a> Typer<'a> {
         }
         // A delayed declaration query has no identity until this body is
         // checked at its making call. Keep checking the known parts here.
-        if !self.signature.generics.is_empty()
-            && self.instance.is_empty()
-            && self.pack_inputs.is_none()
+        if !self.env.signature.generics.is_empty()
+            && self.env.instance().is_empty()
+            && self.env.inputs.pack_inputs.is_none()
             && (crate::constant::type_has_instance_query(expected)
                 || crate::constant::type_has_instance_query(ty))
             && crate::declared::same_type(expected, ty) != Some(false)
         {
-            if let Some(deferred) = self.deferred_type_fit {
-                deferred.set(true);
-            }
+            self.results.defer_type_fit();
             return true;
         }
         match expected {
@@ -405,7 +403,7 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let Some(Detail::Struct(read)) =
-                self.program.modules[*module].details.get(*declaration)
+                self.env.program.modules[*module].details.get(*declaration)
             else {
                 continue;
             };
@@ -427,7 +425,7 @@ impl<'a> Typer<'a> {
             // once the arguments are in place has been given none here.
             let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
             for parent in &read.parents {
-                let parent = self.program.specialize_type(parent, &map);
+                let parent = self.env.program.specialize_type(parent, &map);
                 // Where the struct passes a type pack on to its parent,
                 // the pack is not put in place here: the parent may be
                 // the application expected, and nothing is reported of

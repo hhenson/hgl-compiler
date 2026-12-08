@@ -59,7 +59,7 @@ one executable for each test module or application
 | Temporal struct, tuple, nullable | A struct is hgraph's `NativeTSB<S>` (an `hgraph::native_bundle<S>` written beside the aggregate), or its `NominalTSB` of each field's own form where a field is optional; a tuple an `UnNamedTSB` of its positions; `atomic<S>` a `TS<S>`; a nullable `TS<Optional<T>>`. A field is a child endpoint, in a hook and in a graph (EXPR-7). A list field's member, `std::array` or `hglrt::list`, is the bundle's `list_value` schema, packed and read through the list's own value, so a whole value that crosses hgraph's value layer (an atomic struct, a configuration, the store) carries one (TYPE-9, `hglrt/structs.h`) |
 | Temporal list, fixed list | hgraph's `TSL<S>` and `TSL<S, N>`, built on as they are. A fixed list of size zero has no hgraph `TSL` (a fixed `TSL` must have a positive size), so it is written as the growing `TSL<S>` that holds no position, with its empty `std::array` value and its whole and delta publications (`hglrt/list_endpoints.h`, hgl-compiler#829) |
 | Node | A struct with `eval`, `start` and `stop`, in its module's unit, and a wiring function, in its header, that wires it: other units call the wiring function and instantiate none of hgraph's templates of the node. A handler header is the input's declared activity and validity; handlers are tested in source order. State and cache are one generated struct for each node |
-| Graph | A struct with static `compose` over `Wiring&` and typed ports, calling the wiring functions of what it wires, and a wiring function as a node has. hgraph interns identical nodes and compares native Float zero signs. Nodes with opaque configurations that can hold a float use separate wiring (NUM-2) |
+| Graph | A struct with static `compose` over `Wiring&` and typed ports, calling the wiring functions of what it wires, and a wiring function as a node has. hgraph interns identical nodes and compares native Float zero signs directly and inside nominal bundles. Nodes with opaque configurations that can hold a float use separate wiring (NUM-2) |
 | `if`, `switch`, `for` over connections | hgraph's `compiled::switch_` and `compiled::map_` wiring of compiled children (`types/compiled_subgraph.h`), each child a compiled sub-graph with its captures |
 | Lifted call | A generated node that calls the instance |
 | Source | A node with no input that schedules itself. The body is a C++23 coroutine, an `hglrt::generator` of a time and a payload (`<hglrt/generator.h>`: `std::generator`'s shape, written once for every platform because Apple clang 21's standard library has no `std::generator`), held in the node's state, made in `start` and destroyed in `stop`: `yield` inside loops and branches is written as it reads, with the body's locals in the coroutine's frame. A trial ran one on hgraph: the trace was right, a failure inside the body was the node's failure, and the frame was freed after a finished and after a failed run |
@@ -226,21 +226,23 @@ failure from old results.
 ## What hgraph is asked for
 
 The SDK is hgraph 0.9.35. It compares native Float zero signs during
-interning ([hgraph 1866](https://github.com/hhenson/hgraph/issues/1866)).
-HGL tuples and lists can still hide their floats from that comparison,
-so their nodes use unique wiring.
+interning, directly and inside nominal bundles
+([hgraph 1866](https://github.com/hhenson/hgraph/issues/1866)).
+Opaque HGL configurations such as tuples, lists, sets, dictionaries,
+optionals and non-bundled structs can still hide their floats from that
+comparison, so their nodes use unique wiring.
 
 | Issue | In hgraph | Here |
 | --- | --- | --- |
 | [1833](https://github.com/hhenson/hgraph/issues/1833) | `switch_` and `map_` wiring of compiled children with no operator registration (`types/subgraph_wiring.h`) | The control-flow work wires with them; `libhglrt` carries no glue |
 | [1822](https://github.com/hhenson/hgraph/issues/1822), [1827](https://github.com/hhenson/hgraph/issues/1827) | The growing list's first empty publication and its validity, a shrink under a map or an index, invalidation emptying a collection, and tuple deltas | The temporal list and tuple are built on hgraph as it is: core's list and tuple cases need no adaptation |
 | [1848](https://github.com/hhenson/hgraph/issues/1848) | A generator that yields a time already past skips it and goes on | That is hgraph's Python generator; a C++ node's `NodeScheduler` drops a wake at a past time, so the source driver of `libhglrt` keeps its own skip (SOURCE-3) |
-| [1834](https://github.com/hhenson/hgraph/issues/1834) | A C++ aggregate as a nominal bundle's whole value | A struct is written and read whole |
+| [1834](https://github.com/hhenson/hgraph/issues/1834) | A C++ aggregate as a nominal bundle's whole value | A bundled struct is written, read, stored (`hglrt/capabilities.h`) and configured directly as its `native_bundle` value (`emit/configuration.rs`, `emit/nodes.rs`) |
 | [1838](https://github.com/hhenson/hgraph/issues/1838) | A lighter front end for generated code (`types/generated.h`) | `libhglrt`'s headers, and so generated units, include it; the precompiled header still pays |
 | [1839](https://github.com/hhenson/hgraph/issues/1839) | A runtime and wiring library without Arrow (`HGRAPH_WITH_ARROW=OFF`) | The SDK is built so: 14 MB where it was 54, its prefix fmt, spdlog and simdjson; a test of `libhglrt` fails where Arrow or hgraph's standard library is included or linked |
 | [1837](https://github.com/hhenson/hgraph/issues/1837), [1835](https://github.com/hhenson/hgraph/issues/1835), [1836](https://github.com/hhenson/hgraph/issues/1836) | `add_node` keeps a builder's own scalars; `try_except_<G>` takes options for canonical errors; a `tenor` scalar | In use |
 | [1871](https://github.com/hhenson/hgraph/issues/1871) | `compiled::try_except_` in the front end for generated code | `capture` wires it; no header of `libhglrt` takes `graph_wiring.h`, which a test checks |
-| [1874](https://github.com/hhenson/hgraph/issues/1874) | A `std::optional<U>` member of a mapped aggregate for an `Optional<U>` field | An atomic struct that holds an optional field is written |
+| [1874](https://github.com/hhenson/hgraph/issues/1874) | A `std::optional<U>` member of a mapped aggregate for an `Optional<U>` field | An atomic or nullable struct that holds optional or nested-struct fields is written |
 | [1880](https://github.com/hhenson/hgraph/issues/1880) | `CanonicalError` hashes, so a node may be configured with one | An `error` configuration is held directly as `hgraph::Scalar<_, error>` (`emit/configuration.rs`) |
 | [1881](https://github.com/hhenson/hgraph/issues/1881) | A `REF<TS<Optional<T>>>` input bound to a `TS<T>` output through the widening | A connection of T given to a `ref` parameter of `T?` is written |
 | [1884](https://github.com/hhenson/hgraph/issues/1884) | In the evaluation a wake brings about, that wake is no longer pending | `libhglrt`'s scheduler is hgraph's, with no adaptation (CAP-4) |

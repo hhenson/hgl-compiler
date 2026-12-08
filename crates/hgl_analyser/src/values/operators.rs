@@ -66,7 +66,7 @@ enum OperatorRead<'a> {
 
 /// The source settings needed to check the public signature after a candidate
 /// has independently determined a bare callback's type (GEN-4, GEN-17).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct ReflectedCall {
     name: SyntaxToken,
     list: SyntaxNode,
@@ -137,6 +137,7 @@ impl<'a> Typer<'a> {
         // candidate. Its preliminary type cannot request that result. The
         // instance reread uses the same rule as the written-out call.
         let own: Vec<_> = self
+            .env
             .signature
             .generics
             .iter()
@@ -144,8 +145,8 @@ impl<'a> Typer<'a> {
             .collect();
         let instance_literal = given.iter().any(|argument| literal_input(&argument.value))
             && given.iter().any(|argument| mentions(argument.ty(), &own));
-        let requested =
-            (own.is_empty() || !self.instance.is_empty() || instance_literal).then(|| {
+        let requested = (own.is_empty() || !self.env.instance().is_empty() || instance_literal)
+            .then(|| {
                 let mut requested = found.clone();
                 let mut fixed = supplied.clone();
                 for argument in given {
@@ -200,7 +201,7 @@ impl<'a> Typer<'a> {
         said: bool,
         inputs: OutputInputs,
     ) -> Requested {
-        let program = self.program;
+        let program = self.env.program;
         // GEN-5, GEN-6, GEN-8: a generic value default is a request for
         // that value, not for every input-derived type. Public checks below
         // still use every argument. Written types and the expected place
@@ -395,7 +396,8 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         generics: Option<&CallArguments>,
     ) -> (ExprKind, Type) {
-        let result = match &self.program.modules[operator.module].details[operator.declaration] {
+        let result = match &self.env.program.modules[operator.module].details[operator.declaration]
+        {
             Detail::Callable(signature) => signature.result.as_ref(),
             _ => None,
         };
@@ -438,7 +440,7 @@ impl<'a> Typer<'a> {
             OperatorRead::Replay(call) => Some(call),
             _ => None,
         };
-        let program = self.program;
+        let program = self.env.program;
         let Some(Detail::Callable(public)) = program.modules[operator.module]
             .details
             .get(operator.declaration)
@@ -481,7 +483,7 @@ impl<'a> Typer<'a> {
         // out, is each candidate's to say (GEN-6: "A call is matched
         // against each candidate's own signature").
         let options = options_of(public, &candidates);
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let unit = &program.modules[operator.module];
         let dependent = dependent_slot(unit, public);
         let dependent_pack =
@@ -502,7 +504,7 @@ impl<'a> Typer<'a> {
             pack.as_ref(),
             before_spread,
         );
-        let named_generics = self.diagnostics.len() == reported
+        let named_generics = self.results.diagnostics.len() == reported
             && self.operator_generic_arguments(
                 public,
                 written.iter().map(|(key, node, _)| (key, node)),
@@ -510,7 +512,8 @@ impl<'a> Typer<'a> {
             );
         if replay.is_some() && named_generics {
             let map: Vec<_> = self
-                .instance
+                .env
+                .instance()
                 .iter()
                 .map(|(at, argument)| (*at, argument))
                 .collect();
@@ -618,22 +621,22 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         self.constants_given(&given, public);
-        if self.diagnostics.len() == reported {
+        if self.results.diagnostics.len() == reported {
             self.missing_configuration(
                 public,
                 &given,
                 name.text(),
-                Location::new(self.file, name.span()),
+                Location::new(self.env.file, name.span()),
             );
         }
         // An argument given to no parameter, or rejected itself, has
         // been reported, and one whose type is not known says nothing
         // of the candidates: the call is then not judged (ERR-9).
-        let faulty = self.diagnostics.len() != reported;
+        let faulty = self.results.diagnostics.len() != reported;
         let unknown = given
             .iter()
             .any(|given| !given.by_place && !given.by_function && open(given.ty()));
-        if self.graph
+        if self.modes.graph
             && replay.is_none()
             && !faulty
             && given.iter().any(|given| {
@@ -656,7 +659,7 @@ impl<'a> Typer<'a> {
                     .iter()
                     .map(|given| given.by_place || given.by_function)
                     .collect(),
-                captured: self.callable.is_some(),
+                captured: self.modes.callable.is_some(),
             };
             let mut kind = self.unselected(given, Form::Named);
             if let ExprKind::Call { callee, .. } = &mut kind {
@@ -679,7 +682,7 @@ impl<'a> Typer<'a> {
                 Ok(DictionaryFallback::Value) => true,
                 Ok(DictionaryFallback::Omitted) => false,
                 Err(report) => {
-                    self.diagnostics.emit(*report);
+                    self.results.diagnostics.emit(*report);
                     return (self.unselected(given, Form::Named), Type::Unknown);
                 }
             };
@@ -747,8 +750,9 @@ impl<'a> Typer<'a> {
         let pending_default = match unfit {
             Some(Unfit::Unresolved { .. }) if trial_call.is_some() => trial_call.as_ref(),
             Some(unfit) => {
-                self.diagnostics
-                    .emit(unfit.diagnostic(public, Location::new(self.file, name.span())));
+                self.results
+                    .diagnostics
+                    .emit(unfit.diagnostic(public, Location::new(self.env.file, name.span())));
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
             None => None,
@@ -793,7 +797,7 @@ impl<'a> Typer<'a> {
             written_generics.as_deref(),
         ) {
             given.retain(value_argument);
-            let at = Location::new(self.file, name.span());
+            let at = Location::new(self.env.file, name.span());
             let called = self.call_required(
                 operator,
                 result,
@@ -827,7 +831,7 @@ impl<'a> Typer<'a> {
         // its candidates' `requires` state, so a cycle found under them
         // reports `requires.cycle` at the call. Its own test is a step
         // of the tests underway, so a requirement can come back to it.
-        let at = Location::new(self.file, name.span());
+        let at = Location::new(self.env.file, name.span());
         let test_root = self.test_root.replace(at);
         // GEN-10, GEN-16: the whole test begins with nothing kept of an
         // earlier one, and ends with the flip check of the repeats it
@@ -869,7 +873,7 @@ impl<'a> Typer<'a> {
         // under its stated requirements": where that is for a generic
         // parameter of the declaration being read, what its `requires`
         // states settles it ([`Typer::select_per_instance`]).
-        let named = Location::new(self.file, name.span());
+        let named = Location::new(self.env.file, name.span());
         // GEN-16: a cycle found under this call's test is its rejection,
         // already reported at the call (`requires.cycle`): the call is
         // not judged further, and no candidate is said to be missing.
@@ -890,16 +894,18 @@ impl<'a> Typer<'a> {
                 // GEN-16: a cycle an earlier pass of the call reported
                 // is not reported again.
                 if report.code.as_str() != crate::codes::REQUIRES_CYCLE
-                    || !cycle_reported(self.diagnostics, report.primary)
+                    || !cycle_reported(self.results.diagnostics, report.primary)
                 {
-                    self.diagnostics.emit(report);
+                    self.results.diagnostics.emit(report);
                 }
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
             Settled::Elsewhere if untold => {
                 // GEN-13: a requirement tested past [`REQUIRING`] is why.
-                if self.report_past_requiring(past_requiring, Location::new(self.file, name.span()))
-                {
+                if self.report_past_requiring(
+                    past_requiring,
+                    Location::new(self.env.file, name.span()),
+                ) {
                     return (self.unselected(given, Form::Named), Type::Unknown);
                 }
                 // GEN-18: a formal function's unknown law is not a
@@ -909,8 +915,8 @@ impl<'a> Typer<'a> {
                     && candidates.iter().any(|(module, declaration, _)| program.modules[*module].declarations[*declaration]
                         .syntax.descendants().any(|node| crate::laws::predicate(&node).is_some()));
                 if formal_law {
-                    self.diagnostics.emit(self.no_one_candidate(
-                        (name.text(), Location::new(self.file, name.span())),
+                    self.results.diagnostics.emit(self.no_one_candidate(
+                        (name.text(), Location::new(self.env.file, name.span())),
                         public,
                         (&given, &wanted),
                         (!candidates.is_empty(), &selected),
@@ -925,9 +931,11 @@ impl<'a> Typer<'a> {
         if self.rereads == 0 && given.iter().any(|given| given.by_place) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
-        let at = Location::new(self.file, name.span());
+        let at = Location::new(self.env.file, name.span());
         let nullable_place = match wanted.place {
-            Some(Type::Nullable(payload)) if !wanted.written && self.designating != Some(at) => {
+            Some(Type::Nullable(payload))
+                if !wanted.written && self.modes.designating != Some(at) =>
+            {
                 Some(payload.as_ref())
             }
             _ => None,
@@ -949,7 +957,7 @@ impl<'a> Typer<'a> {
             }
             if selected.is_empty() && !function_errors.is_empty() {
                 for diagnostic in function_errors {
-                    self.diagnostics.emit(diagnostic);
+                    self.results.diagnostics.emit(diagnostic);
                 }
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
@@ -959,14 +967,14 @@ impl<'a> Typer<'a> {
                 (&given, &wanted),
                 (!candidates.is_empty(), &selected),
             );
-            self.diagnostics.emit(diagnostic);
+            self.results.diagnostics.emit(diagnostic);
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         let Some(chosen) = selected.pop() else {
             return (self.unselected(given, Form::Named), Type::Unknown);
         };
         if let Some(diagnostic) = self.ambiguous_result_reads(&chosen, at) {
-            self.diagnostics.emit(diagnostic);
+            self.results.diagnostics.emit(diagnostic);
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         let unresolved = nullable_place
@@ -1003,11 +1011,12 @@ impl<'a> Typer<'a> {
         let mut request =
             self.argument_output_requested(operator, public, call.found.clone(), given, call.said);
         if let Some(unfit) = request.unfit.take() {
-            self.diagnostics
-                .emit(unfit.diagnostic(public, Location::new(self.file, call.name.span())));
+            self.results
+                .diagnostics
+                .emit(unfit.diagnostic(public, Location::new(self.env.file, call.name.span())));
             return Err(());
         }
-        let unit = &self.program.modules[operator.module];
+        let unit = &self.env.program.modules[operator.module];
         if !reflects(unit, public) {
             return Ok(request);
         }
@@ -1035,7 +1044,7 @@ impl<'a> Typer<'a> {
         operator_generics: &[Argument],
         given: &mut [Given],
     ) -> Result<ReflectedOperatorCall, ()> {
-        let program = self.program;
+        let program = self.env.program;
         let unit = &program.modules[operator.module];
         // GEN-6: candidate-only options do not supply a public slot.
         // The candidate still receives them when the call is selected.
@@ -1078,7 +1087,7 @@ impl<'a> Typer<'a> {
         for (index, pack) in resolved.callbacks {
             specialize_named_pack(&mut given[index].value, Some(pack));
         }
-        let at = Location::new(self.file, name.span());
+        let at = Location::new(self.env.file, name.span());
         let packs = PackTypes::new(&public.generics, &resolved.packs);
         // GEN-10: an `any` on the operator declaration binds an
         // unresolved generic from the reflected packs, as one on a
@@ -1147,14 +1156,14 @@ impl<'a> Typer<'a> {
             self.pack_member_fault(at, &missing);
             return Err(());
         }
-        let before = self.diagnostics.len();
+        let before = self.results.diagnostics.len();
         self.pack_requires_met(
             at,
             (operator.module, operator.declaration),
             &generics,
             &resolved.packs,
         );
-        if self.diagnostics.len() != before {
+        if self.results.diagnostics.len() != before {
             return Err(());
         }
         if let Some(result) = &public.result
@@ -1193,13 +1202,13 @@ impl<'a> Typer<'a> {
         form: (Form, Location),
         unresolved: Option<Diagnostic>,
     ) -> (ExprKind, Type) {
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let (mut kind, ty) = self.called(operator, chosen, given, operator_generics, form);
         if let Some(diagnostic) = unresolved
             && let ExprKind::Call { callee, .. } = &mut kind
         {
-            if self.diagnostics.len() == reported && !open(&ty) {
-                self.diagnostics.emit(diagnostic);
+            if self.results.diagnostics.len() == reported && !open(&ty) {
+                self.results.diagnostics.emit(diagnostic);
             }
             *callee = Callee::Unread;
             return (kind, Type::Unknown);
@@ -1331,7 +1340,8 @@ impl<'a> Typer<'a> {
         };
         let name = name_token(&named)?;
         let map: Vec<_> = self
-            .instance
+            .env
+            .instance()
             .iter()
             .map(|(at, argument)| (*at, argument))
             .collect();
@@ -1348,20 +1358,24 @@ impl<'a> Typer<'a> {
                 .collect(),
         });
         self.index_instance_locals();
-        let previous = std::mem::replace(&mut self.callable, callable);
-        let selected = self.call_operator_with(
-            &name,
-            &list,
-            deferred.identity,
-            expected.as_ref(),
-            written.as_ref(),
-            OperatorRead::Replay(ReplayedCall {
-                arguments,
-                contextual: &deferred.contextual,
-                source_expected: deferred.expected.as_ref(),
-            }),
+        let selected = self.with_position(
+            |modes| &mut modes.callable,
+            callable,
+            |typer| {
+                typer.call_operator_with(
+                    &name,
+                    &list,
+                    deferred.identity,
+                    expected.as_ref(),
+                    written.as_ref(),
+                    OperatorRead::Replay(ReplayedCall {
+                        arguments,
+                        contextual: &deferred.contextual,
+                        source_expected: deferred.expected.as_ref(),
+                    }),
+                )
+            },
         );
-        self.callable = previous;
         Some(selected)
     }
 
@@ -1385,7 +1399,8 @@ impl<'a> Typer<'a> {
         replay: Option<ReplayedCall<'_>>,
         candidates: &[Candidate<'_>],
     ) -> Vec<Given> {
-        let declared = &self.program.modules[operator.module].declarations[operator.declaration];
+        let declared =
+            &self.env.program.modules[operator.module].declarations[operator.declaration];
         let mut defaulted = Vec::new();
         let resolved: Vec<_> = context
             .unwrap_or_default()
@@ -1408,7 +1423,7 @@ impl<'a> Typer<'a> {
         let map: Vec<_> = generic_places.iter().copied().zip(&resolved).collect();
         let evidence = dependent.map(|_| {
             CallbackEvidence::from_callables(
-                self.program,
+                self.env.program,
                 [(
                     (operator.module, operator.declaration, public),
                     map.as_slice(),
@@ -1698,13 +1713,14 @@ impl<'a> Typer<'a> {
         } else {
             let start = child(&node, SyntaxKind::QualifiedName)
                 .map_or(name.span().start, |qualified| qualified.span().start);
-            self.calls
-                .get(&(self.file, start))
+            self.env
+                .calls
+                .get(&(self.env.file, start))
                 .map_or(0, |call| call.arguments.len())
         };
         self.declarations(&name)
             .is_some_and(|(module, declarations)| {
-                let unit = &self.program.modules[module];
+                let unit = &self.env.program.modules[module];
                 declarations.iter().any(|&index| {
                     let operator = unit.declarations[index].kind == DeclarationKind::Operator;
                     (bare && operator)
@@ -1727,13 +1743,13 @@ impl<'a> Typer<'a> {
             return false;
         }
         if let Some(local) = self.local_of(node) {
-            return matches!(self.locals[local].ty, Type::Function(_));
+            return matches!(self.flow.locals[local].ty, Type::Function(_));
         }
         name_token(node)
             .and_then(|name| self.declarations(&name))
             .is_some_and(|(module, declarations)| {
                 declarations.iter().any(|&index| {
-                    let kind = self.program.modules[module].declarations[index].kind;
+                    let kind = self.env.program.modules[module].declarations[index].kind;
                     kind == DeclarationKind::Operator || kind.binding_role().is_some()
                 })
             })
@@ -1747,7 +1763,7 @@ impl<'a> Typer<'a> {
         chosen: &Chosen,
         at: Location,
     ) -> Option<Diagnostic> {
-        let candidate = &self.program.modules[chosen.module].declarations[chosen.declaration];
+        let candidate = &self.env.program.modules[chosen.module].declarations[chosen.declaration];
         // EXPR-9, GEN-3: a literal its candidate admits as two types has
         // no one reading; nothing ranks the alternatives of one candidate.
         if let Some((literal, types)) = &chosen.ambiguous_literal {
@@ -1800,7 +1816,7 @@ impl<'a> Typer<'a> {
         (given, wanted): (&[Given], &Wanted),
         (any, selected): (bool, &[Chosen]),
     ) -> Diagnostic {
-        let program = self.program;
+        let program = self.env.program;
         let takes: Vec<String> = given
             .iter()
             .map(|given| {
@@ -1906,7 +1922,7 @@ impl<'a> Typer<'a> {
         given: &[Given],
         expected: Option<&Type>,
     ) -> Option<Type> {
-        let program = self.program;
+        let program = self.env.program;
         let declared = &program.modules[operator.module].declarations[operator.declaration];
         if Some(operator.module) != program.core() || declared.name != "convert" {
             return None;
@@ -1984,19 +2000,23 @@ impl<'a> Typer<'a> {
     /// and in composition and value code its temporal ones too. GEN-5:
     /// "Library membership and registration order grant no priority."
     pub(super) fn value_candidates(&mut self, operator: OperatorRef) -> Vec<Candidate<'a>> {
-        let all = self.graph || self.value_code;
+        let all = self.modes.graph || self.modes.value_code;
         let key = (operator.module, operator.declaration, all);
         if let Some(found) = self.candidates.get(&key) {
             return found.clone();
         }
-        let program = self.program;
+        let program = self.env.program;
         let mut candidates = Vec::new();
         for (module, declared) in program.modules.iter().enumerate() {
             for (declaration, candidate) in declared.declarations.iter().enumerate() {
                 // TST-1: a test-declared candidate is visible to every test
                 // of its module and to the bodies those tests call.
                 if candidate.test_owner.is_some()
-                    && self.test_candidates.map(crate::TestCandidateScope::module) != Some(module)
+                    && self
+                        .env
+                        .test_candidates
+                        .map(crate::TestCandidateScope::module)
+                        != Some(module)
                 {
                     continue;
                 }
@@ -2046,7 +2066,7 @@ impl<'a> Typer<'a> {
             .and_then(|name| self.declarations(&name))
             .is_some_and(|(module, declarations)| {
                 declarations.iter().all(|&index| {
-                    self.program.modules[module].declarations[index].kind
+                    self.env.program.modules[module].declarations[index].kind
                         == DeclarationKind::Operator
                 })
             })
@@ -2064,7 +2084,7 @@ impl<'a> Typer<'a> {
         // candidate's input fixes, as a literal is.
         if !by_place
             && schema.is_none()
-            && self.diagnostics.len() == mark.diagnostics
+            && self.results.diagnostics.len() == mark.results.diagnostics
             && matches!(value.ty, Type::Unknown)
             && matches!(value.kind, ExprKind::Call { .. })
             && self.calls_operator(&node)
@@ -2075,7 +2095,9 @@ impl<'a> Typer<'a> {
         // the candidate is known. Its first reading, when it reports
         // nothing, is taken back but for what it assigned, which a
         // later argument may read.
-        let retried = by_place && self.diagnostics.len() == mark.diagnostics && self.may_reread();
+        let retried = by_place
+            && self.results.diagnostics.len() == mark.results.diagnostics
+            && self.may_reread();
         if retried {
             self.take_back(mark, true);
         }
@@ -2182,7 +2204,7 @@ impl<'a> Typer<'a> {
                 }
             }
             rejected.extend(
-                self.diagnostics.as_slice()[mark.diagnostics..]
+                self.results.diagnostics.as_slice()[mark.results.diagnostics..]
                     .iter()
                     .filter(|diagnostic| {
                         diagnostic.severity == Severity::Error
@@ -2194,7 +2216,7 @@ impl<'a> Typer<'a> {
         }
         let fits = rejected.is_empty();
         for diagnostic in rejected {
-            self.diagnostics.emit(diagnostic);
+            self.results.diagnostics.emit(diagnostic);
         }
         fits
     }
@@ -2245,7 +2267,7 @@ impl<'a> Typer<'a> {
         for (brace, name, value, forwarded) in explicit.chain(expanded) {
             let at = name.as_ref().map_or_else(
                 || self.at(&value),
-                |name| Location::new(self.file, name.span()),
+                |name| Location::new(self.env.file, name.span()),
             );
             let key = match (&forwarded, name) {
                 (Some((hir::PackKey::Name(name), _)), _) => {
@@ -2266,7 +2288,7 @@ impl<'a> Typer<'a> {
                                 .positional_limit
                                 .is_some_and(|maximum| fixed + positional.len() >= maximum)
                         {
-                            self.diagnostics.emit(error(
+                            self.results.diagnostics.emit(error(
                                 Category::Type,
                                 codes::ARGUMENT_UNEXPECTED,
                                 at,
@@ -2280,7 +2302,7 @@ impl<'a> Typer<'a> {
                 }
                 (_, None) => {
                     if named_seen {
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Type,
                             codes::ARGUMENT_ORDER,
                             at,
@@ -2298,7 +2320,7 @@ impl<'a> Typer<'a> {
                             .positional_limit
                             .is_some_and(|maximum| position >= maximum)
                     {
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Type,
                             codes::ARGUMENT_UNEXPECTED,
                             at,
@@ -2335,7 +2357,7 @@ impl<'a> Typer<'a> {
                         !(options.configuration.contains(text) && !brace)
                     };
                 if !known && !captured {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Name,
                         codes::ARGUMENT_UNKNOWN,
                         at,
@@ -2359,7 +2381,7 @@ impl<'a> Typer<'a> {
                     || key.name().unwrap_or_default(),
                     |index| public.parameters[index].name.as_str(),
                 );
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
                     at,
@@ -2422,7 +2444,7 @@ impl<'a> Typer<'a> {
             };
             let generic = &signature.generics[index];
             if found[index].is_some() {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
                     self.at(node),
@@ -2445,10 +2467,10 @@ impl<'a> Typer<'a> {
                     ty,
                 )
             {
-                self.diagnostics.emit(report);
+                self.results.diagnostics.emit(report);
             } else if let Some(why) = Self::not_constant(&read) {
                 let name = &generic.name;
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_CONSTANT,
                     self.at(node),
@@ -2486,7 +2508,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             missing = true;
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_MISSING,
                 at,
@@ -2607,7 +2629,7 @@ impl Typer<'_> {
         candidates: &[Candidate<'_>],
         given: &[Given],
     ) -> Result<DictionaryFallback, Box<Diagnostic>> {
-        let program = self.program;
+        let program = self.env.program;
         if program.modules[operator.module].declarations[operator.declaration].name != "get"
             || program.core() != Some(operator.module)
         {

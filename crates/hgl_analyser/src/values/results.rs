@@ -115,20 +115,20 @@ impl<'a> Typer<'a> {
         self.reject_configuration(form, list);
         let mut arguments = arguments_of(list).into_iter();
         let Some((label, first)) = arguments.next() else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_MISSING,
-                Location::new(self.file, form.span()),
+                Location::new(self.env.file, form.span()),
                 format!("`{}` is given nothing: it takes one value", form.text()),
                 rule,
             ));
             return None;
         };
         if let Some(label) = label {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Name,
                 codes::ARGUMENT_UNKNOWN,
-                Location::new(self.file, label.span()),
+                Location::new(self.env.file, label.span()),
                 format!(
                     "`{}` takes its value by position, and `{}` names no parameter of it",
                     form.text(),
@@ -138,7 +138,7 @@ impl<'a> Typer<'a> {
             ));
         }
         for (_, surplus) in arguments {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_UNEXPECTED,
                 self.at(&surplus),
@@ -173,11 +173,11 @@ impl<'a> Typer<'a> {
             // for a later part: nothing is said of what it expects
             // (ERR-9).
             if !expected.is_some_and(|expected| !whole(expected) || open(expected)) {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Type,
                         codes::RESULT_CONTEXT_TYPE,
-                        Location::new(self.file, name.span()),
+                        Location::new(self.env.file, name.span()),
                         format!(
                             "`{}` takes both its types from the `result<T, E>` its place \
                              expects, and this place expects none",
@@ -244,7 +244,7 @@ impl<'a> Typer<'a> {
         let rejected = !matches!(ty, Type::Result { .. }) && whole(ty) && !open(ty);
         if rejected {
             let name = if success { "is_ok" } else { "is_err" };
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 at,
@@ -262,7 +262,7 @@ impl<'a> Typer<'a> {
             ("error", Some(local)) => Fact::Failure(local),
             _ => return false,
         };
-        self.present.contains(&fact)
+        self.flow.present.contains(&fact)
     }
 
     /// `binding.value` or `binding.error` (ERR-3): "`binding.value` is
@@ -281,7 +281,7 @@ impl<'a> Typer<'a> {
             "value" => true,
             "error" => false,
             other => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::MEMBER_UNKNOWN,
                     at,
@@ -304,7 +304,7 @@ impl<'a> Typer<'a> {
             let message = match binding {
                 Some(local) => format!(
                     "`.{}` is read where `{}` is {tag}, and nothing here proves it one",
-                    name, self.locals[local].name
+                    name, self.flow.locals[local].name
                 ),
                 _ => format!(
                     "`.{}` is read of a binding a guard has proved {tag}, and this is no \
@@ -312,7 +312,7 @@ impl<'a> Typer<'a> {
                     name
                 ),
             };
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::RESULT_REQUIRED_VARIANT,
@@ -342,7 +342,7 @@ impl<'a> Typer<'a> {
             "code" => (ErrorPart::Code, nullable(Type::Scalar(Scalar::Str))),
             "context" => (ErrorPart::Context, nullable(Type::ErrorContext)),
             other => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::MEMBER_UNKNOWN,
                     at,
@@ -376,7 +376,7 @@ impl<'a> Typer<'a> {
             "phase" => (ErrorPart::Phase, Type::Scalar(Scalar::Str)),
             "evaluation_time" => (ErrorPart::EvaluationTime, Type::Scalar(Scalar::Datetime)),
             other => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::MEMBER_UNKNOWN,
                     at,
@@ -418,7 +418,7 @@ impl<'a> Typer<'a> {
         for (label, value) in arguments_of(&list) {
             let Some(label) = label else {
                 // "Each given by its name".
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::ARGUMENT_UNEXPECTED,
                     self.at(&value),
@@ -432,10 +432,10 @@ impl<'a> Typer<'a> {
                 "message" => (&mut message, &text, message_place),
                 "code" => (&mut code, &optional, code_place),
                 other => {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Name,
                         codes::ARGUMENT_UNKNOWN,
-                        Location::new(self.file, label.span()),
+                        Location::new(self.env.file, label.span()),
                         format!("`error` takes `message` and `code`, and no `{other}`"),
                         "ERR-4",
                     ));
@@ -444,10 +444,10 @@ impl<'a> Typer<'a> {
                 }
             };
             if slot.is_some() {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
-                    Location::new(self.file, label.span()),
+                    Location::new(self.env.file, label.span()),
                     format!("`{}` is given twice", label.text()),
                     "ERR-4",
                 ));
@@ -466,10 +466,10 @@ impl<'a> Typer<'a> {
             }
         }
         let Some(message) = message else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_MISSING,
-                Location::new(self.file, word.span()),
+                Location::new(self.env.file, word.span()),
                 "`error` is given no `message`: an error owns one".to_string(),
                 "ERR-4",
             ));
@@ -493,22 +493,24 @@ impl<'a> Typer<'a> {
         // The primary location is the call: `capture` to its `)`.
         let at = list
             .parent()
-            .map_or(Location::new(self.file, name.span()), |call| self.at(&call));
-        if !self.graph {
+            .map_or(Location::new(self.env.file, name.span()), |call| {
+                self.at(&call)
+            });
+        if !self.modes.graph {
             // TST-3: a test's statements outside an `eval` or a `run`
             // are value code.
-            let place = if self.testing {
+            let place = if self.env.testing() {
                 "a test, outside an `eval` or a `run`"
-            } else if self.value_code {
+            } else if self.modes.value_code {
                 "an application's statement"
-            } else if self.hook.is_some() {
+            } else if self.modes.hook.is_some() {
                 "a hook"
-            } else if self.generating {
+            } else if self.modes.generating {
                 "a source"
             } else {
                 "a value function"
             };
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::CAPTURE_PHASE,
@@ -523,7 +525,7 @@ impl<'a> Typer<'a> {
         // "It names a callable": the first argument, by position.
         let first = arguments_of(list).into_iter().next();
         let Some((label, callable)) = first else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_MISSING,
                 at,
@@ -536,7 +538,7 @@ impl<'a> Typer<'a> {
             .then(|| name_token(&callable))
             .flatten();
         let Some(callee) = named else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Phase,
                 codes::CAPTURE_PHASE,
                 self.at(&callable),
@@ -549,7 +551,7 @@ impl<'a> Typer<'a> {
             // A local or a parameter is no callable. A name nothing
             // binds is left for the prelude, and is not judged.
             if self.local_of(&callable).is_some() {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::CAPTURE_PHASE,
                     self.at(&callable),
@@ -560,16 +562,19 @@ impl<'a> Typer<'a> {
                     "ERR-7",
                 ));
             }
-            self.callable = Some(callable);
-            let unread = self.unread_call(list);
-            self.callable = None;
-            return unread;
+            return self.with_position(
+                |modes| &mut modes.callable,
+                Some(callable),
+                |typer| typer.unread_call(list),
+            );
         };
         // The call it names, read as that call is: from the same list,
         // less the name.
-        let outer = self.callable.replace(callable.clone());
-        let (kind, ty) = self.call_named(&callee, list, found, None, None);
-        self.callable = outer;
+        let (kind, ty) = self.with_position(
+            |modes| &mut modes.callable,
+            Some(callable.clone()),
+            |typer| typer.call_named(&callee, list, found, None, None),
+        );
         // The call is held to what any call in a graph is: a `const`
         // parameter is given no connection (FN-3).
         self.constants_of(&kind);
@@ -582,7 +587,7 @@ impl<'a> Typer<'a> {
         // "It names a callable": a struct's name constructs a value,
         // and is no call that a boundary covers.
         if matches!(call.kind, ExprKind::Construct { .. }) {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Phase,
                 codes::CAPTURE_PHASE,
                 self.at(&callable),
@@ -617,7 +622,7 @@ impl<'a> Typer<'a> {
                 || "the captured call".to_string(),
                 |name| format!("`{name}`"),
             );
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Phase,
                 codes::CAPTURE_PHASE,
@@ -651,12 +656,12 @@ impl<'a> Typer<'a> {
         name: &SyntaxToken,
         output: CapturedOutput,
     ) -> (ExprKind, Type) {
-        let at = Location::new(self.file, name.span());
+        let at = Location::new(self.env.file, name.span());
         let (failure, ty) = match (name.text(), output) {
             ("error", _) => (true, Type::Error),
             ("value", CapturedOutput::Of(ty)) => (false, ty),
             ("value", CapturedOutput::None) => {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Type,
                         codes::CAPTURE_OUTPUT_FIELD,
@@ -670,7 +675,7 @@ impl<'a> Typer<'a> {
                 (false, Type::Unknown)
             }
             (other, _) => {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::MEMBER_UNKNOWN,
                     at,

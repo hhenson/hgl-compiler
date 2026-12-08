@@ -24,12 +24,57 @@
 #include <hglrt/failure.h>
 #include <hglrt/values.h>
 
+#include <algorithm>
+#include <cmath>
+#include <compare>
 #include <concepts>
 #include <limits>
 #include <source_location>
 #include <type_traits>
 
+/// Marks an out-of-line failure or cold slow path as unlikely to be taken, so
+/// callers keep it off the hot path of inlined scalar operators.
+#if defined(__has_cpp_attribute)
+#if __has_cpp_attribute(gnu::cold)
+#define HGLRT_COLD [[gnu::cold]]
+#else
+#define HGLRT_COLD
+#endif
+#else
+#define HGLRT_COLD
+#endif
+
 namespace hglrt {
+
+namespace detail {
+
+// GCC's and clang's overflow builtins are used here and nowhere else, so that
+// a compiler without them changes this section alone (`src/numbers.h` reuses
+// these for duration and tenor counts).
+
+/// Computes `lhs + rhs` into `out`; returns true on signed 64-bit overflow.
+inline bool add_overflow(i64 lhs, i64 rhs, i64& out) noexcept {
+    return __builtin_add_overflow(lhs, rhs, &out);
+}
+
+/// Computes `lhs - rhs` into `out`; returns true on signed 64-bit overflow.
+inline bool sub_overflow(i64 lhs, i64 rhs, i64& out) noexcept {
+    return __builtin_sub_overflow(lhs, rhs, &out);
+}
+
+/// Computes `lhs * rhs` into `out`; returns true on signed 64-bit overflow.
+inline bool mul_overflow(i64 lhs, i64 rhs, i64& out) noexcept {
+    return __builtin_mul_overflow(lhs, rhs, &out);
+}
+
+/// Fails with `numeric.out_of_range` (NUM-2: "An unrepresentable i64 result
+/// produces an HGL error with code `numeric.out_of_range`").
+[[noreturn]] HGLRT_COLD void fail_i64_out_of_range(std::source_location where);
+
+/// The least `f64` above every `i64`, 2^63. Its negation is the least `i64`.
+inline constexpr f64 i64_upper_bound = 0x1p63;
+
+} // namespace detail
 
 // ---- i64 arithmetic (NUM-1, NUM-2) ---------------------------------------
 //
@@ -37,17 +82,40 @@ namespace hglrt {
 // `numeric.out_of_range`; it neither wraps nor silently promotes."
 
 /// `add_(lhs: i64, rhs: i64) -> i64`: the sum, checked (NUM-2).
-i64 add__i64_i64(i64 lhs, i64 rhs, std::source_location where = std::source_location::current());
+inline i64 add__i64_i64(i64 lhs, i64 rhs, std::source_location where = std::source_location::current()) {
+    i64 out = 0;
+    if (detail::add_overflow(lhs, rhs, out)) [[unlikely]] {
+        detail::fail_i64_out_of_range(where);
+    }
+    return out;
+}
 
 /// `sub_(lhs: i64, rhs: i64) -> i64`: the difference, checked (NUM-2).
-i64 sub__i64_i64(i64 lhs, i64 rhs, std::source_location where = std::source_location::current());
+inline i64 sub__i64_i64(i64 lhs, i64 rhs, std::source_location where = std::source_location::current()) {
+    i64 out = 0;
+    if (detail::sub_overflow(lhs, rhs, out)) [[unlikely]] {
+        detail::fail_i64_out_of_range(where);
+    }
+    return out;
+}
 
 /// `mul_(lhs: i64, rhs: i64) -> i64`: the product, checked (NUM-2).
-i64 mul__i64_i64(i64 lhs, i64 rhs, std::source_location where = std::source_location::current());
+inline i64 mul__i64_i64(i64 lhs, i64 rhs, std::source_location where = std::source_location::current()) {
+    i64 out = 0;
+    if (detail::mul_overflow(lhs, rhs, out)) [[unlikely]] {
+        detail::fail_i64_out_of_range(where);
+    }
+    return out;
+}
 
 /// `neg_(value: i64) -> i64`: the negation, checked: that of the least `i64`
 /// is out of range (NUM-1, NUM-2).
-i64 neg__i64(i64 value, std::source_location where = std::source_location::current());
+inline i64 neg__i64(i64 value, std::source_location where = std::source_location::current()) {
+    if (value == std::numeric_limits<i64>::min()) [[unlikely]] {
+        detail::fail_i64_out_of_range(where);
+    }
+    return -value;
+}
 
 // ---- f64 arithmetic (NUM-1, NUM-2) ---------------------------------------
 //
@@ -55,17 +123,17 @@ i64 neg__i64(i64 value, std::source_location where = std::source_location::curre
 // values, including signed zero and overflow infinity." None fails.
 
 /// `add_(lhs: f64, rhs: f64) -> f64`: the IEEE sum.
-f64 add__f64_f64(f64 lhs, f64 rhs);
+inline f64 add__f64_f64(f64 lhs, f64 rhs) noexcept { return lhs + rhs; }
 
 /// `sub_(lhs: f64, rhs: f64) -> f64`: the IEEE difference.
-f64 sub__f64_f64(f64 lhs, f64 rhs);
+inline f64 sub__f64_f64(f64 lhs, f64 rhs) noexcept { return lhs - rhs; }
 
 /// `mul_(lhs: f64, rhs: f64) -> f64`: the IEEE product.
-f64 mul__f64_f64(f64 lhs, f64 rhs);
+inline f64 mul__f64_f64(f64 lhs, f64 rhs) noexcept { return lhs * rhs; }
 
 /// `neg_(value: f64) -> f64`: the IEEE negation, which keeps NaN and turns
 /// the sign of a zero (NUM-1).
-f64 neg__f64(f64 value);
+inline f64 neg__f64(f64 value) noexcept { return -value; }
 
 // ---- Mixed arithmetic (NUM-1, NUM-2) -------------------------------------
 //
@@ -76,16 +144,16 @@ f64 neg__f64(f64 value);
 // `mul_` are core's own HGL candidates, which call these.
 
 /// `add_(lhs: i64, rhs: f64) -> f64`.
-f64 add__i64_f64(i64 lhs, f64 rhs);
+inline f64 add__i64_f64(i64 lhs, f64 rhs) noexcept { return static_cast<f64>(lhs) + rhs; }
 
 /// `sub_(lhs: i64, rhs: f64) -> f64`.
-f64 sub__i64_f64(i64 lhs, f64 rhs);
+inline f64 sub__i64_f64(i64 lhs, f64 rhs) noexcept { return static_cast<f64>(lhs) - rhs; }
 
 /// `sub_(lhs: f64, rhs: i64) -> f64`.
-f64 sub__f64_i64(f64 lhs, i64 rhs);
+inline f64 sub__f64_i64(f64 lhs, i64 rhs) noexcept { return lhs - static_cast<f64>(rhs); }
 
 /// `mul_(lhs: i64, rhs: f64) -> f64`.
-f64 mul__i64_f64(i64 lhs, f64 rhs);
+inline f64 mul__i64_f64(i64 lhs, f64 rhs) noexcept { return static_cast<f64>(lhs) * rhs; }
 
 // ---- Division and its zero policy (NUM-1, NUM-3, NUM-9, NUM-12) ----------
 
@@ -113,20 +181,16 @@ using divided = std::conditional_t<zero == ZeroPolicy::error, result<T>, T>;
 /// The error of a zero divisor under `.error` (NUM-9: "either signed zero
 /// divisor produces `err(...)` carrying error code
 /// `numeric.division_by_zero`").
-error division_by_zero();
+HGLRT_COLD error division_by_zero();
 
-/// `lhs / rhs` of two `f64` under `zero`, which is not `.error`.
-f64 divide(f64 lhs, f64 rhs, ZeroPolicy zero, std::source_location where);
+/// `lhs / rhs` for a zero `f64` divisor under `.ieee` (NUM-3: signed infinity
+/// for finite nonzero numerator, NaN for zero or NaN numerator). Kept out of
+/// line so UBSan never sees a raw floating division by zero on the hot path.
+HGLRT_COLD f64 divide_by_zero_ieee(f64 lhs, f64 rhs);
 
 /// `lhs / rhs` of two `i64`, `rhs` not zero: the `f64` nearest the exact
 /// quotient.
 f64 quotient(i64 lhs, i64 rhs);
-
-/// `lhs // rhs` of two `i64`, `rhs` not zero, checked (NUM-1, NUM-2).
-i64 floor_quotient(i64 lhs, i64 rhs, std::source_location where);
-
-/// `lhs % rhs` of two `i64`, `rhs` not zero (NUM-1).
-i64 floor_remainder(i64 lhs, i64 rhs);
 
 /// `lhs // rhs` of two `f64`, `rhs` not zero (NUM-1): the floor of the
 /// exact quotient of finite operands, and otherwise "the floor of the IEEE
@@ -141,7 +205,7 @@ f64 floor_remainder(f64 lhs, f64 rhs);
 
 /// Fails with `numeric.division_by_zero` (NUM-3: "The `fail` policy makes a
 /// zero divisor an HGL error with code `numeric.division_by_zero`").
-[[noreturn]] void fail_division_by_zero(std::source_location where);
+[[noreturn]] HGLRT_COLD void fail_division_by_zero(std::source_location where);
 } // namespace detail
 
 /// `div_<zero>(lhs: f64, rhs: f64)`: true division (NUM-1). A zero divisor
@@ -151,15 +215,20 @@ f64 floor_remainder(f64 lhs, f64 rhs);
 /// coded `numeric.division_by_zero`; and under `.error` an `err` coded so,
 /// every other divisor giving `ok` of the quotient (NUM-9).
 template <ZeroPolicy zero = ZeroPolicy::ieee>
-detail::divided<f64, zero> div__f64_f64(f64 lhs, f64 rhs,
-                                        std::source_location where = std::source_location::current()) {
+detail::divided<f64, zero>
+div__f64_f64(f64 lhs, f64 rhs,
+             [[maybe_unused]] std::source_location where = std::source_location::current()) {
+    if (rhs != 0.0) [[likely]] {
+        return lhs / rhs;
+    }
     if constexpr (zero == ZeroPolicy::error) {
-        if (rhs == 0.0) {
-            return std::unexpected(detail::division_by_zero());
-        }
-        return detail::divide(lhs, rhs, ZeroPolicy::fail, where);
+        return std::unexpected(detail::division_by_zero());
+    } else if constexpr (zero == ZeroPolicy::fail) {
+        detail::fail_division_by_zero(where);
+    } else if constexpr (zero == ZeroPolicy::nan) {
+        return std::numeric_limits<f64>::quiet_NaN();
     } else {
-        return detail::divide(lhs, rhs, zero, where);
+        return detail::divide_by_zero_ieee(lhs, rhs);
     }
 }
 
@@ -167,13 +236,18 @@ detail::divided<f64, zero> div__f64_f64(f64 lhs, f64 rhs,
 /// (NUM-1: "`/` defaults to f64"), the binary64 nearest the exact quotient
 /// (NUM-2). A zero divisor is as for `div__f64_f64`.
 template <ZeroPolicy zero = ZeroPolicy::ieee>
-detail::divided<f64, zero> div__i64_i64(i64 lhs, i64 rhs,
-                                        std::source_location where = std::source_location::current()) {
-    if (rhs == 0) {
+detail::divided<f64, zero>
+div__i64_i64(i64 lhs, i64 rhs,
+             [[maybe_unused]] std::source_location where = std::source_location::current()) {
+    if (rhs == 0) [[unlikely]] {
         if constexpr (zero == ZeroPolicy::error) {
             return std::unexpected(detail::division_by_zero());
+        } else if constexpr (zero == ZeroPolicy::fail) {
+            detail::fail_division_by_zero(where);
+        } else if constexpr (zero == ZeroPolicy::nan) {
+            return std::numeric_limits<f64>::quiet_NaN();
         } else {
-            return detail::divide(static_cast<f64>(lhs), 0.0, zero, where);
+            return detail::divide_by_zero_ieee(static_cast<f64>(lhs), 0.0);
         }
     }
     return detail::quotient(lhs, rhs);
@@ -205,32 +279,48 @@ detail::divided<i64, zero> floordiv__i64_i64(i64 lhs, i64 rhs,
                                              std::source_location where = std::source_location::current()) {
     static_assert(zero == ZeroPolicy::fail || zero == ZeroPolicy::error,
                   "NUM-12: an i64 floor division admits only .fail and .error");
-    if (rhs == 0) {
+    if (rhs == 0) [[unlikely]] {
         if constexpr (zero == ZeroPolicy::error) {
             return std::unexpected(detail::division_by_zero());
         } else {
             detail::fail_division_by_zero(where);
         }
     }
-    return detail::floor_quotient(lhs, rhs, where);
+    if (lhs == std::numeric_limits<i64>::min() && rhs == -1) [[unlikely]] {
+        detail::fail_i64_out_of_range(where);
+    }
+    i64 whole = lhs / rhs;
+    if (lhs % rhs != 0 && ((lhs < 0) != (rhs < 0))) {
+        --whole;
+    }
+    return whole;
 }
 
 /// `mod_<zero>(lhs: i64, rhs: i64)`: the remainder that has the divisor's
 /// sign when it is not zero (NUM-1). It admits `.fail`, the default, and
 /// `.error` (NUM-12).
 template <ZeroPolicy zero = ZeroPolicy::fail>
-detail::divided<i64, zero> mod__i64_i64(i64 lhs, i64 rhs,
-                                        std::source_location where = std::source_location::current()) {
+detail::divided<i64, zero>
+mod__i64_i64(i64 lhs, i64 rhs,
+             [[maybe_unused]] std::source_location where = std::source_location::current()) {
     static_assert(zero == ZeroPolicy::fail || zero == ZeroPolicy::error,
                   "NUM-12: an i64 modulo admits only .fail and .error");
-    if (rhs == 0) {
+    if (rhs == 0) [[unlikely]] {
         if constexpr (zero == ZeroPolicy::error) {
             return std::unexpected(detail::division_by_zero());
         } else {
             detail::fail_division_by_zero(where);
         }
     }
-    return detail::floor_remainder(lhs, rhs);
+    // C++'s `%` of the least i64 by -1 is undefined; the remainder is 0.
+    if (rhs == -1) [[unlikely]] {
+        return i64{0};
+    }
+    i64 remainder = lhs % rhs;
+    if (remainder != 0 && ((remainder < 0) != (rhs < 0))) {
+        remainder += rhs;
+    }
+    return remainder;
 }
 
 /// `floordiv_<zero>(lhs: f64, rhs: f64)`: the floor of the quotient
@@ -239,13 +329,18 @@ detail::divided<i64, zero> mod__i64_i64(i64 lhs, i64 rhs,
 /// arithmetic makes of the zero divisor"): a zero divisor gives what it
 /// gives `div__f64_f64`, `7.0 // 0.0` positive infinity.
 template <ZeroPolicy zero = ZeroPolicy::ieee>
-detail::divided<f64, zero> floordiv__f64_f64(f64 lhs, f64 rhs,
-                                             std::source_location where = std::source_location::current()) {
-    if (rhs == 0.0) {
+detail::divided<f64, zero>
+floordiv__f64_f64(f64 lhs, f64 rhs,
+                  [[maybe_unused]] std::source_location where = std::source_location::current()) {
+    if (rhs == 0.0) [[unlikely]] {
         if constexpr (zero == ZeroPolicy::error) {
             return std::unexpected(detail::division_by_zero());
+        } else if constexpr (zero == ZeroPolicy::fail) {
+            detail::fail_division_by_zero(where);
+        } else if constexpr (zero == ZeroPolicy::nan) {
+            return std::numeric_limits<f64>::quiet_NaN();
         } else {
-            return detail::divide(lhs, rhs, zero, where);
+            return detail::divide_by_zero_ieee(lhs, rhs);
         }
     }
     return detail::floor_quotient(lhs, rhs);
@@ -272,15 +367,15 @@ detail::divided<f64, zero> floordiv__f64_i64(f64 lhs, i64 rhs,
 /// (`7.0 % 0.0` is NaN), fails under `.fail`, and is an `err` under
 /// `.error`.
 template <ZeroPolicy zero = ZeroPolicy::ieee>
-detail::divided<f64, zero> mod__f64_f64(f64 lhs, f64 rhs,
-                                        std::source_location where = std::source_location::current()) {
-    if (rhs == 0.0) {
+detail::divided<f64, zero>
+mod__f64_f64(f64 lhs, f64 rhs,
+             [[maybe_unused]] std::source_location where = std::source_location::current()) {
+    if (rhs == 0.0) [[unlikely]] {
         if constexpr (zero == ZeroPolicy::error) {
             return std::unexpected(detail::division_by_zero());
+        } else if constexpr (zero == ZeroPolicy::fail) {
+            detail::fail_division_by_zero(where);
         } else {
-            if constexpr (zero == ZeroPolicy::fail) {
-                detail::fail_division_by_zero(where);
-            }
             return std::numeric_limits<f64>::quiet_NaN();
         }
     }
@@ -313,30 +408,103 @@ detail::divided<f64, zero> mod__f64_i64(f64 lhs, i64 rhs,
 // the two zeros are equal. NUM-2: an `i64` is never rounded to an `f64` to be
 // compared with one. The order `f64` then `i64` is core's own HGL candidate.
 
+namespace detail {
+/// Numeric equality with a non-zero or invalid tolerance (NUM-4, NUM-5):
+/// validates both tolerances and fails with `numeric.invalid_tolerance` if
+/// either is negative or non-finite, then evaluates exact closeness.
+bool eq_tolerant(i64 lhs, i64 rhs, f64 abs, f64 rel, std::source_location where);
+bool eq_tolerant(f64 lhs, f64 rhs, f64 abs, f64 rel, std::source_location where);
+bool eq_tolerant(i64 lhs, f64 rhs, f64 abs, f64 rel, std::source_location where);
+
+/// How the `i64` `lhs` compares with the `f64` `rhs` by their exact values
+/// (NUM-2: "Mixed numeric comparison must not first round an i64 operand to
+/// f64"); unordered for a NaN.
+inline std::partial_ordering compare_exactly(i64 lhs, f64 rhs) noexcept {
+    if (std::isnan(rhs)) {
+        return std::partial_ordering::unordered;
+    }
+    if (rhs >= i64_upper_bound) {
+        return std::partial_ordering::less;
+    }
+    if (rhs < -i64_upper_bound) {
+        return std::partial_ordering::greater;
+    }
+    // `rhs` is now in [-2^63, 2^63), so its whole part is an i64.
+    const f64 whole = std::trunc(rhs);
+    const auto whole_i64 = static_cast<i64>(whole);
+    if (lhs != whole_i64) {
+        return lhs < whole_i64 ? std::partial_ordering::less : std::partial_ordering::greater;
+    }
+    const f64 fraction = rhs - whole;
+    if (fraction > 0.0) {
+        return std::partial_ordering::less;
+    }
+    if (fraction < 0.0) {
+        return std::partial_ordering::greater;
+    }
+    return std::partial_ordering::equivalent;
+}
+
+/// How the `f64` `lhs` compares with the `i64` `rhs`, exactly.
+inline std::partial_ordering compare_exactly(f64 lhs, i64 rhs) noexcept {
+    return 0 <=> compare_exactly(rhs, lhs);
+}
+
+/// TYPE-1, OPS-2: compare each byte as an unsigned octet.
+inline std::strong_ordering compare_octets(const bytes& lhs, const bytes& rhs) {
+    return std::lexicographical_compare_three_way(
+        lhs.data.begin(), lhs.data.end(), rhs.data.begin(), rhs.data.end(),
+        [](char left, char right) {
+            return static_cast<unsigned char>(left) <=> static_cast<unsigned char>(right);
+        });
+}
+} // namespace detail
+
 /// `eq_(lhs: i64, rhs: i64, abs: f64 = 0.0, rel: f64 = 0.0) -> bool`.
-bool eq__i64_i64_f64_f64(i64 lhs, i64 rhs, f64 abs = 0.0, f64 rel = 0.0,
-                         std::source_location where = std::source_location::current());
+inline bool eq__i64_i64_f64_f64(i64 lhs, i64 rhs, f64 abs = 0.0, f64 rel = 0.0,
+                                std::source_location where = std::source_location::current()) {
+    if (abs == 0.0 && rel == 0.0) [[likely]] {
+        return lhs == rhs;
+    }
+    return detail::eq_tolerant(lhs, rhs, abs, rel, where);
+}
 
 /// `ne_(lhs: i64, rhs: i64, abs: f64 = 0.0, rel: f64 = 0.0) -> bool`: the
 /// complement of `eq_` under the same options.
-bool ne__i64_i64_f64_f64(i64 lhs, i64 rhs, f64 abs = 0.0, f64 rel = 0.0,
-                         std::source_location where = std::source_location::current());
+inline bool ne__i64_i64_f64_f64(i64 lhs, i64 rhs, f64 abs = 0.0, f64 rel = 0.0,
+                                std::source_location where = std::source_location::current()) {
+    return !eq__i64_i64_f64_f64(lhs, rhs, abs, rel, where);
+}
 
 /// `eq_(lhs: f64, rhs: f64, abs: f64 = 0.0, rel: f64 = 0.0) -> bool`.
-bool eq__f64_f64_f64_f64(f64 lhs, f64 rhs, f64 abs = 0.0, f64 rel = 0.0,
-                         std::source_location where = std::source_location::current());
+inline bool eq__f64_f64_f64_f64(f64 lhs, f64 rhs, f64 abs = 0.0, f64 rel = 0.0,
+                                std::source_location where = std::source_location::current()) {
+    if (abs == 0.0 && rel == 0.0) [[likely]] {
+        return lhs == rhs;
+    }
+    return detail::eq_tolerant(lhs, rhs, abs, rel, where);
+}
 
 /// `ne_(lhs: f64, rhs: f64, abs: f64 = 0.0, rel: f64 = 0.0) -> bool`.
-bool ne__f64_f64_f64_f64(f64 lhs, f64 rhs, f64 abs = 0.0, f64 rel = 0.0,
-                         std::source_location where = std::source_location::current());
+inline bool ne__f64_f64_f64_f64(f64 lhs, f64 rhs, f64 abs = 0.0, f64 rel = 0.0,
+                                std::source_location where = std::source_location::current()) {
+    return !eq__f64_f64_f64_f64(lhs, rhs, abs, rel, where);
+}
 
 /// `eq_(lhs: i64, rhs: f64, abs: f64 = 0.0, rel: f64 = 0.0) -> bool`.
-bool eq__i64_f64_f64_f64(i64 lhs, f64 rhs, f64 abs = 0.0, f64 rel = 0.0,
-                         std::source_location where = std::source_location::current());
+inline bool eq__i64_f64_f64_f64(i64 lhs, f64 rhs, f64 abs = 0.0, f64 rel = 0.0,
+                                std::source_location where = std::source_location::current()) {
+    if (abs == 0.0 && rel == 0.0) [[likely]] {
+        return detail::compare_exactly(lhs, rhs) == std::partial_ordering::equivalent;
+    }
+    return detail::eq_tolerant(lhs, rhs, abs, rel, where);
+}
 
 /// `ne_(lhs: i64, rhs: f64, abs: f64 = 0.0, rel: f64 = 0.0) -> bool`.
-bool ne__i64_f64_f64_f64(i64 lhs, f64 rhs, f64 abs = 0.0, f64 rel = 0.0,
-                         std::source_location where = std::source_location::current());
+inline bool ne__i64_f64_f64_f64(i64 lhs, f64 rhs, f64 abs = 0.0, f64 rel = 0.0,
+                                std::source_location where = std::source_location::current()) {
+    return !eq__i64_f64_f64_f64(lhs, rhs, abs, rel, where);
+}
 
 // ---- Equality, order and comparison of one type (OPS-2, OPS-3, NUM-6) ----
 
@@ -410,6 +578,22 @@ constexpr EnumNames<CmpResult, 4> hgl_enum(CmpResult) noexcept {
              {CmpResult::unordered, "unordered"}}};
 }
 
+namespace detail {
+/// What `<=>` gives for the order `order` (OPS-3, NUM-6).
+constexpr CmpResult outcome_of(std::partial_ordering order) noexcept {
+    if (order == std::partial_ordering::less) {
+        return CmpResult::less;
+    }
+    if (order == std::partial_ordering::greater) {
+        return CmpResult::greater;
+    }
+    if (order == std::partial_ordering::equivalent) {
+        return CmpResult::equivalent;
+    }
+    return CmpResult::unordered;
+}
+} // namespace detail
+
 /// `compare_<T>(lhs: T, rhs: T) -> CmpResult` (OPS-3, NUM-6): "A NaN operand
 /// yields `unordered`; equivalent numeric values, including opposite signed
 /// zeros, yield `equivalent`." Only a number is a NaN, so only a numeric
@@ -426,40 +610,46 @@ CmpResult compare__T_T(const T& lhs, const T& rhs) {
 }
 
 /// `lt_(lhs: bytes, rhs: bytes)` in unsigned octet order (TYPE-1, OPS-2).
-bool lt__bytes_bytes(const bytes& lhs, const bytes& rhs);
+inline bool lt__bytes_bytes(const bytes& lhs, const bytes& rhs) { return detail::compare_octets(lhs, rhs) < 0; }
 /// `le_(lhs: bytes, rhs: bytes)` in unsigned octet order (TYPE-1, OPS-2).
-bool le__bytes_bytes(const bytes& lhs, const bytes& rhs);
+inline bool le__bytes_bytes(const bytes& lhs, const bytes& rhs) { return detail::compare_octets(lhs, rhs) <= 0; }
 /// `gt_(lhs: bytes, rhs: bytes)` in unsigned octet order (TYPE-1, OPS-2).
-bool gt__bytes_bytes(const bytes& lhs, const bytes& rhs);
+inline bool gt__bytes_bytes(const bytes& lhs, const bytes& rhs) { return detail::compare_octets(lhs, rhs) > 0; }
 /// `ge_(lhs: bytes, rhs: bytes)` in unsigned octet order (TYPE-1, OPS-2).
-bool ge__bytes_bytes(const bytes& lhs, const bytes& rhs);
+inline bool ge__bytes_bytes(const bytes& lhs, const bytes& rhs) { return detail::compare_octets(lhs, rhs) >= 0; }
 /// The three-way order of two byte sequences (TYPE-1, OPS-2, OPS-3).
-CmpResult compare__bytes_bytes(const bytes& lhs, const bytes& rhs);
+inline CmpResult compare__bytes_bytes(const bytes& lhs, const bytes& rhs) {
+    return detail::outcome_of(detail::compare_octets(lhs, rhs));
+}
 
 // The order of an `i64` and an `f64` (NUM-2: "Mixed numeric comparison must
 // not first round an i64 operand to f64"; NUM-6's table): by their exact
 // values, and false, or `unordered`, where the `f64` is a NaN.
 
 /// `lt_(lhs: i64, rhs: f64) -> bool`.
-bool lt__i64_f64(i64 lhs, f64 rhs);
+inline bool lt__i64_f64(i64 lhs, f64 rhs) noexcept { return detail::compare_exactly(lhs, rhs) < 0; }
 /// `lt_(lhs: f64, rhs: i64) -> bool`.
-bool lt__f64_i64(f64 lhs, i64 rhs);
+inline bool lt__f64_i64(f64 lhs, i64 rhs) noexcept { return detail::compare_exactly(lhs, rhs) < 0; }
 /// `le_(lhs: i64, rhs: f64) -> bool`.
-bool le__i64_f64(i64 lhs, f64 rhs);
+inline bool le__i64_f64(i64 lhs, f64 rhs) noexcept { return detail::compare_exactly(lhs, rhs) <= 0; }
 /// `le_(lhs: f64, rhs: i64) -> bool`.
-bool le__f64_i64(f64 lhs, i64 rhs);
+inline bool le__f64_i64(f64 lhs, i64 rhs) noexcept { return detail::compare_exactly(lhs, rhs) <= 0; }
 /// `gt_(lhs: i64, rhs: f64) -> bool`.
-bool gt__i64_f64(i64 lhs, f64 rhs);
+inline bool gt__i64_f64(i64 lhs, f64 rhs) noexcept { return detail::compare_exactly(lhs, rhs) > 0; }
 /// `gt_(lhs: f64, rhs: i64) -> bool`.
-bool gt__f64_i64(f64 lhs, i64 rhs);
+inline bool gt__f64_i64(f64 lhs, i64 rhs) noexcept { return detail::compare_exactly(lhs, rhs) > 0; }
 /// `ge_(lhs: i64, rhs: f64) -> bool`.
-bool ge__i64_f64(i64 lhs, f64 rhs);
+inline bool ge__i64_f64(i64 lhs, f64 rhs) noexcept { return detail::compare_exactly(lhs, rhs) >= 0; }
 /// `ge_(lhs: f64, rhs: i64) -> bool`.
-bool ge__f64_i64(f64 lhs, i64 rhs);
+inline bool ge__f64_i64(f64 lhs, i64 rhs) noexcept { return detail::compare_exactly(lhs, rhs) >= 0; }
 /// `compare_(lhs: i64, rhs: f64) -> CmpResult`.
-CmpResult compare__i64_f64(i64 lhs, f64 rhs);
+inline CmpResult compare__i64_f64(i64 lhs, f64 rhs) noexcept {
+    return detail::outcome_of(detail::compare_exactly(lhs, rhs));
+}
 /// `compare_(lhs: f64, rhs: i64) -> CmpResult`.
-CmpResult compare__f64_i64(f64 lhs, i64 rhs);
+inline CmpResult compare__f64_i64(f64 lhs, i64 rhs) noexcept {
+    return detail::outcome_of(detail::compare_exactly(lhs, rhs));
+}
 
 // ---- Boolean forms (OPS-5) -----------------------------------------------
 //
@@ -471,13 +661,13 @@ CmpResult compare__f64_i64(f64 lhs, i64 rhs);
 // operands already evaluated.
 
 /// `and_(lhs: bool, rhs: bool) -> bool`.
-bool and__bool_bool(bool lhs, bool rhs);
+inline bool and__bool_bool(bool lhs, bool rhs) noexcept { return lhs && rhs; }
 
 /// `or_(lhs: bool, rhs: bool) -> bool`.
-bool or__bool_bool(bool lhs, bool rhs);
+inline bool or__bool_bool(bool lhs, bool rhs) noexcept { return lhs || rhs; }
 
 /// `not_(value: bool) -> bool`.
-bool not__bool(bool value);
+inline bool not__bool(bool value) noexcept { return !value; }
 
 /// `all_(values: ...bool) -> bool`: whether every one of `values` is true;
 /// true of none.

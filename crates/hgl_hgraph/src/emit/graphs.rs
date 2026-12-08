@@ -77,7 +77,7 @@ impl Emitter<'_> {
         let program = self.program;
         let declaration = &program.modules[self.module].declarations[index];
         let at = declaration.at;
-        let end = declaration.syntax.text_range().end().into();
+        let end = declaration.span().end;
         let Some(text) = self.graph_definition(IMPLEMENTATION, signature, body, at, end) else {
             return;
         };
@@ -502,7 +502,7 @@ impl Emitter<'_> {
                     return self.missing(argument.value.at, &format!("the type `{list_type}`"));
                 };
                 input = format!(
-                    "[](const auto& entries) {{ return {ty}(entries.begin(), entries.end()); }}({input})"
+                    "[](const auto& entries_) {{ return {ty}(entries_.begin(), entries_.end()); }}({input})"
                 );
             }
             // TYPE-12: observe the producer's publications without reading

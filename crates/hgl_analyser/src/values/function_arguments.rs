@@ -46,10 +46,10 @@ impl<'a> Typer<'a> {
         template: &FunctionType,
         inputs: &CallbackInputs<'_>,
     ) -> Expr {
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let value = self.function_argument_with_inputs(node, template, inputs);
-        if self.diagnostics.len() == reported && !whole(&value.ty) {
-            self.diagnostics.emit(error(
+        if self.results.diagnostics.len() == reported && !whole(&value.ty) {
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
                 self.at(node),
@@ -138,7 +138,7 @@ impl<'a> Typer<'a> {
             else {
                 continue;
             };
-            let unit = &self.program.modules[module];
+            let unit = &self.env.program.modules[module];
             let preferred = if expected.value {
                 Role::Value
             } else {
@@ -230,7 +230,7 @@ impl<'a> Typer<'a> {
         ) && let Some(name) = name_token(node)
         {
             if let Some(local) = self.local_of(node)
-                && let Type::Function(actual) = &self.locals[local].ty
+                && let Type::Function(actual) = &self.flow.locals[local].ty
             {
                 let callee = Callee::Parameter {
                     parameter: local,
@@ -239,7 +239,7 @@ impl<'a> Typer<'a> {
                 return Some((callee, actual.as_ref().clone()));
             }
             if let Some((module, declarations)) = self.declarations(&name) {
-                let program = self.program;
+                let program = self.env.program;
                 if let Some(declaration) = declarations.iter().copied().find(|&index| {
                     program.modules[module].declarations[index].kind
                         == crate::program::DeclarationKind::Operator
@@ -280,7 +280,7 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::FUNCTION_ARGUMENT,
             self.at(node),
@@ -297,7 +297,7 @@ impl<'a> Typer<'a> {
         (module, declaration): (usize, usize),
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> Option<(Callee, FunctionType)> {
-        let program = self.program;
+        let program = self.env.program;
         let unit = &program.modules[module];
         let Detail::Callable(signature) = unit.details.get(declaration)? else {
             return None;
@@ -380,7 +380,7 @@ impl<'a> Typer<'a> {
                 })
             })
         {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
                 argument.value.at,
@@ -423,7 +423,7 @@ impl<'a> Typer<'a> {
             requirements,
             defer_pack_members: false,
             contextual: Vec::new(),
-            test_candidates: self.test_candidates,
+            test_candidates: self.env.test_candidates,
         };
         Some((callee, actual))
     }
@@ -435,7 +435,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> Option<(Callee, FunctionType)> {
-        let unit = &self.program.modules[operator.module];
+        let unit = &self.env.program.modules[operator.module];
         let Detail::Callable(public) = &unit.details[operator.declaration] else {
             return None;
         };
@@ -526,7 +526,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .any(|argument| whole(argument.inference_type()))
         {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
                 at,
@@ -610,7 +610,7 @@ impl<'a> Typer<'a> {
             let module = chosen.module;
             let declaration = chosen.declaration;
             let taken = chosen.signature();
-            let value = self.program.modules[module].declarations[declaration]
+            let value = self.env.program.modules[module].declarations[declaration]
                 .kind
                 .role()
                 == Some(Role::Value);
@@ -641,7 +641,7 @@ impl<'a> Typer<'a> {
                 generics: chosen.generics,
                 type_packs: chosen.type_packs,
                 requirements,
-                test_candidates: self.test_candidates,
+                test_candidates: self.env.test_candidates,
             };
             return Some((callee, actual));
         }
@@ -657,7 +657,7 @@ impl<'a> Typer<'a> {
                     && argument.key.public_parameter(public).is_none()
                     && !options.accepts_name(&argument.key)
                 {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Name,
                         codes::ARGUMENT_UNKNOWN,
                         argument.value.at,
@@ -668,7 +668,7 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             at,
@@ -714,7 +714,7 @@ impl<'a> Typer<'a> {
         let mut requested_values = Vec::new();
         if let Some(explicit) = explicit {
             let declared =
-                &self.program.modules[operator.module].declarations[operator.declaration];
+                &self.env.program.modules[operator.module].declarations[operator.declaration];
             let map: Vec<_> = public
                 .generics
                 .iter()
@@ -817,16 +817,16 @@ impl<'a> Typer<'a> {
         template: &FunctionType,
         read: impl FnOnce(&mut Self, Role) -> T,
     ) -> T {
-        let graph = std::mem::replace(&mut self.graph, !template.value);
-        let value_code = std::mem::replace(&mut self.value_code, false);
+        let graph = std::mem::replace(&mut self.modes.graph, !template.value);
+        let value_code = std::mem::replace(&mut self.modes.value_code, false);
         let role = if template.value {
             Role::Value
         } else {
             Role::Temporal
         };
         let result = read(self, role);
-        self.graph = graph;
-        self.value_code = value_code;
+        self.modes.graph = graph;
+        self.modes.value_code = value_code;
         result
     }
 
@@ -838,7 +838,7 @@ impl<'a> Typer<'a> {
         (operator, bindings): (OperatorRef, &ReferenceBindings<'a>),
         (template, given): (&FunctionType, &[Given]),
     ) -> Option<OperatorReference<'a>> {
-        let module = &self.program.modules[operator.module];
+        let module = &self.env.program.modules[operator.module];
         let Detail::Callable(public) = &module.details[operator.declaration] else {
             return None;
         };
@@ -940,7 +940,7 @@ impl<'a> Typer<'a> {
         // are resolved. An option the read pass already rejected needs
         // no further diagnostic (ERR-9).
         let public_options = self.dependent_written_values(bindings.written, signature);
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         self.generic_values(
             name,
             declared,
@@ -948,14 +948,14 @@ impl<'a> Typer<'a> {
             (&public_options, &defaulted),
             &mut found,
         );
-        if self.diagnostics.len() != reported {
+        if self.results.diagnostics.len() != reported {
             return None;
         }
         let mut type_packs: Vec<_> = bindings.explicit.pack.iter().cloned().collect();
         for captured in super::inference::tuple_pack_bindings(
             &signature.generics,
             &mut found,
-            &self.signature.generics,
+            &self.env.signature.generics,
         ) {
             if !self.check_tuple_pack(
                 self.at(node),
@@ -1053,7 +1053,7 @@ impl<'a> Typer<'a> {
 
     /// Neither the reference nor its receiving template supplies every generic.
     fn unresolved_reference(&mut self, node: &SyntaxNode, name: &SyntaxToken) {
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
@@ -1069,7 +1069,7 @@ impl<'a> Typer<'a> {
     }
 
     fn template_mismatch(&mut self, at: Location, expected: &FunctionType, actual: &FunctionType) {
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             at,
@@ -1084,7 +1084,7 @@ impl<'a> Typer<'a> {
 
     /// FN-18: a function type supplies no configuration.
     fn callback_configuration(&mut self, node: &SyntaxNode, parameter: &Parameter) {
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             self.at(node),
@@ -1098,7 +1098,7 @@ impl<'a> Typer<'a> {
 
     /// FN-17's proposed template rule does not admit marked fixed inputs.
     fn marked_function(&mut self, node: &SyntaxNode, signature: &Signature) {
-        self.diagnostics.emit(error(
+        self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             self.at(node),
@@ -1129,14 +1129,14 @@ impl<'a> Typer<'a> {
         let captured = function
             .captures
             .iter()
-            .map(|&local| self.locals[local].category)
+            .map(|&local| self.flow.locals[local].category)
             .fold(ValueCategory::Value, super::lifting::join_categories);
         let mut temporal = captured == ValueCategory::Connection || saw_temporal;
         super::forwarded_packs::walk_nested_calls(&function.body.statements, &mut |value| {
             if let ExprKind::Call { callee, .. } = &value.kind {
                 temporal |= matches!(callee, Callee::Parameter { temporal: true, .. })
                     || callee.declaration().is_some_and(|(module, declaration)| {
-                        self.program.modules[module].declarations[declaration]
+                        self.env.program.modules[module].declarations[declaration]
                             .kind
                             .role()
                             == Some(Role::Temporal)
@@ -1154,11 +1154,12 @@ impl<'a> Typer<'a> {
     /// stand-in body is read instead (a test's, an application's).
     fn declaration_phase(&self) -> Option<Phase> {
         let position = self
+            .env
             .module
             .declarations
             .iter()
-            .position(|declaration| std::ptr::eq(declaration, self.declaration))?;
-        self.module.phases[position]
+            .position(|declaration| std::ptr::eq(declaration, self.env.declaration))?;
+        self.env.module.phases[position]
     }
 
     /// FN-9: "A value function injects none", and FN-17 gives an
@@ -1173,7 +1174,7 @@ impl<'a> Typer<'a> {
             if node.kind() != SyntaxKind::InjectDecl {
                 continue;
             }
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Phase,
                 codes::NODE_IN_VALUE_FUNCTION,
                 self.at(&node),
@@ -1203,10 +1204,10 @@ impl<'a> Typer<'a> {
         // graph's phase. A node's and a value function's callbacks
         // the phase pass has already judged.
         if template.value
-            && (self.graph || self.declaration_phase() == Some(Phase::Graph))
+            && (self.modes.graph || self.declaration_phase() == Some(Phase::Graph))
             && self.declaration_phase() != Some(Phase::Node)
             && !matches!(
-                self.declaration.kind,
+                self.env.declaration.kind,
                 DeclarationKind::Function(Role::Value)
                     | DeclarationKind::Implementation(Role::Value, _)
                     | DeclarationKind::NativeImplementation(Role::Value)
@@ -1225,7 +1226,7 @@ impl<'a> Typer<'a> {
             } else {
                 ""
             };
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
                 self.at(node),
@@ -1247,10 +1248,10 @@ impl<'a> Typer<'a> {
             .skip(template.parameters.len())
             .find(|(_, ty)| ty.is_none())
         {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
-                Location::new(self.file, name.span()),
+                Location::new(self.env.file, name.span()),
                 format!("the function type gives no type to `{}`", name.text()),
                 "FN-17",
             ));
@@ -1286,32 +1287,34 @@ impl<'a> Typer<'a> {
             result_admits_none: false,
             reference: false,
         };
-        let graph = std::mem::replace(&mut self.graph, !template.value);
-        let value_code = std::mem::replace(&mut self.value_code, false);
+        let graph = std::mem::replace(&mut self.modes.graph, !template.value);
+        let value_code = std::mem::replace(&mut self.modes.value_code, false);
         // A value callback written in a hook reads captures under that
         // hook's admission. A temporal callback composes its own graph.
-        let outer_hook = self.hook;
-        if !template.value {
-            self.hook = None;
-        }
+        let hook = self.modes.hook.filter(|_| template.value);
         // FN-4: during a role probe the template supplies the types
         // and lets the body compose. Its own parameters do not make a
         // call temporal merely because this template is temporal.
-        let definition = self.anonymous_definition(
-            node,
-            parameters,
-            (result.as_ref(), infer_result),
-            !template.value && !probing_role,
+        let definition = self.with_position(
+            |modes| &mut modes.hook,
+            hook,
+            |typer| {
+                typer.anonymous_definition(
+                    node,
+                    parameters,
+                    (result.as_ref(), infer_result),
+                    !template.value && !probing_role,
+                )
+            },
         );
-        self.hook = outer_hook;
-        self.value_code = value_code;
-        self.graph = graph;
+        self.modes.value_code = value_code;
+        self.modes.graph = graph;
         let super::anonymous::AnonymousDefinition {
             mut body,
             captures,
             pack_captures,
         } = definition?;
-        super::record(self.program, &mut body, !template.value);
+        super::record(self.env.program, &mut body, !template.value);
         if result.as_ref().is_some_and(|ty| !whole(ty)) {
             // FN-17 and GEN-2: known inputs can settle the body's
             // result, even if the enclosing call still needs that type.
@@ -1349,6 +1352,7 @@ impl<'a> Typer<'a> {
             pack_captures,
             specialization: AnonymousSpecialization {
                 pack_pass_keys: self
+                    .flow
                     .pack_passes
                     .iter()
                     .map(|(_, key)| key.clone())
@@ -1367,9 +1371,9 @@ impl<'a> Typer<'a> {
         index: usize,
         template: &FunctionType,
     ) -> (ExprKind, Type) {
-        let at = Location::new(self.file, name.span());
-        if !self.graph && !template.value {
-            self.diagnostics.emit(error(
+        let at = Location::new(self.env.file, name.span());
+        if !self.modes.graph && !template.value {
+            self.results.diagnostics.emit(error(
                 Category::FunctionKind,
                 codes::CALL_ROLE,
                 at,
@@ -1382,7 +1386,12 @@ impl<'a> Typer<'a> {
             return call;
         }
         if spread_operands(list).next().is_some()
-            && let Some((_, target)) = self.pack_functions.iter().find(|(slot, _)| *slot == index)
+            && let Some((_, target)) = self
+                .env
+                .inputs
+                .pack_functions
+                .iter()
+                .find(|(slot, _)| *slot == index)
         {
             return self.call_forwarded_parameter(name, list, target.clone(), template);
         }
@@ -1444,18 +1453,18 @@ impl<'a> Typer<'a> {
                 "FN-17",
             )
         };
-        let before = self.diagnostics.len();
+        let before = self.results.diagnostics.len();
         for (_, given, _) in self.call_entries(list) {
             if let Some(given) = given
                 && !names(given.text())
             {
-                self.diagnostics.emit(unknown(
+                self.results.diagnostics.emit(unknown(
                     given.text(),
-                    Location::new(self.file, given.span()),
+                    Location::new(self.env.file, given.span()),
                 ));
             }
         }
-        if self.diagnostics.len() != before {
+        if self.results.diagnostics.len() != before {
             return (ExprKind::Unread, Type::Unknown);
         }
         if template.named_pack.is_none()
@@ -1467,10 +1476,10 @@ impl<'a> Typer<'a> {
                     _ => None,
                 })
         {
-            self.diagnostics.emit(unknown(&key, at));
+            self.results.diagnostics.emit(unknown(&key, at));
             return (ExprKind::Unread, Type::Unknown);
         }
-        let program = self.program;
+        let program = self.env.program;
         let (signature, value) = if let Some((module, declaration)) = target.declaration() {
             let owner = &program.modules[module];
             let Detail::Callable(declared) = &owner.details[declaration] else {
@@ -1636,12 +1645,12 @@ impl<'a> Typer<'a> {
         at: Location,
         deferred: Option<&SyntaxNode>,
     ) -> bool {
-        if !matches!(self.locals[local].ty, Type::Function(_))
+        if !matches!(self.flow.locals[local].ty, Type::Function(_))
             || deferred.is_some_and(|node| self.is_call_operand(node))
         {
             return false;
         }
-        self.diagnostics.emit(local_error(
+        self.results.diagnostics.emit(local_error(
             Category::Type,
             codes::local::FUNCTION_VALUE,
             at,
@@ -1793,7 +1802,11 @@ impl ReferenceShape {
         for (input, actual) in arguments.clone() {
             infer(input, actual, &signature.generics, &mut found);
         }
-        let packs = tuple_pack_bindings(&signature.generics, &mut found, &typer.signature.generics);
+        let packs = tuple_pack_bindings(
+            &signature.generics,
+            &mut found,
+            &typer.env.signature.generics,
+        );
         let packs = PackTypes::new(&signature.generics, &packs);
         let map: Vec<_> = signature
             .generics
@@ -1990,7 +2003,7 @@ fn reflected_arguments<'a>(
                 || Ok(ReflectedResultEvidence::default()),
                 |evidence| {
                     evidence.trial_result(
-                        typer.program,
+                        typer.env.program,
                         trial.iter().flatten().copied(),
                         include_requirements,
                     )
@@ -2126,7 +2139,7 @@ fn reflected_arguments<'a>(
         } else {
             "the function reference"
         };
-        typer.diagnostics.emit(error(
+        typer.results.diagnostics.emit(error(
             Category::Type,
             codes::GENERIC_UNRESOLVED,
             typer.at(node),
@@ -2138,7 +2151,7 @@ fn reflected_arguments<'a>(
         || Ok(ReflectedResultEvidence::default()),
         |evidence| {
             evidence.trial_result(
-                typer.program,
+                typer.env.program,
                 readings.iter().copied(),
                 include_requirements,
             )

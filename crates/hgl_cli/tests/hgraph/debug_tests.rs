@@ -155,7 +155,7 @@ test value_entry_steps {
     };
     assert!(has_stamped_value_opening(
         &module,
-        " shift(",
+        " shift_hgl(",
         source_line(source, "const fn shift("),
         "stepping.hgl"
     ));
@@ -200,11 +200,11 @@ test value_entry_steps {
     for (source_name, wiring) in [
         (
             "fn replay<",
-            "return ::hgraph::wire<::hgl::core::m_::n_::i_::replay::",
+            "return ::hgraph::wire<::hgl::core_hgl::m_::n_::i_::replay_hgl::",
         ),
         (
             "fn record<",
-            "::hgraph::wire<::hgl::core::m_::n_::i_::record::",
+            "::hgraph::wire<::hgl::core_hgl::m_::n_::i_::record_hgl::",
         ),
     ] {
         let line = core_source
@@ -227,7 +227,7 @@ test value_entry_steps {
     assert!(fs::read_to_string(&calendar_path).unwrap() == calendar_source);
     assert!(has_stamped_value_opening(
         &core_module,
-        " of_1core_1_1Weekdays_(",
+        " of_1core_1_1Weekdays_1hgl(",
         source_line(calendar_source, "const fn moved_on<"),
         "debug-sources/calendar.hgl.source"
     ));

@@ -234,36 +234,36 @@ impl<'a> Typer<'a> {
     pub(super) fn raise_here(&self) -> Raise {
         // ERR-5: failure propagation targets the function doing the
         // read, including one written inside a hook or a source.
-        if let Some(scope) = &self.anonymous {
+        if let Some(scope) = &self.env.anonymous {
             return match &scope.result {
                 Some(Type::Result { .. }) => Raise::Return,
                 _ => Raise::Execution,
             };
         }
-        if self.testing {
+        if self.env.testing() {
             return Raise::Test;
         }
-        if self.applying || self.value_code && !self.graph {
+        if self.env.applying() || self.modes.value_code && !self.modes.graph {
             return Raise::Application;
         }
-        if self.graph {
+        if self.modes.graph {
             return Raise::Build;
         }
         // TIME-5: a `state`'s and a `cache`'s initializer are evaluated
         // as the node starts.
-        if self.initializing || self.caching {
+        if self.modes.initializer.is_some() {
             return Raise::Lifecycle(Hook::Start);
         }
-        match self.hook {
+        match self.modes.hook {
             Some(Hook::When) => return Raise::Node,
             Some(hook) => return Raise::Lifecycle(hook),
             None => {}
         }
-        if self.generating {
+        if self.modes.generating {
             return Raise::Source;
         }
-        let value_function = self.declaration.kind.role() == Some(Role::Value);
-        match &self.signature.result {
+        let value_function = self.env.declaration.kind.role() == Some(Role::Value);
+        match &self.env.signature.result {
             Some(Type::Result { .. }) if value_function => Raise::Return,
             _ => Raise::Execution,
         }
@@ -286,7 +286,7 @@ impl<'a> Typer<'a> {
         let Type::Result { error: failure, .. } = &result.ty else {
             return;
         };
-        let anonymous = context.map_or(self.anonymous.is_some(), |context| context.anonymous);
+        let anonymous = context.map_or(self.env.anonymous.is_some(), |context| context.anonymous);
         let (allowed, place) = match (raise, self.result_in(context)) {
             (_, Some(result)) if anonymous && open(result) => return,
             (Raise::Return, Some(result @ Type::Result { error: own, .. })) => {
@@ -296,7 +296,7 @@ impl<'a> Typer<'a> {
                 let who = if anonymous {
                     "the anonymous function".to_string()
                 } else {
-                    format!("`{}`", self.declaration.name)
+                    format!("`{}`", self.env.declaration.name)
                 };
                 (
                     (**own).clone(),
@@ -311,7 +311,7 @@ impl<'a> Typer<'a> {
         if **failure == allowed {
             return;
         }
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::RESULT_PROPAGATION_TYPE,

@@ -59,7 +59,7 @@ impl<'a> Typer<'a> {
         let Type::Function(template) = substitute_within(pattern, &map) else {
             return None;
         };
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let mark = self.mark();
         let fn_node = ungrouped(node.clone());
         let can_reuse =
@@ -87,7 +87,7 @@ impl<'a> Typer<'a> {
         let actual = self.function_argument(node, &template);
         infer(pattern, &actual.ty, generics, found);
         let reusable = can_reuse
-            && self.diagnostics.len() == reported
+            && self.results.diagnostics.len() == reported
             && matches!(actual.kind, hir::ExprKind::StaticCallable(_))
             && whole(&actual.ty)
             && {
@@ -267,9 +267,9 @@ impl<'a> Typer<'a> {
         }
         template.result = Some(Type::Unknown);
         let mark = self.mark();
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let callback = self.function_argument(node, &template);
-        if self.diagnostics.len() == reported
+        if self.results.diagnostics.len() == reported
             && matches!(&callback.ty, Type::Function(actual) if actual.result.as_ref() == Some(&value.ty))
         {
             Some((hint, callback))
@@ -375,10 +375,10 @@ impl<'a> Typer<'a> {
             // Given among the call's generic arguments too, `f<2>(N:
             // 3)`, or twice by name.
             if found[index].is_some() {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
-                    Location::new(self.file, name.span()),
+                    Location::new(self.env.file, name.span()),
                     format!("`{}` is given twice", name.text()),
                     "EXPR-2",
                 ));
@@ -396,7 +396,7 @@ impl<'a> Typer<'a> {
             self.remember_type_queries_in(&value);
             let read = self.read_constant(&value, expected);
             if let Some(why) = Self::not_constant(&read) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_CONSTANT,
                     self.at(&value),
@@ -495,9 +495,9 @@ impl<'a> Typer<'a> {
             return value;
         }
         if let Some(report) = Fault::Mismatch(Some(Box::new(actual))).report(at, place, expected)
-            && !self.diagnostics.as_slice().contains(&report)
+            && !self.results.diagnostics.as_slice().contains(&report)
         {
-            self.diagnostics.emit(report);
+            self.results.diagnostics.emit(report);
         }
         ConstantValue::Unknown
     }
@@ -546,7 +546,7 @@ impl<'a> Typer<'a> {
             let place = format!("the generic value parameter `{}`", generics[*index].name);
             let expected = type_of(*index, found);
             let at = self.at(node);
-            if self.module.field_name_arguments.contains(&at) {
+            if self.env.module.field_name_arguments.contains(&at) {
                 // CTRL-12, GEN-8: a written field-dependent constant now has
                 // its final place, even if its type parameter came later.
                 if whole(&expected)
@@ -609,13 +609,14 @@ impl<'a> Typer<'a> {
                         text: constant_text(&default),
                         value,
                     };
-                    found[index] = defaulted_argument(self.program, constant, index, &own, found);
+                    found[index] =
+                        defaulted_argument(self.env.program, constant, index, &own, found);
                 }
                 Some(Err(described)) => {
-                    self.diagnostics.emit(error(
+                    self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
-                        Location::new(self.file, callee.span()),
+                        Location::new(self.env.file, callee.span()),
                         format!(
                             "this leaves `{}` to its default, {described}, and `{}` is \
                              `{expected}` here",
@@ -664,8 +665,8 @@ impl<'a> Typer<'a> {
             Err(_) => return None,
         };
         let fits_declared = names_parameter(declared)
-            || crate::constant::fit(read.clone(), Some(declared), self.program).is_ok();
-        match crate::constant::fit(read.clone(), Some(resolved), self.program) {
+            || crate::constant::fit(read.clone(), Some(declared), self.env.program).is_ok();
+        match crate::constant::fit(read.clone(), Some(resolved), self.env.program) {
             Ok(value) => Some(Ok(value)),
             Err(Fault::Mismatch(_)) if fits_declared => {
                 Some(Err(crate::constant::described(&read)))
@@ -736,12 +737,14 @@ impl<'a> Typer<'a> {
                     }
                     Argument::NoResult => {
                         faulty = true;
-                        self.diagnostics.emit(super::absent_type_argument(*at));
+                        self.results
+                            .diagnostics
+                            .emit(super::absent_type_argument(*at));
                         Type::Unknown
                     }
                     Argument::Constant(_) => {
                         faulty = true;
-                        self.diagnostics.emit(error(
+                        self.results.diagnostics.emit(error(
                             Category::Type,
                             codes::GENERIC_ARGUMENT_KIND,
                             *at,
@@ -778,7 +781,7 @@ impl<'a> Typer<'a> {
             .iter()
             .enumerate()
             .any(|(index, (at, argument))| {
-                self.module.paired_default_names.contains_key(at)
+                self.env.module.paired_default_names.contains_key(at)
                     || *argument == Argument::Type(Type::TypeValue)
                         && signature.generics.get(index).is_some_and(|generic| {
                             !matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. })
@@ -795,7 +798,7 @@ impl<'a> Typer<'a> {
             .collect();
         let mut given = given.clone();
         for (index, (at, argument)) in given.arguments.iter_mut().enumerate() {
-            if let Some(readings) = self.module.paired_default_names.get(at) {
+            if let Some(readings) = self.env.module.paired_default_names.get(at) {
                 let kind = signature.generics.get(index).or_else(|| {
                     signature
                         .generics
@@ -803,9 +806,7 @@ impl<'a> Typer<'a> {
                         .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
                 });
                 let Some(generic) = kind else { continue };
-                if let Some(visits) = &mut self.default_name_visits {
-                    visits.push(*at);
-                }
+                self.results.visit_default_name(*at);
                 let value_slot = matches!(generic.kind, GenericKind::Value(_))
                     || generic.kind == GenericKind::Plain
                         && matches!(argument, Argument::Type(Type::Unknown | Type::TypeValue));
@@ -815,8 +816,8 @@ impl<'a> Typer<'a> {
                     &readings.type_errors
                 };
                 for report in reports {
-                    if !self.diagnostics.as_slice().contains(report) {
-                        self.diagnostics.emit(report.clone());
+                    if !self.results.diagnostics.as_slice().contains(report) {
+                        self.results.diagnostics.emit(report.clone());
                     }
                 }
                 if value_slot {
@@ -850,7 +851,7 @@ impl<'a> Typer<'a> {
                 Some(Binding::Local {
                     at,
                     kind: LocalKind::GenericParameter,
-                }) => self.signature.generics.iter().any(|parameter| {
+                }) => self.env.signature.generics.iter().any(|parameter| {
                     parameter.at == *at
                         && (matches!(parameter.kind, GenericKind::Value(_))
                             || matches!(generic.kind, GenericKind::Value(_))
@@ -861,7 +862,7 @@ impl<'a> Typer<'a> {
                     declarations,
                 }) => declarations.iter().any(|&index| {
                     !matches!(
-                        self.program.modules[*module].declarations[index].kind,
+                        self.env.program.modules[*module].declarations[index].kind,
                         DeclarationKind::Struct
                             | DeclarationKind::Enum
                             | DeclarationKind::NativeType
@@ -869,6 +870,7 @@ impl<'a> Typer<'a> {
                 }),
                 Some(_) => true,
                 None => self
+                    .env
                     .module
                     .contextual_type_reports
                     .contains_key(&Location::new(at.file, name.span())),
@@ -877,13 +879,14 @@ impl<'a> Typer<'a> {
                 continue;
             }
             if let Some(reports) = self
+                .env
                 .module
                 .contextual_type_reports
                 .get(&Location::new(at.file, name.span()))
             {
                 for report in reports {
-                    if !self.diagnostics.as_slice().contains(report) {
-                        self.diagnostics.emit(report.clone());
+                    if !self.results.diagnostics.as_slice().contains(report) {
+                        self.results.diagnostics.emit(report.clone());
                     }
                 }
             }
@@ -902,7 +905,7 @@ impl<'a> Typer<'a> {
                             &expected,
                         )
                     {
-                        self.diagnostics.emit(report);
+                        self.results.diagnostics.emit(report);
                     }
                     ConstantValue::Unknown
                 }
@@ -941,10 +944,10 @@ impl<'a> Typer<'a> {
                 1 => "1 generic argument".to_string(),
                 count => format!("{count} generic arguments"),
             };
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_COUNT,
-                Location::new(self.file, name.span()),
+                Location::new(self.env.file, name.span()),
                 format!("`{callee}` takes {takes} and is given {}", given.len()),
                 "GEN-8",
             ));
@@ -955,7 +958,9 @@ impl<'a> Typer<'a> {
         for (position, (at, argument)) in given.iter().enumerate() {
             let generic = &generics[position];
             if matches!(argument, Argument::NoResult) && !generic.result_only {
-                self.diagnostics.emit(super::absent_type_argument(*at));
+                self.results
+                    .diagnostics
+                    .emit(super::absent_type_argument(*at));
                 rejected = true;
                 continue;
             }
@@ -978,7 +983,7 @@ impl<'a> Typer<'a> {
                 _ => {
                     // GEN-8, TYPE-18 and CTRL-12: the declaration reader
                     // cannot resolve a type query or the current field name.
-                    let field_argument = self.module.field_name_arguments.contains(at);
+                    let field_argument = self.env.module.field_name_arguments.contains(at);
                     if let Argument::Constant(constant) = argument
                         && (field_argument
                             || crate::constant::has_deferred_type_query(&constant.value))
@@ -1027,7 +1032,7 @@ impl<'a> Typer<'a> {
                             && let Some(node) = self.node_at(*at)
                             && let Some(why) = Self::not_constant(&self.read_constant(&node, None))
                         {
-                            self.diagnostics.emit(error(
+                            self.results.diagnostics.emit(error(
                                 Category::Type,
                                 codes::GENERIC_ARGUMENT_CONSTANT,
                                 *at,
@@ -1051,7 +1056,7 @@ impl<'a> Typer<'a> {
                 }
             };
             if let Some(message) = mismatch {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_KIND,
                     *at,
@@ -1074,9 +1079,9 @@ impl<'a> Typer<'a> {
         slot: &Slot,
     ) -> hir::Argument {
         let mark = self.mark();
-        let before = self.diagnostics.len();
+        let before = self.results.diagnostics.len();
         let argument = self.argument(Some(index), node, Some((slot, true)), Takes::Parameters);
-        if self.diagnostics.len() == before
+        if self.results.diagnostics.len() == before
             && matches!(argument.value.kind, hir::ExprKind::Trace(_))
             && let Some(ty) =
                 trace_pack_type(&argument.value.ty).filter(|ty| whole(ty) && !open(ty))
@@ -1141,7 +1146,7 @@ impl<'a> Typer<'a> {
         }
 
         let dependent = callable.and_then(|(module, _, signature)| {
-            dependent_slot(&self.program.modules[module], signature)
+            dependent_slot(&self.env.program.modules[module], signature)
         });
         let mut assigned = self.assign_dependent(name, list, slots, takes, aside, dependent);
         let mut values: Vec<Option<Expr>> = assigned
@@ -1286,6 +1291,7 @@ impl<'a> Typer<'a> {
                         .any(|key| {
                             crate::syntax::keyed_field_name(&key).is_some()
                                 && self
+                                    .env
                                     .module
                                     .contextual_type_reports
                                     .contains_key(&self.at(&key))
@@ -1300,8 +1306,8 @@ impl<'a> Typer<'a> {
             // or a wider one for a parameter an argument decided.
             let listed = slots[index].listed;
             let mut learn = |this: &Self, value: &Expr, found: &mut Vec<Option<Argument>>| {
-                let unsettled = this.graph
-                    && this.hook.is_none()
+                let unsettled = this.modes.graph
+                    && this.modes.hook.is_none()
                     && !whole(&value.ty)
                     && this.category(value) == ValueCategory::Unsettled;
                 let actual = this.inferred_from(listed, value, takes);
@@ -1404,7 +1410,7 @@ impl<'a> Typer<'a> {
                 }
                 continue;
             }
-            let reported = self.diagnostics.len();
+            let reported = self.results.diagnostics.len();
             let value = as_given(read_input(self, node, read_as));
             learn(self, &value, &mut found);
             // A value with no whole type while nothing is known of its
@@ -1419,7 +1425,7 @@ impl<'a> Typer<'a> {
             let by_place = typed_by_place(node);
             let again = (by_place || !whole(&value.ty))
                 && !(*defer_endpoint_child && matches!(read_as, Type::Endpoint(_)))
-                && self.diagnostics.len() == reported
+                && self.results.diagnostics.len() == reported
                 && self.may_reread();
             if !again {
                 values[position] = Some(value);
@@ -1450,10 +1456,15 @@ impl<'a> Typer<'a> {
             if takes_its_type(node) || !mentions(pattern, &unfound) || !self.may_reread() {
                 continue;
             }
-            if self.module.field_name_arguments.contains(&self.at(node)) {
+            if self
+                .env
+                .module
+                .field_name_arguments
+                .contains(&self.at(node))
+            {
                 // A bare value generic can have type-position syntax. Read
                 // its constant type in the field pass that supplies it.
-                if let Ok(value) = self.typed_in(self.file, node, None)
+                if let Ok(value) = self.typed_in(self.env.file, node, None)
                     && let Some(ty) = value.ty()
                 {
                     infer(pattern, ty, generics, &mut found);
@@ -1499,7 +1510,7 @@ impl<'a> Typer<'a> {
         // endpoint mismatch when the value has no fault of its own.
         if let Some((result, place)) = result_fallback
             && (!matches!(place, Type::Nullable(_))
-                || self.designating == Some(Location::new(self.file, name.span())))
+                || self.modes.designating == Some(Location::new(self.env.file, name.span())))
         {
             infer(
                 result,
@@ -1521,7 +1532,7 @@ impl<'a> Typer<'a> {
             {
                 defaultable.push(index);
                 if let Some(argument) =
-                    defaulted_argument(self.program, default.clone(), index, &own, &found)
+                    defaulted_argument(self.env.program, default.clone(), index, &own, &found)
                 {
                     found[index] = Some(argument);
                     defaulted.push(index);
@@ -1539,7 +1550,7 @@ impl<'a> Typer<'a> {
             for _ in 0..=generics.len() {
                 let before = (found.to_vec(), fallback.to_vec());
                 self.generic_value_equalities(
-                    &self.program.modules[*module].declarations[*declaration],
+                    &self.env.program.modules[*module].declarations[*declaration],
                     generics,
                     &mut found,
                     &mut fallback,
@@ -1547,8 +1558,13 @@ impl<'a> Typer<'a> {
                 for &index in &defaultable {
                     if fallback[index]
                         && let Some(default) = &defaults[index]
-                        && let Some(argument) =
-                            defaulted_argument(self.program, default.clone(), index, &own, &found)
+                        && let Some(argument) = defaulted_argument(
+                            self.env.program,
+                            default.clone(),
+                            index,
+                            &own,
+                            &found,
+                        )
                     {
                         found[index] = Some(argument);
                         fallback[index] = true;
@@ -1591,9 +1607,9 @@ impl<'a> Typer<'a> {
             .map(|(pattern, actual)| (pattern, actual))
             .collect::<Vec<_>>();
         settle_tuple_inputs(&tuple_inputs, generics, &mut found);
-        for pack in tuple_pack_bindings(generics, &mut found, &self.signature.generics) {
+        for pack in tuple_pack_bindings(generics, &mut found, &self.env.signature.generics) {
             self.check_tuple_pack(
-                Location::new(self.file, name.span()),
+                Location::new(self.env.file, name.span()),
                 &generics[pack.parameter],
                 &pack,
             );
@@ -1608,7 +1624,7 @@ impl<'a> Typer<'a> {
                             .count() as u64;
                         let length = pack.types.len() as u64;
                         self.check_pack_count_at(
-                            Location::new(self.file, name.span()),
+                            Location::new(self.env.file, name.span()),
                             &generics[pack.parameter].name,
                             (length, Some(length)),
                             count,
@@ -1666,7 +1682,7 @@ impl<'a> Typer<'a> {
                         self.pack_member_fault(self.at(node), &missing);
                         Type::Unknown
                     });
-                    placed(self.program.resolve_instance_type(ty), &own)
+                    placed(self.env.program.resolve_instance_type(ty), &own)
                 };
                 let written_type = written_pack
                     .filter(|(generic, _)| slots[index].type_pack == Some(*generic))
@@ -1740,22 +1756,23 @@ impl<'a> Typer<'a> {
                     && !takes_its_type(node)
                     && !depends_on_instance
                     && unfound_type;
-                let reported = self.diagnostics.len();
+                let reported = self.results.diagnostics.len();
                 let facts = depends_on_instance.then(|| {
-                    self.present
+                    self.flow
+                        .present
                         .iter()
                         .filter_map(|fact| match fact {
                             Fact::Present(local) => {
-                                Some(hir::ArgumentFact::Present(self.locals[*local].at))
+                                Some(hir::ArgumentFact::Present(self.flow.locals[*local].at))
                             }
                             Fact::Valid(local) => {
-                                Some(hir::ArgumentFact::Valid(self.locals[*local].at))
+                                Some(hir::ArgumentFact::Valid(self.flow.locals[*local].at))
                             }
                             Fact::Success(local) => {
-                                Some(hir::ArgumentFact::Success(self.locals[*local].at))
+                                Some(hir::ArgumentFact::Success(self.flow.locals[*local].at))
                             }
                             Fact::Failure(local) => {
-                                Some(hir::ArgumentFact::Failure(self.locals[*local].at))
+                                Some(hir::ArgumentFact::Failure(self.flow.locals[*local].at))
                             }
                             // Child reads consume these only in hooks
                             // (TIME-1); replay is graph composition.
@@ -1828,7 +1845,7 @@ impl<'a> Typer<'a> {
                 }
                 if let Some(facts) = facts
                     && !whole(&argument.value.ty)
-                    && self.diagnostics.len() == reported
+                    && self.results.diagnostics.len() == reported
                 {
                     contextual.push(hir::ContextualArgument {
                         position,
@@ -1852,9 +1869,9 @@ impl<'a> Typer<'a> {
                 // type. Report an unresolved pack unless an earlier
                 // error in the argument already explains it (ERR-9).
                 let span = assigned.value.span();
-                return self.diagnostics.as_slice().iter().any(|report| {
+                return self.results.diagnostics.as_slice().iter().any(|report| {
                     report.severity == Severity::Error
-                        && report.primary.file == self.file
+                        && report.primary.file == self.env.file
                         && report.primary.span.start >= span.start
                         && report.primary.span.end <= span.end
                 });
@@ -1889,17 +1906,23 @@ impl<'a> Typer<'a> {
         generic: &GenericParameter,
         pack: &hir::TypePackArgument,
     ) -> bool {
-        if tuple_pack_fits(pack, generic, &self.signature.generics, self.program) {
+        if tuple_pack_fits(
+            pack,
+            generic,
+            &self.env.signature.generics,
+            self.env.program,
+        ) {
             return true;
         }
         let GenericKind::Pack { minimum, maximum } = generic.kind else {
             return true;
         };
-        let (lower, upper) = tuple_pack_cardinality(pack, &self.signature.generics, self.program);
+        let (lower, upper) =
+            tuple_pack_cardinality(pack, &self.env.signature.generics, self.env.program);
         if upper == Some(lower) {
             self.check_pack_count_at(at, &generic.name, (minimum, maximum), lower);
         } else {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::PACK_CARDINALITY,
                 at,

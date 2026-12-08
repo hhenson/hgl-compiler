@@ -418,7 +418,7 @@ impl ResultRequirement {
         supplied: &[(Option<&str>, &Expr)],
         law_inputs: &[CallbackLawInput],
     ) -> Option<bool> {
-        let program = typer.program;
+        let program = typer.env.program;
         let (module, declaration) = self.declaration;
         let unit = &program.modules[module];
         let Detail::Callable(signature) = &unit.details[declaration] else {

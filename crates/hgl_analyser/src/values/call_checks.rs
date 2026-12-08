@@ -55,18 +55,19 @@ impl<'a> Typer<'a> {
         // A call of a function or a candidate: an operation a
         // declaration requires has no candidate here, and a call that
         // is not read no parameters to judge.
-        let Some(selected) = Selected::of(self.program, kind) else {
+        let Some(selected) = Selected::of(self.env.program, kind) else {
             self.store_call(kind, connected);
             return;
         };
         let assigned = self.places_given(&selected);
         // A `var` call assigns ordinary values (FN-15). Its writes in
         // a graph are held to CTRL-14 and CTRL-15, like other assignments.
-        if self.graph {
+        if self.modes.graph {
             for (local, at, inside) in assigned {
-                if self.dynamic.is_some_and(|outside| local < outside) {
-                    self.diagnostics
-                        .emit(child_loop_write(&self.locals[local], at));
+                if self.flow.dynamic.is_some_and(|outside| local < outside) {
+                    self.results
+                        .diagnostics
+                        .emit(child_loop_write(&self.flow.locals[local], at));
                 } else {
                     self.assigned_category(local, (ValueCategory::Value, at), inside);
                 }
@@ -97,13 +98,13 @@ impl<'a> Typer<'a> {
         let Some(signature) = signature else {
             return;
         };
-        let declared = &self.program.modules[module].declarations[declaration];
+        let declared = &self.env.program.modules[module].declarations[declaration];
         if declared.name != "map"
             || !matches!(
                 declared.kind,
                 DeclarationKind::NativeCandidate(Role::Temporal, _)
             )
-            || Some(module) != self.program.core()
+            || Some(module) != self.env.program.core()
             || !matches!(
                 signature.result,
                 Some(Type::Dict { .. } | Type::List { size: None, .. })
@@ -138,7 +139,7 @@ impl<'a> Typer<'a> {
             .filter_map(|parameter| parameter.declared())
             .find(|parameter| parameter.name == *key && parameter.constant)
         {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::CONNECTION_AS_CONSTANT,
@@ -162,11 +163,12 @@ impl<'a> Typer<'a> {
         selected: &Selected,
         connected: impl Fn(&Self, &Expr) -> bool,
     ) {
-        let declared = &self.program.modules[selected.module].declarations[selected.declaration];
+        let declared =
+            &self.env.program.modules[selected.module].declarations[selected.declaration];
         let Some(signature) = selected.signature else {
             return;
         };
-        if !self.graph || declared.kind.role() != Some(Role::Value) {
+        if !self.modes.graph || declared.kind.role() != Some(Role::Value) {
             return;
         }
         for argument in selected.arguments {
@@ -177,7 +179,7 @@ impl<'a> Typer<'a> {
                 continue;
             };
             if parameter.configuration && !parameter.constant && connected(self, &argument.value) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::CONNECTION_AS_CONSTANT,
                     argument.value.at,
@@ -219,7 +221,7 @@ impl<'a> Typer<'a> {
         let Some(signature) = selected.signature else {
             return;
         };
-        let program = self.program;
+        let program = self.env.program;
         if Some(module) != program.core()
             || program.modules[module].declarations[declaration].name != "schedule"
         {
@@ -251,9 +253,10 @@ impl<'a> Typer<'a> {
         // The expression as it is written: the innermost node of the
         // argument's span, and not the argument that holds it.
         let at = given.value.at;
-        let written = (at.file == self.file)
+        let written = (at.file == self.env.file)
             .then(|| {
-                self.declaration
+                self.env
+                    .declaration
                     .syntax
                     .descendants()
                     .filter(|node| node.span() == at.span)
@@ -265,8 +268,8 @@ impl<'a> Typer<'a> {
         else {
             return;
         };
-        let starting = self.hook == Some(Hook::Start);
-        let admitted = micros > 0 || (micros == 0 && (starting || self.hook.is_none()));
+        let starting = self.modes.hook == Some(Hook::Start);
+        let admitted = micros > 0 || (micros == 0 && (starting || self.modes.hook.is_none()));
         if admitted {
             return;
         }
@@ -276,7 +279,7 @@ impl<'a> Typer<'a> {
         } else {
             "a wake is asked for with a duration more than zero outside `start`: this one is zero"
         };
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::SCHEDULE_DURATION_BOUNDS,
@@ -296,7 +299,7 @@ impl<'a> Typer<'a> {
     /// has no value. The instance reports only arguments that became
     /// connections there, leaving the source's direct checks in place.
     pub(super) fn store_call(&mut self, kind: &ExprKind, connected: impl Fn(&Self, &Expr) -> bool) {
-        if !self.graph || self.testing {
+        if !self.modes.graph || self.env.testing() {
             return;
         }
         let ExprKind::Call { arguments, .. } = kind else {
@@ -312,7 +315,7 @@ impl<'a> Typer<'a> {
         }
         for argument in arguments {
             if connected(self, &argument.value) {
-                self.diagnostics.emit(
+                self.results.diagnostics.emit(
                     error(
                         Category::Phase,
                         codes::CONNECTION_AS_CONSTANT,
@@ -347,7 +350,7 @@ impl<'a> Typer<'a> {
             arguments,
             ..
         } = selected;
-        let program = self.program;
+        let program = self.env.program;
         let Some(signature) = selected.signature else {
             return Vec::new();
         };
@@ -403,7 +406,7 @@ impl<'a> Typer<'a> {
             let assignable = matches!(
                 &root.kind,
                 ExprKind::Local(local) if matches!(
-                    self.locals[*local].kind,
+                    self.flow.locals[*local].kind,
                     LocalKind::Var | LocalKind::State | LocalKind::Cache
                 )
             );
@@ -422,7 +425,7 @@ impl<'a> Typer<'a> {
             }
             match &root.kind {
                 ExprKind::Local(local) | ExprKind::DeferredPresent(local) => {
-                    let declared = &self.locals[*local];
+                    let declared = &self.flow.locals[*local];
                     if !matches!(
                         declared.kind,
                         LocalKind::Var | LocalKind::State | LocalKind::Cache
@@ -462,7 +465,7 @@ impl<'a> Typer<'a> {
                     }
                 }
                 ExprKind::PackEntry { pack, .. } => {
-                    let declared = &self.locals[*pack];
+                    let declared = &self.flow.locals[*pack];
                     reports.push(
                         error(
                             Category::Name,
@@ -499,7 +502,7 @@ impl<'a> Typer<'a> {
             }
         }
         for report in reports {
-            self.diagnostics.emit(report);
+            self.results.diagnostics.emit(report);
         }
         assigned
     }
@@ -520,11 +523,11 @@ impl<'a> Typer<'a> {
         let Some(signature) = selected.signature else {
             return;
         };
-        let Some(store) = self.program.capability_type("global_state") else {
+        let Some(store) = self.env.program.capability_type("global_state") else {
             return;
         };
         // An operation of the store is core's, and takes the store.
-        if Some(module) != self.program.core()
+        if Some(module) != self.env.program.core()
             || !signature
                 .parameters
                 .iter()
@@ -541,13 +544,13 @@ impl<'a> Typer<'a> {
                     .is_some_and(|parameter| parameter.constant && parameter.name == "key")
             })
             .filter(|argument| {
-                crate::const_inputs::known_store_key(self.program, &argument.value).as_deref()
+                crate::const_inputs::known_store_key(self.env.program, &argument.value).as_deref()
                     == Some(RUN_OUTPUT_KEY)
             })
             .map(|argument| argument.value.at)
             .collect();
         for at in reserved {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Injectable,
                     codes::STORE_RESERVED_KEY,
@@ -583,7 +586,7 @@ impl<'a> Typer<'a> {
         } = selected;
         // FN-1: a value function, or a value candidate.
         let value = matches!(
-            self.program.modules[module].declarations[declaration]
+            self.env.program.modules[module].declarations[declaration]
                 .kind
                 .role(),
             Some(Role::Value)
@@ -631,7 +634,7 @@ impl<'a> Typer<'a> {
     /// and an application's statements, is evaluated once, before the
     /// run's graph is built (TST-3, UNIT-14): what it gives is fixed.
     fn fixed_arguments(&mut self, selected: &Selected) {
-        if self.graph || self.value_code {
+        if self.modes.graph || self.modes.value_code {
             return;
         }
         let &Selected {
@@ -655,7 +658,7 @@ impl<'a> Typer<'a> {
             })
             .collect();
         for (at, parameter) in given {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::ARGUMENT_CONSTANT,
@@ -684,6 +687,7 @@ impl<'a> Typer<'a> {
             if let ExprKind::Local(local) = read.kind {
                 return range_bindings.contains(&local)
                     || self
+                        .env
                         .signature
                         .parameters
                         .get(local)
@@ -691,15 +695,17 @@ impl<'a> Typer<'a> {
             }
             // A reread substitutes the aggregate at the const parameter's
             // use. Its lexical binding still identifies that fixed base.
-            !self.const_inputs.is_empty()
+            !self.env.inputs.const_inputs.is_empty()
                 && self
                     .syntax_of(read)
                     .filter(|node| node.kind() == SyntaxKind::NameExpr)
                     .and_then(|node| self.local_of(&node))
                     .is_some_and(|local| {
-                        self.const_inputs
+                        self.env
+                            .inputs
+                            .const_inputs
                             .iter()
-                            .any(|(parameter, _)| *parameter == self.locals[local].at)
+                            .any(|(parameter, _)| *parameter == self.flow.locals[local].at)
                     })
         })
     }
@@ -747,12 +753,12 @@ impl<'a> Typer<'a> {
             };
             given.push((
                 argument.value.at,
-                self.locals[capability].name.clone(),
+                self.flow.locals[capability].name.clone(),
                 format!("`{}` is written as {open}", parameter.name),
             ));
         }
         for (at, capability, parameter) in given {
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Injectable,
                     codes::CAPABILITY_AS_VALUE,

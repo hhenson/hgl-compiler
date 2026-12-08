@@ -34,7 +34,7 @@ use super::Emitter;
 use super::calls::{changes, may_fail};
 use super::names::{self, identifier};
 use super::statements::{Scope, returns};
-use super::types::enum_name;
+use super::types::enum_member;
 use crate::runtime;
 
 impl Emitter<'_> {
@@ -108,10 +108,11 @@ impl Emitter<'_> {
                     return self.missing(value.at, "this member");
                 };
                 self.note_enum(*module, *declaration);
-                format!(
-                    "{}::{}",
-                    enum_name(self.program, *module, *declaration),
-                    identifier(&read.members[*member].name)
+                enum_member(
+                    self.program,
+                    *module,
+                    *declaration,
+                    &read.members[*member].name,
                 )
             }
             // EXPR-5, NUM-1: an `i64` taken as the `f64` of the same

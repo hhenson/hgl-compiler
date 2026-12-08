@@ -10,6 +10,7 @@ use super::calls::call_callee;
 use super::control::{ValueUse, value_of_branch};
 use super::endpoints::endpoint_argument;
 use super::fit::{accepts_float, is_integer_literal, open, whole};
+use super::modes::Initializer;
 use super::symbols::symbol_span;
 use super::{Fact, Typer, children};
 use crate::hir::{
@@ -25,7 +26,7 @@ impl<'a> Typer<'a> {
     /// A statement that is neither has been reported by `phases`, and
     /// is not read.
     pub(super) fn node(mut self) -> Option<Body> {
-        let block = child(&self.declaration.syntax, SyntaxKind::Block)?;
+        let block = child(&self.env.declaration.syntax, SyntaxKind::Block)?;
         let mut statements = Vec::new();
         for statement in block.children() {
             // Each declaration and hook has its own allowance of rereads
@@ -35,11 +36,12 @@ impl<'a> Typer<'a> {
                 SyntaxKind::StateDecl | SyntaxKind::CacheDecl => {
                     // TIME-5: "State initializers cannot read current
                     // temporal inputs." TIME-1: nor can a cache's.
-                    self.initializing = statement.kind() == SyntaxKind::StateDecl;
-                    self.caching = statement.kind() == SyntaxKind::CacheDecl;
-                    statements.push(self.local(&statement));
-                    self.initializing = false;
-                    self.caching = false;
+                    let initializer = if statement.kind() == SyntaxKind::StateDecl {
+                        Initializer::State
+                    } else {
+                        Initializer::Cache
+                    };
+                    statements.push(self.read_initializer(&statement, Some(initializer)));
                 }
                 SyntaxKind::InjectDecl => statements.extend(self.inject(&statement)),
                 SyntaxKind::LifecycleBlock | SyntaxKind::WhenStmt => {
@@ -54,9 +56,9 @@ impl<'a> Typer<'a> {
         // injects, nothing wakes it: the node is dormant, and the
         // selector is warned of (`node.no_activation`, ERR-10) ... A
         // node that is dormant by design acknowledges the warning."
-        if !self.driven && !self.acknowledges(codes::NODE_NO_ACTIVATION) {
-            for selector in std::mem::take(&mut self.undriven) {
-                self.diagnostics.emit(
+        if !self.flow.driven && !self.acknowledges(codes::NODE_NO_ACTIVATION) {
+            for selector in std::mem::take(&mut self.flow.undriven) {
+                self.results.diagnostics.emit(
                     warning(
                         Category::Phase,
                         codes::NODE_NO_ACTIVATION,
@@ -64,7 +66,7 @@ impl<'a> Typer<'a> {
                         format!(
                             "`modified([])` subscribes to no input, and nothing else wakes \
                              `{}`: the node is dormant",
-                            self.declaration.name
+                            self.env.declaration.name
                         ),
                         "TIME-3",
                     )
@@ -81,7 +83,7 @@ impl<'a> Typer<'a> {
         }
         self.plain_cycle_reads(&statements);
         Some(Body {
-            locals: self.locals,
+            locals: self.flow.locals,
             statements,
         })
     }
@@ -101,15 +103,15 @@ impl<'a> Typer<'a> {
     /// value functions"). Which statements may stand where is the phase
     /// pass's to say.
     pub(super) fn source(mut self) -> Option<Body> {
-        let block = child(&self.declaration.syntax, SyntaxKind::Block)?;
+        let block = child(&self.env.declaration.syntax, SyntaxKind::Block)?;
         let mut statements = Vec::new();
         for statement in block.children() {
             self.begin_construct(&statement);
             match statement.kind() {
                 SyntaxKind::StateDecl | SyntaxKind::CacheDecl => {
-                    self.initializing = statement.kind() == SyntaxKind::StateDecl;
-                    statements.push(self.local(&statement));
-                    self.initializing = false;
+                    let initializer =
+                        (statement.kind() == SyntaxKind::StateDecl).then_some(Initializer::State);
+                    statements.push(self.read_initializer(&statement, initializer));
                 }
                 SyntaxKind::InjectDecl => statements.extend(self.inject(&statement)),
                 SyntaxKind::LifecycleBlock => statements.push(self.hook(&statement)),
@@ -119,15 +121,15 @@ impl<'a> Typer<'a> {
                 _ => {
                     // Each pass of the source begins here: nothing has
                     // returned.
-                    self.returned = false;
-                    self.generating = true;
+                    self.flow.returned = false;
+                    self.modes.generating = true;
                     self.append_statement(&statement, &mut statements);
-                    self.generating = false;
+                    self.modes.generating = false;
                 }
             }
         }
         Some(Body {
-            locals: self.locals,
+            locals: self.flow.locals,
             statements,
         })
     }
@@ -141,13 +143,13 @@ impl<'a> Typer<'a> {
             return self.unread(node);
         };
         let time = self.yield_time(&time);
-        let result = self.signature.result.clone();
+        let result = self.env.signature.result.clone();
         let value = match &result {
             // TIME-7: "A `ref` result takes no value", and a source has
             // no temporal parameters (SOURCE-1), so a `yield` to one
             // names no endpoint: "A value that names no endpoint rejects
             // there (`type.mismatch`)" (FN-16).
-            Some(result) if self.signature.reference => self.designation(&value, result),
+            Some(result) if self.env.signature.reference => self.designation(&value, result),
             Some(result) => self.published(&value, result, "the source's result"),
             // A source with no result has nothing for a value to be:
             // it is read for what it reports itself.
@@ -182,7 +184,7 @@ impl<'a> Typer<'a> {
             && !open(&time.ty)
             && !matches!(time.ty, Type::Scalar(Scalar::Duration | Scalar::Datetime))
         {
-            self.diagnostics.emit(error(
+            self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::YIELD_TIME_TYPE,
                 time.at,
@@ -229,12 +231,12 @@ impl<'a> Typer<'a> {
         injected
             .into_iter()
             .map(|(name, braces)| {
-                let at = Location::new(self.file, name.span());
+                let at = Location::new(self.env.file, name.span());
                 let config = match braces {
                     // Where `run_config` has a place: what the phase pass
                     // reports elsewhere is not judged again (ERR-9).
                     Some(braces) if name.text() == RUN_CONFIG => {
-                        if self.applying || (self.integration && leads_its_test(node)) {
+                        if self.env.applying() || (self.env.integration() && leads_its_test(node)) {
                             self.run_configuration(&braces)
                         } else {
                             Vec::new()
@@ -246,7 +248,9 @@ impl<'a> Typer<'a> {
                         // (`application.statement`).
                         // And so has any capability but `run_config` in a test
                         // (`test.statement_phase`).
-                        if !self.testing && (!self.applying || name.text() == "global_state") {
+                        if !self.env.testing()
+                            && (!self.env.applying() || name.text() == "global_state")
+                        {
                             self.inject_configuration(&braces, name.text());
                         }
                         Vec::new()
@@ -256,10 +260,11 @@ impl<'a> Typer<'a> {
                 let is_out = name.text() == "out";
                 // TIME-8: "`inject` binds each of the others to a local
                 // of its capability's type, which core declares".
-                let ty = match (&self.signature.result, is_out) {
+                let ty = match (&self.env.signature.result, is_out) {
                     (Some(result), true) => result.clone(),
                     (_, true) => Type::Unknown,
                     (_, false) => self
+                        .env
                         .program
                         .capability_type(name.text())
                         .unwrap_or(Type::Unknown),
@@ -272,13 +277,14 @@ impl<'a> Typer<'a> {
                     _ => None,
                 };
                 let earlier = other.and_then(|other| {
-                    self.locals
+                    self.flow
+                        .locals
                         .iter()
                         .find(|local| local.kind == LocalKind::Inject && local.name == other)
                         .map(|local| (other, local.at))
                 });
                 if let Some((other, first)) = earlier {
-                    self.diagnostics.emit(
+                    self.results.diagnostics.emit(
                         error(
                             Category::Injectable,
                             codes::INJECT_ALARM_AND_SCHEDULER,
@@ -294,7 +300,7 @@ impl<'a> Typer<'a> {
                 }
                 let local = self.declare(name.text(), at, LocalKind::Inject, ty, true);
                 if is_out {
-                    self.out = Some(local);
+                    self.flow.out = Some(local);
                 }
                 Stmt::Inject { local, config, at }
             })
@@ -306,10 +312,10 @@ impl<'a> Typer<'a> {
     /// of any other capability (`inject.configuration`)"), at the brace.
     fn inject_configuration(&mut self, braces: &SyntaxNode, name: &str) {
         let at = match braces.first_token() {
-            Some(brace) => Location::new(self.file, brace.span()),
+            Some(brace) => Location::new(self.env.file, brace.span()),
             None => self.at(braces),
         };
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Injectable,
                 codes::INJECT_CONFIGURATION,
@@ -336,6 +342,7 @@ impl<'a> Typer<'a> {
     /// entries are read in the order written (EXPR-13).
     pub(super) fn run_configuration(&mut self, braces: &SyntaxNode) -> Vec<ConfigEntry> {
         let fields: Vec<(String, Type)> = self
+            .env
             .program
             .run_config_type()
             .and_then(|ty| match ty {
@@ -343,7 +350,7 @@ impl<'a> Typer<'a> {
                     module,
                     declaration,
                     ..
-                } => match self.program.modules[module].details.get(declaration) {
+                } => match self.env.program.modules[module].details.get(declaration) {
                     Some(Detail::Native(native)) => Some(
                         native
                             .properties
@@ -369,14 +376,14 @@ impl<'a> Typer<'a> {
             let Some(value) = entry.children().next() else {
                 continue;
             };
-            let at = Location::new(self.file, name.span());
+            let at = Location::new(self.env.file, name.span());
             let field = name.text().to_string();
             let Some((_, ty)) = fields.iter().find(|(known, _)| *known == field) else {
                 // Core not supplied, or its `RunConfig` not read: what
                 // the field is is not known, and nothing is judged.
                 if !fields.is_empty() {
                     let known: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
-                    self.diagnostics.emit(
+                    self.results.diagnostics.emit(
                         error(
                             Category::Name,
                             codes::ARGUMENT_UNKNOWN,
@@ -396,7 +403,7 @@ impl<'a> Typer<'a> {
                 continue;
             };
             if named.contains(&field) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
                     at,
@@ -418,18 +425,37 @@ impl<'a> Typer<'a> {
         entries
     }
 
+    fn read_initializer(
+        &mut self,
+        statement: &SyntaxNode,
+        initializer: Option<Initializer>,
+    ) -> Stmt {
+        self.with_position(
+            |modes| &mut modes.initializer,
+            initializer,
+            |typer| typer.local(statement),
+        )
+    }
+
     /// `start { ... }`, `when condition { ... }`, `stop { ... }`: a hook
     /// of a node, read as value code (FN-3).
     fn hook(&mut self, node: &SyntaxNode) -> Stmt {
-        let at = self.at(node);
         let hook = match tokens(node).next().map(|token| token.kind()) {
             Some(SyntaxKind::KwStart) => Hook::Start,
             Some(SyntaxKind::KwStop) => Hook::Stop,
             _ => Hook::When,
         };
         // Each hook is run from its beginning: nothing has returned.
-        self.returned = false;
-        let before = self.hook.replace(hook);
+        self.flow.returned = false;
+        self.with_position(
+            |modes| &mut modes.hook,
+            Some(hook),
+            |typer| typer.read_hook(node, hook),
+        )
+    }
+
+    fn read_hook(&mut self, node: &SyntaxNode, hook: Hook) -> Stmt {
+        let at = self.at(node);
         let block = child(node, SyntaxKind::Block);
         // CTRL-9: what stands before the body's `{` is the condition of
         // a `when`, which may have none.
@@ -437,7 +463,7 @@ impl<'a> Typer<'a> {
             .children()
             .find(|part| part.kind() != SyntaxKind::Block)
             .filter(|_| hook == Hook::When);
-        let frame = self.present.len();
+        let frame = self.flow.present.len();
         // TIME-3: "`valid()` requires all temporal inputs to be valid.
         // Omitting either selector uses the same default as its
         // zero-argument form." So a `when` whose header sets no
@@ -458,28 +484,31 @@ impl<'a> Typer<'a> {
             };
             self.admit(&record);
         }
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let condition = header.map(|condition| self.condition(&condition));
         // A header that is itself rejected says nothing sure of what it
         // admits: the reads in its body are then not judged (ERR-9).
-        let rejected = self.diagnostics.len() != reported;
+        let rejected = self.results.diagnostics.len() != reported;
         let record = (hook == Hook::When).then(|| self.header_of(condition.as_ref()));
         // The body is judged by the record of the header as it stands.
         if let Some(record) = &record {
-            self.present.truncate(frame);
+            self.flow.present.truncate(frame);
             self.admit(record);
         }
         if rejected {
             let inputs = self.temporal_inputs();
-            self.present.extend(inputs.iter().copied().map(Fact::Valid));
-            self.present
+            self.flow
+                .present
+                .extend(inputs.iter().copied().map(Fact::Valid));
+            self.flow
+                .present
                 .extend(inputs.into_iter().map(children::all_valid_fact));
         }
         // ERR-12, TIME-4: the body is reached only where the condition
         // holds.
         if let Some(condition) = &condition {
             let (when_true, _) = self.null_tests(condition);
-            self.present.extend(when_true);
+            self.flow.present.extend(when_true);
         }
         let body = match block {
             Some(block) => {
@@ -491,8 +520,7 @@ impl<'a> Typer<'a> {
             }
             None => Vec::new(),
         };
-        self.present.truncate(frame);
-        self.hook = before;
+        self.flow.present.truncate(frame);
         // TIME-3: "The empty selection `modified([])` makes every
         // temporal input passive for its handler: it subscribes to none,
         // and selects a wake from the node's scheduler or alarm", where
@@ -513,8 +541,8 @@ impl<'a> Typer<'a> {
             } if inputs.is_empty())
         });
         for selector in empty {
-            if !self.undriven.contains(&selector.at) {
-                self.undriven.push(selector.at);
+            if !self.flow.undriven.contains(&selector.at) {
+                self.flow.undriven.push(selector.at);
             }
         }
         Stmt::Hook {
@@ -563,8 +591,10 @@ impl<'a> Typer<'a> {
             .copied()
             .filter(|local| self.is_temporal_input(*local))
             .collect();
-        self.present.extend(admitted.into_iter().map(Fact::Valid));
-        self.present.extend(
+        self.flow
+            .present
+            .extend(admitted.into_iter().map(Fact::Valid));
+        self.flow.present.extend(
             header
                 .required_entries
                 .iter()
@@ -701,9 +731,9 @@ impl<'a> Typer<'a> {
     /// `modified` and `valid` "are forms of the language": a name a
     /// module or a local binds is that module's or that local's.
     pub(super) fn is_the_languages(&self, name: &SyntaxToken) -> bool {
-        match self.bindings.get(&(self.file, name.span().start)) {
+        match self.env.bindings.get(&(self.env.file, name.span().start)) {
             None => true,
-            Some(Binding::Declarations { module, .. }) => Some(*module) == self.program.core(),
+            Some(Binding::Declarations { module, .. }) => Some(*module) == self.env.program.core(),
             Some(Binding::Local { .. }) => false,
         }
     }
@@ -729,7 +759,7 @@ impl<'a> Typer<'a> {
         self.input_read(
             local,
             at,
-            children::read_whole_all_valid(&self.locals[local].ty),
+            children::read_whole_all_valid(&self.flow.locals[local].ty),
         );
     }
 
@@ -771,9 +801,9 @@ impl<'a> Typer<'a> {
         packed: Option<(Option<hir::PackKey>, String)>,
     ) {
         let is_packed = packed.is_some();
-        let (key, name) = packed.unwrap_or_else(|| (None, self.locals[local].name.clone()));
-        if self.initializing {
-            self.diagnostics.emit(error(
+        let (key, name) = packed.unwrap_or_else(|| (None, self.flow.locals[local].name.clone()));
+        if self.modes.initializer == Some(Initializer::State) {
+            self.results.diagnostics.emit(error(
                 Category::Phase,
                 codes::STATE_INPUT_READ,
                 at,
@@ -787,8 +817,8 @@ impl<'a> Typer<'a> {
         }
         // A cache is "initialized on every start" (TIME-6), which is
         // "before any [input] has a value" (TIME-5).
-        if self.caching {
-            self.diagnostics.emit(
+        if self.modes.initializer == Some(Initializer::Cache) {
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::CACHE_INPUT_READ,
@@ -803,7 +833,7 @@ impl<'a> Typer<'a> {
             );
             return;
         }
-        let (unproved, rule) = match self.hook {
+        let (unproved, rule) = match self.modes.hook {
             Some(Hook::Start) => {
                 self.input_lifecycle(at, &name);
                 return;
@@ -821,7 +851,7 @@ impl<'a> Typer<'a> {
         // a collection "admits no child's read", and a whole read is one
         // of every child.
         if is_packed
-            && self.present.iter().any(|fact| {
+            && self.flow.present.iter().any(|fact| {
                 matches!(fact, Fact::DeferredPackGuard { pack, all_valid }
                 if *pack == local && (!needs_all_valid || *all_valid))
             })
@@ -833,11 +863,12 @@ impl<'a> Typer<'a> {
         let valid = pack_path
             .as_ref()
             .map_or(Fact::Valid(local), |path| Fact::ChildValid(path.clone()));
-        let is_valid = self.present.contains(&valid) || self.present.contains(&Fact::Valid(local));
+        let is_valid =
+            self.flow.present.contains(&valid) || self.flow.present.contains(&Fact::Valid(local));
         if needs_all_valid {
             let direct = children::all_valid_fact(local);
             let all_valid = pack_path.map_or_else(|| direct.clone(), Fact::AllValid);
-            if self.present.contains(&all_valid) || self.present.contains(&direct) {
+            if self.flow.present.contains(&all_valid) || self.flow.present.contains(&direct) {
                 return;
             }
             let given = if is_valid {
@@ -845,7 +876,7 @@ impl<'a> Typer<'a> {
             } else {
                 unproved.to_string()
             };
-            self.diagnostics.emit(
+            self.results.diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::PAYLOAD_UNGUARDED,
@@ -862,14 +893,14 @@ impl<'a> Typer<'a> {
                 )),
             );
             // One report for one input on a path.
-            self.present.push(valid);
-            self.present.push(all_valid);
+            self.flow.present.push(valid);
+            self.flow.present.push(all_valid);
             return;
         }
         if is_valid {
             return;
         }
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Phase,
                 codes::PAYLOAD_UNGUARDED,
@@ -885,14 +916,14 @@ impl<'a> Typer<'a> {
             )),
         );
         // One report for one input on a path.
-        self.present.push(valid);
+        self.flow.present.push(valid);
     }
 
     /// Reports a temporal input used in `start` (TIME-5): "`start`
     /// reads no temporal input and gives none to an endpoint operation:
     /// it runs before any has a value."
     pub(super) fn input_lifecycle(&mut self, at: Location, name: &str) {
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(
                 Category::Phase,
                 codes::INPUT_LIFECYCLE,
@@ -908,7 +939,7 @@ impl<'a> Typer<'a> {
     /// is read in a `when` and in `stop`, and written only in a `when`:
     /// `start` neither reads nor writes it".
     pub(super) fn out_lifecycle(&mut self, at: Location, message: String) {
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(Category::Phase, codes::OUT_LIFECYCLE, at, message, "TIME-7").with_note(
                 "a node that publishes when the graph starts schedules itself in `start` and \
                  writes in its first scheduled evaluation",
@@ -960,10 +991,10 @@ impl<'a> Typer<'a> {
         let delta = Type::delta(result.clone());
         let mark = self.mark();
         let value = self.expression(node, Some(&whole));
-        let clean = self.diagnostics.len() == mark.diagnostics;
+        let clean = self.results.diagnostics.len() == mark.results.diagnostics;
         if !clean
             && matches!(whole, Type::Nullable(_))
-            && self.unresolved_publication_result(node, &value, mark.diagnostics)
+            && self.unresolved_publication_result(node, &value, mark.results.diagnostics)
         {
             return value;
         }
@@ -995,7 +1026,7 @@ impl<'a> Typer<'a> {
             // A delta that is malformed has said so itself (TYPE-16:
             // `delta.overlap`), and is a delta all the same: no complete
             // value is asked of it.
-            if self.diagnostics.len() == mark.diagnostics || given_delta {
+            if self.results.diagnostics.len() == mark.results.diagnostics || given_delta {
                 return as_delta;
             }
             self.take_back(mark, false);
@@ -1049,11 +1080,11 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
-        self.diagnostics.as_slice()[reported..]
+        self.results.diagnostics.as_slice()[reported..]
             .iter()
             .any(|report| {
                 report.code.as_str() == codes::GENERIC_UNRESOLVED
-                    && report.primary.file == self.file
+                    && report.primary.file == self.env.file
                     && span.start <= report.primary.span.start
                     && report.primary.span.end <= span.end
             })
@@ -1072,7 +1103,7 @@ impl<'a> Typer<'a> {
     /// "At a named function, `@suppress_warning(\"node.no_activation\")`
     /// acknowledges the dormant-node warning for that declaration."
     fn acknowledges(&self, code: &str) -> bool {
-        crate::syntax::suppresses_warning(&self.declaration.syntax, code)
+        crate::syntax::suppresses_warning(&self.env.declaration.syntax, code)
     }
 
     /// What a `return` to a `ref` result of type `result`, or `out =` of
@@ -1094,7 +1125,7 @@ impl<'a> Typer<'a> {
     pub(super) fn designation(&mut self, node: &SyntaxNode, result: &Type) -> Expr {
         let at = self.at(node);
         let named = endpoint_argument(node);
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let endpoint = match self.child_endpoint(&named) {
             Some(found) => found.map(|child| {
                 let ty = child.ty.clone();
@@ -1111,7 +1142,7 @@ impl<'a> Typer<'a> {
                 .filter(|&local| self.is_temporal_input(local))
                 .map(|local| Expr {
                     kind: ExprKind::EndpointOf(local),
-                    ty: self.locals[local].ty.omission_removed().clone(),
+                    ty: self.flow.locals[local].ty.omission_removed().clone(),
                     at,
                     category: ValueCategory::Unsettled,
                 }),
@@ -1120,18 +1151,20 @@ impl<'a> Typer<'a> {
             self.conforms(&endpoint.ty, result, at, "the function's result");
             return endpoint;
         }
-        if self.diagnostics.len() == reported {
-            let previous = self.designating;
+        if self.results.diagnostics.len() == reported {
             let source = ungrouped(node.clone());
-            self.designating = call_callee(&source)
+            let designating = call_callee(&source)
                 .and_then(|callee| name_token(&callee))
                 .map(|name| name.span())
                 .or_else(|| symbol_span(&source))
-                .map(|span| Location::new(self.file, span));
-            let value = self.expression(node, Some(result));
-            self.designating = previous;
-            if self.diagnostics.len() == reported {
-                self.diagnostics.emit(
+                .map(|span| Location::new(self.env.file, span));
+            let value = self.with_position(
+                |modes| &mut modes.designating,
+                designating,
+                |typer| typer.expression(node, Some(result)),
+            );
+            if self.results.diagnostics.len() == reported {
+                self.results.diagnostics.emit(
                     error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
@@ -1139,7 +1172,7 @@ impl<'a> Typer<'a> {
                         format!(
                             "a `ref` result takes an endpoint: a temporal input of `{}`, or a \
                              child of one",
-                            self.declaration.name
+                            self.env.declaration.name
                         ),
                         "FN-16",
                     )
@@ -1161,7 +1194,8 @@ impl<'a> Typer<'a> {
     /// True when `local` is a temporal parameter of the node marked `ref`
     /// (FN-16): an endpoint, "not a value".
     pub(super) fn is_reference(&self, local: LocalId) -> bool {
-        self.signature
+        self.env
+            .signature
             .parameters
             .get(local)
             .is_some_and(|parameter| !parameter.constant && parameter.reference)
@@ -1171,7 +1205,7 @@ impl<'a> Typer<'a> {
     /// parameter, or `out` of a `ref` result. FN-16, proposed:
     /// "otherwise `out` of a `ref` result is as a `ref` parameter is".
     pub(super) fn designates(&self, local: LocalId) -> bool {
-        self.is_reference(local) || (Some(local) == self.out && self.signature.reference)
+        self.is_reference(local) || (Some(local) == self.flow.out && self.env.signature.reference)
     }
 
     /// Reports, at `at`, a read in a hook of `local`, an endpoint whose
@@ -1190,7 +1224,7 @@ impl<'a> Typer<'a> {
         read: RefRead,
         at: Location,
     ) {
-        let name = &self.locals[local].name;
+        let name = &self.flow.locals[local].name;
         let what = if self.is_reference(local) {
             format!("the `ref` parameter `{name}`")
         } else {
@@ -1210,7 +1244,7 @@ impl<'a> Typer<'a> {
             }
             None => format!("`out` is a `ref` result, an endpoint whose {read} is not read"),
         };
-        self.diagnostics.emit(
+        self.results.diagnostics.emit(
             error(Category::Phase, codes::REF_READ, at, message, "FN-16").with_note(format!(
                 "the endpoint operations take it, `valid({name})`, and a `return` to a `ref` \
                  result designates it"
@@ -1230,8 +1264,8 @@ impl<'a> Typer<'a> {
         at: Location,
         entry: Option<(&Type, &SyntaxNode)>,
     ) {
-        let ty = entry.map_or(&self.locals[local].ty, |(ty, _)| ty);
-        let hook = matches!(self.hook, Some(Hook::When | Hook::Stop));
+        let ty = entry.map_or(&self.flow.locals[local].ty, |(ty, _)| ty);
+        let hook = matches!(self.modes.hook, Some(Hook::When | Hook::Stop));
         // A `ref` one is reported as a `ref` parameter (`ref_read`).
         if !matches!(ty.omission_removed(), Type::Signal)
             || !self.is_temporal_input(local)
@@ -1242,7 +1276,7 @@ impl<'a> Typer<'a> {
         }
         let name = match entry {
             Some((_, written)) => written.text().to_string(),
-            None => self.locals[local].name.clone(),
+            None => self.flow.locals[local].name.clone(),
         };
         let diagnostic = error(
             Category::Type,
@@ -1253,7 +1287,7 @@ impl<'a> Typer<'a> {
         );
         // The ordinary note names an input that can be given directly
         // to an endpoint operation.
-        self.diagnostics.emit(match entry {
+        self.results.diagnostics.emit(match entry {
             Some(_) => diagnostic,
             None => diagnostic.with_note(format!(
                 "a signal is given to an endpoint operation: `modified({name})`"

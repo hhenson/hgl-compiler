@@ -52,6 +52,22 @@ impl Emitter<'_> {
         }
 
         let mut callback = map.callback;
+        // CAP-6, CRUN-7: map's compiled child cannot use the run store yet.
+        if matches!(&callback.kind, ExprKind::Call { lifted: false, .. })
+            && super::control::composes_store(
+                self.program,
+                self.instances,
+                &scope.body.locals,
+                &[],
+                &[&callback],
+                &mut Vec::new(),
+            )
+        {
+            return self.missing(
+                value.at,
+                "the store in a mapping callback built on a separate wiring",
+            );
+        }
         let ExprKind::Call {
             callee,
             arguments: bound,
@@ -234,9 +250,11 @@ impl Emitter<'_> {
                     return "0".to_string();
                 };
                 parent_arguments[join] = Some(ParentArgument::Scalar(ty.clone()));
+                let left = names::identifier("left");
+                let outer = names::identifier("outer");
                 format!(
-                    "map_argument_{join}_ == {ty}::left ? ::hglrt::MapKeyJoin::Left : \
-                     map_argument_{join}_ == {ty}::outer ? ::hglrt::MapKeyJoin::Outer : \
+                    "map_argument_{join}_ == {ty}::{left} ? ::hglrt::MapKeyJoin::Left : \
+                     map_argument_{join}_ == {ty}::{outer} ? ::hglrt::MapKeyJoin::Outer : \
                      ::hglrt::MapKeyJoin::Inner"
                 )
             } else {

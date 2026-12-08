@@ -41,7 +41,7 @@ impl<'a> Typer<'a> {
         let (Some(token), Some(operand)) = (tokens(node).next(), operand) else {
             return (ExprKind::Unread, Type::Unknown);
         };
-        let at = Location::new(self.file, token.span());
+        let at = Location::new(self.env.file, token.span());
         match token.kind() {
             SyntaxKind::Bang => {
                 let operator = UnaryOperator::Not;
@@ -51,7 +51,7 @@ impl<'a> Typer<'a> {
                 if config.is_some() {
                     return (ExprKind::Unread, Type::Unknown);
                 }
-                if self.graph
+                if self.modes.graph
                     && let Some(identity) = identity
                 {
                     return self.graph_logic(
@@ -137,7 +137,7 @@ impl<'a> Typer<'a> {
         }
         // A graph operand can gain its type from an instance selection.
         // Remember what the minus asks of its candidate until then (GEN-7).
-        if self.graph
+        if self.modes.graph
             && !faulty
             && let Some(identity) = identity
             && matches!(only.value.ty, Type::Unknown)
@@ -193,7 +193,7 @@ impl<'a> Typer<'a> {
         let mut links = vec![node.clone()];
         loop {
             let last = links.last().expect("never empty");
-            if unread_link(last) || self.graph && logical_operator(last).is_some() {
+            if unread_link(last) || self.modes.graph && logical_operator(last).is_some() {
                 break;
             }
             match last.children().next() {
@@ -248,7 +248,7 @@ impl<'a> Typer<'a> {
         let operator_at = tokens(node)
             .find(|token| binary_operator(token.kind()).is_some())
             .map_or(self.at(node), |token| {
-                Location::new(self.file, token.span())
+                Location::new(self.env.file, token.span())
             });
         let (Some(left), Some(right), Some(operator)) =
             (operands.next(), operands.next(), operator)
@@ -261,7 +261,7 @@ impl<'a> Typer<'a> {
             if config.is_some() {
                 return (ExprKind::Unread, Type::Unknown);
             }
-            if self.graph {
+            if self.modes.graph {
                 let operands = logical_operands(node, operator);
                 let identity = logical_call(operator, operands.len());
                 if let Some(identity) = self.symbol_operator(identity, operator_at) {
@@ -285,7 +285,7 @@ impl<'a> Typer<'a> {
         // TST-4: "Harness comparison is intrinsic: compare presence,
         // exact present data, and shape/length; overload candidates
         // cannot change it."
-        if self.testing
+        if self.env.testing()
             && read.is_none()
             && config.is_none()
             && matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
@@ -463,23 +463,25 @@ impl<'a> Typer<'a> {
     fn scalar_logic(&mut self, operator: BinaryOperator, left: Expr, right: &SyntaxNode) -> Expr {
         let what = format!("an operand of `{}`", operator.symbol());
         let left = self.fit(left, &BOOL, &what);
-        let before = self.assigned.clone();
-        let before_returned = self.returned;
+        let before = self.flow.assigned.clone();
+        let before_returned = self.flow.returned;
         let (when_true, when_false) = self.null_tests(&left);
-        let frame = self.present.len();
-        self.present.extend(if operator == BinaryOperator::And {
-            when_true
-        } else {
-            when_false
-        });
+        let frame = self.flow.present.len();
+        self.flow
+            .present
+            .extend(if operator == BinaryOperator::And {
+                when_true
+            } else {
+                when_false
+            });
         let right = self.expression(right, Some(&BOOL));
-        self.present.truncate(frame);
-        self.assigned = joined(
-            (&self.assigned, self.returned),
+        self.flow.present.truncate(frame);
+        self.flow.assigned = joined(
+            (&self.flow.assigned, self.flow.returned),
             (&before, before_returned),
-            self.locals.len(),
+            self.flow.locals.len(),
         );
-        self.returned = before_returned;
+        self.flow.returned = before_returned;
         let right = self.fit(right, &BOOL, &what);
         scalar_link(operator, left, right)
     }
@@ -495,8 +497,8 @@ impl<'a> Typer<'a> {
         operands: Vec<SyntaxNode>,
     ) -> (ExprKind, Type) {
         let mark = self.mark();
-        let reported = mark.diagnostics;
-        let probing = self.probing_logic;
+        let reported = mark.results.diagnostics;
+        let probing = self.modes.probing_logic;
         // EXPR-6: learn the whole tree's categories without recursively
         // retrying each inner connective's scalar flow. The real read below
         // keeps the graph phase and supplies each short-circuit path's facts.
@@ -505,7 +507,7 @@ impl<'a> Typer<'a> {
                 .descendants()
                 .any(|part| logical_operator(&part).is_some())
         });
-        self.probing_logic = true;
+        self.modes.probing_logic = true;
         let mut given: Vec<_> = operands
             .into_iter()
             .enumerate()
@@ -514,15 +516,15 @@ impl<'a> Typer<'a> {
                 Given::read(position, node, value)
             })
             .collect();
-        self.probing_logic = probing;
+        self.modes.probing_logic = probing;
         let scalar = given
             .iter()
             .all(|given| self.category(&given.value) == ValueCategory::Value);
         let scalar_flow = match form {
             Form::Binary(operator) if scalar => {
-                self.diagnostics.len() != reported
-                    || !self.assigned.starts_with(&mark.assigned)
-                    || self.returned != mark.returned
+                self.results.diagnostics.len() != reported
+                    || !self.flow.assigned.starts_with(&mark.flow.assigned)
+                    || self.flow.returned != mark.flow.returned
                     || self.guards_refine_later_operands(operator, &given)
             }
             _ => false,
@@ -552,7 +554,7 @@ impl<'a> Typer<'a> {
                 })
                 .collect();
         }
-        if self.diagnostics.len() != reported {
+        if self.results.diagnostics.len() != reported {
             // EXPR-6, ERR-12: a failed scalar Boolean probe still has a
             // value category, including a connective under `!`. Keep it so
             // an outer guard can reread it with its presence fact; retain
@@ -611,13 +613,13 @@ impl<'a> Typer<'a> {
                 when_false
             };
             facts.iter().any(|fact| {
-                if self.present.contains(fact) {
+                if self.flow.present.contains(fact) {
                     return false;
                 }
                 let super::Fact::Present(local) = fact else {
                     return true;
                 };
-                let declaration = self.locals[*local].at;
+                let declaration = self.flow.locals[*local].at;
                 operands[position + 1..].iter().any(|operand| {
                     operand
                         .node
@@ -626,7 +628,7 @@ impl<'a> Typer<'a> {
                         .filter(|token| token.kind() == SyntaxKind::Ident)
                         .any(|token| {
                             matches!(
-                                self.bindings.get(&(self.file, token.span().start)),
+                                self.env.bindings.get(&(self.env.file, token.span().start)),
                                 Some(Binding::Local { at, .. }) if *at == declaration
                             )
                         })
@@ -651,7 +653,7 @@ impl<'a> Typer<'a> {
             Form::Unary(_) => (tokens(node).next()?, vec![node.children().next()?]),
             Form::Named => return None,
         };
-        let at = Location::new(self.file, token.span());
+        let at = Location::new(self.env.file, token.span());
         let given = operands
             .into_iter()
             .zip(arguments)
@@ -679,7 +681,7 @@ impl<'a> Typer<'a> {
             ),
             Form::Named => unreachable!("a Boolean symbol has an operator token"),
         };
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let given: Vec<_> = given
             .into_iter()
             .map(|mut given| {
@@ -687,7 +689,7 @@ impl<'a> Typer<'a> {
                 given
             })
             .collect();
-        if self.diagnostics.len() != reported {
+        if self.results.diagnostics.len() != reported {
             return (self.unselected(given, form), BOOL);
         }
         // FN-6 and GEN-7: all-scalar wiring, including after instance
@@ -809,7 +811,7 @@ impl<'a> Typer<'a> {
         // (GEN-7). Keep the identity when only the types of already-read
         // operands prevent selection, and leave intrinsic forms alone.
         if blocked
-            && self.graph
+            && self.modes.graph
             && !faulty
             && let Some(identity) = identity
             && [&left, &right].into_iter().all(|operand| {
@@ -937,7 +939,7 @@ impl<'a> Typer<'a> {
             return Some(Vec::new());
         }
         let Detail::Callable(public) =
-            &self.program.modules[operator.module].details[operator.declaration]
+            &self.env.program.modules[operator.module].details[operator.declaration]
         else {
             return None;
         };
@@ -1055,7 +1057,7 @@ impl<'a> Typer<'a> {
         let mark = self.mark();
         let value = self.expression(&node, Some(&Type::Unknown));
         let retried = (by_place || !whole(&value.ty))
-            && self.diagnostics.len() == mark.diagnostics
+            && self.results.diagnostics.len() == mark.results.diagnostics
             && self.may_reread();
         if retried {
             self.take_back(mark, true);
@@ -1080,7 +1082,7 @@ impl<'a> Typer<'a> {
         name: &'static str,
         at: Location,
     ) -> Option<OperatorRef> {
-        let program = self.program;
+        let program = self.env.program;
         let found = self.identities.entry(name).or_insert_with(|| {
             let core = program.core()?;
             let module = &program.modules[core];
@@ -1100,8 +1102,8 @@ impl<'a> Typer<'a> {
         let identity = (*found)?;
         let core = &program.modules[identity.module];
         let declaration = &core.declarations[identity.declaration];
-        if core.path != self.module.path && !declaration.is_public() {
-            self.diagnostics.emit(
+        if core.path != self.env.module.path && !declaration.is_public() {
+            self.results.diagnostics.emit(
                 error(
                     Category::Operator,
                     codes::OPERATOR_NO_CANDIDATE,
@@ -1130,7 +1132,7 @@ impl<'a> Typer<'a> {
         config: &SyntaxNode,
         operator: OperatorRef,
     ) -> (Vec<Given>, bool) {
-        let program = self.program;
+        let program = self.env.program;
         let Some(Detail::Callable(public)) = program.modules[operator.module]
             .details
             .get(operator.declaration)
@@ -1139,7 +1141,7 @@ impl<'a> Typer<'a> {
         };
         let candidates = self.value_candidates(operator);
         let options = options_of(public, &candidates);
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut given = Vec::new();
         for entry in config
@@ -1151,7 +1153,7 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let text = name.text();
-            let at = Location::new(self.file, name.span());
+            let at = Location::new(self.env.file, name.span());
             let key = options.name_key(text, true);
             // Ordinary public parameters are supplied by the operands.
             // A configuration parameter or generic value parameter of
@@ -1159,7 +1161,7 @@ impl<'a> Typer<'a> {
             let operand =
                 key.public_parameter(public).is_some() && !matches!(key, Key::Configuration(_));
             if key.public_parameter(public).is_none() && !options.accepts_name(&key) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_UNKNOWN,
                     at,
@@ -1167,7 +1169,7 @@ impl<'a> Typer<'a> {
                     "EXPR-10",
                 ));
             } else if operand || !names.insert(text.to_string()) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
                     at,
@@ -1178,7 +1180,7 @@ impl<'a> Typer<'a> {
             given.push(self.give(key, value));
         }
         self.constants_given(&given, public);
-        let faulty = self.diagnostics.len() != reported
+        let faulty = self.results.diagnostics.len() != reported
             || given
                 .iter()
                 .any(|given| !given.by_place && open(&given.value.ty));
@@ -1203,7 +1205,7 @@ impl<'a> Typer<'a> {
             // it is a constant at all is asked here, once.
             let value = self.read_constant(&given.node, None);
             if let Some(why) = Self::not_constant(&value) {
-                self.diagnostics.emit(error(
+                self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_CONSTANT,
                     self.at(&given.node),
@@ -1232,7 +1234,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         given: Vec<Given>,
     ) -> (ExprKind, Type) {
-        let program = self.program;
+        let program = self.env.program;
         let Some(Detail::Callable(public)) = program.modules[operator.module]
             .details
             .get(operator.declaration)
@@ -1248,21 +1250,22 @@ impl<'a> Typer<'a> {
         }
         let own_generics: Vec<Location> =
             public.generics.iter().map(|generic| generic.at).collect();
-        let reported = self.diagnostics.len();
+        let reported = self.results.diagnostics.len();
         let mut found = vec![None; public.generics.len()];
         let said = self.operator_generic_arguments(
             public,
             given.iter().map(|given| (&given.key, &given.node)),
             &mut found,
         );
-        if self.diagnostics.len() != reported {
+        if self.results.diagnostics.len() != reported {
             return (self.unselected(given, symbol.form), symbol.unjudged);
         }
-        if said && !self.instance.is_empty() {
+        if said && !self.env.instance().is_empty() {
             // GEN-8: a public option can forward a constant from the
             // enclosing instance, just as a candidate's option can.
             let map: Vec<_> = self
-                .instance
+                .env
+                .instance()
                 .iter()
                 .map(|(at, argument)| (*at, argument))
                 .collect();
@@ -1277,7 +1280,9 @@ impl<'a> Typer<'a> {
             from_place(public, symbol.place.as_ref(), &mut found);
             let requested = self.argument_output_requested(operator, public, found, &given, said);
             if let Some(unfit) = &requested.unfit {
-                self.diagnostics.emit(unfit.diagnostic(public, symbol.at));
+                self.results
+                    .diagnostics
+                    .emit(unfit.diagnostic(public, symbol.at));
                 return (self.unselected(given, symbol.form), symbol.unjudged);
             }
             if said {
@@ -1384,11 +1389,11 @@ impl<'a> Typer<'a> {
                         // earlier pass reported is not reported again.
                         if report.code.as_str() != codes::REQUIRES_CYCLE
                             || !super::requirements::cycle_reported(
-                                self.diagnostics,
+                                self.results.diagnostics,
                                 report.primary,
                             )
                         {
-                            self.diagnostics.emit(report);
+                            self.results.diagnostics.emit(report);
                         }
                         return (self.unselected(given, symbol.form), symbol.unjudged);
                     }
@@ -1409,7 +1414,7 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, symbol.form), symbol.unjudged);
         }
         let nullable_place = match wanted.place {
-            Some(Type::Nullable(payload)) if self.designating != Some(symbol.at) => {
+            Some(Type::Nullable(payload)) if self.modes.designating != Some(symbol.at) => {
                 Some(payload.as_ref())
             }
             _ => None,
@@ -1421,7 +1426,7 @@ impl<'a> Typer<'a> {
             && let Some(chosen) = selected.pop()
         {
             if let Some(diagnostic) = self.ambiguous_result_reads(&chosen, symbol.at) {
-                self.diagnostics.emit(diagnostic);
+                self.results.diagnostics.emit(diagnostic);
                 return (self.unselected(given, symbol.form), Type::Unknown);
             }
             let unresolved = nullable_place
@@ -1513,7 +1518,7 @@ impl<'a> Typer<'a> {
         let diagnostic = unsettled
             .into_iter()
             .fold(diagnostic, |diagnostic, note| diagnostic.with_note(note));
-        self.diagnostics.emit(diagnostic);
+        self.results.diagnostics.emit(diagnostic);
         // What the place expects was asked of the candidates and none
         // gives it: the place is not then told the symbol is of another
         // type (ERR-9).
