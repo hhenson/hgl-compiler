@@ -1,0 +1,37 @@
+//! Exercise the lowered multi-output selection boundary on the hgraph SDK.
+
+use super::{hgl_in, scratch, sdk_named, text, write};
+
+/// CTRL-4, CTRL-13, CTRL-14 and CTRL-15: run the issue's two traces and
+/// check that a selected switch field can tick without its sibling.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn selection_outputs_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("selection-outputs");
+    for (name, source) in [
+        (
+            "audit.multiple_bindings.hgl",
+            include_str!("../../../hgl_hgraph/tests/fixtures/audit.multiple_bindings.hgl"),
+        ),
+        (
+            "audit.var_and_value.hgl",
+            include_str!("../../../hgl_hgraph/tests/fixtures/audit.var_and_value.hgl"),
+        ),
+    ] {
+        write(&root, name, source);
+    }
+    let output = hgl_in(
+        &["test", &root.to_string_lossy(), "--target", "hgraph"],
+        &[],
+        &[],
+    );
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 18 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}

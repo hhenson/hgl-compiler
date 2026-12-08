@@ -8,7 +8,7 @@ use hgl_analyser::{LocalKind, Program};
 use crate::instances::{CallableLimits, Instances};
 use crate::reasons;
 use crate::selection::{
-    Form, Graph, Key, Lowered, Output, Selection, Site, Step, Unwritten, statement, value,
+    Form, Key, Lowered, Output, Selection, Site, Step, Unwritten, statement, value,
 };
 
 use super::{body, program, signature};
@@ -123,21 +123,6 @@ fn unwritten(lowered: Lowered) -> (Unwritten, bool) {
     match lowered {
         Lowered::Unwritten { unwritten, ends } => (unwritten, ends),
         other => panic!("expected refusal, got {other:?}"),
-    }
-}
-
-/// The local the last statement of a body returns, where it is one.
-fn returns_local(body: &Graph) -> Option<usize> {
-    match body.steps.last() {
-        Some(Step::Hir(Stmt::Return {
-            value:
-                Some(Expr {
-                    kind: ExprKind::Local(local),
-                    ..
-                }),
-            ..
-        })) => Some(*local),
-        _ => None,
     }
 }
 
@@ -285,9 +270,11 @@ fn a_switch_that_assigns_a_var_gives_it() {
         .collect();
     assert_eq!(keys, ["label", "label", "default"]);
     for branch in &selection.branches {
-        assert_eq!(returns_local(&branch.body), Some(at.local("selected")));
-        assert_eq!(branch.declares, None);
-        assert!(!branch.never && !branch.body.built.on_activation());
+        assert!(
+            matches!(branch.sources.as_slice(), [Some(Expr { kind: ExprKind::Local(local), .. })] if *local == at.local("selected"))
+        );
+        assert!(branch.declares.is_empty());
+        assert!(!branch.body.built.on_activation());
     }
 }
 
@@ -300,7 +287,7 @@ fn a_switch_with_no_default_has_an_unmatched_branch() {
     let (selection, _) = selection(at.lower(1));
     let last = selection.branches.last().expect("branches");
     assert!(matches!(last.key, Key::Unmatched));
-    assert!(last.body.steps.is_empty() && last.declares.is_none());
+    assert!(last.body.steps.is_empty() && last.declares.is_empty());
 }
 
 /// CTRL-5, CTRL-14: a `return` in a branch makes the selection the
@@ -339,8 +326,11 @@ fn a_used_if_with_no_else_never_ticks_while_false() {
         .expect("an `if` over a connection")
         .expect("expressed");
     assert_eq!(selection.gives, [Output::Value(used.ty.clone())]);
-    assert!(!selection.branches[0].never);
-    assert!(selection.branches[1].never);
+    assert!(matches!(
+        selection.branches[0].sources.as_slice(),
+        [Some(_)]
+    ));
+    assert_eq!(selection.branches[1].sources, [None]);
 }
 
 /// CTRL-14: "With none before, every branch that does not return assigns
@@ -357,7 +347,7 @@ fn a_var_with_no_value_before_is_declared_in_each_branch() {
         selection
             .branches
             .iter()
-            .all(|branch| branch.declares == Some(chosen))
+            .all(|branch| branch.declares == [chosen])
     );
 }
 
@@ -414,15 +404,56 @@ fn a_let_of_a_returning_if_is_returned() {
     ));
 }
 
+/// CTRL-4, CTRL-13, CTRL-14: every arm gives the same ordered outputs.
+#[test]
+fn bindings_and_consumed_values_have_separate_sources() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "two", 2);
+    let (two, ends) = selection(at.lower(2));
+    assert!(!ends);
+    assert_eq!(
+        two.gives,
+        [Output::Var(at.local("a")), Output::Var(at.local("b"))]
+    );
+    for branch in &two.branches {
+        assert_eq!(branch.body.gives, two.gives);
+        for (source, var) in branch.sources.iter().zip(at.locals(&["a", "b"])) {
+            assert!(
+                matches!(source, Some(Expr { kind: ExprKind::Local(local), .. }) if *local == var)
+            );
+        }
+        assert_eq!(branch.sources.len(), 2);
+    }
+
+    let at = At::new(&program, "used_var", 1);
+    let used = super::returned(at.body);
+    let mut site = at.site(false, true);
+    let selected = value(&site, used).unwrap().unwrap();
+    assert_eq!(
+        selected.gives,
+        [
+            Output::Value(used.ty.clone()),
+            Output::Var(at.local("outside"))
+        ]
+    );
+    for branch in &selected.branches {
+        assert_eq!(branch.body.gives, selected.gives);
+        assert!(
+            matches!(branch.sources.as_slice(), [Some(_), Some(Expr { kind: ExprKind::Local(local), .. })] if *local == at.local("outside"))
+        );
+    }
+    site.is_connection = &|_| false;
+    assert_eq!(
+        value(&site, used).unwrap().unwrap_err().reason,
+        &reasons::ORDINARY_VAR
+    );
+}
+
 /// What lowering does not express yet is reported where it is, and says
 /// whether what follows was taken with it.
 #[test]
 fn what_is_not_expressed_is_reported() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let at = At::new(&program, "two", 2);
-    let (two, ends) = unwritten(at.lower(2));
-    assert!(!ends);
-    assert_eq!(two.reason, &reasons::MULTIPLE_VARS);
     let at = At::new(&program, "bypass", 0);
     let (unrolled, ends) = unwritten(at.lower_with(0, true, true));
     assert!(ends);
@@ -505,16 +536,6 @@ fn incomplete_branches_report_the_reason_and_location() {
         Unwritten {
             at: expr.at,
             reason: &reasons::VALUE_RETURN
-        }
-    );
-
-    let at = At::new(&program, "used_var", 1);
-    let used = super::returned(at.body);
-    assert_eq!(
-        value(&at.site(false, true), used).unwrap().unwrap_err(),
-        Unwritten {
-            at: used.at,
-            reason: &reasons::VALUE_AND_VAR
         }
     );
 

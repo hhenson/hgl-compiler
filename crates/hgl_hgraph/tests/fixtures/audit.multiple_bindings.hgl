@@ -1,0 +1,175 @@
+module audit.multiple_bindings
+
+# CTRL-4, CTRL-14: the false arm forwards both incoming bindings (#986).
+fn branch(enabled: bool, a: i64, b: i64) -> i64 {
+    var x = a
+    var y = b
+    if enabled {
+        x = a + 1
+        y = b + 10
+    }
+    return x * 100 + y
+}
+test separate { assert eval branch(enabled: [false, true, _], a: [1, 2, 3], b: [10, 20, 30]) == [110, 330, 440] }
+
+# CTRL-4, CTRL-15: select two different connection types, and observe each
+# without subscribing to its sibling. Only one input publishes per later cycle.
+const fn as_number(value: bool) -> i64 => if value { 1 } else { 0 }
+
+fn switched(route: i64, qty: i64, on: bool, const watch_qty: bool) -> i64 {
+    var size = qty
+    var enabled = on
+    switch route {
+        case 1:
+            size = qty + 10
+            enabled = !on
+        default: size = qty
+    }
+    if watch_qty { return size }
+    return as_number(enabled)
+}
+
+test independent_switch_outputs {
+    assert eval switched([1, _, _, 0, _, _], [2, 3, _, 4, _, 5], [true, _, false, true, false, _], true) == [12, 13, _, 4, _, 5]
+    assert eval switched([1, _, _, 0, _, _], [2, 3, _, 4, _, 5], [true, _, false, true, false, _], false) == [0, _, 1, 1, 0, _]
+}
+
+# CTRL-11, CTRL-14: the nested selection first binds both outer names.
+fn first_bindings(left: bool, middle: bool, a: i64, b: i64) -> i64 {
+    var x: i64
+    var y: i64
+    if left {
+        x = a + 1
+        y = b + 10
+    } else if middle {
+        x = a + 2
+        y = b + 20
+    } else {
+        x = a
+        y = b
+    }
+    return x * 100 + y
+}
+
+test nested_first_bindings {
+    assert eval first_bindings([true, false, _, true], [false, true, false, _], [1, 2, 3, 4], [10, 20, 30, 40]) == [220, 440, 330, 550]
+}
+
+# CTRL-1, CTRL-11: writing the first wiring-time arm cannot initialize
+# the ports captured inside its sibling's temporal selection.
+fn mixed_first_bindings(const left: bool, inner: bool, a: i64) -> i64 {
+    var x: i64
+    var y: i64
+    if left {
+        x = a
+        y = a
+    } else if inner {
+        x = a + 10
+        y = a
+    } else {
+        x = a
+        y = a + 10
+    }
+    return x * 100 + y
+}
+
+test wiring_time_siblings_bind_separately {
+    assert eval mixed_first_bindings(false, [true, false], [1, 2]) == [1101, 212]
+}
+
+# CTRL-14, CTRL-15: x exists only inside the assigning case. The
+# enclosing arm exports y, then x gets a definite binding before use.
+fn partial(open: bool, route: i64, a: i64, b: i64) -> i64 {
+    var x: i64
+    var y = b
+    if open {
+        switch route {
+            case 1:
+                x = a + 1
+                y = x + 10
+            default: y = b
+        }
+    } else {
+        x = a
+        y = x
+    }
+    x = a
+    return x * 100 + y
+}
+
+test partial_assignment_before_overwrite {
+    assert eval partial([true, _, false], [1, 0, _], [1, 2, 3], [10, 20, 30]) == [112, 220, 303]
+}
+
+# CTRL-4: forwarding a projected field through a single-output eager arm
+# keeps it a usable child terminal even when the sibling alone ticks.
+fn forward(outer: bool, inner: bool, a: i64, b: i64) -> i64 {
+    if outer {
+        var x = a
+        var y = b
+        if inner {
+            x = a + 1
+            y = b + 10
+        }
+        return x
+    }
+    return b
+}
+
+test eager_field_terminal {
+    assert eval forward([true, _, _, false], [true, _, false, _], [1, _, 3, _], [10, 20, _, 40]) == [2, _, 3, 40]
+}
+
+# CTRL-11, CTRL-12: building the iterable first binds x even on zero passes.
+fn from_sequence(on: bool, a: i64, const items: list<i64>) -> i64 {
+    var x: i64
+    for item in ({
+        x = a + 1
+        items
+    }) {
+        x = x + item
+    }
+    if on { x = x + 10 }
+    return x
+}
+
+test iterable_binding_precedes_the_loop {
+    assert eval from_sequence([false, true], [1, 2], []) == [2, 13]
+    assert eval from_sequence([false, true], [1, 2], [3]) == [5, 16]
+}
+
+# CTRL-11: the first temporal assignment after a zero-trip loop takes
+# no incoming port from its body. The condition itself always runs.
+fn after_while(const go: bool, on: bool, a: i64) -> i64 {
+    var x: i64
+    var y: i64
+    var more = go
+    while ({
+        y = a + 10
+        more
+    }) {
+        x = a
+        more = false
+    }
+    if on { x = y + 1 } else { x = y }
+    return x
+}
+
+test while_condition_binds_but_body_can_be_skipped {
+    assert eval after_while(false, [true, false], [1, 2]) == [12, 12]
+}
+
+# EXPR-17, CTRL-11: an ordinary comprehension may never build its entry.
+fn after_comprehension(on: bool, a: i64) -> i64 {
+    var x: i64
+    let values = [for item in 0..<0: {
+        x = a
+        item
+    }]
+    if on { x = a + 1 } else { x = a }
+    return x
+}
+
+test empty_comprehension_does_not_bind {
+    assert eval after_comprehension([true, false], [1, 2]) == [2, 2]
+}

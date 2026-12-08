@@ -85,6 +85,17 @@ This example uses a lifted value function because the hgraph target cannot
 yet compile a graph that constructs a quote directly from bid and ask
 connections (hgl-compiler#1225).
 
+A venue switch selects both sides of the market. `venue_mid` starts with the
+primary bid and ask. While the backup venue is selected, each binding follows
+its corresponding backup feed ([CTRL-4][sources], [CTRL-14][sources]).
+
+```hgl
+    if backup {
+        best_bid = backup_bid
+        best_ask = backup_ask
+    }
+```
+
 The widest spread is different: it depends on every quote so far, not
 only the latest. A function that remembers is a node, written by hand. A
 body with `state` or a `when` is one ([FN-2][functions]):
@@ -187,8 +198,9 @@ $ hgl test . --target hgraph
 passed   executable  examples.pricing::a_value_function_is_called_with_values
 passed   executable  examples.pricing::the_price_waits_for_both_sides
 passed   executable  examples.pricing::the_widest_spread_is_published_when_it_grows
+passed   executable  examples.pricing::the_midpoint_uses_both_sides_of_the_selected_venue
 rejection cases: 0 passed, 0 failed
-executable cases: 3 passed, 0 failed, 0 not run
+executable cases: 4 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

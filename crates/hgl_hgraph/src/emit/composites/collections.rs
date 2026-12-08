@@ -252,7 +252,9 @@ impl Emitter<'_> {
             items
         };
         text.push_str(&format!("{indent}for ({binding} : {over})\n{indent}{{\n"));
-        self.statements(scope, statements, depth + 1, text);
+        self.with_unrolled_bindings(bound, |emitter| {
+            emitter.statements(scope, statements, depth + 1, text)
+        });
         text.push_str(&format!("{indent}}}\n"));
     }
 }

@@ -594,8 +594,8 @@ fn control_flow_is_written() {
 
 /// What the control family does not write yet is reported where it is
 /// written: a `return` under a branch selected at runtime in a loop
-/// unrolled while the graph is built, and branches that assign two
-/// `var`s.
+/// unrolled while the graph is built (CTRL-5). Multiple assignments in
+/// a neighboring function still emit (CTRL-4).
 #[test]
 fn control_flow_not_written_yet_is_reported() {
     let emitted = emit_with(
@@ -634,12 +634,7 @@ fn control_flow_not_written_yet_is_reported() {
             "m.hgl:5:9 the hgraph target does not write a `return` under a branch selected at runtime in a loop unrolled while the graph is built yet"
         )
     );
-    assert_eq!(
-        emitted.blocked("two_vars").as_deref(),
-        Some(
-            "m.hgl:13:5 the hgraph target does not write an `if` or a `switch` over a connection whose branches assign more than one `var` yet"
-        )
-    );
+    assert_eq!(emitted.blocked("two_vars"), None);
 }
 
 /// ERR-5, CTRL-2, FN-9: an ordinary fallible read is evaluated when its

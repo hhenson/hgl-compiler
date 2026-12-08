@@ -21,13 +21,15 @@ use hgl_analyser::hir::{
 };
 use hgl_analyser::{LocalKind, Program, Type};
 use hgl_lower::copies::Copies;
-use hgl_lower::graphs::may_return;
+use hgl_lower::graphs::{alternative_statements, always_returns};
 use hgl_lower::optimise::Optimisations;
 
 use super::Emitter;
 use super::calls::changes;
+use super::control::AlternativeBindings;
 use super::expressions::reads_an_element;
 use super::names::{self, identifier};
+use super::nodes::Kind;
 use super::types::{by_value, cpp_type};
 use super::values::INDENT;
 
@@ -47,6 +49,9 @@ pub(super) struct Scope<'b> {
     /// something else decides it: the right of `&&` or `||`, a branch
     /// of an `if` written as an expression.
     pub(super) conditional: usize,
+    /// The returns in an ordinary value expression yield from its C++
+    /// lambda. Those paths still reach the enclosing graph (CTRL-10).
+    pub(super) value_lambda: bool,
     /// True once something that may fail or do anything has been
     /// written of the statement being written (EXPR-13).
     pub(super) acted: bool,
@@ -83,6 +88,7 @@ impl<'b> Scope<'b> {
             testing: false,
             before: Vec::new(),
             conditional: 0,
+            value_lambda: false,
             acted: false,
             read: false,
             statement_call: false,
@@ -321,8 +327,20 @@ impl Emitter<'_> {
                 ..
             }) => {
                 let condition = self.expression(scope, condition);
+                let mut bindings = AlternativeBindings::default();
+                let mut arm =
+                    |emitter: &mut Self, expr: &Expr, scope: &mut Scope, text: &mut String| {
+                        let yields = scope.value_lambda;
+                        bindings.arm(
+                            emitter,
+                            || yields || !always_returns(&alternative_statements(Some(expr))),
+                            |emitter| {
+                                emitter.branch(scope, expr, depth + 1, text);
+                            },
+                        );
+                    };
                 text.push_str(&format!("{indent}if ({condition})\n{indent}{{\n"));
-                self.branch(scope, then, depth + 1, text);
+                arm(self, then, scope, text);
                 text.push_str(&format!("{indent}}}\n"));
                 // An `else if` is written as one, where what its
                 // condition needs is nothing to run before it.
@@ -338,23 +356,30 @@ impl Emitter<'_> {
                     ..
                 }) = otherwise
                 {
+                    if self.kind() == Some(Kind::Graph) && condition.is_connection() {
+                        break;
+                    }
                     let before = std::mem::take(&mut scope.before);
+                    let bound = self.control.bound.clone();
                     let written = self.expression(scope, condition);
                     if !scope.before.is_empty() {
+                        // The nested else block will emit this condition and its bindings.
                         scope.before = before;
+                        self.control.bound = bound;
                         break;
                     }
                     scope.before = before;
                     text.push_str(&format!("{indent}else if ({written})\n{indent}{{\n"));
-                    self.branch(scope, then, depth + 1, text);
+                    arm(self, then, scope, text);
                     text.push_str(&format!("{indent}}}\n"));
                     otherwise = next.as_deref();
                 }
                 if let Some(otherwise) = otherwise {
                     text.push_str(&format!("{indent}else\n{indent}{{\n"));
-                    self.branch(scope, otherwise, depth + 1, text);
+                    arm(self, otherwise, scope, text);
                     text.push_str(&format!("{indent}}}\n"));
                 }
+                bindings.finish(self, otherwise.is_none());
             }
             // A block that stands as a statement: its statements, and its
             // value dropped.
@@ -397,7 +422,9 @@ impl Emitter<'_> {
                     return;
                 }
                 text.push_str(&format!("{indent}while ({condition})\n{indent}{{\n"));
-                self.statements(scope, statements, depth + 1, text);
+                self.with_scoped_bindings(|emitter| {
+                    emitter.statements(scope, statements, depth + 1, text)
+                });
                 text.push_str(&format!("{indent}}}\n"));
             }
             // CTRL-12: `for item in items { ... }` over a list. The name
@@ -418,7 +445,9 @@ impl Emitter<'_> {
                     let name = identifier(&body.locals[*name].name);
                     let header = self.range_header(scope, lower, upper, &name);
                     text.push_str(&format!("{indent}{header}\n"));
-                    self.statements(scope, statements, depth + 1, text);
+                    self.with_unrolled_bindings(bound, |emitter| {
+                        emitter.statements(scope, statements, depth + 1, text)
+                    });
                     text.push_str(&format!("{indent}}}\n"));
                     return;
                 }
@@ -457,7 +486,9 @@ impl Emitter<'_> {
                     format!("const {element}& {local}")
                 };
                 text.push_str(&format!("{indent}for ({binding} : {source})\n{indent}{{\n"));
-                self.statements(scope, statements, depth + 1, text);
+                self.with_unrolled_bindings(bound, |emitter| {
+                    emitter.statements(scope, statements, depth + 1, text)
+                });
                 text.push_str(&format!("{indent}}}\n"));
             }
             // CTRL-6: the selector is evaluated once, and each label is
@@ -514,6 +545,7 @@ impl Emitter<'_> {
                 let outer = scope.hoisted.clone();
                 scope.hoisted.extend(outliving);
                 let mut first = true;
+                let mut bindings = AlternativeBindings::default();
                 for Case {
                     label,
                     body: statements,
@@ -525,7 +557,13 @@ impl Emitter<'_> {
                     first = false;
                     text.push_str(&format!("{inner}{word} ({held} == {label})\n{inner}{{\n"));
                     let rewritten = hoisted_body(statements, &scope.hoisted, &scope.body.locals);
-                    self.statements(scope, &rewritten, depth + 2, text);
+                    bindings.arm(
+                        self,
+                        || !always_returns(&rewritten),
+                        |emitter| {
+                            emitter.statements(scope, &rewritten, depth + 2, text);
+                        },
+                    );
                     text.push_str(&format!("{inner}}}\n"));
                 }
                 if let Some(statements) = default {
@@ -535,7 +573,13 @@ impl Emitter<'_> {
                         text.push_str(&format!("{inner}else\n{inner}{{\n"));
                     }
                     let rewritten = hoisted_body(statements, &scope.hoisted, &scope.body.locals);
-                    self.statements(scope, &rewritten, depth + 2, text);
+                    bindings.arm(
+                        self,
+                        || !always_returns(&rewritten),
+                        |emitter| {
+                            emitter.statements(scope, &rewritten, depth + 2, text);
+                        },
+                    );
                     text.push_str(&format!("{inner}}}\n"));
                 } else if !first && self.every_value(&selector.ty, cases) {
                     // The labels name every value the selector can hold,
@@ -559,6 +603,7 @@ impl Emitter<'_> {
                     }
                 }
                 scope.hoisted = outer;
+                bindings.finish(self, false);
                 text.push_str(&format!("{indent}}}\n"));
             }
             Stmt::Assert { condition, .. } if scope.testing => {
@@ -597,14 +642,22 @@ impl Emitter<'_> {
     /// Writes the statements of `branch`, a block or the `if` of an
     /// `else if`, `depth` levels in, its value dropped.
     fn branch(&mut self, scope: &mut Scope, branch: &Expr, depth: usize, text: &mut String) {
-        match &branch.kind {
+        let tail = match &branch.kind {
             ExprKind::Block { statements, value } => {
                 self.statements(scope, statements, depth, text);
-                if let Some(value) = value {
-                    self.statement(scope, &Stmt::Expr((**value).clone()), depth, text);
-                }
+                value.as_deref()
             }
-            _ => self.statement(scope, &Stmt::Expr(branch.clone()), depth, text),
+            _ => Some(branch),
+        };
+        if let Some(tail) = tail {
+            let statement = Stmt::Expr(tail.clone());
+            if self.kind() == Some(Kind::Graph)
+                && matches!(&tail.kind, ExprKind::If { condition, .. } if condition.is_connection())
+            {
+                self.statements(scope, &[statement], depth, text);
+            } else {
+                self.statement(scope, &statement, depth, text);
+            }
         }
     }
 
@@ -816,12 +869,6 @@ fn mentions(statements: &[Stmt], local: LocalId) -> usize {
         _ => {}
     });
     found
-}
-
-/// True where some path through `statements` returns from the function:
-/// an expression that holds them cannot be written as one.
-pub(super) fn returns(statements: &[Stmt]) -> bool {
-    may_return(statements)
 }
 
 /// Where `statement` is written: a declaration where the name it

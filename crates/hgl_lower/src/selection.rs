@@ -169,6 +169,8 @@ pub struct Selection {
     pub form: Form,
     /// The connection selecting a child.
     pub key: Expr,
+    /// Evaluating the key assigns an outer binding before the child captures it.
+    pub key_assigns: bool,
     /// The source location of the selection.
     pub at: Location,
     /// Connections, configuration and store aliases shared by its children.
@@ -186,10 +188,12 @@ pub struct Branch {
     pub key: Key,
     /// The complete child graph.
     pub body: Graph,
-    /// An assigned outer variable that needs a first binding (CTRL-14).
-    pub declares: Option<usize>,
-    /// A missing value branch gives a silent connection (CTRL-3, CTRL-13).
-    pub never: bool,
+    /// Outer variables first bound inside the child (CTRL-14).
+    pub declares: Vec<usize>,
+    /// Sources for the ordered outputs after the steps. A missing expression
+    /// supplies a silent connection (CTRL-3). Returning and unmatched arms
+    /// terminate in their steps or failure and have no sources here.
+    pub sources: Vec<Option<Expr>>,
 }
 
 /// A form lowering does not express yet, and where.
@@ -234,22 +238,7 @@ pub enum Lowered {
 struct Pending {
     key: Key,
     statements: Vec<Stmt>,
-    tail: Tail,
-}
-
-/// What a branch gives after its statements.
-enum Tail {
-    /// The branch's value, the value of the `if` (CTRL-13).
-    Value(Box<Expr>),
-    /// A `var` declared before the `if` or the `switch`, as the branch
-    /// leaves it (CTRL-14).
-    Local(usize),
-    /// Nothing that ticks: an `if` with no `else` (CTRL-3).
-    Nothing,
-    /// The branch returns from the graph on every path (CTRL-5).
-    Returns,
-    /// The branches give nothing (CTRL-3).
-    Outputless,
+    value: Option<Expr>,
 }
 
 /// What `statement`, a statement of a graph followed by `rest`, is: a
@@ -471,36 +460,23 @@ pub fn value(site: &Site, value: &Expr) -> Option<Result<Selection, Unwritten>> 
             reason: &reasons::VALUE_RETURN,
         }));
     }
-    // CTRL-14: what the selection gives is the `if`'s value, one
-    // connection; a `var` of what encloses the `if` that a branch assigns
-    // would need another.
-    if !assigned_outside(std::slice::from_ref(&Stmt::Expr(value.clone()))).is_empty() {
-        return Some(Err(Unwritten {
-            at: value.at,
-            reason: &reasons::VALUE_AND_VAR,
-        }));
-    }
-    let tail = |value: Option<&Expr>| match value {
-        Some(value) => Tail::Value(Box::new(value.clone())),
-        None => Tail::Nothing,
-    };
     let branches = vec![
         Pending {
             key: Key::Condition(true),
             statements: then_statements.to_vec(),
-            tail: tail(then_value),
+            value: then_value.cloned(),
         },
         Pending {
             key: Key::Condition(false),
             statements: other.map_or(Vec::new(), |(statements, _)| statements.to_vec()),
-            tail: other.map_or(Tail::Nothing, |(_, value)| tail(value)),
+            value: other.and_then(|(_, value)| value.cloned()),
         },
     ];
     Some(selection(
         site,
         (condition, Form::If),
         branches,
-        vec![Output::Value(value.ty.clone())],
+        Some(Output::Value(value.ty.clone())),
         value.at,
     ))
 }
@@ -582,14 +558,14 @@ fn returned(
                 _ => continued(&statements, rest),
             },
             key,
-            tail: Tail::Returns,
+            value: None,
         })
         .collect();
     selection(
         site,
         (key, form),
         branches,
-        vec![Output::Returned(result.clone())],
+        Some(Output::Returned(result.clone())),
         at,
     )
 }
@@ -644,54 +620,81 @@ fn assigned(
     branches: Vec<(Key, Vec<Stmt>)>,
     at: Location,
 ) -> Result<Selection, Unwritten> {
-    // The `var`s declared outside the branches that one assigns, by name
-    // or by a place inside them.
-    let mut assigned: Vec<usize> = Vec::new();
-    for (_, statements) in &branches {
-        for local in assigned_outside(statements) {
-            if !assigned.contains(&local) {
-                assigned.push(local);
-            }
-        }
-    }
-    if assigned.is_empty() {
-        let branches = branches
-            .into_iter()
-            .map(|(key, statements)| Pending {
-                key,
-                statements,
-                tail: Tail::Outputless,
-            })
-            .collect();
-        return selection(site, (key, form), branches, Vec::new(), at);
-    }
-    let [var] = assigned.as_slice() else {
-        return Err(Unwritten {
-            at,
-            reason: &reasons::MULTIPLE_VARS,
-        });
-    };
-    if !(site.is_connection)(*var) {
-        // CTRL-14: "one that holds an ordinary value would have its value
-        // chosen at runtime, and the assignment rejects".
-        return Err(Unwritten {
-            at,
-            reason: &reasons::ORDINARY_VAR,
-        });
-    }
     let branches = branches
         .into_iter()
         .map(|(key, statements)| Pending {
             key,
             statements,
-            tail: Tail::Local(*var),
+            value: None,
         })
         .collect();
-    selection(site, (key, form), branches, vec![Output::Var(*var)], at)
+    selection(site, (key, form), branches, None, at)
 }
 
-/// The selection over the connection `key` of `branches`, giving a
-/// separate connections in `gives`, or none for an outputless selection (CTRL-3).
+/// CTRL-11, CTRL-14: a first binding can cross a child boundary only
+/// when it exists on every path that reaches that boundary.
+fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
+    use hgl_analyser::hir::{BinaryOperator, Node, walk_block_nodes_if};
+    let mut bound = false;
+    walk_block_nodes_if(statements, tail, &mut |node| {
+        if bound {
+            return false;
+        }
+        let binds = |expr: &Expr| binds_on_exit(var, &[], Some(expr));
+        bound = match node {
+            Node::Statement(Stmt::Assign { local, .. }) if *local == var => true,
+            Node::Expression(Expr {
+                kind:
+                    ExprKind::If {
+                        condition,
+                        then,
+                        otherwise,
+                        ..
+                    },
+                ..
+            }) => binds(condition) || (otherwise.as_deref().is_some_and(binds) && binds(then)),
+            // EXPR-6: connected Boolean operators are calls in the HIR.
+            // A scalar connective can skip its right operand.
+            Node::Expression(Expr {
+                kind:
+                    ExprKind::Binary {
+                        operator: op @ (BinaryOperator::And | BinaryOperator::Or),
+                        left,
+                        right,
+                    },
+                ..
+            }) => binds(left) || (crate::graphs::always_evaluates_right(*op, left) && binds(right)),
+            Node::Statement(Stmt::Switch {
+                selector,
+                cases,
+                default,
+                ..
+            }) => {
+                // An unmatched selector fails and cannot reach the exit (CTRL-6).
+                binds(selector)
+                    || ((!cases.is_empty() || default.is_some())
+                        && cases
+                            .iter()
+                            .all(|case| binds_on_exit(var, &case.body, None))
+                        && default
+                            .as_ref()
+                            .is_none_or(|body| binds_on_exit(var, body, None)))
+            }
+            Node::Statement(Stmt::For { sequence, .. }) => binds(sequence),
+            Node::Expression(Expr {
+                kind: ExprKind::ListComprehension { sequence, .. },
+                ..
+            }) => binds(sequence),
+            Node::Statement(Stmt::While { condition, .. }) => condition.as_ref().is_some_and(binds),
+            _ => return true,
+        };
+        false
+    });
+    bound
+}
+
+/// The selection over the connection `key` of `branches`, giving
+/// the consumed value and escaping connections, or the enclosing return.
 ///
 /// CTRL-7: "Captured temporal connections are bound whole and add no
 /// membership": each branch takes every connection any branch reads that
@@ -701,25 +704,60 @@ fn selection(
     site: &Site,
     (key, form): (&Expr, Form),
     branches: Vec<Pending>,
-    gives: Vec<Output>,
+    result: Option<Output>,
     at: Location,
 ) -> Result<Selection, Unwritten> {
     let (program, locals) = (site.program, site.locals);
-    let mut read: Vec<usize> = Vec::new();
-    let mut declared: Vec<usize> = Vec::new();
+    let returns = matches!(result, Some(Output::Returned(_)));
+    let mut gives: Vec<Output> = result.into_iter().collect();
+    let mut read = Vec::new();
+    let mut declared = Vec::new();
+    let mut assigned = Vec::new();
+    let mut branch_writes = Vec::with_capacity(branches.len());
     for branch in &branches {
         let mut visit = |node| named_in(node, &mut read, &mut declared);
         walk_statement_nodes(&branch.statements, &mut visit);
-        match &branch.tail {
-            Tail::Value(value) => value.walk_nodes(&mut visit),
-            // A branch that does not assign the `var` gives the binding it
-            // had before.
-            Tail::Local(var) => read.push(*var),
-            Tail::Nothing | Tail::Returns | Tail::Outputless => {}
+        if let Some(value) = &branch.value {
+            value.walk_nodes(&mut visit);
+        }
+        let writes = assigned_outside(&branch.statements, branch.value.as_ref());
+        if !returns {
+            assigned.extend_from_slice(&writes);
+        }
+        branch_writes.push(writes);
+    }
+    // CTRL-4, CTRL-13, CTRL-14: the expression precedes the final bindings,
+    // in local order. Every arm forwards the bindings it leaves alone.
+    assigned.sort_unstable();
+    assigned.dedup();
+    // EXPR-2: the key runs before the children capture their inputs.
+    let mut bound = site.bound.to_vec();
+    let key_bindings = assigned_outside(&[], Some(key));
+    let key_assigns = !key_bindings.is_empty();
+    bound.extend(
+        key_bindings
+            .into_iter()
+            .filter(|&var| binds_on_exit(var, &[], Some(key))),
+    );
+    for var in assigned {
+        if !(site.is_connection)(var) {
+            return Err(Unwritten {
+                at,
+                reason: &reasons::ORDINARY_VAR,
+            });
+        }
+        if bound.contains(&var)
+            || branches.iter().all(|branch| {
+                matches!(branch.key, Key::Unmatched)
+                    || binds_on_exit(var, &branch.statements, branch.value.as_ref())
+            })
+        {
+            read.push(var);
+            gives.push(Output::Var(var));
         }
     }
-    let inputs = taken(locals, site.bound, &[], read.clone(), &declared);
-    let mut configured = configured(locals, site.is_connection, &read, &declared, site.bound);
+    let inputs = taken(locals, &bound, &[], read.clone(), &declared);
+    let mut configured = configured(locals, site.is_connection, &read, &declared, &bound);
     // The run's store is no configuration: the statements that operate on
     // it run as the child starts (FN-9).
     let store_type = program.capability_type("global_state");
@@ -737,12 +775,10 @@ fn selection(
     });
     let branches = branches
         .into_iter()
-        .map(|branch| {
-            let mut body = branch.statements;
-            let tails: Vec<&Expr> = match &branch.tail {
-                Tail::Value(value) => vec![value],
-                _ => Vec::new(),
-            };
+        .zip(branch_writes)
+        .map(|(branch, writes)| {
+            let body = branch.statements;
+            let tails: Vec<_> = branch.value.iter().collect();
             let mut read = Vec::new();
             let mut declared = Vec::new();
             if !captures.stores.is_empty() {
@@ -758,44 +794,38 @@ fn selection(
                 live_store,
                 fallible: computed_while_built(program, site.instances, &body, &tails),
             };
-            let (returns, nothing) = (
-                matches!(branch.tail, Tail::Returns),
-                matches!(branch.tail, Tail::Nothing),
-            );
-            let mut declares = None;
-            match branch.tail {
-                _ if matches!(branch.key, Key::Unmatched) => {}
-                Tail::Value(value) => body.push(Stmt::Return {
-                    at: value.at,
-                    value: Some(*value),
-                }),
-                Tail::Local(var) => {
-                    if !captures.inputs.contains(&var) {
-                        declares = Some(var);
-                    }
-                    body.push(Stmt::Return {
-                        value: Some(Expr {
-                            kind: ExprKind::Local(var),
-                            ty: locals[var].ty.clone(),
-                            at,
-                            category: locals[var].category,
-                        }),
-                        at,
-                    });
-                }
-                Tail::Nothing | Tail::Returns | Tail::Outputless => {}
-            }
             if returns && !matches!(branch.key, Key::Unmatched) && !always_returns(&body) {
                 return Err(Unwritten {
                     at,
                     reason: &reasons::OPEN_RETURN,
                 });
             }
-            let never = nothing && !gives.is_empty() && !always_returns(&body);
+            // Even a first binding confined to this arm needs local storage.
+            let declares = writes
+                .into_iter()
+                .filter(|var| (site.is_connection)(*var) && !bound.contains(var))
+                .collect();
+            let mut sources = Vec::new();
+            if !matches!(branch.key, Key::Unmatched) {
+                for output in &gives {
+                    match output {
+                        Output::Value(_) => sources.push(branch.value.clone()),
+                        Output::Var(var) => {
+                            sources.push(Some(Expr {
+                                kind: ExprKind::Local(*var),
+                                ty: locals[*var].ty.clone(),
+                                at,
+                                category: locals[*var].category,
+                            }));
+                        }
+                        Output::Returned(_) => {}
+                    }
+                }
+            }
             Ok(Branch {
                 key: branch.key,
                 declares,
-                never,
+                sources,
                 body: Graph {
                     captures: Rc::clone(&captures),
                     built,
@@ -808,6 +838,7 @@ fn selection(
     Ok(Selection {
         form,
         key: key.clone(),
+        key_assigns,
         at,
         captures,
         gives,

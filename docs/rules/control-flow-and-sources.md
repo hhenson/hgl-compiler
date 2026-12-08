@@ -38,9 +38,20 @@ transpiler: done
 analyser: done
 
 - A branch's locals do not escape
-- A `var` assigned under a temporal condition has a binding before the `if`, or every branch assigns it (with CTRL-14)
-- Assignments to multiple outer connections are checked separately. Emission of
-  those bindings is tracked under CTRL-14.
+- Reading a `var` after a temporal `if` requires an incoming binding or an assignment on every continuing path (with CTRL-11 and CTRL-14).
+- Assignments to multiple outer connections are checked separately.
+
+lowering, transpiler: done
+
+- Temporal `if` and `switch` arms give the same ordered connections. Each outer
+  binding takes its own typed port and forwards its incoming port in arms that
+  leave it alone. A first assignment on only some paths stays in its arm.
+  Nested selections preserve each projected field's designation when they
+  forward it alone or alongside another field.
+- A temporal selection captures first bindings from every continuing path of
+  a wiring-time expression (CTRL-11). An iterable or loop condition can
+  establish a binding before the first pass. A skipped body, comprehension
+  entry or short-circuit operand contributes no first binding.
 
 ## CTRL-5
 
@@ -174,9 +185,9 @@ transpiler: partial
 - A graph selects an `if` during wiring for an ordinary condition or wires a runtime
   selector for a connection. A consumed branch can have no publication (CTRL-3).
   A returning `if` bound directly by a `let` can give the graph's result or continue
-  with the other branch's value.
-- Left: A returning temporal `if` nested in another expression and a consumed temporal
-  `if` that also assigns an outer `var` are reported (#1042, incorporating #986).
+  with the other branch's value. A consumed temporal `if` can give its value
+  alongside the selected bindings of outer variables.
+- Left: A returning temporal `if` nested in another expression is reported (#1042).
 
 ## CTRL-14
 
@@ -190,12 +201,12 @@ analyser: done
 
 transpiler: partial
 
-- Rebinds a whole connection in wiring-time branches. A temporal branch selects one
-  assigned `var` or the result of its return and continuation. A return from a wiring-time
+- Rebinds a whole connection in wiring-time branches. A temporal branch selects each
+  assigned connection or the result of its return and continuation. A return from a wiring-time
   loop can skip its remaining passes. Ordinary `var` assignments under a temporal
   selector and a bare return in a graph with a result reject in the analyser.
-- Left: A temporal branch assigning multiple outer `var`s and a return from a temporal
-  branch inside an unrolled loop or inside an outputless graph are reported (#1042, incorporating #986).
+- Left: Returns from a temporal branch inside an unrolled loop or inside an
+  outputless graph are reported (#1042, incorporating #986).
 
 ## CTRL-15
 

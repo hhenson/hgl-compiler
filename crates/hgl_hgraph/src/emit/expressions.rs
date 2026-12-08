@@ -32,8 +32,9 @@ use hgl_diagnostics::Location;
 
 use super::Emitter;
 use super::calls::{changes, may_fail};
+use super::control::AlternativeBindings;
 use super::names::{self, identifier};
-use super::statements::{Scope, returns};
+use super::statements::Scope;
 use super::types::enum_member;
 use crate::runtime;
 
@@ -128,14 +129,15 @@ impl Emitter<'_> {
                 left,
                 right,
             } => {
-                let symbol = if *operator == BinaryOperator::And {
-                    "&&"
-                } else {
-                    "||"
-                };
+                let symbol = operator.symbol();
+                let evaluates_right = hgl_lower::graphs::always_evaluates_right(*operator, left);
                 let left = self.expression(scope, left);
                 scope.conditional += 1;
-                let right = self.expression(scope, right);
+                let right = if evaluates_right {
+                    self.expression(scope, right)
+                } else {
+                    self.with_scoped_bindings(|emitter| emitter.expression(scope, right))
+                };
                 scope.conditional -= 1;
                 format!("({left} {symbol} {right})")
             }
@@ -306,11 +308,13 @@ impl Emitter<'_> {
                 };
                 let condition = self.expression(scope, condition);
                 scope.conditional += 1;
-                let then = self.expression(scope, then);
-                let otherwise = match otherwise {
-                    Some(otherwise) => self.expression(scope, otherwise),
-                    None => String::new(),
-                };
+                let mut bindings = AlternativeBindings::default();
+                let then = bindings.arm(self, || true, |emitter| emitter.expression(scope, then));
+                let other = otherwise.as_deref().map(|expr| {
+                    bindings.arm(self, || true, |emitter| emitter.expression(scope, expr))
+                });
+                bindings.finish(self, other.is_none());
+                let otherwise = other.unwrap_or_default();
                 scope.conditional -= 1;
                 format!("({condition} ? {ty}({then}) : {ty}({otherwise}))")
             }
@@ -492,7 +496,7 @@ impl Emitter<'_> {
         let Some(statements) = returning(value) else {
             return self.missing(value.at, "a block or an `if` with statements, as a value");
         };
-        if returns(&statements_of(value)) {
+        if hgl_lower::graphs::returning(Some(value)) {
             return self.missing(value.at, "a block or an `if` that returns, as a value");
         }
         let Some(ty) = self.written_type(&value.ty, value.at) else {
@@ -501,7 +505,9 @@ impl Emitter<'_> {
         let mut text = format!("[&]() -> {ty} {{\n");
         let before = std::mem::take(&mut scope.before);
         scope.conditional += 1;
+        let outer = std::mem::replace(&mut scope.value_lambda, true);
         self.statements(scope, &statements, 1, &mut text);
+        scope.value_lambda = outer;
         scope.conditional -= 1;
         scope.before = before;
         text.push_str("}()");
@@ -839,33 +845,6 @@ fn returning(value: &Expr) -> Option<Vec<Stmt>> {
             at: value.at,
         }]),
     }
-}
-
-/// The statements written in `value`, a block or an `if`, at any depth
-/// of its branches.
-fn statements_of(value: &Expr) -> Vec<Stmt> {
-    let mut found = Vec::new();
-    match &value.kind {
-        ExprKind::Block {
-            statements,
-            value: last,
-        } => {
-            found.extend(statements.iter().cloned());
-            if let Some(last) = last {
-                found.extend(statements_of(last));
-            }
-        }
-        ExprKind::If {
-            then, otherwise, ..
-        } => {
-            found.extend(statements_of(then));
-            if let Some(otherwise) = otherwise {
-                found.extend(statements_of(otherwise));
-            }
-        }
-        _ => {}
-    }
-    found
 }
 
 /// True for `null`, written as itself.

@@ -191,7 +191,8 @@ impl Emitter<'_> {
             format!("for ([[maybe_unused]] const auto& {name} : {source_value}) {{")
         };
         let begin = std::mem::take(&mut scope.before).join("\n");
-        let entry = self.expression(scope, entry);
+        let entry =
+            self.with_unrolled_bindings(&[binding], |emitter| emitter.expression(scope, entry));
         let before_entry = std::mem::replace(&mut scope.before, saved).join("\n");
         scope.conditional -= 1;
         scope.acted = true;
