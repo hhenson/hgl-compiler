@@ -619,3 +619,83 @@ fn activation_follows_callbacks_and_preserves_store_aliases() {
         assert!(!selection.branches[1].body.built.on_activation(), "{name}");
     }
 }
+
+/// CTRL-7, CTRL-15: one pass uses the enclosing locals. The graph walk
+/// can lower its temporal selection with both the carried and pass bindings.
+#[test]
+fn composition_loops_lower_to_passes_in_the_enclosing_graph() {
+    use crate::each::{Each, Over};
+
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn folded(open: bool, initial: i64, fixed: list<i64, 2>, const table: dict<str, i64>) -> i64 {
+    var total = initial
+    for item in fixed { if open { total = total + item } }
+    for index in 1..<3 { total = total + index }
+    for key, value in table { record(value) }
+    return total
+}
+fn record(value: i64) {}
+fn changing(items: list<i64>) { for item in items { record(item) } }
+fn pair(x: i64) -> list<i64, 2> { when { return [x, x] } }
+fn nonlocal(x: i64) { for item in pair(x) { record(item) } }
+"#,
+    )]);
+    let at = At::new(&program, "folded", 1);
+    let each = |index| {
+        let Lowered::Step {
+            step: Step::Each(each),
+            ends: false,
+        } = at.lower(index)
+        else {
+            panic!("expected a composition loop");
+        };
+        let Stmt::For { at: location, .. } = at.body.statements[index] else {
+            panic!("expected a for")
+        };
+        assert_eq!(each.at, location);
+        each
+    };
+    let Each {
+        over, names, pass, ..
+    } = each(1);
+    assert!(
+        matches!(over, Over::Positions { list: Expr { kind: ExprKind::Local(id), .. }, count: 2 } if id == at.local("fixed"))
+    );
+    assert_eq!(names, at.locals(&["item"]));
+    let [Step::Hir(branch)] = pass.as_slice() else {
+        panic!("expected the pass's if")
+    };
+    let mut site = at.site(true, true);
+    let mut bound = at.bound.clone();
+    bound.extend(names);
+    site.bound = &bound;
+    let (selected, ends) = selection(statement(&site, branch, &[]));
+    assert!(!ends);
+    assert_eq!(selected.gives, [Output::Var(at.local("total"))]);
+    assert!(selected.captures.inputs.contains(&at.local("total")));
+    assert!(selected.captures.inputs.contains(&at.local("item")));
+
+    let range = each(2);
+    assert_eq!(range.names, at.locals(&["index"]));
+    assert!(matches!(range.over, Over::Range { lower, upper }
+        if matches!(lower.kind, ExprKind::Literal(hgl_analyser::hir::Value::Int(1)))
+        && matches!(upper.kind, ExprKind::Literal(hgl_analyser::hir::Value::Int(3)))));
+    let values = each(3);
+    assert_eq!(values.names, at.locals(&["key", "value"]));
+    assert!(
+        matches!(values.over, Over::Values(Expr { kind: ExprKind::Local(id), .. }) if id == at.local("table"))
+    );
+
+    assert!(matches!(
+        At::new(&program, "changing", 0).lower(0),
+        Lowered::Step {
+            step: Step::Hir(Stmt::For { .. }),
+            ends: false
+        }
+    ));
+    let (refused, ends) = unwritten(At::new(&program, "nonlocal", 0).lower(0));
+    assert!(!ends);
+    assert_eq!(refused.reason, &reasons::LOOP_NONLOCAL);
+}

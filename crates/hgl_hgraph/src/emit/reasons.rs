@@ -150,7 +150,7 @@ mod tests {
 
     use super::*;
 
-    const LOWERING: &[&Reason] = hgl_lower::reasons::SELECTION;
+    use hgl_lower::reasons::{EACH, SELECTION};
 
     // Check the catalogue in both directions so stale entries and
     // uncatalogued names cannot escape the tracker check.
@@ -175,9 +175,11 @@ mod tests {
             .chain([include_str!("control.rs")]);
         check_sites(CATALOGUE, target);
         check_sites(
-            LOWERING,
+            SELECTION,
             [include_str!("../../../hgl_lower/src/selection.rs")],
         );
+
+        check_sites(EACH, [include_str!("../../../hgl_lower/src/each.rs")]);
 
         // These shared files still have a graph wiring fallback. List
         // comprehensions also have a separate graph writer below the
@@ -226,7 +228,7 @@ mod tests {
             .split_whitespace()
             .map(|n| n.parse().expect("an issue number"))
             .collect();
-        for reason in CATALOGUE.iter().chain(LOWERING) {
+        for reason in CATALOGUE.iter().chain(SELECTION).chain(EACH) {
             if let Some(issue) = reason.issue {
                 assert!(
                     open.contains(&issue),

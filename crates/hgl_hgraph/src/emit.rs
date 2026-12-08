@@ -51,6 +51,7 @@ mod calls;
 mod composites;
 mod configuration;
 mod control;
+mod each;
 mod endpoints;
 mod expressions;
 mod formatting;

@@ -157,6 +157,8 @@ pub struct Graph {
 pub enum Step {
     /// Runtime selection of one child graph (CTRL-2, CTRL-15).
     Selection(Selection),
+    /// Composition passes in this graph (CTRL-7, CTRL-15).
+    Each(crate::each::Each),
     /// A statement for the existing graph walk.
     Hir(Stmt),
 }
@@ -208,9 +210,9 @@ pub struct Unwritten {
 /// What a statement of a graph is to this module.
 #[derive(Debug, Clone)]
 pub enum Lowered {
-    /// None of its: no `if` or `switch` over a connection.
+    /// An ordinary statement handled by the existing walk.
     No,
-    /// A selection. `ends` is true where the statements after it are in
+    /// A graph step. `ends` is true where the statements after it are in
     /// its branches and are not written again.
     Step {
         /// The lowered graph step.
@@ -223,7 +225,7 @@ pub enum Lowered {
     /// after it in each branch, so that the one inside has its other path
     /// (CTRL-5). It is written instead, and nothing after it.
     Continued(Stmt),
-    /// A selection lowering does not express yet. `ends` as for
+    /// A form lowering does not express yet. `ends` as for
     /// [`Lowered::Step`].
     Unwritten {
         /// What and where.
@@ -242,9 +244,24 @@ struct Pending {
 }
 
 /// What `statement`, a statement of a graph followed by `rest`, is: a
-/// selection, the form that has one inside, or neither.
+/// selection, a composition loop, a form containing a return, or a HIR fallback.
 pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
     match statement {
+        Stmt::For {
+            names,
+            sequence,
+            body,
+            at,
+        } => match crate::each::lower(names, sequence, body, *at) {
+            Ok(each) => Lowered::Step {
+                step: each.map_or_else(|| Step::Hir(statement.clone()), Step::Each),
+                ends: false,
+            },
+            Err(unwritten) => Lowered::Unwritten {
+                unwritten,
+                ends: false,
+            },
+        },
         // An `if` over a connection that stands as a statement.
         Stmt::Expr(Expr {
             kind:
