@@ -54,13 +54,12 @@ impl Emitter<'_> {
         let mut callback = map.callback;
         // CAP-6, CRUN-7: map's compiled child cannot use the run store yet.
         if matches!(&callback.kind, ExprKind::Call { lifted: false, .. })
-            && super::control::composes_store(
+            && hgl_lower::graphs::composes_store(
                 self.program,
                 self.instances,
                 &scope.body.locals,
                 &[],
                 &[&callback],
-                &mut Vec::new(),
             )
         {
             return self.missing(

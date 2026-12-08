@@ -19,7 +19,7 @@ transpiler: partial
   unselected child does not evaluate that work (#896, FN-9, ERR-5). Pass-through,
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
   requires of deferred children.
-- A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
+- Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
 - Left: The proposed mapping-child lifetime is tracked in #370.
 
 ## CTRL-3
@@ -176,7 +176,7 @@ transpiler: partial
   A returning `if` bound directly by a `let` can give the graph's result or continue
   with the other branch's value.
 - Left: A returning temporal `if` nested in another expression and a consumed temporal
-  `if` that also assigns an outer `var` are reported (#986).
+  `if` that also assigns an outer `var` are reported (#1042, incorporating #986).
 
 ## CTRL-14
 
@@ -195,7 +195,7 @@ transpiler: partial
   loop can skip its remaining passes. Ordinary `var` assignments under a temporal
   selector and a bare return in a graph with a result reject in the analyser.
 - Left: A temporal branch assigning multiple outer `var`s and a return from a temporal
-  branch inside an unrolled loop or inside an outputless graph are reported (#986).
+  branch inside an unrolled loop or inside an outputless graph are reported (#1042, incorporating #986).
 
 ## CTRL-15
 

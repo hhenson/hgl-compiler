@@ -1,0 +1,816 @@
+//! A graph's `if` and `switch` over a connection, as a selection: one
+//! child graph for each branch, of which the one the key selects runs
+//! (CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13 to CTRL-15). Part of
+//! lowering: it reads the analysed program and says, with no target's
+//! words, what each selection is; a transpiler prints it.
+//!
+//! ```text
+//! graph statement --[statement]--> Lowered::Step --> (target prints)
+//! `if` value      --[value]------> Selection          --> (target prints)
+//! ```
+//!
+//! A [`Selection`] names its key, what each branch's child takes of the
+//! graph around it (the connections whole and the ordinary values as its
+//! configuration, CTRL-7), what each child composes, what the graph does
+//! with what the selection gives, and where a child composes an ordinary
+//! value that may fail (ERR-5, FN-9). What a target cannot write of it,
+//! a capability a child reads, say, is the target's to report.
+
+use std::rc::Rc;
+
+use crate::{
+    instances::Instances,
+    reasons::{self, Reason},
+};
+use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, Stmt};
+use hgl_analyser::hir::{ValueCategory, walk_statement_nodes};
+use hgl_analyser::{Program, Type};
+use hgl_diagnostics::Location;
+
+use crate::graphs::{
+    alternative_statements, always_returns, assigned_outside, composes_store, computed_while_built,
+    configured, continued, may_return, named_in, nested_return, parts, returning, taken,
+};
+
+/// Where a selection is written: what lowering needs of the graph
+/// around it.
+pub struct Site<'a> {
+    /// The analysed program.
+    pub program: &'a Program,
+    /// Lowered specializations reached while building a child (FN-17).
+    pub instances: &'a Instances,
+    /// The locals of the graph's body.
+    pub locals: &'a [Local],
+    /// The locals that have a value where the selection stands: what a
+    /// child may take of the graph (`graphs::taken`).
+    pub bound: &'a [usize],
+    /// For each local, whether it holds a connection there (CTRL-14: "A
+    /// `var` keeps the category of its first value").
+    pub is_connection: &'a dyn Fn(usize) -> bool,
+    /// Whether a loop unrolled while the graph is built encloses it.
+    pub unrolled: bool,
+    /// The result of the graph, which a `return` gives.
+    pub result: Option<&'a Type>,
+}
+
+/// Which statement a selection is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// An `if` over a connection.
+    If,
+    /// A `switch` over a connection.
+    Switch,
+}
+
+impl Form {
+    /// The statement's keyword in HGL.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Form::If => "if",
+            Form::Switch => "switch",
+        }
+    }
+}
+
+/// What selects a branch.
+#[derive(Debug, Clone)]
+pub enum Key {
+    /// The condition's value, a branch of an `if`.
+    Condition(bool),
+    /// A `case` label of a `switch`, a typed source constant (CTRL-6).
+    Label(Box<Expr>),
+    /// `default`: any value no label has.
+    Default,
+    /// A value no label has, in a `switch` with no `default`: the branch
+    /// fails (CTRL-6: "An unmatched selector uses default or fails").
+    Unmatched,
+}
+
+/// Where one separately typed connection goes (CTRL-4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Output {
+    /// The new binding of an outer local, whose type is in the body's locals.
+    Var(usize),
+    /// The enclosing graph's return connection.
+    Returned(Type),
+    /// The connection of a consumed expression.
+    Value(Type),
+}
+
+impl Output {
+    /// The type of this connection in the enclosing body.
+    pub fn ty<'a>(&'a self, locals: &'a [Local]) -> &'a Type {
+        match self {
+            Self::Var(local) => &locals[*local].ty,
+            Self::Returned(ty) | Self::Value(ty) => ty,
+        }
+    }
+}
+
+/// What happens when this graph is built (FN-9, ERR-5). The operations
+/// themselves stay in source order among its steps.
+#[derive(Debug, Clone)]
+pub struct Built {
+    /// Building the graph reads a captured store or reaches a store injection.
+    pub live_store: bool,
+    /// Where ordinary work can fail during composition, including called graphs.
+    pub fallible: Option<Location>,
+}
+
+impl Built {
+    /// FN-9, ERR-5: whether composition must wait until this child is selected.
+    pub fn on_activation(&self) -> bool {
+        self.live_store || self.fallible.is_some()
+    }
+}
+
+/// The common boundary of the children of a selection (CTRL-7).
+#[derive(Debug, Clone)]
+pub struct Captures {
+    /// Connections bound whole at the graph boundary (CTRL-7).
+    pub inputs: Vec<usize>,
+    /// Ordinary configuration in local order, excluding the live store.
+    pub configured: Vec<usize>,
+    /// All outer names of the run store to bind when this child activates (CAP-6).
+    pub stores: Vec<usize>,
+}
+
+/// Ordered graph wiring and what it gives to its enclosing graph.
+#[derive(Debug, Clone)]
+pub struct Graph {
+    /// The child boundary, shared by all arms of the same selection.
+    pub captures: Rc<Captures>,
+    /// Work whose timing matters when building this graph.
+    pub built: Built,
+    /// Wiring in source order.
+    pub steps: Vec<Step>,
+    /// Connections the graph gives (CTRL-4).
+    pub gives: Vec<Output>,
+}
+
+/// A step in a graph. A child body retains its HIR until the walk visits it.
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "HIR dominates these runs; keep its statements inline until the remaining families move"
+)]
+pub enum Step {
+    /// Runtime selection of one child graph (CTRL-2, CTRL-15).
+    Selection(Selection),
+    /// A statement for the existing graph walk.
+    Hir(Stmt),
+}
+
+/// A runtime selection over a connection (CTRL-2, CTRL-15). Its branches
+/// share a boundary so any one of them can be selected by the same key.
+#[derive(Debug, Clone)]
+pub struct Selection {
+    /// The HGL construct this step implements.
+    pub form: Form,
+    /// The connection selecting a child.
+    pub key: Expr,
+    /// The source location of the selection.
+    pub at: Location,
+    /// Connections, configuration and store aliases shared by its children.
+    pub captures: Rc<Captures>,
+    /// Connections the selection gives the enclosing graph.
+    pub gives: Vec<Output>,
+    /// Child graphs in source order, including a fallback for a switch.
+    pub branches: Vec<Branch>,
+}
+
+/// A child graph and the key that starts it.
+#[derive(Debug, Clone)]
+pub struct Branch {
+    /// What selects the branch.
+    pub key: Key,
+    /// The complete child graph.
+    pub body: Graph,
+    /// An assigned outer variable that needs a first binding (CTRL-14).
+    pub declares: Option<usize>,
+    /// A missing value branch gives a silent connection (CTRL-3, CTRL-13).
+    pub never: bool,
+}
+
+/// A form lowering does not express yet, and where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unwritten {
+    /// Where it is.
+    pub at: Location,
+    /// What it is, as a noun phrase.
+    pub reason: &'static Reason,
+}
+
+/// What a statement of a graph is to this module.
+#[derive(Debug, Clone)]
+pub enum Lowered {
+    /// None of its: no `if` or `switch` over a connection.
+    No,
+    /// A selection. `ends` is true where the statements after it are in
+    /// its branches and are not written again.
+    Step {
+        /// The lowered graph step.
+        step: Step,
+        /// Whether the statements after it are its.
+        ends: bool,
+    },
+    /// An `if` or a `switch` over an ordinary value with a returning one
+    /// over a connection in a branch, written again with the statements
+    /// after it in each branch, so that the one inside has its other path
+    /// (CTRL-5). It is written instead, and nothing after it.
+    Continued(Stmt),
+    /// A selection lowering does not express yet. `ends` as for
+    /// [`Lowered::Step`].
+    Unwritten {
+        /// What and where.
+        unwritten: Unwritten,
+        /// Whether the statements after it are its.
+        ends: bool,
+    },
+}
+
+/// One branch while it is lowered: what selects it, its statements, and
+/// what it gives after them.
+struct Pending {
+    key: Key,
+    statements: Vec<Stmt>,
+    tail: Tail,
+}
+
+/// What a branch gives after its statements.
+enum Tail {
+    /// The branch's value, the value of the `if` (CTRL-13).
+    Value(Box<Expr>),
+    /// A `var` declared before the `if` or the `switch`, as the branch
+    /// leaves it (CTRL-14).
+    Local(usize),
+    /// Nothing that ticks: an `if` with no `else` (CTRL-3).
+    Nothing,
+    /// The branch returns from the graph on every path (CTRL-5).
+    Returns,
+    /// The branches give nothing (CTRL-3).
+    Outputless,
+}
+
+/// What `statement`, a statement of a graph followed by `rest`, is: a
+/// selection, the form that has one inside, or neither.
+pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
+    match statement {
+        // An `if` over a connection that stands as a statement.
+        Stmt::Expr(Expr {
+            kind:
+                ExprKind::If {
+                    condition,
+                    then,
+                    otherwise,
+                    ..
+                },
+            at,
+            ..
+        }) if condition.is_connection() => {
+            // Each branch's statements; an `else if` is the one statement
+            // of the `else`.
+            let branches = vec![
+                (Key::Condition(true), alternative_statements(Some(then))),
+                (
+                    Key::Condition(false),
+                    alternative_statements(otherwise.as_deref()),
+                ),
+            ];
+            if branches
+                .iter()
+                .any(|(_, statements)| may_return(statements))
+            {
+                return ended(returned(site, (condition, Form::If), branches, rest, *at));
+            }
+            written(assigned(site, (condition, Form::If), branches, *at))
+        }
+        // CTRL-15: "over a connection each case is a child graph selected
+        // at runtime".
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+            at,
+        } if selector.is_connection() => {
+            let mut branches: Vec<(Key, Vec<Stmt>)> = cases
+                .iter()
+                .map(|case| (Key::Label(Box::new(case.label.clone())), case.body.clone()))
+                .collect();
+            match default {
+                Some(default) => branches.push((Key::Default, default.clone())),
+                // CTRL-6: "An unmatched selector uses default or fails".
+                None => branches.push((Key::Unmatched, Vec::new())),
+            }
+            if branches
+                .iter()
+                .any(|(_, statements)| may_return(statements))
+            {
+                return ended(returned(
+                    site,
+                    (selector, Form::Switch),
+                    branches,
+                    rest,
+                    *at,
+                ));
+            }
+            // UNIT-12: "A `switch` case has no scope of its own: its
+            // statements bind in the block around the `switch`". A case
+            // here is a graph of its own, so a binding of one that is read
+            // after the `switch` is not expressed yet.
+            let outlives = branches
+                .iter()
+                .flat_map(|(_, statements)| statements)
+                .filter_map(|bound| match bound {
+                    Stmt::Declare { local, .. } => Some(*local),
+                    _ => None,
+                })
+                .any(|local| reads(rest, local));
+            if outlives {
+                return ended(Err(Unwritten {
+                    at: *at,
+                    reason: &reasons::CASE_BINDING,
+                }));
+            }
+            written(assigned(site, (selector, Form::Switch), branches, *at))
+        }
+        // A `let` or a `var` given the value of an `if` over a connection,
+        // a branch of which returns from the graph.
+        Stmt::Declare {
+            local,
+            value:
+                Some(Expr {
+                    kind:
+                        ExprKind::If {
+                            condition,
+                            then,
+                            otherwise,
+                            ..
+                        },
+                    at,
+                    ..
+                }),
+        } if condition.is_connection() && {
+            let (statements, value) = parts(then);
+            may_return(statements)
+                || returning(value)
+                || otherwise.as_deref().is_some_and(|other| {
+                    let (statements, value) = parts(other);
+                    may_return(statements) || returning(value)
+                })
+        } =>
+        {
+            ended(returned_value(
+                site,
+                (condition, *local, *at),
+                [Some(parts(then)), otherwise.as_deref().map(parts)],
+                rest,
+            ))
+        }
+        // An `if` over an ordinary value that stands as a statement, with
+        // a returning `if` or `switch` in a branch: what follows it is
+        // written in each branch, so that the one in it has its other path
+        // (CTRL-5).
+        Stmt::Expr(
+            whole @ Expr {
+                kind:
+                    ExprKind::If {
+                        condition,
+                        then,
+                        otherwise,
+                        ..
+                    },
+                ..
+            },
+        ) if !rest.is_empty()
+            && (nested_return(&alternative_statements(Some(then)))
+                || nested_return(&alternative_statements(otherwise.as_deref()))) =>
+        {
+            let block = |statements: Vec<Stmt>| {
+                Box::new(Expr {
+                    kind: ExprKind::Block {
+                        statements,
+                        value: None,
+                    },
+                    ty: whole.ty.clone(),
+                    at: whole.at,
+                    category: ValueCategory::Value,
+                })
+            };
+            let then = continued(&alternative_statements(Some(then)), rest);
+            let other = continued(&alternative_statements(otherwise.as_deref()), rest);
+            Lowered::Continued(Stmt::Expr(Expr {
+                kind: ExprKind::If {
+                    condition: condition.clone(),
+                    then: block(then),
+                    otherwise: Some(block(other)),
+                    inference: IfInference::None,
+                },
+                ..whole.clone()
+            }))
+        }
+        // The same of a `switch` over an ordinary value (CTRL-15: it
+        // "composes the one case selected").
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+            at,
+        } if !rest.is_empty()
+            && (cases.iter().any(|case| nested_return(&case.body))
+                || default.as_deref().is_some_and(nested_return)) =>
+        {
+            Lowered::Continued(Stmt::Switch {
+                selector: selector.clone(),
+                cases: cases
+                    .iter()
+                    .map(|case| Case {
+                        label: case.label.clone(),
+                        value: case.value.clone(),
+                        body: continued(&case.body, rest),
+                    })
+                    .collect(),
+                // CTRL-6: with no `default`, a selector no case has fails,
+                // and nothing follows.
+                default: default
+                    .as_deref()
+                    .map(|statements| continued(statements, rest)),
+                at: *at,
+            })
+        }
+        _ => Lowered::No,
+    }
+}
+
+/// The `if` `value` over a connection, whose value is used (CTRL-13):
+/// "It is a connection when its condition is one ... With no `else`,
+/// under a temporal condition it is a connection of `T` that never ticks
+/// while the condition is false (CTRL-3)". `None` where `value` is no
+/// `if` over a connection.
+pub fn value(site: &Site, value: &Expr) -> Option<Result<Selection, Unwritten>> {
+    let ExprKind::If {
+        condition,
+        then,
+        otherwise,
+        ..
+    } = &value.kind
+    else {
+        return None;
+    };
+    if !condition.is_connection() {
+        return None;
+    }
+    let (then_statements, then_value) = parts(then);
+    let other = otherwise.as_deref().map(parts);
+    let returns = may_return(then_statements)
+        || returning(then_value)
+        || other.is_some_and(|(statements, value)| may_return(statements) || returning(value));
+    if returns {
+        return Some(Err(Unwritten {
+            at: value.at,
+            reason: &reasons::VALUE_RETURN,
+        }));
+    }
+    // CTRL-14: what the selection gives is the `if`'s value, one
+    // connection; a `var` of what encloses the `if` that a branch assigns
+    // would need another.
+    if !assigned_outside(std::slice::from_ref(&Stmt::Expr(value.clone()))).is_empty() {
+        return Some(Err(Unwritten {
+            at: value.at,
+            reason: &reasons::VALUE_AND_VAR,
+        }));
+    }
+    let tail = |value: Option<&Expr>| match value {
+        Some(value) => Tail::Value(Box::new(value.clone())),
+        None => Tail::Nothing,
+    };
+    let branches = vec![
+        Pending {
+            key: Key::Condition(true),
+            statements: then_statements.to_vec(),
+            tail: tail(then_value),
+        },
+        Pending {
+            key: Key::Condition(false),
+            statements: other.map_or(Vec::new(), |(statements, _)| statements.to_vec()),
+            tail: other.map_or(Tail::Nothing, |(_, value)| tail(value)),
+        },
+    ];
+    Some(selection(
+        site,
+        (condition, Form::If),
+        branches,
+        vec![Output::Value(value.ty.clone())],
+        value.at,
+    ))
+}
+
+/// A selection whose statements after it are its own.
+fn ended(lowered: Result<Selection, Unwritten>) -> Lowered {
+    match lowered {
+        Ok(selection) => Lowered::Step {
+            step: Step::Selection(selection),
+            ends: true,
+        },
+        Err(unwritten) => Lowered::Unwritten {
+            unwritten,
+            ends: true,
+        },
+    }
+}
+
+/// A selection after which the run goes on.
+fn written(lowered: Result<Selection, Unwritten>) -> Lowered {
+    match lowered {
+        Ok(selection) => Lowered::Step {
+            step: Step::Selection(selection),
+            ends: false,
+        },
+        Err(unwritten) => Lowered::Unwritten {
+            unwritten,
+            ends: false,
+        },
+    }
+}
+
+/// True where `statements` read or assign `local`, at any depth.
+fn reads(statements: &[Stmt], local: usize) -> bool {
+    let mut found = false;
+    walk_statement_nodes(statements, &mut |node| {
+        let (mut read, mut declared) = (Vec::new(), Vec::new());
+        named_in(node, &mut read, &mut declared);
+        found |= read.contains(&local);
+    });
+    found
+}
+
+/// An `if` or a `switch` over the connection `key` that stands as a
+/// statement and has a `return` in a branch. CTRL-14: "A `return value`
+/// in a branch of a temporal `if` makes the graph's result that value
+/// while the branch is selected and the continuation's otherwise": each
+/// branch is its statements and then `rest`, where it reaches them, and
+/// the graph returns what the selection gives.
+fn returned(
+    site: &Site,
+    (key, form): (&Expr, Form),
+    branches: Vec<(Key, Vec<Stmt>)>,
+    rest: &[Stmt],
+    at: Location,
+) -> Result<Selection, Unwritten> {
+    // CTRL-14 has such a `return` make "the graph's result that value
+    // while the branch is selected and the continuation's otherwise", and
+    // the continuation of a pass of a loop unrolled while the graph is
+    // built is the passes after it and what follows the loop, which is
+    // not a branch.
+    if site.unrolled {
+        return Err(Unwritten {
+            at,
+            reason: &reasons::UNROLLED_RETURN,
+        });
+    }
+    let Some(result) = site.result else {
+        return Err(Unwritten {
+            at,
+            reason: &reasons::NO_RESULT,
+        });
+    };
+    let branches = branches
+        .into_iter()
+        .map(|(key, statements)| Pending {
+            statements: match key {
+                Key::Unmatched => Vec::new(),
+                _ => continued(&statements, rest),
+            },
+            key,
+            tail: Tail::Returns,
+        })
+        .collect();
+    selection(
+        site,
+        (key, form),
+        branches,
+        vec![Output::Returned(result.clone())],
+        at,
+    )
+}
+
+/// `let name = if condition { ... } else { ... }`, or a `var`, over a
+/// connection, where a branch returns from the graph in its statements or
+/// in its value. CTRL-14: each branch's graph has its statements, the
+/// name given the branch's value, and then `rest`, and the graph returns
+/// what the selection gives.
+fn returned_value(
+    site: &Site,
+    (condition, local, at): (&Expr, usize, Location),
+    branches: [Option<(&[Stmt], Option<&Expr>)>; 2],
+    rest: &[Stmt],
+) -> Result<Selection, Unwritten> {
+    let mut written = Vec::new();
+    for (key, branch) in [true, false].into_iter().zip(branches) {
+        let (statements, value) = branch.unwrap_or((&[], None));
+        let statements = match value {
+            _ if always_returns(statements) => statements.to_vec(),
+            Some(value) => {
+                let mut all = statements.to_vec();
+                all.push(Stmt::Declare {
+                    local,
+                    value: Some(value.clone()),
+                });
+                continued(&all, rest)
+            }
+            None => {
+                return Err(Unwritten {
+                    at,
+                    reason: &reasons::MISSING_VALUE,
+                });
+            }
+        };
+        written.push((Key::Condition(key), statements));
+    }
+    returned(site, (condition, Form::If), written, &[], at)
+}
+
+/// An `if` or a `switch` over the connection `key` that stands as a
+/// statement and returns from no branch. CTRL-14: "After the `if` the
+/// `var` is one connection: the branch's binding while that branch is
+/// selected, and the binding it had before for a branch that does not
+/// assign it": each branch gives the `var` as it leaves it. CTRL-3: "An
+/// outputless if has no synthetic result; an omitted false branch
+/// performs no conditional work": branches that assign nothing give
+/// nothing.
+fn assigned(
+    site: &Site,
+    (key, form): (&Expr, Form),
+    branches: Vec<(Key, Vec<Stmt>)>,
+    at: Location,
+) -> Result<Selection, Unwritten> {
+    // The `var`s declared outside the branches that one assigns, by name
+    // or by a place inside them.
+    let mut assigned: Vec<usize> = Vec::new();
+    for (_, statements) in &branches {
+        for local in assigned_outside(statements) {
+            if !assigned.contains(&local) {
+                assigned.push(local);
+            }
+        }
+    }
+    if assigned.is_empty() {
+        let branches = branches
+            .into_iter()
+            .map(|(key, statements)| Pending {
+                key,
+                statements,
+                tail: Tail::Outputless,
+            })
+            .collect();
+        return selection(site, (key, form), branches, Vec::new(), at);
+    }
+    let [var] = assigned.as_slice() else {
+        return Err(Unwritten {
+            at,
+            reason: &reasons::MULTIPLE_VARS,
+        });
+    };
+    if !(site.is_connection)(*var) {
+        // CTRL-14: "one that holds an ordinary value would have its value
+        // chosen at runtime, and the assignment rejects".
+        return Err(Unwritten {
+            at,
+            reason: &reasons::ORDINARY_VAR,
+        });
+    }
+    let branches = branches
+        .into_iter()
+        .map(|(key, statements)| Pending {
+            key,
+            statements,
+            tail: Tail::Local(*var),
+        })
+        .collect();
+    selection(site, (key, form), branches, vec![Output::Var(*var)], at)
+}
+
+/// The selection over the connection `key` of `branches`, giving a
+/// separate connections in `gives`, or none for an outputless selection (CTRL-3).
+///
+/// CTRL-7: "Captured temporal connections are bound whole and add no
+/// membership": each branch takes every connection any branch reads that
+/// has a value here (`graphs::taken`), in the order of the locals. Each
+/// ordinary value a branch reads is its configuration.
+fn selection(
+    site: &Site,
+    (key, form): (&Expr, Form),
+    branches: Vec<Pending>,
+    gives: Vec<Output>,
+    at: Location,
+) -> Result<Selection, Unwritten> {
+    let (program, locals) = (site.program, site.locals);
+    let mut read: Vec<usize> = Vec::new();
+    let mut declared: Vec<usize> = Vec::new();
+    for branch in &branches {
+        let mut visit = |node| named_in(node, &mut read, &mut declared);
+        walk_statement_nodes(&branch.statements, &mut visit);
+        match &branch.tail {
+            Tail::Value(value) => value.walk_nodes(&mut visit),
+            // A branch that does not assign the `var` gives the binding it
+            // had before.
+            Tail::Local(var) => read.push(*var),
+            Tail::Nothing | Tail::Returns | Tail::Outputless => {}
+        }
+    }
+    let inputs = taken(locals, site.bound, &[], read.clone(), &declared);
+    let mut configured = configured(locals, site.is_connection, &read, &declared, site.bound);
+    // The run's store is no configuration: the statements that operate on
+    // it run as the child starts (FN-9).
+    let store_type = program.capability_type("global_state");
+    let stores: Vec<_> = configured
+        .iter()
+        .copied()
+        .filter(|&local| store_type.as_ref() == Some(&locals[local].ty))
+        .collect();
+    configured.retain(|local| !stores.contains(local));
+    // Rc shares one immutable boundary across all the child graphs.
+    let captures = Rc::new(Captures {
+        inputs,
+        configured,
+        stores,
+    });
+    let branches = branches
+        .into_iter()
+        .map(|branch| {
+            let mut body = branch.statements;
+            let tails: Vec<&Expr> = match &branch.tail {
+                Tail::Value(value) => vec![value],
+                _ => Vec::new(),
+            };
+            let mut read = Vec::new();
+            let mut declared = Vec::new();
+            if !captures.stores.is_empty() {
+                let mut visit = |node| named_in(node, &mut read, &mut declared);
+                walk_statement_nodes(&body, &mut visit);
+                for tail in &tails {
+                    tail.walk_nodes(&mut visit);
+                }
+            }
+            let live_store = captures.stores.iter().any(|local| read.contains(local))
+                || composes_store(program, site.instances, locals, &body, &tails);
+            let built = Built {
+                live_store,
+                fallible: computed_while_built(program, site.instances, &body, &tails),
+            };
+            let (returns, nothing) = (
+                matches!(branch.tail, Tail::Returns),
+                matches!(branch.tail, Tail::Nothing),
+            );
+            let mut declares = None;
+            match branch.tail {
+                _ if matches!(branch.key, Key::Unmatched) => {}
+                Tail::Value(value) => body.push(Stmt::Return {
+                    at: value.at,
+                    value: Some(*value),
+                }),
+                Tail::Local(var) => {
+                    if !captures.inputs.contains(&var) {
+                        declares = Some(var);
+                    }
+                    body.push(Stmt::Return {
+                        value: Some(Expr {
+                            kind: ExprKind::Local(var),
+                            ty: locals[var].ty.clone(),
+                            at,
+                            category: locals[var].category,
+                        }),
+                        at,
+                    });
+                }
+                Tail::Nothing | Tail::Returns | Tail::Outputless => {}
+            }
+            if returns && !matches!(branch.key, Key::Unmatched) && !always_returns(&body) {
+                return Err(Unwritten {
+                    at,
+                    reason: &reasons::OPEN_RETURN,
+                });
+            }
+            let never = nothing && !gives.is_empty() && !always_returns(&body);
+            Ok(Branch {
+                key: branch.key,
+                declares,
+                never,
+                body: Graph {
+                    captures: Rc::clone(&captures),
+                    built,
+                    steps: body.into_iter().map(Step::Hir).collect(),
+                    gives: gives.clone(),
+                },
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Selection {
+        form,
+        key: key.clone(),
+        at,
+        captures,
+        gives,
+        branches,
+    })
+}

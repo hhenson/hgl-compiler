@@ -5,8 +5,12 @@
 //! loop body as a child graph with these (CTRL-2, CTRL-7, CTRL-11,
 //! CTRL-14, CTRL-15).
 
-use hgl_analyser::hir::{Callee, Expr, ExprKind, Local, Stmt, ValueCategory};
-use hgl_analyser::{Detail, Program, Role};
+use crate::calls::{LeftOut, left_out, may_fail};
+use crate::instances::Instances;
+use hgl_analyser::hir::{
+    Body, Callee, Expr, ExprKind, Local, Node, Stmt, ValueCategory, walk_statement_nodes,
+};
+use hgl_analyser::{Detail, Phase, Program, Role};
 use hgl_diagnostics::Location;
 
 /// What a child graph takes of the graph it is written in, from what
@@ -228,4 +232,277 @@ pub fn always_returns(statements: &[Stmt]) -> bool {
         }) => cases.iter().all(|case| always_returns(&case.body)) && always_returns(default),
         _ => false,
     }
+}
+
+/// The statements and the value of a branch of an `if` whose value is
+/// used: a block's, or an `else if`, which is the value of its `else`.
+pub fn parts(branch: &Expr) -> (&[Stmt], Option<&Expr>) {
+    match &branch.kind {
+        ExprKind::Block { statements, value } => (statements, value.as_deref()),
+        _ => (&[], Some(branch)),
+    }
+}
+
+/// True where `value`, a branch's value, returns from the graph inside.
+pub fn returning(value: Option<&Expr>) -> bool {
+    value.is_some_and(|value| may_return(&[Stmt::Expr(value.clone())]))
+}
+
+/// The ordinary values of a graph that a child graph reads, `read` less
+/// what it declares, `declared`, each with a value where the child is
+/// written, `bound`: its configuration, in the order of the locals.
+/// `is_connection` says, for each local, whether it holds a connection
+/// there (CTRL-14), which is no configuration.
+pub fn configured(
+    locals: &[Local],
+    is_connection: impl Fn(usize) -> bool,
+    read: &[usize],
+    declared: &[usize],
+    bound: &[usize],
+) -> Vec<usize> {
+    let mut configured: Vec<usize> = read
+        .iter()
+        .copied()
+        .filter(|local| {
+            !declared.contains(local)
+                && bound.contains(local)
+                && locals[*local].category == ValueCategory::Value
+                && !is_connection(*local)
+        })
+        .collect();
+    configured.sort_unstable();
+    configured.dedup();
+    configured
+}
+
+/// FN-9, CRUN-7: whether building this graph or a graph it calls injects
+/// the live store. Node hooks execute after composition.
+pub fn composes_store(
+    program: &Program,
+    instances: &Instances,
+    locals: &[Local],
+    statements: &[Stmt],
+    tails: &[&Expr],
+) -> bool {
+    composes_store_in(
+        program,
+        instances,
+        locals,
+        statements,
+        tails,
+        &mut Vec::new(),
+    )
+}
+
+/// FN-9, ERR-5: where building this graph can fail before its nodes start.
+pub fn computed_while_built(
+    program: &Program,
+    instances: &Instances,
+    statements: &[Stmt],
+    tails: &[&Expr],
+) -> Option<Location> {
+    computed_in(program, instances, statements, tails, &mut Vec::new())
+}
+
+/// A named graph specialization visited while following composition.
+type GraphIdentity = (usize, usize, Option<String>);
+/// A graph body together with its optional named specialization.
+type ComposedGraph<'a> = (Option<GraphIdentity>, &'a Body);
+
+/// A lowered graph body and its specialization identity, if it is named.
+/// Anonymous graph bodies have no identity and cannot recursively name themselves.
+fn composed_graph<'a>(
+    program: &'a Program,
+    instances: &'a Instances,
+    value: &'a Expr,
+) -> Option<ComposedGraph<'a>> {
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &value.kind
+    else {
+        return None;
+    };
+    if let Callee::Anonymous(function) = callee {
+        return (!function.template.value).then_some((None, &function.body));
+    }
+    let (module, declaration) = callee.declaration()?;
+    let unit = &program.modules[module];
+    if unit.phases.get(declaration).copied().flatten() != Some(Phase::Graph) {
+        return None;
+    }
+    let instance = if instances.instanced_call(program, callee) {
+        Some(instances.find_call(program, callee, arguments)?)
+    } else {
+        None
+    };
+    let identity = (
+        module,
+        declaration,
+        instance.map(|item| item.suffix.clone()),
+    );
+    let body = match instance {
+        Some(instance) => &instance.body,
+        None => unit.bodies.get(declaration)?.as_ref()?,
+    };
+    Some((Some(identity), body))
+}
+
+/// FN-9, CRUN-7: follow graph composition through lowered specializations
+/// and anonymous bodies. Node bodies run later in their hooks.
+fn composes_store_in(
+    program: &Program,
+    instances: &Instances,
+    locals: &[Local],
+    statements: &[Stmt],
+    tails: &[&Expr],
+    visited: &mut Vec<GraphIdentity>,
+) -> bool {
+    let store = program.capability_type("global_state");
+    let mut found = false;
+    let mut calls = Vec::new();
+    let mut visit = |node: Node| match node {
+        Node::Statement(Stmt::Inject { local, .. }) => {
+            found |= store.as_ref() == Some(&locals[*local].ty);
+        }
+        Node::Expression(
+            value @ Expr {
+                kind: ExprKind::Call { .. },
+                ..
+            },
+        ) => calls.push(value.clone()),
+        _ => {}
+    };
+    walk_statement_nodes(statements, &mut visit);
+    for tail in tails {
+        tail.walk_nodes(&mut visit);
+    }
+    if found {
+        return true;
+    }
+    for call in &calls {
+        let Some((identity, body)) = composed_graph(program, instances, call) else {
+            continue;
+        };
+        if let Some(identity) = identity {
+            if visited.contains(&identity) {
+                continue;
+            }
+            visited.push(identity);
+        }
+        if composes_store_in(
+            program,
+            instances,
+            &body.locals,
+            &body.statements,
+            &[],
+            visited,
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// FN-9, ERR-5: ordinary fallible composition in a graph called at any
+/// depth must happen when the selected child is built. Follow each lowered
+/// specialization once; a node's hook runs later and is not traversed.
+fn computed_in(
+    program: &Program,
+    instances: &Instances,
+    statements: &[Stmt],
+    tails: &[&Expr],
+    composed: &mut Vec<GraphIdentity>,
+) -> Option<Location> {
+    let mut found = None;
+    let mut graphs = Vec::new();
+    let mut visit = |node: Node| {
+        let Node::Expression(value) = node else {
+            return;
+        };
+        if found.is_some() {
+            return;
+        }
+        if default_may_fail(program, value) {
+            found = Some(value.at);
+            return;
+        }
+        if composed_graph(program, instances, value).is_some() {
+            graphs.push(value.clone());
+            return;
+        }
+        if value.is_connection() {
+            return;
+        }
+        let computed = match &value.kind {
+            ExprKind::Call { callee, .. } => {
+                !callee.declaration().is_some_and(|(module, declaration)| {
+                    program.modules[module].declarations[declaration]
+                        .kind
+                        .role()
+                        == Some(hgl_analyser::Role::Temporal)
+                })
+            }
+            ExprKind::Index { .. } | ExprKind::Constant { .. } => true,
+            _ => false,
+        };
+        if computed && may_fail(value) {
+            found = Some(value.at);
+        }
+    };
+    walk_statement_nodes(statements, &mut visit);
+    for tail in tails {
+        tail.walk_nodes(&mut visit);
+    }
+    if found.is_some() {
+        return found;
+    }
+    for call in &graphs {
+        let Some((identity, body)) = composed_graph(program, instances, call) else {
+            continue;
+        };
+        if let Some(identity) = identity {
+            if composed.contains(&identity) {
+                continue;
+            }
+            composed.push(identity);
+        }
+        if computed_in(program, instances, &body.statements, &[], composed).is_some() {
+            return Some(call.at);
+        }
+    }
+    None
+}
+
+/// True where `value` is a call that leaves out a parameter whose
+/// default may fail (`calls::may_fail`): the default is evaluated as the
+/// call is (UNIT-7), and so, in a precompiled child, while the graph around
+/// it is built.
+fn default_may_fail(program: &Program, value: &Expr) -> bool {
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &value.kind
+    else {
+        return false;
+    };
+    let Some((module, declaration)) = callee.declaration() else {
+        return false;
+    };
+    let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
+        return false;
+    };
+    signature
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            !arguments
+                .iter()
+                .any(|argument| argument.parameter == Some(*index))
+        })
+        .any(|(index, parameter)| {
+            matches!(
+                left_out(program, callee, index, parameter),
+                Some(LeftOut::Default(default)) if may_fail(&default)
+            )
+        })
 }
