@@ -125,6 +125,87 @@ export native type Thing {
     );
 }
 
+/// SDOC-9 with LEX-9: an example on a struct field or enum member named by a
+/// reserved word keeps its owner-qualified selector, as an ordinary name does.
+#[test]
+fn reserved_struct_field_and_enum_member_examples_keep_their_selectors() {
+    let root = scratch("documentation-reserved-members");
+    let source = write(
+        &root,
+        "members.hgl",
+        r#"module members
+
+export struct Record {
+    /** A field.
+
+    Examples:
+        ~~~hgl
+        assert true
+        ~~~
+    */
+    if: i64
+    /** An ordinary field.
+
+    Examples:
+        ~~~hgl
+        assert true
+        ~~~
+    */
+    level: i64
+}
+
+export enum Choice {
+    /** A member.
+
+    Examples:
+        ~~~hgl
+        assert true
+        ~~~
+    */
+    if,
+    /** An ordinary member.
+
+    Examples:
+        ~~~hgl
+        assert true
+        ~~~
+    */
+    other,
+}
+"#,
+    );
+    let listed = hgl(&["test", &source]);
+    assert_eq!(listed.status.code(), Some(2), "{}", text(&listed.stderr));
+    let listing = text(&listed.stdout);
+    for selector in [
+        "members::Record.if#example-1",
+        "members::Record.level#example-1",
+        "members::Choice.if#example-1",
+        "members::Choice.other#example-1",
+    ] {
+        assert!(
+            listing.contains(&format!("not run  executable  {selector}\n")),
+            "{listing}"
+        );
+    }
+    assert!(!listing.contains("[declaration]"), "{listing}");
+
+    let selected = hgl(&["test", &source, "--test", "members::Choice.if#example-1"]);
+    assert_eq!(
+        selected.status.code(),
+        Some(2),
+        "{}",
+        text(&selected.stderr)
+    );
+    assert_eq!(
+        text(&selected.stdout)
+            .lines()
+            .filter(|line| line.starts_with("not run"))
+            .collect::<Vec<_>>(),
+        ["not run  executable  members::Choice.if#example-1"]
+    );
+}
+
 /// SDOC-1, SDOC-2, SDOC-3 and SDOC-10. The module, functions, operator, struct,
 /// field, enum, member, native type and named test keep their own comments.
 #[test]
