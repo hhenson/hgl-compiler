@@ -110,6 +110,17 @@ impl Emitter<'_> {
         end: u32,
     ) -> Option<String> {
         let program = self.program;
+        // Expansion makes nested selection calls from a flat source range.
+        const RETURNING_PASSES: usize = 128;
+        let expanded =
+            match hgl_lower::each::expand_returning_loops(program, body, RETURNING_PASSES) {
+                Ok(expanded) => expanded,
+                Err(unwritten) => {
+                    self.unsupported(unwritten.at, unwritten.reason.text);
+                    return None;
+                }
+            };
+        let body = expanded.as_ref();
         let mut context = Context::new(Kind::Graph, body.locals.len());
         for (local, declared) in body.locals.iter().enumerate() {
             let temporal_parameter = signature

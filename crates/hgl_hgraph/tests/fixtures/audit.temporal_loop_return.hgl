@@ -1,0 +1,81 @@
+module audit.temporal_loop_return
+
+# CTRL-5, CTRL-15 (#986): the selected pass returns from the graph.
+fn fixed(open: bool, value: i64, items: list<i64, 2>) -> i64 {
+    for item in items {
+        if open { return value + item }
+    }
+    return value
+}
+
+const FIRST: i64 = 10
+fn ranged(open: bool, value: i64) -> i64 {
+    for item in FIRST..<FIRST + 2 {
+        if open { return value + item }
+    }
+    return value
+}
+
+test first_pass {
+    assert eval fixed([true, false, true], [1, 2, 3], [[10, 20], _, _]) == [11, 2, 13]
+    assert eval ranged([true, false, true], [1, 2, 3]) == [11, 2, 13]
+}
+
+# CTRL-5, CTRL-14: each pass reads the total left by its predecessor.
+# Only the path that exhausts both positions reaches the final addition.
+fn accumulate(match_value: i64, items: list<i64, 2>, initial: i64) -> i64 {
+    var total = initial
+    for item in items {
+        let next = total + item
+        if item == match_value { return next }
+        total = next * 2
+    }
+    return total + 100
+}
+
+test all_three_paths {
+    assert eval accumulate([10, 20, 30], [[10, 20], _, _], [1, 1, 1]) == [11, 42, 184]
+}
+
+# CTRL-5 and FN-9: composition after a pass can fail only when reached.
+const fn nonnegative(n: i64) -> result<i64, error> {
+    if n < 0 { return err(error(message: "past return", code: "convert.invalid")) }
+    return ok(n)
+}
+
+fn through_range(match_value: i64, const available: i64, const tail: i64) -> i64 {
+    for item in 0..<2 {
+        if match_value == item { return match_value + 10 }
+        let checked: i64 = nonnegative(available - item)
+    }
+    let checked_tail: i64 = nonnegative(tail)
+    return match_value + checked_tail
+}
+
+test continuation_lifetime {
+    assert eval through_range([0, 1], 0, -1) == [10, 11]
+    assert raises("convert.invalid") { eval through_range([2], 0, 5) }
+    assert raises("convert.invalid") { eval through_range([2], 1, -1) }
+    assert eval through_range([2], 1, 5) == [7]
+}
+
+# EXPR-16: a descending half-open range visits no passes.
+fn empty(open: bool, value: i64) -> i64 {
+    for item in 3..<2 {
+        if open { return value + item }
+    }
+    return value
+}
+test empty_passes { assert eval empty([true], [7]) == [7] }
+
+# CTRL-5, CTRL-15: a continuing child's ordinary configuration starts its
+# own writable copy of an enclosing variable for the remaining passes.
+fn counted(key: i64, input: i64) -> i64 {
+    var count = 1
+    for i in 0..<2 {
+        if key == i { return input + count }
+        count = count + 1
+    }
+    return input + count
+}
+test ordinary_carry { assert eval counted([0, 1, 2], [10, 10, 10]) == [11, 12, 13] }

@@ -9,6 +9,9 @@ use crate::reasons;
 use crate::selection::{Step, Unwritten};
 use crate::types::fixed_list_size;
 
+mod returns;
+pub use returns::expand_returning_loops;
+
 /// A graph statement loop composed one pass at a time (CTRL-15).
 #[derive(Debug, Clone)]
 pub struct Each {
@@ -50,6 +53,16 @@ pub(crate) fn lower(
     body: &[Stmt],
     at: Location,
 ) -> Result<Option<Each>, Unwritten> {
+    Ok(classify(names, sequence, at)?.map(|over| Each {
+        at,
+        over,
+        names: names.to_vec(),
+        pass: body.iter().cloned().map(Step::Hir).collect(),
+    }))
+}
+
+/// Classify the pass bindings before deciding how to lower the body.
+fn classify(names: &[LocalId], sequence: &Expr, at: Location) -> Result<Option<Over>, Unwritten> {
     let over = if sequence.is_connection() {
         let (Type::List { size, .. }, [_]) = (&sequence.ty, names) else {
             return Ok(None);
@@ -75,10 +88,5 @@ pub(crate) fn lower(
     } else {
         Over::Values(sequence.clone())
     };
-    Ok(Some(Each {
-        at,
-        over,
-        names: names.to_vec(),
-        pass: body.iter().cloned().map(Step::Hir).collect(),
-    }))
+    Ok(Some(over))
 }

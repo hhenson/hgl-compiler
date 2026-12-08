@@ -2318,6 +2318,56 @@ pub(crate) fn walk_statements_mut(statements: &mut [Stmt], visit: &mut dyn FnMut
     });
 }
 
+/// Remap the local references of a body. A nested anonymous target has
+/// its own table, so only its capture list refers to the surrounding body.
+pub fn remap_locals(statements: &mut [Stmt], slots: &[LocalId]) {
+    let change = |local: &mut LocalId| *local = slots[*local];
+    let change_callee = |callee: &mut Callee| {
+        if let Callee::Anonymous(function) = callee {
+            function.captures.iter_mut().for_each(change);
+        }
+    };
+    walk_statement_nodes_mut(statements, &mut |node| match node {
+        NodeMut::Statement(statement) => match statement {
+            Stmt::Declare { local, .. }
+            | Stmt::Assign { local, .. }
+            | Stmt::Inject { local, .. } => change(local),
+            Stmt::For { names, .. } => names.iter_mut().for_each(change),
+            Stmt::Hook {
+                header: Some(header),
+                ..
+            } => {
+                header.subscribed.iter_mut().for_each(change);
+                header.required.iter_mut().for_each(change);
+                header
+                    .subscribed_entries
+                    .iter_mut()
+                    .chain(&mut header.required_entries)
+                    .for_each(|entry| change(&mut entry.pack));
+            }
+            _ => {}
+        },
+        NodeMut::Expression(expression) => match &mut expression.kind {
+            ExprKind::Local(local) | ExprKind::EndpointOf(local) | ExprKind::BoundChild(local) => {
+                change(local)
+            }
+            ExprKind::PackEntry { pack, .. } => change(pack),
+            ExprKind::ListComprehension { binding, .. } => change(binding),
+            ExprKind::Endpoint {
+                inputs: Some(locals),
+                ..
+            } => locals.iter_mut().for_each(change),
+            ExprKind::Eval {
+                inherited: Some(local),
+                ..
+            } => change(local),
+            ExprKind::Call { callee, .. } => change_callee(callee),
+            ExprKind::StaticCallable(callee) => change_callee(callee),
+            _ => {}
+        },
+    });
+}
+
 /// [`walk_statement_nodes`], for a `visit` that may change each statement
 /// and expression. A replacement is walked as what it was replaced with.
 pub fn walk_statement_nodes_mut(statements: &mut [Stmt], visit: &mut dyn FnMut(NodeMut<'_>)) {
