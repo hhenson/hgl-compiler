@@ -90,10 +90,10 @@ fn configuration_declarations_reject_forbidden_modes_and_names() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:2:17 local:function-kind/parameter.configuration FN-18",
-            "m.hgl:2:31 local:function-kind/parameter.configuration FN-18",
-            "m.hgl:2:55 local:function-kind/parameter.configuration FN-18",
-            "m.hgl:2:67 local:function-kind/parameter.configuration FN-18",
+            "m.hgl:2:17 function-kind/parameter.configuration FN-18",
+            "m.hgl:2:31 function-kind/parameter.configuration FN-18",
+            "m.hgl:2:55 function-kind/parameter.configuration FN-18",
+            "m.hgl:2:67 function-kind/parameter.configuration FN-18",
             "m.hgl:3:27 name/name.duplicate UNIT-5",
             "m.hgl:4:35 name/name.duplicate UNIT-5",
             "m.hgl:5:44 type/default.order UNIT-8",

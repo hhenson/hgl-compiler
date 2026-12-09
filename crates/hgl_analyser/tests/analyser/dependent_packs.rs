@@ -19,14 +19,14 @@ fn a_function_type_rejects_a_positional_pack_where_written() {
         assert_eq!(checked.findings.len(), 1, "{}", checked.report);
         let error = &checked.findings[0];
         assert_eq!(error.at, "m.hgl:4:30");
-        assert_eq!(error.code, "local:type/pack.function_type");
+        assert_eq!(error.code, "type/pack.function_type");
         assert_eq!(error.rule, "FN-17");
     }
 
     let checked = module("operator read(f: fn(i64, ...list<str>{1:*}) -> str) -> str");
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert_eq!(checked.findings[0].at, "m.hgl:2:26");
-    assert_eq!(checked.findings[0].code, "local:type/pack.function_type");
+    assert_eq!(checked.findings[0].code, "type/pack.function_type");
 }
 
 #[test]

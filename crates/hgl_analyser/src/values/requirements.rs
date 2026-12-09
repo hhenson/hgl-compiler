@@ -40,7 +40,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
     Type,
 };
-use crate::{codes, error, local_error};
+use crate::{codes, error};
 
 impl<'a> Typer<'a> {
     /// GEN-3: each type written in the declaration being read is held
@@ -2530,9 +2530,9 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
                         SyntaxKind::ConstraintSet => "a set",
                         _ => "a value",
                     };
-                    diagnostics.emit(local_error(
+                    diagnostics.emit(error(
                         Category::Constraint,
-                        codes::local::REQUIREMENT_OPERAND,
+                        codes::REQUIREMENT_OPERAND,
                         Location::new(file, operand.span()),
                         format!("a named operator requirement supplies types, and this is {what}"),
                         "GEN-16",

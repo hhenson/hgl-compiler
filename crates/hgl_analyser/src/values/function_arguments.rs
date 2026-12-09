@@ -31,7 +31,7 @@ use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, Pack, Parameter, Signature, Type,
 };
-use crate::{codes, error, local_error};
+use crate::{codes, error};
 
 impl<'a> Typer<'a> {
     /// Read an argument the callee expects to be a function known at compile time.
@@ -1627,9 +1627,9 @@ impl<'a> Typer<'a> {
         {
             return false;
         }
-        self.results.diagnostics.emit(local_error(
+        self.results.diagnostics.emit(error(
             Category::Type,
-            codes::local::FUNCTION_VALUE,
+            codes::FUNCTION_VALUE,
             at,
             "a function parameter can be invoked or passed to another function parameter"
                 .to_string(),
