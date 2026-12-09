@@ -643,7 +643,7 @@ fn fixed_list_loop_wires_the_producer_once_before_both_positions() {
 
 /// What the control family does not write yet is reported where it is
 /// written: a `return` under a branch selected at runtime in a loop
-/// unrolled while the graph is built (CTRL-5). Multiple assignments in
+/// over an ordinary collection or an unresolved range (CTRL-5). Multiple assignments in
 /// a neighboring function still emit (CTRL-4).
 #[test]
 fn control_flow_not_written_yet_is_reported() {
@@ -653,9 +653,9 @@ fn control_flow_not_written_yet_is_reported() {
             concat!(
                 "module m\n",
                 "\n",
-                "fn first_open(open: bool, value: i64, const passes: list<i64>) -> i64 {\n",
-                "    for pass in passes {\n",
-                "        if open { return value }\n",
+                "fn first_open(open: bool, value: i64, const items: list<i64>) -> i64 {\n",
+                "    for item in items {\n",
+                "        if open { return value + item }\n",
                 "    }\n",
                 "    return value\n",
                 "}\n",
@@ -670,9 +670,14 @@ fn control_flow_not_written_yet_is_reported() {
                 "    return x + y\n",
                 "}\n",
                 "\n",
-                "test a_loop { assert eval first_open(open: [true], value: [1], passes: [1]) == [1] }\n",
+                "test a_loop { assert eval first_open(open: [true, false, true], value: [1, 2, 3], items: [10, 20]) == [11, 2, 13] }\n",
                 "\n",
                 "test two_vars { assert eval both(open: [true], a: [1], b: [2]) == [3] }\n",
+                "fn ranged(open: bool, const limit: i64) -> i64 {\n",
+                "    for i in 0..<limit { if open { return i } }\n",
+                "    return -1\n",
+                "}\n",
+                "test unknown_range { assert eval ranged([true], 2) == [0] }\n",
             ),
         )],
         &hgl_hgraph::runtime::provides,
@@ -680,8 +685,14 @@ fn control_flow_not_written_yet_is_reported() {
     assert_eq!(
         emitted.blocked("a_loop").as_deref(),
         Some(
-            "m.hgl:5:9 the hgraph target does not write a `return` under a branch selected at runtime in a loop unrolled while the graph is built yet"
+            "m.hgl:5:9 the hgraph target does not write a `return` under a branch selected at runtime in a loop over ordinary values or a range with unresolved bounds yet"
         )
+    );
+    assert!(
+        emitted
+            .blocked("unknown_range")
+            .unwrap()
+            .contains(hgl_lower::reasons::UNROLLED_RETURN.text)
     );
     assert_eq!(emitted.blocked("two_vars"), None);
 }

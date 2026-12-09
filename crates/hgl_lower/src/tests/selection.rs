@@ -716,3 +716,89 @@ fn unresolved<const N: i64>(items: list<i64, N>) { for item in items { record(it
     assert!(!ends);
     assert_eq!(refused.reason, &reasons::LOOP_SIZE);
 }
+
+/// CTRL-5, CTRL-14, CTRL-15: a pass-local capture is distinct from the
+/// next pass's declaration. Only the continuing arm gets the remaining
+/// pass, its carried assignment, and the graph tail.
+#[test]
+fn returning_passes_supply_the_selection_continuation() {
+    use crate::each::expand_returning_loops;
+
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const START: i64 = -1
+fn ranged(key: i64, initial: i64) -> i64 {
+    var total = initial
+    for item in START..<START + 2 {
+        let next = total + item
+        switch key {
+            case 0: return next
+            default: total = next
+        }
+    }
+    return total
+}
+fn huge(key: bool) -> i64 {
+    for item in 0..<9223372036854775807 { if key { return item } }
+    return 0
+}
+"#,
+    )]);
+    let mut at = At::new(&program, "ranged", 1);
+    let expanded = expand_returning_loops(&program, at.body, 2).unwrap();
+    let [
+        _,
+        Stmt::Declare {
+            local: first,
+            value: Some(lo),
+        },
+        Stmt::Declare { local: next, .. },
+        first_switch,
+        Stmt::Declare {
+            local: second,
+            value: Some(hi),
+        },
+        Stmt::Declare { local: next2, .. },
+        Stmt::Switch { .. },
+        Stmt::Return { .. },
+    ] = expanded.statements.as_slice()
+    else {
+        panic!("expected two adjacent passes and the tail")
+    };
+    assert!(matches!(
+        lo.kind,
+        ExprKind::Literal(hgl_analyser::hir::Value::Int(-1))
+    ));
+    assert!(matches!(
+        hi.kind,
+        ExprKind::Literal(hgl_analyser::hir::Value::Int(0))
+    ));
+    assert_ne!(first, second);
+    assert_ne!(next, next2);
+    let total = at.local("total");
+    at.bound.extend([first, next]);
+    let site = Site {
+        locals: &expanded.locals,
+        is_connection: &|id| expanded.locals[id].category == ValueCategory::Connection,
+        ..at.site(false, true)
+    };
+    let (selection, ends) = selection(statement(&site, first_switch, &expanded.statements[4..]));
+    assert!(ends);
+    assert!(selection.captures.inputs.contains(next));
+    assert!(matches!(
+        selection.branches[0].body.steps.as_slice(),
+        [Step::Hir(Stmt::Return { .. })]
+    ));
+    assert!(matches!(selection.branches[1].body.steps.as_slice(), [
+        Step::Hir(Stmt::Assign { local, .. }),
+        Step::Hir(Stmt::Declare { .. }), Step::Hir(Stmt::Declare { .. }),
+        Step::Hir(Stmt::Switch { .. }), Step::Hir(Stmt::Return { .. })
+    ] if *local == total));
+    assert_eq!(
+        expand_returning_loops(&program, body(&program, "m", "huge"), 128)
+            .unwrap_err()
+            .reason,
+        &reasons::PASS_EXPANSION_LIMIT
+    );
+}

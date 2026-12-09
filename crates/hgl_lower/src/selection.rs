@@ -47,7 +47,7 @@ pub struct Site<'a> {
     /// For each local, whether it holds a connection there (CTRL-14: "A
     /// `var` keeps the category of its first value").
     pub is_connection: &'a dyn Fn(usize) -> bool,
-    /// Whether a loop unrolled while the graph is built encloses it.
+    /// Whether a composition loop still encloses this selection after pass expansion.
     pub unrolled: bool,
     /// The result of the graph, which a `return` gives.
     pub result: Option<&'a Type>,
@@ -190,7 +190,8 @@ pub struct Branch {
     pub key: Key,
     /// The complete child graph.
     pub body: Graph,
-    /// Outer variables first bound inside the child (CTRL-14).
+    /// Outer variables needing storage inside the child: first bindings, and
+    /// ordinary variables carried by value into a returning continuation (CTRL-5).
     pub declares: Vec<usize>,
     /// Sources for the ordered outputs after the steps. A missing expression
     /// supplies a silent connection (CTRL-3). Returning and unmatched arms
@@ -550,11 +551,8 @@ fn returned(
     rest: &[Stmt],
     at: Location,
 ) -> Result<Selection, Unwritten> {
-    // CTRL-14 has such a `return` make "the graph's result that value
-    // while the branch is selected and the continuation's otherwise", and
-    // the continuation of a pass of a loop unrolled while the graph is
-    // built is the passes after it and what follows the loop, which is
-    // not a branch.
+    // CTRL-5: fixed positions and resolved ranges have already exposed their
+    // later passes and graph tail in `rest`. A remaining loop has no such tail.
     if site.unrolled {
         return Err(Unwritten {
             at,
@@ -818,10 +816,21 @@ fn selection(
                 });
             }
             // Even a first binding confined to this arm needs local storage.
-            let declares = writes
+            let mut declares: Vec<_> = writes
                 .into_iter()
-                .filter(|var| (site.is_connection)(*var) && !bound.contains(var))
+                .filter(|var| !bound.contains(var))
                 .collect();
+            // The continuation owns its ordinary variables and can rebind
+            // them between passes, including through a var parameter.
+            if returns {
+                declares.extend(
+                    captures
+                        .configured
+                        .iter()
+                        .copied()
+                        .filter(|&var| locals[var].kind == hgl_analyser::LocalKind::Var),
+                );
+            }
             let mut sources = Vec::new();
             if !matches!(branch.key, Key::Unmatched) {
                 for output in &gives {

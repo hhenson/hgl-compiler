@@ -65,6 +65,14 @@ analyser: done
   a runtime-branch return and its outstanding tail checks cannot leak into the
   reading that stands (CTRL-14).
 
+lowering and transpiler: partial
+
+- A temporal return in a fixed-position or resolved constant-range loop selects the
+  enclosing graph result. Only its continuing arm runs the rest of that pass,
+  later passes and the graph tail. Ordinary collections and unresolved ranges
+  retain the lowering refusal. The hgraph writer budgets 128 expanded passes per
+  graph for the nested selections. Outputless graphs remain under #1042.
+
 ## CTRL-6
 
 analyser: partial
@@ -208,8 +216,8 @@ transpiler: partial
   assigned connection or the result of its return and continuation. A return from a wiring-time
   loop can skip its remaining passes. Ordinary `var` assignments under a temporal
   selector and a bare return in a graph with a result reject in the analyser.
-- Left: Returns from a temporal branch inside an unrolled loop or inside an
-  outputless graph are reported (#1042, incorporating #986).
+- Left: Returns from a temporal branch in a loop over ordinary values or an unresolved
+  range, or inside an outputless graph, are reported (#1042, incorporating #986).
 
 ## CTRL-15
 
@@ -228,8 +236,9 @@ transpiler: partial
 - An unrolled loop's pass shares the graph's locals, including outer bindings
   carried across passes. The target wires a fixed-list source once, including a
   call result, and visits its child ports in position order. A fitted pack
-  supplies the ports in argument order. Temporal branch returns in a pass
-  remain unsupported (#1406).
+  supplies the ports in argument order. Lowering expands fixed positions and
+  constant ranges for a temporal return, preserving outer bindings and giving
+  each pass fresh local bindings (CTRL-5).
 - Emits wiring-time and temporal switches, unrolls range and fixed-list connection loops, and
   emits the existing dynamic list and dictionary forms.
 - Left: Field traversal and the changing-membership rejection await #373, with dynamic

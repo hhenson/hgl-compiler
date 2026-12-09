@@ -179,7 +179,13 @@ mod tests {
             [include_str!("../../../hgl_lower/src/selection.rs")],
         );
 
-        check_sites(EACH, [include_str!("../../../hgl_lower/src/each.rs")]);
+        check_sites(
+            EACH,
+            [
+                include_str!("../../../hgl_lower/src/each.rs"),
+                include_str!("../../../hgl_lower/src/each/returns.rs"),
+            ],
+        );
 
         // These shared files still have a graph wiring fallback. List
         // comprehensions also have a separate graph writer below the

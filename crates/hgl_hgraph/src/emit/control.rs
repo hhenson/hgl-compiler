@@ -50,8 +50,8 @@
 //! called there at any depth, or as the default of a parameter a call there
 //! leaves out (hgraph compiles every mapping child as the graph around it is
 //! built, where FN-9 has its calls evaluated as the child is built), a
-//! `return` under a branch selected at runtime in a loop unrolled while
-//! the graph is built, and a return inside a consumed `if` expression.
+//! `return` under a branch selected at runtime in an ordinary collection loop or
+//! a range with unresolved bounds, and a return inside a consumed `if` expression.
 
 use hgl_analyser::hir::{Expr, ExprKind, Stmt, ValueCategory, walk_statement_nodes};
 use hgl_analyser::{LocalKind, Type};
@@ -896,8 +896,13 @@ impl Emitter<'_> {
             for (local, scalar, written) in &scalars {
                 // FN-1: as hgraph holds a configuration (`configuration`).
                 let held = super::configuration::held(program, &locals[*local].ty, written);
+                let parameter = if branch.declares.contains(local) {
+                    names::temporary("configuration", *local)
+                } else {
+                    scalar.clone()
+                };
                 parameters.push(format!(
-                    "[[maybe_unused]] ::hgraph::Scalar<{}, {held}> {scalar}",
+                    "[[maybe_unused]] ::hgraph::Scalar<{}, {held}> {parameter}",
                     names::string(&locals[*local].name)
                 ));
             }
@@ -1138,11 +1143,20 @@ impl Emitter<'_> {
             }
         }
         for &var in &branch.declares {
-            let schema = self.temporal_schema(&locals[var].ty, locals[var].at)?;
-            text.push_str(&format!(
-                "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {}{{}};\n",
-                identifier(&locals[var].name)
-            ));
+            let local = &locals[var];
+            let name = identifier(&local.name);
+            let declaration = if self.role(var) == Role::Connection {
+                let schema = self.temporal_schema(&local.ty, local.at)?;
+                format!("::hgraph::Port<{schema}> {name}{{}}")
+            } else if branch.body.captures.configured.contains(&var) {
+                let parameter = names::temporary("configuration", var);
+                let initial = super::configuration::read(self.program, &local.ty, &parameter);
+                format!("auto {name} = {initial}")
+            } else {
+                let ty = self.written_type(&local.ty, local.at)?;
+                format!("{ty} {name}{{}}")
+            };
+            text.push_str(&format!("{indent}[[maybe_unused]] {declaration};\n"));
         }
         // The branch's own context: its connections are those of the
         // graph it is written in, and each value it is configured with is
@@ -1151,7 +1165,11 @@ impl Emitter<'_> {
         let mut context = Context::new(Kind::Graph, locals.len());
         context.roles = outer.roles.clone();
         for &local in &branch.body.captures.configured {
-            context.roles[local] = Role::Config;
+            context.roles[local] = if branch.declares.contains(&local) {
+                Role::Plain
+            } else {
+                Role::Config
+            };
         }
         if let [output] = branch.body.gives.as_slice() {
             context.result = Some(output.ty(locals).clone());

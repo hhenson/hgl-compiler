@@ -30,10 +30,10 @@ pub const VALUE_RETURN: Reason = Reason {
     issue: Some(1042),
 };
 
-/// CTRL-14: A `return` under a branch selected at runtime in a loop unrolled while the graph is built.
+/// CTRL-5, CTRL-15: a temporal return in a loop with no enumerable continuation.
 pub const UNROLLED_RETURN: Reason = Reason {
     name: "UNROLLED_RETURN",
-    text: "a `return` under a branch selected at runtime in a loop unrolled while the graph is built",
+    text: "a `return` under a branch selected at runtime in a loop over ordinary values or a range with unresolved bounds",
     rule: Some("CTRL-14"),
     issue: Some(1042),
 };
@@ -78,8 +78,16 @@ pub const LOOP_SIZE: Reason = Reason {
     issue: Some(1041),
 };
 
+/// CTRL-5: expanding the remaining passes would exceed the target's budget.
+pub const PASS_EXPANSION_LIMIT: Reason = Reason {
+    name: "PASS_EXPANSION_LIMIT",
+    text: "a graph exceeding the pass expansion limit for temporal loop returns",
+    rule: Some("CTRL-5"),
+    issue: Some(1042),
+};
+
 /// Refusals for graph composition loops in lowering.
-pub const EACH: &[&Reason] = &[&LOOP_SIZE];
+pub const EACH: &[&Reason] = &[&LOOP_SIZE, &PASS_EXPANSION_LIMIT];
 
 /// Refusals for selection in lowering.
 pub const SELECTION: &[&Reason] = &[
