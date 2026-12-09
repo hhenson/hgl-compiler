@@ -55,7 +55,7 @@ impl<'p> At<'p> {
             .collect();
         Self {
             program,
-            instances: Instances::typed(
+            instances: crate::tests::typed(
                 program,
                 CallableLimits {
                     size: 128,

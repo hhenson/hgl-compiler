@@ -14,6 +14,7 @@ It is built in passes:
 | Modules | Files grouped into modules and parts by their `module` lines, and an application's file, headed `application name`, into a unit of its own | UNIT-1, UNIT-14 | done |
 | Declarations | Module declarations, shared test contexts and named tests; private declarations and candidates within each named test; duplicate bindings | UNIT-5, UNIT-12, FN-4, TST-1, TST-2, NATIVE-2 | done |
 | Imports | The module and the declarations each `use` names; cycles; the operator of each candidate, `impl fn` or `impl const fn`, native or not | UNIT-2, UNIT-3, GEN-4 | done |
+| Error codes | Each module's `errors` block: its registry, the codes it accepts (its own, the catalogue's execution codes and those of the modules it imports), and what the block may not hold | ERR-16 | in part: an `expect` line's codes wait for FN-20 |
 | Resolution | Every name in a signature, body, type and constraint, to the one binding in scope; a binding that takes a name already there; undecided generic applications | UNIT-5, UNIT-6, UNIT-7, UNIT-10, UNIT-12, FN-14, GEN-1, GEN-14, TST-2 | done |
 | Forms | What the grammar admits of a declaration and a rule does not: a pack with a default, const, or before a fixed parameter; a named pack of no type pack; the hooks of a native implementation | FN-8, NATIVE-3 | done |
 | Written types | What each written type means; each declaration's signature or fields; what a type may be made of | UNIT-4, UNIT-8, TYPE-10, TYPE-11, TYPE-12, TYPE-14, GEN-2, GEN-13 | done |
@@ -300,8 +301,8 @@ A named test is a composition block with assertions (TST-3), and the
 same pass holds it to that: a `state`, a `cache`, an `inject`, a hook, a
 `yield` or a `return` in it, at any depth but inside an anonymous
 function, is `test.statement_phase`. `assert raises("code")` names one
-execution code of the catalogue, as a string literal written out
-(TST-10, `catalogue::EXECUTION_CODES`); anything else is
+accepted code of the test's module, as a string literal written out
+(TST-10, ERR-16, `Module::accepts_code`); anything else is
 `test.raises_code`.
 
 The declarations before a named test's statements are checked with the
@@ -772,7 +773,7 @@ The pass is built form by form. So far it reads:
 | `ok(value)`, `err(value)` | ERR-2, ERR-13 | A result of the complete `result<T, E>` the place expects, with the value read as its side's type. With no such place it is `result.context_type` |
 | `is_ok(value)`, `is_err(value)` | ERR-3 | A `bool`, of one result. A direct guard on an immutable result binding proves its tag as a test against null proves presence, over the same paths |
 | `binding.value`, `binding.error` | ERR-3 | The T, or the E, of a binding proved a success, or a failure. With no such proof, or on what is no binding, it is `result.required_variant` |
-| `error(message: text, code: optional_code)`, `.message`, `.code`, `.context` | ERR-4 | An `error`, each part given by its name; the message a `str` and the code a `str?`. The context is an `error context?`, a type of this compiler's that source writes no name for: proved present by a null test on its binding, its `.node` and `.phase` are a `str` and its `.evaluation_time` a `datetime`. It and its parts take no assignment |
+| `error(message: text, code: optional_code)`, `.message`, `.code`, `.context` | ERR-4, ERR-16 | An `error`, each part given by its name; the message a `str` and the code a `str?`. The context is an `error context?`, a type of this compiler's that source writes no name for: proved present by a null test on its binding, its `.node` and `.phase` are a `str` and its `.evaluation_time` a `datetime`. It and its parts take no assignment. A `code` written as a string literal is an accepted code of the module, or `error_code.unknown` (ERR-16); a code given any other way is not checked |
 | A result given to a typed place | ERR-5, ERR-15 | A result place takes the whole result. A place for its success type takes the value or raises the failure. A nullable place for a non-nullable success of `result<T, error>` takes the value or null. A raise of a mismatched error type is `result.propagation_type`. |
 | `capture(callable, args...)`, `seen.value`, `seen.error` | ERR-7 | In a graph, the call the first argument names, read from the same list less that name as the call itself is. It is bound with `let`, and read through `.value`, the call's output, and `.error`, an `error`, each a connection. Outside a graph, of no callable, or of a call that composes nothing it is `capture.phase`; `.value` of an outputless call is `capture.output_field` |
 
@@ -1139,8 +1140,16 @@ what reading its body reported (`Faults`), so the instance walk
 forwarded-pack walks and lowering read one reading of each instance
 and its reports; none reads an instance's body a second time. Entries
 are kept in the order first asked for. Analysis marks the table's end
-(`InstanceSet::analysed`); a target's function specialisations made
-after it are entries too (`hgl_lower::instances::Instances::unchecked`).
+(`InstanceSet::analysed`). The monomorphisation pass (`monomorphise`)
+then makes, under the target's size, depth and growth limits, every
+instance the program asks for, its function specialisations (FN-17)
+among them, before lowering starts. It reads an instance the checks
+made and makes the others, and reports an error reading one of those
+found once at each call outside every instance that makes it (GEN-7).
+Whether the program checks does not depend on the target's limits;
+a request past them is declined with its reason
+(`Monomorphised::callable_limit`). No stage after it makes an
+instance.
 
 A call that writes the operator's generic arguments, `make<T>()`, is
 the requirement those agree with (GEN-8): what the operator's signature

@@ -20,6 +20,8 @@ enum Item {
     NativeType,
     NativeFunction,
     Constant,
+    /// `errors { ... }`, a module's declared error codes (ERR-16).
+    ErrorCodes,
     Test,
     TestContext,
     /// An application's run statement: `run call` or `eval call`.
@@ -175,6 +177,11 @@ impl Parser<'_> {
             // with. No declaration begins with either.
             KwInject => return Some(Item::Store),
             Ident if self.nth(1) == LParen => return Some(Item::Store),
+            // LEX-10, ERR-16: `errors` begins a block where it begins a
+            // top-level item and `{` follows; it is a name elsewhere.
+            Ident if self.nth_word(0, "errors") && self.nth(1) == LBrace => {
+                return Some(Item::ErrorCodes);
+            }
             _ => {}
         }
         // `export` may come first; the declaration is named by what
@@ -229,6 +236,7 @@ impl Parser<'_> {
             Item::NativeType => self.native_type_decl(),
             Item::NativeFunction => self.native_function_decl(),
             Item::Constant => self.constant_decl(),
+            Item::ErrorCodes => self.error_codes_decl(),
             Item::Test => self.test_decl(),
             Item::TestContext => self.test_context(),
             Item::Run => self.run_statement(),
@@ -853,6 +861,35 @@ impl Parser<'_> {
         } else {
             self.expected("`{`");
         }
+        self.finish();
+    }
+
+    // ---- Error codes ----
+
+    /// ```text
+    /// error_codes_decl = "errors", "{", [ NL ], STRING_LITERAL,
+    ///     { ",", [ NL ], STRING_LITERAL }, [ "," ], [ NL ], "}" ;
+    /// ```
+    ///
+    /// ERR-16: "one or more string literals, each a code". Whether the
+    /// module has one block, and what each code is, are the analyser's.
+    fn error_codes_decl(&mut self) {
+        self.start(ErrorCodesDecl);
+        // `item_kind` has seen the name and the brace.
+        self.bump();
+        self.check_body_brace();
+        self.bump();
+        self.nested(Context::BLOCK, |parser| {
+            if parser.at(RBrace) {
+                // `list` accepts no entries; a block holds a code.
+                parser.expected_rule("an error code", "ERR-16");
+            }
+            parser.list(RBrace, "an error code", true, |parser| {
+                if parser.at(Str) {
+                    parser.leaf(ErrorCode);
+                }
+            });
+        });
         self.finish();
     }
 

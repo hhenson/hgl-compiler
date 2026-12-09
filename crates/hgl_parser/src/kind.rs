@@ -180,6 +180,10 @@ define_syntax_kinds! {
 
         /// `export const scale: i64 = 2`
         ConstantDecl,
+        /// `errors { "order.lot", "order.price" }` (ERR-16)
+        ErrorCodesDecl,
+        /// `"order.lot"` in an `errors` block: one declared code
+        ErrorCode,
 
         // ---- Structures and enumerations (types-and-values.md) ----
         /// `export abstract struct Quote<T> : Base { bid: T }`

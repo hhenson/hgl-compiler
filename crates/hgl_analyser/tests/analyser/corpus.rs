@@ -140,6 +140,21 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[(
     &[(8, "function-kind/call.role")],
 )];
 
+/// Examples that import another example of their own document: the
+/// document, the importing module and the module it imports.
+const IMPORTS_BESIDE: &[(&str, &str, &str)] = &[
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.rooms",
+        "examples.shapes",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.desk",
+        "examples.orders",
+    ),
+];
+
 /// Named specification examples that still need pending syntax or analysis.
 const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
@@ -156,21 +171,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_core/spec/testing-and-eval.md",
         "examples.eval_signal",
         "CEVAL-2, TST-5: a `signal` input's `bool` replay in an eval (#1286)",
-    ),
-    (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.results",
-        "ERR-16: an `errors` declaration and the codes it declares (#1453)",
-    ),
-    (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.orders",
-        "ERR-16: an `errors` declaration and the codes it declares (#1453)",
-    ),
-    (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.desk",
-        "ERR-16: an `errors` declaration and the codes it declares (#1453)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
@@ -288,11 +288,14 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
         let (first_file, first_text) = files[0];
         let path = first_file.rsplit_once(':').expect("example origin").0;
         let (module, _) = header(first_text);
-        // The UNIT-3 example adds a candidate to an imported operator.
-        // Analyse its defining module beside it.
-        let with_import = path == "hgl_spec/spec/language/generics-and-operators.md"
-            && module == "examples.rooms";
-        if with_import {
+        // An example that imports another of its document's examples is
+        // analysed beside it (UNIT-3, ERR-16).
+        let imports: Vec<&str> = IMPORTS_BESIDE
+            .iter()
+            .filter(|(file, name, _)| *file == path && *name == module)
+            .map(|(_, _, imported)| *imported)
+            .collect();
+        for name in &imports {
             let imported = samples
                 .iter()
                 .find(|sample| {
@@ -300,9 +303,9 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                         .origin
                         .rsplit_once(':')
                         .is_some_and(|(file, _)| file == path)
-                        && header(&sample.text).0 == "examples.shapes"
+                        && header(&sample.text).0 == *name
                 })
-                .expect("the rooms example imports the shapes example");
+                .unwrap_or_else(|| panic!("{module} imports the example {name}"));
             files.push((&imported.origin, &imported.text));
         }
         let checked = check_broken(&files);
@@ -353,12 +356,7 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                 files[0].0, checked.report
             ));
         }
-        assert_eq!(
-            checked.modules().len(),
-            1 + usize::from(with_import),
-            "{}",
-            files[0].0
-        );
+        assert_eq!(checked.modules().len(), 1 + imports.len(), "{}", files[0].0);
         assembled += usize::from(program.len() > 1);
     }
     assert!(

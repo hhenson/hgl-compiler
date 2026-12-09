@@ -346,6 +346,58 @@ fn one_instance_made_through_two_paths_reports_once() {
     );
 }
 
+/// CTRL-6, GEN-7: the check reports an instance's repeated labels once,
+/// and the monomorphisation pass that makes the program's instances for a
+/// target reads that instance from the table and reports nothing again
+/// (hgl-compiler#1040: no diagnostic repeated between check and emit).
+#[test]
+fn an_instance_fault_is_not_reported_again_for_a_target() {
+    let checked = module(concat!(
+        "const fn pick<const Key: i64>(choice: i64) -> i64 {
+",
+        "    switch choice {
+",
+        "        case Key: return 10
+",
+        "        case 1: return 20
+",
+        "        default: return 30
+",
+        "    }
+",
+        "}
+",
+        "test made { assert pick<1>(1) == 10 }
+",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
+    );
+    let limits = hgl_analyser::CallableLimits {
+        size: 200_000,
+        depth: 512,
+        growth: 64,
+    };
+    let mut emitted = hgl_diagnostics::Diagnostics::new();
+    let made = hgl_analyser::monomorphise(&checked.program, limits, &mut emitted);
+    assert!(emitted.is_empty(), "{emitted:?}");
+    let instance = made
+        .instances()
+        .iter()
+        .find(|made| {
+            checked.program.modules[made.key.declaration.0].declarations[made.key.declaration.1]
+                .name
+                == "pick"
+        })
+        .expect("the test makes pick<1>");
+    assert!(checked.program.instances().analysed(instance.id));
+    assert_eq!(
+        checked.program.instance(instance.id).state(),
+        hgl_analyser::InstanceState::Rejected
+    );
+}
+
 /// CTRL-6, GEN-8, GEN-13 and UNIT-13: a label that combines a module
 /// constant with a generic value parameter is judged by the value the
 /// instance gives the parameter, and a value that keeps it distinct

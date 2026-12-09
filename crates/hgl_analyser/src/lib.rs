@@ -79,6 +79,7 @@
 
 mod assemble;
 mod body;
+pub mod call_inputs;
 pub mod canonical;
 mod const_inputs;
 mod constant;
@@ -86,6 +87,7 @@ mod cycles;
 mod declare;
 mod declared;
 pub mod documentation;
+mod error_codes;
 pub mod formatting;
 mod forms;
 pub mod hir;
@@ -96,7 +98,10 @@ mod key_types;
 pub use const_inputs::{ConstInput, ConstInputFault};
 pub use instance::InstanceInputs;
 pub use instance_set::{Instance, InstanceId, InstanceKey, InstanceSet, InstanceState};
+pub use monomorphise::{CallableLimit, CallableLimits, Monomorphised, monomorphise};
 mod laws;
+pub mod monomorphise;
+pub mod pack_slots;
 mod phases;
 mod program;
 mod read;
@@ -315,6 +320,13 @@ pub mod codes {
     /// `assert raises(...)` given what is no literal catalogued
     /// execution code (TST-10).
     pub const TEST_RAISES_CODE: &str = "test.raises_code";
+    /// A second `errors` block, a code written twice in one, a code of the
+    /// catalogue's execution codes, or a code a module it imports
+    /// declares (ERR-16).
+    pub const ERROR_CODE_DUPLICATE: &str = "error_code.duplicate";
+    /// A string-literal `code` of `error(...)` that is no accepted code of
+    /// its module (ERR-4, ERR-16).
+    pub const ERROR_CODE_UNKNOWN: &str = "error_code.unknown";
     /// Eval's call is of no function of a module (TST-5).
     pub const EVAL_TARGET: &str = "eval.target";
     /// The value of an eval of an outputless target is bound or
@@ -777,6 +789,8 @@ fn analyse_with_test_candidates(
         declare::declare(module, files, diagnostics);
     }
     imports::resolve(&mut program, diagnostics);
+    // ERR-16: each module's registry, once the modules it imports are known.
+    error_codes::check(&mut program, diagnostics);
     let before_bodies = diagnostics.len();
     resolve::resolve(&mut program, diagnostics);
     forms::check(&program, diagnostics);
@@ -797,8 +811,8 @@ fn analyse_with_test_candidates(
     // TIME-8: "a use of another type in one program rejects", asked of
     // every typed body of the program at once.
     store_keys::key_types(&program, store_key_uses, diagnostics);
-    // GEN-2: the instances analysis made; a target makes only its own
-    // function specialisations after this (FN-17).
+    // GEN-2: the instances analysis made; the monomorphisation pass
+    // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();
     diagnostics.publish_warnings();
     // Both representations stay live to here, as they will while readers

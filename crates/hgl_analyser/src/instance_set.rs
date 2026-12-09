@@ -1,7 +1,8 @@
 //! The instances of generic declarations, in one table. Part of the
 //! analyser's output: the instance walk that checks a program's
-//! `requires` (GEN-3, GEN-7) and lowering, which writes each instance
-//! for a target (GEN-2), read the same entries.
+//! `requires` (GEN-3, GEN-7) and the monomorphisation pass, which makes
+//! each instance a target writes (GEN-2, [`crate::monomorphise`]), read
+//! the same entries.
 //!
 //! An instance is what one call makes of a declaration (GEN-2, GEN-13):
 //! the declaration, what each generic parameter stands for, the function
@@ -547,6 +548,7 @@ fn generic_args(
 
 /// What a request says each of an instance's parts is, before it is
 /// keyed.
+#[derive(Clone, Copy)]
 pub(crate) struct Request<'a> {
     pub(crate) declaration: (usize, usize),
     pub(crate) generics: &'a [Argument],
@@ -765,8 +767,8 @@ pub struct InstanceSet {
     by_key: HashMap<InstanceKey, Option<InstanceId>>,
     /// The instances of each declaration, in the order first asked for.
     by_declaration: BTreeMap<(usize, usize), Vec<InstanceId>>,
-    /// How many instances analysis made. Those after were made for a
-    /// target after analysis ended (FN-17).
+    /// How many instances analysis made. Those after were made by the
+    /// monomorphisation pass for a target.
     analysed: Option<usize>,
 }
 
@@ -793,8 +795,8 @@ impl InstanceSet {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Whether analysis made `id`. One made later was made for a
-    /// target's function specialisation after analysis ended (FN-17).
+    /// Whether analysis made `id`. One made later was made by the
+    /// monomorphisation pass for a target ([`crate::monomorphise`]).
     pub fn analysed(&self, id: InstanceId) -> bool {
         self.analysed.is_none_or(|count| id.0 < count)
     }
@@ -823,14 +825,15 @@ impl Program {
     /// The instance a request makes, made once for its key: the
     /// declaration's signature and body as the request takes them
     /// ([`Instance`]). `None` for a declaration that is no function, or
-    /// has no body.
+    /// has no body. Only the analyser's checks and its monomorphisation
+    /// pass make instances; every later stage reads them by ID.
     ///
     /// `generics` is what each generic parameter stands for, in the
     /// order declared, and `requirements` what answers each requirement
     /// the declaration states: both as a call records them
     /// ([`Callee::Function`], [`Callee::Candidate`]). `inputs` gives the
     /// functions, packs, const inputs and test scope the call supplies.
-    pub fn make_instance(
+    pub(crate) fn make_instance(
         &self,
         declaration: (usize, usize),
         generics: &[Argument],

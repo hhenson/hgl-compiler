@@ -29,6 +29,7 @@ pub(crate) fn declare(module: &mut Module, inputs: &[&ParsedFile], diagnostics: 
         test_declarations: Vec::new(),
         tests: Vec::new(),
         instantiations: Vec::new(),
+        error_blocks: Vec::new(),
         application: module.application,
         runs: Vec::new(),
         stores: Vec::new(),
@@ -114,6 +115,7 @@ pub(crate) fn declare(module: &mut Module, inputs: &[&ParsedFile], diagnostics: 
     module.declarations.extend(walk.test_declarations);
     module.tests = walk.tests;
     module.instantiations = walk.instantiations;
+    module.error_blocks = walk.error_blocks;
     check_reserved_names(module, diagnostics);
     bind_declarations(module, diagnostics);
     bind_native_implementations(module, diagnostics);
@@ -307,6 +309,8 @@ struct Walk<'a> {
     test_declarations: Vec<Declaration>,
     tests: Vec<Test>,
     instantiations: Vec<(usize, SyntaxNode)>,
+    /// Each `errors` block, with the position of its file (ERR-16).
+    error_blocks: Vec<(usize, hgl_parser::ast::ErrorCodesDecl)>,
     /// True when the unit walked is an application (UNIT-14).
     application: bool,
     /// Each run statement, in file order and then source order.
@@ -470,6 +474,14 @@ impl Walk<'_> {
             Item::Instantiate(_) => {
                 if !in_test {
                     self.instantiations.push((index, syntax));
+                }
+                return;
+            }
+            // ERR-16: a block declares codes, which are no names. One in
+            // a test context has been rejected by the parser (TST-1).
+            Item::ErrorCodes(block) => {
+                if !in_test {
+                    self.error_blocks.push((index, block));
                 }
                 return;
             }

@@ -246,10 +246,13 @@ transpiler: done
 
 ## ERR-16
 
-parser: unscheduled
+parser: done
 
-- The `errors { ... }` declaration is not parsed. The pinned corpus samples are pending in the parser corpus test.
+- `errors { ... }` is a declaration of a file, at any place among its declarations: one or more string literals, a comma after the last allowed. `errors` begins it only where an item begins and `{` follows; an empty block is `syntax.expected_token`. A documentation comment documents the code it precedes (SDOC-1). A test context holds none (TST-1).
 
-analyser: unscheduled
+analyser: partial
 
-- A module's declared error codes and the `error_code.unknown` and `error_code.duplicate` rejections. The pinned examples are pending in the analyser corpus test.
+- A module's first block is its registry; its accepted codes are the catalogue's execution codes, its registry and the registries of the modules it imports, directly or through their imports.
+- `error_code.duplicate`: a second block (the later one, whose codes the module does not take), a code written twice, an execution code of the catalogue, and a code a module it imports declares.
+- `error_code.unknown`: a `code` of `error(...)` written as a string literal that the module does not accept; one given any other way is not checked. `assert raises` takes an accepted code (TST-10).
+- Left: the code an `expect` line lists (FN-20), with `expect` itself (#1331).
