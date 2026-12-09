@@ -78,6 +78,7 @@
 //! and the rest is analysed.
 
 mod assemble;
+pub mod call_inputs;
 pub mod canonical;
 mod const_inputs;
 mod constant;
@@ -96,7 +97,10 @@ mod key_types;
 pub use const_inputs::{ConstInput, ConstInputFault};
 pub use instance::InstanceInputs;
 pub use instance_set::{Instance, InstanceId, InstanceKey, InstanceSet, InstanceState};
+pub use monomorphise::{CallableLimit, CallableLimits, Monomorphised, monomorphise};
 mod laws;
+pub mod monomorphise;
+pub mod pack_slots;
 mod phases;
 mod program;
 mod read;
@@ -784,8 +788,8 @@ fn analyse_with_test_candidates(
     // TIME-8: "a use of another type in one program rejects", asked of
     // every typed body of the program at once.
     store_keys::key_types(&program, store_key_uses, diagnostics);
-    // GEN-2: the instances analysis made; a target makes only its own
-    // function specialisations after this (FN-17).
+    // GEN-2: the instances analysis made; the monomorphisation pass
+    // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();
     diagnostics.publish_warnings();
     program

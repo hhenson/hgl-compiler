@@ -234,9 +234,21 @@ pub fn module(text: &str) -> Checked {
 }
 
 /// The typed body of the function `name` of module `m`.
+/// Makes the instances `program` asks for (GEN-2, FN-17), under the
+/// hgraph target's limits.
+pub fn monomorphise(program: &Program) {
+    let limits = hgl_analyser::CallableLimits {
+        size: 200_000,
+        depth: 512,
+        growth: 64,
+    };
+    hgl_analyser::monomorphise(program, limits, &mut Diagnostics::new());
+}
+
 /// The signature and body of the instance of `declaration` a call
-/// makes, read from the program's one instance table (GEN-2): `None`
-/// for a declaration with no body.
+/// makes, read from the program's one instance table (GEN-2) once the
+/// monomorphisation pass has made the program's instances: `None` where
+/// neither the checks nor the pass made it.
 pub fn instance(
     program: &Program,
     declaration: (usize, usize),
@@ -244,8 +256,9 @@ pub fn instance(
     requirements: &[hgl_analyser::hir::Answer],
     inputs: hgl_analyser::InstanceInputs<'_>,
 ) -> Option<(hgl_analyser::Signature, Body)> {
-    let id = program.make_instance(declaration, generics, requirements, inputs)?;
-    let made = program.instance(id);
+    monomorphise(program);
+    let key = program.instance_key(declaration, generics, requirements, inputs);
+    let made = program.instance(program.instances().find(&key)?);
     Some((made.signature().clone(), made.body().clone()))
 }
 
