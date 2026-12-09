@@ -3,10 +3,12 @@
 //! body may call because its requirements name them (GEN-3, GEN-7,
 //! GEN-15, GEN-16). Part of the typing pass ([`super`]).
 
+mod categories;
 mod fields;
 mod finite;
 mod solving;
 
+pub(crate) use categories::Categories;
 pub(super) use fields::{field_types, field_view, over_fields};
 use finite::FiniteDomains;
 use std::cell::RefCell;
@@ -5462,11 +5464,13 @@ fn answered_in(
     }
 }
 
-/// GEN-3: only a nominal declaration has a category. An unresolved
-/// parameter can use facts stated by its own declaration's requirement.
-pub(super) fn category_holds(program: &Program, ty: &Type, category: SyntaxKind) -> Option<bool> {
-    if let Some(known) = known_category(ty, category) {
-        return Some(known);
+/// GEN-3: whether `ty` is in one of `categories`. Only a nominal
+/// declaration has a category, and a struct's is told by whether it is
+/// abstract. An unresolved parameter can use facts stated by its own
+/// declaration's requirement.
+pub(super) fn category_holds(program: &Program, ty: &Type, categories: Categories) -> Option<bool> {
+    if let Some(known) = Categories::of(program, ty) {
+        return Some(known.is_some_and(|category| category.within(categories)));
     }
     let (at, subject) = match ty {
         Type::Parameter { at, .. } => (*at, CategorySubject::Parameter(*at)),
@@ -5487,12 +5491,16 @@ pub(super) fn category_holds(program: &Program, ty: &Type, category: SyntaxKind)
             };
             if parameters.iter().any(|generic| generic.at == at) {
                 let file = module.declarations[position].at.file;
+                // A stated set within those asked holds; one apart from
+                // them does not, and neither does one that excludes them.
                 return category_facts(&condition, module, file, subject, true)
                     .into_iter()
                     .find_map(|(stated, positive)| {
-                        if stated == category {
-                            Some(positive)
-                        } else if positive {
+                        if positive && stated.within(categories) {
+                            Some(true)
+                        } else if positive && stated.intersection(categories).is_empty()
+                            || !positive && categories.within(stated)
+                        {
                             Some(false)
                         } else {
                             None
@@ -5526,27 +5534,19 @@ fn guaranteed_member(program: &Program, pack: Location, key: &Constant) -> bool 
     })
 }
 
-fn known_category(ty: &Type, category: SyntaxKind) -> Option<bool> {
-    match ty {
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
-        Type::Named { kind, .. } => Some(matches!(
-            (kind, category),
-            (NamedKind::Struct, SyntaxKind::KwStruct) | (NamedKind::Enum, SyntaxKind::KwEnum)
-        )),
-        _ => Some(false),
-    }
-}
-
-/// Facts implied by a true clause. Conjunction collects facts; a
-/// disjunction keeps only facts shared by both alternatives. Negation
-/// reverses these operations rather than turning a non-struct into an enum.
+/// Facts implied by a true clause: the subject is in one of a set of
+/// categories (`true`), or in none of them (`false`). Conjunction collects
+/// facts; a disjunction keeps what both alternatives say, so
+/// `S in struct || S in abstract struct` states a struct of either kind
+/// (GEN-3). Negation reverses these operations rather than turning a
+/// non-struct into an enum.
 fn category_facts(
     node: &SyntaxNode,
     module: &crate::Module,
     file: FileId,
     subject: CategorySubject<'_>,
     positive: bool,
-) -> Vec<(SyntaxKind, bool)> {
+) -> Vec<(Categories, bool)> {
     match node.kind() {
         SyntaxKind::ConstraintParen => node.children().next().map_or_else(Vec::new, |inner| {
             category_facts(&inner, module, file, subject, positive)
@@ -5563,10 +5563,27 @@ fn category_facts(
             let right = category_facts(&right, module, file, subject, positive);
             if has_token(node, SyntaxKind::AmpAmp) == positive {
                 left.extend(right);
-            } else {
-                left.retain(|fact| right.contains(fact));
+                return left;
             }
-            left
+            // Either side holds: in one of A or in one of B is in one of
+            // both sets; in none of A or in none of B is in none of what
+            // they share.
+            let mut either = Vec::new();
+            for &(stated, inside) in &left {
+                for &(other, also) in &right {
+                    let fact = match (inside, also) {
+                        (true, true) => (stated.union(other), true),
+                        (false, false) if !stated.intersection(other).is_empty() => {
+                            (stated.intersection(other), false)
+                        }
+                        _ => continue,
+                    };
+                    if !either.contains(&fact) {
+                        either.push(fact);
+                    }
+                }
+            }
+            either
         }
         SyntaxKind::ConstraintEach if positive => {
             let at = match subject {
@@ -5592,10 +5609,10 @@ fn category_facts(
             };
             // GEN-10: over a type that is no struct an `each` over
             // `field_types(S)` does not hold, so where it must hold `S`
-            // is a struct.
+            // is a struct, abstract or not.
             if let Some((_, name)) = field_view(view.clone()) {
                 return if names_subject(&name) {
-                    vec![(SyntaxKind::KwStruct, true)]
+                    vec![(Categories::ANY_STRUCT, true)]
                 } else {
                     Vec::new()
                 };
@@ -5649,14 +5666,7 @@ fn category_facts(
             if !matches {
                 return Vec::new();
             }
-            vec![(
-                if has_token(&right, SyntaxKind::KwStruct) {
-                    SyntaxKind::KwStruct
-                } else {
-                    SyntaxKind::KwEnum
-                },
-                positive,
-            )]
+            vec![(Categories::written(&right), positive)]
         }
         _ => Vec::new(),
     }
@@ -5684,7 +5694,7 @@ pub(super) struct Condition<'c> {
     /// holds at the call (GEN-16). `None` when it cannot be told.
     pub(super) callable: &'c dyn Fn(&SyntaxNode) -> Option<bool>,
     /// A category fact, including a caller's stated generic requirement.
-    pub(super) category: &'c dyn Fn(&SyntaxNode, SyntaxKind) -> Option<bool>,
+    pub(super) category: &'c dyn Fn(&SyntaxNode, Categories) -> Option<bool>,
     /// Set where a comparison is not told because a value it compares
     /// is one this compiler does not work out: a constant held by its
     /// name, or one not worked out. Such a constant is not taken as
@@ -6360,6 +6370,82 @@ struct PackScope<'a> {
     named: &'a dyn Fn(&SyntaxToken) -> Option<Type>,
 }
 
+/// GEN-3: a disjunction of category memberships of one operand, written
+/// the same in each, as that operand and the categories it names.
+fn category_disjunction(node: &SyntaxNode) -> Option<(SyntaxNode, Categories)> {
+    match node.kind() {
+        SyntaxKind::ConstraintParen => category_disjunction(&node.children().next()?),
+        SyntaxKind::ConstraintBinary if has_token(node, SyntaxKind::PipePipe) => {
+            let mut sides = node.children();
+            let (left, categories) = category_disjunction(&sides.next()?)?;
+            let (right, more) = category_disjunction(&sides.next()?)?;
+            (left.text() == right.text()).then(|| (left, categories.union(more)))
+        }
+        SyntaxKind::ConstraintRelation if tokens(node).any(|token| token.text() == "in") => {
+            let mut operands = node.children();
+            let (left, right) = (operands.next()?, operands.next()?);
+            (right.kind() == SyntaxKind::ConstraintCategory)
+                .then(|| (left, Categories::written(&right)))
+        }
+        _ => None,
+    }
+}
+
+/// GEN-3, GEN-13: whether the type `left` writes or describes is in one
+/// of the categories `category` holds.
+fn category_membership(
+    left: &SyntaxNode,
+    category: Categories,
+    of: &Condition,
+    scope: Option<&PackScope<'_>>,
+    keys: &[ConstraintKey<'_>],
+) -> Option<bool> {
+    // The option is the lone name; the read pass has checked that it
+    // names one.
+    let option = |operand: &SyntaxNode| {
+        (operand.kind() == SyntaxKind::NamedType)
+            .then(|| operand.text().to_string().trim().to_string())
+    };
+    // GEN-13: `type(e)` is a `Type`: the category is held by
+    // the type it describes, and told only where that is
+    // resolved. An unevaluated query is not told.
+    if left.kind() == SyntaxKind::TypeOfExpr {
+        let ty = queried_option(left)
+            .and_then(|name| (of.value_of)(&name))
+            .and_then(|value| crate::constant::ordinary_type(of.program, &value))
+            .or_else(|| match (scope?.constant)(left, None)? {
+                ConstantValue::Type(ty) => Some(*ty),
+                _ => None,
+            });
+        return category_holds(of.program, &ty?, category);
+    }
+    if option(left).and_then(|name| (of.value_of)(&name)).is_some()
+        || (left.kind() != SyntaxKind::NamedType
+            && !is_type(left.kind())
+            && scope.is_some_and(|scope| (scope.constant)(left, None).is_some()))
+    {
+        return Some(false);
+    }
+    let ty = option(left)
+        .and_then(|name| {
+            keys.iter()
+                .rev()
+                .find(|key| key.name == name)
+                .and_then(|key| match &key.argument {
+                    Argument::Type(ty) => Some(ty.clone()),
+                    _ => None,
+                })
+        })
+        .or_else(|| option(left).and_then(|name| (of.type_of)(&name)))
+        .or_else(|| (scope?.written)(left, keys));
+    if let Some(ty) = ty
+        && let Some(held) = category_holds(of.program, &ty, category)
+    {
+        return Some(held);
+    }
+    (of.category)(left, category)
+}
+
 /// The verdict for a condition with any resolved type packs in scope.
 fn holds_with_packs(
     node: &SyntaxNode,
@@ -6393,6 +6479,12 @@ fn holds_with_packs(
             (scope?.callable)(node, keys)
         }),
         SyntaxKind::ConstraintBinary => {
+            // GEN-3: `T in struct || T in abstract struct` asks whether T
+            // is in either category, which a struct of either kind known
+            // only as that answers where neither side alone is told.
+            if let Some((left, categories)) = category_disjunction(node) {
+                return category_membership(&left, categories, of, scope, keys);
+            }
             let mut sides = node.children();
             let left = holds_with_packs(&sides.next()?, of, scope, keys);
             let both = has_token(node, SyntaxKind::AmpAmp);
@@ -6422,49 +6514,7 @@ fn holds_with_packs(
             };
             let within = tokens(node).any(|token| token.text() == "in");
             if within && right.kind() == SyntaxKind::ConstraintCategory {
-                let category = if has_token(right, SyntaxKind::KwStruct) {
-                    SyntaxKind::KwStruct
-                } else {
-                    SyntaxKind::KwEnum
-                };
-                // GEN-13: `type(e)` is a `Type`: the category is held by
-                // the type it describes, and told only where that is
-                // resolved. An unevaluated query is not told.
-                if left.kind() == SyntaxKind::TypeOfExpr {
-                    let ty = queried_option(left)
-                        .and_then(|name| (of.value_of)(&name))
-                        .and_then(|value| crate::constant::ordinary_type(of.program, &value))
-                        .or_else(|| match (scope?.constant)(left, None)? {
-                            ConstantValue::Type(ty) => Some(*ty),
-                            _ => None,
-                        });
-                    return category_holds(of.program, &ty?, category);
-                }
-                if option(left).and_then(|name| (of.value_of)(&name)).is_some()
-                    || (left.kind() != SyntaxKind::NamedType
-                        && !is_type(left.kind())
-                        && scope.is_some_and(|scope| (scope.constant)(left, None).is_some()))
-                {
-                    return Some(false);
-                }
-                let ty = option(left)
-                    .and_then(|name| {
-                        keys.iter()
-                            .rev()
-                            .find(|key| key.name == name)
-                            .and_then(|key| match &key.argument {
-                                Argument::Type(ty) => Some(ty.clone()),
-                                _ => None,
-                            })
-                    })
-                    .or_else(|| option(left).and_then(|name| (of.type_of)(&name)))
-                    .or_else(|| (scope?.written)(left, keys));
-                if let Some(ty) = ty
-                    && let Some(held) = category_holds(of.program, &ty, category)
-                {
-                    return Some(held);
-                }
-                return (of.category)(left, category);
+                return category_membership(left, Categories::written(right), of, scope, keys);
             }
             let key = |operand: &SyntaxNode| {
                 let name = option(operand)?;

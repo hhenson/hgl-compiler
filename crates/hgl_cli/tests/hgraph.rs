@@ -1532,7 +1532,9 @@ fn nested_forms_run_on_the_sdk() {
     );
 }
 
-/// CTRL-12/15/16, SOURCE-4: traverse fields in order and complete empty sources.
+/// CTRL-12/15/16, SOURCE-4: traverse fields in order and complete empty
+/// sources; GEN-3: a value typed as an abstract parent is in `abstract
+/// struct` alone, and its loop visits the parent's fields.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn ordinary_struct_fields_iterate_on_the_sdk() {
@@ -1549,7 +1551,9 @@ fn ordinary_struct_fields_iterate_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with(
+            "rejection cases: 2 passed, 0 failed\nexecutable cases: 5 passed, 0 failed, 0 not run\n"
+        ),
         "{stdout}"
     );
 }
@@ -8078,8 +8082,9 @@ fn fixed_length_tuple_example_runs_on_the_sdk() {
     );
 }
 
-/// GEN-3 and GEN-10: category selection and tuple type packs execute on
-/// the SDK, including forwarding and independently typed callbacks.
+/// GEN-3 and GEN-10: category selection, the abstract and concrete struct
+/// categories included, and tuple type packs execute on the SDK, including
+/// forwarding and independently typed callbacks.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn category_constraints_and_tuple_packs_run_on_the_sdk() {
@@ -8102,7 +8107,7 @@ fn category_constraints_and_tuple_packs_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with(
-            "rejection cases: 30 passed, 0 failed\nexecutable cases: 21 passed, 0 failed, 0 not run\n"
+            "rejection cases: 35 passed, 0 failed\nexecutable cases: 22 passed, 0 failed, 0 not run\n"
         ),
         "{stdout}"
     );

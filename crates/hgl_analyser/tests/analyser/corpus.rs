@@ -148,11 +148,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "DBG-1 to DBG-6 (#434, #435)",
     ),
     (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.abstract_category",
-        "GEN-3: `abstract struct` category in requires (#1071)",
-    ),
-    (
         "hgl_core/spec/collection-operations.md",
         "examples.collections",
         "COLL-1 to COLL-5, SET-3: declared by hgl_core#281 and hgl_core#282",

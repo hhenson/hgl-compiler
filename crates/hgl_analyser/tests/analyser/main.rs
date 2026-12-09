@@ -69,6 +69,7 @@ mod signal_positions;
 mod sizes_given;
 mod sources;
 mod strip_null;
+mod struct_categories;
 mod switch_labels;
 mod temporal_bodies;
 mod temporal_rules;

@@ -38,7 +38,7 @@ crates/hgl_hgraph/tests/fixtures/demo.callback_alternatives.hgl	14	compiler	base
 crates/hgl_hgraph/tests/fixtures/demo.candidate_function_arguments.hgl	17	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.candidate_names.hgl	4	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.capture.operators.hgl	2	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.categories.hgl	21	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.categories.hgl	22	compiler	Hgraph instances selected by the abstract and concrete struct categories #1071
 crates/hgl_hgraph/tests/fixtures/demo.comprehension_phases.hgl	9	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.configuration_parameters.hgl	2	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.configurations.hgl	4	compiler	baseline 2026-12-06
@@ -112,7 +112,7 @@ crates/hgl_hgraph/tests/fixtures/demo.store.reserved.hgl	63	compiler	baseline 20
 crates/hgl_hgraph/tests/fixtures/demo.store.reserved_routes.hgl	18	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.store.unbuilt.hgl	0	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.string_append.hgl	3	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.struct_iteration.hgl	4	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.struct_iteration.hgl	5	compiler	Hgraph field loops over a value typed as an abstract parent #1071
 crates/hgl_hgraph/tests/fixtures/demo.structs.hgl	25	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.temporal.hgl	8	golden	Temporal emission, including whole tuple constant connections (FN-3, #1267)
 crates/hgl_hgraph/tests/fixtures/demo.timing.hgl	17	compiler	baseline 2026-12-06

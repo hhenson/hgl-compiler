@@ -62,6 +62,24 @@ const fn generic_names<S>(row: S) -> str requires S in struct {
 
 const fn forward_fields<S>(row: S) -> str requires S in struct => generic_fields(row)
 
+# GEN-3, GEN-10, CTRL-15: a value typed as an abstract parent is in
+# `abstract struct`, not `struct`, and its loop visits the parent's fields.
+const fn parent_fields<S>(row: S) -> str requires S in abstract struct {
+    var text = ""
+    for name, item in row {
+        text += name + "=" + format("{}", item) + ";"
+    }
+    return text
+}
+
+const fn as_quoted(row: Quoted) -> str => parent_fields(row)
+const fn as_labelled(row: Labelled<str>) -> str => parent_fields(row)
+
+# expect-error(constraint, "requires.unmet")
+const fn parent_as_concrete(row: Quoted) -> str => generic_fields(row)
+# expect-error(constraint, "requires.unmet")
+const fn concrete_as_parent(row: Quote) -> str => parent_fields(row)
+
 const fn written<T, const Key: T>() -> T => Key
 const fn later<const Key: T, T>(witness: T) -> T => Key
 
@@ -184,6 +202,13 @@ test field_types_and_order {
             assert type(marked) == type(FieldTag<type(true)>(mark: 0))
         }
     }
+}
+
+test abstract_parent_fields {
+    let quote = Quote(label: "first", bid: 7, ask: 2.5, open: true)
+    assert as_quoted(quote) == "bid=7;"
+    assert as_labelled(quote) == "label=first;"
+    assert forward_fields(quote) == "label=first;bid=7;ask=2.5;open=true;"
 }
 
 test whole_struct_is_held_once {
