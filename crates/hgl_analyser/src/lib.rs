@@ -78,6 +78,7 @@
 //! and the rest is analysed.
 
 mod assemble;
+mod body;
 pub mod call_inputs;
 pub mod canonical;
 mod const_inputs;
@@ -116,6 +117,21 @@ mod layout_queries;
 pub use layout_queries::LayoutApplications;
 mod type_values;
 pub use type_values::TypeStorageLimit;
+mod typed_dump;
+/// Test instrumentation: the body tree of `files` as text (#1437). The
+/// full view adds every origin record.
+#[doc(hidden)]
+pub fn dump_body_tree(files: &[ParsedFile], full: bool) -> String {
+    let built = body::build(files);
+    let view = if full {
+        body::dump::View::Full
+    } else {
+        body::dump::View::Compact
+    };
+    body::dump::store(&built.store, view)
+}
+/// Test instrumentation: the typed program as text for `diff -u` (#1437).
+pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod types;
 mod values;
 
@@ -762,6 +778,13 @@ fn analyse_with_test_candidates(
     diagnostics: &mut Diagnostics,
     tests: bool,
 ) -> Program {
+    // The body tree (#1254), built once per owner beside the current
+    // readers, which read none of it yet (slice 1, #1437). Debug builds
+    // check it against the parser's trees on every analysis.
+    let bodies = body::build(files);
+    if cfg!(debug_assertions) {
+        body::verify(&bodies, files);
+    }
     let (mut program, module_files) = assemble::assemble(files, diagnostics);
     for (module, files) in program.modules.iter_mut().zip(&module_files) {
         declare::declare(module, files, diagnostics);
@@ -793,6 +816,9 @@ fn analyse_with_test_candidates(
     // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();
     diagnostics.publish_warnings();
+    // Both representations stay live to here, as they will while readers
+    // move to the store.
+    drop(bodies);
     program
 }
 

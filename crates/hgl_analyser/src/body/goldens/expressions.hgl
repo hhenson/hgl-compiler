@@ -1,0 +1,49 @@
+module demo.expressions
+use demo.lib as pc
+
+const fn literals() -> list<any> => [
+    42, 1.5, "text", """
+    block
+    """, true, null, 1h30m, 3M, @2026-09-03,
+]
+
+const fn names(value: i64) -> i64 => pc::scale(value) + (value)
+
+const fn members(side: Side, quote: Quote) -> bool => side == .buy && quote.bid > 0.0
+
+const fn collections() -> tuple<i64, i64> {
+    let pair = (1, 2)
+    let single = (1,)
+    let empty = ()
+    let items = [1, _, 3]
+    let keyed = [1: "a", 2: "b"]
+    let members = {1, 2,}
+    let empty_set = {,}
+    let empty_dict = {:}
+    let fields = {bid: 1.0, "ask": 2.0}
+    let squares = [for i in 0..<3: i * i]
+    return pair
+}
+
+fn packs<...Ps>(values: ...{Ps}) -> i64 {
+    let keys = {for key in arg_keys(Ps): key in arg_keys(Ps)}
+    return total(...values)
+}
+
+const fn constructions(x: i64) -> bool {
+    let boxed = Box<i64>(value: 7)
+    let compared = a<b>(c)
+    let reference = apply(f: twice<i64>)
+    let change = delta<list<f64>>(added: [1.0])
+    let failure = error(message: "bad")
+    let text = str(x)
+    let kind = type(x)
+    let lambda = fn(y, z: i64) -> i64 => y + z
+    let configured = add{zero: .error}(x, 1) +{zero: .error} -{zero: .error} x
+    return if x > 0 { true } else if x < 0 { false } else { x == 0 }
+}
+
+test evaluated {
+    assert eval{length: 4s} beats(every: 1s) == 3
+    assert ![1, 2][0] == 1
+}

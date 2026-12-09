@@ -1,0 +1,61 @@
+file 0 SourceFile@0..143/33 application demo.live ApplicationDecl@0..21/2
+  use demo.statements UseDecl@22..52/3 names=["counter"@44..51]
+  items=[o0, o1, o2] examples=[]
+  #0 SourceFile@0..143/33 order=0
+  #1 ApplicationDecl@0..21/2 order=1 name="application"@0..11
+  #2 ModulePath@12..21/1 order=2 name="demo"@12..16 dot="."@16..17 name="live"@17..21
+  #3 UseDecl@22..52/3 order=3 keyword="use"@22..25 qualifier="::"@41..43
+  #4 ModulePath@26..41/1 order=4 name="demo"@26..30 dot="."@30..31 name="statements"@31..41
+  #5 ImportSet@43..52/1 order=5 open="{"@43..44 name="counter"@44..51 close="}"@51..52
+owner o0 demo.live._ store file=0 StoreItem@54..83/5
+  body=n0
+n0 Apply capability InjectDecl@54..83/4
+  binder -> n1   config "length"@72..78 -> n2 ConfigArg@72..82/2
+n1 Bind "run_config"@61..71 inject InjectDecl@54..83/4
+n2 Atom duration("3s") Duration@80..82/1
+  #0 StoreItem@54..83/5 order=6 scope=#0 wrapped=#1
+  #1 InjectDecl@54..83/4 order=7 scope=#0 keyword="inject"@54..60 name="run_config"@61..71
+  #2 OperatorConfig@71..83/3 order=8 scope=#0 open="{"@71..72 close="}"@82..83
+  #3 ConfigArg@72..82/2 order=9 scope=#0 wrapped=#4 label="length"@72..78 colon=":"@78..79
+  #4 Duration@80..82/1 order=10 scope=#0 literal="3s"@80..82
+owner o1 demo.live._ store file=0 StoreItem@84..113/11
+  body=n0 via Expr@84..113/10
+n0 Apply callable(n1) Call@84..113/9
+  positional -> n2 Arg@88..100/2   positional -> n3 Arg@102..109/2   positional -> n4 Arg@111..112/2
+n1 Ref lexical(put) Name@84..87/1
+n2 Ref lexical(global_state) Name@88..100/1
+n3 Atom string("\"limit\"") String@102..109/1
+n4 Atom integer("3") Integer@111..112/1
+  #0 StoreItem@84..113/11 order=11 scope=#0 wrapped=#1
+  #1 Expr@84..113/10 order=12 scope=#1 wrapped=#2
+  #2 Call@84..113/9 order=13 scope=#1
+  #3 Name@84..87/1 order=14 scope=#1 name="put"@84..87
+  #4 ArgList@87..113/7 order=15 scope=#1 open="("@87..88 comma=","@100..101 comma=","@109..110 close=")"@112..113
+  #5 Arg@88..100/2 order=16 scope=#1 wrapped=#6
+  #6 Name@88..100/1 order=17 scope=#1 name="global_state"@88..100
+  #7 Arg@102..109/2 order=18 scope=#1 wrapped=#8
+  #8 String@102..109/1 order=19 scope=#1 literal="\"limit\""@102..109
+  #9 Arg@111..112/2 order=20 scope=#1 wrapped=#10
+  #10 Integer@111..112/1 order=21 scope=#1 literal="3"@111..112
+owner o2 demo.live._ run file=0 RunItem@114..142/11
+  body=n0
+n0 Apply run Run@114..142/10
+  target -> n1
+n1 Apply callable(n2) Call@118..142/9
+  labelled "tick"@126..130 -> n3 Arg@126..141/6
+n2 Ref lexical(counter) Name@118..125/1
+n3 Apply callable(n4) Call@132..141/5
+  positional -> n5 Arg@138..140/2
+n4 Ref lexical(every) Name@132..137/1
+n5 Atom duration("1s") Duration@138..140/1
+  #0 RunItem@114..142/11 order=22 scope=#0 wrapped=#1
+  #1 Run@114..142/10 order=23 scope=#0 keyword="run"@114..117
+  #2 Call@118..142/9 order=24 scope=#0
+  #3 Name@118..125/1 order=25 scope=#0 name="counter"@118..125
+  #4 ArgList@125..142/7 order=26 scope=#0 open="("@125..126 close=")"@141..142
+  #5 Arg@126..141/6 order=27 scope=#0 wrapped=#6 label="tick"@126..130 colon=":"@130..131
+  #6 Call@132..141/5 order=28 scope=#0
+  #7 Name@132..137/1 order=29 scope=#0 name="every"@132..137
+  #8 ArgList@137..141/3 order=30 scope=#0 open="("@137..138 close=")"@140..141
+  #9 Arg@138..140/2 order=31 scope=#0 wrapped=#10
+  #10 Duration@138..140/1 order=32 scope=#0 literal="1s"@138..140

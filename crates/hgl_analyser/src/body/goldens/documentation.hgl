@@ -1,0 +1,12 @@
+module demo.docs
+
+/**
+Doubles a value.
+
+Examples:
+    ```hgl
+    fn local() -> i64 => 2
+    assert doubled(value: local()) == 4
+    ```
+*/
+export const fn doubled(value: i64) -> i64 => value * 2

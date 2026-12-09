@@ -1,0 +1,48 @@
+module demo.statements
+
+fn counter(tick: signal) -> i64 {
+    state count: i64 = 0
+    cache last: f64 = 0.0
+    inject out, clock
+    start {
+        count = 0
+    }
+    when modified(tick) {
+        count += 1
+        out(count)
+    }
+    stop {
+        last = 1.0
+    }
+}
+
+fn source() -> i64 {
+    yield 1s: 7
+}
+
+const fn control(items: list<i64>, side: Side) -> i64 {
+    var total: i64
+    let limit = 3
+    for index, item in items {
+        total = total + item
+    }
+    while total > limit {
+        total -= 1
+    }
+    while {
+        return total
+    }
+    switch side {
+    case Side.buy:
+        return 1
+    default:
+        total = 2
+    }
+    items[0] = 4
+    return
+}
+
+test raising {
+    assert raises("numeric.division_by_zero") { eval divide(by: 0) }
+    divide(by: 1)
+}

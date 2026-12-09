@@ -1,0 +1,297 @@
+//! File headers, source owners and their descriptors.
+//!
+//! A *source owner* is a declaration, a named test (a runnable
+//! documentation example included), a test context, an application's run
+//! or store statement, or an `instantiate` item. Each has one immutable
+//! tree of core terms and its own origin table; [`TermId`]s and
+//! [`OriginId`]s are local to it. Owner IDs follow file order and lexical
+//! preorder, before module assembly. A descriptor carries the
+//! declaration's data, names, modifiers and binders, and refers to roots
+//! by [`Slot`]; it holds no executable syntax.
+
+use hgl_source::FileId;
+
+use super::origin::{Origin, OriginId, TokenSite};
+use super::sites::SiteIndex;
+use super::terms::{Binder, Term, Use};
+
+/// An owner's position in the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct OwnerId(pub(crate) u32);
+
+impl OwnerId {
+    /// The position as an index.
+    pub(crate) fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// One parsed file: its module line, imports, top-level owners and the
+/// origins of what belongs to no owner.
+#[derive(Debug, Clone)]
+pub(crate) struct FileHeader {
+    /// The file.
+    pub(crate) file: FileId,
+    /// The origin of the file's root, a `SourceFile` or a `Fragment`.
+    pub(crate) root: OriginId,
+    /// The `module` or `application` line, when one is written.
+    pub(crate) module: Option<ModuleHeader>,
+    /// The file's `use` lines, in order.
+    pub(crate) imports: Vec<ImportDescriptor>,
+    /// The file's top-level owners, in order.
+    pub(crate) items: Vec<OwnerId>,
+    /// The file's runnable documentation examples (SDOC-9), in order.
+    pub(crate) examples: Vec<OwnerId>,
+    /// The origin of the synthetic `Fragment` that holds the examples'
+    /// trees, when the file has any.
+    pub(crate) fence_root: Option<OriginId>,
+    /// The origins of the root, the module line, the imports and any
+    /// recovered tokens between items.
+    pub(crate) origins: Vec<Origin>,
+}
+
+/// A file's `module` or `application` line (UNIT-1, UNIT-14).
+#[derive(Debug, Clone)]
+pub(crate) struct ModuleHeader {
+    /// True for `application`.
+    pub(crate) application: bool,
+    /// The path's segments, as written.
+    pub(crate) path: Vec<TokenSite>,
+    /// The part name, `part bootstrap`, when one is written.
+    pub(crate) part: Option<TokenSite>,
+    /// Where the line is written.
+    pub(crate) at: OriginId,
+}
+
+/// One `use` line (UNIT-2).
+#[derive(Debug, Clone)]
+pub(crate) struct ImportDescriptor {
+    /// The module path's segments, as written.
+    pub(crate) path: Vec<TokenSite>,
+    /// The names of `::{a, b}`, as written.
+    pub(crate) names: Vec<TokenSite>,
+    /// The alias of `as pc`, when one is written.
+    pub(crate) alias: Option<TokenSite>,
+    /// True when the caller left the line out (`ParsedFile::omit`).
+    pub(crate) omitted: bool,
+    /// Where the line is written.
+    pub(crate) at: OriginId,
+}
+
+/// Where an owner sits in its source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SourceOwner {
+    /// The position of its file in [`super::BodyStore::files`].
+    pub(crate) file: u32,
+    /// The owner it is written inside: a test context, a test, or the
+    /// declaration whose documentation holds an example.
+    pub(crate) parent: Option<OwnerId>,
+    /// Its position among its parent's (or its file's) owners, from
+    /// zero; an example's position among its comment's fences, from one.
+    pub(crate) ordinal: u32,
+}
+
+/// One owner's body: its descriptor, roots, terms and origins.
+#[derive(Debug, Clone)]
+pub(crate) struct OwnerBody {
+    /// Where the owner sits.
+    pub(crate) key: SourceOwner,
+    /// What the owner declares.
+    pub(crate) declaration: Descriptor,
+    /// The owner's own origin.
+    pub(crate) at: OriginId,
+    /// The roots, in slot order (written order).
+    pub(crate) roots: Vec<(Slot, Use)>,
+    /// The terms. A parent's ID is reserved before its children's.
+    pub(crate) terms: Vec<Term>,
+    /// For each term, the origin it was made at: its written node, or the
+    /// source operation a generated term is blamed on.
+    pub(crate) term_sites: Vec<OriginId>,
+    /// The origins. Those of written nodes come first, in the owner's
+    /// preorder; synthetic ones follow.
+    pub(crate) origins: Vec<Origin>,
+    /// The owners written inside this one, in order: a test context's
+    /// items, a test's helpers. An example is no child of the
+    /// declaration whose comment holds it.
+    pub(crate) children: Vec<OwnerId>,
+    /// The site index: written spans to origins, nested owners included.
+    pub(crate) sites: SiteIndex,
+}
+
+impl OwnerBody {
+    /// The origin `id`.
+    pub(crate) fn origin(&self, id: OriginId) -> &Origin {
+        &self.origins[id.index()]
+    }
+}
+
+/// What an owner declares.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Descriptor {
+    /// What sort of owner it is.
+    pub(crate) role: OwnerRole,
+    /// Its name as written, when it has one.
+    pub(crate) name: Option<TokenSite>,
+    /// Its modifier words, in order: `export`, `const`, `impl`, `native`,
+    /// `abstract`, `integration_test`, and an operator's name after `impl`.
+    pub(crate) modifiers: Vec<TokenSite>,
+    /// Its annotations (`@suppress_warning`, `@timeout`), by origin.
+    pub(crate) annotations: Vec<OriginId>,
+    /// Its generic parameters (GEN-1, GEN-13, GEN-17).
+    pub(crate) generics: Vec<Binder>,
+    /// Its configuration parameters (FN-18).
+    pub(crate) configuration: Vec<Binder>,
+    /// Its parameters (FN-5).
+    pub(crate) parameters: Vec<Binder>,
+    /// Its fields, enum members, native properties or operator
+    /// properties.
+    pub(crate) members: Vec<Binder>,
+    /// True for `-> ref T` (FN-15).
+    pub(crate) reference_result: bool,
+    /// True when the caller left the owner out (`ParsedFile::omit`).
+    pub(crate) omitted: bool,
+}
+
+/// What sort of owner it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum OwnerRole {
+    /// `fn`, `const fn` or `impl fn`.
+    #[default]
+    Function,
+    /// `native fn`, with or without a contract body.
+    NativeFunction,
+    /// `operator`.
+    Operator,
+    /// `struct`.
+    Struct,
+    /// `enum`.
+    Enum,
+    /// `native type`.
+    NativeType,
+    /// `const name: T = value`.
+    Constant,
+    /// `instantiate`.
+    Instantiate,
+    /// `errors { … }` (ERR-16).
+    ErrorCodes,
+    /// `test name { … }` or `integration_test name { … }`.
+    Test,
+    /// A runnable documentation example (SDOC-9).
+    Example,
+    /// `test { … }`.
+    TestContext,
+    /// An application's run statement (RUN-1).
+    RunItem,
+    /// An application's store statement (UNIT-14).
+    StoreItem,
+}
+
+impl OwnerRole {
+    /// The role's name, as dumps print it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            OwnerRole::Function => "function",
+            OwnerRole::NativeFunction => "native_function",
+            OwnerRole::Operator => "operator",
+            OwnerRole::Struct => "struct",
+            OwnerRole::Enum => "enum",
+            OwnerRole::NativeType => "native_type",
+            OwnerRole::Constant => "constant",
+            OwnerRole::Instantiate => "instantiate",
+            OwnerRole::ErrorCodes => "error_codes",
+            OwnerRole::Test => "test",
+            OwnerRole::Example => "example",
+            OwnerRole::TestContext => "test_context",
+            OwnerRole::RunItem => "run",
+            OwnerRole::StoreItem => "store",
+        }
+    }
+}
+
+/// What a root is for. The order of the variants is written order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Slot {
+    /// The written type of generic value parameter `n`.
+    GenericType(u32),
+    /// The default of generic parameter `n`.
+    GenericDefault(u32),
+    /// The type of configuration parameter `n`.
+    ConfigType(u32),
+    /// The default of configuration parameter `n`.
+    ConfigDefault(u32),
+    /// The type of parameter `n`.
+    ParamType(u32),
+    /// The default of parameter `n`.
+    ParamDefault(u32),
+    /// The result type.
+    Result,
+    /// The `requires` clause.
+    Requires,
+    /// Struct base `n`.
+    Base(u32),
+    /// The type of member `n`: a field or a native property.
+    MemberType(u32),
+    /// The value of member `n`: a field default or override, an enum
+    /// member's number, an operator property's value.
+    MemberValue(u32),
+    /// The domain type of an operator's `properties<T>` (GEN-9).
+    PropertyDomain,
+    /// A constant's type.
+    Type,
+    /// A constant's value.
+    Value,
+    /// Instantiation `n` of an `instantiate` item (GEN-8).
+    Instantiation(u32),
+    /// Code `n` of an `errors` block (ERR-16).
+    ErrorCode(u32),
+    /// A native implementation's contract body (NATIVE-3).
+    Contract,
+    /// The body.
+    Body,
+    /// Children the declaration's grammar has no place for, kept
+    /// readable after recovery.
+    Recovered,
+}
+
+impl Slot {
+    /// The slot's name, as dumps print it.
+    pub(crate) fn name(self) -> String {
+        match self {
+            Slot::GenericType(n) => format!("generic_type[{n}]"),
+            Slot::GenericDefault(n) => format!("generic_default[{n}]"),
+            Slot::ConfigType(n) => format!("config_type[{n}]"),
+            Slot::ConfigDefault(n) => format!("config_default[{n}]"),
+            Slot::ParamType(n) => format!("param_type[{n}]"),
+            Slot::ParamDefault(n) => format!("param_default[{n}]"),
+            Slot::Result => "result".to_string(),
+            Slot::Requires => "requires".to_string(),
+            Slot::Base(n) => format!("base[{n}]"),
+            Slot::MemberType(n) => format!("member_type[{n}]"),
+            Slot::MemberValue(n) => format!("member_value[{n}]"),
+            Slot::PropertyDomain => "property_domain".to_string(),
+            Slot::Type => "type".to_string(),
+            Slot::Value => "value".to_string(),
+            Slot::Instantiation(n) => format!("instantiation[{n}]"),
+            Slot::ErrorCode(n) => format!("error_code[{n}]"),
+            Slot::Contract => "contract".to_string(),
+            Slot::Body => "body".to_string(),
+            Slot::Recovered => "recovered".to_string(),
+        }
+    }
+
+    /// True for a slot a descriptor binder already names: the dump prints
+    /// it on the binder's line.
+    pub(crate) fn on_binder(self) -> bool {
+        matches!(
+            self,
+            Slot::GenericType(_)
+                | Slot::GenericDefault(_)
+                | Slot::ConfigType(_)
+                | Slot::ConfigDefault(_)
+                | Slot::ParamType(_)
+                | Slot::ParamDefault(_)
+                | Slot::MemberType(_)
+                | Slot::MemberValue(_)
+        )
+    }
+}

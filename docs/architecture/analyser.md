@@ -44,6 +44,18 @@ display names. A clean report has an empty array. Warnings exit 0, source
 errors exit 1, and invocation or I/O failures exit 2 with a message on stderr.
 `--modules` is a text listing and conflicts with `--json`.
 
+## Body tree
+
+Before the passes, `body` builds the body tree of the
+[design](../design/body-tree.md) (#1254): a file header per file, and per
+source owner a descriptor, roots and immutable untyped core terms, with an
+origin for every syntax node. It is the analyser's one reader of `rowan`.
+In slice 1 (#1437) no pass reads it: debug builds check on every analysis
+that each node has one origin of its span, form and descendant count, and
+that each owner's site index answers as `Typer::node_at` does. The hidden
+`hgl dump-body-tree ROOT...` prints it, and `hgl dump-typed-bodies ROOT...`
+prints the typed program for comparing two revisions.
+
 ## Resolution
 
 Scopes nest as the source does: a declaration (its generic parameters and
