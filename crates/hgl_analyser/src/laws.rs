@@ -15,7 +15,7 @@ use crate::hir::Callee;
 use crate::program::{Module, Program};
 use crate::syntax::{child, name_token, tokens, ungrouped};
 use crate::types::{ConstantValue, FunctionType, Signature, Type};
-use crate::{codes, error, local_error};
+use crate::{codes, error};
 
 /// The two law predicates defined by GEN-18.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,9 +333,9 @@ pub(crate) fn check_properties(program: &Program, diagnostics: &mut Diagnostics)
                         continue;
                     };
                     if names_parameter(ty) {
-                        diagnostics.emit(local_error(
+                        diagnostics.emit(error(
                             Category::Type,
-                            codes::local::PROPERTY_DOMAIN,
+                            codes::PROPERTY_DOMAIN,
                             at,
                             "an operator property domain must be a concrete type".to_string(),
                             "GEN-9",

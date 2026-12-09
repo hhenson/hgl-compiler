@@ -23,7 +23,7 @@ use crate::program::{Binding, DeclarationKind, LocalKind};
 use crate::signals::is_signal;
 use crate::syntax::{child, name_before_less_than, name_token, tokens, ungrouped};
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
-use crate::{codes, error, local_error};
+use crate::{codes, error};
 
 #[derive(Clone, Copy)]
 pub(super) enum ExpressionFit {
@@ -743,9 +743,9 @@ impl<'a> Typer<'a> {
             ("a function", "function")
         };
         self.results.diagnostics.emit(
-            local_error(
+            error(
                 Category::Type,
-                codes::local::FUNCTION_VALUE,
+                codes::FUNCTION_VALUE,
                 at,
                 format!(
                     "`{name}` names {what} and cannot be read as a value: call it, or give it \

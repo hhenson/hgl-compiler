@@ -830,7 +830,7 @@ fn adjacent_less_than_starts_a_generic_callable_application() {
         [
             "m.hgl:5:38 type/generic.invalid_application GEN-14",
             "m.hgl:6:38 type/generic.invalid_application GEN-14",
-            "m.hgl:7:36 local:type/function.value FN-17",
+            "m.hgl:7:36 type/function.value FN-17",
         ]
     );
 }
@@ -887,7 +887,7 @@ fn a_qualified_generic_callable_does_not_fall_back_to_comparison() {
         [
             "m.hgl:3:41 type/generic.invalid_application GEN-14",
             "m.hgl:4:41 type/generic.invalid_application GEN-14",
-            "m.hgl:5:36 local:type/function.value FN-17",
+            "m.hgl:5:36 type/function.value FN-17",
         ]
     );
 }

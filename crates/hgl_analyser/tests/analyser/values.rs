@@ -5415,7 +5415,7 @@ fn operator_candidates_declare_the_public_configuration_in_braces() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:3:15 local:operator/impl.configuration GEN-6"]
+        ["m.hgl:3:15 operator/impl.configuration GEN-6"]
     );
 }
 

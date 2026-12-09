@@ -251,7 +251,7 @@ fn values_read_again_are_counted_for_each_statement() {
 /// parameter, and read once more as the selected one's. A call inside
 /// such an argument is tried in turn, which would multiply the work at
 /// each level; the readings are counted for each statement, and one that
-/// needs more than its bound is reported (local `reading.limit`): what is
+/// needs more than its bound is reported (`reading.limit`): what is
 /// past it is not judged, and is never accepted.
 #[test]
 fn candidate_trials_past_a_statements_bound_are_reported() {
@@ -279,10 +279,7 @@ fn candidate_trials_past_a_statements_bound_are_reported() {
             let started = std::time::Instant::now();
             let checked = check_broken(&[("m.hgl", text.as_str())]);
             assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
-            assert_eq!(
-                checked.summary(),
-                ["m.hgl:6:5 local:type/reading.limit EXPR-5"]
-            );
+            assert_eq!(checked.summary(), ["m.hgl:6:5 type/reading.limit EXPR-5"]);
             assert!(started.elapsed() < std::time::Duration::from_secs(20));
         })
         .expect("a thread starts");

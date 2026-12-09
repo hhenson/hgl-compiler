@@ -780,9 +780,9 @@ fn configuration_shapes(program: &Program, diagnostics: &mut Diagnostics) {
                     Some(_) => continue,
                 };
                 diagnostics.emit(
-                    crate::local_error(
+                    crate::error(
                         Category::Operator,
-                        codes::local::IMPL_CONFIGURATION,
+                        codes::IMPL_CONFIGURATION,
                         at,
                         message,
                         "GEN-6",

@@ -24,8 +24,8 @@ fn a_function_name_read_as_a_value_rejects_where_written() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:4:22 local:type/function.value FN-17",
-            "m.hgl:6:16 local:type/function.value FN-17",
+            "m.hgl:4:22 type/function.value FN-17",
+            "m.hgl:6:16 type/function.value FN-17",
         ],
         "{}",
         checked.report,
@@ -60,11 +60,11 @@ fn every_value_place_rejects_a_function_name() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:6:31 local:type/function.value FN-17",
-            "m.hgl:7:29 local:type/function.value FN-17",
-            "m.hgl:8:36 local:type/function.value FN-17",
-            "m.hgl:10:18 local:type/function.value FN-17",
-            "m.hgl:13:31 local:type/function.value FN-17",
+            "m.hgl:6:31 type/function.value FN-17",
+            "m.hgl:7:29 type/function.value FN-17",
+            "m.hgl:8:36 type/function.value FN-17",
+            "m.hgl:10:18 type/function.value FN-17",
+            "m.hgl:13:31 type/function.value FN-17",
         ],
         "{}",
         checked.report,
@@ -94,7 +94,7 @@ fn a_binding_of_a_function_name_is_no_callback() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:5:13 local:type/function.value FN-17",
+            "m.hgl:5:13 type/function.value FN-17",
             "m.hgl:6:18 type/function.argument FN-17",
         ],
         "{}",
@@ -160,9 +160,9 @@ fn a_forwarded_entry_is_checked_against_the_callback_parameter_it_reaches() {
         checked.summary(),
         [
             "m.hgl:7:33 type/type.mismatch EXPR-5",
-            "m.hgl:8:52 local:type/function.value FN-17",
+            "m.hgl:8:52 type/function.value FN-17",
             "m.hgl:9:55 type/type.mismatch FN-17",
-            "m.hgl:10:56 local:type/function.value FN-17",
+            "m.hgl:10:56 type/function.value FN-17",
         ],
         "{}",
         checked.report,

@@ -259,7 +259,7 @@ fn a_construct_past_its_allowance_is_reported_and_the_next_is_judged() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:3:5 local:type/reading.limit EXPR-5",
+            "m.hgl:3:5 type/reading.limit EXPR-5",
             "m.hgl:4:22 operator/operator.no_candidate OPS-1",
         ]
     );
@@ -296,10 +296,7 @@ fn resultless_callbacks_use_the_construct_reading_allowance() {
         );
         let checked = check(&[("m.hgl", &text)]);
         if resultless && depth == 13 {
-            assert_eq!(
-                checked.summary(),
-                ["m.hgl:5:4 local:type/reading.limit EXPR-5"]
-            );
+            assert_eq!(checked.summary(), ["m.hgl:5:4 type/reading.limit EXPR-5"]);
         } else {
             assert!(checked.summary().is_empty(), "{}", checked.report);
         }

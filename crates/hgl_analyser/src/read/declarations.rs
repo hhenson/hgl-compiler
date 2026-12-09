@@ -14,7 +14,7 @@ use crate::types::{
     Detail, Field, FunctionParameter, FunctionType, GenericKind, GenericParameter, Pack, Parameter,
     Signature, StructType, Type,
 };
-use crate::{codes, error, local_error};
+use crate::{codes, error};
 
 use super::{
     Id, Position, Reader, default_of, is_const, is_empty_collection, is_null, is_type,
@@ -527,9 +527,9 @@ impl Reader<'_> {
                 && let Some(ellipsis) =
                     tokens(&input).find(|token| token.kind() == SyntaxKind::Ellipsis)
             {
-                self.diagnostics.emit(local_error(
+                self.diagnostics.emit(error(
                     Category::Type,
-                    codes::local::PACK_FUNCTION_TYPE,
+                    codes::PACK_FUNCTION_TYPE,
                     self.at(ellipsis.span()),
                     "a function type cannot take a positional pack".to_string(),
                     "FN-17",
