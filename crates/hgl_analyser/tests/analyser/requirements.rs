@@ -2887,10 +2887,14 @@ fn a_graph_answers_a_temporal_candidates_requirement() {
             panic!("a call of identity_sum");
         };
         assert_eq!(answers(&checked, caller), [expected]);
-        let (_, instance) = checked
-            .program
-            .instance(*module, *declaration, generics, requirements)
-            .expect("identity_sum has a body");
+        let (_, instance) = crate::common::instance(
+            &checked.program,
+            (*module, *declaration),
+            generics,
+            requirements,
+            hgl_analyser::InstanceInputs::default(),
+        )
+        .expect("identity_sum has a body");
         assert_eq!(answers_in(&checked, &instance), [expected]);
     }
 }

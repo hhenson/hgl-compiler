@@ -4683,16 +4683,17 @@ fn function_arguments_select_static_targets() {
     );
     assert!(matches!(arguments[1].value.kind, ExprKind::Local(1)));
     let (module, declaration) = callee.declaration().unwrap();
-    let (_, invoked) = checked
-        .program
-        .instance_with_functions(
-            module,
-            declaration,
-            &[],
-            &[],
-            &[(0, target.as_ref().clone())],
-        )
-        .unwrap();
+    let (_, invoked) = crate::common::instance(
+        &checked.program,
+        (module, declaration),
+        &[],
+        &[],
+        hgl_analyser::InstanceInputs {
+            functions: &[(0, target.as_ref().clone())],
+            ..hgl_analyser::InstanceInputs::default()
+        },
+    )
+    .unwrap();
     let [
         Stmt::Return {
             value: Some(inlined),

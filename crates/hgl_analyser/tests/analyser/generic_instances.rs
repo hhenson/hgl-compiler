@@ -119,11 +119,15 @@ fn first_call(body: &Body) -> (usize, usize, Vec<Argument>, Vec<hgl_analyser::hi
 /// `caller` asks for.
 fn instance_called_by(checked: &Checked, caller: &Body) -> Body {
     let (module, declaration, generics, requirements) = first_call(caller);
-    checked
-        .program
-        .instance(module, declaration, &generics, &requirements)
-        .expect("the callee has a body")
-        .1
+    crate::common::instance(
+        &checked.program,
+        (module, declaration),
+        &generics,
+        &requirements,
+        hgl_analyser::InstanceInputs::default(),
+    )
+    .expect("the callee has a body")
+    .1
 }
 
 /// GEN-7, ERR-12 and ERR-15: the selected output is read by the
@@ -730,10 +734,14 @@ fn the_proposed_option_fragment_is_held_to_its_words() {
     );
     assert_eq!(called(&checked, body(&checked, "ratio_in")), ["none"]);
     let (module, declaration, generics, requirements) = first_call(body(&checked, "wired"));
-    let (_, instance) = checked
-        .program
-        .instance(module, declaration, &generics, &requirements)
-        .expect("`ratio_in` has a body");
+    let (_, instance) = crate::common::instance(
+        &checked.program,
+        (module, declaration),
+        &generics,
+        &requirements,
+        hgl_analyser::InstanceInputs::default(),
+    )
+    .expect("`ratio_in` has a body");
     assert_eq!(called(&checked, &instance), ["ratio(f64, f64) <z>"]);
 }
 

@@ -1,0 +1,999 @@
+//! The instances of generic declarations, in one table. Part of the
+//! analyser's output: the instance walk that checks a program's
+//! `requires` (GEN-3, GEN-7) and lowering, which writes each instance
+//! for a target (GEN-2), read the same entries.
+//!
+//! An instance is what one call makes of a declaration (GEN-2, GEN-13):
+//! the declaration, what each generic parameter stands for, the function
+//! given at each parameter of function type (FN-17), the entries its
+//! packs hold (FN-8, FN-19), the const inputs a compile-time check reads
+//! (FN-1), what answers each requirement it states (GEN-16), and whose
+//! test candidates it sees (TST-1). [`InstanceKey`] is that identity,
+//! compared and hashed as data. Two requests with one key are one
+//! instance, made once: [`Program::make_instance`] reads its body and
+//! keeps it, with what reading it reported ([`Faults`]), under an
+//! [`InstanceId`]. Every stage asks by key and reads by ID; none reads a
+//! body a second time to learn what the first reading reported.
+//!
+//! The table keeps the instances in the order they were first asked
+//! for, so the output is the same from run to run.
+
+use std::cell::Ref;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use hgl_diagnostics::{Diagnostics, Severity};
+
+use crate::Program;
+use crate::canonical::{canonical, canonical_argument};
+use crate::hir::{Answer, Body, Callee, PackKey, TypePackArgument, walk_statements};
+use crate::instance::{CheckedInstance, InstanceInputs};
+use crate::types::{Argument, Constant, Detail, GenericKind, Signature, Type};
+
+/// A type in an instance's key. TYPE-3 tells types apart by their
+/// complete canonical arguments. Until the analyser compares types
+/// structurally (hgl-compiler#1041) a whole type is its canonical text
+/// ([`canonical`]). A type that is not whole, one that names a generic
+/// parameter, a function type or an unknown type, is its written-out
+/// structure with each constant held by its value.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TypeKey {
+    /// The canonical text of a whole type.
+    Whole(String),
+    /// The structure of a type that is not whole.
+    Open(String),
+}
+
+impl TypeKey {
+    /// The key of `ty`.
+    pub fn of(program: &Program, ty: &Type) -> TypeKey {
+        match canonical(program, ty) {
+            Some(text) => TypeKey::Whole(text),
+            None => TypeKey::Open(format!("{:?}", by_value(ty))),
+        }
+    }
+
+    /// The key of a type a pack holds: a trace is the type it replays
+    /// (TST-5), since an eval's target takes what its traces publish.
+    fn in_pack(program: &Program, ty: &Type) -> TypeKey {
+        TypeKey::of(program, ty.trace_payload().as_ref().unwrap_or(ty))
+    }
+
+    /// The canonical text of a whole type.
+    pub fn whole(&self) -> Option<&str> {
+        match self {
+            TypeKey::Whole(text) => Some(text),
+            TypeKey::Open(_) => None,
+        }
+    }
+}
+
+/// A constant in an instance's key: its value however it is written
+/// (GEN-13: "each value one constant"), as [`crate::ConstantValue::key`]
+/// gives it. A constant whose value is not known is its written-out
+/// structure.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ConstKey {
+    /// The value of a known constant.
+    Whole(String),
+    /// The structure of a constant whose value is not known.
+    Open(String),
+}
+
+impl ConstKey {
+    fn of(constant: &Constant) -> ConstKey {
+        match constant.value.key() {
+            Some(text) => ConstKey::Whole(text),
+            None => ConstKey::Open(format!("{:?}", constant.value)),
+        }
+    }
+}
+
+/// What one generic parameter of an instance stands for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum GenericArg {
+    /// A type (GEN-2).
+    Type(TypeKey),
+    /// A constant (GEN-13).
+    Value(ConstKey),
+    /// The types of a generic pack, in binding order (GEN-10, GEN-17).
+    Pack(PackArg),
+    /// The inferred absence of a result (GEN-2).
+    NoResult,
+    /// A generic pack whose types the request does not give. Not whole.
+    UnboundPack(Box<GenericArg>),
+}
+
+impl GenericArg {
+    fn of(program: &Program, argument: &Argument) -> GenericArg {
+        match argument {
+            Argument::Type(ty) => GenericArg::Type(TypeKey::of(program, ty)),
+            Argument::Constant(constant) => GenericArg::Value(ConstKey::of(constant)),
+            Argument::NoResult => GenericArg::NoResult,
+        }
+    }
+
+    fn is_whole(&self) -> bool {
+        match self {
+            GenericArg::Type(ty) => matches!(ty, TypeKey::Whole(_)),
+            GenericArg::Value(value) => matches!(value, ConstKey::Whole(_)),
+            GenericArg::Pack(pack) => pack.types.iter().all(|ty| ty.whole().is_some()),
+            GenericArg::NoResult => true,
+            GenericArg::UnboundPack(_) => false,
+        }
+    }
+
+    /// The canonical text of a whole argument, as a target names an
+    /// instance with it: a pack is `pack[T, U]`.
+    pub fn text(&self) -> Option<String> {
+        match self {
+            GenericArg::Type(TypeKey::Whole(text)) | GenericArg::Value(ConstKey::Whole(text)) => {
+                Some(text.clone())
+            }
+            GenericArg::Pack(pack) => {
+                let types = pack
+                    .types
+                    .iter()
+                    .map(|ty| ty.whole().map(str::to_string))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(format!("pack[{}]", types.join(", ")))
+            }
+            GenericArg::NoResult => Some("<no result>".to_string()),
+            _ => None,
+        }
+    }
+}
+
+/// The types a call gives one generic pack (GEN-10), with their keys
+/// and any fixed inputs a reflected pack takes (GEN-17).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PackArg {
+    /// Each entry's key, in binding order.
+    pub keys: Vec<PackKey>,
+    /// Each entry's type, in binding order.
+    pub types: Vec<TypeKey>,
+    /// A reflected pack's fixed inputs: how many, and each one's key and type.
+    pub reflected: Option<Reflected>,
+}
+
+/// A reflected pack's fixed inputs: how many, and each one's key, where
+/// it has one, and type (GEN-17).
+pub type Reflected = (usize, Vec<(Option<PackKey>, TypeKey)>);
+
+impl PackArg {
+    fn of(program: &Program, pack: &TypePackArgument) -> PackArg {
+        PackArg {
+            keys: pack.keys.clone(),
+            types: pack
+                .types
+                .iter()
+                .map(|ty| TypeKey::in_pack(program, ty))
+                .collect(),
+            reflected: pack.reflected.as_ref().map(|inputs| {
+                (
+                    inputs.fixed,
+                    inputs
+                        .prefix
+                        .iter()
+                        .map(|(key, ty)| (key.clone(), TypeKey::in_pack(program, ty)))
+                        .collect(),
+                )
+            }),
+        }
+    }
+}
+
+/// What answers one requirement an instance states (GEN-16).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AnswerKey {
+    /// A candidate, with its own instance's arguments and answers.
+    Candidate {
+        /// The operator required.
+        operator: (usize, usize),
+        /// The candidate's module and declaration.
+        declaration: (usize, usize),
+        /// What each generic parameter of the candidate stands for.
+        generics: Vec<GenericArg>,
+        /// What answers each requirement the candidate states.
+        requirements: Vec<AnswerKey>,
+    },
+    /// A requirement of the declaration the call is written in. Not whole.
+    Stated(usize),
+    /// Nothing read.
+    Unread,
+}
+
+impl AnswerKey {
+    fn of(program: &Program, answer: &Answer) -> AnswerKey {
+        match answer {
+            Answer::Candidate {
+                operator,
+                module,
+                declaration,
+                generics,
+                type_packs,
+                requirements,
+            } => AnswerKey::Candidate {
+                operator: *operator,
+                declaration: (*module, *declaration),
+                generics: generic_args(program, (*module, *declaration), generics, type_packs).0,
+                requirements: requirements
+                    .iter()
+                    .map(|answer| AnswerKey::of(program, answer))
+                    .collect(),
+            },
+            Answer::Stated(position) => AnswerKey::Stated(*position),
+            Answer::Unread => AnswerKey::Unread,
+        }
+    }
+
+    /// The written-out form a target names an instance with. `None`
+    /// where it is not whole.
+    pub fn text(&self) -> Option<String> {
+        match self {
+            AnswerKey::Candidate {
+                operator,
+                declaration: (module, declaration),
+                generics,
+                requirements,
+            } => {
+                let generics = generics
+                    .iter()
+                    .map(GenericArg::text)
+                    .collect::<Option<Vec<_>>>()?;
+                let requirements = requirements
+                    .iter()
+                    .map(AnswerKey::text)
+                    .collect::<Option<Vec<_>>>()?;
+                Some(format!(
+                    "{operator:?}:{module}:{declaration}:{generics:?}:{requirements:?}"
+                ))
+            }
+            AnswerKey::Unread => Some("unread".to_string()),
+            AnswerKey::Stated(_) => None,
+        }
+    }
+}
+
+/// The function given at a parameter of function type (FN-17).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FunctionKey {
+    /// A function or candidate, with its own instance's parts.
+    Declared {
+        /// Its module and declaration.
+        declaration: (usize, usize),
+        /// What each generic parameter of it stands for.
+        generics: Vec<GenericArg>,
+        /// What answers each requirement it states.
+        answers: Vec<AnswerKey>,
+        /// The test module whose candidates it sees (TST-1).
+        scope: Option<usize>,
+    },
+    /// An anonymous function: where it is written, its types, how its
+    /// enclosing declaration's instance specialises it, and what it
+    /// calls (FN-14, FN-17). Its written-out form, until the analyser
+    /// compares types structurally (hgl-compiler#1041).
+    Anonymous {
+        /// The written-out form.
+        text: String,
+        /// It holds a const input, its own or of a function it calls.
+        constant: bool,
+    },
+    /// A callee with no instance identity of its own, as written. Not whole.
+    Open(String),
+}
+
+impl FunctionKey {
+    /// The key of the function `target`.
+    pub fn of(program: &Program, target: &Callee) -> FunctionKey {
+        anonymous_key(program, target).unwrap_or_else(|| declared_key(program, target))
+    }
+
+    /// Whether every part of it is whole.
+    pub fn is_whole(&self) -> bool {
+        match self {
+            FunctionKey::Declared {
+                generics, answers, ..
+            } => {
+                generics.iter().all(GenericArg::is_whole)
+                    && answers.iter().all(|answer| answer.text().is_some())
+            }
+            FunctionKey::Anonymous { .. } => true,
+            FunctionKey::Open(_) => false,
+        }
+    }
+
+    /// The written-out form a target names an instance with, and
+    /// whether it holds a const input. `None` where it is not whole.
+    pub fn text(&self) -> Option<(String, bool)> {
+        match self {
+            FunctionKey::Declared {
+                declaration,
+                generics,
+                answers,
+                scope,
+            } => {
+                let arguments = generics
+                    .iter()
+                    .map(GenericArg::text)
+                    .collect::<Option<Vec<_>>>()?;
+                let requirements = answers
+                    .iter()
+                    .map(AnswerKey::text)
+                    .collect::<Option<Vec<_>>>()?;
+                let mut key = format!("{declaration:?}:{arguments:?}:{requirements:?}");
+                if let Some(scope) = scope {
+                    key.push_str(&format!(":test candidates[{scope}]"));
+                }
+                Some((key, false))
+            }
+            FunctionKey::Anonymous { text, constant } => Some((text.clone(), *constant)),
+            FunctionKey::Open(_) => None,
+        }
+    }
+}
+
+/// A named callee's key: [`FunctionKey::Declared`] for a function or a
+/// candidate, [`FunctionKey::Open`] for any other.
+fn declared_key(program: &Program, target: &Callee) -> FunctionKey {
+    let requirements = match target {
+        Callee::Function { requirements, .. } | Callee::Candidate { requirements, .. } => {
+            requirements
+        }
+        _ => return FunctionKey::Open(format!("{target:?}")),
+    };
+    let Some(declaration) = target.declaration() else {
+        return FunctionKey::Open(format!("{target:?}"));
+    };
+    let (generics, arity) =
+        generic_args(program, declaration, target.generics(), target.type_packs());
+    if !arity {
+        return FunctionKey::Open(format!("{target:?}"));
+    }
+    FunctionKey::Declared {
+        declaration,
+        generics,
+        answers: requirements
+            .iter()
+            .map(|answer| AnswerKey::of(program, answer))
+            .collect(),
+        scope: target
+            .test_candidates()
+            .map(crate::TestCandidateScope::module),
+    }
+}
+
+/// An anonymous function's written-out key, and whether it holds a
+/// const input. `None` for a callee that is no anonymous function, or
+/// one with a part that is not whole.
+fn anonymous_key(program: &Program, target: &Callee) -> Option<FunctionKey> {
+    let Callee::Anonymous(function) = target else {
+        return None;
+    };
+    let whole = || -> Option<(String, bool)> {
+        let types = function
+            .body
+            .locals
+            .iter()
+            .take(function.template.parameters.len() + function.captures.len())
+            .map(|local| Some((canonical(program, &local.ty)?, local.category)))
+            .collect::<Option<Vec<_>>>()?;
+        let result = match &function.template.result {
+            Some(result) => Some(canonical(program, result)?),
+            None => None,
+        };
+        let generic_arguments = function
+            .specialization
+            .generics
+            .iter()
+            .map(|argument| canonical_argument(program, argument))
+            .collect::<Option<Vec<_>>>()?;
+        let payload = |ty: &Type| canonical(program, ty.trace_payload().as_ref().unwrap_or(ty));
+        let type_packs = function
+            .specialization
+            .type_packs
+            .iter()
+            .map(|pack| {
+                let types = pack.types.iter().map(payload).collect::<Option<Vec<_>>>()?;
+                let prefix = pack
+                    .reflected
+                    .iter()
+                    .flat_map(|inputs| &inputs.prefix)
+                    .map(|(key, ty)| Some((key, payload(ty)?)))
+                    .collect::<Option<Vec<_>>>()?;
+                Some((pack.parameter, &pack.keys, types, prefix))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let pack_inputs = function
+            .specialization
+            .pack_inputs
+            .iter()
+            .map(|entry| Some((entry.parameter, &entry.key, canonical(program, &entry.ty)?)))
+            .collect::<Option<Vec<_>>>()?;
+        // The same source lambda may close over different static
+        // functions when its enclosing function is specialized.
+        let mut targets = Vec::new();
+        walk_statements(&function.body.statements, &mut |expression| {
+            let called = match &expression.kind {
+                crate::hir::ExprKind::Call { callee, .. } => Some(callee),
+                crate::hir::ExprKind::StaticCallable(callee) => Some(callee.as_ref()),
+                _ => None,
+            };
+            if let Some(target) = called
+                && !matches!(target, Callee::Unread | Callee::UnreadWithConnection)
+            {
+                targets.push(FunctionKey::of(program, target).text());
+            }
+        });
+        // A nested key is already encoded. Quoting it again would escape
+        // the escapes at every level. Its byte length frames it as-is.
+        let mut encoded = String::new();
+        let pass_keys = &function.specialization.pack_pass_keys;
+        let mut has_const =
+            !function.specialization.const_inputs.is_empty() || !pass_keys.is_empty();
+        for target in targets {
+            let (target, target_has_const) = target?;
+            has_const |= target_has_const;
+            encoded.push_str(&format!("{}#{target}", target.len()));
+        }
+        for (slot, key) in &function.specialization.const_inputs {
+            encoded.push_str(&format!("const[{slot}]:{}#{key}", key.len()));
+        }
+        if !pass_keys.is_empty() {
+            encoded.push_str(&format!("pack passes:{pass_keys:?}"));
+        }
+        let key = format!(
+            "anonymous:{}:{}:{}:{types:?}:{result:?}:{generic_arguments:?}:{type_packs:?}:{pack_inputs:?}:{encoded}",
+            function.at.file.index(),
+            function.at.span.start,
+            function.template.value,
+        );
+        Some((key, has_const))
+    };
+    Some(match whole() {
+        Some((text, constant)) => FunctionKey::Anonymous { text, constant },
+        None => FunctionKey::Open(format!("anonymous at {:?}", function.at)),
+    })
+}
+
+/// One const input of an instance: its parameter's slot, its value
+/// (GEN-13), and whether the making call's store route fixes it (TIME-8).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ConstEntry {
+    /// The parameter's position in its declaration.
+    pub slot: usize,
+    /// The value, independent of how it is written.
+    pub key: String,
+    /// The making call's store route proves the input fixed.
+    pub store_fixed: bool,
+}
+
+/// What an instance is (GEN-2, GEN-13, GEN-16, FN-8, FN-17, TST-1): the
+/// identity [`Program::make_instance`] makes one instance for. It is
+/// built from the request alone ([`Program::instance_key`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InstanceKey {
+    /// The declaration's module and its position there.
+    pub declaration: (usize, usize),
+    /// One for each generic parameter, in declared order (GEN-13); a
+    /// pack parameter's entry is the pack's types.
+    pub generics: Vec<GenericArg>,
+    /// The packs the request gives at no generic pack parameter of the
+    /// declaration: a reflected pack of a parameter (GEN-17).
+    pub packs: Vec<(usize, PackArg)>,
+    /// FN-17: the function given at each parameter of function type.
+    pub functions: Vec<(usize, FunctionKey)>,
+    /// FN-8, FN-19: the slot, key and type of each entry its pack
+    /// parameters hold. `None` where the request does not say, or where
+    /// the declaration has no pack its body reads.
+    pub pack_entries: Option<Vec<(usize, PackKey, TypeKey)>>,
+    /// FN-1: the const inputs a compile-time check reads, and no other.
+    pub constants: Vec<ConstEntry>,
+    /// GEN-16: what answers each requirement it states.
+    pub answers: Vec<AnswerKey>,
+    /// TST-1: the test module whose candidates the instance sees.
+    pub scope: Option<usize>,
+    /// Every part is whole and each generic and function parameter has
+    /// its argument: a target can write the instance. Read from the
+    /// parts above, so it does not tell two keys apart.
+    whole: bool,
+}
+
+impl InstanceKey {
+    /// Whether a target can write the instance: every type, constant,
+    /// answer and function in it is whole, and the request gives each
+    /// generic parameter and each parameter of function type.
+    pub fn is_whole(&self) -> bool {
+        self.whole
+    }
+}
+
+/// The generic arguments of a call of `declaration` as keys, with each
+/// generic pack's types from `type_packs`, and whether the call gives
+/// one for each generic parameter.
+fn generic_args(
+    program: &Program,
+    declaration: (usize, usize),
+    generics: &[Argument],
+    type_packs: &[TypePackArgument],
+) -> (Vec<GenericArg>, bool) {
+    let declared = match program
+        .modules
+        .get(declaration.0)
+        .and_then(|module| module.details.get(declaration.1))
+    {
+        Some(Detail::Callable(signature)) => &signature.generics[..],
+        Some(Detail::Struct(read)) => &read.generics[..],
+        _ => &[],
+    };
+    let keys = generics
+        .iter()
+        .enumerate()
+        .map(|(index, argument)| {
+            let pack = declared
+                .get(index)
+                .is_some_and(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
+            if !pack {
+                return GenericArg::of(program, argument);
+            }
+            match type_packs.iter().find(|pack| pack.parameter == index) {
+                Some(given) => GenericArg::Pack(PackArg::of(program, given)),
+                None => GenericArg::UnboundPack(Box::new(GenericArg::of(program, argument))),
+            }
+        })
+        .collect();
+    (keys, generics.len() == declared.len())
+}
+
+/// What a request says each of an instance's parts is, before it is
+/// keyed.
+pub(crate) struct Request<'a> {
+    pub(crate) declaration: (usize, usize),
+    pub(crate) generics: &'a [Argument],
+    pub(crate) requirements: &'a [Answer],
+    pub(crate) inputs: InstanceInputs<'a>,
+}
+
+impl Request<'_> {
+    /// The request's key.
+    fn key(&self, program: &Program) -> InstanceKey {
+        let (module, declaration) = self.declaration;
+        let signature = match program
+            .modules
+            .get(module)
+            .and_then(|unit| unit.details.get(declaration))
+        {
+            Some(Detail::Callable(signature)) => Some(signature),
+            _ => None,
+        };
+        let (generics, arity) = generic_args(
+            program,
+            self.declaration,
+            self.generics,
+            self.inputs.type_packs,
+        );
+        let pack_generic = |index: usize| {
+            signature
+                .and_then(|signature| signature.generics.get(index))
+                .is_some_and(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        };
+        let packs: Vec<_> = self
+            .inputs
+            .type_packs
+            .iter()
+            .filter(|pack| !pack_generic(pack.parameter))
+            .map(|pack| (pack.parameter, PackArg::of(program, pack)))
+            .collect();
+        let mut functions: Vec<_> = self
+            .inputs
+            .functions
+            .iter()
+            .map(|(slot, target)| (*slot, FunctionKey::of(program, target)))
+            .collect();
+        functions.sort_by_key(|(slot, _)| *slot);
+        let pack_entries = self.inputs.pack_inputs.map(|entries| {
+            entries
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.parameter,
+                        entry.key.clone(),
+                        TypeKey::of(program, &entry.ty),
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        let constants: Vec<_> = self
+            .inputs
+            .constants
+            .iter()
+            .map(|input| ConstEntry {
+                slot: input.slot,
+                key: input.key.clone(),
+                store_fixed: input.store_fixed,
+            })
+            .collect();
+        let answers: Vec<_> = self
+            .requirements
+            .iter()
+            .map(|answer| AnswerKey::of(program, answer))
+            .collect();
+        // FN-17: a target writes an instance only with the function each
+        // parameter of function type is given.
+        let functions_given = signature.is_none_or(|signature| {
+            signature
+                .parameters
+                .iter()
+                .enumerate()
+                .filter(|(_, parameter)| matches!(parameter.ty, Type::Function(_)))
+                .all(|(slot, _)| {
+                    functions
+                        .iter()
+                        .any(|(given, key)| *given == slot && key.is_whole())
+                })
+        });
+        let entries_whole = pack_entries.as_ref().is_none_or(|entries| {
+            entries
+                .iter()
+                .all(|(_, _, ty)| matches!(ty, TypeKey::Whole(_)))
+        });
+        let whole = arity
+            && generics.iter().all(GenericArg::is_whole)
+            && functions_given
+            && entries_whole
+            && answers.iter().all(|answer| answer.text().is_some());
+        InstanceKey {
+            declaration: self.declaration,
+            generics,
+            packs,
+            functions,
+            pack_entries,
+            constants,
+            answers,
+            scope: self
+                .inputs
+                .test_candidates
+                .map(crate::TestCandidateScope::module),
+            whole,
+        }
+    }
+}
+
+/// The position of an instance in the table, in the order it was first
+/// asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct InstanceId(usize);
+
+impl InstanceId {
+    /// Its position in [`InstanceSet::instances`].
+    pub fn index(self) -> usize {
+        self.0
+    }
+}
+
+/// What reading an instance's body reported, kept with the instance so
+/// that each stage that reads the instance reads the same reports.
+#[derive(Debug, Clone, Default)]
+pub struct Faults {
+    /// Placing its arguments: a configuration that does not fit the
+    /// selected candidate (FN-18, GEN-16).
+    pub placing: Diagnostics,
+    /// Reading its body again with concrete types (GEN-7).
+    pub body: Diagnostics,
+}
+
+/// Whether an instance was read with no error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstanceState {
+    /// Read with no error.
+    Checked,
+    /// Reading it reported an error ([`Faults`], or a check of its uses).
+    Rejected,
+}
+
+/// One instance: its key, its generic-free signature and body, and what
+/// reading them reported.
+#[derive(Debug, Clone)]
+pub struct Instance {
+    key: InstanceKey,
+    pub(crate) checked: CheckedInstance,
+    faults: Faults,
+}
+
+impl Instance {
+    /// What the instance is.
+    pub fn key(&self) -> &InstanceKey {
+        &self.key
+    }
+
+    /// Its signature, with the generic arguments in place.
+    pub fn signature(&self) -> &Signature {
+        &self.checked.signature
+    }
+
+    /// Its body, with the generic arguments in place, and each operation
+    /// the declaration requires as the call of the candidate that
+    /// answers it (GEN-16).
+    pub fn body(&self) -> &Body {
+        &self.checked.body
+    }
+
+    /// What reading it reported.
+    pub fn faults(&self) -> &Faults {
+        &self.faults
+    }
+
+    /// The reports of checks that judge the instance's own body: the
+    /// placing and reading reports, the `switch` labels of the placed
+    /// body (CTRL-6), and the uses of a result its selected candidate
+    /// changed (GEN-7).
+    pub fn reports(&self) -> impl Iterator<Item = &hgl_diagnostics::Diagnostic> {
+        self.faults
+            .placing
+            .as_slice()
+            .iter()
+            .chain(self.faults.body.as_slice())
+            .chain(self.checked.label_reports.as_slice())
+            .chain(
+                self.checked
+                    .result_uses
+                    .iter()
+                    .flat_map(|uses| uses.reports.as_slice()),
+            )
+    }
+
+    /// Whether it was read with no error.
+    pub fn state(&self) -> InstanceState {
+        if self
+            .reports()
+            .any(|report| report.severity == Severity::Error)
+        {
+            InstanceState::Rejected
+        } else {
+            InstanceState::Checked
+        }
+    }
+}
+
+/// The instances of a program, each made once ([`Program::make_instance`]).
+#[derive(Debug, Clone, Default)]
+pub struct InstanceSet {
+    /// By [`InstanceId`], in the order first asked for.
+    instances: Vec<Arc<Instance>>,
+    /// Each key asked for, with its instance: `None` for a declaration
+    /// that is no function or has no body.
+    by_key: HashMap<InstanceKey, Option<InstanceId>>,
+    /// The instances of each declaration, in the order first asked for.
+    by_declaration: BTreeMap<(usize, usize), Vec<InstanceId>>,
+    /// How many instances analysis made. Those after were made for a
+    /// target after analysis ended (FN-17).
+    analysed: Option<usize>,
+}
+
+impl InstanceSet {
+    /// The instances, in the order first asked for.
+    pub fn instances(&self) -> &[Arc<Instance>] {
+        &self.instances
+    }
+
+    /// The instance `id`.
+    pub fn get(&self, id: InstanceId) -> &Arc<Instance> {
+        &self.instances[id.0]
+    }
+
+    /// The instance made for `key`, if one was.
+    pub fn find(&self, key: &InstanceKey) -> Option<InstanceId> {
+        self.by_key.get(key).copied().flatten()
+    }
+
+    /// The instances of `declaration`, in the order first asked for.
+    pub fn of_declaration(&self, declaration: (usize, usize)) -> &[InstanceId] {
+        self.by_declaration
+            .get(&declaration)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether analysis made `id`. One made later was made for a
+    /// target's function specialisation after analysis ended (FN-17).
+    pub fn analysed(&self, id: InstanceId) -> bool {
+        self.analysed.is_none_or(|count| id.0 < count)
+    }
+}
+
+impl Program {
+    /// The key of the instance a request makes (GEN-2, GEN-13, GEN-16,
+    /// FN-17, TST-1). Pack entries the body never reads, of a
+    /// declaration with no pack parameter, take no part in it.
+    pub fn instance_key(
+        &self,
+        declaration: (usize, usize),
+        generics: &[Argument],
+        requirements: &[Answer],
+        inputs: InstanceInputs<'_>,
+    ) -> InstanceKey {
+        Request {
+            declaration,
+            generics,
+            requirements,
+            inputs: self.relevant_inputs(declaration, inputs),
+        }
+        .key(self)
+    }
+
+    /// The instance a request makes, made once for its key: the
+    /// declaration's signature and body as the request takes them
+    /// ([`Instance`]). `None` for a declaration that is no function, or
+    /// has no body.
+    ///
+    /// `generics` is what each generic parameter stands for, in the
+    /// order declared, and `requirements` what answers each requirement
+    /// the declaration states: both as a call records them
+    /// ([`Callee::Function`], [`Callee::Candidate`]). `inputs` gives the
+    /// functions, packs, const inputs and test scope the call supplies.
+    pub fn make_instance(
+        &self,
+        declaration: (usize, usize),
+        generics: &[Argument],
+        requirements: &[Answer],
+        inputs: InstanceInputs<'_>,
+    ) -> Option<InstanceId> {
+        let inputs = self.relevant_inputs(declaration, inputs);
+        let request = Request {
+            declaration,
+            generics,
+            requirements,
+            inputs,
+        };
+        let key = request.key(self);
+        if let Some(found) = self.instance_set.borrow().by_key.get(&key) {
+            return *found;
+        }
+        // TIME-8: the making call's fixed store inputs are this
+        // instance's, whichever stage asks for it first.
+        let made = {
+            let _store_inputs = self.store_input_scope(declaration, inputs.constants);
+            let placing = std::cell::RefCell::new(Diagnostics::new());
+            let mut body = Diagnostics::new();
+            self.checked_instance(
+                declaration,
+                generics,
+                requirements,
+                inputs,
+                &placing,
+                &mut body,
+            )
+            .map(|checked| Instance {
+                key: key.clone(),
+                checked,
+                faults: Faults {
+                    placing: placing.into_inner(),
+                    body,
+                },
+            })
+        };
+        // A borrow is held only after the body is read: reading it can
+        // ask for other instances.
+        let mut set = self.instance_set.borrow_mut();
+        if let Some(found) = set.by_key.get(&key) {
+            return *found;
+        }
+        let id = made.map(|instance| {
+            let id = InstanceId(set.instances.len());
+            set.instances.push(Arc::new(instance));
+            set.by_declaration.entry(declaration).or_default().push(id);
+            id
+        });
+        set.by_key.insert(key, id);
+        id
+    }
+
+    /// The instance `id` ([`Program::make_instance`]).
+    pub fn instance(&self, id: InstanceId) -> Arc<Instance> {
+        Arc::clone(self.instance_set.borrow().get(id))
+    }
+
+    /// The program's instances. The table is borrowed until the result
+    /// is dropped; [`Program::make_instance`] cannot run meanwhile.
+    pub fn instances(&self) -> Ref<'_, InstanceSet> {
+        self.instance_set.borrow()
+    }
+
+    /// Marks the end of analysis in the table ([`InstanceSet::analysed`]).
+    pub(crate) fn close_instances(&self) {
+        let mut set = self.instance_set.borrow_mut();
+        set.analysed = Some(set.instances.len());
+    }
+
+    /// The inputs that decide an instance: pack entries count only for a
+    /// declaration with a pack parameter, or a body that forwards packs
+    /// and so reads them (FN-8, FN-19).
+    fn relevant_inputs<'a>(
+        &self,
+        (module, declaration): (usize, usize),
+        inputs: InstanceInputs<'a>,
+    ) -> InstanceInputs<'a> {
+        let Some(unit) = self.modules.get(module) else {
+            return inputs;
+        };
+        let packs = matches!(
+            unit.details.get(declaration),
+            Some(Detail::Callable(signature))
+                if signature.parameters.iter().any(|parameter| parameter.pack.is_some())
+        );
+        let forwards = unit
+            .bodies
+            .get(declaration)
+            .and_then(Option::as_ref)
+            .is_some_and(crate::values::has_forwarded_calls);
+        InstanceInputs {
+            pack_inputs: inputs.pack_inputs.filter(|_| packs || forwards),
+            ..inputs
+        }
+    }
+}
+
+/// `ty` with each constant in it, a size or a constant argument at any
+/// depth, held by its value alone, as it is written put aside:
+/// `list<i64, ((N + 1) % 2)>` at `N = 1` is `list<i64, 0>`. An
+/// instance's key holds a type that is not whole so.
+pub(crate) fn by_value(ty: &Type) -> Type {
+    let constant = |constant: &Constant| Constant {
+        text: String::new(),
+        value: constant.value.clone(),
+    };
+    let part = |inner: &Type| Box::new(by_value(inner));
+    match ty {
+        Type::Named {
+            name,
+            module,
+            declaration,
+            arguments,
+            kind,
+        } => Type::Named {
+            name: name.clone(),
+            module: *module,
+            declaration: *declaration,
+            arguments: arguments
+                .iter()
+                .map(|argument| match argument {
+                    Argument::Type(ty) => Argument::Type(by_value(ty)),
+                    Argument::Constant(given) => Argument::Constant(constant(given)),
+                    Argument::NoResult => Argument::NoResult,
+                })
+                .collect(),
+            kind: *kind,
+        },
+        Type::Tuple(elements) => Type::Tuple(elements.iter().map(by_value).collect()),
+        Type::List { element, size } => Type::List {
+            element: part(element),
+            size: size.as_ref().map(constant),
+        },
+        Type::Set(inner) => Type::Set(part(inner)),
+        Type::Endpoint(inner) => Type::Endpoint(part(inner)),
+        Type::Atomic(inner) => Type::Atomic(part(inner)),
+        Type::Delta(inner) => Type::Delta(part(inner)),
+        Type::Nullable(inner) => Type::Nullable(part(inner)),
+        Type::Trace { cell, style } => Type::Trace {
+            cell: part(cell),
+            style: *style,
+        },
+        Type::Dict { key, value } => Type::Dict {
+            key: part(key),
+            value: part(value),
+        },
+        Type::RollingWindow {
+            value,
+            maximum,
+            minimum,
+        } => Type::RollingWindow {
+            value: part(value),
+            maximum: constant(maximum),
+            minimum: minimum.as_ref().map(constant),
+        },
+        Type::Result { value, error } => Type::Result {
+            value: part(value),
+            error: part(error),
+        },
+        other => other.clone(),
+    }
+}

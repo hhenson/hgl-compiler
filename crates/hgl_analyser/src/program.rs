@@ -73,6 +73,10 @@ pub struct Program {
     pub(crate) unplanned_module_patterns: std::cell::RefCell<HashMap<Location, (bool, bool)>>,
     /// Source diagnostics for a branch selected only by a pack key (CTRL-16).
     pub(crate) pack_branch_reports: HashMap<Location, Vec<Diagnostic>>,
+    /// The instances of generic declarations, each made once by its key
+    /// ([`Program::make_instance`]). A `RefCell` lets a stage that holds
+    /// the program by shared reference add one (interior mutability).
+    pub(crate) instance_set: std::cell::RefCell<crate::instance_set::InstanceSet>,
 }
 
 impl Program {
@@ -371,7 +375,7 @@ pub struct Module {
     /// it selects for itself (GEN-3, GEN-7, GEN-5): one entry
     /// for each of `declarations`, in the same order. The body defers
     /// each callee and retains its value phase where known.
-    /// [`Program::instance`] selects the candidate.
+    /// [`Program::make_instance`] selects the candidate.
     pub(crate) selecting: Vec<Vec<crate::values::Selecting>>,
     /// The checked body of each directly invoked anonymous function the
     /// declarations, constants and defaults write. The cycle check reads
@@ -395,7 +399,7 @@ impl Module {
 
     /// True where the body of `declaration` has a call whose candidate
     /// is selected for each instance of the declaration: its candidate
-    /// is known only in an instance ([`Program::instance`]), so the
+    /// is known only in an instance ([`Program::make_instance`]), so the
     /// body is written for each.
     pub fn selects_per_instance(&self, declaration: usize) -> bool {
         self.selecting

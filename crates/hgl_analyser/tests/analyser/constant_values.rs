@@ -644,10 +644,14 @@ fn a_composite_constant_is_its_elements_in_an_instance() {
             }
         });
         let (module, declaration, generics, requirements) = called.expect("a call");
-        let (_, instance) = checked
-            .program
-            .instance(module, declaration, &generics, &requirements)
-            .expect("the callee has a body");
+        let (_, instance) = crate::common::instance(
+            &checked.program,
+            (module, declaration),
+            &generics,
+            &requirements,
+            hgl_analyser::InstanceInputs::default(),
+        )
+        .expect("the callee has a body");
         let Some(Stmt::Return {
             value: Some(value), ..
         }) = instance.statements.first()

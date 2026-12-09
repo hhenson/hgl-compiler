@@ -9,8 +9,6 @@ use hgl_analyser::hir::{
 use hgl_analyser::{Program, Signature, Type};
 use hgl_diagnostics::Location;
 
-use crate::canonical::canonical;
-
 /// A concrete parameter's origin in the unexpanded call.
 #[derive(PartialEq, Eq)]
 pub(crate) struct Slot {
@@ -66,26 +64,6 @@ impl Captures {
                     key: slot.pack.clone()?,
                     ty: ty.clone(),
                 })
-            })
-            .collect()
-    }
-
-    /// Types and keys of the captures distinguish instances of both
-    /// homogeneous and heterogeneous packs.
-    pub(crate) fn key(&self, program: &Program) -> Option<Vec<String>> {
-        self.entries
-            .iter()
-            .map(|(slot, ty)| {
-                let captured = match &slot.pack {
-                    Some(PackKey::Position(index)) => index.to_string(),
-                    Some(PackKey::Name(name)) => name.clone(),
-                    None => return None,
-                };
-                Some(format!(
-                    "{}[{captured}]:{}",
-                    slot.parameter,
-                    canonical(program, ty)?
-                ))
             })
             .collect()
     }

@@ -296,8 +296,8 @@ The declarations before a named test's statements are checked with the
 test as their binding scope (TST-1). A call there sees the module's
 candidates and any candidate of the same operator declared in the test.
 When a generic call needs such a candidate as evidence (GEN-16), the
-call records it as an answer. Lowering distinguishes instances that
-have different test-local answers.
+call records it as an answer. Instances with different answers are
+different instances (`InstanceKey::answers`).
 
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,
@@ -1080,7 +1080,7 @@ the body is declared, under what its `requires` states (GEN-7): a named
 operator requirement makes it the required operation; a membership
 (`T in {i64, f64}`) authorises it where "each listed type has one"
 (GEN-3), and each instance then selects its own
-(`values::Selecting`, which `Program::instance` reads for the target);
+(`values::Selecting`, which `Program::make_instance` reads for the target);
 otherwise it is rejected there. Only
 the calls that reach one of those are followed, each instance once
 however many calls make it, and at most `hgl_analyser::INSTANCES`
@@ -1102,9 +1102,11 @@ in each. A type that writes a struct's arguments is held to them, and
 one that writes none to the defaults (GEN-2), which are read where the
 struct is declared.
 
-`Program::instance` puts the two together for a target with no generics
-of its own. Given a declaration, the generic arguments of one call of
-it and that call's answers, it returns the declaration's signature and
+`Program::make_instance` puts the two together for a target with no
+generics of its own. Given a declaration, the generic arguments of one
+call of it, that call's answers and its other inputs, it makes the
+instance once for its key and returns its `InstanceId`
+(`instance_set`). The entry holds the declaration's signature and
 body with each generic parameter replaced by what it stands for, each
 `Callee::Required` replaced by the call of the candidate that answers
 it, each `Stated` answer of a call in the body replaced by what answers
@@ -1112,6 +1114,21 @@ the declaration's own requirement, and a generic value read as a value
 replaced by the constant given (GEN-13). So a call in the returned body
 names no generic parameter of the declaration, and asks for a whole
 instance in turn. Nothing is analysed again.
+
+The instance table (`instance_set::InstanceSet`, on `Program`) has one
+entry for each `InstanceKey`: the declaration, what each generic
+parameter stands for, the function given at each parameter of function
+type (FN-17), the entries its packs hold (FN-8), the const inputs a
+check reads (FN-1), what answers each requirement (GEN-16) and the test
+scope (TST-1). A type in the key is its canonical text (`canonical`)
+until types compare structurally (hgl-compiler#1041). Each entry keeps
+what reading its body reported (`Faults`), so the instance walk
+(`requirements::instances_hold`), the operator-default and
+forwarded-pack walks and lowering read one reading of each instance
+and its reports; none reads an instance's body a second time. Entries
+are kept in the order first asked for. Analysis marks the table's end
+(`InstanceSet::analysed`); a target's function specialisations made
+after it are entries too (`hgl_lower::instances::Instances::unchecked`).
 
 A call that writes the operator's generic arguments, `make<T>()`, is
 the requirement those agree with (GEN-8): what the operator's signature

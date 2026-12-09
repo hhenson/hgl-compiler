@@ -20,7 +20,7 @@
 //! written in the declaration's module. It starts from every body that
 //! is not itself written by instance, and from every test. The
 //! analyser gives the body of each instance
-//! ([`Program::instance`]), whose own calls ask for more: the graph
+//! ([`Program::make_instance`]), whose own calls ask for more: the graph
 //! above asks for core's candidate of `+` for `f64`, which core's
 //! OPS-9 gives a body of its own.
 //!
@@ -42,29 +42,28 @@
 //! entry's result (core's CRUN-8). So do the statements it sets its
 //! run's store with (UNIT-14).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fmt::Write;
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use hgl_analyser::hir::{
-    Answer, Argument, Body, Callee, Expr, ExprKind, Local, Node, Run, Stmt, TypePackArgument,
-    ValueCategory, walk_statement_nodes_at, walk_statements,
+    Answer, Argument, Body, Callee, Expr, ExprKind, Local, Node, PackKey, Run, Stmt,
+    TypePackArgument, ValueCategory, walk_statement_nodes_at, walk_statements,
 };
 use hgl_analyser::{
-    Argument as GenericArgument, DeclarationKind, Detail, GenericKind, LayoutApplications,
-    LocalKind, Program, Role, Signature, Type,
+    Argument as GenericArgument, DeclarationKind, Detail, InstanceId, InstanceKey, InstanceState,
+    LayoutApplications, LocalKind, Program, Role, Signature, Type,
 };
 use hgl_diagnostics::Location;
 
 use crate::calls::{DefaultValue, LeftOut, applied_field_default, left_out, runtime_arguments};
-use crate::canonical::{canonical, canonical_argument};
 use crate::packs::{Captures, Slot};
 
 /// A declaration specialized for one set of generic and function
 /// arguments (GEN-2, FN-17).
 pub struct Instance {
-    /// Each generic argument as text no other is written as
-    /// (`canonical_argument`): what tells one instance from another.
-    key: Vec<String>,
+    /// The analyser's instance this one writes.
+    pub id: InstanceId,
+    /// What the instance is: what tells one instance from another.
+    key: InstanceKey,
     /// What follows the declaration's own name in the name a target
     /// gives the instance: the generic arguments, each character that is
     /// no letter or digit as `_`, and a number where two instances would
@@ -86,6 +85,11 @@ pub struct Instance {
 }
 
 impl Instance {
+    /// What the instance is ([`InstanceKey`]).
+    pub fn key(&self) -> &InstanceKey {
+        &self.key
+    }
+
     /// The concrete parameter an analysed argument supplies.
     pub fn parameter(&self, argument: &Argument) -> Option<usize> {
         if matches!(argument.value.kind, ExprKind::StaticCallable(_)) {
@@ -184,7 +188,10 @@ pub struct Instances {
     requiring: BTreeSet<(usize, usize)>,
     callable_limits: CallableLimits,
     /// The exact instances that exceeded the target's growth limit.
-    growing: BTreeSet<(usize, usize, Vec<String>)>,
+    growing: HashSet<InstanceKey>,
+    /// Instances made for this target after analysis whose reading
+    /// reported an error ([`Instances::unchecked`]).
+    unchecked: Vec<InstanceId>,
 }
 
 /// The target's resource limits for instancing static function arguments.
@@ -294,25 +301,27 @@ pub fn run_wiring(program: &Program, call: &Expr, eval: &Type) -> Option<Wiring>
     let instance = if generics.is_empty() {
         None
     } else {
-        program.instance_with_inputs(
-            (*module, *declaration),
-            generics,
-            requirements,
-            hgl_analyser::InstanceInputs {
-                functions: &functions_of(arguments),
-                type_packs: callee.type_packs(),
-                pack_inputs: Some(&captures.inputs()),
-                test_candidates: callee.test_candidates(),
-                ..hgl_analyser::InstanceInputs::default()
-            },
-        )
+        program
+            .make_instance(
+                (*module, *declaration),
+                generics,
+                requirements,
+                hgl_analyser::InstanceInputs {
+                    functions: &functions_of(arguments),
+                    type_packs: callee.type_packs(),
+                    pack_inputs: Some(&captures.inputs()),
+                    test_candidates: callee.test_candidates(),
+                    ..hgl_analyser::InstanceInputs::default()
+                },
+            )
+            .map(|id| program.instance(id))
     };
     // Where the target's own types are known, its inputs and result are
     // of them; otherwise they are read back from the traces.
     let known = signature.generics.is_empty() || instance.is_some();
     let parameters = instance
         .as_ref()
-        .map_or(&signature.parameters, |(taken, _)| &taken.parameters);
+        .map_or(&signature.parameters, |taken| &taken.signature().parameters);
     let inputs = runtime_arguments(arguments)
         .filter_map(|(position, argument)| {
             let parameter = parameters.get(argument.parameter?)?;
@@ -592,142 +601,7 @@ fn exceeds_growth(
     false
 }
 
-/// Identify the candidate that answers a callable's requirement, with
-/// constants keyed by their value (GEN-13, GEN-16).
-fn answer_key(program: &Program, answer: &Answer) -> Option<String> {
-    let Answer::Candidate {
-        operator,
-        module,
-        declaration,
-        generics,
-        type_packs,
-        requirements,
-    } = answer
-    else {
-        return matches!(answer, Answer::Unread).then(|| "unread".to_string());
-    };
-    let Detail::Callable(signature) = &program.modules[*module].details[*declaration] else {
-        return None;
-    };
-    let generics = generic_key(program, signature, generics, type_packs)?;
-    let requirements = requirements
-        .iter()
-        .map(|answer| answer_key(program, answer))
-        .collect::<Option<Vec<_>>>()?;
-    Some(format!(
-        "{operator:?}:{module}:{declaration}:{generics:?}:{requirements:?}"
-    ))
-}
-
-/// Identify a concrete function or operator candidate and whether its key
-/// holds an anonymous body's const inputs (GEN-13, GEN-16, FN-17).
-fn function_key(program: &Program, target: &Callee) -> Option<(String, bool)> {
-    if let Callee::Anonymous(function) = target {
-        let types = function
-            .body
-            .locals
-            .iter()
-            .take(function.template.parameters.len() + function.captures.len())
-            .map(|local| Some((canonical(program, &local.ty)?, local.category)))
-            .collect::<Option<Vec<_>>>()?;
-        let result = match &function.template.result {
-            Some(result) => Some(canonical(program, result)?),
-            None => None,
-        };
-        let generic_arguments = function
-            .specialization
-            .generics
-            .iter()
-            .map(|argument| canonical_argument(program, argument))
-            .collect::<Option<Vec<_>>>()?;
-        let type_packs = function
-            .specialization
-            .type_packs
-            .iter()
-            .map(|pack| {
-                let types = pack
-                    .types
-                    .iter()
-                    .map(|ty| canonical(program, trace_payload(ty).as_ref().unwrap_or(ty)))
-                    .collect::<Option<Vec<_>>>()?;
-                let prefix = pack
-                    .reflected
-                    .iter()
-                    .flat_map(|inputs| &inputs.prefix)
-                    .map(|(key, ty)| {
-                        Some((
-                            key,
-                            canonical(program, trace_payload(ty).as_ref().unwrap_or(ty))?,
-                        ))
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                Some((pack.parameter, &pack.keys, types, prefix))
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let pack_inputs = function
-            .specialization
-            .pack_inputs
-            .iter()
-            .map(|entry| Some((entry.parameter, &entry.key, canonical(program, &entry.ty)?)))
-            .collect::<Option<Vec<_>>>()?;
-        // The same source lambda may close over different static
-        // functions when its enclosing function is specialized.
-        let mut targets = Vec::new();
-        walk_statements(&function.body.statements, &mut |expression| {
-            if let Some(target) = called_or_supplied(expression)
-                && !matches!(target, Callee::Unread | Callee::UnreadWithConnection)
-            {
-                targets.push(function_key(program, target));
-            }
-        });
-        // A nested key is already encoded. Quoting it again would escape
-        // the escapes at every level. Its byte length frames it as-is.
-        let mut encoded = String::new();
-        let pass_keys = &function.specialization.pack_pass_keys;
-        let mut has_const =
-            !function.specialization.const_inputs.is_empty() || !pass_keys.is_empty();
-        for target in targets {
-            let (target, target_has_const) = target?;
-            has_const |= target_has_const;
-            write!(encoded, "{}#{target}", target.len()).expect("writing to a string succeeds");
-        }
-        for (slot, key) in &function.specialization.const_inputs {
-            write!(encoded, "const[{slot}]:{}#{key}", key.len())
-                .expect("writing to a string succeeds");
-        }
-        if !pass_keys.is_empty() {
-            write!(encoded, "pack passes:{pass_keys:?}").expect("writing to a string succeeds");
-        }
-        let key = format!(
-            "anonymous:{}:{}:{}:{types:?}:{result:?}:{generic_arguments:?}:{type_packs:?}:{pack_inputs:?}:{encoded}",
-            function.at.file.index(),
-            function.at.span.start,
-            function.template.value,
-        );
-        return Some((key, has_const));
-    }
-    let declared = target.declaration()?;
-    let Detail::Callable(signature) = &program.modules[declared.0].details[declared.1] else {
-        return None;
-    };
-    let arguments = generic_key(program, signature, target.generics(), target.type_packs())?;
-    let requirements = match target {
-        Callee::Function { requirements, .. } | Callee::Candidate { requirements, .. } => {
-            requirements
-                .iter()
-                .map(|answer| answer_key(program, answer))
-                .collect::<Option<Vec<_>>>()?
-        }
-        _ => return None,
-    };
-    let mut key = format!("{declared:?}:{arguments:?}:{requirements:?}");
-    if let Some(scope) = target.test_candidates() {
-        write!(key, ":test candidates[{}]", scope.module()).expect("writing to a string succeeds");
-    }
-    Some((key, false))
-}
-
-/// Marks a function key with const text that should stay out of its C++ name.
+/// Names a function argument with const text, which stays out of a target's name.
 const CONST_FUNCTION_PREFIX: &str = "function with const inputs[";
 
 /// An instance that uses a test's candidate has different evidence from
@@ -751,96 +625,127 @@ fn uses_test_candidate(program: &Program, answer: &Answer) -> bool {
     }
 }
 
-/// The generic arguments of a call of `declaration` of `module` as an
-/// instance's key. `None` where they are not whole: one of them names
-/// a generic parameter or is not known, or the call does not say what
-/// each generic parameter of the declaration is.
-fn key<'a>(
+/// The key of the instance a call of `declaration` asks for
+/// ([`InstanceKey`]). `None` where a target cannot write it: a part of
+/// it names a generic parameter or is not known, or the call does not
+/// say what each generic parameter, or each parameter of function type,
+/// of the declaration is.
+fn key(
     program: &Program,
-    (module, declaration): (usize, usize),
+    declaration: (usize, usize),
     generics: &[GenericArgument],
     type_packs: &[TypePackArgument],
     captures: &Captures,
-    functions: impl Iterator<Item = (usize, &'a Callee)> + Clone,
+    functions: &[(usize, Callee)],
     (requirements, constants, test_candidates): (
         &[Answer],
         &[hgl_analyser::ConstInput],
         Option<hgl_analyser::TestCandidateScope>,
     ),
-) -> Option<Vec<String>> {
-    let Some(Detail::Callable(signature)) = program.modules.get(module)?.details.get(declaration)
+) -> Option<InstanceKey> {
+    let Some(Detail::Callable(_)) = program
+        .modules
+        .get(declaration.0)?
+        .details
+        .get(declaration.1)
     else {
         return None;
     };
-    let mut key = generic_key(program, signature, generics, type_packs)?;
-    if let Some(scope) = test_candidates {
-        key.push(format!("test candidates[{}]", scope.module()));
+    let key = program.instance_key(
+        declaration,
+        generics,
+        requirements,
+        hgl_analyser::InstanceInputs {
+            functions,
+            type_packs,
+            pack_inputs: Some(&captures.inputs()),
+            constants,
+            test_candidates,
+        },
+    );
+    key.is_whole().then_some(key)
+}
+
+/// What follows the declaration's own name in the name a target gives
+/// an instance: its generic arguments, its test scope, its packs'
+/// entries, the functions it is given and, where a test's candidate
+/// answers one, its requirements, each character that is no letter or
+/// digit as `_`. A const input is marked, not written out.
+fn plain_name(program: &Program, key: &InstanceKey, requirements: &[Answer]) -> String {
+    let Some(Detail::Callable(signature)) = &program.modules[key.declaration.0]
+        .details
+        .get(key.declaration.1)
+    else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = key
+        .generics
+        .iter()
+        .filter_map(|argument| argument.text())
+        .collect();
+    if let Some(scope) = key.scope {
+        parts.push(format!("test candidates[{scope}]"));
     }
     if signature
         .parameters
         .iter()
         .any(|parameter| parameter.pack.is_some())
     {
-        key.push("arguments".to_string());
-        key.extend(captures.key(program)?);
+        parts.push("arguments".to_string());
+        for (parameter, captured, ty) in key.pack_entries.iter().flatten() {
+            let captured = match captured {
+                PackKey::Position(index) => index.to_string(),
+                PackKey::Name(name) => name.clone(),
+            };
+            parts.push(format!(
+                "{parameter}[{captured}]:{}",
+                ty.whole().unwrap_or_default()
+            ));
+        }
     }
     for (slot, parameter) in signature.parameters.iter().enumerate() {
         if !matches!(parameter.ty, Type::Function(_)) {
             continue;
         }
-        let (_, target) = functions.clone().find(|(index, _)| *index == slot)?;
-        let (target, has_const) = function_key(program, target)?;
+        let Some((target, has_const)) = key
+            .functions
+            .iter()
+            .find(|(given, _)| *given == slot)
+            .and_then(|(_, target)| target.text())
+        else {
+            continue;
+        };
+        // A const input's text stays out of the name.
         if has_const {
-            key.push(format!("{CONST_FUNCTION_PREFIX}{slot}]:{target}"));
+            parts.push(format!("{CONST_FUNCTION_PREFIX}{slot}]"));
         } else {
-            key.push(format!("function[{slot}]:{target}"));
+            parts.push(format!("function[{slot}]:{target}"));
         }
     }
     if requirements
         .iter()
         .any(|answer| uses_test_candidate(program, answer))
     {
-        key.push("test requirements".to_string());
-        key.extend(
-            requirements
-                .iter()
-                .map(|answer| answer_key(program, answer))
-                .collect::<Option<Vec<_>>>()?,
-        );
+        parts.push("test requirements".to_string());
+        parts.extend(key.answers.iter().filter_map(|answer| answer.text()));
     }
-    key.extend(
-        constants
-            .iter()
-            .map(|input| format!("const[{}]:{}", input.slot, input.key)),
-    );
-    Some(key)
-}
-
-/// The canonical identity of the type, pack and constant arguments.
-fn generic_key(
-    program: &Program,
-    signature: &Signature,
-    generics: &[GenericArgument],
-    type_packs: &[TypePackArgument],
-) -> Option<Vec<String>> {
-    if generics.len() != signature.generics.len() {
-        return None;
+    let mut plain: String = parts
+        .join("_")
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if !key.constants.is_empty() {
+        // The suffix distinguishes const instances without embedding
+        // the text of a potentially long pattern in an identifier.
+        plain.push_str("_const");
     }
-    let mut key = Vec::new();
-    for (index, (generic, argument)) in signature.generics.iter().zip(generics).enumerate() {
-        if matches!(generic.kind, GenericKind::Pack { .. }) {
-            let pack = type_packs.iter().find(|pack| pack.parameter == index)?;
-            let types = pack
-                .types
-                .iter()
-                .map(|ty| canonical(program, trace_payload(ty).as_ref().unwrap_or(ty)))
-                .collect::<Option<Vec<_>>>()?;
-            key.push(format!("pack[{}]", types.join(", ")));
-        } else {
-            key.push(canonical_argument(program, argument)?);
-        }
-    }
-    Some(key)
+    plain
 }
 
 impl Instances {
@@ -972,7 +877,7 @@ impl Instances {
                 &next.generics,
                 &next.type_packs,
                 &next.captures,
-                next.functions.iter().map(|(slot, target)| (*slot, target)),
+                &next.functions,
                 (&next.requirements, &next.constants, next.test_candidates),
             ) else {
                 continue;
@@ -995,9 +900,7 @@ impl Instances {
                 parent,
                 instances.callable_limits.growth,
             ) {
-                instances
-                    .growing
-                    .insert((next.module, next.declaration, key));
+                instances.growing.insert(key);
                 continue;
             }
             // No rule says a program whose instances never end is
@@ -1010,7 +913,7 @@ impl Instances {
                 continue;
             }
             *count += 1;
-            let Some((mut signature, mut body)) = program.instance_with_inputs(
+            let Some(id) = program.make_instance(
                 (next.module, next.declaration),
                 &next.generics,
                 &next.requirements,
@@ -1024,35 +927,15 @@ impl Instances {
             ) else {
                 continue;
             };
+            // The analyser read the instance once, with what reading it
+            // reported; lowering writes what it read.
+            let made = program.instance(id);
+            let unchecked =
+                !program.instances().analysed(id) && made.state() == InstanceState::Rejected;
+            let (mut signature, mut body) = (made.signature().clone(), made.body().clone());
             let (slots, pack_use) = next.captures.expand(&mut signature, &mut body);
             layouts.instance(&signature, &body);
-            // The arguments as part of a name.
-            let mut plain: String = key[..key.len() - next.constants.len()]
-                .iter()
-                .map(|part| {
-                    if part.starts_with(CONST_FUNCTION_PREFIX) {
-                        part.split_once(':')
-                            .map_or(part.as_str(), |(binding, _)| binding)
-                    } else {
-                        part.as_str()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("_")
-                .chars()
-                .map(|character| {
-                    if character.is_ascii_alphanumeric() {
-                        character
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            if !next.constants.is_empty() {
-                // The suffix distinguishes const instances without embedding
-                // the text of a potentially long pattern in an identifier.
-                plain.push_str("_const");
-            }
+            let plain = plain_name(program, &key, &next.requirements);
             // Two sets of arguments may differ only in characters that
             // are no letter or digit: a number then tells them apart.
             let mut suffix = plain.clone();
@@ -1078,11 +961,15 @@ impl Instances {
                     .into_iter()
                     .map(|asked| (asked, root, parent)),
             );
+            if unchecked {
+                instances.unchecked.push(id);
+            }
             instances
                 .declared
                 .entry((next.module, next.declaration))
                 .or_default()
                 .push(Instance {
+                    id,
                     key,
                     suffix,
                     signature,
@@ -1317,6 +1204,14 @@ impl Instances {
         })
     }
 
+    /// The instances made for this target after analysis ended, a
+    /// function specialisation's (FN-17), whose reading reported an
+    /// error the analyser did not report. Empty for a program the
+    /// analyser checked whole.
+    pub fn unchecked(&self) -> &[InstanceId] {
+        &self.unchecked
+    }
+
     /// The instances of `declaration` of `module`, in the order they
     /// were first asked for.
     pub fn declared(&self, module: usize, declaration: usize) -> &[Instance] {
@@ -1340,7 +1235,7 @@ impl Instances {
             generics,
             &[],
             &Captures::default(),
-            std::iter::empty(),
+            &[],
             (&[], &[], None),
         )?;
         self.declared(module, declaration)
@@ -1390,13 +1285,11 @@ impl Instances {
             return None;
         }
         let key = call_key(program, callee, arguments)?;
-        self.growing
-            .contains(&(module, declaration, key))
-            .then_some(CallableLimit::Growth)
+        self.growing.contains(&key).then_some(CallableLimit::Growth)
     }
 }
 
-fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Option<Vec<String>> {
+fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Option<InstanceKey> {
     let (module, declaration) = callee.declaration()?;
     let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {
         return None;
@@ -1415,7 +1308,7 @@ fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Optio
         callee.generics(),
         callee.type_packs(),
         &captures,
-        function_arguments(arguments),
+        &functions_of(arguments),
         (requirements, &constants, callee.test_candidates()),
     )
 }

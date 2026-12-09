@@ -46,22 +46,21 @@ fn instance_with_keys(
             .map(|(key, _)| PackKey::Name((*key).to_string()))
             .collect(),
     };
-    checked
-        .program
-        .instance_with_inputs(
-            declaration,
-            &[],
-            &[],
-            InstanceInputs {
-                functions: &[],
-                type_packs: &[pack],
-                pack_inputs: Some(&[]),
-                constants: &[],
-                test_candidates: None,
-            },
-        )
-        .expect("the instance checks")
-        .1
+    crate::common::instance(
+        &checked.program,
+        declaration,
+        &[],
+        &[],
+        InstanceInputs {
+            functions: &[],
+            type_packs: &[pack],
+            pack_inputs: Some(&[]),
+            constants: &[],
+            test_candidates: None,
+        },
+    )
+    .expect("the instance checks")
+    .1
 }
 
 /// The `str` constants read in a body, in order (the pass keys among
