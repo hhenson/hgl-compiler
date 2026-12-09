@@ -1,0 +1,1157 @@
+//! The monomorphisation pass: the instances of generic declarations a
+//! program asks for, made for a target before lowering starts (GEN-2,
+//! FN-17). It sits between the analyser's checks and lowering:
+//!
+//! ```text
+//! analysed program --[monomorphise, target's limits]--> instances --> lowering --> transpiler
+//! ```
+//!
+//! A node or a graph is written with the types of its inputs, and a
+//! node's code calls the function chosen for those types. So a temporal
+//! function with generic parameters, and a temporal candidate of an
+//! operator with them, is written once for each set of generic arguments
+//! it is called with (GEN-2):
+//!
+//! ```text
+//! fn identity_sum<T>(lhs: T, rhs: T) -> T
+//!     requires add_(T, T) -> T => lhs +{invalid: .identity} rhs
+//! ```
+//!
+//! called with two `f64` and with two `str` is two instances. A value
+//! function and a value candidate with generic parameters is written by
+//! instance too, as a target's values are typed: which candidate answers
+//! a requirement it states (GEN-16) or a call a membership it states
+//! authorises (GEN-3, GEN-7), and what a generic value parameter is
+//! (GEN-13), each instance says.
+//!
+//! The pass starts from every body that is not itself written by
+//! instance, from every test, from an application's run statement and
+//! store (UNIT-14, core's CRUN-8), from constants and declared defaults
+//! (UNIT-8, UNIT-13), and from each `instantiate` (GEN-8). An eval asks
+//! for core's `replay` for each input it gives a trace and core's
+//! `record` for its target's result (core's CEVAL-1). Each instance it
+//! makes is an entry of the program's one instance table
+//! ([`crate::instance_set`]); one the checks already made is read, not
+//! made again. Its own calls ask for more, through calls at any depth.
+//!
+//! It ends: an instance is made once for its key; no more instances of
+//! one declaration are made from one call than [`crate::INSTANCES`]; and
+//! the target's limits ([`CallableLimits`]) bound the size, depth and
+//! growth of the function arguments an instance is specialised with
+//! (FN-17), so a request past them is declined with its reason
+//! ([`Monomorphised::callable_limit`]). Whether the program checks does
+//! not depend on these limits: an instance the pass makes that the
+//! checks did not reports what reading it found, once at each call that
+//! makes it ([`Faults`](crate::instance_set::Faults)).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+use hgl_diagnostics::{Diagnostics, Location};
+
+use crate::call_inputs::{
+    DefaultValue, LeftOut, applied_field_default, keyed_map_call, left_out, ordered_list_reduction,
+    runtime_arguments,
+};
+use crate::hir::{
+    Answer, Argument, Body, Callee, Expr, ExprKind, Node, Run, Stmt, TypePackArgument,
+};
+use crate::hir::{walk_statement_nodes_at, walk_statements};
+use crate::instance_set::{Instance, InstanceId, InstanceKey, InstanceState};
+use crate::pack_slots::{Captures, Slot};
+use crate::{
+    Argument as GenericArgument, DeclarationKind, Detail, LayoutApplications, Program, Role,
+    Signature, Type,
+};
+
+/// One instance the pass made for a target, in the form lowering writes:
+/// its entry in the instance table, with each entry its packs hold as a
+/// parameter of its own (FN-8) and each parameter of function type
+/// taken out (FN-17).
+#[derive(Debug, Clone)]
+pub struct Made {
+    /// Its entry in the instance table.
+    pub id: InstanceId,
+    /// What the instance is.
+    pub key: InstanceKey,
+    /// Its signature, with the generic arguments in place and its packs'
+    /// entries as parameters.
+    pub signature: Signature,
+    /// Its body, with them in place, and each operation the declaration
+    /// requires as the call of the candidate that answers it (GEN-16).
+    pub body: Body,
+    /// The original slot and key of each runtime parameter, when
+    /// expanding its packs changed the parameter list.
+    pub slots: Option<Vec<Slot>>,
+    /// Where an expression still needs a pack as a whole.
+    pub pack_use: Option<Location>,
+    /// An `instantiate` declaration asks for it as a root of its own (GEN-8).
+    pub materialized: bool,
+    /// What answers each requirement it states, as the first call has it.
+    pub requirements: Vec<Answer>,
+    /// The instances its body makes, each where the call is written.
+    pub makes: Vec<(Location, usize)>,
+}
+
+/// What the pass made for a target: each instance, in the order first
+/// asked for, with the requests it declined.
+#[derive(Debug, Default)]
+pub struct Monomorphised {
+    /// The instances made, in the order first asked for.
+    made: Vec<Made>,
+    /// The position of each instance in `made`, by its key.
+    by_key: HashMap<InstanceKey, usize>,
+    /// The value functions and value candidates that are written by
+    /// instance: each with generic parameters and a body.
+    requiring: BTreeSet<(usize, usize)>,
+    /// The target's limits the pass ran under.
+    limits: CallableLimits,
+    /// The exact instances that exceeded the target's growth limit.
+    growing: HashSet<InstanceKey>,
+}
+
+/// Makes the instances `program` asks for, under the target's `limits`
+/// (module docs). An instance the checks did not make, and whose reading
+/// reports an error, is reported in `diagnostics` once for each call
+/// outside every instance that makes it (GEN-7).
+pub fn monomorphise(
+    program: &Program,
+    limits: CallableLimits,
+    diagnostics: &mut Diagnostics,
+) -> Monomorphised {
+    let mut layouts = program.prepare_layout_queries();
+    let mut set = Monomorphised {
+        limits,
+        ..Monomorphised::default()
+    };
+    for (index, module) in program.modules.iter().enumerate() {
+        for (declaration, body) in module.bodies.iter().enumerate() {
+            let value = module.declarations[declaration].kind.role() == Some(Role::Value);
+            if body.is_some() && value && generic(program, index, declaration) {
+                set.requiring.insert((index, declaration));
+            }
+        }
+    }
+    let waiting = set.roots(program, &mut layouts);
+    // Each call asked from where the search starts is a root, and what
+    // an instance asks for is asked from that instance's root: how many
+    // instances of each declaration each root has made.
+    let roots: Vec<Location> = waiting.iter().map(|asked| asked.at).collect();
+    let mut waiting: VecDeque<(Asked, usize, Option<usize>, Option<usize>)> = waiting
+        .into_iter()
+        .enumerate()
+        .map(|(root, asked)| (asked, root, None, None))
+        .collect();
+    let mut made: BTreeMap<(usize, usize, usize), usize> = BTreeMap::new();
+    let mut chain = Vec::new();
+    // The roots that reach each instance, by its position in `set.made`.
+    let mut reached: Vec<BTreeSet<usize>> = Vec::new();
+    while let Some((next, root, parent, from)) = waiting.pop_front() {
+        let declaration = (next.module, next.declaration);
+        let Some(key) = key(
+            program,
+            declaration,
+            &next.generics,
+            &next.type_packs,
+            &next.captures,
+            &next.functions,
+            (&next.requirements, &next.constants, next.test_candidates),
+        ) else {
+            continue;
+        };
+        if let Some(&existing) = set.by_key.get(&key) {
+            if next.materialized {
+                set.made[existing].materialized = true;
+            }
+            reached[existing].insert(root);
+            if let Some(from) = from {
+                set.made[from].makes.push((next.at, existing));
+            }
+            continue;
+        }
+        if exceeds_growth(declaration, &next.depths, &chain, parent, set.limits.growth) {
+            set.growing.insert(key);
+            continue;
+        }
+        // No rule says a program whose instances never end is
+        // rejected or accepted: none is made past the analyser's
+        // bound, so that writing the program ends.
+        let count = made
+            .entry((root, next.module, next.declaration))
+            .or_insert(0);
+        if *count >= crate::INSTANCES {
+            continue;
+        }
+        *count += 1;
+        let Some(id) = program.make_instance(
+            declaration,
+            &next.generics,
+            &next.requirements,
+            crate::InstanceInputs {
+                functions: &next.functions,
+                type_packs: &next.type_packs,
+                pack_inputs: Some(&next.captures.inputs()),
+                constants: &next.constants,
+                test_candidates: next.test_candidates,
+            },
+        ) else {
+            continue;
+        };
+        let instance = program.instance(id);
+        let (mut signature, mut body) = (instance.signature().clone(), instance.body().clone());
+        let (slots, pack_use) = next.captures.expand(&mut signature, &mut body);
+        layouts.instance(&signature, &body);
+        let parent = if next.depths.is_empty() {
+            parent
+        } else {
+            let index = chain.len();
+            chain.push(ChainLink {
+                declaration,
+                depths: next.depths,
+                parent,
+            });
+            Some(index)
+        };
+        let index = set.made.len();
+        waiting.extend(
+            set.asked(program, &mut layouts, &body.statements)
+                .into_iter()
+                .map(|asked| (asked, root, parent, Some(index))),
+        );
+        if let Some(from) = from {
+            set.made[from].makes.push((next.at, index));
+        }
+        set.by_key.insert(key.clone(), index);
+        reached.push(BTreeSet::from([root]));
+        set.made.push(Made {
+            id,
+            key,
+            signature,
+            body,
+            slots,
+            pack_use,
+            materialized: next.materialized,
+            requirements: next.requirements,
+            makes: Vec::new(),
+        });
+    }
+    set.report_faults(program, &roots, &reached, diagnostics);
+    set
+}
+
+impl Monomorphised {
+    /// The instances made, in the order first asked for.
+    pub fn instances(&self) -> &[Made] {
+        &self.made
+    }
+
+    /// Takes the instances made out, in the order first asked for, for
+    /// lowering to write. The lookups below still give their positions.
+    pub fn take_instances(&mut self) -> Vec<Made> {
+        std::mem::take(&mut self.made)
+    }
+
+    /// GEN-7: an instance the checks did not make rejects at each call
+    /// outside every instance that makes it. Its faults are stored once,
+    /// with the instance; each is reported once for each such call, and
+    /// not where the same report was made already.
+    fn report_faults(
+        &self,
+        program: &Program,
+        roots: &[Location],
+        reached: &[BTreeSet<usize>],
+        diagnostics: &mut Diagnostics,
+    ) {
+        for (made, reached) in self.made.iter().zip(reached) {
+            if program.instances().analysed(made.id) {
+                continue;
+            }
+            let instance = program.instance(made.id);
+            if instance.state() != InstanceState::Rejected {
+                continue;
+            }
+            let name =
+                &program.modules[made.key.declaration.0].declarations[made.key.declaration.1].name;
+            for &root in reached {
+                for report in instance.reports() {
+                    let report = report.clone().with_related(
+                        roots[root],
+                        format!("this call makes an instance of `{name}`"),
+                    );
+                    if !diagnostics.as_slice().contains(&report) {
+                        diagnostics.emit(report);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The requests the search starts from, in source order (module docs).
+    fn roots(&self, program: &Program, layouts: &mut LayoutApplications<'_>) -> Vec<Asked> {
+        let mut waiting = Vec::new();
+        for (index, module) in program.modules.iter().enumerate() {
+            for (declaration, body) in module.bodies.iter().enumerate() {
+                // A body that is written by instance asks through its
+                // instances. Every other body is written as it is, a
+                // value function with generic parameters among them,
+                // and a call in it may name whole arguments: the
+                // `twice(1)` of `const fn pair<T>(value: T) -> i64`.
+                let own = self.instanced(program, index, declaration);
+                if let (Some(body), false) = (body, own) {
+                    waiting.extend(self.asked(program, layouts, &body.statements));
+                }
+            }
+            for body in module.test_bodies.iter().flatten() {
+                waiting.extend(self.asked(program, layouts, &body.statements));
+            }
+            // UNIT-14: an application's run statement, which names its
+            // entry and is recorded by core's `record`.
+            if let Some(run) = &module.run_body {
+                waiting.extend(self.asked_in(program, layouts, &run.call));
+                let record = core_function(program, "record");
+                if let (Some((module, declaration)), Some(result)) =
+                    (record, run_result(program, run))
+                {
+                    waiting.push(Asked {
+                        module,
+                        declaration,
+                        generics: vec![GenericArgument::Type(result)],
+                        type_packs: Vec::new(),
+                        constants: Vec::new(),
+                        captures: Captures::default(),
+                        requirements: Vec::new(),
+                        test_candidates: None,
+                        functions: Vec::new(),
+                        depths: Vec::new(),
+                        materialized: false,
+                        at: run.call.at,
+                    });
+                }
+            }
+            // UNIT-14: the statements an application sets its run's
+            // store with, whose values may call what is written by
+            // instance.
+            if let Some(body) = &module.store_body {
+                waiting.extend(self.asked(program, layouts, &body.statements));
+            }
+            // Generic struct defaults ask for instances at omitted
+            // fields, with the struct's arguments in place (TYPE-5).
+            let defaults = module.defaults.iter().enumerate().filter(|(index, _)| {
+                !matches!(&module.details[*index], Detail::Struct(shape) if !shape.generics.is_empty())
+            }).flat_map(|(index, defaults)| {
+                let owner = &module.declarations[index];
+                defaults.iter().flatten().filter(move |default| owner.declares_default(default))
+            });
+            // Constants and other defaults are read in their defining
+            // scope (UNIT-13, UNIT-8).
+            for value in module.constants.iter().flatten().chain(defaults) {
+                waiting.extend(self.asked_in(program, layouts, &value.value));
+            }
+            // GEN-8: `instantiate` requests concrete generic functions and
+            // operator candidates without calling or exporting them.
+            for request in &module.instantiation_requests {
+                if self.instanced(program, request.target.0, request.target.1) {
+                    waiting.push(Asked {
+                        module: request.target.0,
+                        declaration: request.target.1,
+                        generics: request.generics.clone(),
+                        type_packs: request.type_packs.clone(),
+                        constants: Vec::new(),
+                        captures: Captures::default(),
+                        requirements: request.requirements.clone(),
+                        test_candidates: None,
+                        functions: Vec::new(),
+                        depths: Vec::new(),
+                        materialized: true,
+                        at: request.at,
+                    });
+                }
+            }
+        }
+        waiting
+    }
+
+    /// The instances `value` asks for: the one the call of a
+    /// declaration that is written by instance names, and for an eval
+    /// the ones its run is wired with, core's `replay` for each input
+    /// it gives a trace and core's `record` for its target's result
+    /// (core's CEVAL-1).
+    fn asks(
+        &self,
+        program: &Program,
+        layouts: &mut LayoutApplications<'_>,
+        value: &Expr,
+        expanding: &mut Vec<(usize, usize, usize)>,
+    ) -> Vec<Asked> {
+        if let ExprKind::Construct {
+            module,
+            declaration,
+            arguments,
+            ..
+        } = &value.kind
+        {
+            let Some(fields) = crate::call_inputs::fields_of(program, &value.ty) else {
+                return Vec::new();
+            };
+            let mut found = Vec::new();
+            for (slot, (member, expected)) in fields.into_iter().enumerate() {
+                let Some(field) = member.default else {
+                    continue;
+                };
+                let key = (*module, *declaration, usize::MAX - slot);
+                if arguments
+                    .iter()
+                    .any(|argument| argument.parameter == Some(slot))
+                    || expanding.contains(&key)
+                {
+                    continue;
+                }
+                if let Some(DefaultValue::Specialized(default)) =
+                    applied_field_default(program, field, &value.ty, &expected)
+                {
+                    layouts.default_expr(&default);
+                    expanding.push(key);
+                    default.value.walk(&mut |value| {
+                        found.extend(self.asks(program, layouts, value, expanding))
+                    });
+                    expanding.pop();
+                }
+            }
+            return found;
+        }
+        if let ExprKind::Eval { call, .. } = &value.kind {
+            let made = |request: &crate::instance_set::Request<'_>| {
+                let id = program.make_instance(
+                    request.declaration,
+                    request.generics,
+                    request.requirements,
+                    request.inputs,
+                )?;
+                Some(program.instance(id))
+            };
+            let Some(wiring) = wiring(program, call, &value.ty, &made) else {
+                return Vec::new();
+            };
+            let of = |function: Option<(usize, usize)>, ty: &Type| {
+                function.map(|(module, declaration)| Asked {
+                    module,
+                    declaration,
+                    generics: vec![GenericArgument::Type(ty.clone())],
+                    type_packs: Vec::new(),
+                    constants: Vec::new(),
+                    captures: Captures::default(),
+                    requirements: Vec::new(),
+                    test_candidates: None,
+                    functions: Vec::new(),
+                    depths: Vec::new(),
+                    materialized: false,
+                    at: value.at,
+                })
+            };
+            let replay = core_function(program, "replay");
+            let record = core_function(program, "record");
+            return wiring
+                .inputs
+                .iter()
+                .filter_map(|(_, ty)| of(replay, ty))
+                .chain(wiring.result.as_ref().and_then(|ty| of(record, ty)))
+                .collect();
+        }
+        let ExprKind::Call {
+            callee, arguments, ..
+        } = &value.kind
+        else {
+            return Vec::new();
+        };
+        if let Callee::Anonymous(function) = callee {
+            let mut found = Vec::new();
+            walk_statements(&function.body.statements, &mut |value| {
+                found.extend(self.asks(program, layouts, value, expanding));
+            });
+            return found;
+        }
+        let (Callee::Function {
+            module,
+            declaration,
+            generics,
+            requirements,
+            ..
+        }
+        | Callee::Candidate {
+            module,
+            declaration,
+            generics,
+            requirements,
+            ..
+        }) = callee
+        else {
+            return Vec::new();
+        };
+        let Some(Detail::Callable(signature)) = program.modules[*module].details.get(*declaration)
+        else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        if let Some(reduction) = ordered_list_reduction(program, value) {
+            found.extend(self.asks(program, layouts, &reduction.combiner, expanding));
+        }
+        if let Some(Ok(map)) = keyed_map_call(program, value) {
+            found.extend(self.asks(program, layouts, &map.callback, expanding));
+        }
+        // Check the borrowed arguments before cloning them into a request.
+        if self.instanced_call(program, callee)
+            && let Ok(depths) =
+                request_depths(program, (*module, *declaration), arguments, &self.limits)
+            && let Ok(constants) = program.call_const_inputs(callee, arguments)
+        {
+            found.push(Asked {
+                module: *module,
+                declaration: *declaration,
+                generics: generics.clone(),
+                type_packs: callee.type_packs().to_vec(),
+                constants,
+                captures: Captures::of(program, callee, signature, arguments),
+                requirements: requirements.clone(),
+                test_candidates: callee.test_candidates(),
+                functions: functions_of(arguments),
+                depths,
+                materialized: false,
+                at: value.at,
+            });
+        }
+        // A taken default can introduce concrete calls and layouts that
+        // do not exist in the declaration's open expression (UNIT-8).
+        if !generics.is_empty()
+            || matches!(callee, Callee::Candidate { operator_generics, .. } if !operator_generics.is_empty())
+        {
+            for (index, parameter) in signature.parameters.iter().enumerate() {
+                let key = (*module, *declaration, index);
+                if !(parameter.has_default || parameter.configuration)
+                    || arguments
+                        .iter()
+                        .any(|argument| argument.parameter == Some(index))
+                    || expanding.contains(&key)
+                {
+                    continue;
+                }
+                if let Some(LeftOut::Default(DefaultValue::Specialized(default))) =
+                    left_out(program, callee, index, parameter)
+                {
+                    layouts.default_expr(&default);
+                    expanding.push(key);
+                    default.value.walk(&mut |value| {
+                        found.extend(self.asks(program, layouts, value, expanding))
+                    });
+                    expanding.pop();
+                }
+            }
+        }
+        found
+    }
+
+    /// The instances the calls in `statements` ask for, in the order
+    /// the calls are met.
+    fn asked(
+        &self,
+        program: &Program,
+        layouts: &mut LayoutApplications<'_>,
+        statements: &[Stmt],
+    ) -> Vec<Asked> {
+        let mut found = Vec::new();
+        let mut expanding = Vec::new();
+        walk_statements(statements, &mut |value| {
+            found.extend(self.asks(program, layouts, value, &mut expanding));
+        });
+        found
+    }
+
+    /// The instances the calls in `expression` ask for, in the order
+    /// the calls are met.
+    fn asked_in(
+        &self,
+        program: &Program,
+        layouts: &mut LayoutApplications<'_>,
+        expression: &Expr,
+    ) -> Vec<Asked> {
+        let mut found = Vec::new();
+        let mut expanding = Vec::new();
+        expression
+            .walk(&mut |value| found.extend(self.asks(program, layouts, value, &mut expanding)));
+        found
+    }
+
+    /// True for a declaration that is written by instance: a function or
+    /// a candidate with generic parameters and a body.
+    pub fn instanced(&self, program: &Program, module: usize, declaration: usize) -> bool {
+        generic_temporal(program, module, declaration)
+            || self.requiring.contains(&(module, declaration))
+            || program.needs_const_inputs((module, declaration))
+    }
+
+    /// A call in a test uses an instance of its body with the test candidates visible.
+    pub fn instanced_call(&self, program: &Program, callee: &Callee) -> bool {
+        callee.declaration().is_some_and(|(module, declaration)| {
+            self.instanced(program, module, declaration)
+                || (callee.test_candidates().is_some()
+                    && program.modules[module]
+                        .bodies
+                        .get(declaration)
+                        .is_some_and(Option::is_some))
+        })
+    }
+
+    /// The position of the instance of `declaration` of `module` for
+    /// the generic arguments `generics`. `None` where they are not whole, or the
+    /// declaration has no body to write.
+    pub fn find(
+        &self,
+        program: &Program,
+        (module, declaration): (usize, usize),
+        generics: &[GenericArgument],
+    ) -> Option<usize> {
+        let key = key(
+            program,
+            (module, declaration),
+            generics,
+            &[],
+            &Captures::default(),
+            &[],
+            (&[], &[], None),
+        )?;
+        self.by_key.get(&key).copied()
+    }
+
+    /// The position of the concrete instance this analysed call requests, including any
+    /// captured argument types and keys (FN-8, GEN-10).
+    pub fn find_call(
+        &self,
+        program: &Program,
+        callee: &Callee,
+        arguments: &[Argument],
+    ) -> Option<usize> {
+        let (module, declaration) = callee.declaration()?;
+        request_depths(program, (module, declaration), arguments, &self.limits).ok()?;
+        let key = call_key(program, callee, arguments)?;
+        self.by_key.get(&key).copied()
+    }
+
+    /// The reason this missing instance exceeded the target's limits.
+    pub fn callable_limit(
+        &self,
+        program: &Program,
+        callee: &Callee,
+        arguments: &[Argument],
+    ) -> Option<CallableLimit> {
+        let (module, declaration) = callee.declaration()?;
+        if let Err(limit) = request_depths(program, (module, declaration), arguments, &self.limits)
+        {
+            return Some(limit);
+        }
+        if self.growing.is_empty() {
+            return None;
+        }
+        let key = call_key(program, callee, arguments)?;
+        self.growing.contains(&key).then_some(CallableLimit::Growth)
+    }
+}
+
+fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Option<InstanceKey> {
+    let (module, declaration) = callee.declaration()?;
+    let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {
+        return None;
+    };
+    let captures = Captures::of(program, callee, signature, arguments);
+    let constants = program.call_const_inputs(callee, arguments).ok()?;
+    let requirements = match callee {
+        Callee::Function { requirements, .. } | Callee::Candidate { requirements, .. } => {
+            requirements.as_slice()
+        }
+        _ => &[],
+    };
+    key(
+        program,
+        (module, declaration),
+        callee.generics(),
+        callee.type_packs(),
+        &captures,
+        &functions_of(arguments),
+        (requirements, &constants, callee.test_candidates()),
+    )
+}
+
+/// The target's resource limits for instancing static function arguments.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CallableLimits {
+    /// Copied targets, statements, expressions and locals allowed in one request.
+    pub size: usize,
+    /// Nested nodes allowed on one path through the specialized body.
+    pub depth: usize,
+    /// Deeper requests for the same declaration allowed on one request chain.
+    pub growth: usize,
+}
+
+/// Which limit prevented the target from writing an instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallableLimit {
+    /// The request would copy too many nodes to specialize its body.
+    Size,
+    /// The resulting body would nest too deeply to copy or emit safely.
+    Depth,
+    /// The same declaration was requested too often with a deeper argument.
+    Growth,
+}
+
+/// One call's request for an instance.
+struct Asked {
+    /// The position of the declaration's module in the program.
+    module: usize,
+    /// The declaration's position in that module.
+    declaration: usize,
+    /// What each of its generic parameters stands for at the call.
+    generics: Vec<GenericArgument>,
+    /// The concrete type sequences of the call's generic packs.
+    type_packs: Vec<TypePackArgument>,
+    /// Ordinary const values needed by a compile-time check in the body.
+    constants: Vec<crate::ConstInput>,
+    /// Which arguments the call captures in its parameter packs.
+    captures: Captures,
+    /// What answers each requirement it states there.
+    requirements: Vec<Answer>,
+    /// The test module's candidate scope, if this body is called while testing.
+    test_candidates: Option<crate::TestCandidateScope>,
+    /// Its static callable targets, by the argument's original slot.
+    functions: Vec<(usize, Callee)>,
+    /// The anonymous target depth of each of those arguments.
+    depths: Vec<(usize, usize)>,
+    /// True when this request comes directly from an `instantiate` declaration (GEN-8).
+    materialized: bool,
+    /// Where the request is written: the call, eval, run or `instantiate`.
+    at: Location,
+}
+
+/// A completed request on the path to another instance.
+struct ChainLink {
+    declaration: (usize, usize),
+    depths: Vec<(usize, usize)>,
+    /// Index of the preceding callable request in the search's request list.
+    parent: Option<usize>,
+}
+
+/// What an eval's run is wired with (core's CEVAL-1: "core's `replay`
+/// wired to each temporal input of the target, and the target's result
+/// as the entry's").
+pub struct Wiring {
+    /// Each replay, by the argument's position in the call and the type
+    /// of its input. Several replays can supply one pack (FN-8).
+    pub inputs: Vec<(usize, Type)>,
+    /// The type of the target's result, where it has one.
+    pub result: Option<Type>,
+}
+
+/// The endpoint payload for a trace of publications (TST-5, TYPE-16).
+/// Replays and the lifted node receiving those replays use the same type.
+pub fn trace_payload(trace: &Type) -> Option<Type> {
+    trace.trace_payload()
+}
+
+/// What the run of the eval that takes `call` is wired with; `eval` is
+/// the eval's own type, a trace of what the target publishes. `None`
+/// where `call` is no call of a function.
+///
+/// A target with no generic parameter says the type of each input and
+/// of its result: they are its own. A generic one's are read back from
+/// its traces, since a trace's cell is the delta of what is published
+/// (the language's TST-5): a scalar is its own delta, and a set's and a
+/// nullable's delta name the type they are of. A delta does not say
+/// that a part of it was an `atomic<V>`, whose delta is V.
+///
+/// The target's instance is the one the monomorphisation pass made
+/// ([`monomorphise`]).
+pub fn run_wiring(program: &Program, call: &Expr, eval: &Type) -> Option<Wiring> {
+    wiring(program, call, eval, &|request| {
+        let key = program.instance_key(
+            request.declaration,
+            request.generics,
+            request.requirements,
+            request.inputs,
+        );
+        let id = program.instances().find(&key)?;
+        Some(program.instance(id))
+    })
+}
+
+/// The target's instance a wiring reads: made by the pass, or found.
+type TargetInstance<'a> = dyn Fn(&crate::instance_set::Request<'_>) -> Option<Arc<Instance>> + 'a;
+
+/// [`run_wiring`], with `instance` giving the target's instance.
+fn wiring(
+    program: &Program,
+    call: &Expr,
+    eval: &Type,
+    instance: &TargetInstance<'_>,
+) -> Option<Wiring> {
+    let ExprKind::Call {
+        callee:
+            callee @ Callee::Function {
+                module,
+                declaration,
+                generics,
+                requirements,
+                ..
+            },
+        arguments,
+        ..
+    } = &call.kind
+    else {
+        return None;
+    };
+    let Some(Detail::Callable(signature)) = program.modules[*module].details.get(*declaration)
+    else {
+        return None;
+    };
+    // A generic target's parameters as this call takes them (GEN-2).
+    let captures = Captures::of(program, callee, signature, arguments);
+    let instance = if generics.is_empty() {
+        None
+    } else {
+        let functions = functions_of(arguments);
+        let pack_inputs = captures.inputs();
+        let request = crate::instance_set::Request {
+            declaration: (*module, *declaration),
+            generics,
+            requirements,
+            inputs: crate::InstanceInputs {
+                functions: &functions,
+                type_packs: callee.type_packs(),
+                pack_inputs: Some(&pack_inputs),
+                test_candidates: callee.test_candidates(),
+                ..crate::InstanceInputs::default()
+            },
+        };
+        instance(&request)
+    };
+    // Where the target's own types are known, its inputs and result are
+    // of them; otherwise they are read back from the traces.
+    let known = signature.generics.is_empty() || instance.is_some();
+    let parameters = instance
+        .as_ref()
+        .map_or(&signature.parameters, |taken| &taken.signature().parameters);
+    let inputs = runtime_arguments(arguments)
+        .filter_map(|(position, argument)| {
+            let parameter = parameters.get(argument.parameter?)?;
+            // Only an argument that is a trace is replayed.
+            let payload = trace_payload(&argument.value.ty)?;
+            if let Some(ty) = captures.ty(argument) {
+                return Some((position, ty.clone()));
+            }
+            // TYPE-16: a window's delta is "V: the value that arrived",
+            // so a trace of one is a trace of V: the window is the
+            // parameter's.
+            let windowed = matches!(parameter.ty, Type::RollingWindow { .. });
+            Some((
+                position,
+                if known || windowed {
+                    parameter.ty.clone()
+                } else {
+                    payload
+                },
+            ))
+        })
+        .collect();
+    // The call's own type is the result as this call has it.
+    let windowed = matches!(call.ty, Type::RollingWindow { .. });
+    let result = match signature.result_at_call(generics) {
+        None => None,
+        Some(_) if known || windowed => Some(call.ty.clone()),
+        Some(_) => trace_payload(eval),
+    };
+    Some(Wiring { inputs, result })
+}
+
+/// The type of what the entry of the run statement `run` publishes,
+/// which the run records (core's CRUN-8): "The run wires `record` to
+/// the entry's result". `None` for an entry with no result, and where
+/// the statement's call is no call of a function.
+pub fn run_result(program: &Program, run: &Run) -> Option<Type> {
+    let ExprKind::Call {
+        callee:
+            Callee::Function {
+                module,
+                declaration,
+                generics,
+                ..
+            },
+        ..
+    } = &run.call.kind
+    else {
+        return None;
+    };
+    let Some(Detail::Callable(signature)) = program.modules[*module].details.get(*declaration)
+    else {
+        return None;
+    };
+    // The call's own type is the result as this call has it: with the
+    // generic arguments of the call in place of the entry's generic
+    // parameters.
+    signature
+        .result_at_call(generics)
+        .map(|_| run.call.ty.clone())
+}
+
+/// The temporal function `name` of core's module: `replay`, `record`.
+pub fn core_function(program: &Program, name: &str) -> Option<(usize, usize)> {
+    let core = program.core()?;
+    let declaration = program.modules[core]
+        .declarations
+        .iter()
+        .position(|declared| {
+            declared.name == name && declared.kind == DeclarationKind::Function(Role::Temporal)
+        })?;
+    Some((core, declaration))
+}
+
+/// True for a temporal function, or a temporal candidate of an
+/// operator, that has generic parameters and a body.
+fn generic_temporal(program: &Program, module: usize, declaration: usize) -> bool {
+    let Some(declared) = program.modules.get(module) else {
+        return false;
+    };
+    let temporal = declared
+        .declarations
+        .get(declaration)
+        .is_some_and(|declaration| declaration.kind.role() == Some(Role::Temporal));
+    temporal && generic(program, module, declaration)
+}
+
+/// True for a declaration with generic parameters and a body.
+fn generic(program: &Program, module: usize, declaration: usize) -> bool {
+    let Some(declared) = program.modules.get(module) else {
+        return false;
+    };
+    let generic = matches!(
+        declared.details.get(declaration),
+        Some(Detail::Callable(signature)) if !signature.generics.is_empty() || signature.parameters.iter().any(|parameter| parameter.pack.is_some() || matches!(parameter.ty, Type::Function(_)))
+    );
+    generic && matches!(declared.bodies.get(declaration), Some(Some(_)))
+}
+
+/// Read the static callable arguments by the original parameter index.
+fn function_arguments(arguments: &[Argument]) -> impl Iterator<Item = (usize, &Callee)> + Clone {
+    arguments.iter().filter_map(|argument| {
+        let ExprKind::StaticCallable(target) = &argument.value.kind else {
+            return None;
+        };
+        Some((argument.parameter?, target.as_ref()))
+    })
+}
+
+fn functions_of(arguments: &[Argument]) -> Vec<(usize, Callee)> {
+    let mut functions: Vec<_> = function_arguments(arguments)
+        .map(|(slot, target)| (slot, target.clone()))
+        .collect();
+    functions.sort_by_key(|(slot, _)| *slot);
+    functions
+}
+
+fn called_or_supplied(value: &Expr) -> Option<&Callee> {
+    match &value.kind {
+        ExprKind::Call { callee, .. } => Some(callee),
+        ExprKind::StaticCallable(callee) => Some(callee),
+        _ => None,
+    }
+}
+
+struct CopyBudget {
+    remaining: usize,
+    depth_limit: usize,
+}
+
+impl CopyBudget {
+    fn spend(&mut self, nodes: usize, depth: usize) -> Result<(), CallableLimit> {
+        if depth > self.depth_limit {
+            return Err(CallableLimit::Depth);
+        }
+        self.remaining = self
+            .remaining
+            .checked_sub(nodes)
+            .ok_or(CallableLimit::Size)?;
+        Ok(())
+    }
+}
+
+struct CallableShape {
+    /// Deepest HIR node or callee, counting from the whole body's root.
+    deepest: usize,
+    /// The anonymous callee levels, which measure repeated request growth.
+    anonymous: usize,
+}
+
+struct ArgumentCost {
+    nodes: usize,
+    height: usize,
+}
+
+/// Spend the cost of one callee and its owned body. A named callee owns
+/// its identity and an anonymous callee owns the nodes of its body.
+fn callable_shape(
+    target: &Callee,
+    depth: usize,
+    budget: &mut CopyBudget,
+    arguments: &[(usize, ArgumentCost)],
+) -> Result<CallableShape, CallableLimit> {
+    if let Callee::Parameter { parameter, .. } = target
+        && let Some((_, cost)) = arguments.iter().find(|(slot, _)| slot == parameter)
+    {
+        let deepest = depth + cost.height - 1;
+        budget.spend(cost.nodes, deepest)?;
+        // In the forecast only, the argument's anonymous nesting was
+        // already measured. Its structural depth grows at this use site.
+        return Ok(CallableShape {
+            deepest,
+            anonymous: 0,
+        });
+    }
+    budget.spend(1, depth)?;
+    if let Callee::Anonymous(function) = target {
+        let mut shape = body_shape(&function.body, depth + 1, budget, arguments)?;
+        shape.anonymous += 1;
+        return Ok(shape);
+    }
+    Ok(CallableShape {
+        deepest: depth,
+        anonymous: 0,
+    })
+}
+
+/// Walk an owned body. When `arguments` is given, forecast each copy the
+/// instancing pass makes at a call or forwarding use of a static parameter.
+fn body_shape(
+    body: &Body,
+    depth: usize,
+    budget: &mut CopyBudget,
+    arguments: &[(usize, ArgumentCost)],
+) -> Result<CallableShape, CallableLimit> {
+    let mut shape = CallableShape {
+        deepest: depth - 1,
+        anonymous: 0,
+    };
+    budget.spend(body.locals.len(), shape.deepest)?;
+    walk_statement_nodes_at(&body.statements, depth, &mut |node, depth| {
+        budget.spend(1, depth)?;
+        shape.deepest = shape.deepest.max(depth);
+        if let Node::Expression(expression) = node
+            && let Some(callee) = called_or_supplied(expression)
+        {
+            let nested = callable_shape(callee, depth + 1, budget, arguments)?;
+            shape.deepest = shape.deepest.max(nested.deepest);
+            shape.anonymous = shape.anonymous.max(nested.anonymous);
+        }
+        Ok(())
+    })?;
+    Ok(shape)
+}
+
+/// Check the borrowed arguments and the body that their instance would
+/// own. Neither a wide copy nor a deeply nested copy may be constructed
+/// first and checked only when it makes its next request.
+fn request_depths(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    arguments: &[Argument],
+    limits: &CallableLimits,
+) -> Result<Vec<(usize, usize)>, CallableLimit> {
+    let mut budget = CopyBudget {
+        remaining: limits.size,
+        depth_limit: limits.depth,
+    };
+    let mut costs = Vec::new();
+    let mut depths = Vec::new();
+    for (slot, target) in function_arguments(arguments) {
+        let before = budget.remaining;
+        let shape = callable_shape(target, 1, &mut budget, &[])?;
+        depths.push((slot, shape.anonymous));
+        costs.push((
+            slot,
+            ArgumentCost {
+                nodes: before - budget.remaining,
+                height: shape.deepest,
+            },
+        ));
+    }
+    if !costs.is_empty()
+        && let Some(body) = &program.modules[module].bodies[declaration]
+    {
+        body_shape(body, 1, &mut budget, &costs)?;
+    }
+    Ok(depths)
+}
+
+fn exceeds_growth(
+    declaration: (usize, usize),
+    depths: &[(usize, usize)],
+    requests: &[ChainLink],
+    mut parent: Option<usize>,
+    mut remaining: usize,
+) -> bool {
+    if depths.iter().all(|(_, depth)| *depth == 0) {
+        return false;
+    }
+    while let Some(index) = parent {
+        let above = &requests[index];
+        if above.declaration == declaration
+            && depths.iter().any(|(slot, depth)| {
+                above.depths.iter().any(|(previous_slot, previous_depth)| {
+                    slot == previous_slot && depth > previous_depth
+                })
+            })
+        {
+            if remaining == 0 {
+                return true;
+            }
+            remaining -= 1;
+        }
+        parent = above.parent;
+    }
+    false
+}
+
+/// The key of the instance a call of `declaration` asks for
+/// ([`InstanceKey`]). `None` where a target cannot write it: a part of
+/// it names a generic parameter or is not known, or the call does not
+/// say what each generic parameter, or each parameter of function type,
+/// of the declaration is.
+fn key(
+    program: &Program,
+    declaration: (usize, usize),
+    generics: &[GenericArgument],
+    type_packs: &[TypePackArgument],
+    captures: &Captures,
+    functions: &[(usize, Callee)],
+    (requirements, constants, test_candidates): (
+        &[Answer],
+        &[crate::ConstInput],
+        Option<crate::TestCandidateScope>,
+    ),
+) -> Option<InstanceKey> {
+    let Some(Detail::Callable(_)) = program
+        .modules
+        .get(declaration.0)?
+        .details
+        .get(declaration.1)
+    else {
+        return None;
+    };
+    let key = program.instance_key(
+        declaration,
+        generics,
+        requirements,
+        crate::InstanceInputs {
+            functions,
+            type_packs,
+            pack_inputs: Some(&captures.inputs()),
+            constants,
+            test_candidates,
+        },
+    );
+    key.is_whole().then_some(key)
+}

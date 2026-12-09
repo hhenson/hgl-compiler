@@ -5,7 +5,7 @@ use std::ptr;
 use hgl_analyser::hir::{Argument, Callee, ExprKind, PackKey, walk_statements};
 use hgl_analyser::{Detail, Program, Scalar, Type};
 
-use crate::instances::{CallableLimits, Instances};
+use crate::instances::CallableLimits;
 
 use super::{body, declaration, program, returned};
 
@@ -48,7 +48,7 @@ test second {
     )]);
     let module = program.module_index("m").expect("fixture module");
     let keep = declaration(&program.modules[module], "keep");
-    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     let keys: Vec<_> = instances
         .declared(module, keep)
         .iter()
@@ -100,7 +100,7 @@ const fn three() -> i64 => lib::keep(8, left: 9, right: false)
         program.modules[module].details[index],
         Detail::Callable(_)
     ));
-    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     assert_eq!(instances.declared(module, index).len(), 3);
 
     let (callee, arguments) = call(body(&program, "first", "one"));
@@ -159,7 +159,7 @@ const fn shorter() -> i64 => gather(4)
         program.modules[module].details[index],
         Detail::Callable(_)
     ));
-    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     assert_eq!(instances.declared(module, index).len(), 3);
 
     let (callee, arguments) = call(body(&program, "m", "inferred"));
@@ -217,7 +217,7 @@ const fn also_two() -> i64 => gather(4, 5)
     )]);
     let module = program.module_index("m").expect("fixture module");
     let index = declaration(&program.modules[module], "gather");
-    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     assert_eq!(instances.declared(module, index).len(), 3);
 
     for (name, arity) in [("empty", 0), ("one", 1), ("two", 2), ("also_two", 2)] {
@@ -276,7 +276,7 @@ const fn unused(x: Frame<i64>) -> i64 => 3
         identity(project(Scalar::I64)),
         hgl_analyser::ConstantValue::InstanceTypeQuery { .. }
     ));
-    Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     assert!(matches!(
         identity(project(Scalar::I64)),
         hgl_analyser::ConstantValue::Type(ty) if *ty == Type::Scalar(Scalar::Bool)
@@ -318,7 +318,7 @@ fn instantiate_materializes_concrete_functions_and_operator_candidates() {
     )]);
     let module_index = program.module_index("m").unwrap();
     let module = &program.modules[module_index];
-    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
 
     // Operator `choose`: first impl matches `i64` (not `str` or `list<str>`),
     // second impl matches `list<str>` with `U = str`, test-scoped impl is excluded.
@@ -466,7 +466,7 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
     )]);
     let module_index = program.module_index("m").unwrap();
     let module = &program.modules[module_index];
-    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     let suffixes = |name: &str, candidate: bool| -> Vec<&str> {
         let index = module
             .declarations
@@ -524,7 +524,7 @@ const fn second() -> str => show("{}!", 2.5)
     let module = program.module_index("m").expect("fixture module");
     let show = declaration(&program.modules[module], "show");
     let analysed = program.instances().instances().len();
-    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     let made = instances.declared(module, show);
     assert_eq!(made.len(), 2, "one instance for each pattern");
     for instance in made {
@@ -535,9 +535,8 @@ const fn second() -> str => show("{}!", 2.5)
         );
         assert_eq!(program.instance(instance.id).key(), instance.key());
     }
-    assert!(instances.unchecked().is_empty());
     let after = program.instances().instances().len();
-    let again = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let again = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     let ids: Vec<_> = again
         .declared(module, show)
         .iter()
@@ -572,7 +571,7 @@ const fn second() -> i64 => apply(identity, 2)
         depth: 64,
         growth: 4,
     };
-    let instances = Instances::typed(&program, limits);
+    let instances = crate::tests::typed(&program, limits);
     let made = instances.declared(module, apply);
     assert_eq!(made.len(), 1, "one function, one instance");
     let key = made[0].key();
@@ -581,7 +580,6 @@ const fn second() -> i64 => apply(identity, 2)
         [(0, hgl_analyser::instance_set::FunctionKey::Declared { .. })]
     ));
     assert_eq!(program.instances().find(key), Some(made[0].id));
-    assert!(instances.unchecked().is_empty());
 }
 
 /// FN-8: the slot, key and type of each entry the instance's packs hold,
@@ -655,7 +653,7 @@ fn instantiate_adds_no_call_or_export() {
         ]
     );
     assert!(module.instantiation_requests.is_empty());
-    let instances = Instances::typed(&requested, TEST_CALLABLE_LIMITS);
+    let instances = crate::tests::typed(&requested, TEST_CALLABLE_LIMITS);
     for declaration in 0..module.declarations.len() {
         assert!(instances.declared(index, declaration).is_empty());
     }
@@ -708,7 +706,7 @@ fn each_pack_call_has_its_own_concrete_signature() {
     let program = program(&[("demo.pack_signatures.hgl", PACK_SIGNATURES)]);
     let index = program.module_index("demo.pack_signatures").unwrap();
     let manifest = declaration(&program.modules[index], "manifest");
-    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     assert_eq!(instances.declared(index, manifest).len(), 2);
     let docket = body(&program, "demo.pack_signatures", "docket");
     let mut signatures = Vec::new();

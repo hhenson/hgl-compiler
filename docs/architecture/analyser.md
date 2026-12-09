@@ -1127,8 +1127,16 @@ what reading its body reported (`Faults`), so the instance walk
 forwarded-pack walks and lowering read one reading of each instance
 and its reports; none reads an instance's body a second time. Entries
 are kept in the order first asked for. Analysis marks the table's end
-(`InstanceSet::analysed`); a target's function specialisations made
-after it are entries too (`hgl_lower::instances::Instances::unchecked`).
+(`InstanceSet::analysed`). The monomorphisation pass (`monomorphise`)
+then makes, under the target's size, depth and growth limits, every
+instance the program asks for, its function specialisations (FN-17)
+among them, before lowering starts. It reads an instance the checks
+made and makes the others, and reports an error reading one of those
+found once at each call outside every instance that makes it (GEN-7).
+Whether the program checks does not depend on the target's limits;
+a request past them is declined with its reason
+(`Monomorphised::callable_limit`). No stage after it makes an
+instance.
 
 A call that writes the operator's generic arguments, `make<T>()`, is
 the requirement those agree with (GEN-8): what the operator's signature

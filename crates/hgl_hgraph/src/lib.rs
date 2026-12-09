@@ -404,8 +404,11 @@ fn transpile_with(
 ) -> Output {
     let core = program.core();
     // GEN-2: C++ values are typed, so every generic function is written
-    // once for each set of generic arguments it is called with.
-    let instances = hgl_lower::instances::Instances::typed(program, CALLABLE_LIMITS);
+    // once for each set of generic arguments it is called with. The
+    // analyser's monomorphisation pass makes them under this target's
+    // limits (FN-17) before lowering names them.
+    let made = hgl_analyser::monomorphise(program, CALLABLE_LIMITS, diagnostics);
+    let instances = hgl_lower::instances::Instances::of(program, made);
     let readers = emit::readers::Readers::of(program, &instances);
     let mut unwritten_in_core = Diagnostics::new();
     let written: Vec<emit::Written> = (0..program.modules.len())
