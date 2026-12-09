@@ -1,0 +1,41 @@
+//! Compiler integration for the hgraph representation of window children.
+
+use super::{argument, hgl_in, scratch, sdk_named, text, write};
+
+const PROGRAM: &str = include_str!("../fixtures/demo.window_children.hgl");
+
+/// TYPE-11, TYPE-12 and TYPE-16: all five parent shapes and their deltas emit.
+#[test]
+fn temporal_window_children_emit() {
+    let root = scratch("window-children-emit");
+    let file = write(&root, "window_children.hgl", PROGRAM);
+    let output = hgl_in(
+        &["emit", "--out", &argument(&root.join("cpp")), &file],
+        &[],
+        &[],
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+}
+
+/// TYPE-11, TYPE-12, TYPE-16, END-9 and CTRL-2 on the pinned hgraph SDK.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn temporal_window_children_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("window-children");
+    let file = write(&root, "window_children.hgl", PROGRAM);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.contains("executable cases: 9 passed, 0 failed, 0 not run"),
+        "{stdout}"
+    );
+}

@@ -553,6 +553,8 @@ transpiler: partial
 
 - Maps rolling windows to the SDK, writes their arrival publication and reads validity,
   deltas and removed values in supported contexts.
+- Uses the same reads for a window child of a dictionary, struct, tuple or
+  list. The parent's delta only includes a child arrival when one is present (#1325).
 - A node's body observes its latest staged window arrival, including its
   retention and endpoint metadata (TIME-7).
 - Left: Reports a handler selecting on its own window result, a native

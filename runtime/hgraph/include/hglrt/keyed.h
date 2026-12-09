@@ -39,6 +39,7 @@
 #include <hglrt/traces.h>
 #include <hglrt/value_text.h>
 #include <hglrt/values.h>
+#include <hglrt/windows.h>
 
 #include <hgraph/types/generated.h>
 #include <hgraph/types/time_series/ts_delta.h>
@@ -107,6 +108,35 @@ hgraph::Value set_value(const Members& members) {
     return built.build();
 }
 } // namespace keyed_detail
+
+/// A window's dictionary entry holds its samples, with only the arrival
+/// in an updated entry (TYPE-11, TYPE-16).
+template <class S>
+    requires detail::is_window<S>::value
+struct keyed_form<S> {
+    using type = schema_value_t<S>;
+    using arrival = typename endpoint_read<S>::delta_type;
+
+    template <class E>
+    static type read(const E& endpoint, std::source_location where) {
+        return window_value(endpoint, where);
+    }
+
+    static hgraph::Value whole(const type& samples) {
+        const auto* schema = keyed_detail::ts_meta<S>();
+        hgraph::ListBuilder built{keyed_detail::binding_of(schema->value_type), *schema->value_schema};
+        for (const auto& value : samples) {
+            built.push_back(hgraph::Value{static_cast<arrival>(value)}.view());
+        }
+        return built.build();
+    }
+
+    static hgraph::Value change(const arrival& value) {
+        // TYPE-11: hgraph interprets an authored window delta as a push,
+        // computing eviction from the receiving window's own history.
+        return hgraph::Value{value};
+    }
+};
 
 /// A scalar's form, `TS<T>`, as a dictionary's entry: a value published
 /// whole, whose delta is itself (TYPE-16).
@@ -185,6 +215,7 @@ template <class K, class V>
 struct keyed_form<hgraph::TSD<K, V>> {
     using value_type = typename keyed_form<V>::type;
     using type = dict<K, value_type>;
+    using delta_type = dict_delta<K, value_type, typename endpoint_read<V>::delta_type>;
 
     /// The entries that are valid, each read whole: "A dictionary ... holds
     /// what it holds" (TIME-1).
@@ -228,19 +259,23 @@ struct keyed_form<hgraph::TSD<K, V>> {
 
     /// hgraph's `Bundle{removed, modified}` of `delta`, each entry updated
     /// as its own form's delta.
-    static hgraph::Value change(const dict_delta<K, value_type>& delta) {
+    static hgraph::Value change(const delta_type& delta) {
+        // TYPE-11, TYPE-16: use authored deltas down the whole path so
+        // that a window can carry an arrival without a history snapshot.
         const auto* schema = keyed_detail::ts_meta<V>();
         hgraph::MapBuilder modified{keyed_detail::binding_of(hgraph::scalar_descriptor<K>::value_meta()),
-                                    keyed_detail::binding_of(schema->delta_value_schema)};
+                                    keyed_detail::binding_of(schema->authored_delta_schema)};
         for (const auto& [key, entry] : delta.updated) {
             const hgraph::Value written_key{key};
             const hgraph::Value written = keyed_form<V>::change(entry);
             modified.set_item(written_key.view(), written.view());
         }
         hgraph::BundleBuilder built{
-            keyed_detail::binding_of(keyed_detail::ts_meta<hgraph::TSD<K, V>>()->delta_value_schema)};
+            keyed_detail::binding_of(keyed_detail::ts_meta<hgraph::TSD<K, V>>()->authored_delta_schema)};
         built.set("removed", keyed_detail::set_value<K>(delta.removed));
         built.set("modified", modified.build());
+        // HGL ignores removals that name keys the dictionary does not hold.
+        built.set("removed_strict", keyed_detail::set_value<K>(set<K>{}));
         return built.build();
     }
 };
@@ -316,9 +351,9 @@ struct keyed_form<hgraph::UnNamedTSB<F...>> {
         return built.build();
     }
 
-    static hgraph::Value change(const delta_t<type>& delta) {
+    static hgraph::Value change(const typename endpoint_read<schema>::delta_type& delta) {
         hgraph::BundleBuilder built{
-            keyed_detail::binding_of(keyed_detail::ts_meta<schema>()->delta_value_schema)};
+            keyed_detail::binding_of(keyed_detail::ts_meta<schema>()->authored_delta_schema)};
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
@@ -363,7 +398,7 @@ struct endpoint_read<hgraph::TSS<K>> {
 template <class K, class V>
 struct endpoint_read<hgraph::TSD<K, V>> {
     using value_type = typename keyed_form<V>::type;
-    using delta_type = dict_delta<K, value_type>;
+    using delta_type = typename keyed_form<hgraph::TSD<K, V>>::delta_type;
 
     template <class E>
     static delta_type delta(const E& endpoint) {
@@ -372,7 +407,10 @@ struct endpoint_read<hgraph::TSD<K, V>> {
         } else {
             delta_type change;
             for (const auto& [key, child] : detail::viewed(endpoint).modified_items()) {
-                change.updated.insert_or_assign(keyed_detail::key_of<K>(key), endpoint_read<V>::delta(child));
+                // TYPE-11, CTRL-2: a window can tick with no arrival.
+                if (has_delta(child)) {
+                    change.updated.insert_or_assign(keyed_detail::key_of<K>(key), endpoint_read<V>::delta(child));
+                }
             }
             for (const auto& [key, child] : detail::viewed(endpoint).removed_items()) {
                 change.removed.insert(keyed_detail::key_of<K>(key));
@@ -916,7 +954,7 @@ struct KeyedPublisher {
     }
 
     template <class O>
-    static void change(const O& out, const delta_t<schema_value_t<Schema>>& value, std::source_location) {
+    static void change(const O& out, const typename endpoint_read<Schema>::delta_type& value, std::source_location) {
         keyed_publish(out, value);
     }
 };
@@ -1091,6 +1129,12 @@ template <class E>
 bool keyed_entry_valid(const E& book, const keyed_detail::key_of_t<E>& key) {
     const auto entry = keyed_detail::entry_view(book, key);
     return entry.has_value() && fn_valid(*entry);
+}
+
+/// TYPE-11, END-9: a window entry is all valid at its own minimum.
+template <class E>
+bool keyed_entry_all_valid(const E& book, const keyed_detail::key_of_t<E>& key) {
+    return fn_all_valid(keyed_child(book, key));
 }
 
 /// `modified(book[key])` (END-2): whether the entry published in the cycle.

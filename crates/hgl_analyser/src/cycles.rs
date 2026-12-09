@@ -48,7 +48,7 @@ use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
-use hgl_parser::{HasSpan, SyntaxKind};
+use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::{FileId, Span};
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -58,8 +58,8 @@ use crate::constant::is_unevaluated_type_query_use;
 use crate::hir::{Callee, Expr, ExprKind, walk_statements};
 use crate::program::{Binding, DeclarationKind, Program, Role};
 use crate::read::{bare_struct_generic_defaults, default_of, parameters, type_child};
-use crate::syntax::{child, name_node_for_span, pack_key_branches};
-use crate::types::{Detail, Type};
+use crate::syntax::{child, name_node_for_span, pack_key_branches, tokens};
+use crate::types::{Detail, NamedKind, Type};
 use crate::values::{
     ForwardingInstance, ParameterDefaultRead, has_forwarded_calls, reread_parameter_default,
 };
@@ -107,6 +107,10 @@ enum Part {
     Default(Declared, usize),
     /// A struct's declaration, including the types of its fields and parents.
     Struct(Declared),
+    /// The type written for one of a struct's own fields, by its declared
+    /// position. `type(L.field)` reads it without the rest of the struct
+    /// (TYPE-18).
+    FieldType(Declared, usize),
     /// The omitted generic value defaults of a struct declaration (GEN-2).
     StructDefaults(Declared),
     /// The default of a field a struct writes, by its declared position.
@@ -124,6 +128,7 @@ impl Part {
             | Part::BoundBody(declaration, _)
             | Part::Default(declaration, _)
             | Part::Struct(declaration)
+            | Part::FieldType(declaration, _)
             | Part::StructDefaults(declaration)
             | Part::FieldDefault(declaration, _) => declaration,
         }
@@ -406,6 +411,100 @@ fn read_parameter_defaults(
     }
 }
 
+/// The members a struct declaration writes, in the order of
+/// `StructType::fields`: each `StructMember` that has a name.
+fn struct_members(declaration: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
+    declaration
+        .children()
+        .filter(|member| member.kind() == SyntaxKind::StructMember)
+        .filter(|member| tokens(member).next().is_some())
+}
+
+/// TYPE-18 and UNIT-13: the field types a cold query of `constant`
+/// reads through the members it selects. `type(L.items)` is the
+/// declared type of `items`, so it reads the constants written in that
+/// field's type as well as `L`'s declared type. `type(L)` reads no field.
+/// `node` is the name of `constant` in the query's operand.
+fn queried_field_types(program: &Program, constant: Declared, node: &SyntaxNode) -> Vec<Part> {
+    let Some(Detail::Constant(declared)) = program.modules[constant.0].details.get(constant.1)
+    else {
+        return Vec::new();
+    };
+    let mut ty = declared.clone();
+    let mut reads = Vec::new();
+    let mut base = node.clone();
+    while let Some(parent) = base.parent() {
+        match parent.kind() {
+            SyntaxKind::ParenExpr => {}
+            // `base.name`, where `base` is the value read so far.
+            SyntaxKind::MemberExpr if parent.children().next().as_ref() == Some(&base) => {
+                // The member's name is the last token: any word (LEX-9).
+                let Some(name) = tokens(&parent).last() else {
+                    break;
+                };
+                let Type::Named {
+                    module,
+                    declaration,
+                    kind: NamedKind::Struct,
+                    ..
+                } = &ty
+                else {
+                    break;
+                };
+                let Some(Detail::Struct(structure)) =
+                    program.modules[*module].details.get(*declaration)
+                else {
+                    break;
+                };
+                let Some(position) = structure
+                    .members
+                    .iter()
+                    .position(|member| member.name == name.text())
+                else {
+                    break;
+                };
+                reads.extend(declaring_field(program, structure.members[position].at));
+                // The member's type with the arguments `ty` gives (TYPE-4).
+                let Some(next) = program
+                    .field_types(&ty)
+                    .and_then(|types| types.into_iter().nth(position))
+                else {
+                    break;
+                };
+                ty = next;
+            }
+            _ => break,
+        }
+        base = parent;
+    }
+    reads
+}
+
+/// The field type part of the struct field whose name is written at `at`:
+/// a member's own struct or the parent that declares it (TYPE-4).
+fn declaring_field(program: &Program, at: Location) -> Option<Part> {
+    program
+        .modules
+        .iter()
+        .enumerate()
+        .find_map(|(index, module)| {
+            module
+                .details
+                .iter()
+                .enumerate()
+                .find_map(|(position, detail)| {
+                    let Detail::Struct(structure) = detail else {
+                        return None;
+                    };
+                    let field = structure
+                        .fields
+                        .iter()
+                        .position(|field| field.at == at && field.ty.is_some())?;
+                    Some(Part::FieldType((index, position), field))
+                })
+        })
+}
+
 /// Each name of module `index` of `program` that is bound to a
 /// constant, of that module or of one it imports: the part it is
 /// written in, and the constant.
@@ -466,8 +565,19 @@ fn named_constants(
                     .default_at
                     .is_some_and(|default| default.span.start <= at && at < default.span.end)
             });
+            if let Some(field) = field {
+                return Some(Part::FieldDefault(declared, field));
+            }
+            // A name in a field's written type is read by that field's
+            // type, which the struct reads in turn.
+            let field = struct_members(&module.declarations[position].syntax).position(|member| {
+                type_child(&member).is_some_and(|written| {
+                    let span = written.span();
+                    span.start <= at && at < span.end
+                })
+            });
             return Some(match field {
-                Some(field) => Part::FieldDefault(declared, field),
+                Some(field) => Part::FieldType(declared, field),
                 None => Part::Struct(declared),
             });
         }
@@ -557,9 +667,13 @@ fn named_constants(
                     if is_unevaluated_type_query_use(program, used.at.file, &binding, node) {
                         constants
                             .into_iter()
-                            .map(|target| match target {
-                                Part::Constant(declared) => Part::ConstantType(declared),
-                                other => other,
+                            .flat_map(|target| match target {
+                                Part::Constant(declared) => {
+                                    let mut reads = vec![Part::ConstantType(declared)];
+                                    reads.extend(queried_field_types(program, declared, node));
+                                    reads
+                                }
+                                other => vec![other],
                             })
                             .collect()
                     } else {
@@ -670,6 +784,14 @@ fn parts_of(
                     })
                     .collect();
                 parts.push((Part::Struct(declared), parents));
+                let fields = read
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, field)| field.ty.is_some())
+                    .map(|(field, _)| Part::FieldType(declared, field))
+                    .collect();
+                parts.push((Part::Struct(declared), fields));
                 if bare_struct_generic_defaults(program, index, position).is_some() {
                     parts.push((Part::Struct(declared), vec![Part::StructDefaults(declared)]));
                 }

@@ -21,9 +21,9 @@
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Cell<T>`, of a `Whole<T>` or of a delta |
 //!
 //! A part is read and published through its own form (TYPE-9): a scalar,
-//! a nullable, a list, and a struct or a tuple, the `structs` family's. A
+//! a nullable, a list, a window, and a struct or a tuple, the `structs` family's. A
 //! part the library does not read and publish as a part yet, a set, a
-//! dictionary, a window, an atomic struct, is not this family's, and is
+//! dictionary or an atomic struct, is not this family's, and is
 //! reported. FN-11 gives a lifted helper a fixed list only where it
 //! is `all_valid`, which the lifted call's node asks first (`lifting`).
 
@@ -86,12 +86,13 @@ fn shape(ty: &Type) -> Option<Shape<'_>> {
 /// True where the library reads and publishes a part of type `ty` of a
 /// list through the part's own form (TYPE-9; endpoints.h, `whole` and
 /// `publisher`): a scalar or an enum, which publishes whole, a nullable
-/// one, a list of such parts, and a struct or a tuple whose form the
+/// one, a window, a list of such parts, and a struct or a tuple whose form the
 /// `structs` family writes, a bundle (structs.h). The part's form is the
 /// dispatch point's to give, asked of its own family.
 fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
     match ty {
         Type::Scalar(_)
+        | Type::RollingWindow { .. }
         | Type::Named {
             kind: NamedKind::Enum,
             ..

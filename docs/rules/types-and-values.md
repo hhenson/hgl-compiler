@@ -183,11 +183,11 @@ transpiler: partial
 - Left: Reports abstract temporal structs, structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or packs),
   bundles with unsupported field or type argument schemas, list parts that are
-  sets, dictionaries, windows or atomic structs, nullable
+  sets, dictionaries or atomic structs, nullable
   aggregate connections outside a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs
   (TYPE-14, #965, #1234), non-scalar temporal keys, and dictionary values outside
-  scalars, sets, dictionaries and tuples of supported keyed forms. The family dispatch
+  scalars, sets, dictionaries, windows and tuples of supported keyed forms. The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
 ## TYPE-10
@@ -252,6 +252,9 @@ transpiler: partial
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
   A window of a `timezone` or a `zoned_time` records and replays its arrivals
   through TYPE-2's scalar connection representation (#957).
+  A dictionary entry, struct field, tuple position or fixed or growing list
+  position can hold a window endpoint. Parent deltas carry the arrival,
+  and the child exposes its own validity, held samples, delta and removed value (#1325).
 - Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
   bundle is declined (a set or tuple field, say) are declined.
   Endpoint restrictions are under END-9.
@@ -281,6 +284,8 @@ transpiler: partial
 - Maps a temporal parameter or configuration of `signal` or `signal?` to hgraph's
   `SIGNAL`. A supplied connection is observed for publications without reading its
   payload. An omitted optional signal never ticks (UNIT-8, END-2).
+- Writes a temporal dictionary with a window as its value type and the
+  corresponding `delta<dict<K, rolling_window<...>>>` (#1325).
 - Writes reference designations of struct fields, including nested fields, and of
   tuple positions, of an ordinary input or a `ref` parameter (FN-16, TIME-10).
 - Left: Other reference targets follow FN-16. Borrowed endpoint call limits are under TIME-9.
@@ -410,8 +415,9 @@ analyser: partial
 - Type constants compare and form collection keys by canonical type identity (GEN-13), independently of their text. The type of a value annotated `any` is `any`.
 - A generic-type diagnostic writes a constant argument by its canonical value, the spelling a Type's conversion gives (FMT-5): `W<300000000us>` for `W<5m>`, `Scaled<1.0>` for `Scaled<1>` of a `const k: f64`, and the source text where no value is known (#909).
 - `Type`-valued generic arguments (in calls, written struct applications, signatures, struct fields/parents, and defaults) defer `type(...)` evaluation past `read` so same-module calls, constructors, annotated or inferred locals, declared unassigned locals, and module `Type` constants derived from them resolve with full lexical context while preserving operand diagnostics (GEN-8, GEN-13). Delayed declaration dependencies resolve to a fixed point. In a generic body, the concrete instance determines an overload-dependent query used as an argument.
-- Cold `type(...)` queries of typed module constants (including self-referential `const SELF: Type = type(SELF)` and mutually queried constants) read the constant's declared type without evaluating its value or reporting `constant.cycle`, while expressions, sizes, and generic value arguments that read the constant's value still reject cycles (UNIT-13).
+- Cold `type(...)` queries of typed module constants (including self-referential `const SELF: Type = type(SELF)` and mutually queried constants) read the constant's declared type without evaluating its value or reporting `constant.cycle`, while expressions, sizes, and generic value arguments that read the constant's value still reject cycles (UNIT-13). A declared type that names a struct without generic arguments depends on the struct's omitted generic defaults (GEN-2), not its field types, the same as the spelled default (#1198).
 - Proposed: an explicit delta of Type or a value that stores one rejects with `shape/delta.unsupported_shape` (TYPE-16).
+- A cold query that reads a member of a constant, `type(L.items)`, also depends on the constants written in the type of each field it selects, through nested members and a parent's fields (TYPE-4), so a cycle through that field type rejects with `constant.cycle`. `type(L)` reads no field type (UNIT-13, #1415).
 - Left: Type-containing connections lack the proposed source rejection (#907); nested forbidden-delta diagnostics may duplicate or cascade (#908).
 
 transpiler: partial
