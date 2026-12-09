@@ -130,6 +130,7 @@ analyser: partial
 transpiler: partial
 
 - A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
+- A dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). Such a read keeps a multiply written set or dictionary result unstaged. A read of an entry or element of `out` (`out["a"]`, `out[0]`) is not written yet.
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
   A removal-only delta on a never-published or wholly invalidated dictionary
   establishes a valid empty value; later ignored removals are silent (TYPE-16).

@@ -15,6 +15,8 @@ mod bool_keys;
 mod build_reuse;
 #[path = "hgraph/capture_keys.rs"]
 mod capture_keys;
+#[path = "hgraph/collection_out_reads.rs"]
+mod collection_out_reads;
 mod common;
 #[path = "hgraph/debug_tests.rs"]
 mod debug_tests;

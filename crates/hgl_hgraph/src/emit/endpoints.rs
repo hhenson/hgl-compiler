@@ -206,6 +206,12 @@ impl Family for Endpoints {
                 scope.acted = true;
                 Some(view)
             }
+            // TIME-1: an entry or an element of `out`, `out["a"]` or
+            // `out[0]`, is a child endpoint, read under its own admission:
+            // not written yet, though `out` itself is read whole below.
+            ExprKind::Index { .. } if collection_out_child(emitter, locals, value) => {
+                Some(emitter.missing(value.at, "a read of `out`"))
+            }
             ExprKind::ChildEndpoint { operation, child } => {
                 let view = emitter.read_endpoint_view(scope, child)?;
                 scope.acted = true;
@@ -282,6 +288,16 @@ impl Family for Endpoints {
                     scope.read = true;
                     scope.acted = true;
                     Some(format!("::{lib}::checked_whole({OUT})"))
+                }
+                // TIME-7: "`inject out` exposes that same result for
+                // reads": a dictionary or a list result is read whole, as
+                // its temporal form reads an input (TIME-1). A read of `out`
+                // keeps the keyed result's writes unstaged (`keyed`), so
+                // the view holds what the hook has written so far.
+                Role::Out if matches!(locals[*local].ty, Type::Dict { .. } | Type::List { .. }) => {
+                    scope.read = true;
+                    scope.acted = true;
+                    Some(emitter.temporal_read(&locals[*local].ty, OUT, value.at))
                 }
                 Role::Out => Some(emitter.missing(value.at, "a read of `out`")),
                 Role::Plain | Role::Connection => None,
@@ -398,6 +414,17 @@ impl Family for Endpoints {
         text.push_str(&format!("{}{written};\n", INDENT.repeat(depth)));
         true
     }
+}
+
+/// Whether `value` is an entry or an element, at any depth, of `out` of
+/// a dictionary or a list result, as `out["a"]` or `out[0]`.
+fn collection_out_child(emitter: &Emitter<'_>, locals: &[Local], value: &Expr) -> bool {
+    matches!(
+        value.place_root().kind,
+        ExprKind::Local(local)
+            if emitter.role(local) == Role::Out
+                && matches!(locals[local].ty, Type::Dict { .. } | Type::List { .. })
+    )
 }
 
 /// The operation `operation` on `inputs`, `value` as the analyser read
