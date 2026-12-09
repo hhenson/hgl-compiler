@@ -1,15 +1,15 @@
 //! Writes set and dictionary literals, indexing, assignment and iteration.
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Expr, ExprKind, Stmt};
+use hgl_analyser::hir::{Expr, ExprKind, LocalId};
 use hgl_diagnostics::Location;
 
 use crate::emit::Emitter;
 use crate::emit::calls::changes;
 use crate::emit::expressions::reads_an_element;
 use crate::emit::names::{self, identifier};
+use crate::emit::reasons;
 use crate::emit::statements::Scope;
-use crate::emit::values::INDENT;
 use crate::runtime;
 
 impl Emitter<'_> {
@@ -27,7 +27,7 @@ impl Emitter<'_> {
         match &value.ty {
             Type::Set(_) => self.constructed(scope, &ty, entries),
             Type::Dict { .. } if entries.is_empty() => format!("{ty}{{}}"),
-            _ => self.missing(value.at, &format!("the type `{}`", value.ty)),
+            _ => self.missing_reason(value.at, reasons::with(&reasons::VALUE_TYPE, &[&value.ty])),
         }
     }
 
@@ -44,7 +44,8 @@ impl Emitter<'_> {
         entries: &[(Expr, Expr)],
     ) -> String {
         let Type::Dict { key, value: held } = &value.ty else {
-            return self.missing(value.at, &format!("the type `{}`", value.ty));
+            return self
+                .missing_reason(value.at, reasons::with(&reasons::VALUE_TYPE, &[&value.ty]));
         };
         let (Some(key_type), Some(value_type)) = (
             self.written_type(key, value.at),
@@ -200,59 +201,53 @@ impl Emitter<'_> {
         Some(format!("{function}({listed}, {written})"))
     }
 
-    /// `for item in members` over a set, and `for key, value in entries`
-    /// over a dictionary (CTRL-12), in no order. Each name is bound to a
-    /// member, or a key and its value, of what the set or the dictionary
-    /// held when the loop began: what is looped over is held whole where
-    /// it could change while the loop runs (the copy rule) and where it
-    /// is a value made here, which a range over a part of it would not
-    /// keep.
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::emit) fn composite_for(
+    /// CTRL-12: bind a list or set member, or a dictionary entry, for one
+    /// pass. Hold the collection where it could change or outlive its source.
+    pub(in crate::emit) fn collection_header(
         &mut self,
         scope: &mut Scope,
-        bound: &[usize],
+        bound: &[LocalId],
         sequence: &Expr,
-        statements: &[Stmt],
         at: Location,
-        depth: usize,
-        text: &mut String,
-    ) {
-        let indent = INDENT.repeat(depth);
-        let body = scope.body;
-        let Some(whole) = self.written_type(&sequence.ty, at) else {
-            return;
-        };
-        let names: Vec<String> = bound
+        indent: &str,
+    ) -> Option<String> {
+        let names: Vec<_> = bound
             .iter()
-            .map(|local| identifier(&body.locals[*local].name))
+            .map(|&local| identifier(&scope.body.locals[local].name))
             .collect();
-        let binding = match (&sequence.ty, names.as_slice()) {
+        let copied = bound.iter().any(|local| scope.copies.copied(*local));
+        let (whole, binding) = match (&sequence.ty, names.as_slice()) {
+            (Type::List { element, .. }, [name]) => {
+                let element = self.written_type(element, at)?;
+                let reference = if copied { "" } else { "&" };
+                (
+                    self.written_type(&sequence.ty, at)?,
+                    format!("const {element}{reference} {name}"),
+                )
+            }
             (Type::Set(element), [name]) => {
-                let Some(element) = self.written_type(element, at) else {
-                    return;
-                };
-                format!("[[maybe_unused]] const {element}& {name}")
+                let whole = self.written_type(&sequence.ty, at)?;
+                let element = self.written_type(element, at)?;
+                (whole, format!("[[maybe_unused]] const {element}& {name}"))
             }
-            (Type::Dict { .. }, [key, value]) => {
-                format!("[[maybe_unused]] const auto& [{key}, {value}]")
-            }
+            (Type::Dict { .. }, [key, value]) => (
+                self.written_type(&sequence.ty, at)?,
+                format!("[[maybe_unused]] const auto& [{key}, {value}]"),
+            ),
             _ => {
-                self.unsupported(at, "a `for` loop over this");
-                return;
+                self.refuse(at, &reasons::VALUE_FOR);
+                return None;
             }
         };
         let items = self.expression(scope, sequence);
-        let copied = bound.iter().any(|local| scope.copies.copied(*local));
-        let over = if copied || !self.refers(sequence) {
+        // Keep the snapshot with the loop header. Source directives inside
+        // a multiline collection expression already have their own indentation.
+        let (setup, over) = if copied || !self.refers(sequence) {
             let held = names::temporary("items", self.temporary());
-            text.push_str(&format!("{indent}const {whole} {held} = {items};\n"));
-            held
+            (format!("const {whole} {held} = {items};\n{indent}"), held)
         } else {
-            items
+            (String::new(), items)
         };
-        text.push_str(&format!("{indent}for ({binding} : {over})\n{indent}{{\n"));
-        self.statements(scope, statements, depth + 1, text);
-        text.push_str(&format!("{indent}}}\n"));
+        Some(format!("{setup}for ({binding} : {over})\n{indent}{{"))
     }
 }

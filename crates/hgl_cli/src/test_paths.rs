@@ -7,7 +7,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::{EXIT_FAILED, discover_sources};
+use hgl_driver::EXIT_FAILED;
+use hgl_driver::source::discover_sources;
 
 /// The program's complete source list and the names selected from it.
 pub(super) struct SelectedSources {

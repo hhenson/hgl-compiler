@@ -11,7 +11,10 @@ not a stage: it drives the stages. A case is one of two kinds:
 A rejection case is checked in four steps (TST-13):
 
 1. Every `# expect-error` comment is read. It applies to the next line
-   that is not an annotation.
+   that is not an annotation. Where that line begins with a
+   declaration's documentation comment, it applies to the line the
+   declaration begins on: the annotation stands before the comment,
+   never between the comment and its declaration (SDOC-1).
 2. The *owner* of each is found: the import, declaration or named test
    whose lines include that line. The `module` line, a blank or comment
    line, and the `test {` and `}` lines of an unnamed context have no

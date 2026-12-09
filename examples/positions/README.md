@@ -263,6 +263,46 @@ eval desk(
 )
 ```
 
+To reconcile a single instrument at the close, start with its opening
+position and add each signed change. The loop takes the two connections
+returned by `signed_changes` in order. [CTRL-15][sources]
+
+```hgl
+/** Bought and sold quantities as signed changes to one position. */
+fn signed_changes(bought: i64, sold: i64) -> list<i64, 2> => [bought, -sold]
+
+/** Reconcile an opening position with both sides of the day's trading. */
+export fn closing_position(opening: i64, bought: i64, sold: i64) -> i64 {
+    var position = opening
+    for change in signed_changes(bought, sold) { position = position + change }
+    return position
+}
+
+test buys_and_sales_reconcile_to_the_close {
+    assert eval closing_position([100], [8], [3]) == [105]
+}
+```
+
+To find the first trade that leaves the position short, carry the balance
+across both passes. A negative balance returns immediately. If both trades
+leave it covered, the graph returns zero. [CTRL-5][sources], [CTRL-15][sources]
+
+```hgl
+/** The first short position after a trade, or zero if the position stays covered. */
+export fn first_short(opening: i64, trades: list<i64, 2>) -> i64 {
+    var position = opening
+    for trade in trades {
+        position = position + trade
+        if position < 0 { return position }
+    }
+    return 0
+}
+
+test the_first_short_position_ends_the_search {
+    assert eval first_short([5, 5, 5], [[-8, -4], [-3, -4], [-1, -2]]) == [-3, -2, 0]
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -274,8 +314,10 @@ passed   executable  examples.positions::a_fill_changes_one_entry
 passed   executable  examples.positions::exposure_needs_a_position_and_a_price
 passed   executable  examples.positions::an_instrument_without_a_price_leaves_the_book
 passed   executable  examples.positions::the_instruments_change_only_when_one_arrives
+passed   executable  examples.positions::buys_and_sales_reconcile_to_the_close
+passed   executable  examples.positions::the_first_short_position_ends_the_search
 rejection cases: 0 passed, 0 failed
-executable cases: 5 passed, 0 failed, 0 not run
+executable cases: 7 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

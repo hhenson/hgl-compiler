@@ -1,4 +1,4 @@
-//! The C++ build driver for `hgl build`, `hgl test` and `hgl run`.
+//! The hgraph driver for `hgl emit`, `hgl build`, `hgl test` and `hgl run`.
 //! It prepares the SDK toolchain once, builds the emitted sources in a
 //! locked workspace, and records the successful artifacts by their input
 //! content. A matching build can launch its application or its selected
@@ -23,12 +23,16 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use hgl_analyser::Program;
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_hgraph::Output;
 use hgl_runner::{CaseSelection, Selection};
 use hgl_source::SourceMap;
 
-use super::{LimitArgs, ProgramSources, TestArgs};
+use super::case_outcome::CaseOutcome;
+use super::replace::Replacements;
+use super::target::TargetDriver;
+use super::{BuildArgs, LimitArgs, ProgramSources, RunArgs, TestArgs, count, report};
 use build::{Interrupt, Workspace, write_if_changed};
 use plan::{Action, NativeTest, TestCase};
 use results::{Said, read_results};
@@ -36,18 +40,71 @@ use results::{Said, read_results};
 use sdk::{Description, Toolchain};
 use stamp::{PreviousBuild, Stamp};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) use build::native_build_child;
-pub(super) use commands::{build, run};
-pub(super) use plan::CaseOutcome;
-pub(super) use stamp::Replacements;
+/// Connects the CLI target interface to hgraph's emitter and build driver.
+pub struct Hgraph;
+
+impl TargetDriver for Hgraph {
+    fn emit(
+        &self,
+        program: &Program,
+        sources: &SourceMap,
+        mut diagnostics: Diagnostics,
+        out: &Path,
+    ) -> ExitCode {
+        let file_name = |at: Location| sources.file(at.file).name().to_string();
+        let files = hgl_hgraph::transpile(program, &file_name, &mut diagnostics).files;
+        let name = hgl_hgraph::TARGET;
+        if diagnostics.has_errors() {
+            println!("nothing written: the {name} target does not write all of the program yet");
+            return report(sources, diagnostics);
+        }
+        match write(&files, out) {
+            Ok(()) => println!(
+                "wrote {} for {name} to {}",
+                count(files.len(), "file"),
+                out.display()
+            ),
+            Err(error) => {
+                eprintln!("hgl: cannot write to {}: {error}", out.display());
+                return ExitCode::from(super::EXIT_FAILED);
+            }
+        }
+        report(sources, diagnostics)
+    }
+
+    fn build(&self, arguments: &BuildArgs) -> ExitCode {
+        commands::build(arguments, false)
+    }
+
+    fn clean(&self, arguments: &BuildArgs) -> ExitCode {
+        commands::build(arguments, true)
+    }
+
+    fn run(&self, arguments: &RunArgs) -> ExitCode {
+        commands::run(arguments)
+    }
+
+    fn test(
+        &self,
+        arguments: &TestArgs,
+        selection: &Selection,
+        paths: Option<&[PathBuf]>,
+    ) -> ExitCode {
+        test(arguments, selection, paths)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn native_build_child(&self, parent: u32, program: &Path, arguments: &[OsString]) -> ExitCode {
+        build::native_build_child(parent, program, arguments)
+    }
+}
 
 /// Workspace directory for embedded sources named by debugger line tables.
 const DEBUG_SOURCES: &str = "debug-sources";
 
 /// Writes `files` under `directory`, each where it differs from what is
 /// there: `hgl emit --target hgraph`.
-pub(super) fn write(files: &[hgl_hgraph::File], directory: &Path) -> Result<(), String> {
+fn write(files: &[hgl_hgraph::File], directory: &Path) -> Result<(), String> {
     for file in files {
         let path = file
             .path
@@ -262,11 +319,7 @@ impl BuildSession {
 }
 
 /// Builds the executable cases on a miss and runs the selected cases.
-pub(super) fn test(
-    arguments: &TestArgs,
-    selection: &Selection,
-    paths: Option<&[PathBuf]>,
-) -> ExitCode {
+fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[PathBuf]>) -> ExitCode {
     if let Some(directory) = arguments.debug_build.as_deref() {
         return debug_tests::run(arguments, directory, selection, paths);
     }

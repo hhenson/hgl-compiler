@@ -334,6 +334,107 @@ fn value_and_temporal_candidates_do_not_warn_for_equal_inputs() {
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+const REF_TIE: &str = concat!(
+    "operator flagged<T>(value: T) -> str\n",
+    "impl fn flagged(ref value: f64) -> str {\n",
+    "    when modified(value) { return \"ref\" }\n",
+    "}\n",
+    "impl fn flagged(value: f64) -> str {\n",
+    "    when { return \"ordinary\" }\n",
+    "}\n",
+);
+
+/// GEN-6h, FN-16 and GEN-12 (#1366): `ref` gives a temporal candidate no
+/// priority, so candidates that differ only by `ref` warn at both
+/// declarations, with or without a call.
+#[test]
+fn temporal_candidates_that_differ_only_by_ref_warn() {
+    let checked = module(REF_TIE);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:6"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+
+    let checked = module(&format!(
+        "{REF_TIE}fn observe(price: f64) -> str => flagged(price)\n"
+    ));
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:6"],
+        "{}",
+        checked.report
+    );
+    assert_ambiguous(&checked);
+}
+
+/// GEN-6h and FN-16: two crossed `ref` candidates warn at both
+/// declarations; a concrete third candidate takes the witness.
+#[test]
+fn crossed_ref_candidates_warn_until_a_more_specific_candidate_takes_it() {
+    let crossed = concat!(
+        "operator pair<A, B>(a: A, b: B) -> i64\n",
+        "impl fn pair<B>(ref a: i64, b: B) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "impl fn pair<A>(a: A, ref b: i64) -> i64 {\n",
+        "    when { return 2 }\n",
+        "}\n",
+    );
+    let checked = module(crossed);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:6"],
+        "{}",
+        checked.report
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+
+    let checked = module(&format!(
+        "{crossed}impl fn pair(ref a: i64, ref b: i64) -> i64 {{\n    when {{ return 3 }}\n}}\n\
+         fn observe(a: i64, b: i64) -> i64 => pair(a, b)\n"
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-6h, GEN-6i and ERR-10: a more specific candidate, or a value
+/// candidate beside a temporal `ref` one, is no tie; an acknowledgement
+/// suppresses only its own declaration's warning.
+#[test]
+fn ref_candidates_without_a_tie_do_not_warn() {
+    let checked = module(concat!(
+        "operator watch<T>(value: T) -> i64\n",
+        "impl fn watch<T>(ref value: T) -> i64 {\n",
+        "    when { return 1 }\n",
+        "}\n",
+        "impl fn watch(value: i64) -> i64 {\n",
+        "    when { return 2 }\n",
+        "}\n",
+        "fn watched(value: i64) -> i64 => watch(value)\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+
+    let checked = module(concat!(
+        "operator flagged<T>(value: T) -> str\n",
+        "impl const fn flagged(value: f64) -> str => \"value\"\n",
+        "impl fn flagged(ref value: f64) -> str {\n",
+        "    when modified(value) { return \"ref\" }\n",
+        "}\n",
+    ));
+    assert!(warnings(&checked).is_empty(), "{}", checked.report);
+    assert!(!checked.rejected, "{}", checked.report);
+
+    let acknowledged = REF_TIE.replacen(
+        "impl fn flagged(ref",
+        "@suppress_warning(\"operator.candidates_tie\")\nimpl fn flagged(ref",
+        1,
+    );
+    let checked = module(&acknowledged);
+    assert_eq!(warnings(&checked), ["m.hgl:7"], "{}", checked.report);
+}
+
 /// TST-1 and GEN-6: a declaration witness sees the module's test
 /// candidates both for the operator it checks and through requirements.
 #[test]

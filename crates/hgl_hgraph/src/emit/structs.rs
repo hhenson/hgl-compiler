@@ -11,6 +11,7 @@
 //! | `struct Quote { bid: i64, ask: i64 }` | beside the aggregate `composites` writes, `hgraph::native_bundle<Quote>`, its nominal schema and its members, and `hglrt::type_named` of it and of its delta, its HGL name |
 //! | A temporal value of `Quote` | hgraph's `NativeTSB<Quote>`, a nominal bundle whose whole value is the aggregate, with a child endpoint for each field; where a field is optional (TYPE-4), hgraph's `NominalTSB` of `Quote` with each field's own form, an optional one `TS<Optional<T>>` |
 //! | A temporal value of `tuple<i64, str>` | hgraph's `UnNamedTSB` of a field for each position, named by it: `"0"`, `"1"` |
+//! | A tuple with members wired as a constant (FN-3) | `::hglrt::constant<T, Schema>` publishes all its positions in the first cycle |
 //! | A temporal value of `atomic<Quote>` | `TS<Quote>`: one endpoint whose value is the whole struct |
 //! | A read of one whole in a hook (TIME-1) | `::hglrt::whole_value(view)`, checked when it runs: "requires `all_valid` of it", an optional child that is not valid read as null |
 //! | `quote.bid`, `pair[0]` read in a hook | the read of that child's own view, `::hglrt::child<0>(quote)`, as its form reads it |
@@ -34,7 +35,8 @@
 //! non-finite `f64`, or a pack), a tuple with an atomic position, a struct or a
 //! tuple with a part whose form is not a scalar's, an enum's, a nullable's, a
 //! list's or another of this family's (a set, a dictionary, a window), a
-//! constant connection of one (FN-3), and a read of a part of `out`.
+//! constant connection of a struct or of a tuple with an empty tuple endpoint
+//! (FN-3, #1173 for empty tuples), and a read of a part of `out`.
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Stmt, Value};
 use hgl_analyser::{
@@ -227,6 +229,18 @@ fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
         .then_some(schema)
 }
 
+/// Whether a tuple constant would need to publish an empty tuple endpoint
+/// (#1173). Tuples and lists expose their members as child endpoints (TYPE-9).
+fn has_empty_tuple_endpoint(ty: &Type) -> bool {
+    match ty {
+        Type::Tuple(positions) => {
+            positions.is_empty() || positions.iter().any(has_empty_tuple_endpoint)
+        }
+        Type::List { element, .. } => has_empty_tuple_endpoint(element),
+        _ => false,
+    }
+}
+
 /// The C++ type of a temporal form of this family, and which it is.
 enum Form {
     /// A struct, `NativeTSB<S>` or `NominalTSB<S, ...>`.
@@ -314,6 +328,21 @@ impl Family for Structs {
             // V": one endpoint of the whole struct.
             Form::Atomic(written) => Some(format!("::hgraph::TS<{written}>")),
         }
+    }
+
+    // FN-3: a tuple wired as a constant publishes its whole value once at
+    // graph start. The bundle publisher sends each position through its own
+    // temporal form (TIME-7).
+    fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
+        if !matches!(ty, Type::Tuple(_)) || has_empty_tuple_endpoint(ty) {
+            return None;
+        }
+        let schema = self.schema(emitter, ty)?;
+        let written = emitter.named_type(ty)?;
+        Some(format!(
+            "::{}::constant<{written}, {schema}>({WIRING}, {value})",
+            runtime::NAMESPACE
+        ))
     }
 
     // TST-5, TST-16: a trace of an atomic struct holds whole structs, each

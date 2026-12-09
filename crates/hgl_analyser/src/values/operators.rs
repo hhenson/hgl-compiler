@@ -826,45 +826,21 @@ impl<'a> Typer<'a> {
             written: result_written,
             callback: None,
         };
-        let past_requiring = self.past_requiring;
-        // GEN-16: this call begins the whole test of the requirements
-        // its candidates' `requires` state, so a cycle found under them
-        // reports `requires.cycle` at the call. Its own test is a step
-        // of the tests underway, so a requirement can come back to it.
+        let past_requiring = self.solver.past_requiring();
         let at = Location::new(self.env.file, name.span());
-        let test_root = self.test_root.replace(at);
-        // GEN-10, GEN-16: the whole test begins with nothing kept of an
-        // earlier one, and ends with the flip check of the repeats it
-        // met.
-        let began = test_root.is_none();
-        if began && !self.speculating {
-            self.flip_records.clear();
-            self.left_out.clear();
-            self.spec_root = None;
-        }
-        let cycles_before = self.cycles;
-        let step = self
-            .call_step(operator, &given, &wanted, at)
-            .map(|step| self.requirements_testing.push(step))
-            .is_some();
-        let ((mut selected, untold), function_errors) = self.admitted_with_function_errors(
-            operator,
-            &candidates,
-            &given,
-            &wanted,
-            pending_default,
-        );
-        if step {
-            self.requirements_testing.pop();
-        }
-        self.test_root = test_root;
-        // GEN-10, GEN-16: a repeat met on the way that flips a
-        // requirement tested on the way is the rejection of the whole
-        // test, reported at the call before its own verdict.
-        if began {
-            self.flip_check(at);
-        }
-        let cycled = self.cycles > cycles_before;
+        let cycles_before = self.solver.cycles();
+        let ((mut selected, untold), function_errors) =
+            self.with_call_requirements(operator, &given, &wanted, at, |typer, frame| {
+                typer.admitted_with_function_errors(
+                    operator,
+                    &candidates,
+                    &given,
+                    &wanted,
+                    pending_default,
+                    frame,
+                )
+            });
+        let cycled = self.solver.cycles() > cycles_before;
         // EXPR-12: "Resolve configuration that selects an expression's
         // source result type during source checking." An option a
         // candidate's condition reads is given here as no constant this
@@ -1634,17 +1610,28 @@ impl<'a> Typer<'a> {
                         CallbackInputs::default()
                     };
                     let mark = by_function.then(|| self.mark());
-                    let mut value = self.operator_function_argument(&node, &template, &inputs);
+                    // GEN-5: with no candidate to select among, none can
+                    // complete the callback's template (FN-17); the call's
+                    // report is then that it has no candidate.
+                    let unselectable = candidates.is_empty() && !dependent_function;
+                    let mut value = if unselectable {
+                        self.function_argument_with_inputs(&node, &template, &inputs)
+                    } else {
+                        self.operator_function_argument(&node, &template, &inputs)
+                    };
                     if mark.is_some_and(|mark| !self.take_back(mark, false)) {
                         value.kind = ExprKind::Unread;
                         value.ty = Type::Unknown;
                     }
+                    // An open callback is left to selection, as one a
+                    // candidate's template reads.
+                    let open_callback = unselectable && !whole(&value.ty);
                     Given {
                         key,
                         node,
                         value,
                         by_place: false,
-                        by_function,
+                        by_function: by_function || open_callback,
                         type_evidence: true,
                         dependent_callback,
                         explicit: None,
@@ -1841,15 +1828,22 @@ impl<'a> Typer<'a> {
             takes.join(", ")
         };
         if selected.is_empty() {
-            let message = if !any {
+            // GEN-5: "A call in a value function or a runtime body selects
+            // among the value candidates"; one in composition or in value
+            // code selects among all of them.
+            let all = self.modes.graph || self.modes.value_code;
+            let message = if !any && !all {
                 format!(
                     "operator `{}` has no value candidate, and a value function selects \
                      among those",
                     name
                 )
+            } else if !any {
+                format!("operator `{name}` has no candidate")
             } else {
                 format!(
-                    "no value candidate of operator `{}` takes {takes}{}",
+                    "no {}candidate of operator `{}` takes {takes}{}",
+                    if all { "" } else { "value " },
                     name,
                     match (wanted.place, &wanted.among) {
                         (Some(wanted), _) => format!(" and gives `{wanted}`"),
@@ -2001,45 +1995,8 @@ impl<'a> Typer<'a> {
     /// "Library membership and registration order grant no priority."
     pub(super) fn value_candidates(&mut self, operator: OperatorRef) -> Vec<Candidate<'a>> {
         let all = self.modes.graph || self.modes.value_code;
-        let key = (operator.module, operator.declaration, all);
-        if let Some(found) = self.candidates.get(&key) {
-            return found.clone();
-        }
-        let program = self.env.program;
-        let mut candidates = Vec::new();
-        for (module, declared) in program.modules.iter().enumerate() {
-            for (declaration, candidate) in declared.declarations.iter().enumerate() {
-                // TST-1: a test-declared candidate is visible to every test
-                // of its module and to the bodies those tests call.
-                if candidate.test_owner.is_some()
-                    && self
-                        .env
-                        .test_candidates
-                        .map(crate::TestCandidateScope::module)
-                        != Some(module)
-                {
-                    continue;
-                }
-                // GEN-5: "A call in a value function or a runtime body
-                // selects among the value candidates. A call in a test's
-                // or an application's value code (TST-3, UNIT-14)
-                // selects among all of them ... A call in composition
-                // selects among all of them".
-                let admitted = match candidate.kind.candidate() {
-                    Some((Role::Value, Some(of))) => of == operator,
-                    Some((Role::Temporal, Some(of))) => all && of == operator,
-                    _ => false,
-                };
-                if !admitted {
-                    continue;
-                }
-                if let Some(Detail::Callable(signature)) = declared.details.get(declaration) {
-                    candidates.push((module, declaration, signature));
-                }
-            }
-        }
-        self.candidates.insert(key, candidates.clone());
-        candidates
+        self.selection
+            .candidates(self.env.program, operator, all, self.env.test_candidates)
     }
 
     /// One argument of an operator's call, read with nothing expected

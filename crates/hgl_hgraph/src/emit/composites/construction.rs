@@ -9,6 +9,7 @@ use crate::emit::Emitter;
 use crate::emit::calls::{changes, may_fail};
 use crate::emit::expressions::reads_an_element;
 use crate::emit::names::{self, identifier};
+use crate::emit::reasons;
 use crate::emit::statements::Scope;
 use crate::runtime;
 
@@ -55,21 +56,21 @@ impl Emitter<'_> {
             ..
         } = &value.ty
         else {
-            return self.missing(value.at, "this construction");
+            return self.missing_reason(value.at, &reasons::STRUCT_CONSTRUCTION);
         };
         let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
-            return self.missing(value.at, "this construction");
+            return self.missing_reason(value.at, &reasons::STRUCT_CONSTRUCTION);
         };
         let Some(ty) = self.written_type(&value.ty, value.at) else {
             return "0".to_string();
         };
         let Some(field_types) = program.field_types(&value.ty) else {
-            return self.missing(value.at, "this construction");
+            return self.missing_reason(value.at, &reasons::STRUCT_CONSTRUCTION);
         };
         let mut given = Vec::new();
         for argument in arguments {
             let Some(slot) = argument.parameter.filter(|&slot| slot < read.members.len()) else {
-                return self.missing(argument.value.at, "an argument given to no field");
+                return self.missing_reason(argument.value.at, &reasons::UNKNOWN_STRUCT_ARGUMENT);
             };
             let Some(written) = self.given(scope, slot, &argument.value) else {
                 return "0".to_string();
@@ -93,15 +94,12 @@ impl Emitter<'_> {
                 Some((field, declared)) => {
                     let key = (*module, *declaration, usize::MAX - slot);
                     if self.expanding.contains(&key) {
-                        return self.missing(declared.value.at, "a default that leaves itself out");
+                        return self.missing_reason(declared.value.at, &reasons::RECURSIVE_DEFAULT);
                     }
                     let Some(default) =
                         applied_field_default(program, field, &value.ty, field_type)
                     else {
-                        self.unsupported(
-                            declared.value.at,
-                            "a default of a generic struct's field",
-                        );
+                        self.refuse(declared.value.at, &reasons::GENERIC_FIELD_DEFAULT);
                         return "0".to_string();
                     };
                     self.expanding.push(key);
@@ -132,9 +130,9 @@ impl Emitter<'_> {
                     }
                 }
                 None => {
-                    return self.missing(
+                    return self.missing_reason(
                         value.at,
-                        &format!("a construction that leaves out `{}`", member.name),
+                        reasons::with(&reasons::MISSING_STRUCT_ARGUMENT, &[&member.name]),
                     );
                 }
             };
@@ -241,7 +239,7 @@ impl Emitter<'_> {
                 ..
             } => {
                 let Some(field) = hgl_lower::types::field_of(program, &base.ty, member) else {
-                    return self.missing(value.at, "this field");
+                    return self.missing_reason(value.at, &reasons::STRUCT_FIELD);
                 };
                 let name = identifier(&field.name);
                 let abstract_ = inherited(program, *module, *declaration);
@@ -261,7 +259,7 @@ impl Emitter<'_> {
                         ..
                     } => match hgl_lower::types::field_of(program, of, member) {
                         Some(field) => Some(identifier(&field.name)),
-                        None => return self.missing(value.at, "this property of a delta"),
+                        None => return self.missing_reason(value.at, &reasons::DELTA_PROPERTY),
                     },
                     _ => None,
                 };
@@ -284,11 +282,11 @@ impl Emitter<'_> {
                     }
                     _ => match field {
                         Some(field) => format!("({written}).{field}"),
-                        None => self.missing(value.at, "this property of a delta"),
+                        None => self.missing_reason(value.at, &reasons::DELTA_PROPERTY),
                     },
                 }
             }
-            _ => self.missing(value.at, "this property"),
+            _ => self.missing_reason(value.at, &reasons::VALUE_PROPERTY),
         }
     }
 
@@ -304,7 +302,7 @@ impl Emitter<'_> {
     ) -> String {
         let program = self.program;
         let Type::Delta(of) = &value.ty else {
-            return self.missing(value.at, "this delta");
+            return self.missing_reason(value.at, &reasons::DELTA_CONSTRUCTION);
         };
         let Some(ty) = self.written_type(&value.ty, value.at) else {
             return "0".to_string();
@@ -366,7 +364,7 @@ impl Emitter<'_> {
                 ..
             } => {
                 let Some(fields) = program.field_types(of) else {
-                    return self.missing(value.at, "this delta");
+                    return self.missing_reason(value.at, &reasons::DELTA_CONSTRUCTION);
                 };
                 let mut properties = Vec::new();
                 for field in &fields {
@@ -377,12 +375,12 @@ impl Emitter<'_> {
                 }
                 properties
             }
-            _ => return self.missing(value.at, "this delta"),
+            _ => return self.missing_reason(value.at, &reasons::DELTA_CONSTRUCTION),
         };
         let mut given = Vec::new();
         for argument in arguments {
             let Some(slot) = argument.parameter.filter(|&slot| slot < empty.len()) else {
-                return self.missing(argument.value.at, "an argument given to no property");
+                return self.missing_reason(argument.value.at, &reasons::UNKNOWN_DELTA_ARGUMENT);
             };
             let Some(written) = self.given(scope, slot, &argument.value) else {
                 return "0".to_string();
@@ -412,15 +410,16 @@ impl Emitter<'_> {
                 let text = given.pop().map(|value| value.text).unwrap_or_default();
                 format!("{ty}{{{text}}}")
             }
-            Type::List { .. } => {
-                let made = format!(
-                    "::{}::list_delta_of<{}>",
-                    runtime::NAMESPACE,
-                    match self.written_type(of, value.at) {
-                        Some(list) => list,
-                        None => return "0".to_string(),
-                    }
-                );
+            Type::List { element, .. } => {
+                // A position's delta, where the library's default is not
+                // it: an atomic element's (TYPE-16).
+                let (Some(list), Some(member)) = (
+                    self.written_type(of, value.at),
+                    super::member_delta(program, element, None),
+                ) else {
+                    return "0".to_string();
+                };
+                let made = format!("::{}::list_delta_of<{list}{member}>", runtime::NAMESPACE);
                 let slots = empty.len();
                 self.made_in_order(scope, (&ty, &made), slots, given, ("(", ")"))
             }
@@ -469,7 +468,7 @@ impl Emitter<'_> {
         inner: &Expr,
     ) -> String {
         let Type::List { element, .. } = &value.ty else {
-            return self.missing(value.at, "this conversion");
+            return self.missing_reason(value.at, &reasons::LIST_CONVERSION);
         };
         let Some(element) = self.written_type(element, value.at) else {
             return "0".to_string();

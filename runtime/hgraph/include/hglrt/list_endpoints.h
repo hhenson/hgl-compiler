@@ -114,25 +114,23 @@ struct schema_value<hgraph::TSL<C, N>> {
 /// `values[index]`, the child at `index` of the temporal list `values`, a
 /// view or a child of one (TIME-1, TIME-9): an endpoint whether or not it is
 /// valid. A position past a growing list's end is a child that is not valid,
-/// as one between its positions that holds no value is (TYPE-16). An index
-/// below zero, or past a fixed list's size, is outside the list, and fails
-/// with `value.index_out_of_range` (EXPR-3: "An index outside a list, below
-/// zero or at or past its size, fails where it is evaluated").
+/// as one between its positions that holds no value is (TYPE-16). Negative
+/// indices count from the end (EXPR-7). An index before the first position,
+/// or at or past a fixed list's size, fails with `value.index_out_of_range`
+/// (EXPR-3).
 template <class E>
     requires detail::list_schema<schema_of<E>>::value
 auto child(const E& values, i64 index, std::source_location where = std::source_location::current()) {
     using Shape = detail::list_schema<schema_of<E>>;
     using View = std::remove_cvref_t<decltype(std::declval<const detail::viewed_t<E>&>()[std::size_t{}])>;
     const std::size_t held = detail::present(values) ? detail::viewed(values).size() : 0;
-    if constexpr (!Shape::growing) {
-        detail::check_index(index, Shape::size, where);
-    } else if (index < 0) {
-        detail::check_index(index, held, where);
-    }
-    if (static_cast<std::uint64_t>(index) >= held) {
+    const auto position = !Shape::growing || index < 0
+                              ? detail::list_position(index, Shape::growing ? held : Shape::size, where)
+                              : static_cast<std::uint64_t>(index);
+    if (position >= held) {
         return Child<View>{};
     }
-    return Child<View>{detail::viewed(values)[static_cast<std::size_t>(index)]};
+    return Child<View>{detail::viewed(values)[static_cast<std::size_t>(position)]};
 }
 
 // ---- Reading whole (TIME-1, FN-12) -----------------------------------------
@@ -315,9 +313,8 @@ void invalidated(const O& child) {
     static_cast<void>(child.begin_mutation(child.evaluation_time()).invalidate());
 }
 
-/// Fails the publication of a list's delta that its list cannot take (TYPE-16:
-/// "the write that publishes it fails"), with no code: the catalogue names
-/// none for it.
+/// Fails publication when a delta tries to resize a fixed list (TYPE-16).
+/// The catalogue assigns no code to this size change.
 [[noreturn]] void refused_delta(std::string message, std::source_location where);
 
 } // namespace detail
@@ -364,16 +361,16 @@ struct publisher<hgraph::TSL<C, N>> {
     /// (TIME-7); a fixed list's sets no child, and is never a tick.
     template <class O>
     static void change(const O& out, const delta_t<L>& delta, std::source_location where) {
-        // EXPR-3: a position below zero is outside every list.
+        // TYPE-16: positions in updated and removed are absolute.
         for (const auto& [index, element] : delta.updated) {
             static_cast<void>(element);
             if (index < 0) {
-                detail::check_index(index, out.size(), where);
+                detail::check_absolute_index(index, out.size(), where);
             }
         }
         for (const i64 index : delta.removed) {
             if (index < 0) {
-                detail::check_index(index, out.size(), where);
+                detail::check_absolute_index(index, out.size(), where);
             }
         }
         std::size_t size = 0;
@@ -384,20 +381,21 @@ struct publisher<hgraph::TSL<C, N>> {
             size = detail::list_size_after(out.size(), delta);
             if (delta.size_modified.has_value() && !delta.updated.empty() &&
                 static_cast<std::uint64_t>(delta.updated.rbegin()->first) >= size) {
-                detail::refused_delta(
-                    std::format("the delta updates the position {} and gives the list a size of {}",
-                                delta.updated.rbegin()->first, size),
-                    where);
+                // TYPE-16: an update outside the new size is a position failure.
+                fail(codes::index_out_of_range,
+                     std::format("the delta updates the position {} and gives the list a size of {}",
+                                 delta.updated.rbegin()->first, size),
+                     where);
             }
             out.resize(size);
         } else {
             size = Shape::size;
             for (const auto& [index, element] : delta.updated) {
                 static_cast<void>(element);
-                detail::check_index(index, size, where);
+                detail::check_absolute_index(index, size, where);
             }
             for (const i64 index : delta.removed) {
-                detail::check_index(index, size, where);
+                detail::check_absolute_index(index, size, where);
             }
             if (delta.size_modified.has_value()) {
                 const i64 written = *delta.size_modified;
@@ -450,10 +448,10 @@ struct publisher<hgraph::TSL<C, 0>> {
     static void change(const O& out, const delta_t<L>& delta, std::source_location where) {
         for (const auto& [index, element] : delta.updated) {
             static_cast<void>(element);
-            detail::check_index(index, 0, where);
+            detail::check_absolute_index(index, 0, where);
         }
         for (const i64 index : delta.removed) {
-            detail::check_index(index, 0, where);
+            detail::check_absolute_index(index, 0, where);
         }
         if (delta.size_modified.has_value()) {
             const i64 written = *delta.size_modified;
@@ -515,8 +513,8 @@ struct GrowingElement {
 /// child as the index ticks, and is not valid where the index is not
 /// (TIME-10, TIME-1: "A child of a collection ... is an endpoint whether
 /// or not it is valid"). A fixed list has every position it will have: an
-/// index outside it, below zero or at or past its size, fails the read in
-/// that cycle with `value.index_out_of_range` (EXPR-3, EXPR-7). The
+/// index below zero counts from the end, and one outside the list fails the
+/// read in that cycle with `value.index_out_of_range` (EXPR-3, EXPR-7). The
 /// index's input validity is unchecked and read as the evaluation itself
 /// has it, so that a tick to an index that is not valid publishes the
 /// empty designation, which hgraph's own scheduling of a checked input
@@ -530,10 +528,10 @@ struct FixedElement {
                      hgraph::Out<hgraph::REF<C>> out) {
         hgraph::TimeSeriesReference reference = hgraph::TimeSeriesReference::empty();
         if (index.valid()) {
-            const i64 position = index.value();
-            detail::check_index(position, static_cast<std::size_t>(N), std::source_location::current());
+            const auto position = detail::list_position(index.value(), static_cast<std::size_t>(N),
+                                                        std::source_location::current());
             const hgraph::TSLInputView& list = values;
-            reference = list.at(static_cast<std::size_t>(position)).reference();
+            reference = list.at(position).reference();
         }
         if (out.valid() && out.value().template checked_as<hgraph::TimeSeriesReference>() == reference) {
             return;
@@ -551,18 +549,20 @@ struct FixedElement {
 /// position when the graph is wired, which hgraph's edge into it refuses:
 /// its element is designated by a node of its own (`GrowingElement`), and a
 /// reader of it is bound through that reference, as hgraph binds a reader of
-/// a `REF`. An index below zero, or past a fixed list's size, is outside the
-/// list (EXPR-3).
+/// a `REF`. A fixed list's negative index counts from the end (EXPR-7).
+/// This overload takes an absolute position for a growing list, whose
+/// relative subscripts are wired through `select_element`.
 template <class C, auto N>
 hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values, i64 index,
                              std::source_location where = std::source_location::current()) {
     using Shape = detail::list_schema<hgraph::TSL<C, N>>;
-    if constexpr (!Shape::growing) {
-        detail::check_index(index, Shape::size, where);
-    } else if (index < 0) {
-        detail::check_index(index, 0, where);
+    if constexpr (Shape::growing) {
+        if (index < 0) {
+            detail::check_absolute_index(index, 0, where);
+        }
     }
-    const auto position = static_cast<std::size_t>(index);
+    const auto position = Shape::growing ? static_cast<std::size_t>(index)
+                                         : detail::list_position(index, Shape::size, where);
     const hgraph::WiringPortRef list = values.erased();
     if constexpr (Shape::growing) {
         switch (list.source_kind()) {

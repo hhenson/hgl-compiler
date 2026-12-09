@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::process::{Command, Output};
 
-use common::{argument, scratch, text, write};
+use common::{HGRAPH_TAG, argument, scratch, text, write};
 
 /// Runs `hgl` with `arguments`, with `set` in its environment and each
 /// of `unset` taken out of it.
@@ -42,11 +42,8 @@ fn a_compiler_not_of_the_platforms_family_is_named_and_refused() {
     fs::create_dir_all(sdk.join("lib/cmake/hgraph")).expect("the scratch directory is writable");
     fs::write(sdk.join("lib/cmake/hgraph/hgraphConfig.cmake"), "")
         .expect("the scratch directory is writable");
-    fs::write(
-        sdk.join("hgl-sdk.txt"),
-        concat!("tag=", env!("HGL_HGRAPH_TAG"), "\n"),
-    )
-    .expect("the scratch directory is writable");
+    fs::write(sdk.join("hgl-sdk.txt"), format!("tag={HGRAPH_TAG}\n"))
+        .expect("the scratch directory is writable");
     for part in ["include", "lib"] {
         fs::create_dir_all(root.join("deps").join(part))
             .expect("the scratch directory is writable");
@@ -81,7 +78,7 @@ fn a_compiler_not_of_the_platforms_family_is_named_and_refused() {
 /// the tags differ; with the pinned tag nothing is printed.
 #[test]
 fn an_sdk_tag_mismatch_stops_until_overridden() {
-    let hgraph_tag = env!("HGL_HGRAPH_TAG");
+    let hgraph_tag = HGRAPH_TAG;
     let other_tag = "0.0.1";
     let root = scratch("sdk_tag_mismatch");
     let test_file = write(

@@ -186,7 +186,7 @@ impl PairEvaluation {
             integration: typer.env.integration(),
             generating: typer.modes.generating,
             valued: typer.modes.valued,
-            under_test: typer.under_test.len(),
+            under_test: typer.solver.depth(),
         }
     }
 
@@ -618,9 +618,9 @@ impl<'a> Typer<'a> {
         // lifted one. Only the selected definition checks the signature.
         let function = match (self.modes.graph, value, temporal) {
             (true, Some(value), Some(temporal)) => {
-                let root = self.pair_phases.is_none();
+                let root = self.selection.pair_phases.is_none();
                 if root {
-                    self.pair_phases = PairPhases::at(self, list);
+                    self.selection.pair_phases = PairPhases::at(self, list);
                 }
                 let (operands, all_fn_args_probed) =
                     self.pair_operands(name, list, module, (value, temporal));
@@ -631,14 +631,14 @@ impl<'a> Typer<'a> {
                         .parameters
                         .iter()
                         .any(|parameter| matches!(&parameter.ty, Type::Function(f) if f.value));
-                self.unsettled_callback_pair |= open_callback_role;
+                self.selection.observe_callback_pair(open_callback_role);
                 let selected = match preferred_call_role(true, [operands]) {
                     Role::Value => value,
                     Role::Temporal => temporal,
                 };
                 let call = if open_callback_role && self.env.inputs.unsettled_results.is_some() {
                     self.independent_pair(name, list, (module, value, temporal), expected, generics)
-                } else if self.probing_pair_role > 0
+                } else if self.selection.probing_pair_role > 0
                     && !self.modes.evaluating
                     && (selected == temporal || all_fn_args_probed)
                 {
@@ -654,12 +654,12 @@ impl<'a> Typer<'a> {
                     self.call_function(name, list, (module, selected), expected, generics)
                 };
                 if root {
-                    self.pair_phases = None;
+                    self.selection.pair_phases = None;
                 }
                 return call;
             }
             (false, Some(value), Some(_))
-                if self.probing_pair_role > 0
+                if self.selection.probing_pair_role > 0
                     && !self.modes.evaluating
                     && self.value_pair_probe_shape(list, (module, value)) == Some(false) =>
             {
@@ -937,7 +937,7 @@ impl<'a> Typer<'a> {
         generics: Option<&CallArguments>,
     ) -> (ExprKind, Type) {
         if is_temporal {
-            self.probe_saw_temporal = true;
+            self.selection.probe_saw_temporal = true;
             return self.pair_probe_call((module, selected), None);
         }
         let Some(concrete_result) = self.value_pair_probe_shape(list, (module, selected)) else {
@@ -951,6 +951,7 @@ impl<'a> Typer<'a> {
         }
         let at = self.at(list);
         let scope = self
+            .selection
             .pair_phases
             .as_ref()
             .filter(|phases| phases.contains(at))
@@ -961,7 +962,7 @@ impl<'a> Typer<'a> {
             && self.results.diagnostics.len() == reported
             && whole(&ty)
             && let Some(scope) = scope
-            && let Some(phases) = &mut self.pair_phases
+            && let Some(phases) = &mut self.selection.pair_phases
         {
             let entries = phases.probe_types.entry(at).or_default();
             let entry = (scope, expected.cloned(), ty.clone());
@@ -982,7 +983,8 @@ impl<'a> Typer<'a> {
         let at = self.at(list);
         let call_node = list.parent();
         let call_at = call_node.as_ref().map_or(at, |call| self.at(call));
-        self.pair_phases
+        self.selection
+            .pair_phases
             .as_ref()
             .filter(|phases| phases.contains(at))
             .and_then(|phases| {
@@ -1095,6 +1097,7 @@ impl<'a> Typer<'a> {
         let call_node = list.parent();
         let call_at = call_node.as_ref().map_or(at, |call| self.at(call));
         let cache = self
+            .selection
             .pair_phases
             .as_ref()
             .filter(|phases| phases.contains(at));
@@ -1129,7 +1132,7 @@ impl<'a> Typer<'a> {
                     .map(|argument| self.category(&argument.value))
                     .fold(ValueCategory::Value, join_categories)
             };
-        self.probing_pair_role += 1;
+        self.selection.probing_pair_role += 1;
         for (_, _, node) in self.call_entries(list) {
             if category == ValueCategory::Connection {
                 break;
@@ -1144,21 +1147,22 @@ impl<'a> Typer<'a> {
                 if ungrouped(node.clone()).kind() == SyntaxKind::FnExpr {
                     all_fn_args_probed = false;
                 }
-                let outer_saw_temporal = std::mem::replace(&mut self.probe_saw_temporal, false);
+                let outer_saw_temporal =
+                    std::mem::replace(&mut self.selection.probe_saw_temporal, false);
                 let value = self.expression(&node, None);
-                self.probe_saw_temporal = outer_saw_temporal;
+                self.selection.probe_saw_temporal = outer_saw_temporal;
                 self.category(&value)
             };
             category = join_categories(category, operand);
         }
-        self.probing_pair_role -= 1;
+        self.selection.probing_pair_role -= 1;
         self.take_back(mark, false);
         // A probe can be unresolved or report a diagnostic the selected
         // signature must read for itself. Reuse only its category, and
         // never reuse a result cut short by the reading allowance.
         if !self.spent
             && let Some(scope) = scope
-            && let Some(phases) = &mut self.pair_phases
+            && let Some(phases) = &mut self.selection.pair_phases
         {
             let entries = phases.categories.entry(at).or_default();
             if entries.len() < PAIR_SCOPE_CACHE_LIMIT {
@@ -1378,7 +1382,7 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         generics: Option<&CallArguments>,
     ) -> (ExprKind, Type) {
-        if self.probing_pair_role > 0 {
+        if self.selection.probing_pair_role > 0 {
             return (unread_call_kind(Vec::new()), Type::Unknown);
         }
         let other = self.independent_value_result(name, list, (module, value), expected, generics);
@@ -1412,7 +1416,7 @@ impl<'a> Typer<'a> {
         }
         let site = self.at(list);
         let call = list.parent().unwrap_or_else(|| list.clone());
-        if let Some(phases) = &self.pair_phases
+        if let Some(phases) = &self.selection.pair_phases
             && let Some(results) = phases.independent_value_results.get(&site)
             && let Some((_, _, ty)) = results.iter().find(|(scope, place, _)| {
                 place.as_ref() == expected
@@ -1433,7 +1437,7 @@ impl<'a> Typer<'a> {
         let (_, result) = self.call_function(name, list, (module, declaration), expected, generics);
         let clean = self.take_back(mark, false);
         let result = clean.then_some(result);
-        if let Some(phases) = &mut self.pair_phases {
+        if let Some(phases) = &mut self.selection.pair_phases {
             let entries = phases.independent_value_results.entry(site).or_default();
             if entries.len() < PAIR_SCOPE_CACHE_LIMIT {
                 entries.push((scope, expected.cloned(), result.clone()));

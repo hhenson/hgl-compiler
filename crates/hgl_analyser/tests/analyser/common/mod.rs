@@ -22,6 +22,8 @@ use hgl_source::{SourceMap, Span};
 pub struct Finding {
     /// Where it points, as `file:line:column`.
     pub at: String,
+    /// The source text covered by the primary span.
+    pub primary: String,
     /// The category and code, for example `name/name.duplicate`. A code
     /// local to this compiler has `local:` before it.
     pub code: String,
@@ -197,6 +199,7 @@ pub fn check_with(files: &[(&str, &str)], omit: impl Fn(&str, &str) -> Vec<Span>
             };
             Finding {
                 at: format!("{}:{}", source.name(), source.line_col(span.start)),
+                primary: source.slice(span).to_owned(),
                 code: format!("{}{category}/{code}", if local { "local:" } else { "" }),
                 rule: diagnostic
                     .rule

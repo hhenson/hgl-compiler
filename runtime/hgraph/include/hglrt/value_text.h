@@ -66,8 +66,9 @@ std::string text_of(const T& value) {
         for (const i64 position : value.removed) {
             removed += (removed.empty() ? "" : ", ") + text_of(position);
         }
-        std::string text = "delta<" + type_name<typename T::list_type>() + ">(updated: [" + updated +
-                           "], removed: [" + removed + "]";
+        // The delta's own name, which names each position by its delta: an
+        // atomic element keeps `atomic<...>` (TYPE-16).
+        std::string text = type_name<T>() + "(updated: [" + updated + "], removed: [" + removed + "]";
         if (value.size_modified.has_value()) {
             text += ", size_modified: " + text_of(*value.size_modified);
         }

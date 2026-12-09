@@ -73,6 +73,148 @@ fn an_annotation_applies_to_the_next_line_and_its_item_owns_the_case() {
     assert!(ran.report.succeeded());
 }
 
+/// TST-12: "Where that line begins, after any spaces or tabs, with the
+/// documentation comment of a declaration (SDOC-1), the annotation
+/// applies to the line the declaration begins on: it stands before the
+/// comment and never between the comment and its declaration". The
+/// comment leaves with its owner, so the surviving source has no
+/// `doc.unattached`.
+#[test]
+fn an_annotation_before_a_declarations_documentation_applies_to_the_declaration() {
+    let ran = run_all(&[(
+        "cases.hgl",
+        concat!(
+            "module m\n",
+            // The specification's illustration.
+            "# expect-error(type, \"constant.failure\")\n",
+            "/** A constant whose division has a zero divisor. */\n",
+            "export const ZERO: i64 = 7 // 0\n",
+            "\n",
+            // A comment of several lines, and two annotations.
+            "# expect-error(parse, \"string.unknown_escape\")\n",
+            "# expect-error(parse, \"string.unknown_escape\")\n",
+            "/**\n",
+            " * Two errors on one line.\n",
+            " */\n",
+            "const fn two() -> str => \"a\\q\" + \"b\\q\"\n",
+            "\n",
+            // A field, an enum member and a declaration inside a named
+            // test: documented, indented, and none an owner.
+            "struct Point {\n",
+            "    # expect-error(parse, \"syntax.unexpected_character\")\n",
+            "    /** The first coordinate. */\n",
+            "    x: f64 $\n",
+            "}\n",
+            "enum Colour {\n",
+            "    # expect-error(parse, \"syntax.unexpected_character\")\n",
+            "\t/** The first colour. */\n",
+            "    Red $\n",
+            "}\n",
+            "test documented {\n",
+            "    # expect-error(parse, \"string.unknown_escape\")\n",
+            "    /** A helper. */\n",
+            "    const fn helper() -> str => \"a\\q\"\n",
+            "    assert helper() == \"a\"\n",
+            "}\n",
+            // A comment and its declaration on one line.
+            "# expect-error(parse, \"string.unknown_escape\")\n",
+            "/** One line. */ const fn one() -> str => \"a\\q\"\n",
+            // The wrong line still fails, against the declaration's first
+            // line and not the comment's.
+            "# expect-error(parse, \"string.unknown_escape\")\n",
+            "/** Its error is on a later line. */\n",
+            "const fn later() -> str =>\n",
+            "    \"a\\q\"\n",
+        ),
+    )]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        [
+            "passed rejection cases.hgl:4 const ZERO",
+            "passed rejection cases.hgl:11 const fn two",
+            "passed rejection cases.hgl:13 struct Point",
+            "passed rejection cases.hgl:18 enum Colour",
+            "passed rejection m::documented",
+            "passed rejection cases.hgl:30 const fn one",
+            "failed rejection cases.hgl:33 const fn later",
+            "  missing parse/string.unknown_escape cases.hgl:33",
+            "  unexpected parse/string.unknown_escape cases.hgl:34:7",
+        ]
+    );
+}
+
+/// TST-12 and SDOC-1: the placement is for the comment a declaration
+/// has. Before a comment that documents nothing, or the earlier of two,
+/// an annotation applies to the comment's own line, which no item owns.
+/// One between a comment and its declaration leaves the comment
+/// unattached. One above a line of code that ends in a comment applies
+/// to that line. A module's comment is a declaration's, but a `module`
+/// line owns no case.
+#[test]
+fn an_annotation_before_other_documentation_applies_as_before() {
+    let ran = run_all(&[(
+        "cases.hgl",
+        concat!(
+            "# expect-error(parse, \"syntax.expected_token\")\n",
+            "/** The module. */\n",
+            "module m\n",
+            "# expect-error(parse, \"doc.unattached\")\n",
+            "/** Documents nothing. */\n",
+            "\n",
+            "# expect-error(parse, \"doc.repeated\")\n",
+            "/** The earlier. */\n",
+            "/** The later. */\n",
+            "fn a() {}\n",
+        ),
+    )]);
+    assert_eq!(
+        ran.stopped,
+        [
+            "cases.hgl:1:1 this `expect-error` annotation applies to a line of no import, \
+             declaration or named test (TST-12)",
+            "cases.hgl:4:1 this `expect-error` annotation applies to a line of no import, \
+             declaration or named test (TST-12)",
+            "cases.hgl:7:1 this `expect-error` annotation applies to a line of no import, \
+             declaration or named test (TST-12)",
+            "cases.hgl:5:1 parse/doc.unattached",
+            "cases.hgl:8:1 parse/doc.repeated",
+        ]
+    );
+    assert_eq!(ran.cases, NONE);
+
+    // An annotation between a comment and its declaration: the comment
+    // is unattached, an error of the surviving source, and no case runs.
+    let ran = run_all(&[(
+        "cases.hgl",
+        concat!(
+            "module m\n",
+            "/** A constant whose division has a zero divisor. */\n",
+            "# expect-error(type, \"constant.failure\")\n",
+            "const ZERO: i64 = 7 // 0\n",
+        ),
+    )]);
+    assert_eq!(ran.stopped, ["cases.hgl:2:1 parse/doc.unattached"]);
+    assert_eq!(ran.cases, NONE);
+
+    // A line of code that ends in a documentation comment is a line of
+    // code: the annotations apply to it, and the comment there documents
+    // nothing.
+    let ran = run_all(&[(
+        "cases.hgl",
+        concat!(
+            "module m\n",
+            "const fn one() -> str {\n",
+            "    # expect-error(parse, \"string.unknown_escape\")\n",
+            "    # expect-error(parse, \"doc.unattached\")\n",
+            "    return \"a\\q\" /** Documents nothing. */\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(ran.cases, ["passed rejection cases.hgl:2 const fn one"]);
+}
+
 /// TST-12: "A line comment that begins `expect-error` after `#` and any
 /// spaces or tabs, without that form, is invalid metadata (TST-14)", and
 /// an annotation is "alone on its line". TST-14: "Invalid metadata ...

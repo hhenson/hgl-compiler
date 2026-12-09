@@ -251,10 +251,8 @@ TEST_CASE("a growing list read whole fails at a gap of an i64, and gives NaN at 
     CHECK((*f64_read[1])[3] == 5.0);
 }
 
-/// A delta that a list cannot take fails the write that publishes it
-/// (TYPE-16): a fixed list's position past its bounds, with the code of an
-/// index outside a list (EXPR-3), and an `updated` entry at or past the size
-/// written with it, with none.
+/// TYPE-16: an `updated` entry at or past the size written with it fails
+/// publication with the code of an index outside a list (EXPR-3).
 struct Refused {
     static constexpr auto name = "test::refused";
 
@@ -275,6 +273,15 @@ struct FixedRefused {
     }
 };
 
+/// TYPE-16: a fixed list keeps its size. A size change alone has no code.
+struct FixedResize {
+    static constexpr auto name = "test::fixed_resize";
+
+    static void eval(hgraph::In<"size", hgraph::TS<i64>> size, hgraph::Out<Pair> out_) {
+        hglrt::publish(out_, list_delta<std::array<i64, 2>>{.size_modified = size.value()});
+    }
+};
+
 /// A reader of a connection of the schema `S`, so that what publishes it
 /// is evaluated.
 template <class S>
@@ -290,18 +297,36 @@ TEST_CASE("a delta a list cannot take fails its publication (TYPE-16, EXPR-3)") 
                       wiring, hgraph::wire<Refused>(wiring, replayed(wiring, Dense<i64>{0, 1})));
               });
           }) == std::nullopt);
-    CHECK(code_raised([] {
-              (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-                  hgraph::wire<Sink<Growing>>(
-                      wiring, hgraph::wire<Refused>(wiring, replayed(wiring, Dense<i64>{0, 2})));
-              });
-          }) == "");
-    CHECK(code_raised([] {
-              (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-                  hgraph::wire<Sink<Pair>>(
-                      wiring, hgraph::wire<FixedRefused>(wiring, replayed(wiring, Dense<i64>{0, 2})));
-              });
-          }) == "value.index_out_of_range");
+    for (const i64 outside : {i64{2}, i64{3}}) {
+        CHECK(code_raised([&] {
+                  (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+                      const auto indices = replayed(wiring, Dense<i64>{0, outside});
+                      hgraph::wire<Sink<Growing>>(wiring, hgraph::wire<Refused>(wiring, indices));
+                  });
+              }) == "value.index_out_of_range");
+    }
+    // TYPE-16: -1 is outside a delta's absolute positions even though the
+    // same subscript would select the last element (EXPR-7).
+    for (const i64 outside : {i64{-1}, i64{2}}) {
+        CHECK(code_raised([&] {
+                  (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+                      const auto indices = replayed(wiring, Dense<i64>{0, outside});
+                      hgraph::wire<Sink<Pair>>(wiring, hgraph::wire<FixedRefused>(wiring, indices));
+                  });
+              }) == "value.index_out_of_range");
+    }
+    try {
+        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+            hgraph::wire<Sink<Pair>>(
+                wiring, hgraph::wire<FixedResize>(wiring, replayed(wiring, Dense<i64>{2, 1})));
+        });
+        FAIL_CHECK("a fixed list's size change should fail publication");
+    } catch (const std::exception& failure) {
+        const auto error = hglrt::carried_error(failure);
+        REQUIRE(error.has_value());
+        CHECK_FALSE(error->code.has_value());
+        CHECK(error->message == "a list of 2 keeps its size, which the delta moves");
+    }
 }
 
 // ---- A fixed list and a tuple: TIME-9, END-7, END-8 -----------------------
@@ -369,8 +394,10 @@ TEST_CASE("a fixed list is valid once a position is, all valid once both are (TI
 struct OutOfBounds {
     static constexpr auto name = "test::out_of_bounds";
     static void eval(hgraph::In<"pair", Pair> pair, hgraph::In<"values", Growing> values) {
+        CHECK(hglrt::checked_whole(hglrt::child(pair, -2)) == 3);
+        CHECK(hglrt::checked_whole(hglrt::child(values, -1)) == 2);
         CHECK(code_raised([&] { (void)hglrt::child(pair, 2); }) == "value.index_out_of_range");
-        CHECK(code_raised([&] { (void)hglrt::child(values, -1); }) == "value.index_out_of_range");
+        CHECK(code_raised([&] { (void)hglrt::child(values, -3); }) == "value.index_out_of_range");
         CHECK(!hglrt::fn_valid(hglrt::child(values, 7)));
         CHECK(code_raised([&] { (void)hglrt::checked_whole(hglrt::child(values, 7)); }) ==
               "value.unset_read");
@@ -378,7 +405,7 @@ struct OutOfBounds {
 };
 
 TEST_CASE(
-    "a child read at an index outside a fixed list fails (EXPR-3), past a growing one's end is not valid") {
+    "a child read counts from the end, and one past a growing list's end is not valid (EXPR-3, EXPR-7)") {
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto pair = hgraph::wire<SetOnePosition>(wiring, replayed(wiring, Dense<i64>{0}),
                                                        replayed(wiring, Dense<i64>{3}));
@@ -485,7 +512,7 @@ struct Span {
     }
 };
 
-TEST_CASE("a child of a fixed list is wired as a connection of its own (TIME-9, FN-11)") {
+TEST_CASE("a child of a fixed list is wired as a connection of its own (TIME-9, FN-11, EXPR-7)") {
     // ERR-1: an unbound port is an internal fault, even at a valid index.
     CHECK_THROWS_AS((void)hglrt::element_port(hgraph::Port<Pair>{}, 0), std::logic_error);
     spans.clear();
@@ -493,7 +520,7 @@ TEST_CASE("a child of a fixed list is wired as a connection of its own (TIME-9, 
         const hgraph::Port<Pair> pair =
             hgraph::wire<SetOnePosition>(wiring, replayed(wiring, Dense<i64>{0, 1, std::nullopt, 0}),
                                          replayed(wiring, Dense<i64>{3, 8, std::nullopt, 4}));
-        hgraph::wire<Span>(wiring, hglrt::element_port(pair, 0), hglrt::element_port(pair, 1));
+        hgraph::wire<Span>(wiring, hglrt::element_port(pair, -2), hglrt::element_port(pair, -1));
     });
     CHECK(spans == std::vector<i64>{5, 4});
     CHECK(code_raised([] {
@@ -540,12 +567,13 @@ TEST_CASE("a child of a fixed list follows a live index (EXPR-7, TIME-10)") {
     // then 12, as the issue's `[4, 12]` case has it.
     CHECK(hglrt::testing::same(record_element(Dense<i64>{0, 1}, Dense<i64>{0, 1}),
                                Dense<i64>{4, 12}));
+    CHECK(hglrt::testing::same(record_element(Dense<i64>{0, 1}, Dense<i64>{-1, -2}),
+                               Dense<i64>{8, 5}));
 }
 
 TEST_CASE("a live index outside a fixed list fails the read (EXPR-3, EXPR-7)") {
-    // Below zero, and at its size, the read fails in the cycle the index
-    // comes to name it.
-    for (const Dense<i64>& index : {Dense<i64>{0, -1}, Dense<i64>{0, 2}}) {
+    // The read fails in the cycle in which the index goes out of range.
+    for (const Dense<i64>& index : {Dense<i64>{0, -3}, Dense<i64>{0, 2}}) {
         CHECK(code_raised([&] {
                   (void)hglrt::testing::evaluate<i64>([&](hgraph::Wiring& wiring, datetime) {
                       const hgraph::Port<Pair> values =

@@ -29,6 +29,7 @@ use super::Emitter;
 use super::calls::changes;
 use super::expressions::integer_literal;
 use super::names;
+use super::reasons;
 use super::statements::Scope;
 use super::types::{cpp_type_in, enum_member, enum_name};
 use crate::runtime;
@@ -83,16 +84,18 @@ fn delta_type(program: &Program, of: &Type, queries: Option<&[ConstantValue]>) -
             runtime::NAMESPACE,
             cpp_type_in(program, element, queries)?
         ),
-        Type::Dict { key, value } if !changes_whole(value) => format!(
-            "::{}::dict_delta<{}, {}>",
+        Type::Dict { key, value } => format!(
+            "::{}::dict_delta<{}, {}{}>",
             runtime::NAMESPACE,
             cpp_type_in(program, key, queries)?,
-            cpp_type_in(program, value, queries)?
+            cpp_type_in(program, value, queries)?,
+            member_delta(program, value, queries)?
         ),
-        Type::List { element, .. } if !changes_whole(element) => format!(
-            "::{}::list_delta<{}>",
+        Type::List { element, .. } => format!(
+            "::{}::list_delta<{}{}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, of, queries)?
+            cpp_type_in(program, of, queries)?,
+            member_delta(program, element, queries)?
         ),
         // "A nullable's delta is an optional: it holds what was
         // published, a null among them", and a type of its own, which is
@@ -153,12 +156,36 @@ fn collection_of(ty: &Type) -> &Type {
     }
 }
 
+/// The member delta argument of the library's delta of a list or a
+/// dictionary whose element or value is `member`: empty, the library's
+/// default `hglrt::delta_t` of the member's C++ type, or `, D` where
+/// `member` is an atomic or holds one ([`changes_whole`]). TYPE-16: an
+/// `atomic<V>`'s delta is V whole, and an `atomic<W?>`'s "a type of its
+/// own, an optional, with the property `value`, a `W?`", where the C++
+/// member, the value the atomic holds, has a delta of its own.
+fn member_delta(
+    program: &Program,
+    member: &Type,
+    queries: Option<&[ConstantValue]>,
+) -> Option<String> {
+    if !changes_whole(member) {
+        return Some(String::new());
+    }
+    Some(format!(
+        ", {}",
+        cpp_type_in(program, &Type::delta(member.clone()), queries)?
+    ))
+}
+
 /// True where `ty`, a dictionary's value or a list's element, is an
-/// atomic or holds one as a dictionary's value or a list's element, at
-/// any depth. An atomic's delta is the whole value (TYPE-16); the
+/// atomic or holds one as a dictionary's value or a list's element, a
+/// tuple's position or a nullable's payload, at any depth. An atomic's
+/// delta is the whole value, or its own optional (TYPE-16); the
 /// library's delta of a dictionary or a list takes `hglrt::delta_t` of
-/// its value's C++ type, which for the value an atomic holds is that
-/// value's delta. A struct's delta is the target's own, which keeps it.
+/// its value's C++ type by default, which for the value an atomic holds
+/// is that value's delta, so the target writes the member's delta for
+/// these ([`member_delta`]). A struct's delta is the target's own, which
+/// keeps it.
 fn changes_whole(ty: &Type) -> bool {
     match ty {
         Type::Atomic(_) => true,
@@ -183,7 +210,7 @@ impl Emitter<'_> {
         from: &Expr,
     ) -> String {
         let Some(Detail::Enum(read)) = self.program.modules[module].details.get(declaration) else {
-            return self.missing(value.at, "an enum's member made from a value");
+            return self.missing_reason(value.at, &reasons::ENUM_FROM_VALUE);
         };
         self.note_enum(module, declaration);
         let kind = enum_name(self.program, module, declaration);
@@ -198,7 +225,7 @@ impl Emitter<'_> {
                 ));
             } else {
                 let Some(number) = member.value else {
-                    return self.missing(value.at, "an enum's member made from a value");
+                    return self.missing_reason(value.at, &reasons::ENUM_FROM_VALUE);
                 };
                 table.push(format!("{{{}, {member_name}}}", integer_literal(number)));
             }

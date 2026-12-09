@@ -229,6 +229,15 @@ impl Program {
             .get_or_init(|| self.modules.iter().flat_map(local_bindings).collect())
     }
 
+    /// EXPR-16: resolve a range bound from its checked expression and known
+    /// immutable locals using the same bounded constant reader as analysis.
+    pub fn range_bound(&self, bound: &Expr, locals: &[(LocalId, Rc<Expr>)]) -> Option<i64> {
+        match immediate_value(self, bound, &[], locals).ok()?.kind {
+            ExprKind::Literal(Value::Int(value)) => Some(value),
+            _ => None,
+        }
+    }
+
     /// Whether a compile-time check in this declaration needs const inputs.
     pub fn needs_const_inputs(&self, declaration: Declaration) -> bool {
         self.const_demands

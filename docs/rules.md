@@ -29,12 +29,20 @@ specification says which is which.
 | optimiser | `hgl_lower::optimise` | Plans changes that preserve a program's result and evaluation order |
 | transpiler | `hgl_lower`, `hgl_hgraph` | The generated program and the runtime it runs on. A rule here may need a change to the runtime, not to generated code |
 | runner | `hgl_runner` | `hgl test`: selects cases, matches `# expect-error`, runs eval |
-| driver | `hgl_cli` | The `hgl` command: source roots, target, entry and run configuration |
+| driver | `hgl_cli`, `hgl_driver`, `hgl_targets`, `hgl_hgraph_driver` | Source roots, target selection, entry and run configuration, and native build and execution |
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
 | docs | none | Documentation extraction |
 
 The chapter entries cover C++ lowering, emission and runtime support.
 They identify the language forms the emitter reports as unsupported.
+The control-flow chapter records the separate selection outputs for CTRL-4,
+CTRL-13 and CTRL-14. `hgl_lower::reasons` lists the remaining selection
+and composition-loop lowering refusals. `hgl_hgraph::emit::reasons` lists the target's selection
+capability refusal and refusals from its value writer and type forms.
+The catalogues record the rule and tracking issue where they apply.
+`catalogues_match_their_refusal_sites` checks the catalogues against the
+source. `refusal_reasons_track_open_issues` takes current open issue numbers
+in `HGL_OPEN_COMPILER_ISSUES` (space-separated).
 Core cases skipped on that target are listed with their reasons in
 `crates/hgl_hgraph/ci/unsupported_cases.toml`. The `hgl_build_tool check-core`
 command checks the list against the actual run
@@ -123,6 +131,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | A source, and its `state`, `cache`, `inject`, `start` and `stop` | SOURCE-1, SOURCE-2, SOURCE-3, SOURCE-4 |
 | `inject scheduler` and `inject alarm` in a node; `schedule`, `un_schedule`, `reset`; what woke the node, which decides the handlers it runs; `scheduled()` and `modified([])` read as a `bool` | TIME-3, TIME-8, TIME-9, CAP-4, CAP-5 |
 | A graph; a value where a connection is expected; a lifted call, an input that binds its default or null where it is not valid, a parameter left out bound as configuration, a sink | FN-2, FN-3, FN-6, FN-11 |
+| A constant tuple with supported member forms, published whole at graph start | FN-3, TYPE-9, TIME-7 |
 | `eval`, dense and timed traces, their comparison, a `let` of one, a trace given to a `const fn`; an eval of a value function | TST-4 to TST-8, TST-16 |
 | `capture`, its `.value` and `.error`; an `error` and a `result` as temporal values and in a trace; `?` in a `when`; an error's `.message`, `.code` and `.context`, on a value and on a connection | ERR-2, ERR-4, ERR-5, ERR-7, ERR-8, FN-6, TST-5 |
 | A connection of T where one of `T?` is taken | TYPE-14, FN-11 |
@@ -137,7 +146,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | An application: its statements setting the run's store before its run statement, in the order written; its run statement, `eval` in simulation and `run` in real time, with the entry's arguments held in the order written and the bounds of its `run_config`; its entry unit and executable | UNIT-14, RUN-1, RUN-3, RUN-6, EXPR-2 |
 | `if` and `switch` over a connection in a graph: each branch a child graph of hgraph's `switch_`, taking what it reads whole; fallible ordinary composition deferred until selection, with pass-through and forwarding results given a child-owned terminal; its value, the `var` it assigns, or a `return` and what follows; no `else`, no `default` | CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13, CTRL-14, CTRL-15, FN-9, ERR-5 |
 | A `var` of a connection; an `if` over an ordinary value that gives a connection | CTRL-1, CTRL-13, CTRL-14 |
-| `for` over a connection of a dictionary or a list, a child graph of hgraph's `map_` for each member; over a fixed list, the body for each position | CTRL-7, CTRL-15 |
+| Graph lowering describes unrolled `for` passes over positions of a fixed connection wired once, ordinary ranges and ordinary collections. Temporal returns in fixed positions and constant ranges select the rest of the passes and the graph tail as their continuation. The target still writes changing-membership lists and dictionaries with hgraph’s `map_` (#1290) | CTRL-5, CTRL-7, CTRL-15 |
 | A temporal struct, tuple and atomic struct: a field and a position a child of its own, read, given to an endpoint operation and written in a `when` (`out.bid = value`), and its connection in a graph; a whole read, `all_valid` one level deep with an optional child aside, a publication whole and by a delta, `delta_value`, trace cells | TYPE-9, TYPE-15, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-5 |
 | A field of a struct or a constant position of a tuple of a `var` connection assigned in a graph: the `var` rebound to a structural port of its other children and the assigned one, an earlier `let` keeping what it took | EXPR-15, CTRL-14 |
 | A temporal nullable scalar or enum: a published null, its delta, a test against null of an input, a trace cell | TYPE-14, TYPE-15, END-1, END-3, END-6, ERR-12 |
@@ -160,6 +169,8 @@ unsupported case blocks only the pieces that depend on it.
 | GEN-3, GEN-6, GEN-10, GEN-18 | Read `any`, law predicates and bare Boolean constraints. [#367](https://github.com/hhenson/hgl-compiler/issues/367) |
 | LEX-29, EXPR-16, EXPR-17, FN-19, CTRL-16 | Ranges, loops that make lists and packs, and constant branches in unrolled passes. [#368](https://github.com/hhenson/hgl-compiler/issues/368) |
 | MAP-1 to MAP-10, RED-1 to RED-7, SET-2 | Core mapping, reduction and key sets. [#367](https://github.com/hhenson/hgl-compiler/issues/367), [#369](https://github.com/hhenson/hgl-compiler/issues/369), [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
+| COLL-1 to COLL-5, SET-3 | Core's `len`, `has`, `remove` and `difference` on the hgraph target. [#1337](https://github.com/hhenson/hgl-compiler/issues/1337), [#1338](https://github.com/hhenson/hgl-compiler/issues/1338) |
+| LIFT-1 to LIFT-23, TADD-1 to TADD-3 | Cite each rule where it is implemented and tested, and set its state. [#1409](https://github.com/hhenson/hgl-compiler/issues/1409) |
 | EXPR-9 | Check dictionary keys and set members whose equality becomes known only when a generic body is specialized (GEN-7). |
 | END-5 | Enforce the rule for changing input activity during stop. |
 | CTRL-3, CTRL-13 | Verify and preserve validity when a branch with no publication is selected. |
@@ -189,7 +200,7 @@ the runtime case counts.
 | `append`, `extend` | LIST-1, LIST-2, LIST-3 | `lists.h` | `capabilities_tests.cpp` |
 | A set and a dictionary, hash containers equal where their members are; a key told apart by `==` of its type, and its hash; a strict read, `value.missing_key`; the place an assignment adds a key at; core's `get`; the deltas of a set and a dictionary, and a list's delta's properties; what a struct names of its fields, a value of an abstract struct, and what a struct inherits from; an enum's member made from a value | TYPE-3, TYPE-7, TYPE-14, TYPE-16, EXPR-3, ERR-6, OPS-2 | `collections.h` | `collections_tests.cpp` |
 | The operations on an endpoint of a scalar or a nullable scalar, input or result: `valid`, `modified`, `delta_value` plain and where a `result` is taken, `last_modified`, `invalidate` of the result, `is_active`, `activate`, `passivate`; `all_valid` and a form's own delta wait for their forms | TIME-9, END-1 to END-6, ERR-14 | `endpoints.h` | `endpoint_tests.cpp` |
-| A temporal list, growing and fixed: a value published whole or as its delta, and a delta that it cannot take refused; read whole, a gap of a growing list as TIME-1's table has it; `all_valid`; its delta read from hgraph's; a child of one, read, given to the operations on an endpoint, and wired, of a fixed list at a live index through a node of its own; each element through its own form, a tuple's among them | TYPE-9, TYPE-10, TYPE-16, TIME-1, TIME-7, TIME-9, TIME-10, END-3, END-7, END-8, ERR-14, EXPR-3, EXPR-7, TST-5 | `list_endpoints.h` | `list_endpoints_tests.cpp` |
+| A temporal list, growing and fixed: a value published whole or as its delta, with `value.index_out_of_range` when a delta position fails publication; read whole, a gap of a growing list as TIME-1's table has it; `all_valid`; its delta read from hgraph's; a child of one, read, given to the operations on an endpoint, and wired, of a fixed list at a live index through a node of its own; each element through its own form, a tuple's among them | TYPE-9, TYPE-10, TYPE-16, TIME-1, TIME-7, TIME-9, TIME-10, END-3, END-7, END-8, ERR-14, EXPR-3, EXPR-7, TST-5 | `list_endpoints.h` | `list_endpoints_tests.cpp` |
 | `Logger` and `log`, `Clock` and its four properties | CAP-1, CAP-2, CAP-3 | `capabilities.h` | `capabilities_tests.cpp` |
 | `Scheduler`: its three properties, `schedule` with a duration or a datetime under a tag or none, on the wall clock in real time and unchanged by it in simulation, `un_schedule`, `reset`; `Alarm` and its `schedule`; what may be asked of each | CAP-4, CAP-5, TIME-8 | `capabilities.h` | `scheduler_tests.cpp` |
 | `get`, `has`, `put` of the global store, in a node and where a graph is built, of every ordinary value: a struct, a tuple, a set, a dictionary and a delta among them | CAP-6, FN-9 | `capabilities.h` | `capabilities_tests.cpp`, `store_tests.cpp` |

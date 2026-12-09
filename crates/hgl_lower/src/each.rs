@@ -1,0 +1,92 @@
+//! Composition loops in graph lowering (CTRL-7, CTRL-15). Each pass
+//! runs in the enclosing graph and can rebind its locals for the next pass.
+
+use hgl_analyser::hir::{Expr, ExprKind, LocalId, Stmt};
+use hgl_analyser::{ConstantValue, Type};
+use hgl_diagnostics::Location;
+
+use crate::reasons;
+use crate::selection::{Step, Unwritten};
+use crate::types::fixed_list_size;
+
+mod returns;
+pub use returns::expand_returning_loops;
+
+/// A graph statement loop composed one pass at a time (CTRL-15).
+#[derive(Debug, Clone)]
+pub struct Each {
+    /// The location of the loop.
+    pub at: Location,
+    /// The source of the pass bindings.
+    pub over: Over,
+    /// The locals bound in each pass, in source order.
+    pub names: Vec<LocalId>,
+    /// The pass body shares the enclosing graph's locals (CTRL-7).
+    pub pass: Vec<Step>,
+}
+
+/// What a graph iterates as it is built (CTRL-15).
+#[derive(Debug, Clone)]
+pub enum Over {
+    /// Children of a fixed-list connection, in position order.
+    Positions {
+        /// The list connection or fitted pack.
+        list: Expr,
+        /// The fixed number of children (TYPE-4).
+        count: u64,
+    },
+    /// An ordinary half-open range (EXPR-16).
+    Range {
+        /// The first value included.
+        lower: Box<Expr>,
+        /// The first value excluded.
+        upper: Box<Expr>,
+    },
+    /// An ordinary collection whose members supply the bindings.
+    Values(Expr),
+}
+
+/// CTRL-7, CTRL-15: changing-membership loops stay on the HIR path (#1290).
+pub(crate) fn lower(
+    names: &[LocalId],
+    sequence: &Expr,
+    body: &[Stmt],
+    at: Location,
+) -> Result<Option<Each>, Unwritten> {
+    Ok(classify(names, sequence, at)?.map(|over| Each {
+        at,
+        over,
+        names: names.to_vec(),
+        pass: body.iter().cloned().map(Step::Hir).collect(),
+    }))
+}
+
+/// Classify the pass bindings before deciding how to lower the body.
+fn classify(names: &[LocalId], sequence: &Expr, at: Location) -> Result<Option<Over>, Unwritten> {
+    let over = if sequence.is_connection() {
+        let (Type::List { size, .. }, [_]) = (&sequence.ty, names) else {
+            return Ok(None);
+        };
+        let Some(size) = fixed_list_size(size.as_ref()) else {
+            return Ok(None);
+        };
+        let ConstantValue::Int(count) = size.value else {
+            return Err(Unwritten {
+                at,
+                reason: &reasons::LOOP_SIZE,
+            });
+        };
+        Over::Positions {
+            list: sequence.clone(),
+            count: u64::try_from(count).unwrap_or(0),
+        }
+    } else if let (ExprKind::Range { lower, upper }, [_]) = (&sequence.kind, names) {
+        Over::Range {
+            lower: lower.clone(),
+            upper: upper.clone(),
+        }
+    } else {
+        Over::Values(sequence.clone())
+    };
+    Ok(Some(over))
+}

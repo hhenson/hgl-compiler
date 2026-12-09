@@ -32,44 +32,37 @@
 //! | 1      | The source was rejected, a case failed, or the application's run failed; the reasons are on standard error. |
 //! | 2      | The command could not run: bad arguments, unreadable file, a selected test or an application that was not run. |
 //!
-//! On the hgraph target, a real-time application run that stops cleanly after
-//! an interrupt exits with status 0 and prints the publications recorded
-//! before it stopped.
+//! A real-time application run that stops cleanly after an interrupt exits
+//! with status 0 and prints the publications recorded before it stopped.
 //!
 //! A file that is not UTF-8 is source the language rejects (LEX-16), so it
 //! exits with status 1 and a diagnostic like any other rejection.
 
 mod check_json;
 mod doc;
-mod hgraph;
-mod replace;
-#[cfg(all(test, unix))]
-#[path = "../tests/common/executable.rs"]
-mod test_executable;
 mod test_paths;
 
-use std::collections::HashMap;
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use hgl_analyser::{Detail, ImportKind, ParsedFile, Program};
-use hgl_diagnostics::{Diagnostics, Severity, render};
+use hgl_analyser::{Detail, ImportKind, Program};
+use hgl_diagnostics::{Diagnostics, Severity};
+use hgl_driver::replace::{self, Replacement};
+use hgl_driver::report::{count, print_empty_test_selection, print_report, report};
+use hgl_driver::source::{
+    CORE_MODULE, Parsed, ProgramSources, parse_program, parse_sources, read_source,
+};
+use hgl_driver::target::{
+    BuildArgs as TargetBuildArgs, BuildFormat as TargetBuildFormat, LimitArgs as TargetLimitArgs,
+    RunArgs as TargetRunArgs, TestArgs as TargetTestArgs,
+};
+use hgl_driver::{EXIT_FAILED, EXIT_REJECTED};
 use hgl_lexer::{Token, TokenKind, lex, literal};
-use hgl_parser::ast::{self, AstNode};
-use hgl_parser::{Entry, HasSpan, Limits};
-use hgl_runner::{CaseKind, Problem, Report, Selection};
+use hgl_parser::{Entry, Limits};
+use hgl_runner::Selection;
 use hgl_source::{FileId, SourceMap};
-use hgraph::CaseOutcome;
-use replace::Replacement;
-use walkdir::WalkDir;
-
-/// The source was rejected.
-const EXIT_REJECTED: u8 = 1;
-/// The command could not run.
-const EXIT_FAILED: u8 = 2;
+use hgl_targets::Target;
 
 /// The whole command line. `#[derive(Parser)]` makes `Cli::parse()`
 /// available, which reads the process arguments into this struct or prints
@@ -77,7 +70,7 @@ const EXIT_FAILED: u8 = 2;
 #[derive(Parser)]
 #[command(
     name = "hgl",
-    version = concat!(env!("CARGO_PKG_VERSION"), " (hgraph ", env!("HGL_HGRAPH_TAG"), ")"),
+    version = hgl_targets::COMPILER_VERSION,
     about = "HGL compiler (experimental; makes no conformance claim)"
 )]
 struct Cli {
@@ -227,7 +220,7 @@ struct EmitArgs {
     roots: Vec<PathBuf>,
 
     /// The target to write for.
-    #[arg(long, value_enum, default_value_t = Target::Hgraph)]
+    #[arg(long, value_enum, default_value_t)]
     target: Target,
 
     /// The directory to write into. It is made when it is not there,
@@ -247,7 +240,7 @@ struct BuildArgs {
     roots: Vec<PathBuf>,
 
     /// The target to build for.
-    #[arg(long, value_enum, default_value_t = Target::Hgraph)]
+    #[arg(long, value_enum, default_value_t)]
     target: Target,
 
     /// Build the test executables as well.
@@ -310,7 +303,7 @@ struct RunArgs {
     application: Option<String>,
 
     /// The target to run it on.
-    #[arg(long, value_enum, default_value_t = Target::Hgraph)]
+    #[arg(long, value_enum, default_value_t)]
     target: Target,
 
     /// Replace an argument of the application's entry: `--arg upto=5`.
@@ -346,52 +339,6 @@ struct RunArgs {
     limits: LimitArgs,
 }
 
-/// The application `hgl run` runs, by its path: the one `named`, or the
-/// program's only one. On failure the reason has been printed, and the
-/// exit status to end with is returned.
-fn chosen_application(paths: &[&str], named: Option<&str>) -> Result<String, ExitCode> {
-    match (named, paths) {
-        (_, []) => {
-            eprintln!("hgl: the program has no application to run");
-            Err(ExitCode::from(EXIT_FAILED))
-        }
-        (None, [only]) => Ok(only.to_string()),
-        (None, several) => {
-            eprintln!(
-                "hgl: the program has {}; name one with `--application`: {}",
-                count(several.len(), "application"),
-                paths.join(", ")
-            );
-            Err(ExitCode::from(EXIT_FAILED))
-        }
-        (Some(path), applications) => {
-            if applications.contains(&path) {
-                Ok(path.to_string())
-            } else {
-                eprintln!(
-                    "hgl: the program has no application `{path}`; it has: {}",
-                    paths.join(", ")
-                );
-                Err(ExitCode::from(EXIT_FAILED))
-            }
-        }
-    }
-}
-
-/// What `hgl emit` writes for, and `hgl test` and `hgl run` run on:
-/// a transpiler crate, `hgl_hgraph`. `ValueEnum` makes the variant's name,
-/// in lower case, the one value `--target` accepts; any other is
-/// refused as a usage error.
-#[derive(Clone, Copy, ValueEnum)]
-enum Target {
-    /// C++ against hgraph's C++ API, built with the SDK that
-    /// the bundle provides or `HGL_HGRAPH_SDK` and `HGL_HGRAPH_DEPS` name.
-    Hgraph,
-}
-
-/// The path of core's module (UNIT-11).
-const CORE_MODULE: &str = Program::CORE;
-
 /// The compiler's limits, for every command that parses. They are the
 /// compiler's and not the language's: source past one is reported, and the
 /// option raises it.
@@ -410,9 +357,15 @@ struct LimitArgs {
 impl LimitArgs {
     /// The options as the parser takes them.
     fn limits(self) -> Limits {
-        Limits {
-            nesting: self.nesting_limit,
-            tree_depth: self.tree_depth_limit,
+        TargetLimitArgs::from(self).limits()
+    }
+}
+
+impl From<LimitArgs> for TargetLimitArgs {
+    fn from(arguments: LimitArgs) -> Self {
+        Self {
+            nesting_limit: arguments.nesting_limit,
+            tree_depth_limit: arguments.tree_depth_limit,
         }
     }
 }
@@ -449,7 +402,7 @@ fn main() -> ExitCode {
         }
         Command::Test(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
-            on_stack_of(stack, move || test(&arguments))
+            on_stack_of(stack, move || test(arguments))
         }
         Command::Emit(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
@@ -457,14 +410,43 @@ fn main() -> ExitCode {
         }
         Command::Build(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
-            on_stack_of(stack, move || match arguments.target {
-                Target::Hgraph => hgraph::build(&arguments),
+            on_stack_of(stack, move || {
+                let driver = arguments.target.driver();
+                let request = TargetBuildArgs {
+                    roots: arguments.roots,
+                    tests: arguments.tests,
+                    compile_commands: arguments.compile_commands,
+                    out: arguments.out,
+                    debug: arguments.debug,
+                    format: match arguments.format {
+                        BuildFormat::Text => TargetBuildFormat::Text,
+                        BuildFormat::Json => TargetBuildFormat::Json,
+                    },
+                    application: arguments.application,
+                    arguments: arguments.arguments,
+                    config: arguments.config,
+                    limits: arguments.limits.into(),
+                };
+                if arguments.clean {
+                    driver.clean(&request)
+                } else {
+                    driver.build(&request)
+                }
             })
         }
         Command::Run(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
-            on_stack_of(stack, move || match arguments.target {
-                Target::Hgraph => hgraph::run(&arguments),
+            on_stack_of(stack, move || {
+                let request = TargetRunArgs {
+                    roots: arguments.roots,
+                    application: arguments.application,
+                    arguments: arguments.arguments,
+                    config: arguments.config,
+                    debug_build: arguments.debug_build,
+                    keep: arguments.keep,
+                    limits: arguments.limits.into(),
+                };
+                arguments.target.driver().run(&request)
             })
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -472,7 +454,9 @@ fn main() -> ExitCode {
             parent,
             program,
             arguments,
-        } => hgraph::native_build_child(parent, &program, &arguments),
+        } => Target::default()
+            .driver()
+            .native_build_child(parent, &program, &arguments),
     }
 }
 
@@ -532,137 +516,6 @@ fn load_into(sources: &mut SourceMap, path: &Path) -> Result<FileId, ExitCode> {
             eprintln!("hgl: {error}");
             Err(ExitCode::from(EXIT_FAILED))
         }
-    }
-}
-
-/// Read the original bytes. The lexer diagnoses non-UTF-8 source (LEX-16).
-fn read_source(path: &Path) -> Result<Vec<u8>, ExitCode> {
-    fs::read(path).map_err(|error| {
-        eprintln!("hgl: cannot read {}: {error}", path.display());
-        ExitCode::from(EXIT_FAILED)
-    })
-}
-
-/// The source files of a program: each root that is a file, and every
-/// `.hgl` file under each root that is a directory.
-///
-/// The compiler finds a module by the `module` line of its files, so the
-/// names and the layout of the files mean nothing to it (owner decision,
-/// 2026-11-13). The files come back in a fixed order, by name within each
-/// directory, so that a run prints the same thing on every machine; the
-/// analyser's result does not depend on the order (UNIT-1).
-fn find_sources(roots: &[PathBuf]) -> Result<Vec<PathBuf>, ExitCode> {
-    discover_sources(roots, |_, _, _| {})
-}
-
-/// Visits every way a file is reached and returns each source once. The
-/// visitor gets the written path, canonical identity and first path used
-/// for that source, so a path selector can match an alternate spelling.
-fn discover_sources(
-    roots: &[PathBuf],
-    mut visit: impl FnMut(&Path, &Path, &Path),
-) -> Result<Vec<PathBuf>, ExitCode> {
-    let mut found = Vec::new();
-    // A file reached twice, through two roots or a link, is read once.
-    // `canonicalize` gives a file's one true path, whatever path led to it.
-    let mut seen = HashMap::new();
-    let mut add = |path: PathBuf, found: &mut Vec<PathBuf>| {
-        let identity = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        let index = if let Some(&index) = seen.get(&identity) {
-            index
-        } else {
-            let index = found.len();
-            seen.insert(identity.clone(), index);
-            found.push(path.clone());
-            index
-        };
-        visit(&path, &identity, &found[index]);
-    };
-    for root in roots {
-        if root.is_file() {
-            add(root.clone(), &mut found);
-            continue;
-        }
-        let contains_source =
-            walk_sources(root, |path| add(path, &mut found)).map_err(|error| {
-                eprintln!("hgl: cannot read {}: {error}", root.display());
-                ExitCode::from(EXIT_FAILED)
-            })?;
-        if !contains_source {
-            eprintln!("hgl: no .hgl file under {}", root.display());
-            return Err(ExitCode::from(EXIT_FAILED));
-        }
-    }
-    Ok(found)
-}
-
-/// Visit sources in name order, keeping the written path even through a link.
-/// Each walker handles ordinary directories. A linked directory gets its own
-/// walker so loop detection never needs to open a directory above a root.
-fn walk_sources(root: &Path, mut visit: impl FnMut(PathBuf)) -> io::Result<bool> {
-    let entries = |dir: &Path| {
-        WalkDir::new(dir)
-            .min_depth(1)
-            .sort_by_file_name()
-            .into_iter()
-    };
-    let mut walks = vec![(root.canonicalize()?, entries(root))];
-    let mut found = false;
-    while let Some((_, walk)) = walks.last_mut() {
-        let Some(entry) = walk.next() else {
-            walks.pop();
-            continue;
-        };
-        let entry = entry?;
-        let mut kind = entry.file_type();
-        let path = entry.into_path();
-        if kind.is_symlink() {
-            kind = fs::metadata(&path)
-                .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", path.display())))?
-                .file_type();
-            if kind.is_dir() {
-                let target = path.canonicalize()?;
-                let parent = path
-                    .parent()
-                    .expect("a non-root entry has a parent")
-                    .canonicalize()?;
-                // The active route includes the source parent of each link crossed.
-                // A sibling alias remains eligible after its walker has finished.
-                if parent.starts_with(&target)
-                    || walks
-                        .iter()
-                        .any(|(ancestor, _)| ancestor.starts_with(&target))
-                {
-                    return Err(io::Error::other(format!(
-                        "File system loop found: {} points to an ancestor {}",
-                        path.display(),
-                        target.display()
-                    )));
-                }
-                walks.push((parent, entries(&path)));
-            }
-        }
-        if kind.is_file() && path.extension().is_some_and(|ext| ext == "hgl") {
-            found = true;
-            visit(path);
-        }
-    }
-    Ok(found)
-}
-
-/// Prints the diagnostics, in source order, and gives the exit status
-/// they call for.
-fn report(sources: &SourceMap, mut diagnostics: Diagnostics) -> ExitCode {
-    // The stages report in their own order; show them in source order.
-    diagnostics.sort_by_location();
-    if let Err(error) = render::to_stderr(sources, &diagnostics) {
-        eprintln!("hgl: cannot write diagnostics: {error}");
-        return ExitCode::from(EXIT_FAILED);
-    }
-    if diagnostics.has_errors() {
-        ExitCode::from(EXIT_REJECTED)
-    } else {
-        ExitCode::SUCCESS
     }
 }
 
@@ -741,155 +594,6 @@ fn tree(arguments: &TreeArgs) -> ExitCode {
     // `dump` ends every line with a line break, so `print!`, not `println!`.
     print!("{}", hgl_parser::dump(&parse.syntax()));
     report(&sources, diagnostics)
-}
-
-/// A program read for checking.
-struct Parsed {
-    sources: SourceMap,
-    /// The parsed files: those found under the roots, in the order
-    /// found, and then core's when the compiler supplied them.
-    files: Vec<ParsedFile>,
-    /// What the lexer and parser reported.
-    diagnostics: Diagnostics,
-    /// How many of `files` are core's, supplied by the compiler.
-    supplied: usize,
-}
-
-/// The source inputs, read once so a build key and the parser see the
-/// same bytes even when a file changes during the build.
-struct ProgramSources {
-    files: Vec<(String, Vec<u8>)>,
-}
-
-impl ProgramSources {
-    fn read(roots: &[PathBuf]) -> Result<Self, ExitCode> {
-        Self::read_paths(&find_sources(roots)?)
-    }
-
-    /// Reads a source list that has already been discovered and ordered.
-    fn read_paths(paths: &[PathBuf]) -> Result<Self, ExitCode> {
-        let files = paths
-            .iter()
-            .map(|path| Ok((path.display().to_string(), read_source(path)?)))
-            .collect::<Result<_, ExitCode>>()?;
-        Ok(Self { files })
-    }
-}
-
-/// Finds, reads, lexes and parses the source files and the supplied core.
-fn parse_program(
-    roots: &[PathBuf],
-    limits: Limits,
-    documentation_examples: bool,
-) -> Result<Parsed, ExitCode> {
-    parse_sources(
-        &ProgramSources::read(roots)?,
-        limits,
-        None,
-        documentation_examples,
-    )
-}
-
-/// Parses the snapshot, with supplied core if the sources have no core
-/// module. RUN-2 may substitute the new text of one named file. SDOC-9
-/// examples are parsed only from the explicit inputs and for test analysis.
-fn parse_sources(
-    inputs: &ProgramSources,
-    limits: Limits,
-    replaced: Option<(&str, &str)>,
-    documentation_examples: bool,
-) -> Result<Parsed, ExitCode> {
-    let mut sources = SourceMap::new();
-    let mut diagnostics = Diagnostics::new();
-    let mut files = Vec::new();
-    let parse_file =
-        |sources: &SourceMap, file: FileId, limits: Limits, diagnostics: &mut Diagnostics| {
-            let tokens = lex(sources, file, diagnostics);
-            literal::validate_literals(sources, file, &tokens, diagnostics);
-            let parse = hgl_parser::parse(
-                sources,
-                file,
-                &tokens,
-                Entry::SourceFile,
-                limits,
-                diagnostics,
-            );
-            ParsedFile::new(file, parse.syntax()).with_source(sources.file(file).clone())
-        };
-    for (name, bytes) in &inputs.files {
-        let file = match replaced {
-            Some((replaced, text)) if replaced == name => sources.add(name, text),
-            _ => sources.add_bytes(name, bytes.clone()),
-        }
-        .map_err(|error| {
-            eprintln!("hgl: {error}");
-            ExitCode::from(EXIT_FAILED)
-        })?;
-        let mut parsed = parse_file(&sources, file, limits, &mut diagnostics);
-        if documentation_examples {
-            parsed.examples = hgl_parser::documentation::parse_examples(
-                &sources,
-                file,
-                &parsed.root,
-                limits,
-                &mut diagnostics,
-            );
-        }
-        files.push(parsed);
-    }
-    // A program that brings its own `module core` is checked with that
-    // one: this is how core itself is checked.
-    let has_core = files.iter().any(|file| {
-        ast::SourceFile::cast(file.root.clone())
-            .and_then(|source| source.module_decl())
-            .and_then(|module| module.path())
-            .is_some_and(|path| path.dotted() == CORE_MODULE)
-    });
-    let mut supplied = 0;
-    if !has_core {
-        for (name, text) in hgl_analyser::CORE_FILES {
-            let file = match sources.add(name, text) {
-                Ok(file) => file,
-                Err(error) => {
-                    eprintln!("hgl: {error}");
-                    return Err(ExitCode::from(EXIT_FAILED));
-                }
-            };
-            // The limits given are for the program's own source. Core's
-            // files are the compiler's, and are read under the default
-            // ones whatever the program is held to.
-            let mut supplied_diagnostics = Diagnostics::new();
-            let mut parsed = parse_file(&sources, file, Limits::DEFAULT, &mut supplied_diagnostics);
-            // TST-14: only explicit source contributes named tests and
-            // their diagnostics. Core's ordinary declarations still check.
-            parsed.compiler_supplied = true;
-            parsed.omit.extend(
-                parsed
-                    .root
-                    .descendants()
-                    .filter_map(ast::TestDecl::cast)
-                    .map(|test| test.syntax().span()),
-            );
-            for diagnostic in supplied_diagnostics.as_slice() {
-                let span = diagnostic.primary.span;
-                if !parsed
-                    .omit
-                    .iter()
-                    .any(|omitted| omitted.start <= span.start && span.end <= omitted.end)
-                {
-                    diagnostics.emit(diagnostic.clone());
-                }
-            }
-            files.push(parsed);
-            supplied += 1;
-        }
-    }
-    Ok(Parsed {
-        sources,
-        files,
-        diagnostics,
-        supplied,
-    })
 }
 
 /// `hgl check`: lexes and parses every source file of a program, analyses
@@ -1002,203 +706,10 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
         println!("nothing written: the program is rejected");
         return report(&sources, diagnostics);
     }
-    let (name, files) = match arguments.target {
-        Target::Hgraph => {
-            let file_name =
-                |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
-            let files = hgl_hgraph::transpile(&program, &file_name, &mut diagnostics).files;
-            (hgl_hgraph::TARGET, files)
-        }
-    };
-    if diagnostics.has_errors() {
-        println!("nothing written: the {name} target does not write all of the program yet");
-        return report(&sources, diagnostics);
-    }
-    match hgraph::write(&files, &arguments.out) {
-        Ok(()) => println!(
-            "wrote {} for {name} to {}",
-            count(files.len(), "file"),
-            arguments.out.display()
-        ),
-        Err(error) => {
-            eprintln!("hgl: cannot write to {}: {error}", arguments.out.display());
-            return ExitCode::from(EXIT_FAILED);
-        }
-    }
-    report(&sources, diagnostics)
-}
-
-/// The checked program and the source positions for the target to write.
-struct PreparedProgram {
-    sources: SourceMap,
-    parsed: Vec<ParsedFile>,
-    front_end: Diagnostics,
-    program: Program,
-    chosen: Option<String>,
-    original_source: Option<(hgl_source::SourceFile, replace::SourceEdits)>,
-}
-
-/// Checks a program and, for a run or a named application, applies
-/// the requested overrides before writing the program (RUN-2, RUN-6).
-fn prepare_program(
-    inputs: &ProgramSources,
-    limits: Limits,
-    replacements: &hgraph::Replacements<'_>,
-    running: bool,
-    debug: bool,
-    documentation_examples: bool,
-) -> Result<PreparedProgram, ExitCode> {
-    let Parsed {
-        mut sources,
-        files: mut parsed,
-        diagnostics: mut front_end,
-        ..
-    } = parse_sources(inputs, limits, None, documentation_examples)?;
-    let analyse = if documentation_examples {
-        hgl_analyser::analyse
-    } else {
-        hgl_analyser::analyse_production
-    };
-    let mut diagnostics = front_end.clone();
-    let mut program = analyse(&parsed, &mut diagnostics);
-    if diagnostics.has_errors() {
-        if running && !debug {
-            println!("not run: the program is rejected");
-        }
-        return Err(report(&sources, diagnostics));
-    }
-    let chosen = if running
-        || replacements.application.is_some()
-        || !replacements.arguments.is_empty()
-        || !replacements.configuration.is_empty()
-    {
-        let paths: Vec<_> = program
-            .modules
-            .iter()
-            .filter(|module| module.run_body.is_some())
-            .map(|module| module.path.as_str())
-            .collect();
-        Some(chosen_application(&paths, replacements.application)?)
-    } else {
-        None
-    };
-    // RUN-2: what starts the application replaces an argument of its
-    // entry, and supplies its run's configuration (RUN-6). The
-    // application is read again with each written in it, and the
-    // program checked again: each is held to what the application
-    // writes is.
-    let mut original_source = None;
-    if (!replacements.arguments.is_empty() || !replacements.configuration.is_empty())
-        && let Some(chosen) = chosen.as_deref()
-    {
-        let written = replace::EntryCall::of(&program, chosen);
-        let written_as = written
-            .as_ref()
-            .map_or("no entry".to_string(), |entry| entry.shown(&program));
-        // The entry's generic arguments, where the application left
-        // them to be inferred from the arguments now replaced. They are
-        // written out for the second read, so that a replacement is
-        // read as the argument was expected: but only where the
-        // application, with them written and nothing replaced, still
-        // reads as it did. Its file may have no name for one of them.
-        let inferred = replace::inferred_generics(&parsed, &program, chosen);
-        let explicit = inferred.as_ref().filter(|generics| {
-            let Ok((file, text, _)) = replace::replaced(
-                &sources,
-                &parsed,
-                &program,
-                chosen,
-                &[],
-                &[],
-                Some(generics),
-                limits,
-            ) else {
-                return false;
-            };
-            let name = sources.file(file).name().to_string();
-            let Ok(Parsed {
-                files,
-                diagnostics: mut found,
-                ..
-            }) = parse_sources(inputs, limits, Some((&name, &text)), documentation_examples)
-            else {
-                return false;
-            };
-            let read = analyse(&files, &mut found);
-            !found.has_errors() && replace::EntryCall::of(&read, chosen) == written
-        });
-        let (file, text, edits) = match replace::replaced(
-            &sources,
-            &parsed,
-            &program,
-            chosen,
-            replacements.arguments,
-            replacements.configuration,
-            explicit,
-            limits,
-        ) {
-            Ok(replaced) => replaced,
-            Err(message) => {
-                eprintln!("hgl: {message}");
-                return Err(ExitCode::from(EXIT_FAILED));
-            }
-        };
-        let name = sources.file(file).name().to_string();
-        let Parsed {
-            sources: read_again,
-            files: read_files,
-            diagnostics: read_diagnostics,
-            ..
-        } = parse_sources(inputs, limits, Some((&name, &text)), documentation_examples)?;
-        let mut found = read_diagnostics.clone();
-        program = analyse(&read_files, &mut found);
-        parsed = read_files;
-        front_end = read_diagnostics;
-        if debug {
-            original_source = Some((sources.file(file).clone(), edits));
-        }
-        sources = read_again;
-        if found.has_errors() {
-            if running && !debug {
-                println!("not run: the program is rejected with the replacements given");
-            }
-            return Err(report(&sources, found));
-        }
-        // "a constant checked against the type it replaces": the types
-        // of the entry's parameters are those of the entry the
-        // application calls, with the generic arguments its call comes
-        // to. A replacement that makes the call another entry, or the
-        // same one with other generic arguments, is of another type.
-        let replaced = replace::EntryCall::of(&program, chosen);
-        if replaced != written {
-            if running && !debug {
-                println!("not run: the program is rejected with the replacements given");
-            }
-            let replaced_as = replaced
-                .as_ref()
-                .map_or("no entry".to_string(), |entry| entry.shown(&program));
-            // Two types of one name, each of its own module, are
-            // written alike.
-            let alike = if replaced_as == written_as {
-                ", whose generic arguments are other types of the same names"
-            } else {
-                ""
-            };
-            eprintln!(
-                "hgl: a replacement is of the type it replaces: `{chosen}` runs `{written_as}`, \
-                 and with the replacements given it would run `{replaced_as}`{alike}"
-            );
-            return Err(ExitCode::from(EXIT_REJECTED));
-        }
-    }
-    Ok(PreparedProgram {
-        sources,
-        parsed,
-        front_end,
-        program,
-        chosen,
-        original_source,
-    })
+    arguments
+        .target
+        .driver()
+        .emit(&program, &sources, diagnostics, &arguments.out)
 }
 
 /// `hgl test`: checks the cases of a program and prints the outcome of
@@ -1212,7 +723,7 @@ fn prepare_program(
 /// FAILED   executable  examples.rejection::wrong
 ///     cases/rolling.hgl:31:5: the assertion does not hold
 /// not run  executable  examples.rejection::later
-///     cases/rolling.hgl:40:18: the hgraph target does not write a temporal value of `set<list<bool>>` yet
+///     cases/rolling.hgl:40:18: the <target> target does not write a temporal value of `set<list<bool>>` yet
 /// rejection cases: 1 passed, 1 failed
 /// executable cases: 1 passed, 1 failed, 1 not run
 /// ```
@@ -1226,21 +737,27 @@ fn prepare_program(
 /// not run  executable  examples.rejection::survives
 /// executable cases: 1 not run: no target was given to run a test on
 /// ```
-fn test(arguments: &TestArgs) -> ExitCode {
+fn test(arguments: TestArgs) -> ExitCode {
     let (paths, source_files) = match test_paths::sources(&arguments.roots, &arguments.test_paths) {
         Ok(Some(selected)) => (Some(selected.paths), Some(selected.names)),
         Ok(None) => (None, None),
         Err(status) => return status,
     };
     let selection = Selection {
-        tests: arguments.tests.clone(),
+        tests: arguments.tests,
         rejections_only: arguments.rejections_only,
         integration: arguments.integration,
         integration_only: arguments.integration_only,
         source_files,
     };
-    if matches!(arguments.target, Some(Target::Hgraph)) {
-        return hgraph::test(arguments, &selection, paths.as_deref());
+    if let Some(target) = arguments.target {
+        let request = TargetTestArgs {
+            roots: arguments.roots,
+            debug_build: arguments.debug_build,
+            keep: arguments.keep,
+            limits: arguments.limits.into(),
+        };
+        return target.driver().test(&request, &selection, paths.as_deref());
     }
     let parsed = match paths {
         Some(paths) => ProgramSources::read_paths(&paths)
@@ -1261,137 +778,6 @@ fn test(arguments: &TestArgs) -> ExitCode {
         return print_empty_test_selection(true);
     }
     print_report(&sources, &report)
-}
-
-fn write_problems(sources: &SourceMap, problems: &[Problem]) {
-    for problem in problems {
-        match problem.at {
-            Some(at) => {
-                let source = sources.file(at.file);
-                eprintln!(
-                    "{}:{}: {}",
-                    source.name(),
-                    source.line_col(at.span.start),
-                    problem.message
-                );
-            }
-            None => eprintln!("hgl: {}", problem.message),
-        }
-    }
-}
-
-fn print_problems(sources: &SourceMap, problems: &[Problem]) -> ExitCode {
-    write_problems(sources, problems);
-    println!("no case was run");
-    ExitCode::from(EXIT_REJECTED)
-}
-
-/// Reports what stopped test preparation before any case (TST-14).
-fn print_test_prevention(sources: &SourceMap, report: &Report, summary: bool) -> ExitCode {
-    write_problems(sources, &report.problems);
-    if let Err(error) = render::to_stderr(sources, &report.surviving) {
-        eprintln!("hgl: cannot write diagnostics: {error}");
-        return ExitCode::from(EXIT_FAILED);
-    }
-    if summary {
-        println!("no case was run");
-    }
-    ExitCode::from(EXIT_REJECTED)
-}
-
-fn print_report(sources: &SourceMap, report: &Report) -> ExitCode {
-    if report.prevented() {
-        return print_test_prevention(sources, report, true);
-    }
-    let outcomes: Vec<_> = report
-        .cases
-        .iter()
-        .map(|case| {
-            (
-                case.identity.as_str(),
-                case.kind,
-                CaseOutcome::from_runner(&case.outcome, sources),
-            )
-        })
-        .collect();
-    print_outcomes(&outcomes)
-}
-
-/// Reports an empty selection (TST-15). A path selection also gives the
-/// zero counts consumed by callers that run a file or directory.
-fn print_empty_test_selection(path_selected: bool) -> ExitCode {
-    println!("no case was selected: this run shows nothing");
-    if path_selected {
-        println!("rejection cases: 0 passed, 0 failed");
-        println!("executable cases: 0 passed, 0 failed, 0 not run");
-    }
-    ExitCode::SUCCESS
-}
-
-/// Prints current or cached case details and their separate totals (TST-14).
-fn print_outcomes(cases: &[(&str, CaseKind, CaseOutcome)]) -> ExitCode {
-    if cases.is_empty() {
-        return print_empty_test_selection(false);
-    }
-    let mut rejected = 0;
-    let mut rejection_failures = 0;
-    let mut passed = 0;
-    let mut failed = 0;
-    let mut skipped = 0;
-    let mut untargeted = 0;
-    for (identity, kind, outcome) in cases {
-        let label = match outcome {
-            CaseOutcome::Passed => "passed",
-            CaseOutcome::Failed(_) => "FAILED",
-            CaseOutcome::NotRun(_) => "not run",
-        };
-        let kind_label = match kind {
-            CaseKind::Rejection => "rejection",
-            CaseKind::Executable => "executable",
-        };
-        println!("{label:<8} {kind_label:<11} {identity}");
-        match (kind, outcome) {
-            (CaseKind::Rejection, CaseOutcome::Passed) => rejected += 1,
-            (CaseKind::Rejection, CaseOutcome::Failed(_)) => rejection_failures += 1,
-            (CaseKind::Executable, CaseOutcome::Passed) => passed += 1,
-            (CaseKind::Executable, CaseOutcome::Failed(_)) => failed += 1,
-            (_, CaseOutcome::NotRun(reason)) => {
-                skipped += 1;
-                untargeted += usize::from(reason == hgl_runner::NO_TARGET);
-            }
-        }
-        if let CaseOutcome::Failed(details) | CaseOutcome::NotRun(details) = outcome
-            && details != hgl_runner::NO_TARGET
-        {
-            for line in details.lines() {
-                println!("    {line}");
-            }
-        }
-    }
-    println!("rejection cases: {rejected} passed, {rejection_failures} failed");
-    if passed + failed + skipped == 0 {
-        println!("executable cases: none selected");
-    } else if untargeted == skipped && passed + failed == 0 {
-        println!(
-            "executable cases: {skipped} not run: {}",
-            hgl_runner::NO_TARGET
-        );
-    } else {
-        println!("executable cases: {passed} passed, {failed} failed, {skipped} not run");
-    }
-    if rejection_failures + failed > 0 {
-        ExitCode::from(EXIT_REJECTED)
-    } else if skipped > 0 {
-        ExitCode::from(EXIT_FAILED)
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
-/// `1 file`, `2 files`.
-fn count(number: usize, noun: &str) -> String {
-    let plural = if number == 1 { "" } else { "s" };
-    format!("{number} {noun}{plural}")
 }
 
 /// The modules of a program as text, for `hgl check --modules`:

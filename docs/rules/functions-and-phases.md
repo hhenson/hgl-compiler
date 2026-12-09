@@ -41,7 +41,10 @@ transpiler: partial
 - A supported set or dictionary publishes once at graph start where a connection is
   expected. This includes empty collections, nested values, and values bound to a `let`
   or returned from a graph.
-- Left: C++ declines an ordinary growing list wired as a constant connection (#818).
+- A nonempty tuple with supported member forms publishes all its positions together
+  at graph start (TIME-7).
+- Left: ordinary growing lists (#818) and ordinary structs (#449) wired as
+  constant connections. Empty tuple endpoints and fieldless structs are under #1173.
 
 ## FN-4
 
@@ -99,7 +102,7 @@ transpiler: partial
 
 - Graph returns choose a connection, hook returns publish and exit the evaluation, and
   ordinary functions return values.
-- Left: C++ declines an early return inside an ordinary call argument (#985) and some temporal branch continuations and nonlocal loops (#986). The analyser also rejects a valued source return under the proposed SOURCE-4.
+- Left: C++ declines an early return inside an ordinary call argument (#985) and some temporal branch continuations (#986). The analyser also rejects a valued source return under the proposed SOURCE-4.
 
 ## FN-8
 

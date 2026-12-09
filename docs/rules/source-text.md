@@ -193,6 +193,7 @@ parser: done
 parser: done
 
 - The opening bracket of a call, parameter list, index, generic list or cardinality directly follows what it applies to
+- A `<` separated from the preceding name compares in an expression, including inside a generic argument (GEN-14).
 
 ## LEX-28
 

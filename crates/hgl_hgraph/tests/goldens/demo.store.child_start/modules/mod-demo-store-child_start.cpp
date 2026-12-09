@@ -803,7 +803,7 @@ struct impl_
             return ::hglrt::selected_child_result(wiring_, [&]() -> ::hgraph::Port<::hgraph::TS<::hgraph::Int>> {
         if (::hglrt::eq__i64_i64_f64_f64(which_hgl.value(), 2, 0.0, 0.0))
         {
-            return ::hglrt::selected_child_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1205_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl(wiring_, pulse_hgl));
+            return ::hglrt::selected_child_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1206_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl(wiring_, pulse_hgl));
         }
         else
         {
@@ -1078,9 +1078,9 @@ struct anonymous_00_
 };
 }
 
-namespace n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1205_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl
+namespace n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1206_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl
 {
-// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__anonymous_0_6765_false____i64___Connection___Some__i64____________19__0__112____i64_____19__0__114____i64_____14__0__205_______13__1__10_______`, module demo.store.child_start, line 184
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__anonymous_0_6765_false____i64___Connection___Some__i64____________19__0__112____i64_____19__0__114____i64_____14__0__206_______13__1__10_______`, module demo.store.child_start, line 184
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
@@ -1088,13 +1088,13 @@ struct impl_
         return anonymous_00_::compose(wiring_, pulse_hgl);
     }
 };
-}  // namespace n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1205_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl
+}  // namespace n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1206_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl
 namespace w_::i_::apply_graph_hgl
 {
-// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__anonymous_0_6765_false____i64___Connection___Some__i64____________19__0__112____i64_____19__0__114____i64_____14__0__205_______13__1__10_______`, module demo.store.child_start, line 184
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1205_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__anonymous_0_6765_false____i64___Connection___Some__i64____________19__0__112____i64_____19__0__114____i64_____14__0__206_______13__1__10_______`, module demo.store.child_start, line 184
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1206_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1205_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1112_1_1_1_1i64_1_1_1_1_119_1_10_1_1114_1_1_1_1i64_1_1_1_1_114_1_10_1_1206_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl);
 }
 }  // namespace w_::i_::apply_graph_hgl
 

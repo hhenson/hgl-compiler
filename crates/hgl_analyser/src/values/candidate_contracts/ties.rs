@@ -406,13 +406,14 @@ fn witness_ties<'a>(
 }
 
 /// This witness looks for calls with fixed ordinary inputs, a pack left
-/// empty (GEN-5). A static callback, place, endpoint designation or
-/// compile-time value would need its own proof.
+/// empty (GEN-5). A static callback, place or compile-time value would
+/// need its own proof. A `ref` parameter takes an ordinary connection and
+/// gives no priority (FN-16, GEN-12), so it can witness a tie.
 fn witness_shape(signature: &Signature) -> bool {
     signature
         .parameters
         .iter()
-        .all(|parameter| !parameter.constant && !parameter.var && !parameter.reference)
+        .all(|parameter| !parameter.constant && !parameter.var)
 }
 
 /// A witness asks for a result both declarations can be seen to provide.
@@ -1191,7 +1192,7 @@ fn record_tied_call<'t>(
         written: false,
         callback: None,
     };
-    let (mut selected, unknown) = typer.admitted(operator, candidates, &given, &wanted);
+    let (mut selected, unknown) = typer.admitted(operator, candidates, &given, &wanted, None);
     if !typer.take_back(mark, false) || unknown {
         return CachedOutcome::Unknown;
     }

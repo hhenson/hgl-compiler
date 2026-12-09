@@ -53,6 +53,9 @@ transpiler: partial
 
 - Emits immutable and mutable bindings, assignments to supported places, and copy-
   before-write where later mutation would otherwise change a held value.
+- An ordinary list assignment counts a negative index from the end for both
+  growing and fixed lists. An index outside the list fails with
+  `value.index_out_of_range`.
 - A field of an abstract struct is a place through its class's `_place_`
   function, which gives the value a copy of its own where another shares it
   (`hglrt::owned`).
@@ -122,6 +125,9 @@ transpiler: partial
 
 - Writes ordinary checked list and dictionary indexing, tuple and struct projection,
   temporal child access, atomic struct projection, and keyed graph references.
+- Ordinary list reads and fixed-list child selections count a negative index
+  from the end. An ordinary list read or a live fixed-list index outside its
+  bounds fails with `value.index_out_of_range`.
 - A hook can read a guarded field or tuple position of a fixed-list child, and
   a guarded nested dictionary entry through its selected child's endpoint.
   The emitter reports an unresolved tuple position defensively.
@@ -139,6 +145,8 @@ transpiler: partial
   below zero, wired a constant connection (FN-3).
 - Left: Reports a child of a growing list at a connection-valued index in a
   graph and other unsupported endpoint operations and projection forms.
+  Compile-time rejection of an out-of-range constant fixed-list index is
+  pending (GEN-21).
 
 ## EXPR-8
 
@@ -147,6 +155,8 @@ analyser: done
 - Parentheses group, a tuple has a comma, and `()` is the empty tuple of type `tuple<>`. A call `f(())` supplies one empty tuple and `f()` none. A value function returning `()` produces one tuple value; a no-result function still produces none. Passing `()` to a `tuple<Ts>` parameter binds `Ts` to the empty pack. A tuple's index is a constant within its length; the empty tuple has none, and its diagnostic says so. Only a written cardinality proves a nonzero lower bound before indexing a tuple pack's position (GEN-10).
 
 - A `_` stands in a trace of a test: in a sequence that is none it is `trace.placeholder`
+
+- A connection of `signal` or `signal?` as an entry of a tuple of which no type is expected, `(tick, bid)`, rejects at that entry with `signal.position` (TYPE-12); where a `tuple<...>` is expected it is `type.mismatch` (EXPR-5). From hgl_spec#359, ahead of the pin. Left: an instance that binds an entry's type parameter to `signal` (GEN-7, I11, [#1329](https://github.com/hhenson/hgl-compiler/issues/1329)).
 
 transpiler: partial
 
@@ -172,6 +182,7 @@ analyser: partial
 - A dictionary key or set member already known to repeat when its source is checked reports at the later occurrence, with the first as a related location (`dict.duplicate_key`, `set.duplicate_member`, UNIT-13).
 - In a trace, timed pairs have explicit publications. `_` is admitted in a dense
   trace and rejected in a timed trace or ordinary sequence (EXPR-8, TST-7).
+- A connection of `signal` or `signal?` as an entry of a list of which no element type is expected, `[tick, tick]`, rejects at each such entry with `signal.position` (TYPE-12), and the entries are not judged against one another; where a `list<...>` is expected it is `type.mismatch` (EXPR-5). From hgl_spec#359, ahead of the pin. Left: an instance that binds an entry's type parameter to `signal` (GEN-7, I11, [#1329](https://github.com/hhenson/hgl-compiler/issues/1329)).
 
 transpiler: done
 

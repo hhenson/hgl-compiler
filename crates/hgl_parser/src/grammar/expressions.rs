@@ -735,6 +735,12 @@ impl Parser<'_> {
         // not, the constructor was meant and `constructor` reports the
         // gap.
         let mut attached = self.adjacent_at(0);
+        // LEX-27: a spaced `<` compares. Inside an angle list, trying it
+        // as a constructor could take the enclosing `>` and its call
+        // suffix, even though that `>` ends the comparison (GEN-14).
+        if self.context.no_gt && !attached {
+            return Verdict::No;
+        }
         let shape = self.generic_args_unchecked();
         if self.errors != errors || !shape.closed {
             return Verdict::No;

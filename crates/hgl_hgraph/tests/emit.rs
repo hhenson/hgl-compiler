@@ -74,6 +74,32 @@ fn emit_with(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool) -> Emitted
 /// [`emit_with`], where `named` gives the target the files' names, so that
 /// it sets the HGL file and line of each statement with `#line`.
 fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bool) -> Emitted {
+    let (sources, program, mut diagnostics) = analysed(files);
+    let before = diagnostics.len();
+    let file_name = |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
+    let file_name: Option<hgl_hgraph::FileName> = named.then_some(&file_name);
+    let output = transpile_for(&program, provides, file_name, &mut diagnostics);
+    let reported = diagnostics.as_slice()[before..]
+        .iter()
+        .map(|diagnostic| {
+            let source = sources.file(diagnostic.primary.file);
+            format!(
+                "{}:{} {}",
+                source.name(),
+                source.line_col(diagnostic.primary.span.start),
+                diagnostic.message
+            )
+        })
+        .collect();
+    Emitted {
+        sources,
+        output,
+        reported,
+    }
+}
+
+/// The checked input to the printer, including locations for its diagnostics.
+fn analysed(files: &[(&str, &str)]) -> (SourceMap, hgl_analyser::Program, Diagnostics) {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -97,27 +123,48 @@ fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bo
         "the program is accepted:\n{}",
         render::to_string(&sources, &diagnostics)
     );
-    let before = diagnostics.len();
-    let file_name = |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
-    let file_name: Option<hgl_hgraph::FileName> = named.then_some(&file_name);
-    let output = transpile_for(&program, provides, file_name, &mut diagnostics);
-    let reported = diagnostics.as_slice()[before..]
-        .iter()
-        .map(|diagnostic| {
-            let source = sources.file(diagnostic.primary.file);
-            format!(
-                "{}:{} {}",
-                source.name(),
-                source.line_col(diagnostic.primary.span.start),
-                diagnostic.message
-            )
-        })
-        .collect();
-    Emitted {
-        sources,
-        output,
-        reported,
-    }
+    (sources, program, diagnostics)
+}
+
+/// CAP-1, TIME-8: a selected child cannot keep a capability as ordinary
+/// configuration. The analyser restricts source uses, so exercise this
+/// target limit directly at the checked-program boundary.
+#[test]
+fn selection_refuses_a_captured_capability_at_the_selection() {
+    let (_, mut program, mut diagnostics) = analysed(&[(
+        "m.hgl",
+        "module m
+fn choose(gate: bool, const setting: i64, value: i64) -> i64 {
+    if gate { let held = setting
+        return value }
+    return value
+}
+",
+    )]);
+    let clock = program.capability_type("clock").unwrap();
+    let module = program.module_index("m").unwrap();
+    let body = program.modules[module].bodies[0].as_mut().unwrap();
+    body.locals
+        .iter_mut()
+        .find(|local| local.name == "setting")
+        .unwrap()
+        .ty = clock;
+    let hgl_analyser::hir::Stmt::Expr(selection) = &body.statements[0] else {
+        panic!("if")
+    };
+    let at = selection.at;
+    transpile_for(
+        &program,
+        &hgl_hgraph::runtime::provides,
+        None,
+        &mut diagnostics,
+    );
+    assert!(diagnostics.as_slice().iter().any(|diagnostic| {
+        diagnostic.primary == at
+            && diagnostic
+                .message
+                .contains("a `Clock` read as configuration of a selected branch")
+    }));
 }
 
 /// The natives of core these tests take the runtime library to define,
@@ -430,8 +477,8 @@ fn configurations_are_written() {
 }
 
 /// Temporal code over the scalars, as the target writes it: a graph and
-/// its lifted calls (FN-6), a constant connection (FN-3), nodes with
-/// state, handlers tested in order and capabilities (TIME-3, TIME-6,
+/// its lifted calls (FN-6), scalar and tuple constant connections (FN-3),
+/// nodes with state, handlers tested in order and capabilities (TIME-3, TIME-6,
 /// CAP-2, CAP-3), a source (SOURCE-1), and the evals of them, dense and
 /// timed, compared, one of them given a configuration (TST-4 to TST-8, RUN-6,
 /// CRUN-2). Everything is written, and each test
@@ -545,10 +592,59 @@ fn control_flow_is_written() {
     assert!(unit.contains("::hgraph::Scalar<\"factor\", ::hgraph::Int> factor"));
 }
 
+/// CTRL-15: both passes project from the one producer wired before them.
+/// The sum in the executable case alone cannot distinguish two producer calls.
+#[test]
+fn fixed_list_loop_wires_the_producer_once_before_both_positions() {
+    let emitted = emit_with(
+        &[(
+            "audit.loop_nonlocal.hgl",
+            include_str!("fixtures/audit.loop_nonlocal.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let module = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-audit-loop_nonlocal.cpp")
+        .unwrap()
+        .text;
+    let body = module
+        .split_once("namespace n_::use_pair_hgl")
+        .unwrap()
+        .1
+        .split_once("}  // namespace n_::use_pair_hgl")
+        .unwrap()
+        .0;
+    let call = "::w_::pack_pair_hgl(";
+    assert_eq!(body.matches(call).count(), 1, "{body}");
+    let mut lines = body.lines();
+    let held = lines
+        .by_ref()
+        .find(|line| line.contains(call))
+        .unwrap()
+        .split_once(" = ")
+        .unwrap()
+        .0
+        .split_whitespace()
+        .last()
+        .unwrap();
+    assert_eq!(body.matches("::hglrt::element_port(").count(), 2, "{body}");
+    for position in 0..2 {
+        let child = format!("::hglrt::element_port({held}, {position})");
+        assert!(
+            lines.any(|line| line.contains(&child)),
+            "expected {child} in order: {body}"
+        );
+    }
+}
+
 /// What the control family does not write yet is reported where it is
 /// written: a `return` under a branch selected at runtime in a loop
-/// unrolled while the graph is built, and branches that assign two
-/// `var`s.
+/// over an ordinary collection or an unresolved range (CTRL-5). Multiple assignments in
+/// a neighboring function still emit (CTRL-4).
 #[test]
 fn control_flow_not_written_yet_is_reported() {
     let emitted = emit_with(
@@ -557,9 +653,9 @@ fn control_flow_not_written_yet_is_reported() {
             concat!(
                 "module m\n",
                 "\n",
-                "fn first_open(open: bool, value: i64, const passes: list<i64>) -> i64 {\n",
-                "    for pass in passes {\n",
-                "        if open { return value }\n",
+                "fn first_open(open: bool, value: i64, const items: list<i64>) -> i64 {\n",
+                "    for item in items {\n",
+                "        if open { return value + item }\n",
                 "    }\n",
                 "    return value\n",
                 "}\n",
@@ -574,9 +670,14 @@ fn control_flow_not_written_yet_is_reported() {
                 "    return x + y\n",
                 "}\n",
                 "\n",
-                "test a_loop { assert eval first_open(open: [true], value: [1], passes: [1]) == [1] }\n",
+                "test a_loop { assert eval first_open(open: [true, false, true], value: [1, 2, 3], items: [10, 20]) == [11, 2, 13] }\n",
                 "\n",
                 "test two_vars { assert eval both(open: [true], a: [1], b: [2]) == [3] }\n",
+                "fn ranged(open: bool, const limit: i64) -> i64 {\n",
+                "    for i in 0..<limit { if open { return i } }\n",
+                "    return -1\n",
+                "}\n",
+                "test unknown_range { assert eval ranged([true], 2) == [0] }\n",
             ),
         )],
         &hgl_hgraph::runtime::provides,
@@ -584,15 +685,16 @@ fn control_flow_not_written_yet_is_reported() {
     assert_eq!(
         emitted.blocked("a_loop").as_deref(),
         Some(
-            "m.hgl:5:9 the hgraph target does not write a `return` under a branch selected at runtime in a loop unrolled while the graph is built yet"
+            "m.hgl:5:9 the hgraph target does not write a `return` under a branch selected at runtime in a loop over ordinary values or a range with unresolved bounds yet"
         )
     );
-    assert_eq!(
-        emitted.blocked("two_vars").as_deref(),
-        Some(
-            "m.hgl:13:5 the hgraph target does not write an `if` or a `switch` over a connection whose branches assign more than one `var` yet"
-        )
+    assert!(
+        emitted
+            .blocked("unknown_range")
+            .unwrap()
+            .contains(hgl_lower::reasons::UNROLLED_RETURN.text)
     );
+    assert_eq!(emitted.blocked("two_vars"), None);
 }
 
 /// ERR-5, CTRL-2, FN-9: an ordinary fallible read is evaluated when its
@@ -4335,9 +4437,6 @@ fn composite_forms_not_written_yet_are_reported() {
             "struct Tip : Mid<i64?> {}\n",
             "const fn unwrapped(box: Wrap<i64?>) -> i64? => box.inner.value\n",
             "const fn snapped(change: delta<Snapshot<list<i64>?>>) -> delta<atomic<list<i64>?>>? => change.value\n",
-            "const fn updates(change: delta<dict<str, atomic<list<i64>>>>) -> dict<str, list<i64>> => change.updated\n",
-            "const fn items(change: delta<list<atomic<list<i64>>>>) -> bool => true\n",
-            "struct Pages { lines: list<atomic<list<i64>>> }\n",
             "struct Held { value: atomic<list<i64>> }\n",
             "const fn kept(change: delta<dict<str, Held>>) -> bool => true\n",
             "test noded {\n",
@@ -4365,16 +4464,80 @@ fn composite_forms_not_written_yet_are_reported() {
             // property is the atomic's optional delta, where the template's
             // would be an optional of an optional (TYPE-16).
             "m.hgl:40:18 the hgraph target does not write the type `delta<Snapshot<list<i64>?>>` yet",
-            // TYPE-16: the delta of a dictionary's value or a list's
-            // element that is an atomic is the whole value, where the library's, given the value the atomic
-            // holds, would be that value's delta. A struct's delta is the
-            // target's own.
-            "m.hgl:41:18 the hgraph target does not write the type `delta<dict<str, atomic<list<i64>>>>` yet",
-            "m.hgl:42:16 the hgraph target does not write the type `delta<list<atomic<list<i64>>>>` yet",
-            "m.hgl:43:16 the hgraph target does not write the type `delta<list<atomic<list<i64>>>>` yet",
         ]
     );
     assert_eq!(emitted.blocked("noded").as_deref(), Some(holds_itself));
+}
+
+/// TYPE-16: the delta of a list's element or a dictionary's value that
+/// is an atomic is the whole value, `atomic<V>`'s, or the atomic's own
+/// optional, `atomic<W?>`'s, whose `value` is the whole `W?`. The
+/// library's delta of a list or a dictionary takes the member's delta
+/// as its last argument where the default, the delta of the value the
+/// atomic holds, is not it (hgl-compiler#1137): at any depth, and in a
+/// constructor. The case is core's `delta_atomic_nullable_member_text`.
+#[test]
+fn atomic_member_deltas_are_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn opt_items(change: delta<list<atomic<list<i64>?>>>) -> dict<i64, delta<atomic<list<i64>?>>> => change.updated\n",
+                "const fn items(change: delta<list<atomic<list<i64>>>>) -> dict<i64, list<i64>> => change.updated\n",
+                "const fn fixed(change: delta<list<atomic<list<i64>?>, 2>>) -> set<i64> => change.removed\n",
+                "const fn opt_book(change: delta<dict<str, atomic<list<i64>?>>>) -> dict<str, delta<atomic<list<i64>?>>> => change.updated\n",
+                "const fn book(change: delta<dict<str, atomic<list<i64>>>>) -> dict<str, list<i64>> => change.updated\n",
+                "const fn nested(change: delta<list<list<atomic<list<i64>>>>>) -> bool => true\n",
+                "struct Pages { lines: list<atomic<list<i64>>> }\n",
+                "const fn pages(change: delta<Pages>) -> bool => true\n",
+                "const fn plain(change: delta<list<list<i64>>>) -> bool => true\n",
+                "const fn made() -> delta<list<atomic<list<i64>?>>> =>\n",
+                "    delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>()], removed: [1])\n",
+                "const fn bare() -> delta<list<atomic<list<i64>?>>> => delta<list<atomic<list<i64>?>>>(updated: [0: [1, 2]])\n",
+                "const fn made_book() -> delta<dict<str, atomic<list<i64>>>> =>\n",
+                "    delta<dict<str, atomic<list<i64>>>>(updated: [\"a\": [1]])\n",
+                "test atomic_members {\n",
+                "    assert made() == made()\n",
+                "    assert bare() != made()\n",
+                "    assert made_book() == made_book()\n",
+                "}\n",
+            ),
+        )],
+        &provides_values,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("atomic_members"), None);
+    let module = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let list = "::hglrt::list<::hgraph::Int>";
+    let opt = format!("::std::optional<{list}>");
+    let atomic_opt = format!("::hglrt::nullable_delta<{list}, {list}>");
+    for written in [
+        // `atomic<list<i64>?>`: the atomic's optional.
+        format!("::hglrt::list_delta<::hglrt::list<{opt}>, {atomic_opt}>"),
+        format!("::hglrt::list_delta<::std::array<{opt}, 2>, {atomic_opt}>"),
+        format!("::hglrt::dict_delta<::hgraph::Str, {opt}, {atomic_opt}>"),
+        // `atomic<list<i64>>`: the whole list.
+        format!("::hglrt::list_delta<::hglrt::list<{list}>, {list}>"),
+        format!("::hglrt::dict_delta<::hgraph::Str, {list}, {list}>"),
+        // An element that holds an atomic: its delta, whose own member
+        // delta is the atomic's.
+        format!(
+            "::hglrt::list_delta<::hglrt::list<::hglrt::list<{list}>>, ::hglrt::list_delta<::hglrt::list<{list}>, {list}>>"
+        ),
+        // A constructor names the member's delta too.
+        format!("::hglrt::list_delta_of<::hglrt::list<{opt}>, {atomic_opt}>"),
+        // A list of no atomic keeps the library's default.
+        format!("::hglrt::list_delta<::hglrt::list<{list}>>"),
+    ] {
+        assert!(module.contains(&written), "Missing {written}");
+    }
 }
 
 /// EXPR-3: a field of an abstract struct rooted in a `var` is a place,
@@ -5180,7 +5343,7 @@ fn instantiate_emits_materialized_candidates_without_calls_or_exports() {
 /// TYPE-16: `delta<atomic<W?>>` emits `hglrt::nullable_delta<W, W>`, and
 /// a struct's field or a tuple's position holds `std::optional` of that
 /// optional delta so a published null stays distinct from no change.
-/// List and dictionary deltas of atomic members stay declined for #1137.
+/// A list's and a dictionary's delta of such members holds it (#1137).
 #[test]
 fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
     let emitted = emit(&[(
@@ -5233,9 +5396,9 @@ fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
         "expected tuple delta with optional atomic delta:\n{unit}"
     );
 
-    // List and dictionary deltas with atomic members (directly or inside a
-    // tuple) stay declined until #1137.
-    let declined = emit(&[(
+    // List and dictionary deltas with atomic members, directly or inside a
+    // tuple, name the member's delta (#1137).
+    let members = emit(&[(
         "m.hgl",
         concat!(
             "module m\n",
@@ -5244,14 +5407,25 @@ fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
             "const fn list_tuple_atomic(change: delta<list<tuple<atomic<list<i64>?>, i64>>>) -> bool => true\n",
         ),
     )]);
-    assert_eq!(
-        declined.reported,
-        [
-            "m.hgl:2:22 the hgraph target does not write the type `delta<list<atomic<list<i64>?>>>` yet",
-            "m.hgl:3:22 the hgraph target does not write the type `delta<dict<str, atomic<list<i64>?>>>` yet",
-            "m.hgl:4:28 the hgraph target does not write the type `delta<list<tuple<atomic<list<i64>?>, i64>>>` yet",
-        ]
-    );
+    assert_eq!(members.reported, Vec::<String>::new());
+    let unit = &members
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let list = "::hglrt::list<::hgraph::Int>";
+    let entry = format!("::std::tuple<::std::optional<{list}>, ::hgraph::Int>");
+    let entry_delta =
+        format!("::std::tuple<::std::optional<{list_opt}>, ::std::optional<::hgraph::Int>>");
+    for written in [
+        format!("::hglrt::list_delta<::hglrt::list<::std::optional<{list}>>, {list_opt}>"),
+        format!("::hglrt::dict_delta<::hgraph::Str, ::std::optional<{list}>, {list_opt}>"),
+        format!("::hglrt::list_delta<::hglrt::list<{entry}>, {entry_delta}>"),
+    ] {
+        assert!(unit.contains(&written), "Missing {written}:\n{unit}");
+    }
 }
 
 /// TYPE-4, TYPE-5, TYPE-6, TYPE-9: constructors and keyed literals for structs

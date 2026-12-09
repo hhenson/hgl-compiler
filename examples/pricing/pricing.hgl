@@ -65,3 +65,49 @@ test the_price_waits_for_both_sides {
 test the_widest_spread_is_published_when_it_grows {
     assert eval widest_spread_bps(bid: [99.0, 99.5, 98.0], ask: [101.0, 100.5, 102.0]) == [200.0, _, 400.0]
 }
+
+/** The midpoint of the selected venue's bid and ask. */
+export fn venue_mid(backup: bool, bid: f64, ask: f64, backup_bid: f64, backup_ask: f64) -> f64 {
+    var best_bid = bid
+    var best_ask = ask
+    if backup {
+        best_bid = backup_bid
+        best_ask = backup_ask
+    }
+    return (best_bid + best_ask) / 2.0
+}
+
+test the_midpoint_uses_both_sides_of_the_selected_venue {
+    assert eval venue_mid([false, true, _, false], [9.0, _, 7.0, 8.0], [11.0, _, _, 12.0],
+                          [19.0, 20.0, 22.0, _], [21.0, 24.0, _, _]) == [10.0, 22.0, 23.0, 10.0]
+}
+
+/** The previous close and its venue, available once as a session opens. */
+export fn opening_reference(const previous_close: f64, const venue: str) -> tuple<f64, str> =>
+    (previous_close, venue)
+
+test the_opening_reference_publishes_once {
+    assert eval opening_reference(previous_close: 100.0, venue: "XNYS") == [(100.0, "XNYS")]
+}
+
+/** The latest of two marks supplied in chronological order. */
+export fn latest_mark(marks: list<f64, 2>) -> f64 => marks[-1]
+
+test the_latest_mark_is_the_last_in_the_pair {
+    assert eval latest_mark(marks: [[99.0, 100.0], [100.0, 101.0]]) == [100.0, 101.0]
+}
+
+# TYPE-16: the feed can update a mark and set the displayed depth in one tick.
+fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
+    when { return delta<list<f64>>(updated: [slot: mark], size_modified: depth) }
+}
+
+fn first_displayed_mark(slot: i64, mark: f64, depth: i64) -> f64 => resize_marks(slot, mark, depth)[0]
+
+# TYPE-16: the update must fit within the depth given by the same delta.
+test mark_updates_respect_the_published_depth {
+    assert eval first_displayed_mark(slot: [0], mark: [100.0], depth: [1]) == [100.0]
+    assert raises("value.index_out_of_range") {
+        eval first_displayed_mark(slot: [1], mark: [100.0], depth: [1])
+    }
+}

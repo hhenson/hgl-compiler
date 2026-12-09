@@ -51,6 +51,7 @@ mod calls;
 mod composites;
 mod configuration;
 mod control;
+mod each;
 mod endpoints;
 mod expressions;
 mod formatting;
@@ -65,6 +66,7 @@ mod names;
 mod nodes;
 mod nullables;
 pub(crate) mod readers;
+mod reasons;
 mod reduction;
 mod references;
 mod scalars;
@@ -297,6 +299,32 @@ impl Emitter<'_> {
     /// Reports that the target does not write `what` yet, at `at`: the
     /// piece being written is broken, and is left out of the files.
     fn unsupported(&mut self, at: Location, what: &str) {
+        self.report_unsupported(at, what);
+    }
+
+    /// Reports a catalogued refusal and omits the broken piece.
+    fn refuse<'a>(&mut self, at: Location, refusal: impl Into<reasons::Refusal<'a>>) {
+        self.report_unsupported(at, refusal.into());
+    }
+
+    /// Reports an uncatalogued refusal and gives a stand-in for the expression.
+    fn missing(&mut self, at: Location, what: &str) -> String {
+        self.unsupported(at, what);
+        "0".to_string()
+    }
+
+    /// Reports a catalogued refusal and gives a stand-in for the expression.
+    fn missing_reason<'a>(
+        &mut self,
+        at: Location,
+        refusal: impl Into<reasons::Refusal<'a>>,
+    ) -> String {
+        self.refuse(at, refusal);
+        "0".to_string()
+    }
+
+    /// Records the diagnostic for the current piece and deduplicates reports.
+    fn report_unsupported(&mut self, at: Location, what: impl std::fmt::Display) {
         let diagnostic = Diagnostic::error(
             Category::Build,
             Code::Local(codes::UNSUPPORTED),

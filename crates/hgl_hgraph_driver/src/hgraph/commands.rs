@@ -344,7 +344,7 @@ fn choose_application(program: &plan::Program, named: Option<&str>) -> Result<St
 }
 
 /// Builds or reuses the application's artifacts, then runs its host.
-pub(crate) fn run(arguments: &RunArgs) -> ExitCode {
+pub(super) fn run(arguments: &RunArgs) -> ExitCode {
     let request = BuildRequest {
         roots: &arguments.roots,
         keep: arguments.keep.as_deref(),
@@ -443,15 +443,16 @@ fn debug_session(directory: &Path) -> Result<tempfile::TempDir, String> {
         .map_err(|error| format!("{}: {error}", directory.display()))
 }
 
-/// Builds or reuses a program without starting any executable.
-pub(crate) fn build(arguments: &BuildArgs) -> ExitCode {
+/// Builds or reuses a program without starting any executable. A clean
+/// build clears the workspace before compiling, under the same lock.
+pub(super) fn build(arguments: &BuildArgs, clean: bool) -> ExitCode {
     let request = BuildRequest {
         roots: &arguments.roots,
         keep: arguments.out.as_deref(),
         debug: arguments.debug,
         tests: arguments.tests,
         compile_commands: arguments.compile_commands,
-        clean: arguments.clean,
+        clean,
         running: false,
         limits: arguments.limits,
         replacements: Replacements {

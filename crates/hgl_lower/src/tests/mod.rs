@@ -9,6 +9,7 @@ use hgl_source::SourceMap;
 
 mod copies;
 mod instances;
+mod selection;
 mod types;
 
 /// Analyse the fixtures with the pinned prelude, as the compiler does.

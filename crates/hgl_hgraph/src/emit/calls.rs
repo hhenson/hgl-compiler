@@ -47,6 +47,7 @@ use hgl_analyser::{
     Program, Role, Signature, Type,
 };
 use hgl_diagnostics::Location;
+pub(super) use hgl_lower::calls::may_fail;
 use hgl_lower::calls::{DefaultValue, LeftOut, left_out, runtime_arguments};
 use hgl_lower::copies::place_of;
 use hgl_lower::instances::CallableLimit;
@@ -56,6 +57,7 @@ use super::Emitter;
 use super::anonymous::{anonymous_arguments, anonymous_signature};
 use super::expressions::{integer_literal, reads_an_element};
 use super::names::{self, identifier};
+use super::reasons;
 use super::statements::Scope;
 use super::types::enum_member;
 
@@ -77,29 +79,31 @@ impl Emitter<'_> {
         arguments: &[Argument],
         otherwise: &str,
     ) -> String {
-        if let Some(limit) = self
+        self.callable_refusal(at, callee, arguments)
+            .unwrap_or_else(|| self.missing(at, otherwise))
+    }
+
+    /// Reports a specialization limit if this call reached one.
+    fn callable_refusal(
+        &mut self,
+        at: Location,
+        callee: &Callee,
+        arguments: &[Argument],
+    ) -> Option<String> {
+        let limit = self
             .instances
-            .callable_limit(self.program, callee, arguments)
-            && let Some((module, declaration)) = callee.declaration()
-        {
-            let name = &self.program.modules[module].declarations[declaration].name;
-            let reason = match limit {
-                CallableLimit::Size => format!(
-                    "a function argument to `{name}` whose specialization copies more than {} nodes",
-                    crate::CALLABLE_LIMITS.size,
-                ),
-                CallableLimit::Depth => format!(
-                    "a function argument to `{name}` with a specialized body deeper than {} nodes",
-                    crate::CALLABLE_LIMITS.depth,
-                ),
-                CallableLimit::Growth => format!(
-                    "a function argument to `{name}` with more than {} deeper specializations on one call chain",
-                    crate::CALLABLE_LIMITS.growth,
-                ),
-            };
-            return self.missing(at, &reason);
-        }
-        self.missing(at, otherwise)
+            .callable_limit(self.program, callee, arguments)?;
+        let (module, declaration) = callee.declaration()?;
+        let name = &self.program.modules[module].declarations[declaration].name;
+        let (reason, count) = match limit {
+            CallableLimit::Size => (&reasons::CALLABLE_SIZE_LIMIT, crate::CALLABLE_LIMITS.size),
+            CallableLimit::Depth => (&reasons::CALLABLE_DEPTH_LIMIT, crate::CALLABLE_LIMITS.depth),
+            CallableLimit::Growth => (
+                &reasons::CALLABLE_GROWTH_LIMIT,
+                crate::CALLABLE_LIMITS.growth,
+            ),
+        };
+        Some(self.missing_reason(at, reasons::with(reason, &[name, &count])))
     }
 
     /// A handler's contextual input or output payload is a checked read,
@@ -141,17 +145,14 @@ impl Emitter<'_> {
         }
         if let Callee::Anonymous(function) = callee {
             if !function.template.value {
-                return self.missing(at, "a call of a temporal function");
+                return self.missing_reason(at, &reasons::TEMPORAL_CALL_IN_VALUE_CODE);
             }
             let signature = anonymous_signature(function);
             let Some(name) = self.anonymous_helper(function, &signature) else {
                 return "0".to_string();
             };
             let Some(arguments) = anonymous_arguments(scope, function, arguments) else {
-                return self.missing(
-                    function.at,
-                    "an anonymous function with no enclosing capture",
-                );
+                return self.missing_reason(function.at, &reasons::ANONYMOUS_CALL_CAPTURE);
             };
             return self.value_call(
                 scope,
@@ -181,94 +182,97 @@ impl Emitter<'_> {
                 ..
             } => (*module, *declaration, generics),
             Callee::Required { .. } => {
-                return self.missing(at, "an operation a generic declaration requires");
+                return self.missing_reason(at, &reasons::REQUIRED_CALL);
             }
-            Callee::Parameter { .. } => return self.missing(at, "an unresolved function argument"),
+            Callee::Parameter { .. } => {
+                return self.missing_reason(at, &reasons::UNRESOLVED_FUNCTION_ARGUMENT);
+            }
             Callee::Anonymous(_)
             | Callee::DeferredOperator(_)
             | Callee::DeferredPackCall
             | Callee::DeferredValue
             | Callee::UnreadWithConnection
             | Callee::Unread => {
-                return self.missing(at, "this call");
+                return self.missing_reason(at, &reasons::VALUE_CALL);
             }
         };
         let declared = &program.modules[module].declarations[declaration];
         let Some(Detail::Callable(declared_signature)) =
             program.modules[module].details.get(declaration)
         else {
-            return self.missing(at, "this call");
+            return self.missing_reason(at, &reasons::VALUE_CALL);
         };
         // What is called, and the signature its parameters are of: an
         // instance's has the call's generic arguments in place.
         let mut concrete = None;
-        let (called, signature): (String, &Signature) = match declared.kind {
-            DeclarationKind::Function(Role::Value)
-            | DeclarationKind::Implementation(Role::Value, _) => {
-                if !self.instances.instanced_call(program, callee) {
-                    self.piece.reach.uses.insert((module, declaration, None));
-                    (
-                        names::function(program, module, declaration, None),
-                        declared_signature,
-                    )
-                } else {
-                    let instances = self.instances;
-                    let Some(instance) = instances.find_call(program, callee, arguments) else {
-                        return self.missing_instance(
-                            at,
-                            callee,
-                            arguments,
-                            "a call of an instance that is not written",
-                        );
-                    };
-                    self.piece.reach.uses.insert((
+        let (called, signature): (String, &Signature) =
+            match declared.kind {
+                DeclarationKind::Function(Role::Value)
+                | DeclarationKind::Implementation(Role::Value, _) => {
+                    if !self.instances.instanced_call(program, callee) {
+                        self.piece.reach.uses.insert((module, declaration, None));
+                        (
+                            names::function(program, module, declaration, None),
+                            declared_signature,
+                        )
+                    } else {
+                        let instances = self.instances;
+                        let Some(instance) = instances.find_call(program, callee, arguments) else {
+                            return self.callable_refusal(at, callee, arguments).unwrap_or_else(
+                                || self.missing_reason(at, &reasons::VALUE_CALL_INSTANCE),
+                            );
+                        };
+                        self.piece.reach.uses.insert((
+                            module,
+                            declaration,
+                            Some(instance.suffix.clone()),
+                        ));
+                        concrete = Some(instance);
+                        (
+                            names::function(program, module, declaration, Some(&instance.suffix)),
+                            &instance.signature,
+                        )
+                    }
+                }
+                DeclarationKind::NativeCandidate(Role::Value, operator) => {
+                    let Some(name) = self.native_candidate(
                         module,
                         declaration,
-                        Some(instance.suffix.clone()),
-                    ));
-                    concrete = Some(instance);
-                    (
-                        names::function(program, module, declaration, Some(&instance.suffix)),
-                        &instance.signature,
-                    )
-                }
-            }
-            DeclarationKind::NativeCandidate(Role::Value, operator) => {
-                let Some(name) = self.native_candidate(
-                    module,
-                    declaration,
-                    declared_signature,
-                    operator,
-                    generics,
-                    at,
-                ) else {
-                    return "0".to_string();
-                };
-                (name, declared_signature)
-            }
-            DeclarationKind::NativeFunction(Role::Value) => {
-                let name = names::native_function(&declared.name);
-                if Some(module) != program.core() || !(self.provides)(&name) {
-                    return self.missing(at, &format!("the native function `{}`", declared.name));
-                }
-                let name = names::native(&name);
-                // TIME-9: the adapter deduces its view types from the borrows.
-                let name = if declared_signature
-                    .parameters
-                    .iter()
-                    .any(|p| matches!(p.ty, Type::Endpoint(_)))
-                {
-                    name
-                } else {
-                    let Some(name) = self.templated(&name, &[], generics, at) else {
+                        declared_signature,
+                        operator,
+                        generics,
+                        at,
+                    ) else {
                         return "0".to_string();
                     };
-                    name
-                };
-                (name, declared_signature)
-            }
-            _ => return self.missing(at, "a call of a temporal function"),
-        };
+                    (name, declared_signature)
+                }
+                DeclarationKind::NativeFunction(Role::Value) => {
+                    let name = names::native_function(&declared.name);
+                    if Some(module) != program.core() || !(self.provides)(&name) {
+                        return self.missing_reason(
+                            at,
+                            reasons::with(&reasons::NATIVE_FUNCTION, &[&declared.name]),
+                        );
+                    }
+                    let name = names::native(&name);
+                    // TIME-9: the adapter deduces its view types from the borrows.
+                    let name = if declared_signature
+                        .parameters
+                        .iter()
+                        .any(|p| matches!(p.ty, Type::Endpoint(_)))
+                    {
+                        name
+                    } else {
+                        let Some(name) = self.templated(&name, &[], generics, at) else {
+                            return "0".to_string();
+                        };
+                        name
+                    };
+                    (name, declared_signature)
+                }
+                _ => return self.missing_reason(at, &reasons::TEMPORAL_CALL_IN_VALUE_CODE),
+            };
         self.value_call(
             scope,
             arguments,
@@ -320,7 +324,7 @@ impl Emitter<'_> {
         });
         let assigns = signature.parameters.iter().any(|parameter| parameter.var);
         if assigns && !statement {
-            return self.missing(at, "a call that assigns a place, inside an expression");
+            return self.missing_reason(at, &reasons::ASSIGNING_CALL_EXPRESSION);
         }
         // The places the call gives its `var` parameters: an argument
         // read from one of them is a copy.
@@ -379,7 +383,7 @@ impl Emitter<'_> {
             let Some(index) =
                 parameter_for(argument).filter(|&index| index < signature.parameters.len())
             else {
-                return self.missing(argument.value.at, "an argument given to a pack");
+                return self.missing_reason(argument.value.at, &reasons::VALUE_PACK_ARGUMENT);
             };
             let parameter = &signature.parameters[index];
             if let Type::Endpoint(payload) = &parameter.ty {
@@ -406,7 +410,8 @@ impl Emitter<'_> {
                     _ => None,
                 };
                 let Some(value) = value else {
-                    return self.missing(argument.value.at, "this captured endpoint");
+                    return self
+                        .missing_reason(argument.value.at, &reasons::VALUE_CALL_ENDPOINT_CAPTURE);
                 };
                 let Some(ty) = self.bound_child_type(payload, argument.value.at) else {
                     return "0".to_string();
@@ -426,14 +431,14 @@ impl Emitter<'_> {
                     || shared_abstract(argument)
                 {
                     let Some(ty) = self.named_type(&argument.value.ty) else {
-                        return self.missing(
+                        return self.missing_reason(
                             argument.value.at,
-                            &format!("the type `{}`", argument.value.ty),
+                            reasons::with(&reasons::VALUE_TYPE, &[&argument.value.ty]),
                         );
                     };
                     let Some((steps, place)) = self.held_place(scope, &argument.value) else {
                         return self
-                            .missing(argument.value.at, "this place given to a `var` parameter");
+                            .missing_reason(argument.value.at, &reasons::VAR_ARGUMENT_PLACE);
                     };
                     written.push((
                         index,
@@ -455,7 +460,7 @@ impl Emitter<'_> {
                 if changing {
                     let Some((steps, place)) = self.held_place(scope, &argument.value) else {
                         return self
-                            .missing(argument.value.at, "this place given to a `var` parameter");
+                            .missing_reason(argument.value.at, &reasons::VAR_ARGUMENT_PLACE);
                     };
                     written.push((
                         index,
@@ -466,8 +471,7 @@ impl Emitter<'_> {
                     continue;
                 }
                 let Some(place) = self.place(scope, &argument.value) else {
-                    return self
-                        .missing(argument.value.at, "this place given to a `var` parameter");
+                    return self.missing_reason(argument.value.at, &reasons::VAR_ARGUMENT_PLACE);
                 };
                 written.push((
                     index,
@@ -499,7 +503,8 @@ impl Emitter<'_> {
                     size: None,
                 };
                 let Some(ty) = self.named_type(&list_type) else {
-                    return self.missing(at, &format!("the type `{list_type}`"));
+                    return self
+                        .missing_reason(at, reasons::with(&reasons::VALUE_TYPE, &[&list_type]));
                 };
                 let list = format!(
                     "[](const auto& entries_) {{ return {ty}(entries_.begin(), entries_.end()); }}({value})"
@@ -513,7 +518,10 @@ impl Emitter<'_> {
                 continue;
             }
             let Some(ty) = self.named_type(&argument.value.ty) else {
-                return self.missing(at, &format!("the type `{}`", argument.value.ty));
+                return self.missing_reason(
+                    at,
+                    reasons::with(&reasons::VALUE_TYPE, &[&argument.value.ty]),
+                );
             };
             let read = scope
                 .copies
@@ -522,7 +530,8 @@ impl Emitter<'_> {
                 // A copy, which the call's change of the place leaves as
                 // it was (FN-15).
                 let Some(ty) = self.named_type(&parameter.ty) else {
-                    return self.missing(at, &format!("the type `{}`", parameter.ty));
+                    return self
+                        .missing_reason(at, reasons::with(&reasons::VALUE_TYPE, &[&parameter.ty]));
                 };
                 (format!("{ty}({value})"), Held::Value(ty))
             } else if self.refers(&argument.value) {
@@ -548,7 +557,7 @@ impl Emitter<'_> {
                 continue;
             }
             if parameter.pack.is_some() {
-                return self.missing(at, "a call of a function with a pack");
+                return self.missing_reason(at, &reasons::VALUE_CALL_PACK);
             }
             let declared = native_pack.as_ref().map_or_else(
                 || concrete.map_or(index, |instance| instance.original_parameter(index)),
@@ -563,7 +572,7 @@ impl Emitter<'_> {
                     let (module, declaration) = callee.declaration().expect("a named default");
                     let key = (module, declaration, declared);
                     if self.expanding.contains(&key) {
-                        return self.missing(default.at, "a default that leaves itself out");
+                        return self.missing_reason(default.at, &reasons::RECURSIVE_DEFAULT);
                     }
                     self.expanding.push(key);
                     let value = self.write_default(&default);
@@ -582,7 +591,10 @@ impl Emitter<'_> {
                         &default.ty
                     };
                     let Some(ty) = self.named_type(ty) else {
-                        return self.missing(default.at, &format!("the type `{ty}`"));
+                        return self.missing_reason(
+                            default.at,
+                            reasons::with(&reasons::VALUE_TYPE, &[&ty]),
+                        );
                     };
                     defaulted.push((index, value, may_fail(&default), Held::Value(ty)));
                 }
@@ -591,13 +603,18 @@ impl Emitter<'_> {
                 // `null`".
                 Some(LeftOut::Null) => {
                     let Some(ty) = self.named_type(&parameter.ty) else {
-                        return self.missing(at, &format!("the type `{}`", parameter.ty));
+                        return self.missing_reason(
+                            at,
+                            reasons::with(&reasons::VALUE_TYPE, &[&parameter.ty]),
+                        );
                     };
                     defaulted.push((index, "::std::nullopt".to_string(), false, Held::Value(ty)))
                 }
                 None => {
-                    return self
-                        .missing(at, &format!("a call that leaves out `{}`", parameter.name));
+                    return self.missing_reason(
+                        at,
+                        reasons::with(&reasons::MISSING_CALL_ARGUMENT, &[&parameter.name]),
+                    );
                 }
             }
         }
@@ -761,9 +778,9 @@ impl Emitter<'_> {
             .iter()
             .map(|parameter| parameter.ty.to_string())
             .collect();
-        let shown = format!("the candidate `{}({})`", declared.name, types.join(", "));
+        let shown = format!("{}({})", declared.name, types.join(", "));
         if Some(module) != program.core() || !(self.provides)(name) {
-            self.unsupported(at, &shown);
+            self.refuse(at, reasons::with(&reasons::NATIVE_CANDIDATE, &[&shown]));
             return None;
         }
         // OPS-4: candidates told apart by what they give take it first,
@@ -772,7 +789,7 @@ impl Emitter<'_> {
         let told_apart = operator.is_some_and(|operator| told_apart_by_result(program, operator));
         if told_apart && signature.parameters.len() == 1 {
             let Some(gives) = given(signature) else {
-                self.unsupported(at, &shown);
+                self.refuse(at, reasons::with(&reasons::NATIVE_CANDIDATE, &[&shown]));
                 return None;
             };
             // OPS-4: the generic enum destination of `convert(i64)` is
@@ -781,7 +798,7 @@ impl Emitter<'_> {
                 if signature.generics.first().is_some_and(|generic| generic.at == *at))
             {
                 let Some(gives) = self.named_type(gives) else {
-                    self.unsupported(at, &format!("the type `{gives}`"));
+                    self.refuse(at, reasons::with(&reasons::VALUE_TYPE, &[&gives]));
                     return None;
                 };
                 first.push(gives);
@@ -817,16 +834,23 @@ impl Emitter<'_> {
             match written {
                 Some(written) => arguments.push(written),
                 None => {
-                    let shown = match argument {
-                        GenericArgument::Type(ty) => format!("the type `{ty}`"),
+                    match argument {
+                        GenericArgument::Type(ty) => {
+                            self.refuse(at, reasons::with(&reasons::VALUE_TYPE, &[ty]));
+                        }
                         GenericArgument::NoResult => {
-                            "a generic argument with no result".to_string()
+                            self.refuse(at, &reasons::NO_RESULT_TEMPLATE_ARGUMENT);
                         }
                         GenericArgument::Constant(constant) => {
-                            format!("the generic argument `{}`", constant.text)
+                            self.refuse(
+                                at,
+                                reasons::with(
+                                    &reasons::CONSTANT_TEMPLATE_ARGUMENT,
+                                    &[&constant.text],
+                                ),
+                            );
                         }
-                    };
-                    self.unsupported(at, &shown);
+                    }
                     return None;
                 }
             }
@@ -991,7 +1015,7 @@ impl Emitter<'_> {
         let value = self.expression(&mut scope, default);
         self.temporal = temporal;
         if !scope.before.is_empty() {
-            self.unsupported(default.at, "a default that propagates a failure");
+            self.refuse(default.at, &reasons::DEFAULT_FAILURE);
             return None;
         }
         Some(value)
@@ -1007,23 +1031,4 @@ pub(super) fn changes(value: &Expr) -> bool {
             matches!(&inner.kind, ExprKind::Block { statements, .. } if !statements.is_empty());
     });
     found
-}
-
-/// True where evaluating `value` may fail or do anything at all: any
-/// expression but a literal, a local, an enum's member, a field of one of
-/// those, and a tuple, a list, a set or a dictionary made of those.
-pub(super) fn may_fail(value: &Expr) -> bool {
-    match &value.kind {
-        // LEX-12: a literal that names a zone is checked by the run's
-        // provider where it is evaluated.
-        ExprKind::Literal(Value::Temporal(temporal)) => temporal.zone.is_some(),
-        ExprKind::Literal(_) | ExprKind::Local(_) | ExprKind::EnumMember { .. } => false,
-        ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => entries.iter().any(may_fail),
-        ExprKind::Pairs(entries) => entries
-            .iter()
-            .any(|(key, value)| may_fail(key) || may_fail(value)),
-        // A field of a struct or a property of a delta is read as it is.
-        ExprKind::Widen(inner) | ExprKind::Field { base: inner, .. } => may_fail(inner),
-        _ => true,
-    }
 }

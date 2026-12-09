@@ -42,8 +42,9 @@ expected output.
    not run  executable  examples.pricing::a_value_function_is_called_with_values
    not run  executable  examples.pricing::the_price_waits_for_both_sides
    not run  executable  examples.pricing::the_widest_spread_is_published_when_it_grows
+   not run  executable  examples.pricing::the_midpoint_uses_both_sides_of_the_selected_venue
    rejection cases: 0 passed, 0 failed
-   executable cases: 3 not run: no target was given to run a test on
+   executable cases: 4 not run: no target was given to run a test on
    ```
    ````
 

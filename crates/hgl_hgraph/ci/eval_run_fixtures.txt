@@ -12,11 +12,16 @@
 # provisional kind `compiler` until hgl-compiler#1260 writes their kinds.
 #
 # Columns: path, tests, kind, reason, separated by tabs.
+crates/hgl_cli/tests/fixtures/demo.negative_list_indices.hgl	9	compiler	Hgraph value, lifted, fixed-port and delta publication paths for list indices #1268
 crates/hgl_cli/tests/fixtures/demo.own_window_reads.hgl	6	compiler	baseline 2026-12-06
 crates/hgl_cli/tests/fixtures/demo.window_withdrawal.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_cli/tests/fixtures/test_local_declarations.hgl	10	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/audit.capture_keys.hgl	3	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/audit.loop_nonlocal.hgl	3	compiler	A held producer port, stable local source and ordered fitted arguments in fixed-position loop emission #1405
+crates/hgl_hgraph/tests/fixtures/audit.multiple_bindings.hgl	9	compiler	Independent selection outputs, eager child terminals and definite captures after wiring-time loops #1386
 crates/hgl_hgraph/tests/fixtures/audit.raise_temporal_branch.hgl	2	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/audit.temporal_loop_return.hgl	5	compiler	Early return, carried bindings and continuation lifetime in enumerable graph passes #1406
+crates/hgl_hgraph/tests/fixtures/audit.var_and_value.hgl	9	compiler	Consumed selection outputs, nested reference bundles and wiring-time expression bindings #1386
 crates/hgl_hgraph/tests/fixtures/core_conformance.named_test_helpers.hgl	2	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.activity.hgl	4	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.apps.backtest.hgl	0	compiler	baseline 2026-12-06
@@ -108,7 +113,7 @@ crates/hgl_hgraph/tests/fixtures/demo.store.unbuilt.hgl	0	compiler	baseline 2026
 crates/hgl_hgraph/tests/fixtures/demo.string_append.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.struct_iteration.hgl	4	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.structs.hgl	25	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.temporal.hgl	8	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.temporal.hgl	8	golden	Temporal emission, including whole tuple constant connections (FN-3, #1267)
 crates/hgl_hgraph/tests/fixtures/demo.timing.hgl	17	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.type_argument_kinds.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.type_values.hgl	27	compiler	baseline 2026-12-06

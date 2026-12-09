@@ -20,7 +20,7 @@ use crate::hir::{
     Argument, BinaryOperator, Callee, DeferredOperator, DeferredOption, Expr, ExprKind, Form,
     UnaryOperator, Value, ValueCategory,
 };
-use crate::program::{Binding, DeclarationKind, OperatorRef};
+use crate::program::{Binding, OperatorRef};
 use crate::syntax::{child, tokens, ungrouped};
 use crate::types::{Detail, Scalar, Signature, Type};
 use crate::{codes, error};
@@ -445,7 +445,8 @@ impl<'a> Typer<'a> {
                 operands.extend([other.clone(), placeholder]);
             }
             let mark = self.mark();
-            let (admitted, _) = self.admitted(operator, &[candidate_info], &operands, &wanted);
+            let (admitted, _) =
+                self.admitted(operator, &[candidate_info], &operands, &wanted, None);
             self.take_back(mark, false);
             if admitted.is_empty() {
                 continue;
@@ -1083,23 +1084,7 @@ impl<'a> Typer<'a> {
         at: Location,
     ) -> Option<OperatorRef> {
         let program = self.env.program;
-        let found = self.identities.entry(name).or_insert_with(|| {
-            let core = program.core()?;
-            let module = &program.modules[core];
-            let declaration = module
-                .scope
-                .get(name)?
-                .iter()
-                .copied()
-                .find(|&declaration| {
-                    module.declarations[declaration].kind == DeclarationKind::Operator
-                })?;
-            Some(OperatorRef {
-                module: core,
-                declaration,
-            })
-        });
-        let identity = (*found)?;
+        let identity = self.selection.identity(program, name)?;
         let core = &program.modules[identity.module];
         let declaration = &core.declarations[identity.declaration];
         if core.path != self.env.module.path && !declaration.is_public() {
@@ -1307,43 +1292,17 @@ impl<'a> Typer<'a> {
             written: false,
             callback: None,
         };
-        let past_requiring = self.past_requiring;
-        // GEN-16: the symbol's call begins the whole test of the
-        // requirements its candidates' `requires` state, so a cycle
-        // found under them reports `requires.cycle` at the symbol. Its
-        // own test is a step of the tests underway, so a requirement
-        // can come back to it.
-        let test_root = self.test_root.replace(symbol.at);
-        // GEN-10, GEN-16: the whole test begins with nothing kept of an
-        // earlier one, and ends with the flip check of the repeats it
-        // met.
-        let began = test_root.is_none();
-        if began && !self.speculating {
-            self.flip_records.clear();
-            self.left_out.clear();
-            self.spec_root = None;
-        }
-        let cycles_before = self.cycles;
-        let step = self
-            .call_step(operator, &given, &wanted, symbol.at)
-            .map(|step| self.requirements_testing.push(step))
-            .is_some();
-        let (mut selected, untold) = self.admitted(operator, &candidates, &given, &wanted);
-        if step {
-            self.requirements_testing.pop();
-        }
-        self.test_root = test_root;
-        // GEN-10, GEN-16: a repeat met on the way that flips a
-        // requirement tested on the way is the rejection of the whole
-        // test, reported at the symbol before its own verdict.
-        if began {
-            self.flip_check(symbol.at);
-        }
+        let past_requiring = self.solver.past_requiring();
+        let cycles_before = self.solver.cycles();
+        let (mut selected, untold) =
+            self.with_call_requirements(operator, &given, &wanted, symbol.at, |typer, frame| {
+                typer.admitted(operator, &candidates, &given, &wanted, frame)
+            });
         // GEN-16: a cycle found under this symbol's test is its
         // rejection, already reported at the symbol (`requires.cycle`):
         // it is not judged further, and no candidate is said to be
         // missing.
-        if self.cycles > cycles_before {
+        if self.solver.cycles() > cycles_before {
             return (self.unselected(given, symbol.form), symbol.unjudged);
         }
         // GEN-7: "A generic body is checked under its stated

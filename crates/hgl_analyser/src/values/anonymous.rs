@@ -13,8 +13,8 @@ use super::arguments::{Slot, Takes};
 use super::lifting::ImmediateValues;
 use crate::declared::substitute_within;
 use crate::hir::{
-    Argument, Body, Callee, Expr, ExprKind, Form, LocalId, Node, NodeMut, PackKey, Stmt,
-    ValueCategory, walk_statement_nodes, walk_statement_nodes_mut, walk_statements_mut,
+    Argument, Body, Callee, Expr, ExprKind, Form, LocalId, Node, PackKey, ValueCategory,
+    walk_statement_nodes, walk_statements_mut,
 };
 use crate::program::LocalKind;
 use crate::read::is_type;
@@ -556,52 +556,7 @@ fn materialize_pack_captures(
     pack_captures
 }
 
-/// Remap the local references of a body. A nested anonymous target has
-/// its own table, so only its capture list refers to the surrounding body.
+/// Remap the body's references after fitting its captures.
 pub(crate) fn remap_locals(body: &mut Body, slots: &[LocalId]) {
-    let change = |local: &mut LocalId| *local = slots[*local];
-    let change_callee = |callee: &mut Callee| {
-        if let Callee::Anonymous(function) = callee {
-            function.captures.iter_mut().for_each(change);
-        }
-    };
-    walk_statement_nodes_mut(&mut body.statements, &mut |node| match node {
-        NodeMut::Statement(statement) => match statement {
-            Stmt::Declare { local, .. }
-            | Stmt::Assign { local, .. }
-            | Stmt::Inject { local, .. } => change(local),
-            Stmt::For { names, .. } => names.iter_mut().for_each(change),
-            Stmt::Hook {
-                header: Some(header),
-                ..
-            } => {
-                header.subscribed.iter_mut().for_each(change);
-                header.required.iter_mut().for_each(change);
-                header
-                    .subscribed_entries
-                    .iter_mut()
-                    .chain(&mut header.required_entries)
-                    .for_each(|entry| change(&mut entry.pack));
-            }
-            _ => {}
-        },
-        NodeMut::Expression(expression) => match &mut expression.kind {
-            ExprKind::Local(local) | ExprKind::EndpointOf(local) | ExprKind::BoundChild(local) => {
-                change(local)
-            }
-            ExprKind::PackEntry { pack, .. } => change(pack),
-            ExprKind::ListComprehension { binding, .. } => change(binding),
-            ExprKind::Endpoint {
-                inputs: Some(locals),
-                ..
-            } => locals.iter_mut().for_each(change),
-            ExprKind::Eval {
-                inherited: Some(local),
-                ..
-            } => change(local),
-            ExprKind::Call { callee, .. } => change_callee(callee),
-            ExprKind::StaticCallable(callee) => change_callee(callee),
-            _ => {}
-        },
-    });
+    crate::hir::remap_locals(&mut body.statements, slots);
 }

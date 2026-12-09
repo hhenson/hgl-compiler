@@ -453,6 +453,26 @@ namespace w_
 }
 }  // namespace w_
 
+namespace n_::startup_pair_hgl
+{
+// startup_pair() -> tuple<i64, str> (graph), module demo.temporal, line 130
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> compose(::hgraph::Wiring& wiring_)
+    {
+        return ::hglrt::constant<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>(wiring_, ::std::tuple<::hgraph::Int, ::hgraph::Str>{1, ::hgraph::Str{"a"}});
+    }
+};
+}  // namespace n_::startup_pair_hgl
+namespace w_
+{
+// startup_pair() -> tuple<i64, str> (graph), module demo.temporal, line 130
+::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> startup_pair_hgl(::hgraph::Wiring& wiring_)
+{
+    return ::hgl::demo_hgl::temporal_hgl::m_::n_::startup_pair_hgl::impl_::compose(wiring_);
+}
+}  // namespace w_
+
 }  // namespace hgl::demo_hgl::temporal_hgl::m_
 
 namespace hgl::demo_hgl::temporal_hgl::m_::t_
@@ -516,6 +536,35 @@ void sources_and_constants_hgl()
     });
         const auto right_01_ = ::hglrt::testing::Dense<::hgraph::Int>{50, 1, 2, 3};
         ::hglrt::testing::expect_same(left_00_, right_01_);
+    }();
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_04_ = ::hglrt::testing::evaluate<::std::tuple<::hgraph::Int, ::hgraph::Str>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        struct held_02_
+        {
+            static void eval(::hgraph::In<"result", ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> result_, ::hgraph::DateTime now_)
+            {
+                if (!::hglrt::fn_modified(result_))
+                {
+                    return;
+                }
+                ::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Str>> whole_;
+                try
+                {
+                    whole_.emplace(::hglrt::whole_value(result_));
+                }
+                catch (const ::hglrt::Failure&)
+                {
+                }
+                ::hglrt::testing::hold<::std::tuple<::hgraph::Int, ::hgraph::Str>>(now_, ::std::move(whole_));
+            }
+        };
+        const auto result_03_ = ::hgl::demo_hgl::temporal_hgl::m_::w_::startup_pair_hgl(wiring_);
+        ::hgraph::wire<held_02_>(wiring_, result_03_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1tuple_1i64_1_1str_1_1hgl(wiring_, result_03_, ::hgraph::Str{::hglrt::testing::run_output});
+    });
+        const auto right_05_ = ::hglrt::testing::Dense<::std::tuple<::hgraph::Int, ::hgraph::Str>>{::hglrt::testing::Cell<::std::tuple<::hgraph::Int, ::hgraph::Str>>{::hglrt::testing::Whole<::std::tuple<::hgraph::Int, ::hgraph::Str>>{::std::tuple<::hgraph::Int, ::hgraph::Str>{1, ::hgraph::Str{"a"}}}}};
+        ::hglrt::testing::expect_same(left_04_, right_05_);
     }();
 }
 

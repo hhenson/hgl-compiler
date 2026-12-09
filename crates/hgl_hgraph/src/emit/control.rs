@@ -12,7 +12,7 @@
 //! | A connection a branch reads of the graph around it (CTRL-7: "Captured temporal connections are bound whole") | an input of every branch, in the order of the locals, given to `switch_` |
 //! | An ordinary value a branch reads | an `hgraph::Scalar` of every branch, given to `compile_subgraph` |
 //! | An `if` with no `else` whose value is used (CTRL-3, CTRL-13) | the branch of `false` gives `::hglrt::never<S>(wiring_)`, a connection that never ticks |
-//! | An `if` or a `switch` that stands as a statement and assigns a `var` (CTRL-14) | each branch gives the `var` as it leaves it, and the `var` is what `switch_` gives |
+//! | Selected outer bindings and a consumed `if` value (CTRL-4, CTRL-13, CTRL-14) | one port for a single result, or a structural bundle with a typed field per connection |
 //! | One that assigns nothing (CTRL-3: "An outputless if has no synthetic result") | branches with no result, `compiled::switch_sink_` |
 //! | A `return` in a branch (CTRL-5, CTRL-14) | each branch is its statements and then the statements after the `if` or the `switch`, where it reaches them, and the graph returns what `switch_` gives |
 //! | A `switch` with no `default` (CTRL-6: "An unmatched selector uses default or fails") | a default branch given the selector, which fails as it starts (`::hglrt::unmatched`) |
@@ -28,14 +28,14 @@
 //! output is then modified: the branch's nodes run once with the values
 //! held. A deferred branch's configuration is captured by value, its
 //! boundary describes its ports before it is selected, and its checkpoint
-//! signature identifies that branch across activations. Every deferred
-//! child's return goes through `hglrt::selected_child_result`, whose node
+//! signature identifies that branch across activations. A deferred child
+//! gives multiple ports through a structural reference. Its single return goes through `hglrt::selected_child_result`, whose node
 //! owns the terminal even where the result passes a boundary input through
 //! or has forwarding topology. What the result gives while a branch is
 //! selected is hgraph's.
 //!
-//! Which connections a branch takes, which paths return, and what follows
-//! a branch are `hgl_lower::graphs`'s, which both targets read.
+//! Lowering decides the child graphs, their boundaries, continuations and
+//! composition timing (`hgl_lower::selection`). This family prints them.
 //!
 //! An `if` over an ordinary value whose value is a connection is C++'s
 //! `if`, where the graph is built (CTRL-1).
@@ -50,27 +50,19 @@
 //! called there at any depth, or as the default of a parameter a call there
 //! leaves out (hgraph compiles every mapping child as the graph around it is
 //! built, where FN-9 has its calls evaluated as the child is built), a
-//! `return` under a branch selected at runtime in a loop unrolled while
-//! the graph is built, branches that assign more than one `var`, and an
-//! `if` whose value is used and whose branches return or assign a `var`
-//! declared before it.
+//! `return` under a branch selected at runtime in an ordinary collection loop or
+//! a range with unresolved bounds, and a return inside a consumed `if` expression.
 
-use hgl_analyser::hir::{
-    Body, Callee, Case, Expr, ExprKind, IfInference, Local, Node, Stmt, ValueCategory,
-    walk_statement_nodes,
-};
-use hgl_analyser::{Detail, LocalKind, Phase, Program, Type};
+use hgl_analyser::hir::{Expr, ExprKind, Stmt, ValueCategory, walk_statement_nodes};
+use hgl_analyser::{LocalKind, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::calls::{LeftOut, left_out};
 use hgl_lower::graphs::{
-    alternative_statements, always_returns, assigned_outside, continued, key_read_as_value,
-    may_return, named_in, nested_return, taken,
+    always_returns, composes_store, computed_while_built, configured, key_read_as_value,
+    may_return, named_in, parts, returning, taken,
 };
-use hgl_lower::instances::Instances;
-use hgl_lower::types::fixed_list_size;
+use hgl_lower::selection::{self, Branch, Key, Lowered, Output, Selection, Site, Step};
 
 use super::Emitter;
-use super::calls::may_fail;
 use super::forms::Family;
 use super::graphs::WIRING;
 use super::names::{self, identifier};
@@ -85,10 +77,55 @@ pub(super) struct State {
     /// The locals of the graph being written that have a value where the
     /// statement being written stands: what a child graph written there
     /// may take of it (`hgl_lower::graphs::taken`).
-    bound: Vec<usize>,
+    pub(super) bound: Vec<usize>,
     /// How many loops unrolled while the graph is built enclose what is
     /// written.
     unrolling: usize,
+}
+
+/// CTRL-11: wiring-time alternatives start from the bindings of the
+/// condition and keep only those shared by all paths that continue.
+#[derive(Default)]
+pub(super) struct AlternativeBindings {
+    common: Option<Vec<usize>>,
+}
+
+impl AlternativeBindings {
+    fn include(&mut self, bound: &[usize]) {
+        match &mut self.common {
+            Some(common) => common.retain(|var| bound.contains(var)),
+            None => self.common = Some(bound.to_vec()),
+        }
+    }
+
+    /// Emit one arm without exposing its first assignments to its siblings.
+    pub(super) fn arm<'p, T>(
+        &mut self,
+        emitter: &mut Emitter<'p>,
+        continues: impl FnOnce() -> bool,
+        write: impl FnOnce(&mut Emitter<'p>) -> T,
+    ) -> T {
+        if emitter.kind() != Some(Kind::Graph) {
+            return write(emitter);
+        }
+        emitter.with_scoped_bindings(|emitter| {
+            let result = write(emitter);
+            if continues() {
+                self.include(&emitter.control.bound);
+            }
+            result
+        })
+    }
+
+    /// An omitted `else` also reaches the continuation with its input bindings.
+    pub(super) fn finish(self, emitter: &mut Emitter, falls_through: bool) {
+        if let Some(mut common) = self.common {
+            if falls_through {
+                common.retain(|var| emitter.control.bound.contains(var));
+            }
+            emitter.control.bound = common;
+        }
+    }
 }
 
 /// The control family.
@@ -103,42 +140,6 @@ enum Branched {
     /// It is written with the statements after it, which are not written
     /// again.
     Ended,
-}
-
-/// One branch of an `if` or a `switch` over a connection: a child graph.
-struct Branch {
-    /// What selects it.
-    key: Key,
-    /// Its statements.
-    statements: Vec<Stmt>,
-    /// What it gives after them.
-    tail: Tail,
-}
-
-/// What selects a branch.
-enum Key {
-    /// A label: its C++, and where the `case` is written, for a `switch`.
-    Label(String, Option<Location>),
-    /// `default`: any value no label has.
-    Default,
-    /// A value no label has, in a `switch` with no `default`: the branch
-    /// fails (CTRL-6).
-    Unmatched,
-}
-
-/// What a branch gives after its statements.
-enum Tail {
-    /// The branch's value, the value of the `if` (CTRL-13).
-    Value(Box<Expr>),
-    /// A `var` declared before the `if` or the `switch`, as the branch
-    /// leaves it (CTRL-14).
-    Local(usize),
-    /// Nothing that ticks: an `if` with no `else` (CTRL-3).
-    Nothing,
-    /// The branch returns from the graph on every path (CTRL-5).
-    Returns,
-    /// The branches give nothing (CTRL-3).
-    Outputless,
 }
 
 impl Family for Control {
@@ -177,7 +178,7 @@ impl Family for Control {
             match written {
                 Branched::Ended => break,
                 Branched::Written => {}
-                Branched::No => emitter.plain_statement(scope, statement, depth, text),
+                Branched::No => emitter.statement(scope, statement, depth, text),
             }
             emitter.bind_statement(statement);
         }
@@ -278,7 +279,15 @@ impl Family for Control {
         if !condition.is_connection() {
             return Some(emitter.composed_if(scope, value, condition, then, otherwise.as_deref()));
         }
-        Some(emitter.valued_if(scope, value, condition, then, otherwise.as_deref()))
+        // CTRL-13: an `if` over a connection whose value is used is a
+        // selection that gives that value (`hgl_lower::selection`).
+        let lowered = emitter.at_site(scope, |site| selection::value(site, value))?;
+        Some(match lowered {
+            Ok(selection) => emitter
+                .selection(scope, selection)
+                .unwrap_or_else(|| "0".to_string()),
+            Err(unwritten) => emitter.missing(unwritten.at, unwritten.reason.text),
+        })
     }
 }
 
@@ -291,32 +300,19 @@ fn connection_root(emitter: &Emitter, place: &Expr) -> Option<usize> {
     }
 }
 
-/// The statements and the value of a branch of an `if` whose value is
-/// used: a block's, or an `else if`, which is the value of its `else`.
-fn parts(branch: &Expr) -> (&[Stmt], Option<&Expr>) {
-    match &branch.kind {
-        ExprKind::Block { statements, value } => (statements, value.as_deref()),
-        _ => (&[], Some(branch)),
-    }
-}
-
-/// True where `statements` read or assign `local`, at any depth.
-fn reads(statements: &[Stmt], local: usize) -> bool {
-    let mut found = false;
-    walk_statement_nodes(statements, &mut |node| {
-        let (mut read, mut declared) = (Vec::new(), Vec::new());
-        named_in(node, &mut read, &mut declared);
-        found |= read.contains(&local);
-    });
-    found
-}
-
-/// True where `value`, a branch's value, returns from the graph inside.
-fn returning(value: Option<&Expr>) -> bool {
-    value.is_some_and(|value| may_return(&[Stmt::Expr(value.clone())]))
-}
-
 impl Emitter<'_> {
+    /// Bindings established only in this path are usable while it is
+    /// emitted, but do not become definite in the enclosing graph (CTRL-11).
+    pub(super) fn with_scoped_bindings<T>(&mut self, write: impl FnOnce(&mut Self) -> T) -> T {
+        if self.kind() != Some(Kind::Graph) {
+            return write(self);
+        }
+        let entry = self.control.bound.clone();
+        let result = write(self);
+        self.control.bound = entry;
+        result
+    }
+
     /// Locals of an unrolled loop are in scope while its body is written
     /// and can be taken by a temporal branch (CTRL-7, CTRL-15, EXPR-17).
     pub(super) fn with_unrolled_bindings<T>(
@@ -324,32 +320,16 @@ impl Emitter<'_> {
         names: &[usize],
         write: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        let before = self.control.bound.clone();
-        self.control.bound.extend(names);
-        self.control.unrolling += 1;
-        let result = write(self);
-        self.control.unrolling -= 1;
-        self.control.bound = before;
-        result
-    }
-
-    /// Writes `statement` of a graph that is no control flow of this
-    /// family's. The names of a loop unrolled while the graph is built
-    /// have values in its body.
-    fn plain_statement(
-        &mut self,
-        scope: &mut Scope,
-        statement: &Stmt,
-        depth: usize,
-        text: &mut String,
-    ) {
-        if let Stmt::For { names, .. } = statement {
-            self.with_unrolled_bindings(names, |emitter| {
-                emitter.statement(scope, statement, depth, text);
-            });
-            return;
+        if self.kind() != Some(Kind::Graph) {
+            return write(self);
         }
-        self.statement(scope, statement, depth, text);
+        self.with_scoped_bindings(|emitter| {
+            emitter.control.bound.extend(names);
+            emitter.control.unrolling += 1;
+            let result = write(emitter);
+            emitter.control.unrolling -= 1;
+            result
+        })
     }
 
     /// Notes what `statement` gives a value: a local declared with one,
@@ -369,16 +349,28 @@ impl Emitter<'_> {
         }
     }
 
-    /// The result of what is being written: a `return` gives it.
-    fn current_result(&self) -> Option<Type> {
-        self.temporal
-            .as_ref()
-            .and_then(|context| context.result.clone())
+    /// Lowers what stands where the graph being written is, with `lower`
+    /// given the [`Site`]: the locals with a value there, those that hold
+    /// a connection, and the result a `return` gives.
+    fn at_site<T>(&self, scope: &Scope, lower: impl FnOnce(&Site) -> T) -> T {
+        let locals = &scope.body.locals;
+        let site = Site {
+            program: self.program,
+            instances: self.instances,
+            locals,
+            bound: &self.control.bound,
+            is_connection: &|local| self.role(local) == Role::Connection,
+            unrolled: self.control.unrolling > 0,
+            result: self
+                .temporal
+                .as_ref()
+                .and_then(|context| context.result.as_ref()),
+        };
+        lower(&site)
     }
 
-    /// Writes `statement` of a graph where it is an `if` or a `switch`
-    /// of this family's, with `rest`, the statements after it, where a
-    /// path through it goes on into them.
+    /// Ask lowering for the graph step at this statement. A temporal
+    /// selection may take the rest of the run as its continuation.
     fn branched(
         &mut self,
         scope: &mut Scope,
@@ -387,233 +379,77 @@ impl Emitter<'_> {
         depth: usize,
         text: &mut String,
     ) -> Branched {
-        match statement {
-            // An `if` over a connection that stands as a statement.
-            Stmt::Expr(Expr {
-                kind:
-                    ExprKind::If {
-                        condition,
-                        then,
-                        otherwise,
-                        ..
-                    },
-                at,
-                ..
-            }) if condition.is_connection() => {
-                // Each branch's statements; an `else if` is the one
-                // statement of the `else`.
-                let branches = vec![
-                    (
-                        Key::Label("true".to_string(), None),
-                        alternative_statements(Some(then)),
-                    ),
-                    (
-                        Key::Label("false".to_string(), None),
-                        alternative_statements(otherwise.as_deref()),
-                    ),
-                ];
-                if branches
-                    .iter()
-                    .any(|(_, statements)| may_return(statements))
-                {
-                    return self.returned(
-                        scope,
-                        (condition, "if"),
-                        branches,
-                        rest,
-                        *at,
-                        depth,
-                        text,
-                    );
-                }
-                self.assigned_in_branches(scope, (condition, "if"), branches, *at, depth, text);
-                Branched::Written
+        let ended = |ends: bool| match ends {
+            true => Branched::Ended,
+            false => Branched::Written,
+        };
+        match self.at_site(scope, |site| selection::statement(site, statement, rest)) {
+            Lowered::Step { step, ends } => {
+                self.write_step(scope, step, depth, text);
+                ended(ends)
             }
-            // A `switch` over a connection (CTRL-15: "over a connection
-            // each case is a child graph selected at runtime").
-            Stmt::Switch {
-                selector,
-                cases,
-                default,
-                at,
-            } if selector.is_connection() => {
-                let mut branches = Vec::new();
-                for case in cases {
-                    let label = self.expression(scope, &case.label);
-                    branches.push((Key::Label(label, Some(case.label.at)), case.body.clone()));
+            Lowered::Unwritten { unwritten, ends } => {
+                // Case labels precede the branches in source order. Preserve their
+                // diagnostics and dependencies even when lowering refuses the body.
+                if let Stmt::Switch { cases, .. } = statement {
+                    for case in cases {
+                        self.expression(scope, &case.label);
+                    }
                 }
-                match default {
-                    Some(default) => branches.push((Key::Default, default.clone())),
-                    // CTRL-6: "An unmatched selector uses default or
-                    // fails".
-                    None => branches.push((Key::Unmatched, Vec::new())),
-                }
-                if branches
-                    .iter()
-                    .any(|(_, statements)| may_return(statements))
-                {
-                    return self.returned(
-                        scope,
-                        (selector, "switch"),
-                        branches,
-                        rest,
-                        *at,
-                        depth,
-                        text,
-                    );
-                }
-                // UNIT-12: "A `switch` case has no scope of its own: its
-                // statements bind in the block around the `switch`". A
-                // case here is a graph of its own, so a binding of one that
-                // is read after the `switch` is not written yet.
-                let outlives = branches
-                    .iter()
-                    .flat_map(|(_, statements)| statements)
-                    .filter_map(|bound| match bound {
-                        Stmt::Declare { local, .. } => Some(*local),
-                        _ => None,
-                    })
-                    .any(|local| reads(rest, local));
-                if outlives {
-                    self.unsupported(
-                        *at,
-                        "a binding of a case of a `switch` over a connection, read after it",
-                    );
-                    return Branched::Ended;
-                }
-                self.assigned_in_branches(scope, (selector, "switch"), branches, *at, depth, text);
-                Branched::Written
+                self.unsupported(unwritten.at, unwritten.reason.text);
+                ended(ends)
             }
-            // A `let` or a `var` given the value of an `if` over a
-            // connection, a branch of which returns from the graph.
-            Stmt::Declare {
-                local,
-                value:
-                    Some(Expr {
-                        kind:
-                            ExprKind::If {
-                                condition,
-                                then,
-                                otherwise,
-                                ..
-                            },
-                        at,
-                        ..
-                    }),
-            } if condition.is_connection() && {
-                let (statements, value) = parts(then);
-                may_return(statements)
-                    || returning(value)
-                    || otherwise.as_deref().is_some_and(|other| {
-                        let (statements, value) = parts(other);
-                        may_return(statements) || returning(value)
-                    })
-            } =>
-            {
-                self.returned_value(
-                    scope,
-                    (condition, *local, *at),
-                    [Some(parts(then)), otherwise.as_deref().map(parts)],
-                    rest,
-                    depth,
-                    text,
-                )
-            }
-            // An `if` over an ordinary value that stands as a statement,
-            // with a returning `if` or `switch` in a branch: what follows
-            // it is written in each branch, so that the one in it has its
-            // other path (CTRL-5).
-            Stmt::Expr(
-                whole @ Expr {
-                    kind:
-                        ExprKind::If {
-                            condition,
-                            then,
-                            otherwise,
-                            ..
-                        },
-                    ..
-                },
-            ) if !rest.is_empty()
-                && (nested_return(&alternative_statements(Some(then)))
-                    || nested_return(&alternative_statements(otherwise.as_deref()))) =>
-            {
-                let block = |statements: Vec<Stmt>| {
-                    Box::new(Expr {
-                        kind: ExprKind::Block {
-                            statements,
-                            value: None,
-                        },
-                        ty: whole.ty.clone(),
-                        at: whole.at,
-                        category: ValueCategory::Value,
-                    })
-                };
-                let then = continued(&alternative_statements(Some(then)), rest);
-                let other = continued(&alternative_statements(otherwise.as_deref()), rest);
-                let again = Stmt::Expr(Expr {
-                    kind: ExprKind::If {
-                        condition: condition.clone(),
-                        then: block(then),
-                        otherwise: Some(block(other)),
-                        inference: IfInference::None,
-                    },
-                    ..whole.clone()
-                });
+            Lowered::Continued(again) => {
                 self.statement(scope, &again, depth, text);
                 Branched::Ended
             }
-            // The same of a `switch` over an ordinary value (CTRL-15: it
-            // "composes the one case selected").
-            Stmt::Switch {
-                selector,
-                cases,
-                default,
-                at,
-            } if !rest.is_empty()
-                && (cases.iter().any(|case| nested_return(&case.body))
-                    || default.as_deref().is_some_and(nested_return)) =>
-            {
-                let again = Stmt::Switch {
-                    selector: selector.clone(),
-                    cases: cases
-                        .iter()
-                        .map(|case| Case {
-                            label: case.label.clone(),
-                            value: case.value.clone(),
-                            body: continued(&case.body, rest),
-                        })
-                        .collect(),
-                    // CTRL-6: with no `default`, a selector no case has
-                    // fails, and nothing follows.
-                    default: default
-                        .as_deref()
-                        .map(|statements| continued(statements, rest)),
-                    at: *at,
-                };
-                self.statement(scope, &again, depth, text);
-                Branched::Ended
+            Lowered::No => Branched::No,
+        }
+    }
+
+    /// Walk adjacent HIR statements together so a return can see its
+    /// continuation in a branch or composition pass (CTRL-5, CTRL-14).
+    pub(super) fn write_steps(
+        &mut self,
+        scope: &mut Scope,
+        steps: impl IntoIterator<Item = Step>,
+        depth: usize,
+        text: &mut String,
+    ) {
+        let mut run = Vec::new();
+        for step in steps {
+            match step {
+                Step::Hir(statement) => run.push(statement),
+                step => {
+                    self.statements(scope, &run, depth, text);
+                    run.clear();
+                    self.write_step(scope, step, depth, text);
+                }
             }
-            Stmt::For {
+        }
+        self.statements(scope, &run, depth, text);
+    }
+
+    /// Prints a step already decided by lowering.
+    fn write_step(&mut self, scope: &mut Scope, step: Step, depth: usize, text: &mut String) {
+        match step {
+            Step::Each(each) => self.composition_loop(scope, each, depth, text),
+            Step::Hir(Stmt::For {
                 names,
                 sequence,
                 body,
                 at,
-            } if sequence.is_connection() => {
-                self.each(scope, (names, sequence), body, *at, depth, text);
-                Branched::Written
+            }) => self.each(scope, (&names, &sequence), &body, at, depth, text),
+            Step::Hir(statement) => self.statement(scope, &statement, depth, text),
+            Step::Selection(selection) => {
+                if let Some(call) = self.selection(scope, selection) {
+                    text.push_str(&format!("{}{call};\n", INDENT.repeat(depth)));
+                }
             }
-            _ => Branched::No,
         }
     }
 
-    /// A `for` of a graph over a connection (CTRL-15): "Over a connection
-    /// of `list<T, N>` it composes its body `N` times, `item` a
-    /// connection of `T` ... Over a connection of `list<T>`, `set<T>`, or
-    /// `dict<K, V>` it makes one child for each member (CTRL-7): `item` is
-    /// a connection of `T` for a list and an ordinary `T`, the member
-    /// itself, for a set; `key` is an ordinary `K` and `value` a
-    /// connection of `V` for a dictionary."
+    /// The changing-membership HIR fallback, pending #1290.
     ///
     /// The child is a graph of its own, which hgraph's `compiled::map_sink_`
     /// runs for each key of a dictionary or each position of a list: it
@@ -641,26 +477,7 @@ impl Emitter<'_> {
         // The key hgraph gives each child, and the member's own connection.
         let (key, member, element) = match (&sequence.ty, names) {
             (Type::Dict { value, .. }, [key, member]) => (Some(*key), *member, &**value),
-            (Type::List { element, size }, [member]) => {
-                if let Some(size) = fixed_list_size(size.as_ref()) {
-                    // TYPE-4: a fixed list holds exactly its size.
-                    let hgl_analyser::ConstantValue::Int(count) = size.value else {
-                        self.unsupported(at, "a `for` over a connection of a list of this size");
-                        return;
-                    };
-                    let count = u64::try_from(count).unwrap_or(0);
-                    self.unrolled_each(
-                        scope,
-                        (*member, sequence, element, count),
-                        body,
-                        at,
-                        depth,
-                        text,
-                    );
-                    return;
-                }
-                (None, *member, &**element)
-            }
+            (Type::List { element, .. }, [member]) => (None, *member, &**element),
             // hgraph's `compiled::map_` makes its children for the keys of
             // a dictionary or the positions of a list it multiplexes, and
             // takes no set of keys alone.
@@ -688,11 +505,17 @@ impl Emitter<'_> {
         let key = key.filter(|key| read.contains(key));
         let bound = self.control.bound.clone();
         let inputs = taken(locals, &bound, &[], read.clone(), &declared);
-        let configured = self.configured(scope, &read, &declared, &bound);
+        let configured = configured(
+            locals,
+            |local| self.role(local) == Role::Connection,
+            &read,
+            &declared,
+            &bound,
+        );
         if self.reads_a_capability(scope, &configured, at) {
             return;
         }
-        if composes_store(program, self.instances, locals, body, &[], &mut Vec::new()) {
+        if composes_store(program, self.instances, locals, body, &[]) {
             self.unsupported(at, "the store in a loop's body, a child graph that hgraph builds on a wiring of its own, which neither sees nor sets the root's store");
             return;
         }
@@ -845,107 +668,6 @@ impl Emitter<'_> {
         ));
     }
 
-    /// A `for` over a connection of `list<T, N>`, `size` its `N` (CTRL-15:
-    /// "it composes its body `N` times, `item` a connection of `T`"): the
-    /// body written once for each position, where the graph is built, in
-    /// a block of its own in which `item` is the connection of that
-    /// position, the list's child as its temporal form gives it.
-    /// Core's fixed reductions wire each step this way (RED-1, RED-2).
-    /// Their HGL bodies choose the positions and initial accumulator
-    /// for the tree and ordered forms (RED-3, RED-5, RED-6).
-    #[allow(clippy::too_many_arguments)]
-    fn unrolled_each(
-        &mut self,
-        scope: &mut Scope,
-        (item, sequence, element, size): (usize, &Expr, &Type, u64),
-        body: &[Stmt],
-        at: Location,
-        depth: usize,
-        text: &mut String,
-    ) {
-        // The list is read once for each position. A fitted pack already
-        // has one connection per position, as a local list has children.
-        let entries = match &sequence.kind {
-            ExprKind::Local(_) => None,
-            ExprKind::Sequence(entries)
-                if entries.iter().all(|entry| {
-                    matches!(entry.kind, ExprKind::Local(_) | ExprKind::PackEntry { .. })
-                }) =>
-            {
-                Some(entries.as_slice())
-            }
-            _ => {
-                self.unsupported(
-                    at,
-                    "a `for` over a connection of a fixed list that is no local",
-                );
-                return;
-            }
-        };
-        let Some(schema) = self.temporal_schema(element, at) else {
-            return;
-        };
-        let indent = INDENT.repeat(depth);
-        // Hold every connection before the first pass can rebind a local.
-        let entries: Option<Vec<_>> = entries.map(|entries| {
-            entries
-                .iter()
-                .map(|entry| {
-                    let name = names::temporary("each_entry", self.temporary());
-                    let port = self.connection(scope, entry, element);
-                    text.push_str(&format!(
-                        "{indent}const ::hgraph::Port<{schema}> {name} = {port};\n"
-                    ));
-                    name
-                })
-                .collect()
-        });
-        let name = identifier(&scope.body.locals[item].name);
-        let role = self.role(item);
-        if let Some(context) = self.temporal.as_mut() {
-            context.roles[item] = Role::Connection;
-        }
-        let before = self.control.bound.clone();
-        self.control.unrolling += 1;
-        for position in 0..size {
-            let entry = usize::try_from(position)
-                .ok()
-                .and_then(|position| entries.as_deref()?.get(position));
-            let port = if let Some(entry) = entry {
-                entry.clone()
-            } else {
-                let child = Expr {
-                    kind: ExprKind::Index {
-                        base: Box::new(sequence.clone()),
-                        index: Box::new(Expr {
-                            kind: ExprKind::Literal(hgl_analyser::hir::Value::Int(
-                                i64::try_from(position).unwrap_or(i64::MAX),
-                            )),
-                            ty: Type::Scalar(hgl_analyser::Scalar::I64),
-                            at,
-                            category: ValueCategory::Value,
-                        }),
-                    },
-                    ty: element.clone(),
-                    at,
-                    category: ValueCategory::Connection,
-                };
-                self.wiring_form(scope, &child)
-            };
-            text.push_str(&format!(
-                "{indent}{{\n{indent}{INDENT}[[maybe_unused]] const ::hgraph::Port<{schema}> {name} = {port};\n"
-            ));
-            self.control.bound.push(item);
-            self.statements(scope, body, depth + 1, text);
-            text.push_str(&format!("{indent}}}\n"));
-            self.control.bound.clone_from(&before);
-        }
-        self.control.unrolling -= 1;
-        if let Some(context) = self.temporal.as_mut() {
-            context.roles[item] = role;
-        }
-    }
-
     /// Reports an ordinary value that may fail which a mapping child
     /// computes, in `statements` or in `tails`, the values it gives, and
     /// says whether it did. FN-9: a child of a `for` over a temporal
@@ -954,14 +676,8 @@ impl Emitter<'_> {
     /// graph around it is built, and so would compute it before that
     /// ([`computed_while_built`]).
     fn computes_while_built(&mut self, statements: &[Stmt], tails: &[&Expr]) -> bool {
-        let mut composed = Vec::new();
-        let Some(computed) = computed_while_built(
-            self.program,
-            self.instances,
-            statements,
-            tails,
-            &mut composed,
-        ) else {
+        let Some(computed) = computed_while_built(self.program, self.instances, statements, tails)
+        else {
             return false;
         };
         self.unsupported(
@@ -971,16 +687,10 @@ impl Emitter<'_> {
         true
     }
 
-    /// Reports a capability among `configured`, what a child graph at `at`
-    /// reads of the graph it is written in, and says whether it did. A
-    /// child is compiled on a wiring of its own, which neither sees nor
-    /// may set the store of the run's root (FN-9: a child of a `switch` or
-    /// of a `for` over a temporal collection "is built then, and its calls
-    /// are evaluated then"), and no capability is a value hgraph keeps as
-    /// configuration.
-    fn reads_a_capability(&mut self, scope: &Scope, configured: &[usize], at: Location) -> bool {
+    /// A capability that hgraph cannot carry as a child configuration.
+    fn configured_capability(&self, scope: &Scope, configured: &[usize]) -> Option<String> {
         let program = self.program;
-        let capability = configured
+        configured
             .iter()
             .find_map(|&local| match &scope.body.locals[local].ty {
                 Type::Named {
@@ -993,8 +703,12 @@ impl Emitter<'_> {
                         .clone()
                 }),
                 _ => None,
-            });
-        let Some(name) = capability else {
+            })
+    }
+
+    /// Reports a capability captured by the current mapping implementation (FN-9).
+    fn reads_a_capability(&mut self, scope: &Scope, configured: &[usize], at: Location) -> bool {
+        let Some(name) = self.configured_capability(scope, configured) else {
             return false;
         };
         if name == "GlobalState" {
@@ -1006,267 +720,6 @@ impl Emitter<'_> {
             self.unsupported(at, &format!("a `{name}` read in a loop's body"));
         }
         true
-    }
-
-    /// The ordinary values of the graph being written that a child graph
-    /// reads, `read` less what it declares, `declared`, each with a value
-    /// where the child is written, `bound`: its configuration.
-    fn configured(
-        &self,
-        scope: &Scope,
-        read: &[usize],
-        declared: &[usize],
-        bound: &[usize],
-    ) -> Vec<usize> {
-        let locals = &scope.body.locals;
-        let mut configured: Vec<usize> = read
-            .iter()
-            .copied()
-            .filter(|local| {
-                !declared.contains(local)
-                    && bound.contains(local)
-                    && locals[*local].category == ValueCategory::Value
-                    && self.role(*local) != Role::Connection
-            })
-            .collect();
-        configured.sort_unstable();
-        configured.dedup();
-        configured
-    }
-
-    /// Reports a `return` under a branch selected at runtime inside a
-    /// loop unrolled while the graph is built, and says whether it did.
-    /// CTRL-14 has such a `return` make "the graph's result that value
-    /// while the branch is selected and the continuation's otherwise",
-    /// and the continuation of a pass is the passes after it and what
-    /// follows the loop, which is not written as a branch.
-    fn unrolled_return(&mut self, at: Location) -> bool {
-        if self.control.unrolling > 0 {
-            self.unsupported(
-                at,
-                "a `return` under a branch selected at runtime in a loop unrolled while the graph is built",
-            );
-        }
-        self.control.unrolling > 0
-    }
-
-    /// An `if` or a `switch` over the connection `key` that stands as a
-    /// statement and has a `return` in a branch. CTRL-14: "A `return
-    /// value` in a branch of a temporal `if` makes the graph's result that
-    /// value while the branch is selected and the continuation's
-    /// otherwise": each branch is its statements and then `rest`, where it
-    /// reaches them, and the graph returns what `switch_` gives.
-    #[allow(clippy::too_many_arguments)]
-    fn returned(
-        &mut self,
-        scope: &mut Scope,
-        (key, what): (&Expr, &str),
-        branches: Vec<(Key, Vec<Stmt>)>,
-        rest: &[Stmt],
-        at: Location,
-        depth: usize,
-        text: &mut String,
-    ) -> Branched {
-        if self.unrolled_return(at) {
-            return Branched::Ended;
-        }
-        let Some(result) = self.current_result() else {
-            self.unsupported(
-                at,
-                "a `return` in an `if` or a `switch` of a graph with no result",
-            );
-            return Branched::Ended;
-        };
-        let branches: Vec<Branch> = branches
-            .into_iter()
-            .map(|(key, statements)| Branch {
-                statements: match key {
-                    Key::Unmatched => Vec::new(),
-                    _ => continued(&statements, rest),
-                },
-                key,
-                tail: Tail::Returns,
-            })
-            .collect();
-        if let Some(call) = self.switched(scope, (key, what), &branches, Some(&result), at) {
-            text.push_str(&format!("{}return {call};\n", INDENT.repeat(depth)));
-        }
-        Branched::Ended
-    }
-
-    /// `let name = if condition { ... } else { ... }`, or a `var`, over a
-    /// connection, where a branch returns from the graph in its statements
-    /// or in its value. CTRL-14: "A `return value` in a branch of a
-    /// temporal `if` makes the graph's result that value while the branch
-    /// is selected and the continuation's otherwise": each branch's graph
-    /// has its statements, the name given the branch's value, and then
-    /// `rest`, and the graph returns what `switch_` gives.
-    fn returned_value(
-        &mut self,
-        scope: &mut Scope,
-        (condition, local, at): (&Expr, usize, Location),
-        branches: [Option<(&[Stmt], Option<&Expr>)>; 2],
-        rest: &[Stmt],
-        depth: usize,
-        text: &mut String,
-    ) -> Branched {
-        let mut written = Vec::new();
-        for (key, branch) in ["true", "false"].into_iter().zip(branches) {
-            let (statements, value) = branch.unwrap_or((&[], None));
-            let statements = match value {
-                _ if always_returns(statements) => statements.to_vec(),
-                Some(value) => {
-                    let mut all = statements.to_vec();
-                    all.push(Stmt::Declare {
-                        local,
-                        value: Some(value.clone()),
-                    });
-                    continued(&all, rest)
-                }
-                None => {
-                    self.unsupported(
-                        at,
-                        "a `return` in an `if` over a connection that gives a `let` or a `var` its value, with a branch that has no value",
-                    );
-                    return Branched::Ended;
-                }
-            };
-            written.push((Key::Label(key.to_string(), None), statements));
-        }
-        self.returned(scope, (condition, "if"), written, &[], at, depth, text)
-    }
-
-    /// An `if` or a `switch` over the connection `key` that stands as a
-    /// statement and returns from no branch. CTRL-14: "After the `if` the
-    /// `var` is one connection: the branch's binding while that branch is
-    /// selected, and the binding it had before for a branch that does not
-    /// assign it": each branch gives the `var` as it leaves it, and what
-    /// `switch_` gives is assigned to it. CTRL-3: "An outputless if has no
-    /// synthetic result; an omitted false branch performs no conditional
-    /// work": branches that assign nothing give nothing.
-    fn assigned_in_branches(
-        &mut self,
-        scope: &mut Scope,
-        (key, what): (&Expr, &str),
-        branches: Vec<(Key, Vec<Stmt>)>,
-        at: Location,
-        depth: usize,
-        text: &mut String,
-    ) {
-        let indent = INDENT.repeat(depth);
-        // The `var`s declared outside the branches that one assigns, by
-        // name or by a place inside them.
-        let mut assigned: Vec<usize> = Vec::new();
-        for (_, statements) in &branches {
-            for local in assigned_outside(statements) {
-                if !assigned.contains(&local) {
-                    assigned.push(local);
-                }
-            }
-        }
-        if assigned.is_empty() {
-            let branches: Vec<Branch> = branches
-                .into_iter()
-                .map(|(key, statements)| Branch {
-                    key,
-                    statements,
-                    tail: Tail::Outputless,
-                })
-                .collect();
-            if let Some(call) = self.switched(scope, (key, what), &branches, None, at) {
-                text.push_str(&format!("{indent}{call};\n"));
-            }
-            return;
-        }
-        let [var] = assigned.as_slice() else {
-            self.unsupported(
-                at,
-                "an `if` or a `switch` over a connection whose branches assign more than one `var`",
-            );
-            return;
-        };
-        let declared = &scope.body.locals[*var];
-        if self.role(*var) != Role::Connection {
-            // CTRL-14: "one that holds an ordinary value would have its
-            // value chosen at runtime, and the assignment rejects".
-            self.unsupported(at, "an assignment in a branch selected at runtime to this");
-            return;
-        }
-        let (result, name) = (declared.ty.clone(), identifier(&declared.name));
-        let branches: Vec<Branch> = branches
-            .into_iter()
-            .map(|(key, statements)| Branch {
-                key,
-                statements,
-                tail: Tail::Local(*var),
-            })
-            .collect();
-        if let Some(call) = self.switched(scope, (key, what), &branches, Some(&result), at) {
-            text.push_str(&format!("{indent}{name} = {call};\n"));
-            if !self.control.bound.contains(var) {
-                self.control.bound.push(*var);
-            }
-        }
-    }
-
-    /// The `if` `value` over the connection `condition`, whose value is
-    /// used (CTRL-13): "It is a connection when its condition is one ...
-    /// With no `else`, under a temporal condition it is a connection of
-    /// `T` that never ticks while the condition is false (CTRL-3)".
-    fn valued_if(
-        &mut self,
-        scope: &mut Scope,
-        value: &Expr,
-        condition: &Expr,
-        then: &Expr,
-        otherwise: Option<&Expr>,
-    ) -> String {
-        let (then_statements, then_value) = parts(then);
-        let other = otherwise.map(parts);
-        let returns = may_return(then_statements)
-            || returning(then_value)
-            || other.is_some_and(|(statements, value)| may_return(statements) || returning(value));
-        if returns {
-            return self.missing(
-                value.at,
-                "a `return` in an `if` over a connection whose value is used here",
-            );
-        }
-        // CTRL-14: what `switch_` gives is the `if`'s value, one
-        // connection; a `var` of what encloses the `if` that a branch
-        // assigns would need another.
-        if !assigned_outside(std::slice::from_ref(&Stmt::Expr(value.clone()))).is_empty() {
-            return self.missing(
-                value.at,
-                "an `if` over a connection whose value is used and that assigns a `var` declared before it",
-            );
-        }
-        let tail = |value: Option<&Expr>| match value {
-            Some(value) => Tail::Value(Box::new(value.clone())),
-            None => Tail::Nothing,
-        };
-        let branches = [
-            Branch {
-                key: Key::Label("true".to_string(), None),
-                statements: then_statements.to_vec(),
-                tail: tail(then_value),
-            },
-            Branch {
-                key: Key::Label("false".to_string(), None),
-                statements: other.map_or(Vec::new(), |(statements, _)| statements.to_vec()),
-                tail: other.map_or(Tail::Nothing, |(_, value)| tail(value)),
-            },
-        ];
-        match self.switched(
-            scope,
-            (condition, "if"),
-            &branches,
-            Some(&value.ty),
-            value.at,
-        ) {
-            Some(call) => call,
-            None => "0".to_string(),
-        }
     }
 
     /// The `if` `value` over the ordinary value `condition`, whose value
@@ -1322,9 +775,19 @@ impl Emitter<'_> {
                 ));
             }
         };
-        branch(self, (then_statements, then_value), &mut text);
+        let mut bindings = AlternativeBindings::default();
+        bindings.arm(
+            self,
+            || true,
+            |emitter| branch(emitter, (then_statements, then_value), &mut text),
+        );
         text.push_str(&format!("{INDENT}}}\n{INDENT}else\n{INDENT}{{\n"));
-        branch(self, other.unwrap_or((&[], None)), &mut text);
+        bindings.arm(
+            self,
+            || true,
+            |emitter| branch(emitter, other.unwrap_or((&[], None)), &mut text),
+        );
+        bindings.finish(self, false);
         text.push_str(&format!("{INDENT}}}\n}}()"));
         if let (Some(context), Some(result)) = (self.temporal.as_mut(), result) {
             context.result = result;
@@ -1332,91 +795,39 @@ impl Emitter<'_> {
         text
     }
 
-    /// hgraph's `switch_` over the connection `key`, with a child graph
-    /// for each of `branches`, each giving a connection of `result`, or
-    /// nothing where it is `None` (CTRL-3). The struct that wires it is
-    /// written into the graph's struct; gives the call of its `wire_`,
-    /// or `None` where something is not written yet, which is reported.
+    /// Prints `selection` as hgraph's `switch_` over its key, with a child
+    /// graph for each branch, each giving a connection of its result, or
+    /// nothing (CTRL-3). The struct that wires it is written into the
+    /// graph's struct; gives the call of its `wire_`, or `None` where
+    /// something is not written yet, which is reported.
     ///
-    /// CTRL-7: "Captured temporal connections are bound whole and add no
-    /// membership": each branch takes every connection any branch reads
-    /// that has a value here (`hgl_lower::graphs::taken`), in the order of
-    /// the locals, and `switch_` is given them, whole. Each ordinary value
-    /// a branch reads is its configuration, an `hgraph::Scalar`, given
-    /// where it is compiled.
-    fn switched(
-        &mut self,
-        scope: &mut Scope,
-        (key, what): (&Expr, &str),
-        branches: &[Branch],
-        result: Option<&Type>,
-        at: Location,
-    ) -> Option<String> {
+    /// Each connection the branches take is an input of every branch,
+    /// given to `switch_` whole (CTRL-7); each ordinary value is its
+    /// configuration, an `hgraph::Scalar`, given where it is compiled. A
+    /// branch that needs the live store or can fail during composition
+    /// is compiled by its callback on activation (FN-9, ERR-5).
+    fn selection(&mut self, scope: &mut Scope, selection: Selection) -> Option<String> {
         let program = self.program;
         let locals = &scope.body.locals;
-        let mut read: Vec<usize> = Vec::new();
-        let mut declared: Vec<usize> = Vec::new();
-        for branch in branches {
-            let mut visit = |node| named_in(node, &mut read, &mut declared);
-            walk_statement_nodes(&branch.statements, &mut visit);
-            match &branch.tail {
-                Tail::Value(value) => value.walk_nodes(&mut visit),
-                // A branch that does not assign the `var` gives the
-                // binding it had before.
-                Tail::Local(var) => read.push(*var),
-                Tail::Nothing | Tail::Returns | Tail::Outputless => {}
-            }
+        let (key, at, what) = (&selection.key, selection.at, selection.form.keyword());
+        let (inputs, configured) = (&selection.captures.inputs, &selection.captures.configured);
+        // Each branch's key as C++: a condition's value, or a `case`'s label.
+        let mut labels = Vec::with_capacity(selection.branches.len());
+        for branch in &selection.branches {
+            labels.push(match &branch.key {
+                Key::Condition(value) => Some(value.to_string()),
+                Key::Label(label) => Some(self.expression(scope, label)),
+                Key::Default | Key::Unmatched => None,
+            });
         }
-        let bound = self.control.bound.clone();
-        let inputs = taken(locals, &bound, &[], read.clone(), &declared);
-        let mut configured = self.configured(scope, &read, &declared, &bound);
-        let store_type = program.capability_type("global_state");
-        let stores: Vec<_> = configured
-            .iter()
-            .copied()
-            .filter(|&local| store_type.as_ref() == Some(&locals[local].ty))
-            .collect();
-        configured.retain(|local| !stores.contains(local));
-        if self.reads_a_capability(scope, &configured, at) {
-            return None;
-        }
-        // FN-9, CRUN-7: a child that uses the run store is composed on
-        // selection, before its nodes start, against that run's live store.
-        // ERR-5 also defers fallible ordinary composition work.
-        let mut deferred = Vec::with_capacity(branches.len());
-        for branch in branches {
-            let tails: Vec<&Expr> = match &branch.tail {
-                Tail::Value(value) => vec![&**value],
-                _ => Vec::new(),
-            };
-            let mut read = Vec::new();
-            let mut declared = Vec::new();
-            let mut visit = |node| named_in(node, &mut read, &mut declared);
-            walk_statement_nodes(&branch.statements, &mut visit);
-            for tail in &tails {
-                tail.walk_nodes(&mut visit);
-            }
-            let uses_store = stores.iter().any(|store| read.contains(store))
-                || composes_store(
-                    program,
-                    self.instances,
-                    locals,
-                    &branch.statements,
-                    &tails,
-                    &mut Vec::new(),
-                );
-            let mut composed = Vec::new();
-            deferred.push(
-                uses_store
-                    || computed_while_built(
-                        program,
-                        self.instances,
-                        &branch.statements,
-                        &tails,
-                        &mut composed,
-                    )
-                    .is_some(),
+        if let Some(name) = self.configured_capability(scope, configured) {
+            self.unsupported(
+                at,
+                &super::reasons::CHILD_CAPABILITY
+                    .text
+                    .replace("{name}", &name),
             );
+            return None;
         }
         // What each is in the C++ written: the key's schema and type, each
         // input's schema, each configuration's type, and the result's
@@ -1424,18 +835,37 @@ impl Emitter<'_> {
         let key_schema = self.temporal_schema(&key.ty, key.at)?;
         let key_type = self.written_type(&key.ty, key.at)?;
         let mut ports = Vec::new();
-        for &local in &inputs {
+        for &local in inputs {
             let schema = self.temporal_schema(&locals[local].ty, locals[local].at)?;
             ports.push((identifier(&locals[local].name), schema));
         }
         let mut scalars = Vec::new();
-        for &local in &configured {
+        for &local in configured {
             let written = self.written_type(&locals[local].ty, locals[local].at)?;
             scalars.push((local, identifier(&locals[local].name), written));
         }
-        let output = match result {
-            Some(result) => Some(self.temporal_schema(result, at)?),
-            None => None,
+        let schemas: Vec<_> = selection
+            .gives
+            .iter()
+            .map(|output| self.temporal_schema(output.ty(locals), at))
+            .collect::<Option<_>>()?;
+        // CTRL-4: a structural bundle keeps a port of each field's own schema.
+        let mut structs = String::new();
+        let output = match schemas.as_slice() {
+            [] => None,
+            [schema] => Some(schema.clone()),
+            _ => {
+                let fields: Vec<_> = schemas
+                    .iter()
+                    .enumerate()
+                    .map(|(i, schema)| format!("::hgraph::Field<\"{i}\", {schema}>"))
+                    .collect();
+                structs.push_str(&format!(
+                    "{INDENT}using outputs_ = ::hgraph::UnNamedTSB<{}>;\n\n",
+                    fields.join(", ")
+                ));
+                Some("outputs_".to_string())
+            }
         };
         let returns = match &output {
             Some(schema) => format!("::hgraph::Port<{schema}>"),
@@ -1449,10 +879,11 @@ impl Emitter<'_> {
             program.modules[self.module].path
         ));
         // The branches, each a child graph.
-        let mut structs = String::new();
         let mut compiled = Vec::new();
         let mut fallback = None;
-        for (position, (branch, deferred)) in branches.iter().zip(deferred).enumerate() {
+        for (position, (mut branch, case)) in
+            selection.branches.into_iter().zip(&labels).enumerate()
+        {
             let graph = names::temporary("branch", position);
             let mut parameters = vec![format!("[[maybe_unused]] ::hgraph::Wiring& {WIRING}")];
             let takes_key = matches!(branch.key, Key::Unmatched);
@@ -1465,28 +896,36 @@ impl Emitter<'_> {
             for (local, scalar, written) in &scalars {
                 // FN-1: as hgraph holds a configuration (`configuration`).
                 let held = super::configuration::held(program, &locals[*local].ty, written);
+                let parameter = if branch.declares.contains(local) {
+                    names::temporary("configuration", *local)
+                } else {
+                    scalar.clone()
+                };
                 parameters.push(format!(
-                    "[[maybe_unused]] ::hgraph::Scalar<{}, {held}> {scalar}",
+                    "[[maybe_unused]] ::hgraph::Scalar<{}, {held}> {parameter}",
                     names::string(&locals[*local].name)
                 ));
             }
-            let body = self.branch_body(
-                scope,
-                branch,
-                &stores,
-                &inputs,
-                &configured,
-                deferred,
-                result,
-                (&key_type, &output),
-                at,
-            )?;
+            let deferred = branch.body.built.on_activation();
+            // A deferred child's declared boundary must match the terminal
+            // it builds. A multi-output arm publishes a reference to the
+            // separately bound fields (FN-9, CTRL-4).
+            let branch_returns = if deferred && schemas.len() > 1 {
+                "::hgraph::Port<::hgraph::REF<outputs_>>"
+            } else {
+                &returns
+            };
+            let body =
+                self.branch_body(scope, &mut branch, &key_type, output.as_deref(), &schemas)?;
             let comment = match &branch.key {
-                Key::Label(label, None) => {
-                    format!("The branch selected while the condition is `{label}`.")
+                Key::Condition(value) => {
+                    format!("The branch selected while the condition is `{value}`.")
                 }
-                Key::Label(_, Some(case)) => {
-                    format!("The branch of the `case` on line {}.", self.line_of(*case))
+                Key::Label(case) => {
+                    format!(
+                        "The branch of the `case` on line {}.",
+                        self.line_of(case.at)
+                    )
                 }
                 Key::Default => {
                     "The branch of `default`, which a value no case has selects.".to_string()
@@ -1498,7 +937,7 @@ impl Emitter<'_> {
             structs.push_str(&format!(
                 "{INDENT}// {comment}\n{INDENT}struct {graph}\n{INDENT}{{\n\
                  {INDENT}{INDENT}static constexpr auto name = {label};\n\
-                 {INDENT}{INDENT}static {returns} compose({})\n{INDENT}{INDENT}{{\n{body}{INDENT}{INDENT}}}\n{INDENT}}};\n\n",
+                 {INDENT}{INDENT}static {branch_returns} compose({})\n{INDENT}{INDENT}{{\n{body}{INDENT}{INDENT}}}\n{INDENT}}};\n\n",
                 parameters.join(", ")
             ));
             let mut given = vec![WIRING.to_string()];
@@ -1535,22 +974,17 @@ impl Emitter<'_> {
             } else {
                 graph_call
             };
-            match &branch.key {
+            match (&branch.key, case) {
                 // CTRL-6: "Switch labels are typed source constants ...
                 // compared by resolved value": hgraph's `switch_` selects
                 // the first branch whose key equals the selector's value.
-                Key::Label(label, _) => compiled.push(format!(
-                    "::hgraph::SwitchBranchGraph{{::hgraph::Value{{static_cast<{key_type}>({label})}}, {graph_call}}}"
+                (Key::Condition(_) | Key::Label(_), Some(case)) => compiled.push(format!(
+                    "::hgraph::SwitchBranchGraph{{::hgraph::Value{{static_cast<{key_type}>({case})}}, {graph_call}}}"
                 )),
-                Key::Default => {
-                    fallback = Some(format!("::hgraph::SwitchBranchGraph{{{{}}, {graph_call}}}"))
-                }
-                Key::Unmatched if deferred => {
-                    fallback = Some(format!("::hgraph::SwitchBranchGraph{{{{}}, {graph_call}}}"))
-                }
-                Key::Unmatched => {
+                (Key::Unmatched, _) if !deferred => {
                     fallback = Some(format!("::hgraph::SwitchBranchGraph{{{{}}, {graph_call}, true}}"))
                 }
+                _ => fallback = Some(format!("::hgraph::SwitchBranchGraph{{{{}}, {graph_call}}}")),
             }
         }
         // Its `wire_`, given the key, the connections the branches take and
@@ -1605,9 +1039,16 @@ impl Emitter<'_> {
         // The call: the key, then each input and each configuration as the
         // graph being written has them.
         let key_port = self.connection(scope, key, &key.ty);
-        let mut given = vec![WIRING.to_string(), key_port];
+        // C++ call arguments can be evaluated in either order. If computing
+        // the key runs statements, take the captured ports after those run.
+        let key_arg = if selection.key_assigns {
+            "key_".to_string()
+        } else {
+            key_port.clone()
+        };
+        let mut given = vec![WIRING.to_string(), key_arg];
         given.extend(ports.iter().map(|(port, _)| port.clone()));
-        for &local in &configured {
+        for &local in configured {
             let read = Expr {
                 kind: ExprKind::Local(local),
                 ty: locals[local].ty.clone(),
@@ -1616,27 +1057,60 @@ impl Emitter<'_> {
             };
             given.push(self.expression(scope, &read));
         }
-        Some(format!("{name}::wire_({})", given.join(", ")))
+        let call = format!("{name}::wire_({})", given.join(", "));
+        let call = if selection.key_assigns {
+            format!("[&] {{ const auto key_ = {key_port}; return {call}; }}()")
+        } else {
+            call
+        };
+        // CTRL-4: every output variable now has a binding, including one
+        // first assigned by all arms of this selection.
+        for output in &selection.gives {
+            if let Output::Var(var) = output
+                && !self.control.bound.contains(var)
+            {
+                self.control.bound.push(*var);
+            }
+        }
+        Some(match selection.gives.as_slice() {
+            [] | [Output::Value(_)] => call,
+            [Output::Returned(_)] => format!("return {call}"),
+            [Output::Var(var)] => format!("{} = {call}", identifier(&locals[*var].name)),
+            outputs => {
+                // EXPR-2: keep the call and its rebindings at the expression
+                // site. A nested selection can itself be a call argument.
+                let mut bindings = String::new();
+                let mut value = String::new();
+                for (index, output) in outputs.iter().enumerate() {
+                    let field = format!("::hglrt::selection_field<{index}>(selected_)");
+                    match output {
+                        Output::Var(var) => {
+                            let name = identifier(&locals[*var].name);
+                            bindings.push_str(&format!("{name} = {field}; "));
+                        }
+                        Output::Value(_) => value = format!("return {field}; "),
+                        Output::Returned(_) => {
+                            unreachable!("a returning selection has a single output")
+                        }
+                    }
+                }
+                format!("[&] {{ const auto selected_ = {call}; {bindings}{value}}}()")
+            }
+        })
     }
 
-    /// The statements of the child graph `branch`'s `compose`, which
-    /// takes the connections `inputs` and the configurations `configured`
-    /// of the graph it is written in, and gives a connection of `result`
-    /// or nothing. `key` is the selector's C++ type and the result's
-    /// schema. `None` where something is not written yet, which is
-    /// reported.
-    #[allow(clippy::too_many_arguments)]
+    /// The statements of the child graph `branch`'s `compose`, which takes
+    /// the connections and the configurations of `selection`, and gives a
+    /// connection of its result or nothing. `key` is the selector's C++
+    /// type and the result's schema. `None` where something is not written
+    /// yet, which is reported.
     fn branch_body(
         &mut self,
         scope: &mut Scope,
-        branch: &Branch,
-        stores: &[usize],
-        inputs: &[usize],
-        configured: &[usize],
-        deferred: bool,
-        result: Option<&Type>,
-        (key_type, output): (&str, &Option<String>),
-        at: Location,
+        branch: &mut Branch,
+        key_type: &str,
+        output: Option<&str>,
+        schemas: &[String],
     ) -> Option<String> {
         let indent = INDENT.repeat(3);
         let locals = &scope.body.locals;
@@ -1652,50 +1126,37 @@ impl Emitter<'_> {
                 ),
             });
         }
-        let mut all = branch.statements.clone();
         let mut text = String::new();
-        let mut bound: Vec<usize> = inputs.iter().chain(configured).copied().collect();
-        if deferred {
-            for &store in stores {
+        let mut bound: Vec<usize> = branch
+            .body
+            .captures
+            .inputs
+            .iter()
+            .chain(&branch.body.captures.configured)
+            .copied()
+            .collect();
+        if branch.body.built.on_activation() {
+            for &store in &branch.body.captures.stores {
                 let name = identifier(&locals[store].name);
                 text.push_str(&format!("{indent}[[maybe_unused]] const ::hglrt::GlobalState {name}{{{WIRING}.global_state()}};\n"));
                 bound.push(store);
             }
         }
-        match &branch.tail {
-            Tail::Value(value) => all.push(Stmt::Return {
-                value: Some((**value).clone()),
-                at: value.at,
-            }),
-            Tail::Local(var) => {
-                // A `var` with no value before the branch assigns it
-                // (CTRL-14: "With none before, every branch that does not
-                // return assigns it").
-                if !inputs.contains(var) {
-                    let schema = self.temporal_schema(&locals[*var].ty, locals[*var].at)?;
-                    text.push_str(&format!(
-                        "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {}{{}};\n",
-                        identifier(&locals[*var].name)
-                    ));
-                    bound.push(*var);
-                }
-                all.push(Stmt::Return {
-                    value: Some(Expr {
-                        kind: ExprKind::Local(*var),
-                        ty: locals[*var].ty.clone(),
-                        at,
-                        category: locals[*var].category,
-                    }),
-                    at,
-                });
-            }
-            Tail::Returns => {
-                if !always_returns(&all) {
-                    self.unsupported(at, "a branch that can reach its end with no `return`");
-                    return None;
-                }
-            }
-            Tail::Nothing | Tail::Outputless => {}
+        for &var in &branch.declares {
+            let local = &locals[var];
+            let name = identifier(&local.name);
+            let declaration = if self.role(var) == Role::Connection {
+                let schema = self.temporal_schema(&local.ty, local.at)?;
+                format!("::hgraph::Port<{schema}> {name}{{}}")
+            } else if branch.body.captures.configured.contains(&var) {
+                let parameter = names::temporary("configuration", var);
+                let initial = super::configuration::read(self.program, &local.ty, &parameter);
+                format!("auto {name} = {initial}")
+            } else {
+                let ty = self.written_type(&local.ty, local.at)?;
+                format!("{ty} {name}{{}}")
+            };
+            text.push_str(&format!("{indent}[[maybe_unused]] {declaration};\n"));
         }
         // The branch's own context: its connections are those of the
         // graph it is written in, and each value it is configured with is
@@ -1703,15 +1164,32 @@ impl Emitter<'_> {
         let outer = self.temporal.as_ref()?;
         let mut context = Context::new(Kind::Graph, locals.len());
         context.roles = outer.roles.clone();
-        for &local in configured {
-            context.roles[local] = Role::Config;
+        for &local in &branch.body.captures.configured {
+            context.roles[local] = if branch.declares.contains(&local) {
+                Role::Plain
+            } else {
+                Role::Config
+            };
         }
-        context.result = result.cloned();
-        context.owns_result = deferred;
+        if let [output] = branch.body.gives.as_slice() {
+            context.result = Some(output.ty(locals).clone());
+        }
+        context.owns_result = branch.body.built.on_activation();
         let mut branch_scope = Scope::cold(self.program, scope.body);
         let before = std::mem::replace(&mut self.control.bound, bound);
         self.in_context(&mut context, |emitter| {
-            emitter.statements(&mut branch_scope, &all, 3, &mut text);
+            // A lone result uses the usual graph return, including its source
+            // line and the owned terminal of a deferred branch.
+            if let [Some(value)] = branch.sources.as_slice() {
+                branch.body.steps.push(Step::Hir(Stmt::Return {
+                    at: value.at,
+                    value: Some(value.clone()),
+                }));
+            }
+            emitter.write_steps(&mut branch_scope, branch.body.steps.drain(..), 3, &mut text);
+            if let Some(schema) = output {
+                emitter.branch_outputs(&mut branch_scope, branch, schema, schemas, &mut text);
+            }
         });
         self.control.bound = before;
         // What the branch wires that is a struct of its own, a lifted
@@ -1720,217 +1198,53 @@ impl Emitter<'_> {
         if let Some(outer) = self.temporal.as_mut() {
             outer.lifted.append(&mut context.lifted);
         }
-        if let (Tail::Nothing, Some(schema)) = (&branch.tail, output)
-            && !always_returns(&all)
-        {
-            text.push_str(&format!(
-                "{indent}return ::{}::never<{schema}>({WIRING});\n",
-                runtime::NAMESPACE
-            ));
-        }
         Some(text)
     }
-}
 
-/// A named graph specialization visited while following composition.
-type GraphIdentity = (usize, usize, Option<String>);
-/// A graph body together with its optional named specialization.
-type ComposedGraph<'a> = (Option<GraphIdentity>, &'a Body);
-
-/// A lowered graph body and its specialization identity, if it is named.
-/// Anonymous graph bodies have no identity and cannot recursively name themselves.
-fn composed_graph<'a>(
-    program: &'a Program,
-    instances: &'a Instances,
-    value: &'a Expr,
-) -> Option<ComposedGraph<'a>> {
-    let ExprKind::Call {
-        callee, arguments, ..
-    } = &value.kind
-    else {
-        return None;
-    };
-    if let Callee::Anonymous(function) = callee {
-        return (!function.template.value).then_some((None, &function.body));
-    }
-    let (module, declaration) = callee.declaration()?;
-    let unit = &program.modules[module];
-    if unit.phases.get(declaration).copied().flatten() != Some(Phase::Graph) {
-        return None;
-    }
-    let instance = if instances.instanced_call(program, callee) {
-        Some(instances.find_call(program, callee, arguments)?)
-    } else {
-        None
-    };
-    let identity = (
-        module,
-        declaration,
-        instance.map(|item| item.suffix.clone()),
-    );
-    let body = match instance {
-        Some(instance) => &instance.body,
-        None => unit.bodies.get(declaration)?.as_ref()?,
-    };
-    Some((Some(identity), body))
-}
-
-/// FN-9, CRUN-7: follow graph composition through lowered specializations
-/// and anonymous bodies. Node bodies run later in their hooks.
-pub(super) fn composes_store(
-    program: &Program,
-    instances: &Instances,
-    locals: &[Local],
-    statements: &[Stmt],
-    tails: &[&Expr],
-    visited: &mut Vec<GraphIdentity>,
-) -> bool {
-    let store = program.capability_type("global_state");
-    let mut found = false;
-    let mut calls = Vec::new();
-    let mut visit = |node: Node| match node {
-        Node::Statement(Stmt::Inject { local, .. }) => {
-            found |= store.as_ref() == Some(&locals[*local].ty);
-        }
-        Node::Expression(
-            value @ Expr {
-                kind: ExprKind::Call { .. },
-                ..
-            },
-        ) => calls.push(value.clone()),
-        _ => {}
-    };
-    walk_statement_nodes(statements, &mut visit);
-    for tail in tails {
-        tail.walk_nodes(&mut visit);
-    }
-    if found {
-        return true;
-    }
-    for call in &calls {
-        let Some((identity, body)) = composed_graph(program, instances, call) else {
-            continue;
-        };
-        if let Some(identity) = identity {
-            if visited.contains(&identity) {
-                continue;
+    /// CTRL-3, CTRL-4: emit a silent value or assemble a multi-output
+    /// boundary. The braced children evaluate in order, so a nested value
+    /// expression finishes rebinding locals before their ports are taken.
+    fn branch_outputs(
+        &mut self,
+        scope: &mut Scope,
+        branch: &Branch,
+        schema: &str,
+        fields: &[String],
+        text: &mut String,
+    ) {
+        let indent = INDENT.repeat(3);
+        match branch.sources.as_slice() {
+            [] | [Some(_)] => return,
+            [None] => {
+                text.push_str(&format!(
+                    "{indent}return ::hglrt::never<{schema}>({WIRING});\n"
+                ));
+                return;
             }
-            visited.push(identity);
+            _ => {}
         }
-        if composes_store(
-            program,
-            instances,
-            &body.locals,
-            &body.statements,
-            &[],
-            visited,
-        ) {
-            return true;
+        let mut children = Vec::new();
+        for ((source, output), field) in branch.sources.iter().zip(&branch.body.gives).zip(fields) {
+            let port = match source {
+                Some(expr) => self.connection(scope, expr, output.ty(&scope.body.locals)),
+                None => format!("::hglrt::never<{field}>({WIRING})"),
+            };
+            children.push(format!("::hglrt::selection_reference({port}).erased()"));
         }
-    }
-    false
-}
-
-/// FN-9, ERR-5: ordinary fallible composition in a graph called at any
-/// depth must happen when the selected child is built. Follow each lowered
-/// specialization once; a node's hook runs later and is not traversed.
-fn computed_while_built(
-    program: &Program,
-    instances: &Instances,
-    statements: &[Stmt],
-    tails: &[&Expr],
-    composed: &mut Vec<GraphIdentity>,
-) -> Option<Location> {
-    let mut found = None;
-    let mut graphs = Vec::new();
-    let mut visit = |node: Node| {
-        let Node::Expression(value) = node else {
-            return;
-        };
-        if found.is_some() {
-            return;
-        }
-        if default_may_fail(program, value) {
-            found = Some(value.at);
-            return;
-        }
-        if composed_graph(program, instances, value).is_some() {
-            graphs.push(value.clone());
-            return;
-        }
-        if value.is_connection() {
-            return;
-        }
-        let computed = match &value.kind {
-            ExprKind::Call { callee, .. } => {
-                !callee.declaration().is_some_and(|(module, declaration)| {
-                    program.modules[module].declarations[declaration]
-                        .kind
-                        .role()
-                        == Some(hgl_analyser::Role::Temporal)
-                })
-            }
-            ExprKind::Index { .. } | ExprKind::Constant { .. } => true,
-            _ => false,
-        };
-        if computed && may_fail(value) {
-            found = Some(value.at);
-        }
-    };
-    walk_statement_nodes(statements, &mut visit);
-    for tail in tails {
-        tail.walk_nodes(&mut visit);
-    }
-    if found.is_some() {
-        return found;
-    }
-    for call in &graphs {
-        let Some((identity, body)) = composed_graph(program, instances, call) else {
-            continue;
-        };
-        if let Some(identity) = identity {
-            if composed.contains(&identity) {
-                continue;
-            }
-            composed.push(identity);
-        }
-        if computed_while_built(program, instances, &body.statements, &[], composed).is_some() {
-            return Some(call.at);
-        }
-    }
-    None
-}
-
-/// True where `value` is a call that leaves out a parameter whose
-/// default may fail (`calls::may_fail`): the default is evaluated as the
-/// call is (UNIT-7), and so, in a precompiled child, while the graph around
-/// it is built.
-fn default_may_fail(program: &Program, value: &Expr) -> bool {
-    let ExprKind::Call {
-        callee, arguments, ..
-    } = &value.kind
-    else {
-        return false;
-    };
-    let Some((module, declaration)) = callee.declaration() else {
-        return false;
-    };
-    let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
-        return false;
-    };
-    signature
-        .parameters
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| {
-            !arguments
-                .iter()
-                .any(|argument| argument.parameter == Some(*index))
-        })
-        .any(|(index, parameter)| {
-            matches!(
-                left_out(program, callee, index, parameter),
-                Some(LeftOut::Default(default)) if may_fail(&default)
+        let source = format!(
+            "::hgraph::WiringPortRef::structural_source(::hgraph::schema_descriptor<{schema}>::ts_meta(), {{{}}})",
+            children.join(", ")
+        );
+        let port = if branch.body.built.on_activation() {
+            // Materialize hgraph's structural REF terminal even if the fields
+            // reconstruct an input. A deferred arm must own its terminal.
+            let refs = format!("::hgraph::REF<{schema}>");
+            format!(
+                "::hgraph::Port<{refs}>{{{WIRING}, ::hgraph::graph_wiring_detail::adapt_source_for_input({WIRING}, ::hgraph::schema_descriptor<{refs}>::ts_meta(), {source})}}"
             )
-        })
+        } else {
+            format!("::hgraph::Port<{schema}>{{{WIRING}, {source}}}")
+        };
+        text.push_str(&format!("{indent}return {port};\n"));
+    }
 }

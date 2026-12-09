@@ -25,6 +25,8 @@
 //! * [`canonical`]: the text that tells one instance from another;
 //! * [`graphs`]: what a graph's branches and loops over connections
 //!   take, bind and return, as child graphs (CTRL-7, CTRL-14);
+//! * [`each`]: passes of composition loops in the enclosing graph (CTRL-7, CTRL-15);
+//! * [`selection`]: graph steps for runtime branch selection (CTRL-2, CTRL-15);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
 //!   which inputs a `ref` result designates (TIME-3, TIME-4, FN-16);
 //! * [`optimise`]: body optimisations, starting with in-place string
@@ -38,12 +40,15 @@
 pub mod calls;
 pub mod canonical;
 pub mod copies;
+pub mod each;
 pub mod graphs;
 pub mod instances;
 pub mod nodes;
 pub mod optimise;
 mod packs;
 pub mod pieces;
+pub mod reasons;
+pub mod selection;
 pub mod types;
 
 #[cfg(test)]

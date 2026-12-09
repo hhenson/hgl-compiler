@@ -1,0 +1,804 @@
+//! A graph's `if` and `switch` over a connection, as the selection
+//! lowering gives a target (CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13,
+//! CTRL-14, FN-9).
+
+use hgl_analyser::hir::{Body, Expr, ExprKind, Stmt, ValueCategory};
+use hgl_analyser::{LocalKind, Program};
+
+use crate::instances::{CallableLimits, Instances};
+use crate::reasons;
+use crate::selection::{
+    Form, Key, Lowered, Output, Selection, Site, Step, Unwritten, statement, value,
+};
+
+use super::{body, program, signature};
+
+/// A graph's site before statement `index` of `name`'s body: the locals
+/// with a value there are its parameters and what the statements before
+/// give one; a connection is a temporal parameter or a local of that
+/// category.
+struct At<'p> {
+    program: &'p Program,
+    instances: Instances,
+    body: &'p Body,
+    bound: Vec<usize>,
+    is_connection: Box<dyn Fn(usize) -> bool>,
+    result: Option<hgl_analyser::Type>,
+}
+
+impl<'p> At<'p> {
+    fn new(program: &'p Program, name: &str, index: usize) -> Self {
+        let body = body(program, "m", name);
+        let signature = signature(program, "m", name);
+        let mut bound: Vec<usize> = (0..body.locals.len())
+            .filter(|&local| body.locals[local].kind == LocalKind::Parameter)
+            .collect();
+        for statement in &body.statements[..index] {
+            if let Stmt::Declare {
+                local,
+                value: Some(_),
+            }
+            | Stmt::Assign { local, .. }
+            | Stmt::Inject { local, .. } = statement
+            {
+                bound.push(*local);
+            }
+        }
+        let connections: Vec<bool> = (0..body.locals.len())
+            .map(|local| {
+                signature
+                    .parameters
+                    .get(local)
+                    .is_some_and(|parameter| !parameter.constant)
+                    || body.locals[local].category == ValueCategory::Connection
+            })
+            .collect();
+        Self {
+            program,
+            instances: Instances::typed(
+                program,
+                CallableLimits {
+                    size: 128,
+                    depth: 16,
+                    growth: 16,
+                },
+            ),
+            body,
+            bound,
+            is_connection: Box::new(move |local| connections[local]),
+            result: signature.result.clone(),
+        }
+    }
+
+    fn site(&self, unrolled: bool, result: bool) -> Site<'_> {
+        Site {
+            program: self.program,
+            instances: &self.instances,
+            locals: &self.body.locals,
+            bound: &self.bound,
+            is_connection: &self.is_connection,
+            unrolled,
+            result: self.result.as_ref().filter(|_| result),
+        }
+    }
+
+    fn local(&self, name: &str) -> usize {
+        self.body
+            .locals
+            .iter()
+            .position(|local| local.name == name)
+            .unwrap_or_else(|| panic!("local {name}"))
+    }
+
+    fn locals(&self, names: &[&str]) -> Vec<usize> {
+        names.iter().map(|name| self.local(name)).collect()
+    }
+
+    /// Statement `index`, lowered where it stands.
+    fn lower(&self, index: usize) -> Lowered {
+        self.lower_with(index, false, true)
+    }
+
+    fn lower_with(&self, index: usize, unrolled: bool, result: bool) -> Lowered {
+        let statements = &self.body.statements;
+        statement(
+            &self.site(unrolled, result),
+            &statements[index],
+            &statements[index + 1..],
+        )
+    }
+}
+
+fn selection(lowered: Lowered) -> (Selection, bool) {
+    match lowered {
+        Lowered::Step {
+            step: Step::Selection(selection),
+            ends,
+        } => (selection, ends),
+        _ => panic!("a selection"),
+    }
+}
+
+fn unwritten(lowered: Lowered) -> (Unwritten, bool) {
+    match lowered {
+        Lowered::Unwritten { unwritten, ends } => (unwritten, ends),
+        other => panic!("expected refusal, got {other:?}"),
+    }
+}
+
+const SOURCE: &str = r#"module m
+fn route_of(route: str, left: i64, right: i64, fallback: i64) -> i64 {
+    var selected = fallback
+    switch route {
+        case "left": selected = left
+        case "right": selected = right
+        default: selected = fallback
+    }
+    return selected
+}
+fn unmatched(route: str, value: i64) -> i64 {
+    var out = value
+    switch route {
+        case "a": out = value + 1
+    }
+    return out
+}
+fn bypass(open: bool, divisor: f64) -> f64 {
+    if open { return divisor }
+    return divisor * 2.0
+}
+fn inside(enabled: bool, value: i64) -> i64 {
+    return if enabled { value }
+}
+fn either(rising: bool, price: i64) -> i64 {
+    var chosen: i64
+    if rising { chosen = price + 1 } else { chosen = price - 1 }
+    return chosen
+}
+fn configured(open: bool, const scale: i64, value: i64) -> i64 {
+    if open { return value * scale }
+    return value
+}
+fn two(open: bool, x: i64, y: i64) -> i64 {
+    var a = x
+    var b = y
+    if open { a = y
+        b = x }
+    return a + b
+}
+fn sink(open: bool, value: i64) {
+    if open { record(value) }
+}
+fn record(value: i64) {}
+fn early(open: bool, value: i64) -> i64 {
+    let v = if open { return value } else { value + 5 }
+    return v * 2
+}
+const fn checked(input: i64) -> result<i64, error> {
+    if input < 0 { return err(error(message: "negative", code: "convert.invalid")) }
+    return ok(input)
+}
+fn observed(select: bool, const input: i64) -> i64 {
+    if select {
+        let value: i64 = checked(input)
+        return value
+    }
+    return 0
+}
+fn continued_if(const outer: bool, inner: bool, value: i64) -> i64 {
+    if outer { if inner { return value } }
+    return value + 1
+}
+fn continued_switch(const outer: i64, inner: bool, value: i64) -> i64 {
+    switch outer { case 1: if inner { return value }
+        default: record(value) }
+    return value + 1
+}
+fn case_local(route: i64, value: i64) -> i64 {
+    switch route { default: let named = value }
+    return named
+}
+fn used_var(enabled: bool, value: i64) -> i64 {
+    var outside = value
+    return if enabled { outside = value
+        value } else { outside }
+}
+fn stored(pulse: i64) -> i64 {
+    inject global_state
+    put(global_state, "visits", 1)
+    return pulse
+}
+fn apply_graph(step: fn(i64) -> i64, pulse: i64) -> i64 => step(pulse)
+fn store_and_node(enabled: bool, pulse: i64) -> i64 {
+    if enabled { return apply_graph(stored, pulse) }
+    return pulse
+}
+fn choose_anonymous(enabled: bool, pulse: i64) -> i64 {
+    if enabled { return apply_graph(fn(x: i64) -> i64 {
+        inject global_state
+        put(global_state, "visits", 1)
+        return x
+    }, pulse) }
+    return pulse
+}
+fn bad(pulse: i64) -> i64 {
+    let n = 1 // 0
+    return pulse + n
+}
+fn choose_bad(enabled: bool, pulse: i64) -> i64 {
+    if enabled { return apply_graph(bad, pulse) }
+    return pulse
+}
+fn choose_aliases(enabled: bool, pulse: i64) -> i64 {
+    inject global_state
+    let first = global_state
+    let second = global_state
+    if enabled {
+        put(first, "visits", 1)
+        put(second, "visits", 2)
+        return pulse
+    }
+    return pulse
+}
+"#;
+
+/// CTRL-6, CTRL-14, CTRL-15: a `switch` that assigns a `var` in each case
+/// is a selection that gives it; every branch takes the connections any
+/// reads, whole, in the order of the locals (CTRL-7), and gives the `var`
+/// as it leaves it.
+#[test]
+fn a_switch_that_assigns_a_var_gives_it() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "route_of", 1);
+    let (selection, ends) = selection(at.lower(1));
+    assert!(!ends);
+    assert_eq!(selection.form, Form::Switch);
+    assert_eq!(selection.gives, [Output::Var(at.local("selected"))]);
+    assert_eq!(
+        selection.captures.inputs,
+        at.locals(&["left", "right", "fallback", "selected"])
+    );
+    assert!(selection.captures.configured.is_empty());
+    let keys: Vec<_> = selection
+        .branches
+        .iter()
+        .map(|branch| match &branch.key {
+            Key::Label(_) => "label",
+            Key::Default => "default",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(keys, ["label", "label", "default"]);
+    for branch in &selection.branches {
+        assert!(
+            matches!(branch.sources.as_slice(), [Some(Expr { kind: ExprKind::Local(local), .. })] if *local == at.local("selected"))
+        );
+        assert!(branch.declares.is_empty());
+        assert!(!branch.body.built.on_activation());
+    }
+}
+
+/// CTRL-6: "An unmatched selector uses default or fails": a `switch` with
+/// no `default` has an unmatched branch last, which composes nothing.
+#[test]
+fn a_switch_with_no_default_has_an_unmatched_branch() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "unmatched", 1);
+    let (selection, _) = selection(at.lower(1));
+    let last = selection.branches.last().expect("branches");
+    assert!(matches!(last.key, Key::Unmatched));
+    assert!(last.body.steps.is_empty() && last.declares.is_empty());
+}
+
+/// CTRL-5, CTRL-14: a `return` in a branch makes the selection the
+/// graph's result; each branch goes on with what follows it.
+#[test]
+fn a_returning_branch_takes_what_follows() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "bypass", 0);
+    let (selection, ends) = selection(at.lower(0));
+    assert!(ends);
+    assert_eq!(selection.form, Form::If);
+    assert_eq!(
+        selection.gives,
+        [Output::Returned(at.result.clone().unwrap())]
+    );
+    assert!(matches!(selection.branches[1].key, Key::Condition(false)));
+    assert!(
+        matches!(selection.branches[1].body.steps.as_slice(), [Step::Hir(stmt)] if *stmt == at.body.statements[1])
+    );
+    assert_eq!(selection.captures.inputs, at.locals(&["divisor"]));
+}
+
+/// CTRL-3, CTRL-13: an `if` over a connection with no `else` whose value
+/// is used gives, while false, a connection that never ticks.
+#[test]
+fn a_used_if_with_no_else_never_ticks_while_false() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "inside", 0);
+    let Some(Stmt::Return {
+        value: Some(used), ..
+    }) = at.body.statements.first()
+    else {
+        panic!("a return");
+    };
+    let selection = value(&at.site(false, true), used)
+        .expect("an `if` over a connection")
+        .expect("expressed");
+    assert_eq!(selection.gives, [Output::Value(used.ty.clone())]);
+    assert!(matches!(
+        selection.branches[0].sources.as_slice(),
+        [Some(_)]
+    ));
+    assert_eq!(selection.branches[1].sources, [None]);
+}
+
+/// CTRL-14: "With none before, every branch that does not return assigns
+/// it": a `var` with no value before is declared in each branch.
+#[test]
+fn a_var_with_no_value_before_is_declared_in_each_branch() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "either", 1);
+    let (selection, _) = selection(at.lower(1));
+    let chosen = at.local("chosen");
+    assert_eq!(selection.gives, [Output::Var(chosen)]);
+    assert!(!selection.captures.inputs.contains(&chosen));
+    assert!(
+        selection
+            .branches
+            .iter()
+            .all(|branch| branch.declares == [chosen])
+    );
+}
+
+/// An ordinary value a branch reads is its configuration, not an input.
+#[test]
+fn an_ordinary_value_read_is_configuration() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "configured", 0);
+    let (selection, _) = selection(at.lower(0));
+    assert_eq!(selection.captures.configured, at.locals(&["scale"]));
+    assert_eq!(selection.captures.inputs, at.locals(&["value"]));
+}
+
+/// CTRL-3: "An outputless if has no synthetic result".
+#[test]
+fn branches_that_assign_nothing_give_nothing() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "sink", 0);
+    let (selection, ends) = selection(at.lower(0));
+    assert!(!ends);
+    assert!(selection.gives.is_empty());
+}
+
+/// ERR-5, FN-9: a branch that computes an ordinary value that may fail
+/// as it is composed says so; the other does not.
+#[test]
+fn a_branch_that_composes_a_fallible_value_says_so() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "observed", 0);
+    let (selection, _) = selection(at.lower(0));
+    let fallible: Vec<bool> = selection
+        .branches
+        .iter()
+        .map(|branch| branch.body.built.fallible.is_some())
+        .collect();
+    assert_eq!(fallible, [true, false]);
+}
+
+/// CTRL-10, CTRL-14: a `let` of an `if` a branch of which returns is a
+/// selection the graph returns, the `let` given the other's value.
+#[test]
+fn a_let_of_a_returning_if_is_returned() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "early", 0);
+    let (selection, ends) = selection(at.lower(0));
+    assert!(ends);
+    assert_eq!(
+        selection.gives,
+        [Output::Returned(at.result.clone().unwrap())]
+    );
+    assert!(matches!(
+        selection.branches[1].body.steps.first(),
+        Some(Step::Hir(Stmt::Declare { local, .. })) if *local == at.local("v")
+    ));
+}
+
+/// CTRL-4, CTRL-13, CTRL-14: every arm gives the same ordered outputs.
+#[test]
+fn bindings_and_consumed_values_have_separate_sources() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "two", 2);
+    let (two, ends) = selection(at.lower(2));
+    assert!(!ends);
+    assert_eq!(
+        two.gives,
+        [Output::Var(at.local("a")), Output::Var(at.local("b"))]
+    );
+    for branch in &two.branches {
+        assert_eq!(branch.body.gives, two.gives);
+        for (source, var) in branch.sources.iter().zip(at.locals(&["a", "b"])) {
+            assert!(
+                matches!(source, Some(Expr { kind: ExprKind::Local(local), .. }) if *local == var)
+            );
+        }
+        assert_eq!(branch.sources.len(), 2);
+    }
+
+    let at = At::new(&program, "used_var", 1);
+    let used = super::returned(at.body);
+    let mut site = at.site(false, true);
+    let selected = value(&site, used).unwrap().unwrap();
+    assert_eq!(
+        selected.gives,
+        [
+            Output::Value(used.ty.clone()),
+            Output::Var(at.local("outside"))
+        ]
+    );
+    for branch in &selected.branches {
+        assert_eq!(branch.body.gives, selected.gives);
+        assert!(
+            matches!(branch.sources.as_slice(), [Some(_), Some(Expr { kind: ExprKind::Local(local), .. })] if *local == at.local("outside"))
+        );
+    }
+    site.is_connection = &|_| false;
+    assert_eq!(
+        value(&site, used).unwrap().unwrap_err().reason,
+        &reasons::ORDINARY_VAR
+    );
+}
+
+/// What lowering does not express yet is reported where it is, and says
+/// whether what follows was taken with it.
+#[test]
+fn what_is_not_expressed_is_reported() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "bypass", 0);
+    let (unrolled, ends) = unwritten(at.lower_with(0, true, true));
+    assert!(ends);
+    assert_eq!(unrolled.reason, &reasons::UNROLLED_RETURN);
+    let (resultless, _) = unwritten(at.lower_with(0, false, false));
+    assert_eq!(resultless.reason, &reasons::NO_RESULT);
+}
+
+/// CTRL-5, CTRL-15: both ordinary outer forms pass the continuation to
+/// the nested temporal return and to their other arm.
+#[test]
+fn ordinary_branches_continue_in_each_arm() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    for name in ["continued_if", "continued_switch"] {
+        let at = At::new(&program, name, 0);
+        let Lowered::Continued(rewritten) = at.lower(0) else {
+            panic!("continued {name}")
+        };
+        let arms = match &rewritten {
+            Stmt::Expr(Expr {
+                kind:
+                    ExprKind::If {
+                        then,
+                        otherwise: Some(other),
+                        ..
+                    },
+                ..
+            }) => [crate::graphs::parts(then).0, crate::graphs::parts(other).0],
+            Stmt::Switch {
+                cases,
+                default: Some(other),
+                ..
+            } => [cases[0].body.as_slice(), other],
+            _ => panic!("rewritten conditional"),
+        };
+        for arm in arms {
+            assert_eq!(arm.last(), at.body.statements.last());
+        }
+    }
+}
+
+/// CTRL-5, CTRL-13, CTRL-14 and UNIT-12: refuse incomplete child graphs
+/// before the target sees one. Truncate or alter valid analysed HIR to
+/// exercise the defensive paths that source analysis normally rules out.
+#[test]
+fn incomplete_branches_report_the_reason_and_location() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "case_local", 0);
+    let Stmt::Switch { at: loc, .. } = at.body.statements[0] else {
+        panic!("switch")
+    };
+    assert_eq!(
+        unwritten(at.lower(0)),
+        (
+            Unwritten {
+                at: loc,
+                reason: &reasons::CASE_BINDING
+            },
+            true
+        )
+    );
+
+    let at = At::new(&program, "bypass", 0);
+    let Stmt::Expr(expr) = &at.body.statements[0] else {
+        panic!("if")
+    };
+    let site = at.site(false, true);
+    assert_eq!(
+        unwritten(statement(&site, &at.body.statements[0], &[])),
+        (
+            Unwritten {
+                at: expr.at,
+                reason: &reasons::OPEN_RETURN
+            },
+            true
+        )
+    );
+    assert_eq!(
+        value(&site, expr).unwrap().unwrap_err(),
+        Unwritten {
+            at: expr.at,
+            reason: &reasons::VALUE_RETURN
+        }
+    );
+
+    let at = At::new(&program, "either", 1);
+    let mut site = at.site(false, true);
+    site.is_connection = &|_| false;
+    let (refused, ends) = unwritten(statement(
+        &site,
+        &at.body.statements[1],
+        &at.body.statements[2..],
+    ));
+    assert_eq!(refused.reason, &reasons::ORDINARY_VAR);
+    assert!(!ends);
+
+    let at = At::new(&program, "early", 0);
+    let mut declaration = at.body.statements[0].clone();
+    let Stmt::Declare {
+        value:
+            Some(Expr {
+                kind: ExprKind::If { otherwise, .. },
+                at: loc,
+                ..
+            }),
+        ..
+    } = &mut declaration
+    else {
+        panic!("valued if")
+    };
+    *otherwise = None;
+    let loc = *loc;
+    let (refused, ends) = unwritten(statement(
+        &at.site(false, true),
+        &declaration,
+        &at.body.statements[1..],
+    ));
+    assert_eq!(
+        refused,
+        Unwritten {
+            at: loc,
+            reason: &reasons::MISSING_VALUE
+        }
+    );
+    assert!(ends);
+}
+
+/// FN-9, FN-17: follow the lowered graph callback to its injection. Its
+/// sibling stays eager. Neither arm captures the store from the parent.
+#[test]
+fn store_reached_through_a_specialization_waits_for_activation() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "store_and_node", 0);
+    let (selection, _) = selection(at.lower(0));
+    assert!(selection.captures.stores.is_empty());
+    let built = &selection.branches[0].body.built;
+    assert!(built.live_store && built.on_activation());
+    assert!(!selection.branches[1].body.built.on_activation());
+}
+
+/// FN-9, FN-17, ERR-5: the anonymous graph body, the fallible named
+/// specialization and the captured store aliases all require activation.
+#[test]
+fn activation_follows_callbacks_and_preserves_store_aliases() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    for (name, index, store) in [
+        ("choose_anonymous", 0, true),
+        ("choose_bad", 0, false),
+        ("choose_aliases", 3, true),
+    ] {
+        let at = At::new(&program, name, index);
+        let (selection, _) = selection(at.lower(index));
+        let built = &selection.branches[0].body.built;
+        assert!(built.on_activation(), "{name}");
+        assert_eq!(built.live_store, store, "{name}");
+        if name == "choose_bad" {
+            assert!(built.fallible.is_some());
+        }
+        if name == "choose_aliases" {
+            assert_eq!(selection.captures.stores, at.locals(&["first", "second"]));
+            assert!(selection.captures.configured.is_empty());
+        }
+        assert!(!selection.branches[1].body.built.on_activation(), "{name}");
+    }
+}
+
+/// CTRL-7, CTRL-15: one pass uses the enclosing locals. The graph walk
+/// can lower its temporal selection with both the carried and pass bindings.
+#[test]
+fn composition_loops_lower_to_passes_in_the_enclosing_graph() {
+    use crate::each::{Each, Over};
+
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn folded(open: bool, initial: i64, fixed: list<i64, 2>, const table: dict<str, i64>) -> i64 {
+    var total = initial
+    for item in fixed { if open { total = total + item } }
+    for index in 1..<3 { total = total + index }
+    for key, value in table { record(value) }
+    return total
+}
+fn record(value: i64) {}
+fn changing(items: list<i64>) { for item in items { record(item) } }
+fn pair(x: i64) -> list<i64, 2> { when { return [x, x] } }
+fn nonlocal(x: i64) { for item in pair(x) { record(item) } }
+fn unresolved<const N: i64>(items: list<i64, N>) { for item in items { record(item) } }
+"#,
+    )]);
+    let at = At::new(&program, "folded", 1);
+    let each = |index| {
+        let Lowered::Step {
+            step: Step::Each(each),
+            ends: false,
+        } = at.lower(index)
+        else {
+            panic!("expected a composition loop");
+        };
+        let Stmt::For { at: location, .. } = at.body.statements[index] else {
+            panic!("expected a for")
+        };
+        assert_eq!(each.at, location);
+        each
+    };
+    let Each {
+        over, names, pass, ..
+    } = each(1);
+    assert!(
+        matches!(over, Over::Positions { list: Expr { kind: ExprKind::Local(id), .. }, count: 2 } if id == at.local("fixed"))
+    );
+    assert_eq!(names, at.locals(&["item"]));
+    let [Step::Hir(branch)] = pass.as_slice() else {
+        panic!("expected the pass's if")
+    };
+    let mut site = at.site(true, true);
+    let mut bound = at.bound.clone();
+    bound.extend(names);
+    site.bound = &bound;
+    let (selected, ends) = selection(statement(&site, branch, &[]));
+    assert!(!ends);
+    assert_eq!(selected.gives, [Output::Var(at.local("total"))]);
+    assert!(selected.captures.inputs.contains(&at.local("total")));
+    assert!(selected.captures.inputs.contains(&at.local("item")));
+
+    let range = each(2);
+    assert_eq!(range.names, at.locals(&["index"]));
+    assert!(matches!(range.over, Over::Range { lower, upper }
+        if matches!(lower.kind, ExprKind::Literal(hgl_analyser::hir::Value::Int(1)))
+        && matches!(upper.kind, ExprKind::Literal(hgl_analyser::hir::Value::Int(3)))));
+    let values = each(3);
+    assert_eq!(values.names, at.locals(&["key", "value"]));
+    assert!(
+        matches!(values.over, Over::Values(Expr { kind: ExprKind::Local(id), .. }) if id == at.local("table"))
+    );
+
+    assert!(matches!(
+        At::new(&program, "changing", 0).lower(0),
+        Lowered::Step {
+            step: Step::Hir(Stmt::For { .. }),
+            ends: false
+        }
+    ));
+    assert!(matches!(
+        At::new(&program, "nonlocal", 0).lower(0),
+        Lowered::Step {
+            step: Step::Each(Each {
+                over: Over::Positions {
+                    list: Expr {
+                        kind: ExprKind::Call { .. },
+                        ..
+                    },
+                    count: 2
+                },
+                ..
+            }),
+            ends: false
+        }
+    ));
+    let (refused, ends) = unwritten(At::new(&program, "unresolved", 0).lower(0));
+    assert!(!ends);
+    assert_eq!(refused.reason, &reasons::LOOP_SIZE);
+}
+
+/// CTRL-5, CTRL-14, CTRL-15: a pass-local capture is distinct from the
+/// next pass's declaration. Only the continuing arm gets the remaining
+/// pass, its carried assignment, and the graph tail.
+#[test]
+fn returning_passes_supply_the_selection_continuation() {
+    use crate::each::expand_returning_loops;
+
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const START: i64 = -1
+fn ranged(key: i64, initial: i64) -> i64 {
+    var total = initial
+    for item in START..<START + 2 {
+        let next = total + item
+        switch key {
+            case 0: return next
+            default: total = next
+        }
+    }
+    return total
+}
+fn huge(key: bool) -> i64 {
+    for item in 0..<9223372036854775807 { if key { return item } }
+    return 0
+}
+"#,
+    )]);
+    let mut at = At::new(&program, "ranged", 1);
+    let expanded = expand_returning_loops(&program, at.body, 2).unwrap();
+    let [
+        _,
+        Stmt::Declare {
+            local: first,
+            value: Some(lo),
+        },
+        Stmt::Declare { local: next, .. },
+        first_switch,
+        Stmt::Declare {
+            local: second,
+            value: Some(hi),
+        },
+        Stmt::Declare { local: next2, .. },
+        Stmt::Switch { .. },
+        Stmt::Return { .. },
+    ] = expanded.statements.as_slice()
+    else {
+        panic!("expected two adjacent passes and the tail")
+    };
+    assert!(matches!(
+        lo.kind,
+        ExprKind::Literal(hgl_analyser::hir::Value::Int(-1))
+    ));
+    assert!(matches!(
+        hi.kind,
+        ExprKind::Literal(hgl_analyser::hir::Value::Int(0))
+    ));
+    assert_ne!(first, second);
+    assert_ne!(next, next2);
+    let total = at.local("total");
+    at.bound.extend([first, next]);
+    let site = Site {
+        locals: &expanded.locals,
+        is_connection: &|id| expanded.locals[id].category == ValueCategory::Connection,
+        ..at.site(false, true)
+    };
+    let (selection, ends) = selection(statement(&site, first_switch, &expanded.statements[4..]));
+    assert!(ends);
+    assert!(selection.captures.inputs.contains(next));
+    assert!(matches!(
+        selection.branches[0].body.steps.as_slice(),
+        [Step::Hir(Stmt::Return { .. })]
+    ));
+    assert!(matches!(selection.branches[1].body.steps.as_slice(), [
+        Step::Hir(Stmt::Assign { local, .. }),
+        Step::Hir(Stmt::Declare { .. }), Step::Hir(Stmt::Declare { .. }),
+        Step::Hir(Stmt::Switch { .. }), Step::Hir(Stmt::Return { .. })
+    ] if *local == total));
+    assert_eq!(
+        expand_returning_loops(&program, body(&program, "m", "huge"), 128)
+            .unwrap_err()
+            .reason,
+        &reasons::PASS_EXPANSION_LIMIT
+    );
+}

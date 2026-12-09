@@ -18,6 +18,7 @@ use hgl_lower::calls::{LeftOut, left_out};
 use super::Emitter;
 use super::names::{self, temporary};
 use super::nodes::{Kind, OUT};
+use super::reasons;
 use super::statements::Scope;
 
 impl Emitter<'_> {
@@ -33,20 +34,17 @@ impl Emitter<'_> {
     ) -> String {
         let signature = renderer.signature;
         let Some(pattern) = formatting::argument(signature, arguments, "fmt_str") else {
-            return self.missing(whole.at, "a format call without a pattern");
+            return self.missing_reason(whole.at, &reasons::FORMAT_PATTERN);
         };
         let Some(TextCall {
             pattern: text,
             conversions,
         }) = text
         else {
-            return self.missing(
-                pattern.value.at,
-                "a format pattern whose text is not known here",
-            );
+            return self.missing_reason(pattern.value.at, &reasons::UNRESOLVED_FORMAT_PATTERN);
         };
         let Ok(parts) = formatting::places(text) else {
-            return self.missing(pattern.value.at, "an unchecked format pattern");
+            return self.missing_reason(pattern.value.at, &reasons::UNCHECKED_FORMAT_PATTERN);
         };
         self.piece.formatting = true;
         scope.acted = true;
@@ -78,7 +76,7 @@ impl Emitter<'_> {
             &held,
             "not_valid",
         ) else {
-            return self.missing(whole.at, "a format call without its not_valid option");
+            return self.missing_reason(whole.at, &reasons::FORMAT_NOT_VALID_OPTION);
         };
         let Some(ticked) = self.format_option(
             &mut statements,
@@ -88,7 +86,7 @@ impl Emitter<'_> {
             &held,
             "ticked",
         ) else {
-            return self.missing(whole.at, "a format call without its ticked option");
+            return self.missing_reason(whole.at, &reasons::FORMAT_TICKED_OPTION);
         };
         let output = temporary("format_text", self.temporary());
         let _ = write!(statements, "::hglrt::str {output}; ");
@@ -112,9 +110,9 @@ impl Emitter<'_> {
                         // FMT-9: read each requested clock once.
                         let (clock, source) = if place.name == "engine_time" {
                             let Some(source) = cycle_time.as_ref() else {
-                                return self.missing(
+                                return self.missing_reason(
                                     pattern.value.at,
-                                    "an {engine_time} format place without a lifted node's cycle context",
+                                    &reasons::FORMAT_CYCLE_CONTEXT,
                                 );
                             };
                             (&mut engine_time, source.as_str())
@@ -138,7 +136,10 @@ impl Emitter<'_> {
                         let Some(index) =
                             formatting::argument_index(arguments, place.name, position)
                         else {
-                            return self.missing(pattern.value.at, "an unchecked format place");
+                            return self.missing_reason(
+                                pattern.value.at,
+                                &reasons::UNCHECKED_FORMAT_PLACE,
+                            );
                         };
                         (
                             held[index].as_str(),
@@ -256,7 +257,7 @@ impl Emitter<'_> {
                 scalar @ (Scalar::Date | Scalar::Time | Scalar::Datetime | Scalar::Duration),
             ) => {
                 let Some(plan) = formatting::chrono_specifier(*scalar, specifier) else {
-                    self.unsupported(at, "an unchecked chrono specifier");
+                    self.refuse(at, &reasons::UNCHECKED_CHRONO_SPECIFIER);
                     return;
                 };
                 let temporary_text = temporary("chrono_text", self.temporary());
@@ -356,7 +357,7 @@ impl Emitter<'_> {
         conversion: Option<&Expr>,
     ) -> String {
         let Some(call) = conversion else {
-            return self.missing(at, &format!("the text conversion of `{ty}`"));
+            return self.missing_reason(at, reasons::with(&reasons::TEXT_CONVERSION, &[&ty]));
         };
         let ExprKind::Call { arguments, .. } = &call.kind else {
             unreachable!("text conversion is a call");

@@ -1,0 +1,160 @@
+//! Prints diagnostics and outcomes shared by CLI and target commands.
+
+use std::process::ExitCode;
+
+use hgl_diagnostics::{Diagnostics, render};
+use hgl_runner::{CaseKind, Problem, Report};
+use hgl_source::SourceMap;
+
+use crate::case_outcome::CaseOutcome;
+use crate::{EXIT_FAILED, EXIT_REJECTED};
+
+/// Prints the diagnostics, in source order, and gives the exit status
+/// they call for.
+pub fn report(sources: &SourceMap, mut diagnostics: Diagnostics) -> ExitCode {
+    // The stages report in their own order; show them in source order.
+    diagnostics.sort_by_location();
+    if let Err(error) = render::to_stderr(sources, &diagnostics) {
+        eprintln!("hgl: cannot write diagnostics: {error}");
+        return ExitCode::from(EXIT_FAILED);
+    }
+    if diagnostics.has_errors() {
+        ExitCode::from(EXIT_REJECTED)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Prints runner selection and preparation problems.
+pub fn write_problems(sources: &SourceMap, problems: &[Problem]) {
+    for problem in problems {
+        match problem.at {
+            Some(at) => {
+                let source = sources.file(at.file);
+                eprintln!(
+                    "{}:{}: {}",
+                    source.name(),
+                    source.line_col(at.span.start),
+                    problem.message
+                );
+            }
+            None => eprintln!("hgl: {}", problem.message),
+        }
+    }
+}
+
+/// Prints problems that prevented running a test selection.
+pub fn print_problems(sources: &SourceMap, problems: &[Problem]) -> ExitCode {
+    write_problems(sources, problems);
+    println!("no case was run");
+    ExitCode::from(EXIT_REJECTED)
+}
+
+/// Reports what stopped test preparation before any case (TST-14).
+pub fn print_test_prevention(sources: &SourceMap, report: &Report, summary: bool) -> ExitCode {
+    write_problems(sources, &report.problems);
+    if let Err(error) = render::to_stderr(sources, &report.surviving) {
+        eprintln!("hgl: cannot write diagnostics: {error}");
+        return ExitCode::from(EXIT_FAILED);
+    }
+    if summary {
+        println!("no case was run");
+    }
+    ExitCode::from(EXIT_REJECTED)
+}
+
+/// Prints the outcome of a checked test selection.
+pub fn print_report(sources: &SourceMap, report: &Report) -> ExitCode {
+    if report.prevented() {
+        return print_test_prevention(sources, report, true);
+    }
+    let outcomes: Vec<_> = report
+        .cases
+        .iter()
+        .map(|case| {
+            (
+                case.identity.as_str(),
+                case.kind,
+                CaseOutcome::from_runner(&case.outcome, sources),
+            )
+        })
+        .collect();
+    print_outcomes(&outcomes)
+}
+
+/// Reports an empty selection (TST-15). A path selection also gives the
+/// zero counts consumed by callers that run a file or directory.
+pub fn print_empty_test_selection(path_selected: bool) -> ExitCode {
+    println!("no case was selected: this run shows nothing");
+    if path_selected {
+        println!("rejection cases: 0 passed, 0 failed");
+        println!("executable cases: 0 passed, 0 failed, 0 not run");
+    }
+    ExitCode::SUCCESS
+}
+
+/// Prints current or cached case details and their separate totals (TST-14).
+pub fn print_outcomes(cases: &[(&str, CaseKind, CaseOutcome)]) -> ExitCode {
+    if cases.is_empty() {
+        return print_empty_test_selection(false);
+    }
+    let mut rejected = 0;
+    let mut rejection_failures = 0;
+    let mut passed = 0;
+    let mut failed = 0;
+    let mut skipped = 0;
+    let mut untargeted = 0;
+    for (identity, kind, outcome) in cases {
+        let label = match outcome {
+            CaseOutcome::Passed => "passed",
+            CaseOutcome::Failed(_) => "FAILED",
+            CaseOutcome::NotRun(_) => "not run",
+        };
+        let kind_label = match kind {
+            CaseKind::Rejection => "rejection",
+            CaseKind::Executable => "executable",
+        };
+        println!("{label:<8} {kind_label:<11} {identity}");
+        match (kind, outcome) {
+            (CaseKind::Rejection, CaseOutcome::Passed) => rejected += 1,
+            (CaseKind::Rejection, CaseOutcome::Failed(_)) => rejection_failures += 1,
+            (CaseKind::Executable, CaseOutcome::Passed) => passed += 1,
+            (CaseKind::Executable, CaseOutcome::Failed(_)) => failed += 1,
+            (_, CaseOutcome::NotRun(reason)) => {
+                skipped += 1;
+                untargeted += usize::from(reason == hgl_runner::NO_TARGET);
+            }
+        }
+        if let CaseOutcome::Failed(details) | CaseOutcome::NotRun(details) = outcome
+            && details != hgl_runner::NO_TARGET
+        {
+            for line in details.lines() {
+                println!("    {line}");
+            }
+        }
+    }
+    println!("rejection cases: {rejected} passed, {rejection_failures} failed");
+    if passed + failed + skipped == 0 {
+        println!("executable cases: none selected");
+    } else if untargeted == skipped && passed + failed == 0 {
+        println!(
+            "executable cases: {skipped} not run: {}",
+            hgl_runner::NO_TARGET
+        );
+    } else {
+        println!("executable cases: {passed} passed, {failed} failed, {skipped} not run");
+    }
+    if rejection_failures + failed > 0 {
+        ExitCode::from(EXIT_REJECTED)
+    } else if skipped > 0 {
+        ExitCode::from(EXIT_FAILED)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// `1 file`, `2 files`.
+pub fn count(number: usize, noun: &str) -> String {
+    let plural = if number == 1 { "" } else { "s" };
+    format!("{number} {noun}{plural}")
+}

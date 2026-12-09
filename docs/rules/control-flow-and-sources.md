@@ -19,7 +19,7 @@ transpiler: partial
   unselected child does not evaluate that work (#896, FN-9, ERR-5). Pass-through,
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
   requires of deferred children.
-- A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
+- Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
 - Left: The proposed mapping-child lifetime is tracked in #370.
 
 ## CTRL-3
@@ -38,9 +38,20 @@ transpiler: done
 analyser: done
 
 - A branch's locals do not escape
-- A `var` assigned under a temporal condition has a binding before the `if`, or every branch assigns it (with CTRL-14)
-- Assignments to multiple outer connections are checked separately. Emission of
-  those bindings is tracked under CTRL-14.
+- Reading a `var` after a temporal `if` requires an incoming binding or an assignment on every continuing path (with CTRL-11 and CTRL-14).
+- Assignments to multiple outer connections are checked separately.
+
+lowering, transpiler: done
+
+- Temporal `if` and `switch` arms give the same ordered connections. Each outer
+  binding takes its own typed port and forwards its incoming port in arms that
+  leave it alone. A first assignment on only some paths stays in its arm.
+  Nested selections preserve each projected field's designation when they
+  forward it alone or alongside another field.
+- A temporal selection captures first bindings from every continuing path of
+  a wiring-time expression (CTRL-11). An iterable or loop condition can
+  establish a binding before the first pass. A skipped body, comprehension
+  entry or short-circuit operand contributes no first binding.
 
 ## CTRL-5
 
@@ -53,6 +64,14 @@ analyser: done
 - A speculative reading restores its return and assignment flow through `Mark`;
   a runtime-branch return and its outstanding tail checks cannot leak into the
   reading that stands (CTRL-14).
+
+lowering and transpiler: partial
+
+- A temporal return in a fixed-position or resolved constant-range loop selects the
+  enclosing graph result. Only its continuing arm runs the rest of that pass,
+  later passes and the graph tail. Ordinary collections and unresolved ranges
+  retain the lowering refusal. The hgraph writer budgets 128 expanded passes per
+  graph for the nested selections. Outputless graphs remain under #1042.
 
 ## CTRL-6
 
@@ -85,13 +104,16 @@ analyser: partial
 
 transpiler: partial
 
-- A graph unrolls an ordinary collection or a local fixed-list connection. The current
+- `Step::Each` gives the enclosing graph one pass over fixed connection positions,
+  ordinary range bounds, or ordinary collection values. Changing membership stays
+  on the HIR path pending #1290.
+- A graph unrolls an ordinary collection or a fixed-list connection. The current
   growing-list and dictionary forms use hgraph child graphs.
 - The legacy dynamic list and dictionary loops run. A set connection or a dynamic loop
   key used as an ordinary value is reported.
 - Left: Struct-field loops and rejection of changing membership await #373. The
-  corresponding Core mapping forms are tracked in #370. The target reports a nonlocal
-  fixed-list connection (#986) or a list size left unresolved by constant evaluation (#240).
+  corresponding Core mapping forms are tracked in #370. The target reports a list size left unresolved
+  by constant evaluation (#240).
 
 ## CTRL-8
 
@@ -174,9 +196,9 @@ transpiler: partial
 - A graph selects an `if` during wiring for an ordinary condition or wires a runtime
   selector for a connection. A consumed branch can have no publication (CTRL-3).
   A returning `if` bound directly by a `let` can give the graph's result or continue
-  with the other branch's value.
-- Left: A returning temporal `if` nested in another expression and a consumed temporal
-  `if` that also assigns an outer `var` are reported (#986).
+  with the other branch's value. A consumed temporal `if` can give its value
+  alongside the selected bindings of outer variables.
+- Left: A returning temporal `if` nested in another expression is reported (#1042).
 
 ## CTRL-14
 
@@ -190,12 +212,12 @@ analyser: done
 
 transpiler: partial
 
-- Rebinds a whole connection in wiring-time branches. A temporal branch selects one
-  assigned `var` or the result of its return and continuation. A return from a wiring-time
+- Rebinds a whole connection in wiring-time branches. A temporal branch selects each
+  assigned connection or the result of its return and continuation. A return from a wiring-time
   loop can skip its remaining passes. Ordinary `var` assignments under a temporal
   selector and a bare return in a graph with a result reject in the analyser.
-- Left: A temporal branch assigning multiple outer `var`s and a return from a temporal
-  branch inside an unrolled loop or inside an outputless graph are reported (#986).
+- Left: Returns from a temporal branch in a loop over ordinary values or an unresolved
+  range, or inside an outputless graph, are reported (#1042, incorporating #986).
 
 ## CTRL-15
 
@@ -211,10 +233,16 @@ analyser: partial
 
 transpiler: partial
 
+- An unrolled loop's pass shares the graph's locals, including outer bindings
+  carried across passes. The target wires a fixed-list source once, including a
+  call result, and visits its child ports in position order. A fitted pack
+  supplies the ports in argument order. Lowering expands fixed positions and
+  constant ranges for a temporal return, preserving outer bindings and giving
+  each pass fresh local bindings (CTRL-5).
 - Emits wiring-time and temporal switches, unrolls range and fixed-list connection loops, and
   emits the existing dynamic list and dictionary forms.
 - Left: Field traversal and the changing-membership rejection await #373, with dynamic
-  children moving to #370. The loop size, nonlocal list, set, key and branch return
+  children moving to #370. The loop size, set, key and branch return
   restrictions are listed under CTRL-7 and CTRL-14.
 
 ## CTRL-16

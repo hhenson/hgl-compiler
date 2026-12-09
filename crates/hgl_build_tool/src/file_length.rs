@@ -9,7 +9,7 @@ use crate::Result;
 
 /// Longest Rust source file under `crates/` at the time the gate was added,
 /// ratcheted down as restructuring lands.
-pub(crate) const MAX_FILE_LINES: usize = 8434;
+pub(crate) const MAX_FILE_LINES: usize = 8410;
 
 /// A single Rust source file that exceeded the line limit.
 #[derive(Debug, PartialEq, Eq)]

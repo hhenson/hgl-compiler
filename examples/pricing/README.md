@@ -85,6 +85,17 @@ This example uses a lifted value function because the hgraph target cannot
 yet compile a graph that constructs a quote directly from bid and ask
 connections (hgl-compiler#1225).
 
+A venue switch selects both sides of the market. `venue_mid` starts with the
+primary bid and ask. While the backup venue is selected, each binding follows
+its corresponding backup feed ([CTRL-4][sources], [CTRL-14][sources]).
+
+```hgl
+    if backup {
+        best_bid = backup_bid
+        best_ask = backup_ask
+    }
+```
+
 The widest spread is different: it depends on every quote so far, not
 only the latest. A function that remembers is a node, written by hand. A
 body with `state` or a `when` is one ([FN-2][functions]):
@@ -178,6 +189,37 @@ use examples.pricing::{session}
 eval session(bids: [99.0, 99.5, 100.0, 100.5], asks: [101.0, 101.5])
 ```
 
+The previous close and its venue can supply an opening reference before
+live quotes arrive. The graph publishes this configured pair once at
+startup. [FN-3][functions]
+
+```hgl
+/** The previous close and its venue, available once as a session opens. */
+export fn opening_reference(const previous_close: f64, const venue: str) -> tuple<f64, str> =>
+    (previous_close, venue)
+
+test the_opening_reference_publishes_once {
+    assert eval opening_reference(previous_close: 100.0, venue: "XNYS") == [(100.0, "XNYS")]
+}
+```
+
+When a feed supplies two marks in chronological order, `[-1]` selects the
+latest mark each time it changes ([EXPR-7][expressions]).
+
+```hgl
+export fn latest_mark(marks: list<f64, 2>) -> f64 => marks[-1]
+```
+
+The feed can update a mark and set the displayed depth in one delta.
+An update at or beyond that depth fails with `value.index_out_of_range`
+([TYPE-16][types]).
+
+```hgl
+fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
+    when { return delta<list<f64>>(updated: [slot: mark], size_modified: depth) }
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -187,8 +229,12 @@ $ hgl test . --target hgraph
 passed   executable  examples.pricing::a_value_function_is_called_with_values
 passed   executable  examples.pricing::the_price_waits_for_both_sides
 passed   executable  examples.pricing::the_widest_spread_is_published_when_it_grows
+passed   executable  examples.pricing::the_midpoint_uses_both_sides_of_the_selected_venue
+passed   executable  examples.pricing::the_opening_reference_publishes_once
+passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
+passed   executable  examples.pricing::mark_updates_respect_the_published_depth
 rejection cases: 0 passed, 0 failed
-executable cases: 3 passed, 0 failed, 0 not run
+executable cases: 7 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
@@ -218,6 +264,7 @@ ran examples.pricing.backtest on hgraph: 3 publications
 ```
 
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
+[expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [sources]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
