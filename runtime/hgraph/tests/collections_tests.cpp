@@ -484,6 +484,7 @@ TEST_CASE("a part has core's order where each of its parts has one (OPS-14, TYPE
     const Tree high{1, {Tree{3, {}}}};
     CHECK(order_of(low, high) == partial_ordering::less);
     CHECK(order_of(low, low) == partial_ordering::equivalent);
+    CHECK(low != high);
 }
 
 TEST_CASE("a field of an abstract struct assigned changes that value alone (EXPR-3, TYPE-5)") {
