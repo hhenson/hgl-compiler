@@ -628,7 +628,7 @@ pub struct Expr {
     /// or lifted call, is a connection"). The analyser records it on
     /// every expression of the program once the body it stands in is
     /// read, and on an instance's body with the instance's callees in
-    /// place ([`crate::Program::instance`]); a stage after the analyser
+    /// place ([`crate::Program::make_instance`]); a stage after the analyser
     /// reads it here and works none of it out again.
     pub category: ValueCategory,
 }
@@ -1792,7 +1792,7 @@ pub struct Argument {
 }
 
 /// What identifies a captured argument within a pack (FN-8, GEN-10).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PackKey {
     /// Zero-based position in a positional pack in written order.
     Position(usize),

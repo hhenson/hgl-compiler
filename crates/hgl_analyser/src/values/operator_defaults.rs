@@ -255,18 +255,14 @@ pub(super) fn check_instance(
     made: &mut Vec<Made>,
     (diagnostics, making_paths): (&mut Diagnostics, &dyn Fn() -> Vec<Vec<MakingCall>>),
     graph_diagnostics: &mut Diagnostics,
-) -> Option<crate::instance::CheckedInstance> {
-    let reports = RefCell::new(Diagnostics::new());
-    let instance = program.checked_instance(
-        callee,
-        generics,
-        requirements,
-        inputs,
-        &reports,
-        graph_diagnostics,
-    )?;
-    let mut reports = reports.into_inner();
-    instance.walk_calls(&mut |value| {
+) -> Option<std::sync::Arc<crate::instance_set::Instance>> {
+    let instance =
+        program.instance(program.make_instance(callee, generics, requirements, inputs)?);
+    for report in instance.faults().body.as_slice() {
+        graph_diagnostics.emit(report.clone());
+    }
+    let mut reports = instance.faults().placing.clone();
+    instance.checked.walk_calls(&mut |value| {
         if matches!(value.kind, ExprKind::Call { .. }) {
             follow_defaults(
                 program,

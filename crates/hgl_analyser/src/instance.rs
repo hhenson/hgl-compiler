@@ -14,8 +14,9 @@
 //! answers the requirement ([`Answer`]).
 //!
 //! A target with no generics of its own writes such a declaration once
-//! for each set of types it is called with. [`Program::instance`] gives
-//! it what to write: the signature and the body with each generic
+//! for each set of types it is called with. [`Program::make_instance`]
+//! gives it what to write, once for each instance
+//! ([`crate::instance_set`]): the signature and the body with each generic
 //! parameter replaced by what it stands for at one call, and each
 //! required operation replaced by the call of the candidate that
 //! answers it there. `sum(1.5, 2.5)` gives
@@ -100,6 +101,7 @@ impl InstanceArguments<'_> {
 
 /// A specialized callable, with any reports from rechecking the uses
 /// of an operator result whose type changed (GEN-7).
+#[derive(Debug, Clone)]
 pub(crate) struct CheckedInstance {
     /// The concrete signature used to read the body.
     pub(crate) signature: Signature,
@@ -119,6 +121,7 @@ pub(crate) struct CheckedInstance {
 }
 
 /// The calls whose results changed and the checks their new types caused.
+#[derive(Debug, Clone)]
 pub(crate) struct ResultUseChecks {
     /// Written locations of the calls that selected a different result.
     pub(crate) changed_results: Vec<Location>,
@@ -322,96 +325,11 @@ impl Program {
         default
     }
 
-    /// The signature and the body of `declaration` of `module` as one
-    /// call takes it: `None` for a declaration that is no function, or
-    /// has no body.
-    ///
-    /// `generics` is what each generic parameter stands for, in the
-    /// order declared, and `requirements` what answers each requirement
-    /// the declaration states: both as a call records them
-    /// ([`Callee::Function`], [`Callee::Candidate`]).
-    ///
-    /// A call written in a generic body records what names that body's
-    /// own generic parameters, and requirements that body states
-    /// ([`Answer::Stated`]). Those are given as the body's own instance
-    /// has them: a call in the body this returns names no generic
-    /// parameter of the declaration, and no requirement of it. What each
-    /// expression is and which calls are lifted are recorded again for
-    /// the instance ([`Expr::category`]): the generic body could not say
-    /// what an operation it requires gives (GEN-7).
-    pub fn instance(
-        &self,
-        module: usize,
-        declaration: usize,
-        generics: &[Argument],
-        requirements: &[Answer],
-    ) -> Option<(Signature, Body)> {
-        self.instance_with_functions(module, declaration, generics, requirements, &[])
-    }
-
-    /// Instantiate a declaration with the compile-time functions supplied
-    /// at their original parameter slots (FN-17).
-    pub fn instance_with_functions(
-        &self,
-        module: usize,
-        declaration: usize,
-        generics: &[Argument],
-        requirements: &[Answer],
-        functions: &[(usize, Callee)],
-    ) -> Option<(Signature, Body)> {
-        self.instance_with_packs(
-            (module, declaration),
-            generics,
-            requirements,
-            functions,
-            &[],
-        )
-    }
-
-    /// Instantiate a declaration with its static function and type pack
-    /// arguments, including member types of reflected packs (GEN-17).
-    pub fn instance_with_packs(
-        &self,
-        declaration: (usize, usize),
-        generics: &[Argument],
-        requirements: &[Answer],
-        functions: &[(usize, Callee)],
-        packs: &[TypePackArgument],
-    ) -> Option<(Signature, Body)> {
-        self.instance_with_inputs(
-            declaration,
-            generics,
-            requirements,
-            InstanceInputs {
-                functions,
-                type_packs: packs,
-                ..InstanceInputs::default()
-            },
-        )
-    }
-
-    /// Instantiate a declaration with the inputs its caller supplies.
-    pub fn instance_with_inputs(
-        &self,
-        declaration: (usize, usize),
-        generics: &[Argument],
-        requirements: &[Answer],
-        inputs: InstanceInputs<'_>,
-    ) -> Option<(Signature, Body)> {
-        self.checked_instance(
-            declaration,
-            generics,
-            requirements,
-            inputs,
-            &RefCell::new(Diagnostics::new()),
-            &mut Diagnostics::new(),
-        )
-        .map(|instance| (instance.signature, instance.body))
-    }
-
     /// Instantiate a body and report any configuration that fails to fit
     /// the selected candidate (FN-18, GEN-16). Collect new body reports
     /// separately so the instance walk can point them at its caller (GEN-7).
+    /// Only [`Program::make_instance`] calls this: every other stage reads
+    /// the instance it made.
     pub(crate) fn checked_instance(
         &self,
         (module, declaration): (usize, usize),

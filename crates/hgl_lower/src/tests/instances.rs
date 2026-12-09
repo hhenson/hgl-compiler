@@ -6,7 +6,6 @@ use hgl_analyser::hir::{Argument, Callee, ExprKind, PackKey, walk_statements};
 use hgl_analyser::{Detail, Program, Scalar, Type};
 
 use crate::instances::{CallableLimits, Instances};
-use crate::packs::Captures;
 
 use super::{body, declaration, program, returned};
 
@@ -97,9 +96,10 @@ const fn three() -> i64 => lib::keep(8, left: 9, right: false)
 
     let module = program.module_index("library").expect("library module");
     let index = declaration(&program.modules[module], "keep");
-    let Detail::Callable(signature) = &program.modules[module].details[index] else {
-        panic!("keep is a function");
-    };
+    assert!(matches!(
+        program.modules[module].details[index],
+        Detail::Callable(_)
+    ));
     let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
     assert_eq!(instances.declared(module, index).len(), 3);
 
@@ -121,11 +121,10 @@ const fn three() -> i64 => lib::keep(8, left: 9, right: false)
         ("retyped", ["1[left]:bool", "1[right]:bool"]),
     ] {
         let (callee, arguments) = call(body(&program, "first", name));
-        let captures = Captures::of(&program, callee, signature, arguments);
-        assert_eq!(captures.key(&program).expect("concrete pack"), expected_key);
         let instance = instances
             .find_call(&program, callee, arguments)
             .expect(name);
+        assert_eq!(pack_entries(instance), expected_key);
         assert_eq!(ptr::eq(instance, original), name == "one", "{name}");
         assert_eq!(instance.signature.parameters.len(), 3, "{name}");
         assert!(instance.pack_use.is_none(), "{name}");
@@ -156,9 +155,10 @@ const fn shorter() -> i64 => gather(4)
     )]);
     let module = program.module_index("m").expect("fixture module");
     let index = declaration(&program.modules[module], "gather");
-    let Detail::Callable(signature) = &program.modules[module].details[index] else {
-        panic!("gather is a function");
-    };
+    assert!(matches!(
+        program.modules[module].details[index],
+        Detail::Callable(_)
+    ));
     let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
     assert_eq!(instances.declared(module, index).len(), 3);
 
@@ -186,11 +186,10 @@ const fn shorter() -> i64 => gather(4)
         ("shorter", &["0[0]:i64"][..], &[Scalar::I64][..]),
     ] {
         let (callee, arguments) = call(body(&program, "m", name));
-        let captures = Captures::of(&program, callee, signature, arguments);
-        assert_eq!(captures.key(&program).expect("concrete pack"), key);
         let instance = instances
             .find_call(&program, callee, arguments)
             .expect(name);
+        assert_eq!(pack_entries(instance), key);
         let expected: Vec<_> = types.iter().copied().map(Type::Scalar).collect();
         let parameters: Vec<_> = instance
             .signature
@@ -506,6 +505,101 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
     assert_eq!(suffixes("pick_base", true), ["m__Child"]);
     assert!(suffixes("pick_child_only", true).is_empty());
     assert_eq!(suffixes("pick_any_result", true), ["i64"]);
+}
+
+/// GEN-2, FN-1: lowering writes the instance the analyser read when it
+/// checked the const input its compile-time check reads; it reads no
+/// body a second time (hgl-compiler#1040). A second search makes no new
+/// instance either.
+#[test]
+fn lowering_writes_the_instances_the_analyser_checked() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn show(const pattern: str, value: f64) -> str => format(pattern, value)
+const fn first() -> str => show("{}", 1.5)
+const fn second() -> str => show("{}!", 2.5)
+"#,
+    )]);
+    let module = program.module_index("m").expect("fixture module");
+    let show = declaration(&program.modules[module], "show");
+    let analysed = program.instances().instances().len();
+    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let made = instances.declared(module, show);
+    assert_eq!(made.len(), 2, "one instance for each pattern");
+    for instance in made {
+        assert!(program.instances().analysed(instance.id));
+        assert_eq!(
+            program.instance(instance.id).state(),
+            hgl_analyser::InstanceState::Checked
+        );
+        assert_eq!(program.instance(instance.id).key(), instance.key());
+    }
+    assert!(instances.unchecked().is_empty());
+    let after = program.instances().instances().len();
+    let again = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let ids: Vec<_> = again
+        .declared(module, show)
+        .iter()
+        .map(|instance| instance.id)
+        .collect();
+    assert_eq!(
+        ids,
+        made.iter().map(|instance| instance.id).collect::<Vec<_>>()
+    );
+    assert_eq!(program.instances().instances().len(), after);
+    assert!(after >= analysed);
+}
+
+/// FN-17: a function given at a parameter of function type makes an
+/// instance of its own, which a target asks for after analysis. It is
+/// an entry of the same table, read with no error.
+#[test]
+fn a_function_specialisation_is_an_entry_of_the_table() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn identity(value: i64) -> i64 => value
+const fn first() -> i64 => apply(identity, 1)
+const fn second() -> i64 => apply(identity, 2)
+"#,
+    )]);
+    let module = program.module_index("m").expect("fixture module");
+    let apply = declaration(&program.modules[module], "apply");
+    let limits = CallableLimits {
+        size: 1000,
+        depth: 64,
+        growth: 4,
+    };
+    let instances = Instances::typed(&program, limits);
+    let made = instances.declared(module, apply);
+    assert_eq!(made.len(), 1, "one function, one instance");
+    let key = made[0].key();
+    assert!(matches!(
+        key.functions.as_slice(),
+        [(0, hgl_analyser::instance_set::FunctionKey::Declared { .. })]
+    ));
+    assert_eq!(program.instances().find(key), Some(made[0].id));
+    assert!(instances.unchecked().is_empty());
+}
+
+/// FN-8: the slot, key and type of each entry the instance's packs hold,
+/// as its key has them.
+fn pack_entries(instance: &crate::instances::Instance) -> Vec<String> {
+    instance
+        .key()
+        .pack_entries
+        .iter()
+        .flatten()
+        .map(|(slot, key, ty)| {
+            let key = match key {
+                hgl_analyser::hir::PackKey::Position(index) => index.to_string(),
+                hgl_analyser::hir::PackKey::Name(name) => name.clone(),
+            };
+            format!("{slot}[{key}]:{}", ty.whole().expect("a whole type"))
+        })
+        .collect()
 }
 
 /// Spec #390 P1, shared with the emitter's test and the native run.
