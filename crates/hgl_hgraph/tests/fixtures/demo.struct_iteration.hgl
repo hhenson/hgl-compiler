@@ -100,6 +100,9 @@ const fn changed_fields<S>(before: S, after: S) -> str
     return text
 }
 
+# GEN-19, GEN-7: a constant name reads a member of a generic struct parameter.
+const fn rank_of<S>(row: S) -> i64 requires S in struct => getattr_(row, "rank")
+
 # CTRL-16: in each instance only the pass whose names match reads both.
 const fn paired_fields<S>(lhs: S, rhs: S) -> str requires S in struct {
     var text = ""
@@ -225,6 +228,7 @@ test field_types_and_order {
     let flags = Flags(ready: true, rank: 2)
     assert forward_fields(flags) == "ready=true;rank=2;"
     assert same_fields(flags, Flags(ready: true, rank: 3)) == 1
+    assert rank_of(flags) == 2
     assert changed_fields(quote, Quote(label: "first", bid: 8, ask: 2.5, open: false)) == "bid;open;"
     assert paired_fields(flags, Flags(ready: false, rank: 3)) == "ready=true/false;rank=2/3;"
     var pairs = ""

@@ -51,7 +51,7 @@ impl Typer<'_> {
             // taken back when the language has no member of it to read.
             let mark = self.mark();
             let base = self.expression(&value, None);
-            if language_member(&base.ty) {
+            if language_member(&base.ty) || self.generic_struct(&base.ty) {
                 return Some(self.member_of(base, &field, at));
             }
             self.take_back(mark, false);
@@ -73,6 +73,19 @@ impl Typer<'_> {
             _ => Type::Unknown,
         };
         Some((ExprKind::Unread, ty))
+    }
+
+    /// GEN-3, GEN-7: a generic parameter its requirement states is a
+    /// struct, of either kind. `p.x` of one is read in each instance, and
+    /// so is `getattr_(p, "x")`; a parameter with no such requirement
+    /// keeps the operator's candidates its requirement may state.
+    fn generic_struct(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
+            && super::requirements::category_holds(
+                self.env.program,
+                ty,
+                super::requirements::Categories::ANY_STRUCT,
+            ) == Some(true)
     }
 
     /// The value and the name a `getattr_` call gives, by position or by

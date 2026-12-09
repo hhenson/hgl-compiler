@@ -151,6 +151,29 @@ fn a_constant_getattr_name_reads_the_member() {
     assert_eq!((calls, fields), (1, 2), "the `+` and two field reads");
 }
 
+/// GEN-19, GEN-7: outside a field loop, a constant name reads a member of
+/// a generic parameter its requirement states is a struct, as `p.x`
+/// does. With no such requirement the call keeps the operator's
+/// candidates: one the requirement states, or none.
+#[test]
+fn a_constant_getattr_name_reads_a_generic_struct_parameter() {
+    let checked = module(concat!(
+        "struct Point { x: f64 }\n",
+        "const FIELD: str = \"x\"\n",
+        "const fn literal<S>(p: S) -> f64 requires S in struct => getattr_(p, \"x\")\n",
+        "const fn named<S>(p: S) -> f64 requires S in struct => getattr_(p, FIELD)\n",
+        "const fn stated<S>(p: S) -> f64 requires getattr_(S, str) -> f64 => getattr_(p, \"x\")\n",
+        "const fn open<S>(p: S) -> f64 => getattr_(p, \"x\")\n",
+        "const fn uses(p: Point) -> f64 => literal(p) + named(p)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:34 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-19: a program's own candidate still serves a value whose type
 /// the language reads no member of.
 #[test]
