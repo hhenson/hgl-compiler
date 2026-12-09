@@ -33,6 +33,7 @@ mod field_types;
 mod fixed_list_candidates;
 mod forms;
 mod forwarded_callbacks;
+mod function_names;
 mod function_specificity;
 mod generic_instances;
 mod generic_results;

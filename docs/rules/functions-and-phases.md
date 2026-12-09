@@ -270,6 +270,7 @@ analyser: partial
 - A written operator reference binds its supplied generic arguments first. For a partially written reference, the enclosing dependent call's input alternatives and requirements constrain the callback before its candidates are ranked (GEN-3, GEN-5). Requirement trials use the candidate result, the reflected packs, already bound generic arguments, and laws of static arguments resolved at the trial's types, including in defaults (GEN-18). Candidates whose requirements hold take precedence over those still needing evidence, including when their reflected input types are identical (GEN-7). The enclosing call keeps its actual argument types, including split inputs given to `map` (MAP-2).
 - A reflected anonymous parameter beyond the fixed template needs a written type. This also applies when only a candidate supplies the reflected template. Arguments of a homogeneous callback pack can determine its generic element type.
 - A call through a function parameter gives arguments by position or by a name written in its template (FN-17).
+- A function's or an operator's name read as an ordinary value, anywhere but as a callee or the argument of a parameter that takes a function, reports local `function.value` where it is written. An operand of a call not read, or of a parameter whose type was rejected, is left unread (FN-17).
 
 transpiler: partial
 
