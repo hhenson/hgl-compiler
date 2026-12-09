@@ -19,9 +19,11 @@
 //! A set's element and a dictionary's key are a scalar, which hgraph
 //! holds as a value of its own; a dictionary's value is a scalar, a set,
 //! a dictionary or a tuple of such positions, whose form the library
-//! converts (TIME-1), and a nullable of a scalar or an enum, whose form
-//! is the `nullables` family's (TYPE-14). This family reports unsupported
-//! temporal forms.
+//! converts (TIME-1), a nullable of a scalar or an enum, whose form is
+//! the `nullables` family's (TYPE-14), and an atomic struct, whose form,
+//! the `structs` family's `TS<S>`, publishes whole: its entry's delta is
+//! the struct (TYPE-16). This family reports unsupported temporal forms,
+//! and a trace of a dictionary of atomic structs (hgl-compiler#1429).
 //! Nested entries (`book["a"]["b"]`) use the `endpoints` family's view of
 //! the complete path for observations (END-8) and checked payload reads.
 //! A key's child as a graph connection (EXPR-7) is the `references`
@@ -30,7 +32,7 @@
 use hgl_analyser::hir::{
     BinaryOperator, EndpointOperation, Expr, ExprKind, Node, Stmt, walk_statement_nodes,
 };
-use hgl_analyser::{Scalar, Type};
+use hgl_analyser::{NamedKind, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::Handler;
 
@@ -61,8 +63,10 @@ fn key(emitter: &Emitter, ty: &Type) -> Option<String> {
 /// True where `ty` is a dictionary's value whose form the library
 /// converts (`keyed_form`): a scalar's, a set's, a dictionary's, and a
 /// tuple's of such positions, whose form is the `structs` family's (the
-/// dispatch point gives it), and a nullable of a scalar or an enum,
-/// whose form is the `nullables` family's ([`super::nullables::entry`]).
+/// dispatch point gives it), a nullable of a scalar or an enum, whose
+/// form is the `nullables` family's ([`super::nullables::entry`]), and an
+/// atomic struct, the `structs` family's `TS<S>` (TYPE-9: "`atomic<V>`
+/// stops expansion at a complete ordinary V").
 fn entry_form(ty: &Type) -> bool {
     matches!(
         ty,
@@ -70,6 +74,29 @@ fn entry_form(ty: &Type) -> bool {
     ) || matches!(ty, Type::Set(_) | Type::Dict { .. })
         || matches!(ty, Type::Tuple(positions) if !positions.is_empty() && positions.iter().all(entry_form))
         || super::nullables::entry(ty)
+        || matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Named { kind: NamedKind::Struct, .. }))
+}
+
+/// True where `ty` is a dictionary whose value is an atomic struct, or a
+/// dictionary of such, at any depth. Its C++ value is the struct's
+/// (`composites`), so a trace of it, which is of the C++ type, would take
+/// the struct's own delta, field by field, for an entry's, which is the
+/// whole struct (TYPE-16: "`atomic<V>`: V"); the endpoint's delta says so
+/// (`dict_delta<K, S, S>`) and a trace's cannot yet (hgl-compiler#1429).
+fn atomic_entries(ty: &Type) -> bool {
+    match ty {
+        Type::Dict { value, .. } => match &**value {
+            Type::Atomic(payload) => matches!(
+                **payload,
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            ),
+            other => atomic_entries(other),
+        },
+        _ => false,
+    }
 }
 
 /// hgraph's schema of a temporal value of `ty`, where it is a set or a
@@ -360,9 +387,18 @@ fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
 
 // Keyed deltas can cancel inside a keyed child. A tuple child has a
 // different delta representation and keeps its existing publication path.
+// An atomic struct's child is one endpoint of the whole struct, `TS<S>`, as
+// a scalar's is, and stages as a scalar's does (TIME-7).
 fn staged_shape(ty: &Type) -> bool {
     match ty {
         Type::Dict { value, .. } => staged_shape(value),
+        Type::Atomic(payload) => matches!(
+            **payload,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        ),
         Type::Set(_) | Type::Scalar(_) => true,
         _ => false,
     }
@@ -410,6 +446,11 @@ fn stages_writes(selected: &[(&Handler<'_>, Location)], out: usize) -> bool {
 impl Family for Keyed {
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         schema(emitter, ty)
+    }
+
+    // TST-5: a trace of a dictionary of atomic structs ([`atomic_entries`]).
+    fn untraced(&self, emitter: &mut Emitter<'_>, ty: &Type) -> bool {
+        atomic_entries(ty) && schema(emitter, ty).is_some()
     }
 
     // FN-3: the ordinary collection publishes once in its keyed form.

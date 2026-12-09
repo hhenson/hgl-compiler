@@ -11,7 +11,7 @@
 //!
 //! | Lookup | What it answers |
 //! | --- | --- |
-//! | a type's temporal form | [`Family::schema`], hgraph's schema of a temporal value of the type; [`Family::read`], a hook's read of its payload; [`Family::publish`], a publication of a value of it; [`Family::delta`], its `delta_value`; [`Family::constant`], a value of it wired as a connection (FN-3); [`Family::payload`], the C++ type a publication of it takes and a trace of it holds; [`Family::read_type`], the type a read of it gives; [`Family::evaluation`], a node's `eval` that holds what it publishes until it ends |
+//! | a type's temporal form | [`Family::schema`], hgraph's schema of a temporal value of the type; [`Family::read`], a hook's read of its payload; [`Family::publish`], a publication of a value of it; [`Family::delta`], its `delta_value`; [`Family::constant`], a value of it wired as a connection (FN-3); [`Family::payload`], the C++ type a publication of it takes and a trace of it holds; [`Family::read_type`], the type a read of it gives; [`Family::untraced`], whether a trace of it is not written yet; [`Family::evaluation`], a node's `eval` that holds what it publishes until it ends |
 //! | a type's trace cell | [`Family::cell`], one cell of a trace written out (TST-5) |
 //! | a run of statements | [`Family::statements`], a run of them, each with what follows it |
 //! | a statement | [`Family::statement`], a statement of a hook, a source's body or a graph |
@@ -97,6 +97,16 @@ pub(super) trait Family: Sync {
     /// and a trace of one holds its arrivals (TST-16).
     fn payload(&self, _emitter: &mut Emitter<'_>, _ty: &Type) -> Option<String> {
         None
+    }
+
+    /// True where `ty` is the family's and a trace of it (TST-5), an
+    /// eval's recording of it or one written out, is a form the family
+    /// does not write yet: a trace is of `ty`'s C++ type, and its cell's
+    /// delta that type's library delta (`hglrt::delta_t`), which may not
+    /// be the form's. The dispatch point reports one
+    /// ([`Emitter::trace_payload_type`]).
+    fn untraced(&self, _emitter: &mut Emitter<'_>, _ty: &Type) -> bool {
+        false
     }
 
     /// The HGL type that a read of the payload of a temporal value of
@@ -306,6 +316,17 @@ impl Emitter<'_> {
             Some(payload) => Some(payload),
             None => self.written_type(ty, at),
         }
+    }
+
+    /// The C++ type a trace of `ty` holds (TST-5), as [`Self::payload_type`]
+    /// gives it; one no family traces ([`Family::untraced`]) is reported
+    /// at `at`.
+    pub(super) fn trace_payload_type(&mut self, ty: &Type, at: Location) -> Option<String> {
+        if FAMILIES.iter().any(|family| family.untraced(self, ty)) {
+            self.refuse(at, reasons::with(&reasons::TRACE_CELL, &[&ty]));
+            return None;
+        }
+        self.payload_type(ty, at)
     }
 
     /// The HGL type a read of the payload of a temporal value of `ty`

@@ -21,8 +21,11 @@
 //
 // A set's element and a dictionary's key are a type hgraph holds as a value
 // of its own (a scalar, an enum), and a dictionary's value is one whose form
-// this header converts: a scalar's (`TS<T>`), a nullable's
-// (`TS<Optional<T>>`, nullables.h), a set's or a dictionary's. The
+// this header converts: a scalar's or an atomic struct's (`TS<T>`), a
+// nullable's (`TS<Optional<T>>`, nullables.h), a set's or a dictionary's.
+// An entry's delta is its form's (`endpoint_read<V>::delta_type`): an atomic
+// struct's is the whole struct (TYPE-16), where `delta_t` of the struct, the
+// C++ value of both, is its own, field by field. The
 // order of a temporal set's or dictionary's members is hgraph's; the
 // `hglrt::set` and `hglrt::dict` they are read into promise none (CTRL-12).
 //
@@ -108,8 +111,8 @@ hgraph::Value set_value(const Members& members) {
 }
 } // namespace keyed_detail
 
-/// A scalar's form, `TS<T>`, as a dictionary's entry: a value published
-/// whole, whose delta is itself (TYPE-16).
+/// A scalar's form, `TS<T>`, as a dictionary's entry, and an atomic
+/// struct's: a value published whole, whose delta is itself (TYPE-16).
 template <class T>
 struct keyed_form<hgraph::TS<T>> {
     using type = T;
@@ -226,9 +229,14 @@ struct keyed_form<hgraph::TSD<K, V>> {
         return built.build();
     }
 
+    /// An entry's delta, its form's (`endpoint_read<V>::delta_type`): for an
+    /// atomic struct's `TS<S>` the whole struct (TYPE-16: "`atomic<V>`: V"),
+    /// where `delta_t<S>` would be the struct's own delta.
+    using entry_delta = typename endpoint_read<V>::delta_type;
+
     /// hgraph's `Bundle{removed, modified}` of `delta`, each entry updated
     /// as its own form's delta.
-    static hgraph::Value change(const dict_delta<K, value_type>& delta) {
+    static hgraph::Value change(const dict_delta<K, value_type, entry_delta>& delta) {
         const auto* schema = keyed_detail::ts_meta<V>();
         hgraph::MapBuilder modified{keyed_detail::binding_of(hgraph::scalar_descriptor<K>::value_meta()),
                                     keyed_detail::binding_of(schema->delta_value_schema)};
@@ -363,7 +371,7 @@ struct endpoint_read<hgraph::TSS<K>> {
 template <class K, class V>
 struct endpoint_read<hgraph::TSD<K, V>> {
     using value_type = typename keyed_form<V>::type;
-    using delta_type = dict_delta<K, value_type>;
+    using delta_type = dict_delta<K, value_type, typename keyed_form<hgraph::TSD<K, V>>::entry_delta>;
 
     template <class E>
     static delta_type delta(const E& endpoint) {
@@ -562,7 +570,7 @@ struct KeyedWrites<hgraph::TSS<K>> {
 template <class K, class V>
 struct KeyedWrites<hgraph::TSD<K, V>> {
     using Value = typename keyed_form<V>::type;
-    using Delta = dict_delta<K, Value>;
+    using Delta = typename endpoint_read<hgraph::TSD<K, V>>::delta_type;
 
     static Delta additions(const dict<K, Value>& value) {
         Delta result;

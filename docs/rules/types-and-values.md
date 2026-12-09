@@ -180,14 +180,19 @@ transpiler: partial
 - Gives concrete struct applications with supported type and value arguments (`i64`,
   `bool`, finite `f64`, enum, and `Type`) their own nominal schemas and maps their
   substituted fields to child endpoints.
+- Writes a dictionary of atomic structs, `dict<K, atomic<S>>`, nested in a
+  dictionary too, as hgraph's `TSD` of each entry's `TS<S>`; its delta holds each
+  entry's struct whole (TYPE-16), and its writes in one evaluation are one change
+  (TIME-7) (#1224). A field of an atomic struct value is the struct's.
 - Left: Reports abstract temporal structs, structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or packs),
   bundles with unsupported field or type argument schemas, list parts that are
   sets, dictionaries, windows or atomic structs, nullable
   aggregate connections outside a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs
-  (TYPE-14, #965, #1234), non-scalar temporal keys, and dictionary values outside
-  scalars, sets, dictionaries and tuples of supported keyed forms. The family dispatch
+  (TYPE-14, #965, #1234), non-scalar temporal keys, dictionary values outside
+  scalars, sets, dictionaries, atomic structs and tuples of supported keyed forms,
+  and a trace of a dictionary of atomic structs (TST-5, #1429). The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
 ## TYPE-10

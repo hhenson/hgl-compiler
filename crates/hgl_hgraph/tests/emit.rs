@@ -2533,6 +2533,89 @@ fn a_nullable_dictionary_value_is_written() {
     }
 }
 
+/// TYPE-9, TYPE-16, hgl-compiler#1224: a dictionary of atomic structs is
+/// hgraph's `TSD` of each struct's `TS<S>`, whose delta holds each entry's
+/// struct whole (`dict_delta<K, S, S>`), and none of its tests is blocked.
+#[test]
+fn a_dictionary_of_atomic_structs_is_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.atomic_struct_dict.hgl",
+            include_str!("fixtures/demo.atomic_struct_dict.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-atomic_struct_dict.cpp")
+        .unwrap()
+        .text;
+    let fill = "::hgl::demo_hgl::atomic_struct_dict_hgl::m_::Fill_hgl";
+    for written in [
+        format!("::hgraph::TSD<::hgraph::Str, ::hgraph::TS<{fill}>>"),
+        format!("::hgraph::TSD<::hgraph::Str, ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<{fill}>>>"),
+        format!("::hglrt::dict_delta<::hgraph::Str, {fill}, {fill}>"),
+    ] {
+        assert!(unit.contains(&written), "{written} in\n{unit}");
+    }
+}
+
+/// TST-5, hgl-compiler#1429: a trace of a dictionary of atomic structs, an
+/// eval's recording of one, one written out and one replayed, is reported:
+/// a trace is of the C++ type, whose library delta is the struct's own,
+/// where an entry's is the whole struct (TYPE-16).
+#[test]
+fn a_trace_of_a_dictionary_of_atomic_structs_is_reported() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Fill {\n",
+                "    quantity: i64\n",
+                "}\n",
+                "fn by_key(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {\n",
+                "    when { return delta<dict<str, atomic<Fill>>>(updated: [\"a\": fill]) }\n",
+                "}\n",
+                "fn count(fills: dict<str, atomic<Fill>>) -> i64 {\n",
+                "    when { return 1 }\n",
+                "}\n",
+                "test recorded {\n",
+                "    assert eval by_key(fill: [Fill(quantity: 1)]) == eval by_key(fill: [Fill(quantity: 1)])\n",
+                "}\n",
+                "test written {\n",
+                "    assert eval by_key(fill: [Fill(quantity: 1)]) == [\n",
+                "        delta<dict<str, atomic<Fill>>>(updated: [\"a\": Fill(quantity: 1)]),\n",
+                "    ]\n",
+                "}\n",
+                "test replayed {\n",
+                "    assert eval count(fills: [delta<dict<str, atomic<Fill>>>(updated: [\"a\": Fill(quantity: 1)])]) == [1]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    let declined = "the hgraph target does not write a trace of `dict<str, atomic<Fill>>` yet";
+    assert_eq!(
+        emitted.blocked("recorded"),
+        Some(format!("m.hgl:12:12 {declined}"))
+    );
+    assert_eq!(
+        emitted.blocked("written"),
+        Some(format!("m.hgl:15:12 {declined}"))
+    );
+    assert_eq!(
+        emitted.blocked("replayed"),
+        Some(format!("m.hgl:20:30 {declined}"))
+    );
+}
+
 /// The temporal forms of a list and of a tuple (`lists`): published whole
 /// and by delta, read whole and by child, a child wired, a list replayed
 /// and recorded, and the value an eval's result holds kept for a cell
