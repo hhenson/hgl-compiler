@@ -31,6 +31,7 @@ use crate::declared::{
     names_parameter, same_type, substitute_with_members, substitute_within, weight,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
+use crate::instance_set::{InstanceKey, by_value};
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Phase, Program, Role,
 };
@@ -40,7 +41,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
     Type,
 };
-use crate::{codes, error, local_error};
+use crate::{codes, error};
 
 impl<'a> Typer<'a> {
     /// GEN-3: each type written in the declaration being read is held
@@ -2530,9 +2531,9 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
                         SyntaxKind::ConstraintSet => "a set",
                         _ => "a value",
                     };
-                    diagnostics.emit(local_error(
+                    diagnostics.emit(error(
                         Category::Constraint,
-                        codes::local::REQUIREMENT_OPERAND,
+                        codes::REQUIREMENT_OPERAND,
                         Location::new(file, operand.span()),
                         format!("a named operator requirement supplies types, and this is {what}"),
                         "GEN-16",
@@ -2991,7 +2992,10 @@ pub(super) fn instances_hold(
             let independent = source.body((index, position)).map(|body| {
                 let mut calls = Vec::new();
                 made_in(program, body, &mut calls);
-                calls.iter().map(source_call_key).collect::<HashSet<_>>()
+                calls
+                    .iter()
+                    .map(|call| source_call_key(program, call))
+                    .collect::<HashSet<_>>()
             });
             let declared = own((index, position));
             for (slot, default) in module
@@ -3099,7 +3103,7 @@ pub(super) fn instances_hold(
                 let needs_instance = call_index < body_calls
                     && independent
                         .as_ref()
-                        .is_some_and(|calls| !calls.contains(&source_call_key(&call)));
+                        .is_some_and(|calls| !calls.contains(&source_call_key(program, &call)));
                 if call.required.is_some()
                     || needs_instance
                     || passes_on(&call.generics, &declared)
@@ -3122,7 +3126,7 @@ pub(super) fn instances_hold(
                         independent_roots
                             .entry((index, position))
                             .or_default()
-                            .insert(source_call_key(&call));
+                            .insert(source_call_key(program, &call));
                     }
                     given.push(call);
                 }
@@ -3239,14 +3243,14 @@ pub(super) fn instances_hold(
     // with every call it is made from: two calls of `wrap<1>` are one
     // instance of it.
     let mut roots: Vec<(Made, Vec<InstanceRoot>)> = Vec::new();
-    let mut root_of: HashMap<String, usize> = HashMap::new();
+    let mut root_of: HashMap<InstanceKey, usize> = HashMap::new();
     for mut made in given
         .into_iter()
         .filter(|made| checks_instance(made.callee, &made.generics, made.test_candidates))
     {
         // A root whose input could not be read can still check the inputs
         // already known. Only exhaustion while following instances is a limit.
-        let key = instance_key(&made);
+        let key = instance_key(program, &made);
         let from = InstanceRoot {
             at: made.at,
             via: made.via.take(),
@@ -3275,23 +3279,24 @@ pub(super) fn instances_hold(
     // not told again for it: a call found inside a forwarding instance
     // starts a walk of its own that its root's walk can repeat. So each
     // instance a walk follows carries the root's calls not yet told it.
-    let mut told = HashSet::<(String, Location)>::new();
+    let mut told = HashSet::<(InstanceKey, Location)>::new();
     for (root, all_calls) in roots {
-        let root_key = instance_key(&root);
-        let untold = |told: &HashSet<(String, Location)>, key: &String, calls: &[usize]| {
-            calls
-                .iter()
-                .copied()
-                .filter(|&call| !told.contains(&(key.clone(), all_calls[call].at)))
-                .collect::<Vec<_>>()
-        };
+        let root_key = instance_key(program, &root);
+        let untold =
+            |told: &HashSet<(InstanceKey, Location)>, key: &InstanceKey, calls: &[usize]| {
+                calls
+                    .iter()
+                    .copied()
+                    .filter(|&call| !told.contains(&(key.clone(), all_calls[call].at)))
+                    .collect::<Vec<_>>()
+            };
         let root_untold = untold(&told, &root_key, &(0..all_calls.len()).collect::<Vec<_>>());
         if root_untold.is_empty() {
             continue;
         }
         // Each instance this one makes followed once, by what it is: its
         // callee and its arguments, the root's own among them.
-        let mut seen: std::collections::HashSet<String> =
+        let mut seen: std::collections::HashSet<InstanceKey> =
             std::collections::HashSet::from([root_key]);
         let mut waiting = std::collections::VecDeque::from([(root, None, root_untold)]);
         let mut parents = Vec::new();
@@ -3306,7 +3311,7 @@ pub(super) fn instances_hold(
             let root_calls: Vec<InstanceRoot> =
                 making.iter().map(|&call| all_calls[call].clone()).collect();
             let from: Vec<_> = root_calls.iter().map(|call| call.at).collect();
-            let key = instance_key(&made);
+            let key = instance_key(program, &made);
             told.extend(from.iter().map(|&at| (key.clone(), at)));
             let count = followed.entry(made.callee).or_insert(0);
             *count += 1;
@@ -3358,12 +3363,7 @@ pub(super) fn instances_hold(
             }
             // GEN-17: rechecking a reflected result's consumers needs the
             // actual members of the pack supplied by the making call.
-            let inputs = crate::InstanceInputs {
-                type_packs: &made.type_packs,
-                constants,
-                test_candidates: made.test_candidates,
-                ..crate::InstanceInputs::default()
-            };
+            let inputs = made_inputs(&made);
             let declared = own(made.callee);
             let map: Vec<(Location, &Argument)> =
                 declared.iter().copied().zip(&made.generics).collect();
@@ -3461,7 +3461,7 @@ pub(super) fn instances_hold(
                 );
             let mut body_reports = Diagnostics::new();
             let mut instance_calls = Vec::new();
-            let instance = if configured.contains(&made.callee) {
+            let made_instance = if configured.contains(&made.callee) {
                 super::operator_defaults::check_instance(
                     program,
                     made.callee,
@@ -3480,17 +3480,11 @@ pub(super) fn instances_hold(
                 || recheck_resultless
                 || recheck_labels
             {
-                program.checked_instance(
-                    made.callee,
-                    &made.generics,
-                    &made.answers,
-                    inputs,
-                    &RefCell::new(Diagnostics::new()),
-                    &mut body_reports,
-                )
+                read_instance(program, &made, &mut body_reports)
             } else {
                 None
             };
+            let instance = made_instance.as_deref().map(|made| &made.checked);
             if let Some(instance) = &instance
                 && let Some(result_uses) = &instance.result_uses
             {
@@ -3903,18 +3897,20 @@ pub(super) fn instances_hold(
                 via,
             } in calls
             {
-                let Some(key) = bounded_instance_key(callee, &generics, &type_packs, &answers)
-                else {
+                // GEN-13: an argument past the bound on how long or how
+                // deep it grows makes no instance.
+                if bounded_instance_key(callee, &generics, &type_packs, &answers).is_none() {
                     exhausted = true;
                     break;
-                };
+                }
                 // Traversal budgets leave an input unread. A concrete text
                 // that outgrows its argument budget exhausts this walk.
                 if constants.outgrown {
                     exhausted = true;
                     break;
                 }
-                let key = with_test_candidates(with_const_inputs(key, &constants), test_candidates);
+                let parts = (&generics[..], &type_packs[..], &answers[..]);
+                let key = resolved_key(program, callee, parts, &constants, test_candidates);
                 // GEN-7: a call of a function or a candidate in a generic
                 // body was judged where the body is declared, under what
                 // it states. Struct applications and forwarded parameter
@@ -4277,7 +4273,7 @@ pub(super) fn emit_labeled_instance_report(
 /// Gather the paths that make each instance and give it this rejection.
 #[derive(Default)]
 struct InstanceCallRejections {
-    by_instance: HashMap<String, Vec<usize>>,
+    by_instance: HashMap<InstanceKey, Vec<usize>>,
     reports: Vec<(Diagnostic, Vec<Vec<MakingCall>>)>,
 }
 
@@ -4304,7 +4300,7 @@ impl InstanceCallRejections {
             return;
         }
         let made = chain.made;
-        let key = instance_key(made);
+        let key = instance_key(program, made);
         let reports_of = self.by_instance.entry(key).or_default();
         let instance = instance_note(program, made.callee, &made.generics, &made.type_packs);
         let paths = chain.paths(program, callers);
@@ -4463,22 +4459,66 @@ pub(super) fn cycle_flip(
     }
 }
 
-/// What an instance is, written out: its declaration, its generic
-/// arguments and what answers its requirements. A constant argument is
-/// its value however it is written, so `turn<0>` and the `turn<((N + 1)
-/// % 2)>` that comes back to it are one instance.
-fn instance_key(made: &Made) -> String {
-    let key = generic_instance_key(made.callee, &made.generics, &made.type_packs, &made.answers);
-    with_test_candidates(
-        with_const_inputs(key, &made.constants),
-        made.test_candidates,
+/// What an instance a call makes is ([`InstanceKey`]): its declaration,
+/// its generic arguments, what answers its requirements, its const inputs
+/// and whose test candidates it sees. A constant argument is its value
+/// however it is written, so `turn<0>` and the `turn<((N + 1) % 2)>` that
+/// comes back to it are one instance. It is the key the instance is made
+/// by ([`Program::make_instance`]).
+fn instance_key(program: &Program, made: &Made) -> InstanceKey {
+    program.instance_key(
+        made.callee,
+        &made.generics,
+        &made.answers,
+        made_inputs(made),
     )
 }
 
-fn with_test_candidates(key: String, test_candidates: Option<crate::TestCandidateScope>) -> String {
-    match test_candidates {
-        Some(scope) => format!("{key}:test candidates[{}]", scope.module()),
-        None => key,
+/// The instance `made` makes, read once ([`Program::make_instance`]),
+/// with what reading its body reported put in `body_reports` (GEN-7).
+/// Each instance is made once, by its key: the walk reads the table's
+/// entry (GEN-2).
+fn read_instance(
+    program: &Program,
+    made: &Made,
+    body_reports: &mut Diagnostics,
+) -> Option<std::sync::Arc<crate::instance_set::Instance>> {
+    let instance = program.instance(program.make_instance(
+        made.callee,
+        &made.generics,
+        &made.answers,
+        made_inputs(made),
+    )?);
+    body_reports.clone_from(&instance.faults().body);
+    Some(instance)
+}
+
+/// The key of the instance a call an instance makes asks for: what it
+/// calls, its generic arguments, packs and answers, its const inputs
+/// and whose test candidates it sees.
+fn resolved_key(
+    program: &Program,
+    callee: (usize, usize),
+    (generics, type_packs, answers): (&[Argument], &[hir::TypePackArgument], &[hir::Answer]),
+    constants: &ConstArguments,
+    test_candidates: Option<crate::TestCandidateScope>,
+) -> InstanceKey {
+    let inputs = crate::InstanceInputs {
+        type_packs,
+        constants: &constants.values,
+        test_candidates,
+        ..crate::InstanceInputs::default()
+    };
+    program.instance_key(callee, generics, answers, inputs)
+}
+
+/// The inputs a made call gives its instance.
+fn made_inputs(made: &Made) -> crate::InstanceInputs<'_> {
+    crate::InstanceInputs {
+        type_packs: &made.type_packs,
+        constants: &made.constants.values,
+        test_candidates: made.test_candidates,
+        ..crate::InstanceInputs::default()
     }
 }
 
@@ -4537,87 +4577,6 @@ fn generic_instance_key(
         })
         .collect::<Vec<_>>();
     format!("{callee:?}{generics:?}{packs:?}{answers:?}")
-}
-
-fn with_const_inputs(mut key: String, constants: &ConstArguments) -> String {
-    use std::fmt::Write;
-
-    for input in &constants.values {
-        let _ = write!(
-            key,
-            "const[{}]:{}:{}",
-            input.slot,
-            input.key.len(),
-            input.key
-        );
-    }
-    key
-}
-
-/// `ty` with each constant in it, a size or a constant argument at any
-/// depth, held by its value alone, as it is written put aside:
-/// `list<i64, ((N + 1) % 2)>` at `N = 1` is `list<i64, 0>`. What an
-/// instance is ([`instance_key`]) is so its arguments' values.
-fn by_value(ty: &Type) -> Type {
-    let constant = |constant: &Constant| Constant {
-        text: String::new(),
-        value: constant.value.clone(),
-    };
-    let part = |inner: &Type| Box::new(by_value(inner));
-    match ty {
-        Type::Named {
-            name,
-            module,
-            declaration,
-            arguments,
-            kind,
-        } => Type::Named {
-            name: name.clone(),
-            module: *module,
-            declaration: *declaration,
-            arguments: arguments
-                .iter()
-                .map(|argument| match argument {
-                    Argument::Type(ty) => Argument::Type(by_value(ty)),
-                    Argument::Constant(given) => Argument::Constant(constant(given)),
-                    Argument::NoResult => Argument::NoResult,
-                })
-                .collect(),
-            kind: *kind,
-        },
-        Type::Tuple(elements) => Type::Tuple(elements.iter().map(by_value).collect()),
-        Type::List { element, size } => Type::List {
-            element: part(element),
-            size: size.as_ref().map(constant),
-        },
-        Type::Set(inner) => Type::Set(part(inner)),
-        Type::Endpoint(inner) => Type::Endpoint(part(inner)),
-        Type::Atomic(inner) => Type::Atomic(part(inner)),
-        Type::Delta(inner) => Type::Delta(part(inner)),
-        Type::Nullable(inner) => Type::Nullable(part(inner)),
-        Type::Trace { cell, style } => Type::Trace {
-            cell: part(cell),
-            style: *style,
-        },
-        Type::Dict { key, value } => Type::Dict {
-            key: part(key),
-            value: part(value),
-        },
-        Type::RollingWindow {
-            value,
-            maximum,
-            minimum,
-        } => Type::RollingWindow {
-            value: part(value),
-            maximum: constant(maximum),
-            minimum: minimum.as_ref().map(constant),
-        },
-        Type::Result { value, error } => Type::Result {
-            value: part(value),
-            error: part(error),
-        },
-        other => other.clone(),
-    }
 }
 
 /// A call an instance makes: what it calls, with what it gives the
@@ -4983,8 +4942,8 @@ pub(super) fn independent_source_bodies(program: &Program) -> IndependentSourceB
     )
 }
 
-fn source_call_key(call: &Made) -> (Location, String) {
-    (call.at, instance_key(call))
+fn source_call_key(program: &Program, call: &Made) -> (Location, InstanceKey) {
+    (call.at, instance_key(program, call))
 }
 
 /// GEN-7: a failure in a selected result's use points at its call and
@@ -5118,14 +5077,14 @@ fn unique_location(mut locations: impl Iterator<Item = Location>) -> Option<Loca
 fn concrete_body_calls(
     program: &Program,
     instance: &crate::instance::CheckedInstance,
-    independent: Option<&HashSet<(Location, String)>>,
+    independent: Option<&HashSet<(Location, InstanceKey)>>,
     made: &mut Vec<Made>,
 ) {
     let mut calls = Vec::new();
     instance.walk_calls(&mut |expression| made_at(program, expression, &mut calls));
     made.extend(calls.into_iter().filter(|call| {
         call.required.is_none()
-            && !independent.is_some_and(|calls| calls.contains(&source_call_key(call)))
+            && !independent.is_some_and(|calls| calls.contains(&source_call_key(program, call)))
             && call.type_packs.iter().all(|pack| {
                 pack.forwarded_from.is_none() && pack.types_with_prefix().all(super::fit::whole)
             })

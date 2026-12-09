@@ -157,6 +157,46 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "examples.eval_signal",
         "CEVAL-2, TST-5: a `signal` input's `bool` replay in an eval (#1286)",
     ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.results",
+        "ERR-16: an `errors` declaration and the codes it declares (#1453)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.orders",
+        "ERR-16: an `errors` declaration and the codes it declares (#1453)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.desk",
+        "ERR-16: an `errors` declaration and the codes it declares (#1453)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.categories",
+        "GEN-10, GEN-29: a type pack written as an expansion (#1336)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.tuple_specificity",
+        "GEN-10, GEN-29: a type pack written as an expansion (#1336)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.pack_expansion",
+        "GEN-10, GEN-29: a type pack written as an expansion (#1336)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.pack_patterns",
+        "GEN-10, GEN-29: a type pack written as an expansion (#1336)",
+    ),
+    (
+        "hgl_spec/spec/language/tests-and-eval.md",
+        "examples.signal_trace",
+        "TST-5: a `signal` input takes a trace of `true` and `_` (#1286)",
+    ),
 ];
 
 /// The rejection cases of core the compiler does not yet reject, each as

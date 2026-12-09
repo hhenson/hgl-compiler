@@ -1259,10 +1259,14 @@ const fn generic() -> Type => kind(true)
             }
         });
         let (module, declaration, generics, requirements) = called.unwrap();
-        let (_, body) = checked
-            .program
-            .instance(module, declaration, &generics, &requirements)
-            .unwrap();
+        let (_, body) = crate::common::instance(
+            &checked.program,
+            (module, declaration),
+            &generics,
+            &requirements,
+            hgl_analyser::InstanceInputs::default(),
+        )
+        .unwrap();
         let mut queried = Vec::new();
         let mut calls = 0;
         walk_statements(&body.statements, &mut |value| match &value.kind {

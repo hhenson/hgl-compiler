@@ -308,8 +308,8 @@ The declarations before a named test's statements are checked with the
 test as their binding scope (TST-1). A call there sees the module's
 candidates and any candidate of the same operator declared in the test.
 When a generic call needs such a candidate as evidence (GEN-16), the
-call records it as an answer. Lowering distinguishes instances that
-have different test-local answers.
+call records it as an answer. Instances with different answers are
+different instances (`InstanceKey::answers`).
 
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,
@@ -1044,7 +1044,7 @@ read from both sides.
 
 | Where | Rule | What is done |
 | --- | --- | --- |
-| Where the requirement is written | GEN-16 | An operand supplies a type: a value, `answer(7)`, and a set, `answer({i64, str})`, reject at the operand (`local:constraint/requirement.operand`). A name that is no type is `type.not_a_type` where it is read (UNIT-10). An index built on a name nothing binds is `name.unknown` where it is read, with no `requirement.operand` beside it; one that indexes a bound name is a value |
+| Where the requirement is written | GEN-16 | An operand supplies a type: a value, `answer(7)`, and a set, `answer({i64, str})`, reject at the operand (`constraint/requirement.operand`). A name that is no type is `type.not_a_type` where it is read (UNIT-10). An index built on a name nothing binds is `name.unknown` where it is read, with no `requirement.operand` beside it; one that indexes a bound name is a value |
 | In the body of the declaration that states it | GEN-7, EXPR-2 | A call of that operator, by name or by symbol, whose arguments are of the types supplied is admitted, and is of the arrow's type. An argument is given to the operator's parameter by its position or by that parameter's name, `add_(rhs: b, lhs: a)`. One with no type of its own, a sequence or a tuple written out, is read as the type the requirement supplies in its place: `[a] + [b]` under `requires add_(list<T>, list<T>) -> list<T>`. The typed body records `Callee::Required` with the operator and the requirement's position: which candidate it is is selected where `T` is known |
 | The same body, an operation nothing states | GEN-7 | Selected as any call is. `a + b` of two `T` finds no candidate and is `operator.no_candidate`. Under OPS-12, `a == b` also needs `eq_(T, T) -> bool` stated: neither the guarded native fallback nor the `compare_` default alone takes every `T` |
 | At a call that selects the candidate that states it | GEN-16, GEN-5 | Tested with the candidate's generic parameters in place: `add_(f64, f64) -> f64` holds when one most-specific value candidate of `add_` takes two `f64` and gives an `f64`. A requirement names a value operation whatever declares it, a graph's included: core's OPS-9 has "Addition requires a value `add_(T, T) -> T`". It is tested as the call it names would select: the arrow is what the place expects, and a generic value parameter of the operator that nothing says anything of takes its default (GEN-8). Requirement probes keep every supplied result or nullable operand whole, consistently across concrete and generic candidates, containers, quantified requirements and generic functions, because `Callee::Required` lowering cannot materialize implicit reads (ERR-15) |
@@ -1092,7 +1092,7 @@ the body is declared, under what its `requires` states (GEN-7): a named
 operator requirement makes it the required operation; a membership
 (`T in {i64, f64}`) authorises it where "each listed type has one"
 (GEN-3), and each instance then selects its own
-(`values::Selecting`, which `Program::instance` reads for the target);
+(`values::Selecting`, which `Program::make_instance` reads for the target);
 otherwise it is rejected there. Only
 the calls that reach one of those are followed, each instance once
 however many calls make it, and at most `hgl_analyser::INSTANCES`
@@ -1114,9 +1114,11 @@ in each. A type that writes a struct's arguments is held to them, and
 one that writes none to the defaults (GEN-2), which are read where the
 struct is declared.
 
-`Program::instance` puts the two together for a target with no generics
-of its own. Given a declaration, the generic arguments of one call of
-it and that call's answers, it returns the declaration's signature and
+`Program::make_instance` puts the two together for a target with no
+generics of its own. Given a declaration, the generic arguments of one
+call of it, that call's answers and its other inputs, it makes the
+instance once for its key and returns its `InstanceId`
+(`instance_set`). The entry holds the declaration's signature and
 body with each generic parameter replaced by what it stands for, each
 `Callee::Required` replaced by the call of the candidate that answers
 it, each `Stated` answer of a call in the body replaced by what answers
@@ -1124,6 +1126,21 @@ the declaration's own requirement, and a generic value read as a value
 replaced by the constant given (GEN-13). So a call in the returned body
 names no generic parameter of the declaration, and asks for a whole
 instance in turn. Nothing is analysed again.
+
+The instance table (`instance_set::InstanceSet`, on `Program`) has one
+entry for each `InstanceKey`: the declaration, what each generic
+parameter stands for, the function given at each parameter of function
+type (FN-17), the entries its packs hold (FN-8), the const inputs a
+check reads (FN-1), what answers each requirement (GEN-16) and the test
+scope (TST-1). A type in the key is its canonical text (`canonical`)
+until types compare structurally (hgl-compiler#1041). Each entry keeps
+what reading its body reported (`Faults`), so the instance walk
+(`requirements::instances_hold`), the operator-default and
+forwarded-pack walks and lowering read one reading of each instance
+and its reports; none reads an instance's body a second time. Entries
+are kept in the order first asked for. Analysis marks the table's end
+(`InstanceSet::analysed`); a target's function specialisations made
+after it are entries too (`hgl_lower::instances::Instances::unchecked`).
 
 A call that writes the operator's generic arguments, `make<T>()`, is
 the requirement those agree with (GEN-8): what the operator's signature

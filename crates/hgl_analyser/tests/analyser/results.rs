@@ -1312,10 +1312,14 @@ fn a_graph_instance_recovers_a_deferred_captures_output() {
     else {
         panic!("concrete graph call");
     };
-    let (_, instance) = checked
-        .program
-        .instance(*module, *declaration, generics, requirements)
-        .unwrap();
+    let (_, instance) = crate::common::instance(
+        &checked.program,
+        (*module, *declaration),
+        generics,
+        requirements,
+        hgl_analyser::InstanceInputs::default(),
+    )
+    .unwrap();
     let typed: Vec<_> = instance.locals[2..]
         .iter()
         .map(|local| (local.name.as_str(), local.ty.to_string()))

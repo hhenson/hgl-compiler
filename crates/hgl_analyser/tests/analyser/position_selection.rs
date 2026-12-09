@@ -96,7 +96,7 @@ fn a_function_is_still_no_value_of_an_ordinary_generic() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:10:30 local:type/function.value FN-17",
+            "m.hgl:10:30 type/function.value FN-17",
             "m.hgl:11:30 type/function.argument FN-17",
         ],
         "{}",
@@ -120,7 +120,7 @@ fn a_whole_function_is_checked_at_its_parameter() {
         [
             "m.hgl:8:74 type/type.mismatch FN-17",
             "m.hgl:9:69 type/type.mismatch FN-17",
-            "m.hgl:10:67 local:type/function.value FN-17",
+            "m.hgl:10:67 type/function.value FN-17",
         ],
         "{}",
         checked.report,

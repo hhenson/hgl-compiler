@@ -259,7 +259,7 @@ parser: done
 analyser: partial
 
 - Check the fixed template's phase, input names and input and result types. A value target may lift in a temporal template. An anonymous body's phase comes from the accepting template (FN-7).
-- A function type may reflect a named pack `...{Ps}` (GEN-17). A positional pack `...T` in a function type reports local `pack.function_type` at the ellipsis. Callable declarations may still declare positional packs (FN-8).
+- A function type may reflect a named pack `...{Ps}` (GEN-17). A positional pack `...T` in a function type reports `pack.function_type` at the ellipsis. Callable declarations may still declare positional packs (FN-8).
 - When a graph instance completes a call's parameter types, an anonymous callback takes the completed template in its lexical scope. Its synthesized capture inputs are separate from the written arguments (GEN-2).
 - Match a declared function or an operator's selected candidate, infer generic types in either direction, and accept explicit generic arguments on function and operator references. An operator reference uses the public signature, with the written arguments and the template together resolving its generic parameters. Static parameters may be called or passed onward. They hold no runtime value.
 - A named operator call reads a fixed callback against each candidate's function template, including when only the candidate declares the option. The other arguments can resolve its input types, its template sets an anonymous callback's phase, and the supplied function can resolve its result type (GEN-2, GEN-6).
@@ -271,9 +271,9 @@ analyser: partial
 - A written operator reference binds its supplied generic arguments first. For a partially written reference, the enclosing dependent call's input alternatives and requirements constrain the callback before its candidates are ranked (GEN-3, GEN-5). Requirement trials use the candidate result, the reflected packs, already bound generic arguments, and laws of static arguments resolved at the trial's types, including in defaults (GEN-18). Candidates whose requirements hold take precedence over those still needing evidence, including when their reflected input types are identical (GEN-7). The enclosing call keeps its actual argument types, including split inputs given to `map` (MAP-2).
 - A reflected anonymous parameter beyond the fixed template needs a written type. This also applies when only a candidate supplies the reflected template. Arguments of a homogeneous callback pack can determine its generic element type.
 - A call through a function parameter gives arguments by position or by a name written in its template (FN-17).
-- A function's or an operator's name read as an ordinary value, anywhere but as a callee or the argument of a parameter that takes a function, reports local `function.value` where it is written. An operand of a call not read, or of a parameter whose type was rejected, is left unread (FN-17).
-- A function given in a pack declared for a callback goes to the callback parameter its key reaches (FN-8). If that parameter takes a function, the entry is checked against its function type and takes that type. If not, the entry reports local `function.value`.
-- A pack selection passes a whole function argument on to its matched parameter (hgl_spec#406). Core's private `at_position<P>(arg, at)` is selected by the compiler, keyed to that declaration: an argument of type `P` is passed on whole (a function as the function the call fixed, checked at the parameter it reaches), and a `list<P, N>` is read at `at`. A program's own `at_position` is an ordinary operator; FN-17 still rejects its candidate returning a function. The pinned specification does not yet carry the sentence; pin hgl_spec#406 when it lands.
+- A function's or an operator's name read as an ordinary value, anywhere but as a callee or the argument of a parameter that takes a function, reports `function.value` where it is written. An operand of a call not read, or of a parameter whose type was rejected, is left unread (FN-17).
+- A function given in a pack declared for a callback goes to the callback parameter its key reaches (FN-8). If that parameter takes a function, the entry is checked against its function type and takes that type. If not, the entry reports `function.value`.
+- A pack selection passes a whole function argument on to its matched parameter (hgl_spec#406). Core's private `at_position<P>(arg, at)` is selected by the compiler, keyed to that declaration: an argument of type `P` is passed on whole (a function as the function the call fixed, checked at the parameter it reaches), and a `list<P, N>` is read at `at`. A program's own `at_position` is an ordinary operator; FN-17 still rejects its candidate returning a function. FN-17 pinned carries the sentence (hgl_spec#406).
 
 transpiler: partial
 
@@ -342,3 +342,13 @@ transpiler: partial
 - Stores each computed entry once where its `let` runs. Bindings of an existing pack reuse the same entries. SDK cases cover all four forwarding examples, constructor fields, reuse, and a fixed graph loop that carries a connection binding.
 
 Left: A computed spread can be declined when its pass condition depends on a constant computed by a value function (#240, CTRL-16). A condition that reads an ordinary runtime parameter rejects during analysis.
+
+## FN-20
+
+parser: planned
+
+- A declaration's `expect` lines, #1331.
+
+analyser: planned
+
+- Checks `expect` where declared and where a call compiles, #1331, #1333. Runtime guards are #1332.

@@ -431,9 +431,9 @@ fn the_view_takes_one_type() {
             "const fn local(value: i64) -> i64 requires each F in field_types(value) { F == str } => 1\n",
         )),
         [
-            "m.hgl:25:53 local:type/field_types.form GEN-10",
-            "m.hgl:26:52 local:type/field_types.form GEN-10",
-            "m.hgl:27:55 local:type/field_types.form GEN-10",
+            "m.hgl:25:53 type/field_types.form GEN-10",
+            "m.hgl:26:52 type/field_types.form GEN-10",
+            "m.hgl:27:55 type/field_types.form GEN-10",
             "m.hgl:28:66 type/type.not_a_type GEN-10",
         ]
     );

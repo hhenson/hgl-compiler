@@ -203,7 +203,7 @@ analyser: partial
 
 analyser: done
 
-- Property domains are ordinary concrete value types. A generic domain rejects with local `property.domain`.
+- Property domains are ordinary concrete value types. A generic domain rejects with `property.domain`.
 - Each domain in a clause gets its laws and expects its own identity type (EXPR-5). A repeated domain in one or more clauses, or a repeated property in one clause, rejects at the later domain or property (`property.duplicate`).
 - Law queries read the public operator's metadata for the concrete operand type; an ordinary or anonymous function declares no guarantee. Metadata performs no arithmetic transformation.
 
@@ -233,7 +233,7 @@ analyser: partial
 - Left: positive existential constraints do not yet prove a nonempty pack for tuple indexing (#724).
 - A named operator requirement under `each` or `any` checks the value candidates for the current concrete type or key, including nested written types (GEN-16). The candidate's return value does not determine the verdict.
 - An ordinary value context rejects the borrowed view from `schemas(pack)`.
-- `each` and `any` over `field_types(S)` in the `requires` of a function, a candidate and a struct. The view is each field's declared type, a parent's first, with the struct's arguments in place (TYPE-4). Over a type that is no struct neither holds. It is tested in candidate selection (GEN-5) and for a named operator requirement (GEN-16); no body is read. A requirement that comes through the view to itself with no `!` on the cycle holds there. One that comes back to itself outside the view does not hold that way (GEN-16, #1073), and a generic call's requirement is answered with the same steps it was tested with, so it takes the candidate a direct call selects. Where a requirement tested on the way to such a repeat holds with the repeat left out and does not hold with it counted, the program rejects as under a negation, at the call or the requirement that began the whole test (`requires.cycle`, whose catalogue row is proposed; GEN-16 checks a repeat through no view alike). `field_types(Row)` and `field_types(alias::Row)` name a struct that takes no generic argument or whose only parameter is a pack that admits none (the empty pack), or an enum or native type, over which neither quantifier holds; no argument, more than one, or one that is no name reports local `field_types.form`, and a name that binds no type, a generic value parameter or a type pack included, `type.not_a_type`; a struct's type pack is expanded in its fields, and `Ts[key]` takes the member at the struct's key; a candidate's options keep their call values beside the view (GEN-6). A positive `each` says `S` is a struct and makes its requirements known for the field value of a value-code loop over a value of `S` (GEN-7, CTRL-12); each instance rereads the loop with its own fields. Across `||`, in the condition or inside the `each` body, only the requirements both alternatives resolve to alike are known, and an `each` speaks for the parameter its subject is bound to, not one of the same name. `field_types` elsewhere is `name.unknown`.
+- `each` and `any` over `field_types(S)` in the `requires` of a function, a candidate and a struct. The view is each field's declared type, a parent's first, with the struct's arguments in place (TYPE-4). Over a type that is no struct neither holds. It is tested in candidate selection (GEN-5) and for a named operator requirement (GEN-16); no body is read. A requirement that comes through the view to itself with no `!` on the cycle holds there. One that comes back to itself outside the view does not hold that way (GEN-16, #1073), and a generic call's requirement is answered with the same steps it was tested with, so it takes the candidate a direct call selects. Where a requirement tested on the way to such a repeat holds with the repeat left out and does not hold with it counted, the program rejects as under a negation, at the call or the requirement that began the whole test (`requires.cycle`, whose catalogue row is proposed; GEN-16 checks a repeat through no view alike). `field_types(Row)` and `field_types(alias::Row)` name a struct that takes no generic argument or whose only parameter is a pack that admits none (the empty pack), or an enum or native type, over which neither quantifier holds; no argument, more than one, or one that is no name reports `field_types.form`, and a name that binds no type, a generic value parameter or a type pack included, `type.not_a_type`; a struct's type pack is expanded in its fields, and `Ts[key]` takes the member at the struct's key; a candidate's options keep their call values beside the view (GEN-6). A positive `each` says `S` is a struct and makes its requirements known for the field value of a value-code loop over a value of `S` (GEN-7, CTRL-12); each instance rereads the loop with its own fields. Across `||`, in the condition or inside the `each` body, only the requirements both alternatives resolve to alike are known, and an `each` speaks for the parameter its subject is bound to, not one of the same name. `field_types` elsewhere is `name.unknown`.
 - Left: the view over a value of an abstract `S` in a loop (hgl_spec#298); a cycle through `!` is not told (hgl_spec#292); graph field loops (#373).
 
 transpiler: partial
@@ -317,7 +317,7 @@ parser: partial
 analyser: partial
 
 - A constraint call that names an operator is a requirement, and names a value operation
-- An operand written as a value, `answer(7)`, or a set, `answer({i64, str})`, rejects where the requirement is written (GEN-16, local `requirement.operand`); a type, a generic type parameter and a pack member `Ts[key]` stand, and an index built on a name nothing binds keeps only `name.unknown` where the name is read (UNIT-10)
+- An operand written as a value, `answer(7)`, or a set, `answer({i64, str})`, rejects where the requirement is written (GEN-16, `requirement.operand`); a type, a generic type parameter and a pack member `Ts[key]` stand, and an index built on a name nothing binds keeps only `name.unknown` where the name is read (UNIT-10)
 - A candidate that marks a parameter `var` answers none
 - Where a call selects a candidate it is tested with the candidate's generic parameters in place, as the call it names would select: one most-specific value candidate admits the types supplied and gives the arrow's type where one is stated, the operator's defaults taking part (GEN-8)
 - A requirement's result arrow is taken as written: a candidate that gives `result<R, error>` or `R?` answers no arrow of the payload, `-> i64` over a `result` or an `R?`, and `-> i64?` over a `result`, reject at the call (`requires.unmet`) because a required call cannot materialize the implicit read (ERR-15, hgl_spec#306). The result asked whole, TYPE-14 widening to `T?` over a candidate that gives `T`, the GEN-5 guaranteed candidate asked for the complete result, and the ordinary direct-call read (ERR-15) are unchanged. The rule holds for every operator: Core's `convert(T) -> str` is not answered by a candidate that gives `result<str, error>` (#939), with no rule special to `convert`
@@ -389,3 +389,101 @@ analyser: planned
 analyser: planned
 
 - Structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.
+
+## GEN-22
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-23
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-24
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-25
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-26
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-27
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-28
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-29
+
+parser: planned
+
+- An expansion among type arguments, GEN-10 slice 1 #1336.
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-30
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-31
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-32
+
+parser: planned
+
+- An expansion among type arguments, GEN-10 slice 1 #1336.
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-33
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-34
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-35
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-36
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.

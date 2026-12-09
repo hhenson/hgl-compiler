@@ -22,7 +22,7 @@
 //!   asks for, and what an eval's run is wired with (GEN-2, CEVAL-1);
 //! * [`calls`]: what a call gives a parameter it leaves out, and a
 //!   field's default (UNIT-7, UNIT-8, TYPE-5);
-//! * [`canonical`]: the text that tells one instance from another;
+//! * [`canonical`]: the analyser's canonical type text, for names;
 //! * [`graphs`]: what a graph's branches and loops over connections
 //!   take, bind and return, as child graphs (CTRL-7, CTRL-14);
 //! * [`each`]: passes of composition loops in the enclosing graph (CTRL-7, CTRL-15);

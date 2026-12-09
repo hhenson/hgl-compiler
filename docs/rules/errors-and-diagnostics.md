@@ -243,3 +243,13 @@ transpiler: done
 
 - C++ follows the recorded whole, success or nullable form. A lifted call or node publishes the chosen form. A held failure taken as a value fails on its publication cycle, before the consumer runs a handler. Consumers that need child tracking use a projected endpoint. [Compiler issue #355](https://github.com/hhenson/hgl-compiler/issues/355)
 - The SDK cases check that generic `i64` and `f64` instances read checked division into a nullable return in value functions, node handlers and graphs. [Compiler issue #465](https://github.com/hhenson/hgl-compiler/issues/465)
+
+## ERR-16
+
+parser: unscheduled
+
+- The `errors { ... }` declaration is not parsed. The pinned corpus samples are pending in the parser corpus test.
+
+analyser: unscheduled
+
+- A module's declared error codes and the `error_code.unknown` and `error_code.duplicate` rejections. The pinned examples are pending in the analyser corpus test.

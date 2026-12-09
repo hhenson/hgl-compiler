@@ -432,3 +432,33 @@ transpiler: partial
   by their checker stub (#874), and unresolved anonymous-function query operands (#906)
   decline before native compilation. A query block with `return 5` can already
   reject at source against its enclosing `Type` result (#906).
+
+## TYPE-19
+
+analyser: unscheduled
+
+- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+
+## TYPE-20
+
+analyser: unscheduled
+
+- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+
+## TYPE-21
+
+analyser: unscheduled
+
+- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+
+## TYPE-22
+
+analyser: unscheduled
+
+- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+
+## TYPE-23
+
+analyser: unscheduled
+
+- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
