@@ -179,8 +179,11 @@ analyser: partial
 - A `T in struct` requirement admits ordinary field traversal. The name has
   type `str` and the generic body assumes no particular field type. Each
   concrete instance expands the loop using its own ordered layout (GEN-3/7).
-- Left: checks that need the specific field name or type to select a
-  branch or supply a constant argument in the generic body (#373).
+- In the generic body, a condition on the field names selects its branch
+  in each instance (CTRL-16), and `getattr_(other, name)` reads the same
+  field of another value (GEN-19).
+- Left: checks that need the specific field name or type to supply a
+  constant argument in the generic body (#373).
 
 transpiler: partial
 
@@ -261,6 +264,10 @@ analyser: partial
 - In an ordinary struct pass, a resolved constant condition checks its
   selected branch. Type queries in that condition read the current field
   bindings (TYPE-18). A switch label can read the constant field name.
+- In a generic body, an `if` whose condition reads only the names of field
+  loops over a generic struct parameter, constants and literals is
+  selected and checked in each instance: `if name == other` in nested
+  passes reads both fields only in the pass where they match (GEN-7).
 - Left: A module constant computed by a call can remain unresolved in a generic
   value argument within a computed spread or in a pack-key condition (#240). Ordinary
   graph ranges can unroll a bound supplied by such a constant.

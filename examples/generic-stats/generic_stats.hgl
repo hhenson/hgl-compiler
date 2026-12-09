@@ -55,6 +55,19 @@ export const fn mean<const N: i64>(values: list<f64, N>) -> f64 requires N != 0 
     return total / N
 }
 
+/** The names of the fields whose values differ, in the struct's order. */
+export const fn changed_fields<S>(before: S, after: S) -> str
+    requires S in struct && each T in field_types(S) { ne_(T, T) -> bool }
+{
+    var names = ""
+    for name, value in before {
+        if value != getattr_(after, name) {
+            names += name + ";"
+        }
+    }
+    return names
+}
+
 test money_uses_its_own_operator_candidates {
     let small = Money(currency: "GBP", minor: 150)
     let large = Money(currency: "GBP", minor: 250)
@@ -93,4 +106,11 @@ test mean_of_fixed_size_lists {
     let trio: list<f64, 3> = [1.0, 2.0, 6.0]
     assert mean(pair) == 3.5
     assert mean(trio) == 3.0
+}
+
+test changed_fields_compares_each_field_by_name {
+    let before = Money(currency: "GBP", minor: 150)
+    assert changed_fields(before, Money(currency: "GBP", minor: 250)) == "minor;"
+    assert changed_fields(before, Money(currency: "EUR", minor: 250)) == "currency;minor;"
+    assert changed_fields(before, before) == ""
 }

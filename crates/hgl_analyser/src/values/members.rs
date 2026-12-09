@@ -325,14 +325,21 @@ impl<'a> Typer<'a> {
             return self.captured(base, &name, output);
         }
         let at = Location::new(self.env.file, name.span());
-        let variant_proven = self.payload_proven(&base, name.text());
+        self.member_of(base, name.text(), at)
+    }
+
+    /// `base.name` with `base` already read: the projection, or one left
+    /// for the instance or the graph that settles its base. GEN-19: a
+    /// `getattr_` call with a constant name reads through here as well.
+    pub(super) fn member_of(&mut self, base: Expr, name: &str, at: Location) -> (ExprKind, Type) {
+        let variant_proven = self.payload_proven(&base, name);
         let deferred_graph = self.modes.graph
             && !matches!(base.kind, ExprKind::Unread)
             && not_null(Some(&base.ty)).is_some_and(|ty| match ty {
                 Type::Unknown => true,
                 // ERR-3: a lexical guard proves a variant only when the
                 // result settles to an ordinary value.
-                Type::Result { .. } if matches!(name.text(), "value" | "error") => {
+                Type::Result { .. } if matches!(name, "value" | "error") => {
                     variant_proven && self.category(&base) == ValueCategory::Unsettled
                 }
                 // ERR-15 cannot take an implicit success until its type settles.
@@ -347,7 +354,7 @@ impl<'a> Typer<'a> {
                     && self.modes.hook.is_none()
                     && self.category(&base) == ValueCategory::Unsettled =>
                 {
-                    self.struct_field_is_atomic(ty, name.text())
+                    self.struct_field_is_atomic(ty, name)
                 }
                 _ => false,
             });
@@ -355,14 +362,14 @@ impl<'a> Typer<'a> {
             return (
                 ExprKind::DeferredMember {
                     base: Box::new(base),
-                    name: name.text().to_owned(),
+                    name: name.to_owned(),
                     at,
                     variant_proven,
                 },
                 Type::Unknown,
             );
         }
-        self.member_value(base, name.text(), at, variant_proven)
+        self.member_value(base, name, at, variant_proven)
     }
 
     /// Replay a projection when its input becomes concrete. A saved
@@ -1110,7 +1117,7 @@ fn tuple_element(program: &crate::Program, elements: &[Type], position: i64) -> 
 /// error's and its context's parts, and a delta's properties. An
 /// `atomic<S>` under a `?` is an input that may be omitted, and is not
 /// one (TYPE-14).
-fn has_members(ty: &Type) -> bool {
+pub(super) fn has_members(ty: &Type) -> bool {
     matches!(
         ty,
         Type::Named {

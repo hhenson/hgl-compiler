@@ -1,8 +1,9 @@
 # Generic statistics
 
 One running summary written once and used for `i64`, `f64` and a user's
-own `Money` struct, plus a fixed-size mean that refuses an empty list at
-compile time.
+own `Money` struct, a fixed-size mean that refuses an empty list at
+compile time, and a field-by-field comparison written once for any
+struct.
 
 ## Problem
 
@@ -14,6 +15,8 @@ Instead, `Money` supplies its own `+` and `<` candidates to core's
 operators, and one generic node summarizes any type that supports them.
 Alongside it, a fixed-size batch mean takes a list whose length is a
 compile-time constant and rejects an empty list before anything runs.
+An audit trail also asks which fields of a record changed: one generic
+function compares two values of any struct field by field.
 
 ## Features
 
@@ -34,6 +37,10 @@ compile-time constant and rejects an empty list before anything runs.
   with `requires N != 0` ([GEN-13][generics], [TYPE-10][types],
   [GEN-3][generics], [GEN-7][generics], [CTRL-12][control],
   [NUM-1][core-numeric]).
+- A generic loop over a struct's fields, `for name, value in before`, that
+  reads the same field of a second value with `getattr_(after, name)`
+  ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement
+  over `field_types(S)` ([GEN-10][generics], [GEN-3][generics]).
 - Explicit generic arguments on a call, `summary<Money>(...)`
   ([GEN-8][generics]), and compile-time rejection of an unmet
   requirement (`requires.unmet`, [GEN-3][generics]).
@@ -184,6 +191,29 @@ error[constraint/requires.unmet]: the `requires` of `mean` does not hold for thi
     = rule GEN-3
 ```
 
+`changed_fields` names the fields whose values differ. `S in struct`
+lets the body loop over the fields of an `S` ([GEN-10][generics]), and
+the `each` requirement asks for `!=` (`ne_`) on every field type
+([GEN-3][generics]). The loop is unrolled in each instance, one pass per
+field in the struct's order, `name` a constant in its pass
+([CTRL-15][control]). With a constant name, `getattr_(after, name)` is
+the read `after.minor` in the pass where `name` is `"minor"`, so it has
+that field's own type, the same as `value` ([GEN-19][generics]):
+
+```hgl
+export const fn changed_fields<S>(before: S, after: S) -> str
+    requires S in struct && each T in field_types(S) { ne_(T, T) -> bool }
+{
+    var names = ""
+    for name, value in before {
+        if value != getattr_(after, name) {
+            names += name + ";"
+        }
+    }
+    return names
+}
+```
+
 Value tests check `Money`'s operator candidates and `larger` directly
 ([TST-3][tests]):
 
@@ -247,6 +277,18 @@ test mean_of_fixed_size_lists {
 }
 ```
 
+`changed_fields` is instantiated for `Money`, whose fields are compared
+in declaration order:
+
+```hgl
+test changed_fields_compares_each_field_by_name {
+    let before = Money(currency: "GBP", minor: 150)
+    assert changed_fields(before, Money(currency: "GBP", minor: 250)) == "minor;"
+    assert changed_fields(before, Money(currency: "EUR", minor: 250)) == "currency;minor;"
+    assert changed_fields(before, before) == ""
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -257,8 +299,9 @@ passed   executable  examples.generic_stats::money_uses_its_own_operator_candida
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
 passed   executable  examples.generic_stats::mean_of_fixed_size_lists
+passed   executable  examples.generic_stats::changed_fields_compares_each_field_by_name
 rejection cases: 0 passed, 0 failed
-executable cases: 4 passed, 0 failed, 0 not run
+executable cases: 5 passed, 0 failed, 0 not run
 ```
 
 An `eval` application returning `atomic<Summary<Money>>` is left out:
