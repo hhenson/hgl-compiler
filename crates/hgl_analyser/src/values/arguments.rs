@@ -851,6 +851,14 @@ impl<'a> Typer<'a> {
                 },
                 _,
             )) => self.function_argument(node, template),
+            // FN-17: a parameter whose type was rejected may take a function.
+            Some((
+                Slot {
+                    ty: Type::Unknown, ..
+                },
+                _,
+            )) if self.function_name(node).is_some() => self.unknown_operand(node),
+            None => self.unknown_operand(node),
             Some((slot, traced)) => {
                 let value = if takes == Takes::Fields && is_atomic_field(&slot.ty) {
                     let ordinary = field_value_type(&slot.ty);
@@ -886,7 +894,6 @@ impl<'a> Typer<'a> {
                 };
                 self.fit_argument(value, slot, traced, takes)
             }
-            None => self.expression(node, Some(&Type::Unknown)),
         };
         hir::Argument {
             parameter,
