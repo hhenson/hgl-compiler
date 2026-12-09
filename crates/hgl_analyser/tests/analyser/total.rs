@@ -252,7 +252,9 @@ fn values_read_again_are_counted_for_each_statement() {
 /// such an argument is tried in turn, which would multiply the work at
 /// each level; the readings are counted for each statement, and one that
 /// needs more than its bound is reported (`reading.limit`): what is
-/// past it is not judged, and is never accepted.
+/// past it is not judged, and is never accepted. Each level is tried as
+/// a `list<i64>` and as a `list<f64>`, two readings that are not the
+/// same, so keeping readings (#1039) does not bring it within the bound.
 #[test]
 fn candidate_trials_past_a_statements_bound_are_reported() {
     let depth = 40;
