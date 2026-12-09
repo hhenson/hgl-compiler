@@ -172,6 +172,8 @@ pub(crate) enum OwnerRole {
     Constant,
     /// `instantiate`.
     Instantiate,
+    /// `errors { … }` (ERR-16).
+    ErrorCodes,
     /// `test name { … }` or `integration_test name { … }`.
     Test,
     /// A runnable documentation example (SDOC-9).
@@ -196,6 +198,7 @@ impl OwnerRole {
             OwnerRole::NativeType => "native_type",
             OwnerRole::Constant => "constant",
             OwnerRole::Instantiate => "instantiate",
+            OwnerRole::ErrorCodes => "error_codes",
             OwnerRole::Test => "test",
             OwnerRole::Example => "example",
             OwnerRole::TestContext => "test_context",
@@ -239,6 +242,8 @@ pub(crate) enum Slot {
     Value,
     /// Instantiation `n` of an `instantiate` item (GEN-8).
     Instantiation(u32),
+    /// Code `n` of an `errors` block (ERR-16).
+    ErrorCode(u32),
     /// A native implementation's contract body (NATIVE-3).
     Contract,
     /// The body.
@@ -267,6 +272,7 @@ impl Slot {
             Slot::Type => "type".to_string(),
             Slot::Value => "value".to_string(),
             Slot::Instantiation(n) => format!("instantiation[{n}]"),
+            Slot::ErrorCode(n) => format!("error_code[{n}]"),
             Slot::Contract => "contract".to_string(),
             Slot::Body => "body".to_string(),
             Slot::Recovered => "recovered".to_string(),

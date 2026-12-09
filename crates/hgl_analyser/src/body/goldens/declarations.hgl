@@ -20,6 +20,8 @@ export native type Store {
 
 const limit: i64 = 10
 
+errors { "order.lot", "order.price", }
+
 operator plus<T>(a: T, b: T) -> T properties<i64> { associative, identity = 0 }
 
 impl const fn plus(a: i64, b: i64) -> i64 => a + b

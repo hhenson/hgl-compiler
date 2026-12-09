@@ -11,7 +11,7 @@ use hgl_source::Span;
 
 use super::super::origin::{TokenRole, TokenSite};
 use super::super::owner::{FileHeader, ImportDescriptor, ModuleHeader, OwnerRole, Slot};
-use super::super::terms::{Binder, Policy, Use};
+use super::super::terms::{Binder, Literal, Policy, Use};
 use super::{Kids, Lower, tokens};
 
 /// The role of an owner node.
@@ -24,6 +24,7 @@ pub(super) fn role(node: &SyntaxNode) -> OwnerRole {
         K::EnumDecl => OwnerRole::Enum,
         K::NativeTypeDecl => OwnerRole::NativeType,
         K::ConstantDecl => OwnerRole::Constant,
+        K::ErrorCodesDecl => OwnerRole::ErrorCodes,
         K::InstantiateDecl => OwnerRole::Instantiate,
         K::TestDecl => OwnerRole::Test,
         K::TestContext => OwnerRole::TestContext,
@@ -155,6 +156,18 @@ pub(super) fn owner(lower: &mut Lower<'_>, root: &SyntaxNode) {
             };
             lower.root(Slot::Value, value);
         }
+        K::ErrorCodesDecl => {
+            // ERR-16: each code a string atom at its own origin.
+            let codes = kids.all(|kid| kid.kind() == K::ErrorCode);
+            for (index, code) in codes.iter().enumerate() {
+                let at = lower.origin(code);
+                let root = match tokens(code).find(|token| token.kind() == K::Str) {
+                    Some(text) => lower.atom(Literal::String(text.text().into()), at),
+                    None => lower.missing(code, code.span().end),
+                };
+                lower.root(Slot::ErrorCode(index as u32), root);
+            }
+        }
         K::InstantiateDecl => {
             let items = kids.all(|kid| kid.kind() == K::Instantiation);
             for (index, item) in items.iter().enumerate() {
@@ -209,6 +222,14 @@ impl Lower<'_> {
         use SyntaxKind as K;
         let site = self.origin(root);
         let words: Vec<SyntaxToken> = tokens(root).collect();
+        // `errors { … }` (ERR-16): its word is the form's, and it has no
+        // name.
+        if root.kind() == K::ErrorCodesDecl {
+            if let Some(word) = words.iter().find(|word| word.kind() == K::Ident) {
+                self.retag(site, word.span(), TokenRole::Keyword);
+            }
+            return;
+        }
         // The keyword that the name follows, where the form has one.
         let keyword = match root.kind() {
             K::FnDecl | K::NativeFnDecl => Some(K::KwFn),

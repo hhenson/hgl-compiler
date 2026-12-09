@@ -396,6 +396,7 @@ pub(super) fn is_owner_node(node: &SyntaxNode) -> bool {
             | K::InstantiateDecl
             | K::NativeTypeDecl
             | K::ConstantDecl
+            | K::ErrorCodesDecl
             | K::NativeFnDecl
             | K::TestDecl
             | K::TestContext
