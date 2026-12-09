@@ -4,6 +4,171 @@
 
 The design follows #1243 finding 4(b) and the designer’s addendum (comments 37702 and 38282). The consolidated proposal, Fable review and owner response are on #1254 (47300, 47290 and 47401, question q-26461f12).
 
+## The body tree
+
+A reader starts at an owner, selects a root such as its body or a parameter annotation, then follows local IDs. For example, a block points to its tail expression, a call points to its callee and operands, and the label on an operand points to the token that names it. Two readings of that call share all of these records. Their expected types, selected callees, diagnostics and typed HIR belong to the individual readings.
+
+### Illustrative Rust types
+
+The sketch shows the proposed data and edges. Names and storage layout are provisional. Each ID is a distinct index type. A reference carried outside an owner pairs its local ID with the owner's identity.
+
+```rust
+struct OwnerId(u32);
+struct ExprId(u32);
+struct StmtId(u32);
+struct BlockId(u32);
+struct TypeSiteId(u32);
+struct ConditionId(u32);
+struct OriginId(u32);
+
+struct BodyStore {
+    owners: Box<[OwnerBody]>,               // indexed by OwnerId, frozen after building
+}
+struct OwnerBody {
+    owner: SourceOwner,                     // declaration, test, store, run or instantiate item
+    origin: OriginId,                       // whole written owner, including its header
+    entry: Option<BlockId>,                 // None for an owner without a block body
+    roots: Vec<(RootRole, NodeRef)>,         // ordered header and other non-entry roots
+    exprs: Vec<Located<Expr>>,
+    stmts: Vec<Located<Stmt>>,
+    blocks: Vec<Located<Block>>,
+    types: Vec<Located<WrittenType>>,
+    conditions: Vec<Located<Condition>>,    // the distinct requires forms in the inventory
+    origins: Vec<Origin>,
+}
+enum NodeRef {
+    Expr(ExprId), Stmt(StmtId), Block(BlockId), Type(TypeSiteId), Condition(ConditionId),
+}
+struct Located<T> { origin: OriginId, form: T }
+struct Origin {
+    at: Location,                           // original FileId and half-open byte span
+    form: WrittenForm,                      // includes ArrowBody, BracedBlock, Missing, Recovery
+    written_node_count: usize,              // original subtree count, including the node itself
+    tokens: Vec<(TokenRole, TokenSite)>,     // e.g. arrow, operator, label, binding name
+}
+struct TokenSite { at: Location, spelling: String }
+struct Block {
+    statements: Vec<StmtId>,
+    tail: Option<ExprId>,
+    tail_statement: Option<OriginId>,       // ExprStmt wrapper when the tail was braced
+}
+```
+
+`SourceOwner` carries the existing lexical identity. `RootRole` names the slot, for example a parameter’s type or default, a return annotation, constant initializer or requirement. `WrittenForm` is the builder’s record of what was written, independent of rowan. In particular, `blocks[b].origin` retains `ArrowBody` when `=> e` becomes a block with a tail. Both fuel readers use the original counts on roots and statements. A synthesized missing child has an insertion span and a count of zero. A recovered written subtree retains its actual span, count and surviving children.
+
+```rust
+enum Expr {
+    Literal(LiteralKind, TokenSite),
+    Name(NamePath), ImpliedMember(TokenSite), Group(ExprId), Hole,
+    Tuple(Vec<ExprId>), Sequence(Vec<ExprId>), Pair(ExprId, ExprId),
+    Set(Vec<ExprId>), Keyed(Vec<KeyedEntry>),
+    Range { lower: ExprId, upper: ExprId },
+    ListComprehension(Iteration, ExprId), PackComprehension(Iteration, ExprId),
+    PackKeyMembership { key: ExprId, keys: ExprId },
+    Unary { op: TokenSite, config: Option<Config>, operand: ExprId },
+    Binary { left: ExprId, op: TokenSite, config: Option<Config>, right: ExprId },
+    Member { base: ExprId, name: TokenSite }, Index { base: ExprId, index: ExprId },
+    Call(Call), FunctionReference { name: NamePath, args: Vec<GenericArg> },
+    TypeOf(ExprId),
+    Lambda { params: Vec<Parameter>, result: Option<TypeSiteId>, body: BlockId },
+    Block(BlockId), If { guard: ExprId, then_block: BlockId, otherwise: Option<ExprId> },
+    Eval { config: Option<Config>, target: ExprId }, Run { config: Option<Config>, target: ExprId },
+    Missing, Recovered(Vec<NodeRef>),
+}
+struct Call {
+    form: CallForm,
+    callee: Callee,
+    generics: Option<Vec<GenericArg>>,
+    config: Option<Config>,
+    operands: Vec<Located<Operand>>,        // in written order
+}
+enum CallForm { Ordinary, ExplicitApplication, UndecidedAngles, TypeCall, DeltaConstructor }
+enum Callee { Expression(ExprId), Keyword(TokenSite) }
+enum GenericArg { Type(TypeSiteId), Value(ExprId), UndecidedName(NamePath), Hole(OriginId) }
+enum Operand { Positional(ExprId), Labelled(TokenSite, ExprId), Spread(TokenSite, ExprId) }
+struct Config { origin: OriginId, entries: Vec<(TokenSite, ExprId)> }
+enum KeyedEntry { BareKey(Located<TokenSite>, ExprId), KeyValue(ExprId, ExprId) }
+struct Iteration { binders: Vec<TokenSite>, iterable: ExprId }
+```
+
+`Expr` above lists every variant in the proposal. Labels, literal kinds and operators retain their spelling. A bracket pair is a `Pair` within a `Sequence`. A keyed entry retains a bare field/key spelling for the reader to interpret. A `NamePath` retains its written segments and qualification. An ordinary call of a name such as `ok` keeps its callee expression. The reserved keyword of `error(…)` or `delta<T>(…)` is a keyword callee. `UndecidedAngles` retains the written operands and token sites for GEN-14. A defaulted argument that was left out has no operand entry. A missing required expression in a malformed argument has an entry pointing to `Expr::Missing`.
+
+```rust
+enum Stmt {
+    Expr(ExprId), Return(Option<ExprId>), Local(BindingDecl),
+    Assign { place: ExprId, op: TokenSite, config: Option<Config>, value: ExprId },
+    For(Iteration, BlockId), While(Option<ExprId>, BlockId),
+    Switch { selector: ExprId, arms: Vec<Case> },
+    State(BindingDecl), Cache(BindingDecl), Inject(Vec<(TokenSite, Option<Config>)>),
+    Start(BlockId), Stop(BlockId), When(Option<ExprId>, BlockId),
+    Yield { time: ExprId, value: ExprId },
+    Assert(ExprId), AssertRaises { code: ExprId, body: BlockId },
+    Missing, Recovered(Vec<NodeRef>),
+}
+struct BindingDecl { keyword: TokenSite, name: TokenSite, ty: Option<TypeSiteId>, init: Option<ExprId> }
+struct Case { origin: OriginId, label: Option<ExprId>, body: BlockId } // None for default
+
+struct WrittenType {
+    head: TypeHead,                         // written scalar, name/path, list, function, nullable, etc.
+    args: Vec<TypeArg>,                     // nested type IDs or expression roots in slot order
+    params: Vec<Parameter>,                 // function type's written parameters
+    result: Option<TypeSiteId>,             // function type's written result
+}
+enum TypeArg { Argument(GenericArg), Unbounded(TokenSite) }
+```
+
+A `TypeSiteId` indexes a `Located<WrittenType>`. For `list<T, n>` the first argument is a type site and the second is an expression root. For `list<T>` the argument list ends at the element type. For `list<T, unbounded>` it ends with an `Unbounded` token. `TypeHead` also admits missing and recovered forms. `Parameter` retains the written name when present, modifiers, pack shape, optional type and default sites. Resolved types are published in a separate table keyed by `TypeSiteId`.
+
+### One owner, from source to typed read
+
+```hgl
+module demo
+const fn apply(f: const fn(value: i64) -> i64) -> i64 => f(value: 1)
+```
+
+Proposed slice 1 golden format below. Within each table assign IDs on first visit in source preorder, reserving the parent’s ID before its children. Print the owner and its roots, then type sites, blocks, statements and expressions in ID order. Inline origins as `@start..end/n`, where offsets are file-relative bytes and `n` is the written node count. Token sites have no count. The file ID is shared by all rows. The format omits empty tables and prints named operand roles explicitly.
+
+```text
+owner o0 demo.apply file=0 FnDecl@12..80/17 name="apply"@21..26
+  root param[0] "f"@27..28 type=t0
+  root result=t3
+  entry=b0
+t0 FunctionType@30..57/6 const fn("value"@39..44: t1) -> t2
+t1 ScalarType@46..49/1 i64
+t2 ScalarType@54..57/1 i64
+t3 ScalarType@62..65/1 i64
+b0 Block origin=ArrowBody@66..80/6 arrow="=>"@66..68 statements=[] tail=e0 tail_statement=none
+e0 Call@69..80/5 form=Ordinary callee=e1 generics=none config=none
+  operand[0] Arg@71..79/2 Labelled("value"@71..76, e2)
+e1 Name@69..70/1 "f"
+e2 Literal@78..79/1 Int "1"
+```
+
+Resolution binds `e1` to parameter `f`. The type reader publishes the function signature at `t0` and `i64` at each of `t1`, `t2` and `t3`. Typing follows `b0.tail` to `e0`, uses the label to match the first formal of `t0`, and reads `e2` with expected type `i64`. The call gives the result at `t2`. FN-7 checks it against the enclosing result at `t3` and emits the typed return of that call. The written label remains available for an argument diagnostic, and capture search can still select the six-node arrow scope.
+
+### Pipeline and exit boundary
+
+```mermaid
+flowchart TD
+    P["Parser output (rowan)"] --> B["Build once per owner"]
+    subgraph E["#1254 exit boundary · body readers use IDs and semantic facts"]
+    U["Immutable untyped body store"]
+    U --> R["Resolve body names and ambiguous forms"]
+    R --> F["Bindings, GEN-14 decisions and written-type facts by site ID"]
+    U --> T["Type declarations and read instance obligations"]
+    F --> T
+    end
+    B --> U
+    P --> A["read (including body type scans), phases, forms, laws, signatures"]
+    A --> F
+    U -->|"constant root ID"| C["Private 2A adapter and early constant reader"]
+    P -->|"exact written node"| C
+    C -->|"early constant facts"| A
+    T --> H["Typed HIR and checked instance bodies"]
+```
+
+At the **#1254 exit boundary**, converted body resolution, typing and instance-body reads use store IDs and semantic facts. The arrows from rowan identify the remaining syntax readers. The 2A adapter serves early constants until #1041. All passes keep their existing diagnostic responsibilities.
+
 ## Impact of desugaring only FN-7
 
 Today `Typer::check_body` finds a `Block`, separates its statements from the tail, or finds an `ArrowBody` and extracts its expression. Under 1A, both `=> e` and `{ e }` produce a block with no preceding statements and a tail pointing to `e`. This removes the two ways of finding the tail in named and anonymous functions. `final_expression` still decides whether it returns a value, supplies inference evidence or is discarded. The origin records which form was written, its span and its node count. An empty block, an absent body and an explicit `return e` remain distinct. [Current body reader](../../crates/hgl_analyser/src/values/statements.rs)
