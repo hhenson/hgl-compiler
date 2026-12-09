@@ -634,7 +634,8 @@ struct WriteBadTuple {
             FAIL("expected the growing list to refuse the contradictory delta");
         } catch (const hglrt::Failure& failure) {
             ++refused_publications;
-            CHECK_FALSE(failure.error().code.has_value());
+            CHECK(failure.error().code == "value.index_out_of_range");
+            CHECK(failure.error().message == "the delta updates the position 2 and gives the list a size of 1");
             CHECK(std::string_view{failure.where().file_name()} == "demo/list_publications.hgl");
             CHECK(failure.where().line() == 24);
         }
@@ -648,7 +649,7 @@ struct ObserveBadPublications {
                      hgraph::In<"tuple", ListedTupleSchema, hgraph::InputValidity::Unchecked>) {}
 };
 
-TEST_CASE("a refused list publication in a struct or tuple reports the HGL write (TYPE-16, EXPR-3)") {
+TEST_CASE("an out-of-bounds list delta in a struct or tuple reports the code and HGL write (TYPE-16, EXPR-3)") {
     refused_publications = 0;
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto tick = replayed(wiring, Dense<i64>{1});
