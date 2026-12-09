@@ -222,7 +222,7 @@ impl<'a> Typer<'a> {
         inputs: &CallbackInputs<'_>,
     ) -> Option<(Callee, FunctionType)> {
         if node.kind() == SyntaxKind::FnExpr {
-            return self.anonymous_target(node, template, false);
+            return self.memoised_callback(node, template);
         }
         if matches!(
             node.kind(),
@@ -1163,7 +1163,7 @@ impl<'a> Typer<'a> {
         }
     }
 
-    fn anonymous_target(
+    pub(super) fn anonymous_target(
         &mut self,
         node: &SyntaxNode,
         template: &FunctionType,

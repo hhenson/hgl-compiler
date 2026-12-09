@@ -733,6 +733,23 @@ reference. An anonymous body or membership trial uses its own environment.
 The reader keeps the mutable state of the read, including the values and
 calls learned inside a direct anonymous call.
 
+Some syntax is read more than once: an argument that takes its type from
+its place is tried as each candidate's parameter and read again as the
+selected one's (GEN-5, EXPR-5), and an anonymous function given to an
+operator is read under the call's template and again where the call is
+committed (FN-17). `values/readings` keeps each such reading for the
+construct being read, by its node, the type or template expected of it,
+and the state it was read in: the environment with the instance's or a
+membership trial's arguments (GEN-3, GEN-7), the modes, the flow, the
+selection and result-sink state and the requirement tests underway
+(GEN-10, GEN-16). A reading that changed nothing a taken-back reading
+restores is pure, and stands for a later reading in the same state,
+committed or not; one that changed something serves only a trial that
+takes its reading back, which asks for the value and whether it was
+reported. A reused reading spends none of the construct's allowance of
+rereads (`reading.limit`). So a callback holding another such call is
+read once for each level, not twice (#821, #1039).
+
 The pass is built form by form. So far it reads:
 
 | Form | Rule | What is done |

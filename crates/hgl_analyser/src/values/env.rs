@@ -126,6 +126,57 @@ impl<'a> Env<'a> {
         }
     }
 
+    /// True when a body read in `other` reads as one read in this: the
+    /// same declaration, anonymous scope and inputs, the instance's or a
+    /// trial's arguments compared by value (GEN-3, GEN-7), the rest by
+    /// identity. Used to reuse a memoised reading (`super::readings`).
+    ///
+    /// An anonymous function's body is read in a scope of its own, which
+    /// takes from the enclosing one only where its locals begin
+    /// (`first_local`): with `scope_result` false, the enclosing scope's
+    /// result is not compared (FN-7, CTRL-5).
+    pub(super) fn reads_as(&self, other: &Self, scope_result: bool) -> bool {
+        // `ptr::eq` compares where two references point, not what they hold.
+        fn same<T: ?Sized>(a: Option<&T>, b: Option<&T>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => std::ptr::eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        let (mine, theirs) = (&self.inputs, &other.inputs);
+        std::ptr::eq(self.program, other.program)
+            && std::ptr::eq(self.module, other.module)
+            && self.file == other.file
+            && std::ptr::eq(self.declaration, other.declaration)
+            && std::ptr::eq(self.signature, other.signature)
+            && self.body == other.body
+            && match (&self.anonymous, &other.anonymous) {
+                (Some(mine), Some(theirs)) if !scope_result => {
+                    mine.first_local == theirs.first_local
+                }
+                (mine, theirs) => mine == theirs,
+            }
+            && std::ptr::eq(self.bindings, other.bindings)
+            && std::ptr::eq(self.written, other.written)
+            && std::ptr::eq(self.calls, other.calls)
+            && self.test_candidates == other.test_candidates
+            && mine.arguments.as_deref() == theirs.arguments.as_deref()
+            && same(mine.absent_type_uses, theirs.absent_type_uses)
+            && same(mine.guarded_pack_faults, theirs.guarded_pack_faults)
+            && same(mine.unsettled_results, theirs.unsettled_results)
+            && std::ptr::eq(mine.const_inputs, theirs.const_inputs)
+            && same(
+                mine.pack_inputs.map(|inputs| inputs.values),
+                theirs.pack_inputs.map(|inputs| inputs.values),
+            )
+            && same(
+                mine.pack_inputs.map(|inputs| inputs.types),
+                theirs.pack_inputs.map(|inputs| inputs.types),
+            )
+            && std::ptr::eq(mine.pack_functions, theirs.pack_functions)
+    }
+
     /// Whether this is a named test of either kind (TST-3).
     pub(super) fn testing(&self) -> bool {
         matches!(self.body, BodyKind::Test | BodyKind::IntegrationTest)
