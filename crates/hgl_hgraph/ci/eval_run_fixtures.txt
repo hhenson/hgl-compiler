@@ -28,6 +28,7 @@ crates/hgl_hgraph/tests/fixtures/demo.activity.hgl	4	compiler	baseline 2026-12-0
 crates/hgl_hgraph/tests/fixtures/demo.apps.backtest.hgl	0	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.apps.hgl	1	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.apps.live.hgl	0	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.atomic_collection_fields.hgl	5	compiler	TYPE-9 native bundle emission and same-module diagnostic isolation (#1226)
 crates/hgl_hgraph/tests/fixtures/demo.atomic_list_fields.hgl	7	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.bare_callback_templates.hgl	4	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.bool_keys.hgl	3	compiler	baseline 2026-12-06

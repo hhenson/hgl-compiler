@@ -174,7 +174,10 @@ transpiler: partial
   atomic struct connections, and maps supported children to endpoints. An atomic
   struct's whole value carries a list field, fixed or growing, across hgraph's value
   layer as the bundle's `list_value` schema, packed and read through the list's own
-  value.
+  value. It also carries set and dictionary fields with supported scalar keys
+  and scalar or enum dictionary entries, using hgraph's `Set` and `Map` value
+  schemas. The same-module tests cover lifting over the three collection
+  fields and a source-located diagnostic for an unsupported dictionary field.
 - Boolean membership reads typed SDK proxies as Boolean values, including temporal
   set inputs/results and a dictionary's Boolean key set (TIME-1, SET-1).
 - Gives concrete struct applications with supported type and value arguments (`i64`,
@@ -182,7 +185,9 @@ transpiler: partial
   substituted fields to child endpoints.
 - Left: Reports abstract temporal structs, structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or packs),
-  bundles with unsupported field or type argument schemas, list parts that are
+  bundles with unsupported field or type argument schemas (including dictionary
+  fields with composite entries and keyed fields with non-scalar keys), structural
+  set and dictionary children of structs and tuples, list parts that are
   sets, dictionaries or atomic structs, nullable
   aggregate connections outside a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs
