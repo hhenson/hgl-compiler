@@ -318,7 +318,9 @@ transpiler: partial
 - Writes a nullable of a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs as
   one endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against
-  null, applies partial field deltas and refines in a hook (#965, #1234).
+  null, applies partial field deltas and refines in a hook; a replayed null
+  between present values publishes nothing through a guarded read (#965,
+  #1234, #1228).
 - Left: a nullable of a struct with an optional struct field (deferred in
   `bundle_field` and `nullable_struct_field`) or a list field (at any depth,
   including behind an atomic field), a refined read of one in a graph, and a
