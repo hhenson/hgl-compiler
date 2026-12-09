@@ -26,8 +26,15 @@
 //! anonymous scope only where its locals begin (FN-7, CTRL-5). The
 //! candidate a requirement test is admitting is read only to record a
 //! repeat that leaves it out (GEN-16), which a pure reading does not do
-//! and a trial takes back. And the root a finished requirement test kept
-//! is read by no later reading: the next test clears it where it begins.
+//! and a trial takes back. And of the root and repeats a whole test keeps,
+//! a reading reads only whether the root is kept and which repeats are,
+//! to keep each once; where no whole test is underway, none: the next
+//! test clears them where it begins.
+//!
+//! Whether a reading changed the solver's records is told by stamps,
+//! numbers never given twice, and not by where the records are stored:
+//! memory freed and used again would make a reused reading depend on the
+//! allocator.
 //!
 //! What a reading changed decides where it may be used again. A reading
 //! that changed nothing a taken-back reading would restore (no report,

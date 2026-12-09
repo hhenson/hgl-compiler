@@ -90,6 +90,52 @@ struct SolverProgress {
     /// `cycle_note` to name the cycle in the
     /// rejection the test reports (GEN-16).
     left_out: Rc<Vec<Rc<LeftOut>>>,
+    /// Which root and repeats, and which left-out records, these are:
+    /// a memoised reading compares them, never where they are stored.
+    stamps: Stamps,
+}
+
+/// A number for each state of the root and repeats and of the left-out
+/// records, new at each change and never given again, so two equal
+/// numbers are one state, however memory is reused (`super::readings`,
+/// #1039). The rollback check compares the records, not these, so it
+/// holds them equal.
+#[derive(Clone, Copy, Default)]
+#[cfg_attr(debug_assertions, derive(Debug))]
+struct Stamps {
+    root: u64,
+    left_out: u64,
+}
+
+impl PartialEq for Stamps {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// The next unused stamp (`Stamps`). A thread-local counter
+/// (`thread_local!` gives each thread its own) never gives a number twice.
+fn next_stamp() -> u64 {
+    thread_local! {
+        static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    }
+    NEXT.with(|next| {
+        let stamp = next.get();
+        next.set(stamp + 1);
+        stamp
+    })
+}
+
+impl SolverProgress {
+    /// Notes a change to the root or the repeats.
+    fn root_changed(&mut self) {
+        self.stamps.root = next_stamp();
+    }
+
+    /// Notes a change to the left-out records.
+    fn left_out_changed(&mut self) {
+        self.stamps.left_out = next_stamp();
+    }
 }
 
 /// The saved progress and append positions of a speculative solver read.
@@ -105,19 +151,24 @@ pub(in crate::values) struct SolverContext {
     under_test: Vec<Tested>,
     requirements_testing: Vec<Testing>,
     test_root: Option<Location>,
-    spec_root: Option<*const SpecRoot>,
+    /// While a whole test is underway: whether it has kept its root, and
+    /// the repeats it has met. A reading reads them only to keep the
+    /// root once and each repeat once (`remember_root`, `repeat`).
+    root: Option<(bool, Vec<Tested>)>,
+    /// The repeats left out so far, which a reading reads only to record
+    /// each once (`repeat`).
+    left_out: Vec<Tested>,
 }
 
 /// The solver's progress as a reading leaves it: counts, and the
-/// shared lists by identity and length (`Solver::footprint`). Two equal
+/// stamps of the root, repeats and left-out records (`Solver::footprint`). Two equal
 /// footprints taken around one reading say it recorded nothing.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::values) struct SolverFootprint {
     past_requiring: u32,
     cycles: u32,
-    spec_root: Option<*const SpecRoot>,
-    flip_records: Option<(*const Vec<Rc<FlipRecord>>, usize)>,
-    left_out: (*const Vec<Rc<LeftOut>>, usize),
+    root: Option<u64>,
+    left_out: u64,
 }
 
 /// The current test an admission may attribute a candidate to (GEN-16).
@@ -228,18 +279,18 @@ impl Solver {
                 })
                 .collect(),
             test_root: self.test_root,
-            spec_root: self.spec_root(),
+            root: self.live_root(),
+            left_out: self.left_out_keys().cloned().collect(),
         })
     }
 
     /// True when a reading made in `context` stands under the same
-    /// requirement tests as one made now. The root a past test kept is
-    /// compared only while a whole test is underway: see
-    /// [`Solver::footprint`].
+    /// requirement tests as one made now, with the same repeats recorded.
     pub(in crate::values) fn in_context(&self, context: &SolverContext) -> bool {
         self.keeps_readings()
             && self.test_root == context.test_root
-            && (self.test_root.is_none() || self.spec_root() == context.spec_root)
+            && self.live_root() == context.root
+            && self.left_out_keys().eq(&context.left_out)
             && self.under_test == context.under_test
             && self.requirements_testing.len() == context.requirements_testing.len()
             && self
@@ -254,15 +305,32 @@ impl Solver {
                 })
     }
 
+    /// What a reading may read of the root and repeats of the whole test
+    /// underway: see [`SolverContext`]. Where none is underway they are
+    /// read by none: the next test clears them where it begins
+    /// (`enter_root`).
+    fn live_root(&self) -> Option<(bool, Vec<Tested>)> {
+        self.test_root.map(|_| {
+            (
+                self.progress.spec_root.is_some(),
+                self.progress
+                    .flip_records
+                    .iter()
+                    .map(|record| record.key.clone())
+                    .collect(),
+            )
+        })
+    }
+
+    fn left_out_keys(&self) -> impl Iterator<Item = &Tested> {
+        self.progress.left_out.iter().map(|record| &record.key)
+    }
+
     fn keeps_readings(&self) -> bool {
         !self.answering
             && !self.speculating
             && self.flip_verdict.is_none()
             && self.flip_run.is_none()
-    }
-
-    fn spec_root(&self) -> Option<*const SpecRoot> {
-        self.progress.spec_root.as_ref().map(Rc::as_ptr)
     }
 
     /// What a reading may leave in the solver's progress, compared
@@ -276,14 +344,8 @@ impl Solver {
         SolverFootprint {
             past_requiring: progress.past_requiring,
             cycles: progress.cycles,
-            spec_root: self.spec_root().filter(|_| live),
-            flip_records: live.then(|| {
-                (
-                    Rc::as_ptr(&progress.flip_records),
-                    progress.flip_records.len(),
-                )
-            }),
-            left_out: (Rc::as_ptr(&progress.left_out), progress.left_out.len()),
+            root: live.then_some(progress.stamps.root),
+            left_out: progress.stamps.left_out,
         }
     }
 
@@ -326,15 +388,22 @@ impl Solver {
 
     /// A standalone check starts with no earlier candidate rejections (GEN-16).
     pub(super) fn clear_idle_rejections(&mut self) {
-        if self.requirements_testing.is_empty() {
+        if self.requirements_testing.is_empty() && !self.progress.left_out.is_empty() {
             Rc::make_mut(&mut self.progress.left_out).clear();
+            self.progress.left_out_changed();
         }
     }
 
     fn clear_repeats(&mut self) {
-        self.progress.spec_root = None;
-        Rc::make_mut(&mut self.progress.flip_records).clear();
-        Rc::make_mut(&mut self.progress.left_out).clear();
+        if self.progress.spec_root.is_some() || !self.progress.flip_records.is_empty() {
+            self.progress.spec_root = None;
+            Rc::make_mut(&mut self.progress.flip_records).clear();
+            self.progress.root_changed();
+        }
+        if !self.progress.left_out.is_empty() {
+            Rc::make_mut(&mut self.progress.left_out).clear();
+            self.progress.left_out_changed();
+        }
     }
 
     // Replay pairs verdicts by the chain containing this test. The
@@ -550,6 +619,7 @@ impl Solver {
     pub(super) fn remember_root(&mut self, root: impl FnOnce() -> SpecRoot) {
         if self.progress.spec_root.is_none() {
             self.progress.spec_root = Some(Rc::new(root()));
+            self.progress.root_changed();
         }
     }
 
@@ -632,6 +702,9 @@ impl Solver {
         }
         let root = self.progress.spec_root.clone()?;
         let records = std::mem::take(&mut self.progress.flip_records);
+        if !records.is_empty() {
+            self.progress.root_changed();
+        }
         Some(ReplayPlan { root, records })
     }
 
@@ -741,6 +814,7 @@ impl Solver {
                     .chain([testing.key()])
                     .collect(),
             }));
+            self.progress.left_out_changed();
         }
         if !self.speculating
             && !self.answering
@@ -757,6 +831,7 @@ impl Solver {
                 through_fields,
                 depth: earlier + 1,
             }));
+            self.progress.root_changed();
         }
         Some((step, None))
     }
@@ -979,6 +1054,7 @@ mod tests {
                 spec_root: Some(root.clone()),
                 flip_records: Rc::new(vec![flip.clone()]),
                 left_out: Rc::new(vec![rejected.clone()]),
+                stamps: Stamps::default(),
             },
             ..Solver::default()
         };
