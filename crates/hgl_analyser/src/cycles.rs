@@ -54,8 +54,8 @@ use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::NodeFiltered;
 
-use crate::constant::is_unevaluated_type_query_use;
-use crate::hir::{Callee, Expr, ExprKind, walk_statements};
+use crate::constant::{is_unevaluated_type_query_use, literal};
+use crate::hir::{Callee, Expr, ExprKind, Value, walk_statements};
 use crate::program::{Binding, DeclarationKind, Program, Role};
 use crate::read::{bare_struct_generic_defaults, default_of, parameters, type_child};
 use crate::syntax::{child, name_node_for_span, pack_key_branches, tokens};
@@ -423,7 +423,9 @@ fn struct_members(declaration: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> 
 /// TYPE-18 and UNIT-13: the field types a cold query of `constant`
 /// reads through the members it selects. `type(L.items)` is the
 /// declared type of `items`, so it reads the constants written in that
-/// field's type as well as `L`'s declared type. `type(L)` reads no field.
+/// field's type as well as `L`'s declared type, and an index on the way
+/// selects an element type: `type(L.boxes[0].items)` reads the type of
+/// `items` too. `type(L)` reads no field.
 /// `node` is the name of `constant` in the query's operand.
 fn queried_field_types(program: &Program, constant: Declared, node: &SyntaxNode) -> Vec<Part> {
     let Some(Detail::Constant(declared)) = program.modules[constant.0].details.get(constant.1)
@@ -473,11 +475,43 @@ fn queried_field_types(program: &Program, constant: Declared, node: &SyntaxNode)
                 };
                 ty = next;
             }
+            // `base[index]`: the element type a list, dictionary or tuple
+            // declares (TYPE-10, EXPR-7). An index reads no field, but a
+            // member selected after it does: `type(L.boxes[0].items)`.
+            SyntaxKind::IndexExpr if parent.children().next().as_ref() == Some(&base) => {
+                let Some(next) = indexed_type(&ty, &parent) else {
+                    break;
+                };
+                ty = next;
+            }
             _ => break,
         }
         base = parent;
     }
     reads
+}
+
+/// The type `index` selects from a value of type `ty`: a list's element,
+/// a dictionary's value, or the tuple element a literal position names.
+/// `None` for anything else, which ends a cold query's member walk.
+fn indexed_type(ty: &Type, index: &SyntaxNode) -> Option<Type> {
+    match ty {
+        Type::List { element, .. } => Some(element.as_ref().clone()),
+        Type::Dict { value, .. } => Some(value.as_ref().clone()),
+        Type::Tuple(elements) => {
+            // The position operand: the index node's second child.
+            let position = index.children().nth(1)?;
+            if position.kind() != SyntaxKind::Literal {
+                return None;
+            }
+            let token = tokens(&position).next()?;
+            let (Value::Int(position), _) = literal(&token)? else {
+                return None;
+            };
+            elements.get(usize::try_from(position).ok()?).cloned()
+        }
+        _ => None,
+    }
 }
 
 /// The field type part of the struct field whose name is written at `at`:
