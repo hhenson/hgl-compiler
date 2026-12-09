@@ -187,12 +187,12 @@ transpiler: partial
 - Left: Reports abstract temporal structs, structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or packs),
   bundles with unsupported field or type argument schemas, list parts that are
-  sets, dictionaries, windows or atomic structs, nullable
+  sets, dictionaries or atomic structs, nullable
   aggregate connections outside a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs
   (TYPE-14, #965, #1234), non-scalar temporal keys, dictionary values outside
-  scalars, sets, dictionaries, atomic structs and tuples of supported keyed forms,
-  and a trace of a dictionary of atomic structs (TST-5, #1429). The family dispatch
+  scalars, sets, dictionaries, windows, atomic structs and tuples of supported
+  keyed forms, and a trace of a dictionary of atomic structs (TST-5, #1429). The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
 ## TYPE-10
@@ -257,6 +257,9 @@ transpiler: partial
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
   A window of a `timezone` or a `zoned_time` records and replays its arrivals
   through TYPE-2's scalar connection representation (#957).
+  A dictionary entry, struct field, tuple position or fixed or growing list
+  position can hold a window endpoint. Parent deltas carry the arrival,
+  and the child exposes its own validity, held samples, delta and removed value (#1325).
 - Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
   bundle is declined (a set or tuple field, say) are declined.
   Endpoint restrictions are under END-9.
@@ -286,6 +289,8 @@ transpiler: partial
 - Maps a temporal parameter or configuration of `signal` or `signal?` to hgraph's
   `SIGNAL`. A supplied connection is observed for publications without reading its
   payload. An omitted optional signal never ticks (UNIT-8, END-2).
+- Writes a temporal dictionary with a window as its value type and the
+  corresponding `delta<dict<K, rolling_window<...>>>` (#1325).
 - Writes reference designations of struct fields, including nested fields, and of
   tuple positions, of an ordinary input or a `ref` parameter (FN-16, TIME-10).
 - Left: Other reference targets follow FN-16. Borrowed endpoint call limits are under TIME-9.

@@ -34,6 +34,7 @@
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
 #include <hglrt/values.h>
+#include <hglrt/windows.h>
 
 #include <hgraph/types/generated.h>
 
@@ -252,7 +253,7 @@ result<schema_value_t<schema_of<E>>> checked_whole_result(const E& endpoint) {
 template <class C, auto N>
 struct endpoint_read<hgraph::TSL<C, N>> {
     using Shape = detail::list_schema<hgraph::TSL<C, N>>;
-    using delta_type = delta_t<schema_value_t<hgraph::TSL<C, N>>>;
+    using delta_type = list_delta<schema_value_t<hgraph::TSL<C, N>>, typename endpoint_read<C>::delta_type>;
 
     /// END-7, TIME-9: "`all_valid` is true where every one is, by its own
     /// `valid`, one level deep, an optional child aside ... It is true of a
@@ -289,7 +290,11 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         delta_type change;
         for (const auto& [index, element] : view.modified_items()) {
             static_cast<void>(element);
-            change.updated.emplace(static_cast<i64>(index), endpoint_read<C>::delta(view[index]));
+            const auto child = view[index];
+            // TYPE-11: a window can tick with no arrival.
+            if (has_delta(child)) {
+                change.updated.emplace(static_cast<i64>(index), endpoint_read<C>::delta(child));
+            }
         }
         for (const std::size_t index : view.removed_positions()) {
             change.removed.insert(static_cast<i64>(index));
@@ -310,7 +315,12 @@ namespace detail {
 /// END-4: a child of an output loses its value.
 template <class O>
 void invalidated(const O& child) {
-    static_cast<void>(child.begin_mutation(child.evaluation_time()).invalidate());
+    if constexpr (window_view<O>) {
+        // TYPE-11, END-4: reusing a position starts with no held samples.
+        window_invalidate(child);
+    } else {
+        static_cast<void>(child.begin_mutation(child.evaluation_time()).invalidate());
+    }
 }
 
 /// Fails publication when a delta tries to resize a fixed list (TYPE-16).
@@ -360,7 +370,8 @@ struct publisher<hgraph::TSL<C, N>> {
     /// not valid valid and empty, and ticks, and is no tick of a valid one
     /// (TIME-7); a fixed list's sets no child, and is never a tick.
     template <class O>
-    static void change(const O& out, const delta_t<L>& delta, std::source_location where) {
+    static void change(const O& out, const typename endpoint_read<hgraph::TSL<C, N>>::delta_type& delta,
+                       std::source_location where) {
         // TYPE-16: positions in updated and removed are absolute.
         for (const auto& [index, element] : delta.updated) {
             static_cast<void>(element);
@@ -445,7 +456,8 @@ struct publisher<hgraph::TSL<C, 0>> {
     }
 
     template <class O>
-    static void change(const O& out, const delta_t<L>& delta, std::source_location where) {
+    static void change(const O& out, const typename endpoint_read<hgraph::TSL<C, 0>>::delta_type& delta,
+                       std::source_location where) {
         for (const auto& [index, element] : delta.updated) {
             static_cast<void>(element);
             detail::check_absolute_index(index, 0, where);
@@ -461,7 +473,7 @@ struct publisher<hgraph::TSL<C, 0>> {
                     where);
             }
         }
-        publisher<hgraph::TSL<C>>::change(out, delta_t<list<schema_value_t<C>>>{}, where);
+        publisher<hgraph::TSL<C>>::change(out, typename endpoint_read<hgraph::TSL<C>>::delta_type{}, where);
     }
 };
 

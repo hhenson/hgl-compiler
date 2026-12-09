@@ -17,7 +17,7 @@
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Whole<T>{value}` for a value written whole; the delta itself for a delta |
 //!
 //! A set's element and a dictionary's key are a scalar, which hgraph
-//! holds as a value of its own; a dictionary's value is a scalar, a set,
+//! holds as a value of its own; a dictionary's value is a scalar, a window, a set,
 //! a dictionary or a tuple of such positions, whose form the library
 //! converts (TIME-1), a nullable of a scalar or an enum, whose form is
 //! the `nullables` family's (TYPE-14), and an atomic struct, whose form,
@@ -61,9 +61,9 @@ fn key(emitter: &Emitter, ty: &Type) -> Option<String> {
 }
 
 /// True where `ty` is a dictionary's value whose form the library
-/// converts (`keyed_form`): a scalar's, a set's, a dictionary's, and a
-/// tuple's of such positions, whose form is the `structs` family's (the
-/// dispatch point gives it), a nullable of a scalar or an enum, whose
+/// converts (`keyed_form`): a scalar's, a window's, a set's, a
+/// dictionary's, and a tuple's of such positions, whose form is the
+/// `structs` family's (the dispatch point gives it), a nullable of a scalar or an enum, whose
 /// form is the `nullables` family's ([`super::nullables::entry`]), and an
 /// atomic struct, the `structs` family's `TS<S>` (TYPE-9: "`atomic<V>`
 /// stops expansion at a complete ordinary V").
@@ -71,8 +71,10 @@ fn entry_form(ty: &Type) -> bool {
     matches!(
         ty,
         Type::Scalar(scalar) if !matches!(scalar, Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
-    ) || matches!(ty, Type::Set(_) | Type::Dict { .. })
-        || matches!(ty, Type::Tuple(positions) if !positions.is_empty() && positions.iter().all(entry_form))
+    ) || matches!(
+        ty,
+        Type::Set(_) | Type::Dict { .. } | Type::RollingWindow { .. }
+    ) || matches!(ty, Type::Tuple(positions) if !positions.is_empty() && positions.iter().all(entry_form))
         || super::nullables::entry(ty)
         || matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Named { kind: NamedKind::Struct, .. }))
 }
@@ -603,6 +605,11 @@ impl Family for Keyed {
                 };
                 let native = match operation {
                     EndpointOperation::Valid => "keyed_entry_valid",
+                    EndpointOperation::AllValid
+                        if matches!(child.ty, Type::RollingWindow { .. }) =>
+                    {
+                        "keyed_entry_all_valid"
+                    }
                     EndpointOperation::Modified => "keyed_entry_modified",
                     EndpointOperation::LastModified => "keyed_entry_last_modified",
                     EndpointOperation::DeltaValue => "keyed_entry_delta",

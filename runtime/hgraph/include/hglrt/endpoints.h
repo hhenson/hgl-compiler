@@ -233,7 +233,7 @@ struct whole<hgraph::TS<hgraph::Optional<T>>> {
 /// How a value is published to an output of the schema `S` (TIME-7): a static
 /// `whole(out, value, where)` publishes a complete value, a
 /// `schema_value_t<S>`, and `change(out, delta, where)` a delta of it, a
-/// `delta_t<schema_value_t<S>>`, which fails where its form cannot take it.
+/// `endpoint_read<S>::delta_type`, which fails where its form cannot take it.
 template <class S>
 struct publisher;
 
@@ -277,7 +277,7 @@ void publish_as_form(const O& out, const V& value, std::source_location where) {
     using Given = std::remove_cvref_t<V>;
     if constexpr (std::is_same_v<Given, T>) {
         publisher<S>::whole(out, value, where);
-    } else if constexpr (std::is_same_v<Given, delta_t<T>>) {
+    } else if constexpr (std::is_same_v<Given, typename endpoint_read<S>::delta_type>) {
         publisher<S>::change(out, value, where);
     } else if constexpr (std::is_convertible_v<Given, T>) {
         publisher<S>::whole(out, T(value), where);

@@ -53,6 +53,8 @@ mod string_append;
 mod type_values;
 #[path = "hgraph/var_places.rs"]
 mod var_places;
+#[path = "hgraph/window_children.rs"]
+mod window_children;
 
 use std::fs;
 use std::path::Path;

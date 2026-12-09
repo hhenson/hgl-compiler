@@ -87,6 +87,13 @@ pub(super) fn cpp_type_in(
                 .collect();
             format!("::std::tuple<{}>", positions?.join(", "))
         }
+        // TYPE-11: a window held in a composite is read as its samples.
+        // Its endpoint schema and single-arrival delta are written separately.
+        Type::RollingWindow { value, .. } => format!(
+            "::{}::list<{}>",
+            runtime::NAMESPACE,
+            cpp_type_in(program, value, queries)?
+        ),
         Type::List { element, size } => {
             match fixed_list_size(size.as_ref()).map(|size| &size.value) {
                 None => format!(
@@ -271,6 +278,7 @@ impl Emitter<'_> {
             | Type::List { element: inner, .. }
             | Type::Set(inner)
             | Type::Delta(inner)
+            | Type::RollingWindow { value: inner, .. }
             | Type::Atomic(inner) => self.note_types(inner),
             Type::Dict { key, value } => {
                 self.note_types(key);

@@ -17,6 +17,8 @@ reader may also want to know which reading left.
   ([TYPE-11][types]).
 - A node that publishes to a window: each value it returns is an arrival
   ([TYPE-11][types]).
+- A dictionary with a separate rolling window for each sensor
+  ([TYPE-11][types], [TYPE-12][types]).
 - A value function over a window's values, lifted, and given them only
   once the window holds its minimum ([FN-12][functions]).
 - A loop over a list in a value function ([CTRL-12][control]).
@@ -147,6 +149,19 @@ export fn sensor(const readings: list<f64>, const every: duration = 2s) -> f64 {
 eval sensor(readings: [1.0, 3.0, 5.0, 7.0])
 ```
 
+When readings share a connection, a dictionary keeps each sensor's
+window independently. Each update sends one reading to the named
+sensor's window. The average starts once that sensor has two readings
+([TYPE-11][types], [TYPE-16][types]).
+
+```hgl
+fn by_sensor(name: str, reading: f64) -> dict<str, rolling_window<f64, 3, 2>> {
+    when modified(reading) {
+        return delta<dict<str, rolling_window<f64, 3, 2>>>(updated: {name: reading})
+    }
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -156,8 +171,9 @@ $ hgl test . --target hgraph
 passed   executable  examples.rolling_average::the_average_waits_for_two_readings
 passed   executable  examples.rolling_average::a_full_window_drops_its_oldest
 passed   executable  examples.rolling_average::a_reading_leaves_five_seconds_after_it_arrived
+passed   executable  examples.rolling_average::each_sensor_warms_up_independently
 rejection cases: 0 passed, 0 failed
-executable cases: 3 passed, 0 failed, 0 not run
+executable cases: 4 passed, 0 failed, 0 not run
 ```
 
 Run the application, a simulation ([RUN-3][execution]). The run starts
