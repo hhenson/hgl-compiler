@@ -633,14 +633,20 @@ impl<'a> Typer<'a> {
         // been reported, and one whose type is not known says nothing
         // of the candidates: the call is then not judged (ERR-9).
         let faulty = self.results.diagnostics.len() != reported;
-        let unknown = given
-            .iter()
-            .any(|given| !given.by_place && !given.by_function && open(given.ty()));
+        // A function in a pack declared for a callback is read once the
+        // callback's parameters are matched (FN-8, FN-17), below.
+        let unknown = given.iter().any(|given| {
+            !given.by_place
+                && !given.by_function
+                && open(given.ty())
+                && !self.forwarded_function(given)
+        });
         if self.modes.graph
             && replay.is_none()
             && !faulty
             && given.iter().any(|given| {
                 !given.by_function
+                    && !self.forwarded_function(given)
                     && if given.by_place {
                         self.contextual_operator_argument_pending(&given.value, false)
                     } else {
@@ -672,6 +678,11 @@ impl<'a> Typer<'a> {
         }
         if !self.written_operator_inputs_fit(public, &explicit, &given) {
             return (self.unselected(given, Form::Named), Type::Unknown);
+        }
+        // MAP-2, FN-17: core's private `at_position` is selected by the
+        // compiler, not among its candidates.
+        if let Some(selected) = self.select_position(operator, &explicit, &mut given) {
+            return selected;
         }
         let dictionary_fallback =
             match self.dictionary_get_fallback(operator, public, &candidates, &given) {
@@ -772,6 +783,11 @@ impl<'a> Typer<'a> {
                 }
                 Err(()) => return (self.unselected(given, Form::Named), Type::Unknown),
             }
+        }
+        // A function no matched parameter has read says nothing of the
+        // candidates: the call is not judged (ERR-9).
+        if given.iter().any(|given| self.forwarded_function(given)) {
+            return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // Public constraints and pack checks above use the original
         // inference. Only configuration defaults use the fitted argument
@@ -1053,7 +1069,7 @@ impl<'a> Typer<'a> {
             given,
             &slots,
         );
-        let resolved = match reflected {
+        let mut resolved = match reflected {
             Ok(resolved) => resolved,
             Err(fault) => {
                 self.operator_pack_fault((name, list), given, &fault);
@@ -1062,6 +1078,14 @@ impl<'a> Typer<'a> {
         };
         for (index, pack) in resolved.callbacks {
             specialize_named_pack(&mut given[index].value, Some(pack));
+        }
+        if !self.read_forwarded_functions(
+            (operator.module, public),
+            given,
+            &slots,
+            &mut resolved.packs,
+        ) {
+            return Err(());
         }
         let at = Location::new(self.env.file, name.span());
         let packs = PackTypes::new(&public.generics, &resolved.packs);

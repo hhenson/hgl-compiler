@@ -613,6 +613,89 @@ impl Typer<'_> {
         packs
     }
 
+    /// FN-8 and FN-17: read each function named in a pack declared for a
+    /// callback against the callback parameter its key reaches. A pack
+    /// gives each entry its argument as a call of the callback does, so a
+    /// function reaches only a parameter that takes one, and is read
+    /// against that parameter's function type. Its type then enters the
+    /// pack, so the instance's body checks the call it reaches (FN-19).
+    /// False when an entry was rejected.
+    pub(super) fn read_forwarded_functions(
+        &mut self,
+        (module, signature): (usize, &Signature),
+        given: &mut [Given],
+        slots: &[Option<usize>],
+        packs: &mut [TypePackArgument],
+    ) -> bool {
+        let reported = self.results.diagnostics.len();
+        let declared = &self.env.program.modules[module];
+        let Some(dependent) = dependent_slot(declared, signature) else {
+            return true;
+        };
+        let function = declared.dependent_packs[&signature.parameters[dependent].at].function;
+        let Some(callback) = signature
+            .parameters
+            .iter()
+            .position(|parameter| parameter.at == function)
+            .and_then(|slot| slots.iter().position(|given| *given == Some(slot)))
+        else {
+            return true;
+        };
+        let Type::Function(actual) = given[callback].value.ty.clone() else {
+            return true;
+        };
+        let Some(pack) = type_pack(&signature.parameters[dependent], &signature.generics)
+            .and_then(|generic| packs.iter_mut().find(|pack| pack.parameter == generic))
+        else {
+            return true;
+        };
+        let supplied = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| (*slot == Some(dependent)).then_some(index));
+        for (entry, index) in supplied.enumerate() {
+            if !self.forwarded_function(&given[index]) {
+                continue;
+            }
+            let node = given[index].node.clone();
+            let reached = pack.keys.get(entry).and_then(|key| {
+                actual.parameters.iter().find(|input| {
+                    let packed = input.declared().and_then(|parameter| parameter.pack);
+                    match key {
+                        PackKey::Name(name) => {
+                            input.name() == Some(name.as_str()) && packed.is_none()
+                        }
+                        PackKey::Position(_) => packed == Some(Pack::Positional),
+                    }
+                })
+            });
+            let Some(reached) = reached else { continue };
+            if let Type::Function(template) = reached.ty() {
+                let mut value = self.function_argument(&node, template);
+                // FN-17: the function given has the function type's
+                // parameter and result types, so its entry is of that type.
+                if matches!(value.ty, Type::Function(_)) {
+                    value.ty = reached.ty().clone();
+                }
+                pack.types[entry] = value.ty.clone();
+                given[index].value = value;
+            } else {
+                // FN-17: the parameter it reaches takes no function, and
+                // the entry is read there as a value is.
+                self.expression(&node, Some(&Type::Unknown));
+            }
+        }
+        self.results.diagnostics.len() == reported
+    }
+
+    /// A function named in a pack declared for a callback, not yet read
+    /// against the callback parameter it reaches (FN-8, FN-17).
+    pub(super) fn forwarded_function(&self, given: &Given) -> bool {
+        !given.by_function
+            && matches!(given.value.kind, ExprKind::Unread)
+            && self.function_name(&given.node).is_some()
+    }
+
     /// Check reflected bounds and written member types now that the
     /// caller has supplied the pack's keys (GEN-10, GEN-17).
     pub(super) fn check_forwarded_packs(

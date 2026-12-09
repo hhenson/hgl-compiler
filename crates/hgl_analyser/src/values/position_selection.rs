@@ -1,0 +1,126 @@
+//! Core's private `at_position` selection, read by the compiler itself.
+//! Part of the typing pass ([`super`]): an operator call
+//! ([`super::operators`]) whose operator is that declaration is selected
+//! here, not among its candidates.
+//!
+//! Core's fixed-size `map` bodies give each child one entry per
+//! argument: `at_position<Ps[arg]>(args[arg], i)` (MAP-2). An argument
+//! whose type is the matched parameter's type, `P`, is given whole; one
+//! of type `list<P, N>` gives its entry at `i`. FN-17 lets that selection
+//! pass on a whole function argument to its matched parameter
+//! (hgl_spec#406), which no candidate can do: a candidate would take the
+//! function as a value and return it. So the selection is built in. It is
+//! keyed to the resolved declaration, never to the spelling of the call:
+//! a program's own `at_position` is an ordinary operator.
+
+use crate::hir::ExprKind;
+use crate::program::{DeclarationKind, OperatorRef, Program};
+use crate::types::{Argument, Detail, Scalar, Type};
+
+use super::Typer;
+use super::candidates::Given;
+use super::fit::whole;
+use super::function_arguments::matches_template;
+
+/// The name core declares the selection under (`core/mapping.hgl`).
+const SELECTION: &str = "at_position";
+
+/// True where `operator` is core's private `at_position`: an operator of
+/// core's module, not exported, with a generic parameter first for the
+/// part selected and two parameters, the argument and its position.
+pub(super) fn is_position_selection(program: &Program, operator: OperatorRef) -> bool {
+    let module = &program.modules[operator.module];
+    let declared = &module.declarations[operator.declaration];
+    Some(operator.module) == program.core()
+        && declared.kind == DeclarationKind::Operator
+        && !declared.exported
+        && declared.name == SELECTION
+        && matches!(
+            module.details.get(operator.declaration),
+            Some(Detail::Callable(signature))
+                if signature.parameters.len() == 2 && !signature.generics.is_empty()
+        )
+}
+
+impl Typer<'_> {
+    /// MAP-2 and FN-17: select core's `at_position<P>(arg, at)` where
+    /// `P` and the argument's type are known. An argument of type `P` is
+    /// the selection, whole: a function stays the function the call site
+    /// fixed, and the parameter it reaches checks it (FN-17). One of type
+    /// `list<P, N>` is read at `at`, as `arg[at]` is (EXPR-7). Anything
+    /// else is `None`: the ordinary candidates judge the call.
+    pub(super) fn select_position(
+        &mut self,
+        operator: OperatorRef,
+        explicit: &[Option<Argument>],
+        given: &mut Vec<Given>,
+    ) -> Option<(ExprKind, Type)> {
+        let program = self.env.program;
+        if !is_position_selection(program, operator) {
+            return None;
+        }
+        let Some(Detail::Callable(public)) = program.modules[operator.module]
+            .details
+            .get(operator.declaration)
+        else {
+            return None;
+        };
+        let Some(Some(Argument::Type(part))) = explicit.first() else {
+            return None;
+        };
+        if !whole(part) {
+            return None;
+        }
+        let slot = |index| {
+            given
+                .iter()
+                .position(|given| given.key.public_parameter(public) == Some(index))
+        };
+        let (Some(argument), Some(position)) = (slot(0), slot(1)) else {
+            return None;
+        };
+        if given.len() != 2 || given[argument].by_place || given[argument].by_function {
+            return None;
+        }
+        let ty = given[argument].value.ty.clone();
+        let is_whole = match (part, &ty) {
+            (Type::Function(expected), Type::Function(actual)) => {
+                matches_template(expected, actual)
+            }
+            (part, ty) => part == ty,
+        };
+        let split = matches!(
+            &ty,
+            Type::List { element, size: Some(_) } if element.as_ref() == part
+        );
+        if !is_whole && !split {
+            return None;
+        }
+        let part = part.clone();
+        // The two entries, taken out by value: `given` has exactly two.
+        let [first, second]: [Given; 2] = std::mem::take(given).try_into().ok()?;
+        let (argument, position) = if argument < position {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        // The position is the call's `const at: i64`. A whole argument
+        // does not read it, but it is held to its parameter all the same.
+        let index = self.argument_value(position, &Type::Scalar(Scalar::I64), "`at`");
+        if !is_whole {
+            let base = self.argument_value(argument, &ty, "`arg`");
+            let kind = ExprKind::Index {
+                base: Box::new(base),
+                index: Box::new(index),
+            };
+            return Some((kind, part));
+        }
+        // A function stays the function the call site fixed (StaticCallable
+        // or a pack's entry); its matched parameter checks it (FN-17).
+        let value = match ty {
+            Type::Function(_) => argument.value,
+            _ => self.argument_value(argument, &part, "`arg`"),
+        };
+        Some((value.kind, part))
+    }
+}

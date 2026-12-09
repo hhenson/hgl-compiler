@@ -50,6 +50,7 @@ mod pack_key_loops;
 mod pack_literals;
 mod parameter_defaults;
 mod phases;
+mod position_selection;
 mod public_requirements;
 mod reference_results;
 mod references;

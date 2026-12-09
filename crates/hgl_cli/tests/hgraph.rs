@@ -3469,9 +3469,19 @@ export fn fixed_local(items: list<i64, 3>) -> list<i64, 3> {
         3,
         "{stderr}"
     );
+    // MAP-2, FN-17: the fixed-size call checks (core's `at_position`
+    // passes `twice` on whole, hgl_core#322); the target declines its
+    // instance once.
+    assert_eq!(
+        stderr
+            .matches("does not write a call of an instance that is not written yet")
+            .count(),
+        1,
+        "{stderr}"
+    );
     assert_eq!(
         stderr.matches("error[build/target.unsupported]").count(),
-        6,
+        4,
         "{stderr}"
     );
 }
