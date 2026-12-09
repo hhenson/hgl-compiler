@@ -373,9 +373,10 @@ analyser: done
 
 ## GEN-19
 
-analyser: planned
+analyser: partial
 
-- Index and member syntax binding to `getitem_` and `getattr_`.
+- `getattr_(x, name)` with a constant `str` name is the read `x.name`: a literal, a constant, a named argument, and the name of a field loop's pass (CTRL-15), in an ordinary body and in each instance of a generic one. It types and rejects as `x.name` does (`member.unknown`, EXPR-7). A value whose type has no member the language reads, an enum among them, keeps the operator's candidates; a name that is not constant leaves the call to them, which core has none of (`operator.no_candidate`, GEN-5). In a generic body the read of a value of the loop's own type has that pass's field type, so an `each` over `field_types(S)` covers it; a value of another type is checked in each instance (GEN-7). Tested in `value_code.rs` and `demo.struct_iteration.hgl`; `examples.generic_stats` uses it.
+- Left: index and member syntax binding a program's `getitem_` and `getattr_` candidates (#1283).
 
 ## GEN-20
 
