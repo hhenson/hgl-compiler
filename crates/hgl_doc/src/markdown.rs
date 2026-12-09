@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 
+use hgl_analyser::documentation::{Fence, Markdown};
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::TokenKind;
 use hgl_source::SourceMap;
@@ -64,19 +65,28 @@ impl Renderers {
 /// callback only returns destinations present in the generated site.
 pub(crate) fn render(
     output: &mut Markup,
-    text: &str,
+    markdown: &Markdown,
     parent_level: usize,
     link: impl Fn(&str) -> Option<String>,
 ) {
-    render_section(output, text, parent_level, false, link);
+    render_fragment(output, &markdown.text, &markdown.fences, parent_level, link);
 }
 
-/// HGL fences in a recognized Examples section can run as tests.
-pub(crate) fn render_section(
+/// Renders a generated heading through the same inline rules as its section.
+pub(crate) fn render_heading(
+    output: &mut Markup,
+    title: &str,
+    parent_level: usize,
+    link: impl Fn(&str) -> Option<String>,
+) {
+    render_fragment(output, &format!("# {title} #"), &[], parent_level, link);
+}
+
+fn render_fragment(
     output: &mut Markup,
     text: &str,
+    fences: &[Fence],
     parent_level: usize,
-    in_examples: bool,
     link: impl Fn(&str) -> Option<String>,
 ) {
     let mut source = Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter();
@@ -92,7 +102,35 @@ pub(crate) fn render_section(
                 Event::Html(heading_end(parent_level + level as usize).into())
             }
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
-                if matches!(&*info, "hgl" | "hgl no-run" | "math" | "mermaid") =>
+                if matches!(&*info, "hgl" | "hgl no-run") =>
+            {
+                // CommonMark supplies placement. Analysis supplies the code
+                // and whether the fence is a test (SDOC-7, SDOC-9).
+                let fence = fences
+                    .binary_search_by_key(&range.start, |fence| fence.offset)
+                    .ok()
+                    .map(|index| &fences[index]);
+                let Some(fence) = fence else {
+                    events.push(Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))));
+                    continue;
+                };
+                for (event, _) in source.by_ref() {
+                    if matches!(event, Event::End(TagEnd::CodeBlock)) {
+                        break;
+                    }
+                }
+                let (status, label) = if fence.runnable {
+                    ("runnable", "Runnable example")
+                } else {
+                    ("shown", "Shown example")
+                };
+                Event::Html(format!(
+                    "<figure data-example=\"{status}\"><figcaption>{label}</figcaption>\n<pre><code class=\"language-hgl\">{}</code></pre></figure>\n",
+                    highlight(&fence.code)
+                ).into())
+            }
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+                if matches!(&*info, "math" | "mermaid") =>
             {
                 let mut code = String::new();
                 for (event, _) in source.by_ref() {
@@ -117,17 +155,7 @@ pub(crate) fn render_section(
                             escaped(&code)
                         )
                     }
-                    _ => {
-                        let (status, label) = if in_examples && info.as_ref() == "hgl" {
-                            ("runnable", "Runnable example")
-                        } else {
-                            ("shown", "Shown example")
-                        };
-                        format!(
-                            "<figure data-example=\"{status}\"><figcaption>{label}</figcaption>\n<pre><code class=\"language-hgl\">{}</code></pre></figure>\n",
-                            highlight(&code)
-                        )
-                    }
+                    _ => unreachable!("guard selects renderer fences"),
                 };
                 Event::Html(block.into())
             }

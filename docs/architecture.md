@@ -60,11 +60,12 @@ that implements it.
 
 ## Documentation
 
-`hgl_doc` reads the analysed program's interfaces and the lossless trees
-it retains. The parser's SDOC layout reader is shared with the analyser's
-key checks. It uses CommonMark fence ranges to preserve literal text in
-comment and section contents. The result is an [HTML reference or a
-JSON API model](documentation.md), a leaf of the pipeline (SDOC-6).
+`hgl_doc` reads the analysed program's interfaces and documentation views.
+The analyser projects written signatures and reference sites from the
+original syntax, and uses the parser's SDOC layout reader for comment
+sections and HGL fences. The documentation stage uses the lexer to
+highlight fenced code in the [HTML reference](documentation.md). It also
+writes the JSON API model. Both are leaves of the pipeline (SDOC-6).
 
 ## Diagnostics
 

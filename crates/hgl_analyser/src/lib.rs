@@ -83,7 +83,7 @@ mod constant;
 mod cycles;
 mod declare;
 mod declared;
-mod documentation;
+pub mod documentation;
 pub mod formatting;
 mod forms;
 pub mod hir;
