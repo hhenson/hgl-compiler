@@ -15,12 +15,17 @@ transpiler: partial
 - A temporal `if` or `switch` wires only the selected child to run. It starts a new
   child on selection changes and leaves outside producers running.
 - A window result starts with the newly selected child's samples (hgraph 0.9.35).
+- When a branch starts over a dictionary or struct with held window samples
+  and no arrival in that cycle, the input counts as modified and the parent
+  delta omits the child's arrival (hgl_spec#362, #1325). The child's own
+  checked delta gives `value.unset_read`.
 - A child with fallible ordinary composition work is built when selected, and an
   unselected child does not evaluate that work (#896, FN-9, ERR-5). Pass-through,
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
   requires of deferred children.
 - Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
-- Left: The proposed mapping-child lifetime is tracked in #370.
+- Left: The proposed mapping-child lifetime is tracked in #370. A window
+  that receives an arrival in the branch's start cycle is tracked in #1307.
 
 ## CTRL-3
 

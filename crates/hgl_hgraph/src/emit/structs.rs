@@ -34,7 +34,7 @@
 //! a struct with an unsupported generic value argument kind (such as `str`,
 //! non-finite `f64`, or a pack), a tuple with an atomic position, a struct or a
 //! tuple with a part whose form is not a scalar's, an enum's, a nullable's, a
-//! list's or another of this family's (a set, a dictionary, a window), a
+//! list's, a window's or another of this family's (a set or a dictionary), a
 //! constant connection of a struct or of a tuple with an empty tuple endpoint
 //! (FN-3, #1173 for empty tuples), and a read of a part of `out`.
 
@@ -161,6 +161,20 @@ fn bundle_field(
         Type::Atomic(payload) if matches!(**payload, Type::Named { .. }) => {
             bundle_field(program, payload, depth, checked)
         }
+        // TYPE-11: hgraph's held schema of a window is a list of its
+        // maximum tick count, or a growing list for a duration window.
+        Type::RollingWindow { value, maximum, .. } => {
+            let element = bundle_field(program, value, depth, checked)?;
+            let count = match maximum.value {
+                ConstantValue::Int(count) if count > 0 => count,
+                ConstantValue::Duration(_) => 0,
+                _ => return None,
+            };
+            Some(format!(
+                "::{}::list_value<{element}, {count}>",
+                runtime::NAMESPACE
+            ))
+        }
         // A list field, whose temporal form is the `lists` family's `TSL`:
         // the value schema hgraph holds that `TSL` as, of the element's
         // (structs.h, `list_value`), which the bundle's field must be. A
@@ -203,8 +217,8 @@ pub(super) fn enumeration(program: &Program, ty: &Type) -> bool {
 /// library reads and publishes whole or part by part (structs.h): a
 /// scalar's or an enum's `TS<T>`, a nullable's `TS<Optional<T>>`, a
 /// struct's, a tuple's or an atomic struct's of this family, and a list's
-/// `TSL`, the `lists` family's, read and published through its own form
-/// (TYPE-9; endpoints.h, `whole` and `publisher`). Asked of the dispatch
+/// or a window's, read and published through its own form
+/// (TYPE-9, TYPE-11; endpoints.h, `whole` and `publisher`). Asked of the dispatch
 /// point, and checked against what the library takes.
 fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let schema = emitter.temporal_schema_of(ty)?;
@@ -212,6 +226,7 @@ fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let mine = matches!(
         ty,
         Type::Tuple(_)
+            | Type::RollingWindow { .. }
             | Type::Named {
                 kind: NamedKind::Struct,
                 ..
@@ -797,7 +812,7 @@ impl Emitter<'_> {
         let mut fields = Vec::new();
         let mut checked = Vec::new();
         for member in &read.members {
-            let field = if generic {
+            let field = if generic && !matches!(member.ty, Type::RollingWindow { .. }) {
                 cpp_type_in(program, &member.ty, Some(queries)).map(|ty| schema_of(&ty))
             } else {
                 bundle_field(program, &member.ty, 0, &mut checked)

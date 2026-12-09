@@ -142,6 +142,17 @@ void window_push(const E& window, const window_value_t<E>& value) {
     window.push(value);
 }
 
+/// TIME-7, TYPE-11: a window's change in a parent's publication is one
+/// arrival. The window endpoint retains the samples across publications.
+template <class S>
+    requires detail::is_window<S>::value
+struct publisher<S> {
+    template <class O>
+    static void change(const O& window, const typename S::value_type& value, std::source_location) {
+        window_push(window, value);
+    }
+};
+
 /// END-4: discard the samples and their times. Bare hgraph invalidation
 /// retains window history, and a structural clear exposes the old samples
 /// as removals. Empty sample replacement starts the next write fresh.

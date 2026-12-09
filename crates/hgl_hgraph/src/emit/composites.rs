@@ -159,10 +159,11 @@ fn collection_of(ty: &Type) -> &Type {
 /// The member delta argument of the library's delta of a list or a
 /// dictionary whose element or value is `member`: empty, the library's
 /// default `hglrt::delta_t` of the member's C++ type, or `, D` where
-/// `member` is an atomic or holds one ([`changes_whole`]). TYPE-16: an
+/// `member` is an atomic, a window, or holds one ([`changes_whole`]). TYPE-16: an
 /// `atomic<V>`'s delta is V whole, and an `atomic<W?>`'s "a type of its
 /// own, an optional, with the property `value`, a `W?`", where the C++
-/// member, the value the atomic holds, has a delta of its own.
+/// member, the value the atomic holds, has a delta of its own. A window's
+/// delta is its arrival, even though its C++ value holds a list (TYPE-11).
 fn member_delta(
     program: &Program,
     member: &Type,
@@ -178,7 +179,7 @@ fn member_delta(
 }
 
 /// True where `ty`, a dictionary's value or a list's element, is an
-/// atomic or holds one as a dictionary's value or a list's element, a
+/// atomic or window or holds one as a dictionary's value or a list's element, a
 /// tuple's position or a nullable's payload, at any depth. An atomic's
 /// delta is the whole value, or its own optional (TYPE-16); the
 /// library's delta of a dictionary or a list takes `hglrt::delta_t` of
@@ -188,7 +189,7 @@ fn member_delta(
 /// keeps it.
 fn changes_whole(ty: &Type) -> bool {
     match ty {
-        Type::Atomic(_) => true,
+        Type::Atomic(_) | Type::RollingWindow { .. } => true,
         Type::List { element, .. } => changes_whole(element),
         Type::Dict { value, .. } => changes_whole(value),
         Type::Tuple(positions) => positions.iter().any(changes_whole),

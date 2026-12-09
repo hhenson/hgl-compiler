@@ -51,6 +51,24 @@ export fn sensor(const readings: list<f64>, const every: duration = 2s) -> f64 {
     return timed_average(ticks(readings, every))
 }
 
+/** Each sensor keeps its own last three readings. */
+fn by_sensor(name: str, reading: f64) -> dict<str, rolling_window<f64, 3, 2>> {
+    when modified(reading) {
+        return delta<dict<str, rolling_window<f64, 3, 2>>>(updated: {name: reading})
+    }
+}
+
+/** The average for the sensor that just supplied a reading. */
+fn latest_average(name: str, readings: dict<str, rolling_window<f64, 3, 2>>) -> f64 {
+    when modified(readings) {
+        if all_valid(readings[name]) { return mean_of(readings[name]) }
+    }
+}
+
+/** Each sensor warms up independently. */
+export fn sensor_average(name: str, reading: f64) -> f64 =>
+    latest_average(name, by_sensor(name, reading))
+
 test the_average_waits_for_two_readings {
     assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
 }
@@ -67,4 +85,10 @@ test a_reading_leaves_five_seconds_after_it_arrived {
         8s: 4.0,
         9s + 1us: 5.0,
     ]
+}
+
+test each_sensor_warms_up_independently {
+    assert eval sensor_average(
+        name: ["hall", "lab", "hall", "lab"], reading: [2.0, 10.0, 4.0, 14.0],
+    ) == [_, _, 3.0, 12.0]
 }

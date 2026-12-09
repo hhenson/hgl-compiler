@@ -233,7 +233,8 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
             (
                 [&] {
                     const auto part = child<I>(view);
-                    if (fn_modified(part)) {
+                    // TYPE-11, CTRL-2: a window can tick with no arrival.
+                    if (has_delta(part)) {
                         change.*std::get<I>(detail::delta_members_of<T>) =
                             endpoint_read<schema_of<decltype(part)>>::delta(part);
                     }
@@ -260,7 +261,7 @@ template <class... F>
 struct endpoint_read<hgraph::UnNamedTSB<F...>> {
     using schema = hgraph::UnNamedTSB<F...>;
     using value_type = schema_value_t<schema>;
-    using delta_type = delta_t<value_type>;
+    using delta_type = std::tuple<std::optional<typename endpoint_read<typename F::schema>::delta_type>...>;
 
     /// END-7: a tuple with no valid position has no value.
     template <class E>
@@ -302,7 +303,8 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
             return delta_type{[&]() -> std::tuple_element_t<I, delta_type> {
                 const auto part = child<I>(view);
-                if (!fn_modified(part)) {
+                // TYPE-11: a window can tick with no arrival.
+                if (!has_delta(part)) {
                     return std::nullopt;
                 }
                 return endpoint_read<schema_of<decltype(part)>>::delta(part);
