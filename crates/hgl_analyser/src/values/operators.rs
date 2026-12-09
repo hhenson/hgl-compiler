@@ -1610,17 +1610,28 @@ impl<'a> Typer<'a> {
                         CallbackInputs::default()
                     };
                     let mark = by_function.then(|| self.mark());
-                    let mut value = self.operator_function_argument(&node, &template, &inputs);
+                    // GEN-5: with no candidate to select among, none can
+                    // complete the callback's template (FN-17); the call's
+                    // report is then that it has no candidate.
+                    let unselectable = candidates.is_empty() && !dependent_function;
+                    let mut value = if unselectable {
+                        self.function_argument_with_inputs(&node, &template, &inputs)
+                    } else {
+                        self.operator_function_argument(&node, &template, &inputs)
+                    };
                     if mark.is_some_and(|mark| !self.take_back(mark, false)) {
                         value.kind = ExprKind::Unread;
                         value.ty = Type::Unknown;
                     }
+                    // An open callback is left to selection, as one a
+                    // candidate's template reads.
+                    let open_callback = unselectable && !whole(&value.ty);
                     Given {
                         key,
                         node,
                         value,
                         by_place: false,
-                        by_function,
+                        by_function: by_function || open_callback,
                         type_evidence: true,
                         dependent_callback,
                         explicit: None,
@@ -1817,15 +1828,22 @@ impl<'a> Typer<'a> {
             takes.join(", ")
         };
         if selected.is_empty() {
-            let message = if !any {
+            // GEN-5: "A call in a value function or a runtime body selects
+            // among the value candidates"; one in composition or in value
+            // code selects among all of them.
+            let all = self.modes.graph || self.modes.value_code;
+            let message = if !any && !all {
                 format!(
                     "operator `{}` has no value candidate, and a value function selects \
                      among those",
                     name
                 )
+            } else if !any {
+                format!("operator `{name}` has no candidate")
             } else {
                 format!(
-                    "no value candidate of operator `{}` takes {takes}{}",
+                    "no {}candidate of operator `{}` takes {takes}{}",
+                    if all { "" } else { "value " },
                     name,
                     match (wanted.place, &wanted.among) {
                         (Some(wanted), _) => format!(" and gives `{wanted}`"),
