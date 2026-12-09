@@ -1,0 +1,416 @@
+file 0 SourceFile@0..1315/208 module shapes.geometry ModuleDecl@0..34/2 part="solids"@28..34
+  use shapes.core UseDecl@35..67/3 names=["Point"@53..58, "origin"@60..66]
+  use shapes.units UseDecl@68..89/2 alias="u"@88..89
+  items=[o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12, o13, o16] examples=[]
+  #0 SourceFile@0..1315/208 order=0
+  #1 ModuleDecl@0..34/2 order=1 keyword="module"@0..6 keyword="part"@23..27 name="solids"@28..34
+  #2 ModulePath@7..22/1 order=2 name="shapes"@7..13 dot="."@13..14 name="geometry"@14..22
+  #3 UseDecl@35..67/3 order=3 keyword="use"@35..38 qualifier="::"@50..52
+  #4 ModulePath@39..50/1 order=4 name="shapes"@39..45 dot="."@45..46 name="core"@46..50
+  #5 ImportSet@52..67/1 order=5 open="{"@52..53 name="Point"@53..58 comma=","@58..59 name="origin"@60..66 close="}"@66..67
+  #6 UseDecl@68..89/2 order=6 keyword="use"@68..71 keyword="as"@85..87 name="u"@88..89
+  #7 ModulePath@72..84/1 order=7 name="shapes"@72..78 dot="."@78..79 name="units"@79..84
+owner o0 shapes.geometry.Shape struct file=0 StructDecl@91..163/8 name="Shape"@114..119 modifier="export"@91..97 modifier="abstract"@98..106
+  generic[0] "T"@120..121 generic
+  member[0] "label"@129..134 field type=n0 default=n1
+  member[1] "size"@154..158 field type=n2
+n0 Ref builtin(str) ScalarType@136..139/1
+n1 Atom string("\"shape\"") String@142..149/1
+n2 Ref lexical(T) NamedType@160..161/1
+  #0 StructDecl@91..163/8 order=8 scope=#0 modifier="export"@91..97 modifier="abstract"@98..106 keyword="struct"@107..113 name="Shape"@114..119 open="{"@123..124 close="}"@162..163
+  #1 GenericParams@119..122/2 order=9 scope=#0 open="<"@119..120 close=">"@121..122
+  #2 GenericParam@120..121/1 order=10 scope=#0 name="T"@120..121
+  #3 StructMember@129..149/3 order=11 scope=#0 name="label"@129..134 colon=":"@134..135 equals="="@140..141
+  #4 ScalarType@136..139/1 order=12 scope=#0 keyword="str"@136..139
+  #5 String@142..149/1 order=13 scope=#0 literal="\"shape\""@142..149
+  #6 StructMember@154..161/2 order=14 scope=#0 name="size"@154..158 colon=":"@158..159
+  #7 NamedType@160..161/1 order=15 scope=#0 name="T"@160..161
+owner o1 shapes.geometry.Square struct file=0 StructDecl@165..230/9 name="Square"@172..178
+  member[0] "label"@198..203 override default=n3
+  member[1] "side"@219..223 field type=n4
+  base[0]=n0
+n0 Apply specialize NamedType@181..191/3
+  callee -> n1   generic -> n2
+n1 Ref lexical(Shape) NamedType@181..191/3
+n2 Ref builtin(i64) ScalarType@187..190/1
+n3 Atom string("\"square\"") String@206..214/1
+n4 Ref builtin(i64) ScalarType@225..228/1
+  #0 StructDecl@165..230/9 order=16 scope=#0 keyword="struct"@165..171 name="Square"@172..178 open="{"@192..193 close="}"@229..230
+  #1 StructBases@179..191/4 order=17 scope=#0 colon=":"@179..180
+  #2 NamedType@181..191/3 order=18 scope=#0 name="Shape"@181..186
+  #3 GenericArgs@186..191/2 order=19 scope=#0 open="<"@186..187 close=">"@190..191
+  #4 ScalarType@187..190/1 order=20 scope=#0 keyword="i64"@187..190
+  #5 StructMember@198..214/2 order=21 scope=#0 name="label"@198..203 equals="="@204..205
+  #6 String@206..214/1 order=22 scope=#0 literal="\"square\""@206..214
+  #7 StructMember@219..228/2 order=23 scope=#0 name="side"@219..223 colon=":"@223..224
+  #8 ScalarType@225..228/1 order=24 scope=#0 keyword="i64"@225..228
+owner o2 shapes.geometry.Side enum file=0 EnumDecl@232..273/5 name="Side"@244..248 modifier="export"@232..238
+  member[0] "buy"@251..254 member
+  member[1] "sell"@256..260 member default=n0
+  member[2] "error"@266..271 member
+n0 Atom integer("3") Integer@263..264/1
+  #0 EnumDecl@232..273/5 order=25 scope=#0 modifier="export"@232..238 keyword="enum"@239..243 name="Side"@244..248 open="{"@249..250 comma=","@254..255 comma=","@264..265 close="}"@272..273
+  #1 EnumMember@251..254/1 order=26 scope=#0 name="buy"@251..254
+  #2 EnumMember@256..264/2 order=27 scope=#0 name="sell"@256..260 equals="="@261..262
+  #3 Integer@263..264/1 order=28 scope=#0 literal="3"@263..264
+  #4 EnumMember@266..271/1 order=29 scope=#0 name="error"@266..271
+owner o3 shapes.geometry.Store native_type file=0 NativeTypeDecl@275..321/3 name="Store"@294..299 modifier="export"@275..281 modifier="native"@282..288 modifier="type"@289..293
+  member[0] "capacity"@306..314 property type=n0
+n0 Ref builtin(i64) ScalarType@316..319/1
+  #0 NativeTypeDecl@275..321/3 order=30 scope=#0 modifier="export"@275..281 modifier="native"@282..288 modifier="type"@289..293 name="Store"@294..299 open="{"@300..301 close="}"@320..321
+  #1 NativeProperty@306..319/2 order=31 scope=#0 name="capacity"@306..314 colon=":"@314..315
+  #2 ScalarType@316..319/1 order=32 scope=#0 keyword="i64"@316..319
+owner o4 shapes.geometry.limit constant file=0 ConstantDecl@323..344/3 name="limit"@329..334 modifier="const"@323..328
+  type=n0 value=n1
+n0 Ref builtin(i64) ScalarType@336..339/1
+n1 Atom integer("10") Integer@342..344/1
+  #0 ConstantDecl@323..344/3 order=33 scope=#0 modifier="const"@323..328 name="limit"@329..334 colon=":"@334..335 equals="="@340..341
+  #1 ScalarType@336..339/1 order=34 scope=#0 keyword="i64"@336..339
+  #2 Integer@342..344/1 order=35 scope=#0 literal="10"@342..344
+owner o5 shapes.geometry.plus operator file=0 OperatorDecl@346..425/15 name="plus"@355..359
+  generic[0] "T"@360..361 generic
+  param[0] "a"@363..364 type=n0
+  param[1] "b"@369..370 type=n1
+  member[0] "associative"@398..409 operator_property
+  member[1] "identity"@411..419 operator_property default=n4
+  result=n2 property_domain=n3
+n0 Ref lexical(T) NamedType@366..367/1
+n1 Ref lexical(T) NamedType@372..373/1
+n2 Ref lexical(T) NamedType@378..379/1
+n3 Ref builtin(i64) ScalarType@391..394/1
+n4 Atom integer("0") Integer@422..423/1
+  #0 OperatorDecl@346..425/15 order=36 scope=#0 keyword="operator"@346..354 name="plus"@355..359
+  #1 GenericParams@359..362/2 order=37 scope=#0 open="<"@359..360 close=">"@361..362
+  #2 GenericParam@360..361/1 order=38 scope=#0 name="T"@360..361
+  #3 ParamList@362..374/5 order=39 scope=#0 open="("@362..363 comma=","@367..368 close=")"@373..374
+  #4 Param@363..367/2 order=40 scope=#0 name="a"@363..364 colon=":"@364..365
+  #5 NamedType@366..367/1 order=41 scope=#0 name="T"@366..367
+  #6 Param@369..373/2 order=42 scope=#0 name="b"@369..370 colon=":"@370..371
+  #7 NamedType@372..373/1 order=43 scope=#0 name="T"@372..373
+  #8 ReturnType@375..379/2 order=44 scope=#0 wrapped=#9 arrow="->"@375..377
+  #9 NamedType@378..379/1 order=45 scope=#0 name="T"@378..379
+  #10 OperatorProperties@380..425/5 order=46 scope=#0 keyword="properties"@380..390 open="<"@390..391 close=">"@394..395 open="{"@396..397 comma=","@409..410 close="}"@424..425
+  #11 ScalarType@391..394/1 order=47 scope=#0 keyword="i64"@391..394
+  #12 OperatorProperty@398..409/1 order=48 scope=#0 name="associative"@398..409
+  #13 OperatorProperty@411..423/2 order=49 scope=#0 name="identity"@411..419 equals="="@420..421
+  #14 Integer@422..423/1 order=50 scope=#0 literal="0"@422..423
+owner o6 shapes.geometry.plus function file=0 FnDecl@427..477/12 name="plus"@441..445 modifier="impl"@427..431 modifier="const"@432..437
+  param[0] "a"@446..447 type=n0
+  param[1] "b"@454..455 type=n1
+  result=n2 body=n3
+n0 Ref builtin(i64) ScalarType@449..452/1
+n1 Ref builtin(i64) ScalarType@457..460/1
+n2 Ref builtin(i64) ScalarType@465..468/1
+n3 Region ArrowBody@469..477/4 arrow="=>"@469..471 steps=[] tail=n4
+n4 Apply identity(add_) Binary@472..477/3 operator="+"@474..475
+  left -> n5   right -> n6
+n5 Ref lexical(a) Name@472..473/1
+n6 Ref lexical(b) Name@476..477/1
+  #0 FnDecl@427..477/12 order=51 scope=#0 modifier="impl"@427..431 modifier="const"@432..437 keyword="fn"@438..440 name="plus"@441..445
+  #1 ParamList@445..461/5 order=52 scope=#0 open="("@445..446 comma=","@452..453 close=")"@460..461
+  #2 Param@446..452/2 order=53 scope=#0 name="a"@446..447 colon=":"@447..448
+  #3 ScalarType@449..452/1 order=54 scope=#0 keyword="i64"@449..452
+  #4 Param@454..460/2 order=55 scope=#0 name="b"@454..455 colon=":"@455..456
+  #5 ScalarType@457..460/1 order=56 scope=#0 keyword="i64"@457..460
+  #6 ReturnType@462..468/2 order=57 scope=#0 wrapped=#7 arrow="->"@462..464
+  #7 ScalarType@465..468/1 order=58 scope=#0 keyword="i64"@465..468
+  #8 ArrowBody@469..477/4 order=59 scope=#8 arrow="=>"@469..471
+  #9 Binary@472..477/3 order=60 scope=#8 operator="+"@474..475
+  #10 Name@472..473/1 order=61 scope=#8 name="a"@472..473
+  #11 Name@476..477/1 order=62 scope=#8 name="b"@476..477
+owner o7 shapes.geometry.first_of operator file=0 OperatorDecl@479..523/9 name="first_of"@488..496
+  generic[0] "T"@497..498 generic
+  param[0] "values"@500..506 pack type=n0 cardinality=Cardinality@512..517/1
+  result=n1
+n0 Ref lexical(T) NamedType@511..512/1
+n1 Ref lexical(T) NamedType@522..523/1
+  #0 OperatorDecl@479..523/9 order=63 scope=#0 keyword="operator"@479..487 name="first_of"@488..496
+  #1 GenericParams@496..499/2 order=64 scope=#0 open="<"@496..497 close=">"@498..499
+  #2 GenericParam@497..498/1 order=65 scope=#0 name="T"@497..498
+  #3 ParamList@499..518/4 order=66 scope=#0 open="("@499..500 close=")"@517..518
+  #4 Param@500..517/3 order=67 scope=#0 name="values"@500..506 colon=":"@506..507 ellipsis="..."@508..511
+  #5 NamedType@511..512/1 order=68 scope=#0 name="T"@511..512
+  #6 Cardinality@512..517/1 order=69 scope=#0 open="{"@512..513 literal="1"@513..514 colon=":"@514..515 operator="*"@515..516 close="}"@516..517
+  #7 ReturnType@519..523/2 order=70 scope=#0 wrapped=#8 arrow="->"@519..521
+  #8 NamedType@522..523/1 order=71 scope=#0 name="T"@522..523
+owner o8 shapes.geometry.pick operator file=0 OperatorDecl@525..787/47 name="pick"@541..545 modifier="export"@525..531 ref_result
+  generic[0] "Ts"@549..551 generic_pack cardinality=Cardinality@551..554/1
+  generic[1] "N"@562..563 generic_value modifier="const"@556..561 type=n0 default=n1
+  config[0] "zero"@580..584 modifier="const"@574..579 type=n2 default=n3
+  param[0] "values"@605..611 pack type=n4
+  param[1] "f"@651..652 type=n7
+  param[2] "count"@682..687 modifier="var"@678..681 type=n11
+  result=n12 requires=n13
+n0 Ref builtin(i64) ScalarType@565..568/1
+n1 Atom integer("4") Integer@571..572/1
+n2 Ref builtin(str) ScalarType@586..589/1
+n3 Atom string("\"keep\"") String@592..598/1
+n4 Apply type(Pack) PackType@616..645/3 open="{"@616..617 close="}"@644..645
+  element_type -> n5   for -> n6
+n5 Ref lexical(Ts) NamedType@617..619/1
+n6 Ref lexical(f) PackFor@620..644/1 comma=","@637..638
+n7 Apply type(Function) FunctionType@654..672/7 mode=temporal
+  param -> n8   result -> n10
+n8 Apply type(Pack) PackType@660..664/2 open="{"@660..661 close="}"@663..664
+  element_type -> n9
+n9 Ref lexical(Ts) NamedType@661..663/1
+n10 Ref builtin(i64) ScalarType@669..672/1
+n11 Ref builtin(i64) ScalarType@689..692/1
+n12 Ref builtin(i64) ScalarType@703..706/1
+n13 Apply predicate(or) ConstraintBinary@716..787/18 operator="||"@762..764
+  left -> n14   right:conditional -> n26
+n14 Apply predicate(and) ConstraintBinary@716..761/13 operator="&&"@749..751
+  left -> n15   right:conditional -> n22
+n15 Iterate each ConstraintEach@716..748/7 open="{"@729..730 close="}"@747..748 domain=n16 binders=["T"@721..722] body=n17 collect=all
+n16 Ref lexical(Ts) NamedType@726..728/1
+n17 Apply predicate(membership) ConstraintRelation@731..746/5
+  element -> n18   domain -> n19
+n18 Ref lexical(T) NamedType@731..732/1
+n19 Apply aggregate(braces) ConstraintSet@736..746/3 open="{"@736..737 comma=","@740..741 close="}"@745..746
+  positional -> n20   positional -> n21
+n20 Ref builtin(i64) ScalarType@737..740/1
+n21 Ref builtin(f64) ScalarType@742..745/1
+n22 Apply predicate(not) ConstraintNot@752..761/5 operator="!"@752..753
+  operand -> n23 via ConstraintParen@753..761/4
+n23 Apply predicate(equal) ConstraintRelation@754..760/3 operator="=="@756..758
+  left -> n24   right -> n25
+n24 Ref lexical(N) NamedType@754..755/1
+n25 Atom integer("3") Integer@759..760/1
+n26 Apply predicate(call) ConstraintCall@765..787/4 open="("@775..776 close=")"@778..779
+  callee -> n27   positional -> n28   result -> n29
+n27 Ref lexical(comparable) ConstraintCall@765..787/4 open="("@775..776 close=")"@778..779
+n28 Ref lexical(Ts) NamedType@776..778/1
+n29 Ref builtin(bool) ScalarType@783..787/1
+  #0 OperatorDecl@525..787/47 order=72 scope=#0 modifier="export"@525..531 keyword="operator"@532..540 name="pick"@541..545
+  #1 GenericParams@545..573/6 order=73 scope=#0 open="<"@545..546 comma=","@554..555 close=">"@572..573
+  #2 GenericParam@546..554/2 order=74 scope=#0 ellipsis="..."@546..549 name="Ts"@549..551
+  #3 Cardinality@551..554/1 order=75 scope=#0 open="{"@551..552 literal="2"@552..553 close="}"@553..554
+  #4 GenericParam@556..572/3 order=76 scope=#0 modifier="const"@556..561 name="N"@562..563 colon=":"@563..564 equals="="@569..570
+  #5 ScalarType@565..568/1 order=77 scope=#0 keyword="i64"@565..568
+  #6 Integer@571..572/1 order=78 scope=#0 literal="4"@571..572
+  #7 ConfigParamList@573..599/4 order=79 scope=#0 open="{"@573..574 close="}"@598..599
+  #8 Param@574..598/3 order=80 scope=#0 modifier="const"@574..579 name="zero"@580..584 colon=":"@584..585 equals="="@590..591
+  #9 ScalarType@586..589/1 order=81 scope=#0 keyword="str"@586..589
+  #10 String@592..598/1 order=82 scope=#0 literal="\"keep\""@592..598
+  #11 ParamList@599..695/15 order=83 scope=#0 open="("@599..600 comma=","@645..646 comma=","@672..673 comma=","@692..693 close=")"@694..695
+  #12 Param@605..645/4 order=84 scope=#0 name="values"@605..611 colon=":"@611..612 ellipsis="..."@613..616
+  #13 PackType@616..645/3 order=85 scope=#0 open="{"@616..617 close="}"@644..645
+  #14 NamedType@617..619/1 order=86 scope=#0 name="Ts"@617..619
+  #15 PackFor@620..644/1 order=87 scope=#0 keyword="for"@620..623 name="f"@624..625 keyword="without"@626..633 name="key"@634..637 comma=","@637..638 name="index"@639..644
+  #16 Param@651..672/8 order=88 scope=#0 name="f"@651..652 colon=":"@652..653
+  #17 FunctionType@654..672/7 order=89 scope=#0 keyword="fn"@654..656
+  #18 ParamList@656..665/4 order=90 scope=#0 open="("@656..657 close=")"@664..665
+  #19 FunctionTypeParam@657..664/3 order=91 scope=#0 wrapped=#20 ellipsis="..."@657..660
+  #20 PackType@660..664/2 order=92 scope=#0 open="{"@660..661 close="}"@663..664
+  #21 NamedType@661..663/1 order=93 scope=#0 name="Ts"@661..663
+  #22 ReturnType@666..672/2 order=94 scope=#0 wrapped=#23 arrow="->"@666..668
+  #23 ScalarType@669..672/1 order=95 scope=#0 keyword="i64"@669..672
+  #24 Param@678..692/2 order=96 scope=#0 modifier="var"@678..681 name="count"@682..687 colon=":"@687..688
+  #25 ScalarType@689..692/1 order=97 scope=#0 keyword="i64"@689..692
+  #26 ReturnType@696..706/2 order=98 scope=#0 wrapped=#27 arrow="->"@696..698 modifier="ref"@699..702
+  #27 ScalarType@703..706/1 order=99 scope=#0 keyword="i64"@703..706
+  #28 RequiresClause@707..787/19 order=100 scope=#0 wrapped=#29 keyword="requires"@707..715
+  #29 ConstraintBinary@716..787/18 order=101 scope=#0 operator="||"@762..764
+  #30 ConstraintBinary@716..761/13 order=102 scope=#0 operator="&&"@749..751
+  #31 ConstraintEach@716..748/7 order=103 scope=#0 keyword="each"@716..720 name="T"@721..722 keyword="in"@723..725 open="{"@729..730 close="}"@747..748
+  #32 NamedType@726..728/1 order=104 scope=#0 name="Ts"@726..728
+  #33 ConstraintRelation@731..746/5 order=105 scope=#0 keyword="in"@733..735
+  #34 NamedType@731..732/1 order=106 scope=#0 name="T"@731..732
+  #35 ConstraintSet@736..746/3 order=107 scope=#0 open="{"@736..737 comma=","@740..741 close="}"@745..746
+  #36 ScalarType@737..740/1 order=108 scope=#0 keyword="i64"@737..740
+  #37 ScalarType@742..745/1 order=109 scope=#0 keyword="f64"@742..745
+  #38 ConstraintNot@752..761/5 order=110 scope=#0 operator="!"@752..753
+  #39 ConstraintParen@753..761/4 order=111 scope=#0 wrapped=#40 open="("@753..754 close=")"@760..761
+  #40 ConstraintRelation@754..760/3 order=112 scope=#0 operator="=="@756..758
+  #41 NamedType@754..755/1 order=113 scope=#0 name="N"@754..755
+  #42 Integer@759..760/1 order=114 scope=#0 literal="3"@759..760
+  #43 ConstraintCall@765..787/4 order=115 scope=#0 name="comparable"@765..775 open="("@775..776 close=")"@778..779
+  #44 NamedType@776..778/1 order=116 scope=#0 name="Ts"@776..778
+  #45 ReturnType@780..787/2 order=117 scope=#0 wrapped=#46 arrow="->"@780..782
+  #46 ScalarType@783..787/1 order=118 scope=#0 keyword="bool"@783..787
+owner o9 shapes.geometry.classify operator file=0 OperatorDecl@789..928/30 name="classify"@798..806
+  generic[0] "T"@807..808 generic
+  generic[1] "B"@816..817 generic_value modifier="const"@810..815 type=n0
+  param[0] "value"@825..830 type=n1
+  result=n2 requires=n3
+n0 Ref builtin(bool) ScalarType@819..823/1
+n1 Ref lexical(T) NamedType@832..833/1
+n2 Ref builtin(str) ScalarType@838..841/1
+n3 Apply predicate(and) ConstraintBinary@855..928/19 operator="&&"@917..919
+  left -> n4   right:conditional -> n17
+n4 Apply predicate(and) ConstraintBinary@855..916/15 operator="&&"@893..895
+  left -> n5   right:conditional -> n14
+n5 Apply predicate(and) ConstraintBinary@855..892/11 operator="&&"@888..890
+  left -> n6   right:conditional -> n13
+n6 Iterate each ConstraintAny@855..887/9 open="{"@873..874 close="}"@886..887 domain=n7 binders=["T"@859..860] body=n10 collect=any
+n7 Apply callable(n8) Call@864..872/5
+  positional -> n9 Arg@870..871/2
+n8 Ref lexical(types) Name@864..869/1
+n9 Ref lexical(T) Name@870..871/1
+n10 Apply predicate(is) ConstraintRelation@875..885/3
+  left -> n11   right -> n12
+n11 Ref lexical(T) NamedType@875..876/1
+n12 Ref lexical(Shape) NamedType@880..885/1
+n13 Ref lexical(B) ConstraintValue@891..892/1
+n14 Apply predicate(membership) ConstraintRelation@896..916/3
+  element -> n15   domain -> n16
+n15 Ref lexical(T) NamedType@896..897/1
+n16 Atom category("abstract struct") ConstraintCategory@901..916/1
+n17 Apply predicate(not_equal) ConstraintRelation@920..928/3 operator="!="@922..924
+  left -> n18   right -> n19
+n18 Ref lexical(T) NamedType@920..921/1
+n19 Ref builtin(str) ScalarType@925..928/1
+  #0 OperatorDecl@789..928/30 order=119 scope=#0 keyword="operator"@789..797 name="classify"@798..806
+  #1 GenericParams@806..824/4 order=120 scope=#0 open="<"@806..807 comma=","@808..809 close=">"@823..824
+  #2 GenericParam@807..808/1 order=121 scope=#0 name="T"@807..808
+  #3 GenericParam@810..823/2 order=122 scope=#0 modifier="const"@810..815 name="B"@816..817 colon=":"@817..818
+  #4 ScalarType@819..823/1 order=123 scope=#0 keyword="bool"@819..823
+  #5 ParamList@824..834/3 order=124 scope=#0 open="("@824..825 close=")"@833..834
+  #6 Param@825..833/2 order=125 scope=#0 name="value"@825..830 colon=":"@830..831
+  #7 NamedType@832..833/1 order=126 scope=#0 name="T"@832..833
+  #8 ReturnType@835..841/2 order=127 scope=#0 wrapped=#9 arrow="->"@835..837
+  #9 ScalarType@838..841/1 order=128 scope=#0 keyword="str"@838..841
+  #10 RequiresClause@846..928/20 order=129 scope=#0 wrapped=#11 keyword="requires"@846..854
+  #11 ConstraintBinary@855..928/19 order=130 scope=#0 operator="&&"@917..919
+  #12 ConstraintBinary@855..916/15 order=131 scope=#0 operator="&&"@893..895
+  #13 ConstraintBinary@855..892/11 order=132 scope=#0 operator="&&"@888..890
+  #14 ConstraintAny@855..887/9 order=133 scope=#0 keyword="any"@855..858 name="T"@859..860 keyword="in"@861..863 open="{"@873..874 close="}"@886..887
+  #15 Call@864..872/5 order=134 scope=#0
+  #16 Name@864..869/1 order=135 scope=#0 name="types"@864..869
+  #17 ArgList@869..872/3 order=136 scope=#0 open="("@869..870 close=")"@871..872
+  #18 Arg@870..871/2 order=137 scope=#0 wrapped=#19
+  #19 Name@870..871/1 order=138 scope=#0 name="T"@870..871
+  #20 ConstraintRelation@875..885/3 order=139 scope=#0 keyword="is"@877..879
+  #21 NamedType@875..876/1 order=140 scope=#0 name="T"@875..876
+  #22 NamedType@880..885/1 order=141 scope=#0 name="Shape"@880..885
+  #23 ConstraintValue@891..892/1 order=142 scope=#0 name="B"@891..892
+  #24 ConstraintRelation@896..916/3 order=143 scope=#0 keyword="in"@898..900
+  #25 NamedType@896..897/1 order=144 scope=#0 name="T"@896..897
+  #26 ConstraintCategory@901..916/1 order=145 scope=#0 modifier="abstract"@901..909 keyword="struct"@910..916
+  #27 ConstraintRelation@920..928/3 order=146 scope=#0 operator="!="@922..924
+  #28 NamedType@920..921/1 order=147 scope=#0 name="T"@920..921
+  #29 ScalarType@925..928/1 order=148 scope=#0 keyword="str"@925..928
+owner o10 shapes.geometry.accumulate native_function file=0 NativeFnDecl@930..1009/10 name="accumulate"@940..950 modifier="native"@930..936
+  param[0] "value"@951..956 type=n0
+  result=n1 contract=n2
+n0 Ref builtin(i64) ScalarType@958..961/1
+n1 Ref builtin(i64) ScalarType@966..969/1
+n2 Region NativeContractBody@970..1009/4 open="{"@970..971 close="}"@1008..1009 steps=[n3, n5, n6]
+n3 Apply capability InjectDecl@976..986/1
+  binder -> n4
+n4 Bind "out"@983..986 inject InjectDecl@976..986/1
+n5 Apply hook(start) NativeHook@991..997/1
+n6 Apply hook(when) NativeHook@1002..1007/1
+  #0 NativeFnDecl@930..1009/10 order=149 scope=#0 modifier="native"@930..936 keyword="fn"@937..939 name="accumulate"@940..950
+  #1 ParamList@950..962/3 order=150 scope=#0 open="("@950..951 close=")"@961..962
+  #2 Param@951..961/2 order=151 scope=#0 name="value"@951..956 colon=":"@956..957
+  #3 ScalarType@958..961/1 order=152 scope=#0 keyword="i64"@958..961
+  #4 ReturnType@963..969/2 order=153 scope=#0 wrapped=#5 arrow="->"@963..965
+  #5 ScalarType@966..969/1 order=154 scope=#0 keyword="i64"@966..969
+  #6 NativeContractBody@970..1009/4 order=155 scope=#0 open="{"@970..971 close="}"@1008..1009
+  #7 InjectDecl@976..986/1 order=156 scope=#0 keyword="inject"@976..982 name="out"@983..986
+  #8 NativeHook@991..997/1 order=157 scope=#0 keyword="start"@991..996 colon=";"@996..997
+  #9 NativeHook@1002..1007/1 order=158 scope=#0 keyword="when"@1002..1006 colon=";"@1006..1007
+owner o11 shapes.geometry._ instantiate file=0 InstantiateDecl@1011..1051/8
+  instantiation[0]=n0 instantiation[1]=n4
+n0 Apply instantiate Instantiation@1023..1035/4
+  target -> n1   generic -> n2   generic -> n3
+n1 Ref lexical(plus) Instantiation@1023..1035/4
+n2 Ref builtin(i64) ScalarType@1028..1031/1
+n3 Atom absent Hole@1033..1034/1
+n4 Apply instantiate Instantiation@1037..1050/3
+  target -> n5   generic -> n6
+n5 Ref lexical(first_of) Instantiation@1037..1050/3
+n6 Ref builtin(str) ScalarType@1046..1049/1
+  #0 InstantiateDecl@1011..1051/8 order=159 scope=#0 keyword="instantiate"@1011..1022 comma=","@1035..1036 comma=","@1050..1051
+  #1 Instantiation@1023..1035/4 order=160 scope=#0 name="plus"@1023..1027
+  #2 GenericArgs@1027..1035/3 order=161 scope=#0 open="<"@1027..1028 comma=","@1031..1032 close=">"@1034..1035
+  #3 ScalarType@1028..1031/1 order=162 scope=#0 keyword="i64"@1028..1031
+  #4 Hole@1033..1034/1 order=163 scope=#0 placeholder="_"@1033..1034
+  #5 Instantiation@1037..1050/3 order=164 scope=#0 name="first_of"@1037..1045
+  #6 GenericArgs@1045..1050/2 order=165 scope=#0 open="<"@1045..1046 close=">"@1049..1050
+  #7 ScalarType@1046..1049/1 order=166 scope=#0 keyword="str"@1046..1049
+owner o12 shapes.geometry.shown function file=0 FnDecl@1053..1116/7 name="shown"@1097..1102
+  annotation WarningAnnotation@1053..1093/1
+  result=n0 body=n1
+n0 Ref builtin(i64) ScalarType@1108..1111/1
+n1 Region ArrowBody@1112..1116/2 arrow="=>"@1112..1114 steps=[] tail=n2
+n2 Atom integer("1") Integer@1115..1116/1
+  #0 FnDecl@1053..1116/7 order=167 scope=#0 keyword="fn"@1094..1096 name="shown"@1097..1102
+  #1 WarningAnnotation@1053..1093/1 order=168 scope=#0 at="@"@1053..1054 name="suppress_warning"@1054..1070 open="("@1070..1071 literal="\"name.hides_function\""@1071..1092 close=")"@1092..1093
+  #2 ParamList@1102..1104/1 order=169 scope=#0 open="("@1102..1103 close=")"@1103..1104
+  #3 ReturnType@1105..1111/2 order=170 scope=#0 wrapped=#4 arrow="->"@1105..1107
+  #4 ScalarType@1108..1111/1 order=171 scope=#0 keyword="i64"@1108..1111
+  #5 ArrowBody@1112..1116/2 order=172 scope=#5 arrow="=>"@1112..1114
+  #6 Integer@1115..1116/1 order=173 scope=#5 literal="1"@1115..1116
+owner o13 shapes.geometry._ test_context file=0 TestContext@1118..1207/15
+  children=[o14, o15]
+  #0 TestContext@1118..1207/15 order=174 scope=#0 keyword="test"@1118..1122 open="{"@1123..1124 close="}"@1206..1207
+owner o14 shapes.geometry.helper function file=0 FnDecl@1129..1152/6 name="helper"@1132..1138 parent=o13 ordinal=0
+  result=n0 body=n1
+n0 Ref builtin(i64) ScalarType@1144..1147/1
+n1 Region ArrowBody@1148..1152/2 arrow="=>"@1148..1150 steps=[] tail=n2
+n2 Atom integer("2") Integer@1151..1152/1
+  #0 FnDecl@1129..1152/6 order=175 scope=#0 keyword="fn"@1129..1131 name="helper"@1132..1138
+  #1 ParamList@1138..1140/1 order=176 scope=#0 open="("@1138..1139 close=")"@1139..1140
+  #2 ReturnType@1141..1147/2 order=177 scope=#0 wrapped=#3 arrow="->"@1141..1143
+  #3 ScalarType@1144..1147/1 order=178 scope=#0 keyword="i64"@1144..1147
+  #4 ArrowBody@1148..1152/2 order=179 scope=#4 arrow="=>"@1148..1150
+  #5 Integer@1151..1152/1 order=180 scope=#4 literal="2"@1151..1152
+owner o15 shapes.geometry.helped test file=0 TestDecl@1157..1205/8 name="helped"@1162..1168 parent=o13 ordinal=1
+  body=n0
+n0 Region Block@1169..1205/7 open="{"@1169..1170 close="}"@1204..1205 steps=[n1]
+n1 Apply assert Assert@1179..1199/6
+  operand -> n2
+n2 Apply identity(eq_) Binary@1186..1199/5 operator="=="@1195..1197
+  left -> n3   right -> n5
+n3 Apply callable(n4) Call@1186..1194/3
+n4 Ref lexical(helper) Name@1186..1192/1
+n5 Atom integer("2") Integer@1198..1199/1
+  #0 TestDecl@1157..1205/8 order=181 scope=#0 keyword="test"@1157..1161 name="helped"@1162..1168
+  #1 Block@1169..1205/7 order=182 scope=#0 open="{"@1169..1170 close="}"@1204..1205
+  #2 Assert@1179..1199/6 order=183 scope=#0 keyword="assert"@1179..1185
+  #3 Binary@1186..1199/5 order=184 scope=#0 operator="=="@1195..1197
+  #4 Call@1186..1194/3 order=185 scope=#0
+  #5 Name@1186..1192/1 order=186 scope=#0 name="helper"@1186..1192
+  #6 ArgList@1192..1194/1 order=187 scope=#0 open="("@1192..1193 close=")"@1193..1194
+  #7 Integer@1198..1199/1 order=188 scope=#0 literal="2"@1198..1199
+owner o16 shapes.geometry.live test file=0 TestDecl@1209..1314/19 name="live"@1239..1243 modifier="integration_test"@1222..1238
+  annotation TimeoutAnnotation@1209..1221/1
+  body=n0
+  children=[o17]
+n0 Region Block@1244..1314/17 open="{"@1244..1245 close="}"@1313..1314 steps=[n1]
+n1 Apply assert Assert@1277..1312/10
+  operand -> n2
+n2 Apply identity(eq_) Binary@1284..1312/9 operator="=="@1308..1310
+  left -> n3   right -> n7
+n3 Apply run Run@1284..1307/7
+  config "length"@1288..1294 -> n4 ConfigArg@1288..1298/2   target -> n5
+n4 Atom duration("1s") Duration@1296..1298/1
+n5 Apply callable(n6) Call@1300..1307/3
+n6 Ref lexical(inner) Name@1300..1305/1
+n7 Atom integer("3") Integer@1311..1312/1
+  #0 TestDecl@1209..1314/19 order=189 scope=#0 modifier="integration_test"@1222..1238 name="live"@1239..1243
+  #1 TimeoutAnnotation@1209..1221/1 order=190 scope=#0 at="@"@1209..1210 name="timeout"@1210..1217 open="("@1217..1218 literal="5s"@1218..1220 close=")"@1220..1221
+  #2 Block@1244..1314/17 order=191 scope=#0 open="{"@1244..1245 close="}"@1313..1314
+  #3 Assert@1277..1312/10 order=198 scope=#0 keyword="assert"@1277..1283
+  #4 Binary@1284..1312/9 order=199 scope=#0 operator="=="@1308..1310
+  #5 Run@1284..1307/7 order=200 scope=#0 keyword="run"@1284..1287
+  #6 OperatorConfig@1287..1299/3 order=201 scope=#0 open="{"@1287..1288 close="}"@1298..1299
+  #7 ConfigArg@1288..1298/2 order=202 scope=#0 wrapped=#8 label="length"@1288..1294 colon=":"@1294..1295
+  #8 Duration@1296..1298/1 order=203 scope=#0 literal="1s"@1296..1298
+  #9 Call@1300..1307/3 order=204 scope=#0
+  #10 Name@1300..1305/1 order=205 scope=#0 name="inner"@1300..1305
+  #11 ArgList@1305..1307/1 order=206 scope=#0 open="("@1305..1306 close=")"@1306..1307
+  #12 Integer@1311..1312/1 order=207 scope=#0 literal="3"@1311..1312
+owner o17 shapes.geometry.inner function file=0 FnDecl@1250..1272/6 name="inner"@1253..1258 parent=o16 ordinal=0
+  result=n0 body=n1
+n0 Ref builtin(i64) ScalarType@1264..1267/1
+n1 Region ArrowBody@1268..1272/2 arrow="=>"@1268..1270 steps=[] tail=n2
+n2 Atom integer("3") Integer@1271..1272/1
+  #0 FnDecl@1250..1272/6 order=192 scope=#0 keyword="fn"@1250..1252 name="inner"@1253..1258
+  #1 ParamList@1258..1260/1 order=193 scope=#0 open="("@1258..1259 close=")"@1259..1260
+  #2 ReturnType@1261..1267/2 order=194 scope=#0 wrapped=#3 arrow="->"@1261..1263
+  #3 ScalarType@1264..1267/1 order=195 scope=#0 keyword="i64"@1264..1267
+  #4 ArrowBody@1268..1272/2 order=196 scope=#4 arrow="=>"@1268..1270
+  #5 Integer@1271..1272/1 order=197 scope=#4 literal="3"@1271..1272

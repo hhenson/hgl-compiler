@@ -246,6 +246,14 @@ Each slice starts when the one before it has landed, and all start after the Cha
 11. tests and run (`evals`);
 12. expression dispatch (`expressions`).
 
+### Slice 1 record
+
+Fixed by #1437 in `crates/hgl_analyser/src/body/`:
+
+- **Catalogue** (`origin.rs`): one `WrittenForm` per node kind, the kind without `Expr` or `Stmt` (`ExprStmt` is `Expr`, `FnExpr` is `Fn`); `RunItem`, `StoreItem`; literal classes `Integer`, `Float`, `String`, `TextBlock`, `Bool`, `Null`, `Duration`, `Tenor`, `Temporal`; `Missing`, `Recovered`, `UnreadComparison`. The parser's `Error` kind is `Error`. `Recovered` wraps a node whose grammar left children unread.
+- **Primitives** (`terms.rs`): `aggregate(product|sequence|braces)`, `type(Tuple|List|Set|Dict|RollingWindow|Endpoint|Atomic|Result|Delta|Nullable|StripNull|PackMember|Pack|Function)`, `specialize`, `type_query`, `predicate(and|or|not|membership|is|equal|not_equal|call)`, `range`, `store`, `capability`, `hook(start|stop|when)`, `yield`, `assert`, `raises`, `eval`, `run`, `instantiate`. Identities: the binary and unary operator identities, `getitem_`, `getattr_`.
+- **Departures from the sketch.** Origin tables are owner-local, as term IDs are, so a fence needs no table of its own; the file header keeps the origins no owner holds. `Iterate` carries `each` or `while`. A `Binder` carries its modifiers, written type, default and cardinality. A term records the origin it was made at (`term_sites`), the blame site of a generated term. A block's last expression statement is its `tail`. A test's helpers and a context's items are owners of their own, and an owner's site index includes theirs, as `node_at`'s scan of the test does; an example is no child of the declaration it documents.
+
 ### Acceptance evidence
 
 **Mechanical boundary.** A check lists the converted files and grows with each slice. It fails if a listed file names `SyntaxNode` or `SyntaxKind`, uses rowan, the parser’s AST or its tokens directly, or reaches them through a renamed import or a re-export. After slice 7 the list is **all Rust in `crates/hgl_analyser`, tests included, except the builder module**, and the check requires zero matches. Test fixtures enter through the builder. Slice 7 also runs analysis with the parse handles unreachable from every pass after building, and verifies that outside callers can still use them until #1043.

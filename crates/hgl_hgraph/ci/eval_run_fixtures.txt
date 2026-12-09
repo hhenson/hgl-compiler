@@ -12,6 +12,10 @@
 # provisional kind `compiler` until hgl-compiler#1260 writes their kinds.
 #
 # Columns: path, tests, kind, reason, separated by tabs.
+crates/hgl_analyser/src/body/goldens/application.hgl	0	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
+crates/hgl_analyser/src/body/goldens/declarations.hgl	2	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
+crates/hgl_analyser/src/body/goldens/expressions.hgl	1	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
+crates/hgl_analyser/src/body/goldens/statements.hgl	1	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
 crates/hgl_cli/tests/fixtures/demo.collection_out_reads.hgl	7	compiler	Hgraph whole reads of a dictionary or list `out`, unstaged keyed writes and the unset read #1223
 crates/hgl_cli/tests/fixtures/demo.negative_list_indices.hgl	9	compiler	Hgraph value, lifted, fixed-port and delta publication paths for list indices #1268
 crates/hgl_cli/tests/fixtures/demo.own_window_reads.hgl	6	compiler	baseline 2026-12-06

@@ -1,0 +1,172 @@
+file 0 SourceFile@0..418/81 module demo.types ModuleDecl@0..17/2
+  items=[o0] examples=[]
+  #0 SourceFile@0..418/81 order=0
+  #1 ModuleDecl@0..17/2 order=1 keyword="module"@0..6
+  #2 ModulePath@7..17/1 order=2 name="demo"@7..11 dot="."@11..12 name="types"@12..17
+owner o0 demo.types.typed function file=0 FnDecl@19..417/78 name="typed"@22..27 ref_result
+  generic[0] "T"@28..29 generic
+  generic[1] "Ps"@34..36 generic_pack
+  param[0] "a"@43..44 type=n0
+  param[1] "b"@51..52 type=n1
+  param[2] "c"@61..62 type=n2
+  param[3] "d"@74..75 type=n5
+  param[4] "e"@88..89 type=n6
+  param[5] "f"@100..101 type=n9
+  param[6] "g"@122..123 type=n11
+  param[7] "h"@142..143 type=n14
+  param[8] "i"@159..160 type=n17
+  param[9] "j"@184..185 type=n20
+  param[10] "k"@201..202 type=n22
+  param[11] "l"@220..221 type=n25
+  param[12] "m"@248..249 type=n28
+  param[13] "n"@259..260 type=n29
+  param[14] "o"@281..282 type=n31
+  param[15] "p"@299..300 type=n33
+  param[16] "q"@322..323 type=n36
+  param[17] "r"@343..344 type=n39
+  param[18] "s"@356..357 type=n41
+  param[19] "t"@388..389 type=n45
+  result=n46 body=n47
+n0 Ref builtin(i64) ScalarType@46..49/1
+n1 Ref lexical(Quote) NamedType@54..59/1
+n2 Apply specialize NamedType@64..72/3
+  callee -> n3   generic -> n4
+n3 Ref lexical(Box) NamedType@64..72/3
+n4 Ref builtin(i64) ScalarType@68..71/1
+n5 Ref lexical(pc::Curve) NamedType@77..86/2
+n6 Apply type(PackMember) PackMemberType@91..98/1 open="["@93..94 close="]"@97..98
+  base -> n7   key -> n8
+n7 Ref lexical(Ps) PackMemberType@91..98/1 open="["@93..94 close="]"@97..98
+n8 Ref lexical(arg) PackMemberType@91..98/1 open="["@93..94 close="]"@97..98
+n9 Apply type(StripNull) StripNullType@103..116/2 open="("@113..114 close=")"@115..116
+  generic -> n10
+n10 Ref lexical(T) NamedType@114..115/1
+n11 Apply type(Tuple) TupleType@125..140/3 open="<"@130..131 comma=","@134..135 close=">"@139..140
+  generic -> n12   generic -> n13
+n12 Ref builtin(i64) ScalarType@131..134/1
+n13 Ref builtin(str) ScalarType@136..139/1
+n14 Apply type(List) ListType@145..157/3 open="<"@149..150 comma=","@153..154 close=">"@156..157
+  generic -> n15   generic -> n16
+n15 Ref builtin(f64) ScalarType@150..153/1
+n16 Atom integer("3") Integer@155..156/1
+n17 Apply type(List) ListType@162..182/3 open="<"@166..167 comma=","@170..171 close=">"@181..182
+  generic -> n18   generic -> n19
+n18 Ref builtin(f64) ScalarType@167..170/1
+n19 Atom unbounded UnboundedSize@172..181/1
+n20 Apply type(Set) SetType@187..195/2 open="<"@190..191 close=">"@194..195
+  generic -> n21
+n21 Ref builtin(str) ScalarType@191..194/1
+n22 Apply type(Dict) DictType@204..218/3 open="<"@208..209 comma=","@212..213 close=">"@217..218
+  generic -> n23   generic -> n24
+n23 Ref builtin(str) ScalarType@209..212/1
+n24 Ref builtin(f64) ScalarType@214..217/1
+n25 Apply type(RollingWindow) RollingWindowType@223..246/3 open="<"@237..238 comma=","@241..242 close=">"@245..246
+  generic -> n26   generic -> n27
+n26 Ref builtin(f64) ScalarType@238..241/1
+n27 Atom duration("5m") Duration@243..245/1
+n28 Ref builtin(signal) SignalType@251..257/1
+n29 Apply type(Endpoint) EndpointType@262..275/2 open="<"@270..271 close=">"@274..275
+  generic -> n30
+n30 Ref builtin(f64) ScalarType@271..274/1
+n31 Apply type(Atomic) AtomicType@284..297/2 open="<"@290..291 close=">"@296..297
+  generic -> n32
+n32 Ref lexical(Quote) NamedType@291..296/1
+n33 Apply type(Result) ResultType@302..320/3 open="<"@308..309 comma=","@312..313 close=">"@319..320
+  generic -> n34   generic -> n35
+n34 Ref builtin(f64) ScalarType@309..312/1
+n35 Ref builtin(error) ErrorType@314..319/1
+n36 Apply type(Delta) DeltaType@325..341/3 open="<"@330..331 close=">"@340..341
+  generic -> n37
+n37 Apply type(List) ListType@331..340/2 open="<"@335..336 close=">"@339..340
+  generic -> n38
+n38 Ref builtin(f64) ScalarType@336..339/1
+n39 Apply type(Nullable) NullableType@346..350/2 question="?"@349..350
+  generic -> n40
+n40 Ref builtin(f64) ScalarType@346..349/1
+n41 Apply type(Function) FunctionType@359..386/8 mode=temporal
+  param -> n42   param "price"@367..372 -> n43   result -> n44
+n42 Ref builtin(i64) ScalarType@362..365/1
+n43 Ref builtin(f64) ScalarType@374..377/1
+n44 Ref builtin(bool) ScalarType@382..386/1
+n45 Apply type(Tuple) TupleType@391..398/1 open="<"@396..397 close=">"@397..398
+n46 Ref builtin(i64) ScalarType@409..412/1
+n47 Region ArrowBody@413..417/2 arrow="=>"@413..415 steps=[] tail=n48
+n48 Ref lexical(a) Name@416..417/1
+  #0 FnDecl@19..417/78 order=3 scope=#0 keyword="fn"@19..21 name="typed"@22..27
+  #1 GenericParams@27..37/3 order=4 scope=#0 open="<"@27..28 comma=","@29..30 close=">"@36..37
+  #2 GenericParam@28..29/1 order=5 scope=#0 name="T"@28..29
+  #3 GenericParam@31..36/1 order=6 scope=#0 ellipsis="..."@31..34 name="Ps"@34..36
+  #4 ParamList@37..401/70 order=7 scope=#0 open="("@37..38 comma=","@49..50 comma=","@59..60 comma=","@72..73 comma=","@86..87 comma=","@98..99 comma=","@116..117 comma=","@140..141 comma=","@157..158 comma=","@182..183 comma=","@195..196 comma=","@218..219 comma=","@246..247 comma=","@257..258 comma=","@275..276 comma=","@297..298 comma=","@320..321 comma=","@341..342 comma=","@350..351 comma=","@386..387 comma=","@398..399 close=")"@400..401
+  #5 Param@43..49/2 order=8 scope=#0 name="a"@43..44 colon=":"@44..45
+  #6 ScalarType@46..49/1 order=9 scope=#0 keyword="i64"@46..49
+  #7 Param@51..59/2 order=10 scope=#0 name="b"@51..52 colon=":"@52..53
+  #8 NamedType@54..59/1 order=11 scope=#0 name="Quote"@54..59
+  #9 Param@61..72/4 order=12 scope=#0 name="c"@61..62 colon=":"@62..63
+  #10 NamedType@64..72/3 order=13 scope=#0 name="Box"@64..67
+  #11 GenericArgs@67..72/2 order=14 scope=#0 open="<"@67..68 close=">"@71..72
+  #12 ScalarType@68..71/1 order=15 scope=#0 keyword="i64"@68..71
+  #13 Param@74..86/3 order=16 scope=#0 name="d"@74..75 colon=":"@75..76
+  #14 NamedType@77..86/2 order=17 scope=#0
+  #15 QualifiedName@77..86/1 order=18 scope=#0 name="pc"@77..79 qualifier="::"@79..81 name="Curve"@81..86
+  #16 Param@88..98/2 order=19 scope=#0 name="e"@88..89 colon=":"@89..90
+  #17 PackMemberType@91..98/1 order=20 scope=#0 name="Ps"@91..93 open="["@93..94 name="arg"@94..97 close="]"@97..98
+  #18 Param@100..116/3 order=21 scope=#0 name="f"@100..101 colon=":"@101..102
+  #19 StripNullType@103..116/2 order=22 scope=#0 keyword="strip_null"@103..113 open="("@113..114 close=")"@115..116
+  #20 NamedType@114..115/1 order=23 scope=#0 name="T"@114..115
+  #21 Param@122..140/4 order=24 scope=#0 name="g"@122..123 colon=":"@123..124
+  #22 TupleType@125..140/3 order=25 scope=#0 keyword="tuple"@125..130 open="<"@130..131 comma=","@134..135 close=">"@139..140
+  #23 ScalarType@131..134/1 order=26 scope=#0 keyword="i64"@131..134
+  #24 ScalarType@136..139/1 order=27 scope=#0 keyword="str"@136..139
+  #25 Param@142..157/4 order=28 scope=#0 name="h"@142..143 colon=":"@143..144
+  #26 ListType@145..157/3 order=29 scope=#0 keyword="list"@145..149 open="<"@149..150 comma=","@153..154 close=">"@156..157
+  #27 ScalarType@150..153/1 order=30 scope=#0 keyword="f64"@150..153
+  #28 Integer@155..156/1 order=31 scope=#0 literal="3"@155..156
+  #29 Param@159..182/4 order=32 scope=#0 name="i"@159..160 colon=":"@160..161
+  #30 ListType@162..182/3 order=33 scope=#0 keyword="list"@162..166 open="<"@166..167 comma=","@170..171 close=">"@181..182
+  #31 ScalarType@167..170/1 order=34 scope=#0 keyword="f64"@167..170
+  #32 UnboundedSize@172..181/1 order=35 scope=#0 name="unbounded"@172..181
+  #33 Param@184..195/3 order=36 scope=#0 name="j"@184..185 colon=":"@185..186
+  #34 SetType@187..195/2 order=37 scope=#0 keyword="set"@187..190 open="<"@190..191 close=">"@194..195
+  #35 ScalarType@191..194/1 order=38 scope=#0 keyword="str"@191..194
+  #36 Param@201..218/4 order=39 scope=#0 name="k"@201..202 colon=":"@202..203
+  #37 DictType@204..218/3 order=40 scope=#0 keyword="dict"@204..208 open="<"@208..209 comma=","@212..213 close=">"@217..218
+  #38 ScalarType@209..212/1 order=41 scope=#0 keyword="str"@209..212
+  #39 ScalarType@214..217/1 order=42 scope=#0 keyword="f64"@214..217
+  #40 Param@220..246/4 order=43 scope=#0 name="l"@220..221 colon=":"@221..222
+  #41 RollingWindowType@223..246/3 order=44 scope=#0 keyword="rolling_window"@223..237 open="<"@237..238 comma=","@241..242 close=">"@245..246
+  #42 ScalarType@238..241/1 order=45 scope=#0 keyword="f64"@238..241
+  #43 Duration@243..245/1 order=46 scope=#0 literal="5m"@243..245
+  #44 Param@248..257/2 order=47 scope=#0 name="m"@248..249 colon=":"@249..250
+  #45 SignalType@251..257/1 order=48 scope=#0 keyword="signal"@251..257
+  #46 Param@259..275/3 order=49 scope=#0 name="n"@259..260 colon=":"@260..261
+  #47 EndpointType@262..275/2 order=50 scope=#0 keyword="endpoint"@262..270 open="<"@270..271 close=">"@274..275
+  #48 ScalarType@271..274/1 order=51 scope=#0 keyword="f64"@271..274
+  #49 Param@281..297/3 order=52 scope=#0 name="o"@281..282 colon=":"@282..283
+  #50 AtomicType@284..297/2 order=53 scope=#0 keyword="atomic"@284..290 open="<"@290..291 close=">"@296..297
+  #51 NamedType@291..296/1 order=54 scope=#0 name="Quote"@291..296
+  #52 Param@299..320/4 order=55 scope=#0 name="p"@299..300 colon=":"@300..301
+  #53 ResultType@302..320/3 order=56 scope=#0 keyword="result"@302..308 open="<"@308..309 comma=","@312..313 close=">"@319..320
+  #54 ScalarType@309..312/1 order=57 scope=#0 keyword="f64"@309..312
+  #55 ErrorType@314..319/1 order=58 scope=#0 keyword="error"@314..319
+  #56 Param@322..341/4 order=59 scope=#0 name="q"@322..323 colon=":"@323..324
+  #57 DeltaType@325..341/3 order=60 scope=#0 keyword="delta"@325..330 open="<"@330..331 close=">"@340..341
+  #58 ListType@331..340/2 order=61 scope=#0 keyword="list"@331..335 open="<"@335..336 close=">"@339..340
+  #59 ScalarType@336..339/1 order=62 scope=#0 keyword="f64"@336..339
+  #60 Param@343..350/3 order=63 scope=#0 name="r"@343..344 colon=":"@344..345
+  #61 NullableType@346..350/2 order=64 scope=#0 question="?"@349..350
+  #62 ScalarType@346..349/1 order=65 scope=#0 keyword="f64"@346..349
+  #63 Param@356..386/9 order=66 scope=#0 name="s"@356..357 colon=":"@357..358
+  #64 FunctionType@359..386/8 order=67 scope=#0 keyword="fn"@359..361
+  #65 ParamList@361..378/5 order=68 scope=#0 open="("@361..362 comma=","@365..366 close=")"@377..378
+  #66 FunctionTypeParam@362..365/2 order=69 scope=#0 wrapped=#67
+  #67 ScalarType@362..365/1 order=70 scope=#0 keyword="i64"@362..365
+  #68 FunctionTypeParam@367..377/2 order=71 scope=#0 wrapped=#69 label="price"@367..372 colon=":"@372..373
+  #69 ScalarType@374..377/1 order=72 scope=#0 keyword="f64"@374..377
+  #70 ReturnType@379..386/2 order=73 scope=#0 wrapped=#71 arrow="->"@379..381
+  #71 ScalarType@382..386/1 order=74 scope=#0 keyword="bool"@382..386
+  #72 Param@388..398/2 order=75 scope=#0 name="t"@388..389 colon=":"@389..390
+  #73 TupleType@391..398/1 order=76 scope=#0 keyword="tuple"@391..396 open="<"@396..397 close=">"@397..398
+  #74 ReturnType@402..412/2 order=77 scope=#0 wrapped=#75 arrow="->"@402..404 modifier="ref"@405..408
+  #75 ScalarType@409..412/1 order=78 scope=#0 keyword="i64"@409..412
+  #76 ArrowBody@413..417/2 order=79 scope=#76 arrow="=>"@413..415
+  #77 Name@416..417/1 order=80 scope=#76 name="a"@416..417

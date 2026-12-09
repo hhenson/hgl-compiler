@@ -1,0 +1,2 @@
+module demo
+const fn apply(f: const fn(value: i64) -> i64) -> i64 => f(value: (1,)[0])

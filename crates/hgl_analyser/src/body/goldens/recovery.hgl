@@ -1,0 +1,12 @@
+module demo.recovery
+
+const fn broken(a: i64) -> i64 => a + ) * 2
+
+const fn missing(a: i64) -> i64 {
+    let x = 
+    return a[
+}
+
+const fn extra(a: i64) -> i64 => g(a, %) + a[1 2] + (a b)
+
+fn half(

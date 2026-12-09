@@ -1,0 +1,262 @@
+file 0 SourceFile@0..791/121 module demo.statements ModuleDecl@0..22/2
+  items=[o0, o1, o2, o3] examples=[]
+  #0 SourceFile@0..791/121 order=0
+  #1 ModuleDecl@0..22/2 order=1 keyword="module"@0..6
+  #2 ModulePath@7..22/1 order=2 name="demo"@7..11 dot="."@11..12 name="statements"@12..22
+owner o0 demo.statements.counter function file=0 FnDecl@24..274/40 name="counter"@27..34
+  param[0] "tick"@35..39 type=n0
+  result=n1 body=n2
+n0 Ref builtin(signal) SignalType@41..47/1
+n1 Ref builtin(i64) ScalarType@52..55/1
+n2 Region Block@56..274/34 open="{"@56..57 close="}"@273..274 steps=[n3, n6, n9, n12, n17, n29]
+n3 Bind "count"@68..73 state type=n4 StateDecl@62..82/3 init=n5
+n4 Ref builtin(i64) ScalarType@75..78/1
+n5 Atom integer("0") Integer@81..82/1
+n6 Bind "last"@93..97 cache type=n7 CacheDecl@87..108/3 init=n8
+n7 Ref builtin(f64) ScalarType@99..102/1
+n8 Atom float("0.0") Float@105..108/1
+n9 Apply capability InjectDecl@113..130/1 comma=","@123..124
+  binder -> n10   binder -> n11
+n10 Bind "out"@120..123 inject InjectDecl@113..130/1 comma=","@123..124
+n11 Bind "clock"@125..130 inject InjectDecl@113..130/1 comma=","@123..124
+n12 Apply hook(start) LifecycleBlock@135..166/5
+  body:conditional -> n13
+n13 Region Block@141..166/4 open="{"@141..142 close="}"@165..166 steps=[n14]
+n14 Apply store Assign@151..160/3
+  place:place -> n15   value -> n16
+n15 Ref lexical(count) Name@151..156/1
+n16 Atom integer("0") Integer@159..160/1
+n17 Apply hook(when) When@171..236/16
+  guard -> n18   body:conditional -> n21
+n18 Apply callable(n19) Call@176..190/5
+  positional -> n20 Arg@185..189/2
+n19 Ref lexical(modified) Name@176..184/1
+n20 Ref lexical(tick) Name@185..189/1
+n21 Region Block@191..236/10 open="{"@191..192 close="}"@235..236 steps=[n22] tail=n26 via Expr@220..230/6
+n22 Apply store Assign@201..211/3 operator="+="@207..209
+  place:place -> n23   value -> n25
+n23 Ref lexical(count) Name@201..206/1
+n24 Atom integer("1") Integer@210..211/1
+n25 Apply identity(add_) Assign@201..211/3 operator="+="@207..209
+  left -> n23   right -> n24
+n26 Apply callable(n27) Call@220..230/5
+  positional -> n28 Arg@224..229/2
+n27 Ref lexical(out) Name@220..223/1
+n28 Ref lexical(count) Name@224..229/1
+n29 Apply hook(stop) LifecycleBlock@241..272/5
+  body:conditional -> n30
+n30 Region Block@246..272/4 open="{"@246..247 close="}"@271..272 steps=[n31]
+n31 Apply store Assign@256..266/3
+  place:place -> n32   value -> n33
+n32 Ref lexical(last) Name@256..260/1
+n33 Atom float("1.0") Float@263..266/1
+  #0 FnDecl@24..274/40 order=3 scope=#0 keyword="fn"@24..26 name="counter"@27..34
+  #1 ParamList@34..48/3 order=4 scope=#0 open="("@34..35 close=")"@47..48
+  #2 Param@35..47/2 order=5 scope=#0 name="tick"@35..39 colon=":"@39..40
+  #3 SignalType@41..47/1 order=6 scope=#0 keyword="signal"@41..47
+  #4 ReturnType@49..55/2 order=7 scope=#0 wrapped=#5 arrow="->"@49..51
+  #5 ScalarType@52..55/1 order=8 scope=#0 keyword="i64"@52..55
+  #6 Block@56..274/34 order=9 scope=#0 open="{"@56..57 close="}"@273..274
+  #7 StateDecl@62..82/3 order=10 scope=#0 keyword="state"@62..67 name="count"@68..73 colon=":"@73..74 equals="="@79..80
+  #8 ScalarType@75..78/1 order=11 scope=#0 keyword="i64"@75..78
+  #9 Integer@81..82/1 order=12 scope=#0 literal="0"@81..82
+  #10 CacheDecl@87..108/3 order=13 scope=#0 keyword="cache"@87..92 name="last"@93..97 colon=":"@97..98 equals="="@103..104
+  #11 ScalarType@99..102/1 order=14 scope=#0 keyword="f64"@99..102
+  #12 Float@105..108/1 order=15 scope=#0 literal="0.0"@105..108
+  #13 InjectDecl@113..130/1 order=16 scope=#0 keyword="inject"@113..119 name="out"@120..123 comma=","@123..124 name="clock"@125..130
+  #14 LifecycleBlock@135..166/5 order=17 scope=#0 keyword="start"@135..140
+  #15 Block@141..166/4 order=18 scope=#0 open="{"@141..142 close="}"@165..166
+  #16 Assign@151..160/3 order=19 scope=#16 equals="="@157..158
+  #17 Name@151..156/1 order=20 scope=#16 name="count"@151..156
+  #18 Integer@159..160/1 order=21 scope=#16 literal="0"@159..160
+  #19 When@171..236/16 order=22 scope=#0 keyword="when"@171..175
+  #20 Call@176..190/5 order=23 scope=#0
+  #21 Name@176..184/1 order=24 scope=#0 name="modified"@176..184
+  #22 ArgList@184..190/3 order=25 scope=#0 open="("@184..185 close=")"@189..190
+  #23 Arg@185..189/2 order=26 scope=#0 wrapped=#24
+  #24 Name@185..189/1 order=27 scope=#0 name="tick"@185..189
+  #25 Block@191..236/10 order=28 scope=#0 open="{"@191..192 close="}"@235..236
+  #26 Assign@201..211/3 order=29 scope=#26 operator="+="@207..209
+  #27 Name@201..206/1 order=30 scope=#26 name="count"@201..206
+  #28 Integer@210..211/1 order=31 scope=#26 literal="1"@210..211
+  #29 Expr@220..230/6 order=32 scope=#29 wrapped=#30
+  #30 Call@220..230/5 order=33 scope=#29
+  #31 Name@220..223/1 order=34 scope=#29 name="out"@220..223
+  #32 ArgList@223..230/3 order=35 scope=#29 open="("@223..224 close=")"@229..230
+  #33 Arg@224..229/2 order=36 scope=#29 wrapped=#34
+  #34 Name@224..229/1 order=37 scope=#29 name="count"@224..229
+  #35 LifecycleBlock@241..272/5 order=38 scope=#0 keyword="stop"@241..245
+  #36 Block@246..272/4 order=39 scope=#0 open="{"@246..247 close="}"@271..272
+  #37 Assign@256..266/3 order=40 scope=#37 equals="="@261..262
+  #38 Name@256..260/1 order=41 scope=#37 name="last"@256..260
+  #39 Float@263..266/1 order=42 scope=#37 literal="1.0"@263..266
+owner o1 demo.statements.source function file=0 FnDecl@276..314/8 name="source"@279..285
+  result=n0 body=n1
+n0 Ref builtin(i64) ScalarType@291..294/1
+n1 Region Block@295..314/4 open="{"@295..296 close="}"@313..314 steps=[n2]
+n2 Apply yield Yield@301..312/3
+  time -> n3   value -> n4
+n3 Atom duration("1s") Duration@307..309/1
+n4 Atom integer("7") Integer@311..312/1
+  #0 FnDecl@276..314/8 order=43 scope=#0 keyword="fn"@276..278 name="source"@279..285
+  #1 ParamList@285..287/1 order=44 scope=#0 open="("@285..286 close=")"@286..287
+  #2 ReturnType@288..294/2 order=45 scope=#0 wrapped=#3 arrow="->"@288..290
+  #3 ScalarType@291..294/1 order=46 scope=#0 keyword="i64"@291..294
+  #4 Block@295..314/4 order=47 scope=#0 open="{"@295..296 close="}"@313..314
+  #5 Yield@301..312/3 order=48 scope=#0 keyword="yield"@301..306 colon=":"@309..310
+  #6 Duration@307..309/1 order=49 scope=#0 literal="1s"@307..309
+  #7 Integer@311..312/1 order=50 scope=#0 literal="7"@311..312
+owner o2 demo.statements.control function file=0 FnDecl@316..685/51 name="control"@325..332 modifier="const"@316..321
+  param[0] "items"@333..338 type=n0
+  param[1] "side"@351..355 type=n2
+  result=n3 body=n4
+n0 Apply type(List) ListType@340..349/2 open="<"@344..345 close=">"@348..349
+  generic -> n1
+n1 Ref builtin(i64) ScalarType@345..348/1
+n2 Ref lexical(Side) NamedType@357..361/1
+n3 Ref builtin(i64) ScalarType@366..369/1
+n4 Region Block@370..685/42 open="{"@370..371 close="}"@684..685 steps=[n5, n7, n9, n17, n26, n31, n43, n48]
+n5 Bind "total"@380..385 var type=n6 LocalDecl@376..390/2
+n6 Ref builtin(i64) ScalarType@387..390/1
+n7 Bind "limit"@399..404 let LocalDecl@395..408/2 init=n8
+n8 Atom integer("3") Integer@407..408/1
+n9 Iterate each For@413..474/8 comma=","@422..423 domain=n10 binders=["index"@417..422, "item"@424..428] body=n11 collect=nothing
+n10 Ref lexical(items) Name@432..437/1
+n11 Region Block@438..474/6 open="{"@438..439 close="}"@473..474 steps=[n12]
+n12 Apply store Assign@448..468/5
+  place:place -> n13   value -> n14
+n13 Ref lexical(total) Name@448..453/1
+n14 Apply identity(add_) Binary@456..468/3 operator="+"@462..463
+  left -> n15   right -> n16
+n15 Ref lexical(total) Name@456..461/1
+n16 Ref lexical(item) Name@464..468/1
+n17 Iterate while While@479..525/8 domain=n18 binders=[] body=n21 collect=nothing
+n18 Apply identity(gt_) Binary@485..498/3 operator=">"@491..492
+  left -> n19   right -> n20
+n19 Ref lexical(total) Name@485..490/1
+n20 Ref lexical(limit) Name@493..498/1
+n21 Region Block@499..525/4 open="{"@499..500 close="}"@524..525 steps=[n22]
+n22 Apply store Assign@509..519/3 operator="-="@515..517
+  place:place -> n23   value -> n25
+n23 Ref lexical(total) Name@509..514/1
+n24 Atom integer("1") Integer@518..519/1
+n25 Apply identity(sub_) Assign@509..519/3 operator="-="@515..517
+  left -> n23   right -> n24
+n26 Iterate while While@530..564/4 domain=n27 binders=[] body=n28 collect=nothing
+n27 Atom bool(true) While@530..564/4
+n28 Region Block@536..564/3 open="{"@536..537 close="}"@563..564 steps=[n29]
+n29 Leave owner Return@546..558/2 value=n30
+n30 Ref lexical(total) Name@553..558/1
+n31 Select Switch@569..655/11 open="{"@581..582 close="}"@654..655 subject=n32
+  label(n33) -> n36
+  default -> n39
+n32 Ref lexical(side) Name@576..580/1
+n33 Apply identity(getattr_) Member@592..600/2
+  base -> n34   key -> n35
+n34 Ref lexical(Side) Name@592..596/1
+n35 Atom member("buy") Member@592..600/2
+n36 Region SwitchCase@587..618/5 steps=[n37]
+n37 Leave owner Return@610..618/2 value=n38
+n38 Atom integer("1") Integer@617..618/1
+n39 Region SwitchDefault@623..649/4 steps=[n40]
+n40 Apply store Assign@640..649/3
+  place:place -> n41   value -> n42
+n41 Ref lexical(total) Name@640..645/1
+n42 Atom integer("2") Integer@648..649/1
+n43 Apply store Assign@660..672/5
+  place:place -> n44   value -> n47
+n44 Apply identity(getitem_) Index@660..668/3 open="["@665..666 close="]"@667..668
+  base -> n45   key -> n46
+n45 Ref lexical(items) Name@660..665/1
+n46 Atom integer("0") Integer@666..667/1
+n47 Atom integer("4") Integer@671..672/1
+n48 Leave owner Return@677..683/1
+  #0 FnDecl@316..685/51 order=51 scope=#0 modifier="const"@316..321 keyword="fn"@322..324 name="control"@325..332
+  #1 ParamList@332..362/6 order=52 scope=#0 open="("@332..333 comma=","@349..350 close=")"@361..362
+  #2 Param@333..349/3 order=53 scope=#0 name="items"@333..338 colon=":"@338..339
+  #3 ListType@340..349/2 order=54 scope=#0 keyword="list"@340..344 open="<"@344..345 close=">"@348..349
+  #4 ScalarType@345..348/1 order=55 scope=#0 keyword="i64"@345..348
+  #5 Param@351..361/2 order=56 scope=#0 name="side"@351..355 colon=":"@355..356
+  #6 NamedType@357..361/1 order=57 scope=#0 name="Side"@357..361
+  #7 ReturnType@363..369/2 order=58 scope=#0 wrapped=#8 arrow="->"@363..365
+  #8 ScalarType@366..369/1 order=59 scope=#0 keyword="i64"@366..369
+  #9 Block@370..685/42 order=60 scope=#0 open="{"@370..371 close="}"@684..685
+  #10 LocalDecl@376..390/2 order=61 scope=#10 keyword="var"@376..379 name="total"@380..385 colon=":"@385..386
+  #11 ScalarType@387..390/1 order=62 scope=#10 keyword="i64"@387..390
+  #12 LocalDecl@395..408/2 order=63 scope=#12 keyword="let"@395..398 name="limit"@399..404 equals="="@405..406
+  #13 Integer@407..408/1 order=64 scope=#12 literal="3"@407..408
+  #14 For@413..474/8 order=65 scope=#14 keyword="for"@413..416 name="index"@417..422 comma=","@422..423 name="item"@424..428 keyword="in"@429..431
+  #15 Name@432..437/1 order=66 scope=#14 name="items"@432..437
+  #16 Block@438..474/6 order=67 scope=#14 open="{"@438..439 close="}"@473..474
+  #17 Assign@448..468/5 order=68 scope=#14 equals="="@454..455
+  #18 Name@448..453/1 order=69 scope=#14 name="total"@448..453
+  #19 Binary@456..468/3 order=70 scope=#14 operator="+"@462..463
+  #20 Name@456..461/1 order=71 scope=#14 name="total"@456..461
+  #21 Name@464..468/1 order=72 scope=#14 name="item"@464..468
+  #22 While@479..525/8 order=73 scope=#22 keyword="while"@479..484
+  #23 Binary@485..498/3 order=74 scope=#22 operator=">"@491..492
+  #24 Name@485..490/1 order=75 scope=#22 name="total"@485..490
+  #25 Name@493..498/1 order=76 scope=#22 name="limit"@493..498
+  #26 Block@499..525/4 order=77 scope=#22 open="{"@499..500 close="}"@524..525
+  #27 Assign@509..519/3 order=78 scope=#22 operator="-="@515..517
+  #28 Name@509..514/1 order=79 scope=#22 name="total"@509..514
+  #29 Integer@518..519/1 order=80 scope=#22 literal="1"@518..519
+  #30 While@530..564/4 order=81 scope=#30 keyword="while"@530..535
+  #31 Block@536..564/3 order=82 scope=#30 open="{"@536..537 close="}"@563..564
+  #32 Return@546..558/2 order=83 scope=#30 keyword="return"@546..552
+  #33 Name@553..558/1 order=84 scope=#30 name="total"@553..558
+  #34 Switch@569..655/11 order=85 scope=#34 keyword="switch"@569..575 open="{"@581..582 close="}"@654..655
+  #35 Name@576..580/1 order=86 scope=#34 name="side"@576..580
+  #36 SwitchCase@587..618/5 order=87 scope=#34 keyword="case"@587..591 colon=":"@600..601
+  #37 Member@592..600/2 order=88 scope=#34 dot="."@596..597 name="buy"@597..600
+  #38 Name@592..596/1 order=89 scope=#34 name="Side"@592..596
+  #39 Return@610..618/2 order=90 scope=#34 keyword="return"@610..616
+  #40 Integer@617..618/1 order=91 scope=#34 literal="1"@617..618
+  #41 SwitchDefault@623..649/4 order=92 scope=#34 keyword="default"@623..630 colon=":"@630..631
+  #42 Assign@640..649/3 order=93 scope=#34 equals="="@646..647
+  #43 Name@640..645/1 order=94 scope=#34 name="total"@640..645
+  #44 Integer@648..649/1 order=95 scope=#34 literal="2"@648..649
+  #45 Assign@660..672/5 order=96 scope=#45 equals="="@669..670
+  #46 Index@660..668/3 order=97 scope=#45 open="["@665..666 close="]"@667..668
+  #47 Name@660..665/1 order=98 scope=#45 name="items"@660..665
+  #48 Integer@666..667/1 order=99 scope=#45 literal="0"@666..667
+  #49 Integer@671..672/1 order=100 scope=#45 literal="4"@671..672
+  #50 Return@677..683/1 order=101 scope=#50 keyword="return"@677..683
+owner o3 demo.statements.raising test file=0 TestDecl@687..790/19 name="raising"@692..699
+  body=n0
+n0 Region Block@700..790/18 open="{"@700..701 close="}"@789..790 steps=[n1] tail=n9 via Expr@775..788/6
+n1 Apply assert Assert@706..770/11
+  operand -> n2
+n2 Apply raises RaisesAssertion@713..770/10 open="("@719..720 close=")"@746..747
+  code -> n3   body:conditional -> n4
+n3 Atom string("\"numeric.division_by_zero\"") String@720..746/1
+n4 Region Block@748..770/8 open="{"@748..749 close="}"@769..770 steps=[] tail=n5 via Expr@750..768/7
+n5 Apply eval Eval@750..768/6
+  target -> n6
+n6 Apply callable(n7) Call@755..768/5
+  labelled "by"@762..764 -> n8 Arg@762..767/2
+n7 Ref lexical(divide) Name@755..761/1
+n8 Atom integer("0") Integer@766..767/1
+n9 Apply callable(n10) Call@775..788/5
+  labelled "by"@782..784 -> n11 Arg@782..787/2
+n10 Ref lexical(divide) Name@775..781/1
+n11 Atom integer("1") Integer@786..787/1
+  #0 TestDecl@687..790/19 order=102 scope=#0 keyword="test"@687..691 name="raising"@692..699
+  #1 Block@700..790/18 order=103 scope=#0 open="{"@700..701 close="}"@789..790
+  #2 Assert@706..770/11 order=104 scope=#0 keyword="assert"@706..712
+  #3 RaisesAssertion@713..770/10 order=105 scope=#0 keyword="raises"@713..719 open="("@719..720 close=")"@746..747
+  #4 String@720..746/1 order=106 scope=#0 literal="\"numeric.division_by_zero\""@720..746
+  #5 Block@748..770/8 order=107 scope=#0 open="{"@748..749 close="}"@769..770
+  #6 Expr@750..768/7 order=108 scope=#6 wrapped=#7
+  #7 Eval@750..768/6 order=109 scope=#6 keyword="eval"@750..754
+  #8 Call@755..768/5 order=110 scope=#6
+  #9 Name@755..761/1 order=111 scope=#6 name="divide"@755..761
+  #10 ArgList@761..768/3 order=112 scope=#6 open="("@761..762 close=")"@767..768
+  #11 Arg@762..767/2 order=113 scope=#6 wrapped=#12 label="by"@762..764 colon=":"@764..765
+  #12 Integer@766..767/1 order=114 scope=#6 literal="0"@766..767
+  #13 Expr@775..788/6 order=115 scope=#13 wrapped=#14
+  #14 Call@775..788/5 order=116 scope=#13
+  #15 Name@775..781/1 order=117 scope=#13 name="divide"@775..781
+  #16 ArgList@781..788/3 order=118 scope=#13 open="("@781..782 close=")"@787..788
+  #17 Arg@782..787/2 order=119 scope=#13 wrapped=#18 label="by"@782..784 colon=":"@784..785
+  #18 Integer@786..787/1 order=120 scope=#13 literal="1"@786..787

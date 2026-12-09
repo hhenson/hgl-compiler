@@ -1,0 +1,527 @@
+//! Lowering of declarations to descriptors and roots, and of a file's
+//! module line and imports to its header.
+//!
+//! A descriptor holds what a declaration declares: its name, modifiers,
+//! annotations and binders. Every written type, default, requirement and
+//! body is a root, lowered in written order, so roots come in slot order
+//! and terms in first-visit preorder.
+
+use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
+use hgl_source::Span;
+
+use super::super::origin::{TokenRole, TokenSite};
+use super::super::owner::{FileHeader, ImportDescriptor, ModuleHeader, OwnerRole, Slot};
+use super::super::terms::{Binder, Policy, Use};
+use super::{Kids, Lower, tokens};
+
+/// The role of an owner node.
+pub(super) fn role(node: &SyntaxNode) -> OwnerRole {
+    use SyntaxKind as K;
+    match node.kind() {
+        K::NativeFnDecl => OwnerRole::NativeFunction,
+        K::OperatorDecl => OwnerRole::Operator,
+        K::StructDecl => OwnerRole::Struct,
+        K::EnumDecl => OwnerRole::Enum,
+        K::NativeTypeDecl => OwnerRole::NativeType,
+        K::ConstantDecl => OwnerRole::Constant,
+        K::InstantiateDecl => OwnerRole::Instantiate,
+        K::TestDecl => OwnerRole::Test,
+        K::TestContext => OwnerRole::TestContext,
+        K::RunStmt => OwnerRole::RunItem,
+        K::StoreStmt => OwnerRole::StoreItem,
+        _ => OwnerRole::Function,
+    }
+}
+
+/// Reads a file's module line and `use` lines from its header origins.
+pub(super) fn header(header: &mut FileHeader, nodes: &[SyntaxNode], omit: &[Span]) {
+    for (index, node) in nodes.iter().enumerate() {
+        let at = super::super::origin::OriginId(index as u32);
+        match node.kind() {
+            SyntaxKind::ModuleDecl | SyntaxKind::ApplicationDecl if header.module.is_none() => {
+                let path = node
+                    .children()
+                    .find(|kid| kid.kind() == SyntaxKind::ModulePath)
+                    .map(|path| path_words(&path))
+                    .unwrap_or_default();
+                let part = tokens(node)
+                    .skip_while(|token| token.kind() != SyntaxKind::KwPart)
+                    .nth(1)
+                    .map(|token| TokenSite::of(&token));
+                header.module = Some(ModuleHeader {
+                    application: node.kind() == SyntaxKind::ApplicationDecl,
+                    path,
+                    part,
+                    at,
+                });
+            }
+            SyntaxKind::UseDecl => {
+                let path = node
+                    .children()
+                    .find(|kid| kid.kind() == SyntaxKind::ModulePath)
+                    .map(|path| path_words(&path))
+                    .unwrap_or_default();
+                let names = node
+                    .children()
+                    .find(|kid| kid.kind() == SyntaxKind::ImportSet)
+                    .map(|set| {
+                        tokens(&set)
+                            .filter(|token| token.kind() == SyntaxKind::Ident)
+                            .map(|token| TokenSite::of(&token))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let alias = tokens(node)
+                    .skip_while(|token| token.kind() != SyntaxKind::KwAs)
+                    .nth(1)
+                    .map(|token| TokenSite::of(&token));
+                header.imports.push(ImportDescriptor {
+                    path,
+                    names,
+                    alias,
+                    omitted: omit.contains(&node.span()),
+                    at,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The words of a module path, without its dots.
+fn path_words(path: &SyntaxNode) -> Vec<TokenSite> {
+    tokens(path)
+        .filter(|token| token.kind() != SyntaxKind::Dot)
+        .map(|token| TokenSite::of(&token))
+        .collect()
+}
+
+/// Lowers an owner's node: its descriptor, roots and terms.
+pub(super) fn owner(lower: &mut Lower<'_>, root: &SyntaxNode) {
+    use SyntaxKind as K;
+    let site = lower.origin(root);
+    lower.body.at = site;
+    let mut kids = Kids::of(root);
+    lower.descriptor_words(root);
+    for annotation in
+        kids.all(|kid| matches!(kid.kind(), K::WarningAnnotation | K::TimeoutAnnotation))
+    {
+        let at = lower.origin(&annotation);
+        lower.body.declaration.annotations.push(at);
+    }
+    match root.kind() {
+        K::FnDecl | K::NativeFnDecl | K::OperatorDecl => {
+            lower.callable(root, &mut kids);
+        }
+        K::StructDecl => {
+            if let Some(generics) = kids.kind(K::GenericParams) {
+                lower.generics(&generics);
+            }
+            if let Some(bases) = kids.kind(K::StructBases) {
+                let bases: Vec<SyntaxNode> = bases.children().collect();
+                for (index, base) in bases.iter().enumerate() {
+                    let root = lower.lower(base);
+                    lower.root(Slot::Base(index as u32), root);
+                }
+            }
+            let members = kids.all(|kid| kid.kind() == K::StructMember);
+            for member in members {
+                lower.member(&member, Policy::Field);
+            }
+        }
+        K::EnumDecl => {
+            let members = kids.all(|kid| kid.kind() == K::EnumMember);
+            for member in members {
+                lower.member(&member, Policy::Member);
+            }
+        }
+        K::NativeTypeDecl => {
+            let members = kids.all(|kid| kid.kind() == K::NativeProperty);
+            for member in members {
+                lower.member(&member, Policy::Property);
+            }
+        }
+        K::ConstantDecl => {
+            let equals = tokens(root)
+                .find(|token| token.kind() == K::Eq)
+                .map_or(u32::MAX, |token| token.span().start);
+            if let Some(ty) = kids.take(|kid| kid.span().end <= equals) {
+                let ty = lower.lower(&ty);
+                lower.root(Slot::Type, ty);
+            }
+            let value = match kids.take(|_| true) {
+                Some(value) => lower.lower(&value),
+                None => lower.missing(root, root.span().end),
+            };
+            lower.root(Slot::Value, value);
+        }
+        K::InstantiateDecl => {
+            let items = kids.all(|kid| kid.kind() == K::Instantiation);
+            for (index, item) in items.iter().enumerate() {
+                let root = lower.lower(item);
+                lower.root(Slot::Instantiation(index as u32), root);
+            }
+        }
+        K::TestDecl => {
+            let body = match kids.kind(K::Block) {
+                Some(body) => lower.lower(&body),
+                None => lower.missing(root, root.span().end),
+            };
+            lower.root(Slot::Body, body);
+        }
+        K::RunStmt | K::StoreStmt => {
+            let body = match kids.take(|_| true) {
+                Some(body) => lower.lower(&body),
+                None => lower.missing(root, root.span().end),
+            };
+            lower.note_wrapped(site, body);
+            lower.root(Slot::Body, body);
+        }
+        _ => {}
+    }
+    // What the declaration's grammar has no place for keeps its readable
+    // children, under a recovered root.
+    let rest: Vec<SyntaxNode> = kids.rest().filter(|kid| !lower.is_owner(kid)).collect();
+    if !rest.is_empty() {
+        let surviving = rest.iter().map(|kid| lower.lower(kid)).collect();
+        let count = lower.body.origin(site).written_node_count;
+        let recovered = lower.synthetic(
+            super::super::origin::WrittenForm::Recovered,
+            root.span(),
+            Vec::new(),
+            site,
+            count,
+        );
+        let gap = lower.leaf(super::super::terms::Term::Gap { surviving }, recovered);
+        lower.root(Slot::Recovered, gap);
+    }
+}
+
+impl Lower<'_> {
+    /// Adds a root.
+    fn root(&mut self, slot: Slot, root: Use) {
+        self.body.roots.push((slot, root));
+    }
+
+    /// The declaration's own words: its name and modifiers, with their
+    /// roles.
+    fn descriptor_words(&mut self, root: &SyntaxNode) {
+        use SyntaxKind as K;
+        let site = self.origin(root);
+        let words: Vec<SyntaxToken> = tokens(root).collect();
+        // The keyword that the name follows, where the form has one.
+        let keyword = match root.kind() {
+            K::FnDecl | K::NativeFnDecl => Some(K::KwFn),
+            K::OperatorDecl => Some(K::KwOperator),
+            K::StructDecl => Some(K::KwStruct),
+            K::EnumDecl => Some(K::KwEnum),
+            K::TestDecl => Some(K::KwTest),
+            _ => None,
+        };
+        let name = match root.kind() {
+            // `native type Name`: both words are identifiers (LEX-10).
+            K::NativeTypeDecl => words.iter().filter(|word| word.kind() == K::Ident).nth(2),
+            // `const name`: `const` is an identifier.
+            K::ConstantDecl => words.iter().filter(|word| word.kind() == K::Ident).nth(1),
+            // `integration_test name`.
+            K::TestDecl if !words.iter().any(|word| word.kind() == K::KwTest) => {
+                words.iter().filter(|word| word.kind() == K::Ident).nth(1)
+            }
+            _ => keyword.and_then(|keyword| {
+                words
+                    .iter()
+                    .skip_while(|word| word.kind() != keyword)
+                    .nth(1)
+                    .filter(|word| word.kind() == K::Ident)
+            }),
+        };
+        let name = name.cloned();
+        let before = name.as_ref().map_or(u32::MAX, |name| name.span().start);
+        for word in &words {
+            if word.span().start >= before {
+                break;
+            }
+            let modifier = matches!(word.kind(), K::KwExport | K::KwAbstract | K::KwImpl)
+                || word.kind() == K::Ident;
+            if modifier {
+                self.retag(site, word.span(), TokenRole::Modifier);
+                self.body.declaration.modifiers.push(TokenSite::of(word));
+            }
+        }
+        if let Some(name) = &name {
+            self.retag(site, name.span(), TokenRole::Name);
+        }
+        self.body.declaration.name = name.as_ref().map(TokenSite::of);
+    }
+
+    /// A function's, a native function's or an operator's signature,
+    /// requirements, properties and body, in written order.
+    fn callable(&mut self, root: &SyntaxNode, kids: &mut Kids) {
+        use SyntaxKind as K;
+        if let Some(generics) = kids.kind(K::GenericParams) {
+            self.generics(&generics);
+        }
+        if let Some(config) = kids.kind(K::ConfigParamList) {
+            self.parameters(&config, Policy::Configuration);
+        }
+        if let Some(params) = kids.kind(K::ParamList) {
+            self.parameters(&params, Policy::Parameter);
+        }
+        if let Some(result) = kids.kind(K::ReturnType) {
+            self.body.declaration.reference_result =
+                tokens(&result).any(|token| token.kind() == K::KwRef);
+            let result = self.annotation(&result);
+            self.root(Slot::Result, result);
+        }
+        if let Some(requires) = kids.kind(K::RequiresClause) {
+            let requires = self.annotation(&requires);
+            self.root(Slot::Requires, requires);
+        }
+        if let Some(properties) = kids.kind(K::OperatorProperties) {
+            self.properties(&properties);
+        }
+        if let Some(contract) = kids.kind(K::NativeContractBody) {
+            let contract = self.lower(&contract);
+            self.root(Slot::Contract, contract);
+        }
+        if root.kind() == K::FnDecl {
+            let body = match kids.take(|kid| matches!(kid.kind(), K::ArrowBody | K::Block)) {
+                Some(body) => self.lower(&body),
+                None => self.missing(root, root.span().end),
+            };
+            self.root(Slot::Body, body);
+        }
+    }
+
+    /// `<T, ...Rest, const N: i64 = 3>`: generic binders, each value
+    /// parameter's type and each default a root (GEN-1, GEN-13, GEN-17).
+    fn generics(&mut self, list: &SyntaxNode) {
+        use SyntaxKind as K;
+        let params: Vec<SyntaxNode> = list
+            .children()
+            .filter(|kid| kid.kind() == K::GenericParam)
+            .collect();
+        for param in params {
+            let index = self.body.declaration.generics.len() as u32;
+            let site = self.origin(&param);
+            let pack = tokens(&param).any(|token| token.kind() == K::Ellipsis);
+            let value = tokens(&param).any(|token| token.kind() == K::Colon);
+            let policy = match (pack, value) {
+                (true, _) => Policy::GenericPack,
+                (false, true) => Policy::GenericValue,
+                (false, false) => Policy::GenericType,
+            };
+            let (name, modifiers) = self.binder_words(&param);
+            let (annotation, default, cardinality) = self.binder_children(
+                &param,
+                Slot::GenericType(index),
+                Slot::GenericDefault(index),
+            );
+            self.body.declaration.generics.push(Binder {
+                name,
+                at: site,
+                policy,
+                modifiers,
+                annotation,
+                default,
+                cardinality,
+            });
+        }
+    }
+
+    /// A parameter list's binders, each type and default a root (FN-5,
+    /// FN-8, FN-18, FN-19).
+    fn parameters(&mut self, list: &SyntaxNode, policy: Policy) {
+        use SyntaxKind as K;
+        let params: Vec<SyntaxNode> = list
+            .children()
+            .filter(|kid| kid.kind() == K::Param)
+            .collect();
+        for param in params {
+            let configuration = policy == Policy::Configuration;
+            let index = if configuration {
+                self.body.declaration.configuration.len()
+            } else {
+                self.body.declaration.parameters.len()
+            } as u32;
+            let site = self.origin(&param);
+            let pack = tokens(&param).any(|token| token.kind() == K::Ellipsis);
+            let (name, modifiers) = self.binder_words(&param);
+            let (ty, default) = if configuration {
+                (Slot::ConfigType(index), Slot::ConfigDefault(index))
+            } else {
+                (Slot::ParamType(index), Slot::ParamDefault(index))
+            };
+            let (annotation, default, cardinality) = self.binder_children(&param, ty, default);
+            let binder = Binder {
+                name,
+                at: site,
+                policy: if pack && !configuration {
+                    Policy::Pack
+                } else {
+                    policy
+                },
+                modifiers,
+                annotation,
+                default,
+                cardinality,
+            };
+            if configuration {
+                self.body.declaration.configuration.push(binder);
+            } else {
+                self.body.declaration.parameters.push(binder);
+            }
+        }
+    }
+
+    /// A function expression's parameters: `x` or `x: i64`.
+    pub(super) fn lambda_params(&mut self, list: &SyntaxNode) -> Vec<Binder> {
+        let params: Vec<SyntaxNode> = list.children().collect();
+        params
+            .iter()
+            .map(|param| {
+                let site = self.origin(param);
+                let (name, modifiers) = self.binder_words(param);
+                let annotation = param.children().next().map(|ty| self.lower(&ty));
+                Binder {
+                    name,
+                    at: site,
+                    policy: Policy::Lambda,
+                    modifiers,
+                    annotation,
+                    default: None,
+                    cardinality: None,
+                }
+            })
+            .collect()
+    }
+
+    /// The name of a binder, the last word before its colon (or its only
+    /// word), and the modifier words before the name, retagged.
+    fn binder_words(&mut self, node: &SyntaxNode) -> (Option<TokenSite>, Vec<TokenSite>) {
+        use SyntaxKind as K;
+        let site = self.origin(node);
+        let stop = tokens(node)
+            .find(|token| matches!(token.kind(), K::Colon | K::Eq))
+            .map_or(u32::MAX, |token| token.span().start);
+        let words: Vec<SyntaxToken> = tokens(node)
+            .filter(|token| token.span().start < stop && is_word(token))
+            .collect();
+        let Some((name, modifiers)) = words.split_last() else {
+            return (None, Vec::new());
+        };
+        for modifier in modifiers {
+            self.retag(site, modifier.span(), TokenRole::Modifier);
+        }
+        self.retag(site, name.span(), TokenRole::Name);
+        (
+            Some(TokenSite::of(name)),
+            modifiers.iter().map(TokenSite::of).collect(),
+        )
+    }
+
+    /// A binder's written type (before its `=`), its default (after it)
+    /// and its cardinality, the first two as roots of `ty` and `default`.
+    fn binder_children(
+        &mut self,
+        node: &SyntaxNode,
+        ty: Slot,
+        default: Slot,
+    ) -> (
+        Option<Use>,
+        Option<Use>,
+        Option<super::super::origin::OriginId>,
+    ) {
+        use SyntaxKind as K;
+        let equals = tokens(node).find(|token| token.kind() == K::Eq);
+        let split = equals.as_ref().map_or(u32::MAX, |token| token.span().start);
+        let mut kids = Kids::of(node);
+        let cardinality = kids
+            .kind(K::Cardinality)
+            .map(|cardinality| self.origin(&cardinality));
+        let annotation = kids.take(|kid| kid.span().end <= split).map(|annotation| {
+            let annotation = self.lower(&annotation);
+            self.root(ty, annotation);
+            annotation
+        });
+        let value = equals.map(|equals| {
+            let value = match kids.after(equals.span().end, |_| true) {
+                Some(value) => self.lower(&value),
+                None => self.missing(node, equals.span().end),
+            };
+            self.root(default, value);
+            value
+        });
+        let rest: Vec<SyntaxNode> = kids.rest().collect();
+        for extra in rest {
+            let extra = self.lower(&extra);
+            self.root(Slot::Recovered, extra);
+        }
+        (annotation, value, cardinality)
+    }
+
+    /// A struct field, an enum member or a native property: a member
+    /// binder, its type and value roots (TYPE-3, TYPE-4, TYPE-7,
+    /// NATIVE-6).
+    fn member(&mut self, node: &SyntaxNode, policy: Policy) {
+        let index = self.body.declaration.members.len() as u32;
+        let site = self.origin(node);
+        let name = tokens(node).next();
+        if let Some(name) = &name {
+            self.retag(site, name.span(), TokenRole::Name);
+        }
+        let typed = tokens(node).any(|token| token.kind() == SyntaxKind::Colon);
+        let policy = if policy == Policy::Field && !typed {
+            Policy::Override
+        } else {
+            policy
+        };
+        let (annotation, default, _) =
+            self.binder_children(node, Slot::MemberType(index), Slot::MemberValue(index));
+        self.body.declaration.members.push(Binder {
+            name: name.as_ref().map(TokenSite::of),
+            at: site,
+            policy,
+            modifiers: Vec::new(),
+            annotation,
+            default,
+            cardinality: None,
+        });
+    }
+
+    /// `properties<T> { associative, identity = 0 }`: the domain type a
+    /// root, each property a member binder (GEN-9).
+    fn properties(&mut self, node: &SyntaxNode) {
+        let site = self.origin(node);
+        if let Some(word) = tokens(node).next() {
+            self.retag(site, word.span(), TokenRole::Keyword);
+        }
+        let mut kids = Kids::of(node);
+        if let Some(domain) = kids.take(|kid| kid.kind() != SyntaxKind::OperatorProperty) {
+            let domain = self.lower(&domain);
+            self.root(Slot::PropertyDomain, domain);
+        }
+        let properties = kids.all(|kid| kid.kind() == SyntaxKind::OperatorProperty);
+        for property in properties {
+            self.member(&property, Policy::OperatorProperty);
+        }
+        for extra in kids.rest().collect::<Vec<_>>() {
+            let extra = self.lower(&extra);
+            self.root(Slot::Recovered, extra);
+        }
+    }
+}
+
+/// True for a name or a reserved word: a word that can name a binder
+/// (LEX-9) or modify one (`const`, `var`, `ref`).
+fn is_word(token: &SyntaxToken) -> bool {
+    token
+        .text()
+        .chars()
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && token
+            .text()
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_')
+}

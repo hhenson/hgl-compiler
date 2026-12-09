@@ -376,6 +376,7 @@ dependencies = [
  "hgl_parser",
  "hgl_source",
  "petgraph",
+ "rowan",
  "stacker",
 ]
 

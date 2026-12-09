@@ -1,0 +1,491 @@
+//! Lowering of written types, requirements and instantiations.
+//!
+//! A builtin type name is a builtin reference; a declared one a lexical
+//! reference, or a specialization when generic arguments follow. Every
+//! type constructor applies a type primitive to ordered type, value and
+//! extent inputs; `unbounded` is an atom distinct from an omitted size
+//! (TYPE-10). A requirement is a predicate application, a static
+//! selection's operand, or a quantified iteration (GEN-3, GEN-15 to
+//! GEN-18).
+
+use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
+
+use super::super::origin::{TokenRole, TokenSite};
+use super::super::terms::{
+    CollectionMode, Head, Input, IterationKind, Literal, NameKey, Operand, Phase, Predicate,
+    Primitive, ReadMode, Role, Term, TypeConstructor, Use,
+};
+use super::expressions::{mode_of, operand};
+use super::{Kids, Lower, tokens};
+
+impl Lower<'_> {
+    /// Every type, requirement, pack and instantiation kind's lowering.
+    pub(super) fn type_term(&mut self, node: &SyntaxNode) -> Use {
+        use SyntaxKind as K;
+        let site = self.origin(node);
+        match node.kind() {
+            K::ScalarType | K::SignalType | K::ErrorType => match tokens(node).next() {
+                Some(word) => self.leaf(Term::Ref(NameKey::Builtin(word.text().into())), site),
+                None => self.gap(node),
+            },
+            K::UnboundedSize => self.atom(Literal::Unbounded, site),
+            K::NamedType => self.named_type(node),
+            K::TupleType => self.constructed(node, TypeConstructor::Tuple),
+            K::ListType => self.constructed(node, TypeConstructor::List),
+            K::SetType => self.constructed(node, TypeConstructor::Set),
+            K::DictType => self.constructed(node, TypeConstructor::Dict),
+            K::RollingWindowType => self.constructed(node, TypeConstructor::RollingWindow),
+            K::EndpointType => self.constructed(node, TypeConstructor::Endpoint),
+            K::AtomicType => self.constructed(node, TypeConstructor::Atomic),
+            K::ResultType => self.constructed(node, TypeConstructor::Result),
+            K::DeltaType => self.constructed(node, TypeConstructor::Delta),
+            K::NullableType => self.constructed(node, TypeConstructor::Nullable),
+            K::StripNullType => {
+                if let Some(word) = tokens(node).next() {
+                    self.retag(site, word.span(), TokenRole::Keyword);
+                }
+                self.constructed(node, TypeConstructor::StripNull)
+            }
+            K::PackMemberType => self.pack_member(node),
+            K::PackType => self.pack_type(node),
+            K::PackFor => self.pack_for(node),
+            K::FunctionType => self.function_type(node),
+            K::ConstraintBinary => self.constraint_binary(node),
+            K::ConstraintNot => self.predicate(node, Predicate::Not),
+            K::ConstraintRelation => self.relation(node),
+            K::ConstraintCall => self.constraint_call(node),
+            K::ConstraintEach => self.quantifier(node, CollectionMode::All),
+            K::ConstraintAny => self.quantifier(node, CollectionMode::Any),
+            K::ConstraintValue => self.name_term(node),
+            K::ConstraintCategory => {
+                let words: Vec<String> =
+                    tokens(node).map(|token| token.text().to_string()).collect();
+                self.atom(Literal::Category(words.join(" ").into()), site)
+            }
+            K::Instantiation => self.instantiation(node),
+            _ => self.gap(node),
+        }
+    }
+
+    /// `-> T` or `requires c`: the written type or requirement, which the
+    /// wrapper's origin records it stands around.
+    pub(super) fn annotation(&mut self, node: &SyntaxNode) -> Use {
+        let site = self.origin(node);
+        let mut kids = Kids::of(node);
+        let inner = match kids.take(|_| true) {
+            Some(inner) => self.lower(&inner),
+            None => {
+                let after = self.insertion(node, &[SyntaxKind::Arrow, SyntaxKind::KwRequires]);
+                self.missing(node, after)
+            }
+        };
+        self.note_wrapped(site, inner);
+        self.finish(node, inner, kids)
+    }
+
+    /// A reference made at `node` to the name its tokens write.
+    fn name_term(&mut self, node: &SyntaxNode) -> Use {
+        let site = self.origin(node);
+        let path = self.path(node);
+        if path.is_empty() {
+            return self.gap(node);
+        }
+        self.leaf(Term::Ref(NameKey::Lexical(path)), site)
+    }
+
+    /// `Quote`, `pc::Curve` or `Box<i64>`: a reference, or a
+    /// specialization of it (GEN-8).
+    fn named_type(&mut self, node: &SyntaxNode) -> Use {
+        let site = self.origin(node);
+        let Some(arguments) = node
+            .children()
+            .find(|kid| kid.kind() == SyntaxKind::GenericArgs)
+        else {
+            let mut kids = Kids::of(node);
+            kids.kind(SyntaxKind::QualifiedName);
+            let reference = self.name_term(node);
+            return self.finish(node, reference, kids);
+        };
+        let id = self.reserve(site);
+        let mut kids = Kids::of(node);
+        kids.kind(SyntaxKind::QualifiedName);
+        kids.kind(SyntaxKind::GenericArgs);
+        let path = self.path(node);
+        let callee = self.leaf(Term::Ref(NameKey::Lexical(path)), site);
+        let mut inputs = vec![operand(Operand::Callee, ReadMode::Type, callee)];
+        inputs.extend(self.generic_arguments(&arguments));
+        self.set(
+            id,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                inputs,
+            },
+        );
+        self.finish(node, Use { term: id, at: site }, kids)
+    }
+
+    /// `list<f64, 3>`, `dict<K, V>`, `T?`, `strip_null(T)`: a type
+    /// constructor applied to its written operands, in order.
+    fn constructed(&mut self, node: &SyntaxNode, constructor: TypeConstructor) -> Use {
+        let site = self.origin(node);
+        let id = self.reserve(site);
+        let operands: Vec<SyntaxNode> = node.children().collect();
+        let inputs = operands
+            .iter()
+            .map(|operand| {
+                let value = self.lower(operand);
+                Input {
+                    role: Role::Generic,
+                    mode: mode_of(operand),
+                    value,
+                    at: value.at,
+                }
+            })
+            .collect();
+        self.set(
+            id,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(constructor)),
+                inputs,
+            },
+        );
+        Use { term: id, at: site }
+    }
+
+    /// `Ps[arg]` in a type position (GEN-17): the pack and the key, each
+    /// a name made at the member type.
+    fn pack_member(&mut self, node: &SyntaxNode) -> Use {
+        let site = self.origin(node);
+        let id = self.reserve(site);
+        let names: Vec<_> = tokens(node)
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+            .collect();
+        let mut inputs = Vec::new();
+        for (slot, name) in [Operand::Base, Operand::Key].into_iter().zip(&names) {
+            let reference = self.leaf(Term::Ref(NameKey::Lexical(vec![name.text().into()])), site);
+            inputs.push(operand(slot, ReadMode::Type, reference));
+        }
+        if names.len() < 2 {
+            let missing = self.missing(node, node.span().end);
+            inputs.push(operand(Operand::Key, ReadMode::Type, missing));
+        }
+        self.set(
+            id,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(TypeConstructor::PackMember)),
+                inputs,
+            },
+        );
+        let kids = Kids::of(node);
+        self.finish(node, Use { term: id, at: site }, kids)
+    }
+
+    /// `{T}` or `{T for f without key}` after `...`: a pack's element
+    /// type and its `for` clause (FN-19).
+    fn pack_type(&mut self, node: &SyntaxNode) -> Use {
+        let site = self.origin(node);
+        let id = self.reserve(site);
+        let mut kids = Kids::of(node);
+        let element = match kids.take(|kid| kid.kind() != SyntaxKind::PackFor) {
+            Some(element) => self.lower(&element),
+            None => self.missing(node, self.insertion(node, &[SyntaxKind::LBrace])),
+        };
+        let mut inputs = vec![operand(Operand::ElementType, ReadMode::Type, element)];
+        if let Some(clause) = kids.kind(SyntaxKind::PackFor) {
+            let clause = self.pack_for(&clause);
+            inputs.push(operand(Operand::For, ReadMode::Value, clause));
+        }
+        self.set(
+            id,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(TypeConstructor::Pack)),
+                inputs,
+            },
+        );
+        self.finish(node, Use { term: id, at: site }, kids)
+    }
+
+    /// `for f without key, index`: a reference to the callable `f`. The
+    /// excluded names stay in the origin's tokens (FN-8).
+    fn pack_for(&mut self, node: &SyntaxNode) -> Use {
+        let site = self.origin(node);
+        let words: Vec<_> = tokens(node)
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+            .collect();
+        if let Some(without) = words.iter().find(|word| word.text() == "without") {
+            self.retag(site, without.span(), TokenRole::Keyword);
+        }
+        match words.first() {
+            Some(callable) => self.leaf(
+                Term::Ref(NameKey::Lexical(vec![callable.text().into()])),
+                site,
+            ),
+            None => self.missing(node, node.span().end),
+        }
+    }
+
+    /// `const fn(value: i64) -> i64`: a function type with its callable
+    /// phase, parameter and result inputs (FN-17).
+    fn function_type(&mut self, node: &SyntaxNode) -> Use {
+        let site = self.origin(node);
+        let mut phase = Phase::Temporal;
+        for token in tokens(node) {
+            if token.kind() == SyntaxKind::Ident && token.text() == "const" {
+                phase = Phase::Value;
+                self.retag(site, token.span(), TokenRole::Modifier);
+            }
+        }
+        let id = self.reserve(site);
+        let mut kids = Kids::of(node);
+        let mut inputs = Vec::new();
+        if let Some(list) = kids.kind(SyntaxKind::ParamList) {
+            let params: Vec<SyntaxNode> = list.children().collect();
+            for param in params {
+                inputs.push(self.function_type_param(&param));
+            }
+        }
+        if let Some(result) = kids.kind(SyntaxKind::ReturnType) {
+            let result = self.annotation(&result);
+            inputs.push(operand(Operand::Result, ReadMode::Type, result));
+        }
+        self.set(
+            id,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(TypeConstructor::Function(phase))),
+                inputs,
+            },
+        );
+        self.finish(node, Use { term: id, at: site }, kids)
+    }
+
+    /// One input of a function type: `T`, `name: T` or `...{T}`.
+    fn function_type_param(&mut self, param: &SyntaxNode) -> Input {
+        let at = self.origin(param);
+        let mut seen = tokens(param);
+        let label = match (seen.next(), seen.next()) {
+            (Some(name), Some(colon))
+                if name.kind() == SyntaxKind::Ident && colon.kind() == SyntaxKind::Colon =>
+            {
+                self.retag(at, name.span(), TokenRole::Label);
+                Some(TokenSite::of(&name))
+            }
+            _ => None,
+        };
+        let mut kids = Kids::of(param);
+        let value = match kids.take(|_| true) {
+            Some(value) => self.lower(&value),
+            None => self.missing(param, param.span().end),
+        };
+        self.note_wrapped(at, value);
+        let value = self.finish(param, value, kids);
+        Input {
+            role: Role::Param(label),
+            mode: ReadMode::Type,
+            value,
+            at,
+        }
+    }
+
+    /// `a && b` or `a || b` between requirements; the right operand is
+    /// read only when the left does not decide (GEN-15).
+    fn constraint_binary(&mut self, node: &SyntaxNode) -> Use {
+        let predicate = if tokens(node).any(|token| token.kind() == SyntaxKind::PipePipe) {
+            Predicate::Or
+        } else {
+            Predicate::And
+        };
+        self.predicate(node, predicate)
+    }
+
+    /// A predicate over the node's children, in order: the last operand
+    /// of `&&` and `||` conditional.
+    fn predicate(&mut self, node: &SyntaxNode, predicate: Predicate) -> Use {
+        let site = self.origin(node);
+        let id = self.reserve(site);
+        let operands: Vec<SyntaxNode> = node.children().collect();
+        let count = operands.len();
+        let mut inputs: Vec<Input> = operands
+            .iter()
+            .enumerate()
+            .map(|(index, kid)| {
+                let value = self.lower(kid);
+                let mode =
+                    if index + 1 == count && matches!(predicate, Predicate::And | Predicate::Or) {
+                        ReadMode::Conditional
+                    } else {
+                        mode_of(kid)
+                    };
+                Input {
+                    role: Role::Operand(if index == 0 && count > 1 {
+                        Operand::Left
+                    } else if count > 1 {
+                        Operand::Right
+                    } else {
+                        Operand::Sole
+                    }),
+                    mode,
+                    value,
+                    at: value.at,
+                }
+            })
+            .collect();
+        let wanted = if predicate == Predicate::Not { 1 } else { 2 };
+        while inputs.len() < wanted {
+            let missing = self.missing(node, node.span().end);
+            inputs.push(operand(Operand::Right, ReadMode::Value, missing));
+        }
+        self.set(
+            id,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(predicate)),
+                inputs,
+            },
+        );
+        Use { term: id, at: site }
+    }
+
+    /// `T in {i64, f64}`, `N == 3`, `T is Shape` (GEN-3, GEN-15).
+    fn relation(&mut self, node: &SyntaxNode) -> Use {
+        let site = self.origin(node);
+        let mut predicate = Predicate::Equal;
+        for token in tokens(node) {
+            match (token.kind(), token.text()) {
+                (SyntaxKind::Ident, "in") => {
+                    predicate = Predicate::Membership;
+                    self.retag(site, token.span(), TokenRole::Keyword);
+                }
+                (SyntaxKind::KwIs, _) | (SyntaxKind::Ident, "is") => {
+                    predicate = Predicate::Is;
+                    self.retag(site, token.span(), TokenRole::Keyword);
+                }
+                (SyntaxKind::BangEq, _) => predicate = Predicate::NotEqual,
+                _ => {}
+            }
+        }
+        let id = self.reserve(site);
+        let mut kids = Kids::of(node);
+        let (first, second) = match predicate {
+            Predicate::Membership => (Operand::Element, Operand::Domain),
+            _ => (Operand::Left, Operand::Right),
+        };
+        let left = match kids.take(|_| true) {
+            Some(left) => {
+                let mode = mode_of(&left);
+                (self.lower(&left), mode)
+            }
+            None => (self.missing(node, node.span().start), ReadMode::Value),
+        };
+        let right = match kids.take(|_| true) {
+            Some(right) => {
+                let mode = mode_of(&right);
+                (self.lower(&right), mode)
+            }
+            None => (self.missing(node, node.span().end), ReadMode::Value),
+        };
+        self.set(
+            id,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(predicate)),
+                inputs: vec![
+                    operand(first, left.1, left.0),
+                    operand(second, right.1, right.0),
+                ],
+            },
+        );
+        self.finish(node, Use { term: id, at: site }, kids)
+    }
+
+    /// `comparable(T)` or `converts(A, B) -> C`: a predicate call, its
+    /// result an input to the callability check (GEN-10, GEN-16).
+    fn constraint_call(&mut self, node: &SyntaxNode) -> Use {
+        let site = self.origin(node);
+        let id = self.reserve(site);
+        let callee = match tokens(node).find(|token| token.kind() == SyntaxKind::Ident) {
+            Some(name) => self.leaf(Term::Ref(NameKey::Lexical(vec![name.text().into()])), site),
+            None => self.missing(node, node.span().start),
+        };
+        let mut inputs = vec![operand(Operand::Callee, ReadMode::Value, callee)];
+        let mut kids = Kids::of(node);
+        let arguments = kids.all(|kid| kid.kind() != SyntaxKind::ReturnType);
+        for argument in arguments {
+            let mode = mode_of(&argument);
+            let value = self.lower(&argument);
+            inputs.push(Input {
+                role: Role::Positional,
+                mode,
+                value,
+                at: value.at,
+            });
+        }
+        if let Some(result) = kids.kind(SyntaxKind::ReturnType) {
+            let result = self.annotation(&result);
+            inputs.push(operand(Operand::Result, ReadMode::Type, result));
+        }
+        self.set(
+            id,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(Predicate::Call)),
+                inputs,
+            },
+        );
+        self.finish(node, Use { term: id, at: site }, kids)
+    }
+
+    /// `each T in Ts { c }` or `any T in types(Ts) { c }`: quantified
+    /// iteration (GEN-18).
+    fn quantifier(&mut self, node: &SyntaxNode, collect: CollectionMode) -> Use {
+        let site = self.origin(node);
+        let id = self.reserve(site);
+        let binders = self.iteration_binders(node);
+        let mut kids = Kids::of(node);
+        let domain = match kids.take(|_| true) {
+            Some(domain) => self.lower(&domain),
+            None => self.missing(node, self.insertion(node, &[SyntaxKind::Ident])),
+        };
+        let body = match kids.take(|_| true) {
+            Some(body) => self.lower(&body),
+            None => self.missing(node, self.insertion(node, &[SyntaxKind::LBrace])),
+        };
+        self.set(
+            id,
+            Term::Iterate {
+                kind: IterationKind::Each,
+                domain,
+                binders,
+                body,
+                collect,
+            },
+        );
+        self.finish(node, Use { term: id, at: site }, kids)
+    }
+
+    /// `add<i64, _>` in an `instantiate` item: the materialization of the
+    /// named callable with its arguments, `_` an absent one (GEN-8).
+    fn instantiation(&mut self, node: &SyntaxNode) -> Use {
+        let site = self.origin(node);
+        let id = self.reserve(site);
+        let mut kids = Kids::of(node);
+        let target = self.name_term_or_missing(node);
+        let mut inputs = vec![operand(Operand::Target, ReadMode::Value, target)];
+        if let Some(arguments) = kids.kind(SyntaxKind::GenericArgs) {
+            inputs.extend(self.generic_arguments(&arguments));
+        }
+        self.set(
+            id,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Instantiate),
+                inputs,
+            },
+        );
+        self.finish(node, Use { term: id, at: site }, kids)
+    }
+
+    /// [`Lower::name_term`], or a missing name.
+    fn name_term_or_missing(&mut self, node: &SyntaxNode) -> Use {
+        if tokens(node).any(|token| token.kind() == SyntaxKind::Ident) {
+            self.name_term(node)
+        } else {
+            self.missing(node, node.span().start)
+        }
+    }
+}

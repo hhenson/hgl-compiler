@@ -103,6 +103,10 @@ enum Command {
     /// for `diff -u` between two compiler revisions.
     #[command(hide = true)]
     DumpTypedBodies(DumpArgs),
+    /// Test instrumentation (#1437): print the analyser's body tree, the
+    /// untyped core of each source owner with its origins.
+    #[command(hide = true)]
+    DumpBodyTree(BodyTreeArgs),
     /// Internal process entry that passes the build lock to native jobs.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[command(hide = true)]
@@ -174,6 +178,21 @@ struct DumpArgs {
     /// Analyse as a production build does, without the test view.
     #[arg(long)]
     production: bool,
+
+    #[command(flatten)]
+    limits: LimitArgs,
+}
+
+/// Arguments of the hidden `hgl dump-body-tree`.
+#[derive(Args)]
+struct BodyTreeArgs {
+    /// Source roots, as for `hgl check`.
+    #[arg(required = true, value_name = "ROOT")]
+    roots: Vec<PathBuf>,
+
+    /// Print every origin record too.
+    #[arg(long)]
+    full: bool,
 
     #[command(flatten)]
     limits: LimitArgs,
@@ -418,6 +437,10 @@ fn main() -> ExitCode {
         Command::DumpTypedBodies(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
             on_stack_of(stack, move || dump_typed_bodies(&arguments))
+        }
+        Command::DumpBodyTree(arguments) => {
+            let stack = analysis_stack(arguments.limits.limits());
+            on_stack_of(stack, move || dump_body_tree(&arguments))
         }
         Command::Doc(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
@@ -731,6 +754,23 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
     };
     print!("{}", hgl_analyser::dump_typed_bodies(&program));
     print!("{}", concrete_instances(&program));
+    report(&sources, diagnostics)
+}
+
+/// `hgl dump-body-tree`: reads the program as `hgl check` does and
+/// prints [`hgl_analyser::dump_body_tree`] to standard output and the
+/// parser's diagnostics to standard error.
+fn dump_body_tree(arguments: &BodyTreeArgs) -> ExitCode {
+    let Parsed {
+        sources,
+        files: parsed,
+        diagnostics,
+        ..
+    } = match parse_program(&arguments.roots, arguments.limits.limits(), true) {
+        Ok(program) => program,
+        Err(status) => return status,
+    };
+    print!("{}", hgl_analyser::dump_body_tree(&parsed, arguments.full));
     report(&sources, diagnostics)
 }
 
