@@ -67,6 +67,8 @@ mod anonymous;
 pub(crate) use anonymous::remap_locals;
 // Arguments given to parameters or fields, and a struct's construction (EXPR-2, TYPE-5).
 mod arguments;
+// `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
+mod attribute_reads;
 // What every call is held to once it is built (FN-1, FN-9, FN-15, TIME-8).
 mod call_checks;
 pub(crate) use call_checks::fixed_expression;
@@ -990,7 +992,7 @@ struct PackInputs<'a> {
 /// statement holds; a node's declaration; a body written as one
 /// expression. Each has an allowance of its own, so what one is judged
 /// to be does not depend on what is read before it. One that needs more
-/// is reported (local `reading.limit`), and is never left unjudged.
+/// is reported (`reading.limit`), and is never left unjudged.
 const REREADS: u32 = 10_000;
 
 /// How many more expressions of a construct may be read a second time
@@ -1343,7 +1345,7 @@ impl<'a> Typer<'a> {
     /// read a second time, which this counts.
     ///
     /// Where the construct's allowance is spent, it is reported once
-    /// (local `reading.limit`) and this is false. The last of the
+    /// (`reading.limit`) and this is false. The last of the
     /// allowance is not given, so `rereads` is 0 only once that report
     /// is made: a call a site then leaves unjudged for want of a reading
     /// is in a construct that is rejected (ERR-9).
@@ -1362,9 +1364,9 @@ impl<'a> Typer<'a> {
         if !self.spent && !self.solver.is_speculating() {
             self.spent = true;
             self.results.diagnostics.emit(
-                crate::local_error(
+                crate::error(
                     hgl_diagnostics::Category::Type,
-                    crate::codes::local::READING_LIMIT,
+                    crate::codes::READING_LIMIT,
                     self.construct,
                     "judging this reads its expressions again more often than this compiler \
                      does for one statement: an expression that takes its type from its place \

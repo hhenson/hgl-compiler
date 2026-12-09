@@ -1538,7 +1538,8 @@ fn nested_forms_run_on_the_sdk() {
 
 /// CTRL-12/15/16, SOURCE-4: traverse fields in order and complete empty
 /// sources; GEN-3: a value typed as an abstract parent is in `abstract
-/// struct` alone, and its loop visits the parent's fields.
+/// struct` alone, and its loop visits the parent's fields. GEN-19: a
+/// constant `getattr_` name reads the same field of another value.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn ordinary_struct_fields_iterate_on_the_sdk() {
@@ -1556,7 +1557,7 @@ fn ordinary_struct_fields_iterate_on_the_sdk() {
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
         stdout.ends_with(
-            "rejection cases: 2 passed, 0 failed\nexecutable cases: 5 passed, 0 failed, 0 not run\n"
+            "rejection cases: 4 passed, 0 failed\nexecutable cases: 5 passed, 0 failed, 0 not run\n"
         ),
         "{stdout}"
     );
@@ -3159,6 +3160,43 @@ fn pack_parameters_run_on_the_sdk() {
         stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
+}
+
+/// GEN-8 (Spec #390 P1 and P4): the fixtures the lowering, analyser and
+/// emitter tests read also run natively: `posting() == 42` and
+/// `caption() == "filed"` beside an `instantiate` request, and
+/// `docket() == 30` over two concrete pack signatures of `manifest`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn instantiate_and_pack_signature_fixtures_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("instantiate_and_pack_signatures");
+    for (name, source) in [
+        (
+            "demo.counterfoil.hgl",
+            include_str!("../../hgl_hgraph/tests/fixtures/demo.counterfoil.hgl"),
+        ),
+        (
+            "demo.pack_signatures.hgl",
+            include_str!("../../hgl_hgraph/tests/fixtures/demo.pack_signatures.hgl"),
+        ),
+    ] {
+        let file = write(&root, name, source);
+        let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+        let stdout = text(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{name}: {stdout}{}",
+            text(&output.stderr)
+        );
+        assert!(
+            stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+            "{name}: {stdout}"
+        );
+    }
 }
 
 fn dependent_pack_program(root: &Path) -> (String, String) {

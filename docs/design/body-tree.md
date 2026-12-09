@@ -174,7 +174,7 @@ Each row gives its `WrittenForm` tags (or tag family) and the sites the builder 
 
 ## Source identity, lifetime and diagnostics
 
-The builder keeps one store for each file set. Source text and line tables come from `hgl_source` (#1253). The positions of a runnable documentation example come from the parser’s `ParsedFile.examples`, which already map each token back to its place in the original comment. The final `Env` tables `bindings`, `written` and `calls` key by owner and use site. Only migration joins use source offsets. A read carries the originating use beside the typed value through trials, deferred requests and obligations. The public typed HIR layout stays independent of these indices. During migration #1039 step 4’s sorted owner index must reproduce `Typer::node_at`’s outermost exact-span choice, including equal spans and misses.
+The builder keeps one store for each file set. Source text and line tables come from `hgl_source` (#1253). The positions of a runnable documentation example come from the parser’s `ParsedFile.examples`, which already map each token back to its place in the original comment. The final `Env` tables `bindings`, `written` and `calls` key by owner and use site. Only migration joins use source offsets. A read carries the originating use beside the typed value through trials, deferred requests and obligations. The public typed HIR layout stays independent of these indices. Slice 1 (#1437) builds the sorted per-owner index and checks it against `Typer::node_at`’s outermost exact-span choice, including equal spans and misses.
 
 Freeze the store as `Send + Sync`. Ownership lasts through the last instance that can borrow it. That covers any request lowering still makes after analysis when a slice lands, and the instances a later program makes from cached Core (#1043). The parser owns syntax errors. Semantic passes retain their diagnostic order, category, code, message, notes, related spans, deferred warnings and guarded CTRL-16 faults. Under `Mark`/`take_back`, a discarded reading discards its effects with the existing rollback and `keep_flow` exceptions.
 
@@ -183,11 +183,13 @@ Freeze the store as `Send + Sync`. Ownership lasts through the last instance tha
 - **Ordinary rereads.** A construct’s allowance is the saturating `10_000 + 16 * written_node_count`. The constructs are the declaration, each statement, each statement of a node or source body (hooks included) and each let-pack declaration. An arrow body is not one: it spends the declaration’s allowance and reports at the declaration. A construct begun while an expression is being read shares the enclosing allowance, and the enclosing allowance returns when a construct ends. The charge points stay where they are. A speculative reading suppresses the report. A construct reports once, because its spent mark survives rollback, and the next statement has its own allowance.
 - **Callback capture search.** A scope belongs to a failing diagnostic, not to the callback. For each error of a trial, the scope is the outermost written scope containing that diagnostic’s primary span whose form is an arrow body, a local declaration, a return, an assignment, an expression statement, a `for`, a `while` or a `switch`, and otherwise the declaration. `Origin.enclosing_scope` and `form` select it. The search splits on the failing scope with the fewest free capture slots and charges that scope. Each scope has its own allowance by the same formula, and each split costs `max(1, written_node_count)` of it. Exhaustion reports once at the charged scope. So a callback bound in one statement that fails in a later return charges the return. In an arrow function that is the arrow body, where an ordinary reread reports at the declaration.
 
-The report is the local `reading.limit`, citing EXPR-5. Every slice keeps the bound (#1444). [Construct allowance](../../crates/hgl_analyser/src/values.rs) · [Capture search](../../crates/hgl_analyser/src/values/callback_phases.rs)
+The report is `reading.limit`, citing EXPR-5. Every slice keeps the bound (#1444). [Construct allowance](../../crates/hgl_analyser/src/values.rs) · [Capture search](../../crates/hgl_analyser/src/values/callback_phases.rs)
 
 ## Sequencing, size and migration
 
-Implement the seven slices in order in Chain A’s W3 window. Their prerequisites are #1039 steps 2–4 followed by #1040 steps 1–3 and its instance-output stage. #1039 step 1 and the six #1252 splits are complete. Preserve the separation of environment, modes, flow, results, solver and selection. One author owns the shared-file sequence. The controller schedules intervening fixes between slices.
+#1437 starts now. In parallel, w30 builds the tree in slice 1, w29 delivers #1039 steps 2 and 3 together (P1), and w46 delivers #1040 step 1 with the closed `InstanceSet` output (P2). Whichever of w29 and w46 finishes first takes #1040 steps 2 and 3 together (P3), once P1 and P2 have landed. Slice 2 (#1438), the first production reader conversion, starts after #1437 and P1–P3 have landed.
+
+#1039 step 1 and the six #1252 splits are complete. Preserve the separation of environment, modes, flow, results, solver and selection. The controller schedules intervening fixes between slices.
 
 - **#1039 and the #1249 spike.** A use ID replaces only the node in a call-scoped memo key. Include expected type, membership alternative, flow, modes and other observed inputs. The incomplete key rejected `score([value])` across `T in {i64, f64}`. Reuse requires a pure read or effects applied once at commit. The discarded literal-fit cache reduced conformance reads from 71 to 47 and core_conformance from 460 to 355, with a baseline statement maximum of 19. Eight-deep nullable/list stopped exhausting fuel. The 40-deep wrap and the 13-deep resultless callback still exhausted it. Cached mode had workspace tests only. Reuse the recorder at `468aac7902257d98409b27e8dac199d9e8772291`, keeping the prototype off main. Measure #821’s nesting curve independently of the partial-type/inference-variable pilot.
 - **#1040.** The instance key is independent of local term IDs. An obligation carries its owner, originating use, and the region entry flow supplied by #1040. Read with the concrete signature, substitutions, functions, packs, constants, requirement answers and test scope. Preserve declaration-time checks, changed-result rereads, and GEN-7’s fault site and path to the making root. Lowering consumes the checked instance set. Recheck instance-dependent regions under their concrete inputs.
@@ -219,7 +221,7 @@ The table gives a lower bound on affected files. `assemble.rs` traverses parser 
 
 ### Implementation issues
 
-Each slice starts when the one before it has landed, and all start after the Chain A prerequisites above. Each meets the acceptance evidence below against its immediate parent.
+Slices 2–7 follow Chain A’s W3 window, with one author at a time editing shared files. After slice 2, each slice starts when the preceding slice has landed. Every slice meets the acceptance evidence below against its immediate parent.
 
 | Slice | Change | Exit check |
 | --- | --- | --- |
@@ -233,7 +235,7 @@ Each slice starts when the one before it has landed, and all start after the Cha
 
 **Order within slice 5.** The families call one another through expression dispatch, so no order avoids the bridge. This one converts callees before most of their callers:
 
-1. shared infrastructure (`values.rs`, `modes`, `fit`), where ordinary fuel moves to stored counts and `node_at` to the site index;
+1. shared infrastructure (`values.rs`, `modes`, `fit`), where ordinary fuel moves to stored counts and `node_at` and `syntax_of` switch to the slice 1 site index;
 2. literals (`braces`, `constants`, `deltas`, `collection_constants`);
 3. results (`results`);
 4. aggregates (`sizes`, `members`, `children`, `candidates/sequence_readings`);

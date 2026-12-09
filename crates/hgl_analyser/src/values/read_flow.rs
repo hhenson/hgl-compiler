@@ -89,6 +89,10 @@ pub(super) struct Flow {
     /// (CTRL-12, GEN-10): where each binds its field value, with the
     /// type it loops over.
     pub(super) field_items: Vec<(Location, String, Type)>,
+    /// The same loops' name bindings (CTRL-15), each with the type it
+    /// loops over and the type of its field value where it binds one:
+    /// `getattr_(other, name)` reads the field the pass names (GEN-19).
+    pub(super) field_names: Vec<(LocalId, Type, Option<Type>)>,
     /// Packs bound by `let`. Only their individual entries reach lowering.
     pub(super) bound_packs: HashMap<LocalId, BoundPack>,
     /// The generic value parameters of the declaration being read that

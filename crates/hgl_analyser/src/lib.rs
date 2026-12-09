@@ -609,59 +609,48 @@ pub mod codes {
     /// A function argument must name a known callable (FN-17).
     pub const FUNCTION_ARGUMENT: &str = "function.argument";
 
+    /// A statement whose judging reads its expressions again more
+    /// often than this compiler does for one: an expression that
+    /// takes its type from its place is tried for each candidate
+    /// (EXPR-5, GEN-5), and those nest. What is past that many is not
+    /// judged, and the statement is rejected (`reading.limit`).
+    pub const READING_LIMIT: &str = "reading.limit";
+
+    /// A compile-time function used as a runtime value (FN-17).
+    pub const FUNCTION_VALUE: &str = "function.value";
+
+    /// A function type writes a positional pack (FN-17, GEN-17).
+    pub const PACK_FUNCTION_TYPE: &str = "pack.function_type";
+
+    /// A configuration parameter has a mode FN-18 forbids.
+    pub const PARAMETER_CONFIGURATION: &str = "parameter.configuration";
+
+    /// A candidate does not declare one of its operator's configuration parameters (GEN-6).
+    pub const IMPL_CONFIGURATION: &str = "impl.configuration";
+
+    /// A property clause names an unresolved generic domain (GEN-9).
+    pub const PROPERTY_DOMAIN: &str = "property.domain";
+
+    /// `field_types` given no argument, more than one, or one that
+    /// is no name of a type (GEN-10).
+    pub const FIELD_TYPES_FORM: &str = "field_types.form";
+
+    /// A named operator requirement is supplied a value or a set
+    /// where it supplies types (GEN-16).
+    pub const REQUIREMENT_OPERAND: &str = "requirement.operand";
+
     /// Codes local to this compiler: the specification rejects what
     /// they report and its catalogue has no row for it. Each is
     /// proposed to the specification, and is replaced by the catalogued
     /// code when one is agreed.
     pub mod local {
-        /// A statement whose judging reads its expressions again more
-        /// often than this compiler does for one: an expression that
-        /// takes its type from its place is tried for each candidate
-        /// (EXPR-5, GEN-5), and those nest. What is past that many is not
-        /// judged, and the statement is rejected. Local: the language
-        /// sets no limit.
-        pub const READING_LIMIT: &str = "reading.limit";
-
         /// A return or an assignment to an outer `var` in a graph
         /// loop that still makes a child per member. The pinned CTRL-15
         /// rejects the dynamic sequence instead. See issue #373.
         pub const LOOP_CARRIED: &str = "loop.carried";
 
-        /// A compile-time function used as a runtime value (FN-17).
-        pub const FUNCTION_VALUE: &str = "function.value";
-
-        /// A function type writes a positional pack (FN-17, GEN-17).
-        pub const PACK_FUNCTION_TYPE: &str = "pack.function_type";
-
-        /// A configuration parameter has a mode FN-18 forbids.
-        pub const PARAMETER_CONFIGURATION: &str = "parameter.configuration";
-
-        /// A candidate does not declare one of its operator's configuration parameters (GEN-6).
-        pub const IMPL_CONFIGURATION: &str = "impl.configuration";
-
-        /// A property clause names an unresolved generic domain (GEN-9).
-        pub const PROPERTY_DOMAIN: &str = "property.domain";
-
-        /// `field_types` given no argument, more than one, or one that
-        /// is no name of a type (GEN-10).
-        pub const FIELD_TYPES_FORM: &str = "field_types.form";
-
-        /// A named operator requirement is supplied a value or a set
-        /// where it supplies types (GEN-16).
-        pub const REQUIREMENT_OPERAND: &str = "requirement.operand";
-
         /// Every local code of this stage.
-        pub const ALL: [&str; 9] = [
-            READING_LIMIT,
-            LOOP_CARRIED,
-            FUNCTION_VALUE,
-            PACK_FUNCTION_TYPE,
-            PARAMETER_CONFIGURATION,
-            IMPL_CONFIGURATION,
-            PROPERTY_DOMAIN,
-            FIELD_TYPES_FORM,
-            REQUIREMENT_OPERAND,
-        ];
+        pub const ALL: [&str; 1] = [LOOP_CARRIED];
     }
 }
 

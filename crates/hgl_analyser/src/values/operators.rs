@@ -2206,7 +2206,7 @@ impl<'a> Typer<'a> {
                     .iter()
                     .filter(|diagnostic| {
                         diagnostic.severity == Severity::Error
-                            && diagnostic.code.as_str() != codes::local::READING_LIMIT
+                            && diagnostic.code.as_str() != codes::READING_LIMIT
                     })
                     .cloned(),
             );

@@ -153,7 +153,7 @@ impl<'a> Results<'a> {
         let clean = self.diagnostics.len() == mark.diagnostics;
         let spent: Vec<_> = self.diagnostics.as_slice()[mark.diagnostics..]
             .iter()
-            .filter(|diagnostic| diagnostic.code == Code::Local(crate::codes::local::READING_LIMIT))
+            .filter(|diagnostic| diagnostic.code == Code::Catalogued(crate::codes::READING_LIMIT))
             .cloned()
             .collect();
         self.diagnostics.truncate(mark.diagnostics);
@@ -449,7 +449,7 @@ impl ResultsState {
             .iter()
             .skip(expected_diagnostics.len())
         {
-            if diagnostic.code == hgl_diagnostics::Code::Local(crate::codes::local::READING_LIMIT) {
+            if diagnostic.code == hgl_diagnostics::Code::Catalogued(crate::codes::READING_LIMIT) {
                 expected_diagnostics.emit(diagnostic.clone());
             }
         }
@@ -538,7 +538,7 @@ mod tests {
         // EXPR-5: the construct's spent reread allowance survives rollback.
         results.diagnostics.emit(Diagnostic::error(
             Category::Type,
-            Code::Local(crate::codes::local::READING_LIMIT),
+            Code::Catalogued(crate::codes::READING_LIMIT),
             at,
             "reading limit",
         ));

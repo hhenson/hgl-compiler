@@ -602,6 +602,11 @@ impl<'a> Typer<'a> {
         {
             return self.endpoint(operation, &name, &list);
         }
+        // GEN-19: with a constant name, core's `getattr_` is the read
+        // `x.name`, whatever candidates the operator has.
+        if let Some(read) = self.constant_member_read(&list, (module, declarations)) {
+            return read;
+        }
         self.call_named(&name, &list, (module, declarations), expected, None)
     }
 

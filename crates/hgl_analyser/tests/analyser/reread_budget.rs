@@ -262,7 +262,7 @@ fn a_construct_past_its_allowance_is_reported_and_the_next_is_judged() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:3:5 local:type/reading.limit EXPR-5",
+            "m.hgl:3:5 type/reading.limit EXPR-5",
             "m.hgl:4:22 operator/operator.no_candidate OPS-1",
         ]
     );
@@ -299,7 +299,7 @@ fn a_comparison_nested_seven_deep_is_judged() {
 /// used again spends none of the statement's allowance, so callbacks
 /// nested through the operator are judged at any depth, with a result
 /// or with none (#821, #1039). Thirteen resultless levels were past the
-/// allowance (local `reading.limit`) before readings were kept.
+/// allowance (`reading.limit`) before readings were kept.
 #[test]
 fn nested_callbacks_are_judged_within_the_construct_reading_allowance() {
     for (depth, resultless) in [(6, true), (13, true), (14, false), (40, true), (40, false)] {

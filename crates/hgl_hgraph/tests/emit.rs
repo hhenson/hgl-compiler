@@ -5427,6 +5427,47 @@ fn instantiate_emits_materialized_candidates_without_calls_or_exports() {
     }
 }
 
+/// GEN-8 (Spec #390 P1): an `instantiate` declaration whose candidates are
+/// already concrete emits nothing. It adds no call and no export: without
+/// it, on the same lines, every file and test is written the same, `#line`
+/// directives included.
+#[test]
+fn instantiate_of_concrete_candidates_changes_no_emitted_code() {
+    let source = include_str!("fixtures/demo.counterfoil.hgl");
+    let request = "instantiate countermark<i64, _>, countermark<str, bool>\n";
+    assert!(source.contains(request));
+    let written = |source: &str| {
+        let emitted = emit_named(
+            &[("demo.counterfoil.hgl", source)],
+            &hgl_hgraph::runtime::provides,
+            true,
+        );
+        assert_eq!(emitted.reported, Vec::<String>::new());
+        let files: Vec<_> = emitted
+            .output
+            .files
+            .iter()
+            .map(|file| (file.path.clone(), file.text.clone()))
+            .collect();
+        let tests: Vec<_> = emitted
+            .output
+            .tests
+            .iter()
+            .map(|test| (test.name.clone(), test.blocked.is_some()))
+            .collect();
+        (files, tests)
+    };
+    let requested = written(source);
+    assert!(
+        requested
+            .0
+            .iter()
+            .any(|(_, text)| text.contains("demo.counterfoil.hgl")),
+        "the files are named, so a moved line would show"
+    );
+    assert_eq!(requested, written(&source.replace(request, "\n")));
+}
+
 /// TYPE-16: `delta<atomic<W?>>` emits `hglrt::nullable_delta<W, W>`, and
 /// a struct's field or a tuple's position holds `std::optional` of that
 /// optional delta so a published null stays distinct from no change.

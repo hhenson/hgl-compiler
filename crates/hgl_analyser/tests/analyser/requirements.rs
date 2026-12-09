@@ -4967,7 +4967,7 @@ fn a_named_requirement_operand_supplies_a_type_not_a_value() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:4:41 local:constraint/requirement.operand GEN-16"],
+        ["m.hgl:4:41 constraint/requirement.operand GEN-16"],
         "{}",
         checked.report
     );
@@ -4991,7 +4991,7 @@ fn a_named_requirement_operand_supplies_a_type_not_a_set() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:4:41 local:constraint/requirement.operand GEN-16"],
+        ["m.hgl:4:41 constraint/requirement.operand GEN-16"],
         "{}",
         checked.report
     );
@@ -5058,7 +5058,7 @@ fn a_named_requirement_operand_that_indexes_a_known_value_is_rejected() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:41 local:constraint/requirement.operand GEN-16"],
+        ["m.hgl:6:41 constraint/requirement.operand GEN-16"],
         "{}",
         checked.report
     );

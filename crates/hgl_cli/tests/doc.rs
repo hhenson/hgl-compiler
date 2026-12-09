@@ -680,6 +680,46 @@ fn a_rejected_program_writes_diagnostics_instead_of_a_model() {
 
 /// TST-1 and SDOC-10: a test's candidate is private to the module's tests, and
 /// the type identity in private documentation includes its owner.
+/// GEN-8 and UNIT-3 (Spec #390 P1): an `instantiate` declaration exports
+/// nothing. The module's public model has no declaration; its private
+/// model has only the written ones, without the request.
+#[test]
+fn instantiate_exports_no_declaration() {
+    let root = scratch("documentation-instantiate");
+    let file = write(
+        &root,
+        "demo.counterfoil.hgl",
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.counterfoil.hgl"),
+    );
+    let public: Value = serde_json::from_slice(&document(&[&file])).unwrap();
+    assert_eq!(
+        module(&public, "demo.counterfoil")["declarations"],
+        json!([])
+    );
+    let private: Value = serde_json::from_slice(&document(&[&file, "--private"])).unwrap();
+    let mut names: Vec<_> = module(&private, "demo.counterfoil")["declarations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|declaration| {
+            (
+                declaration["kind"].as_str().unwrap(),
+                declaration["name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            ("function", "caption"),
+            ("function", "posting"),
+            ("operator", "countermark"),
+            ("test", "counterfoil_values"),
+        ]
+    );
+}
+
 #[test]
 fn test_local_declarations_are_not_part_of_an_operators_public_interface() {
     let file = fixture("test_local_declarations.hgl");

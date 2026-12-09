@@ -18,7 +18,7 @@ use hgl_source::FileId;
 use crate::constant::is_least_magnitude;
 use crate::program::{DeclarationKind, Program, Role};
 use crate::syntax::{child, test_statements, tokens};
-use crate::{codes, error, local_error};
+use crate::{codes, error};
 
 /// Checks every declaration of the program.
 pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
@@ -85,9 +85,9 @@ fn configuration_parameters(declaration: &SyntaxNode, file: FileId, diagnostics:
             child(&parameter, SyntaxKind::FunctionType)
                 .map(|ty| (ty.span(), "a parameter that takes a function"))
         }) {
-            diagnostics.emit(local_error(
+            diagnostics.emit(error(
                 Category::FunctionKind,
-                codes::local::PARAMETER_CONFIGURATION,
+                codes::PARAMETER_CONFIGURATION,
                 Location::new(file, span),
                 format!("a configuration parameter cannot be {form}"),
                 "FN-18",

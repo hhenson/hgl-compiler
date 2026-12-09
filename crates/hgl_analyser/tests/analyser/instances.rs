@@ -126,8 +126,8 @@ fn selected_arguments_are_checked_through_functions_and_forwarded_packs() {
 #[test]
 fn computed_pack_passes_check_selected_calls_at_the_making_call() {
     for (entry, codes) in [
-        ("ident_i(cb)", &["local:type/function.value"][..]),
-        ("holder(x: cb).x", &["local:type/function.value"][..]),
+        ("ident_i(cb)", &["type/function.value"][..]),
+        ("holder(x: cb).x", &["type/function.value"][..]),
         (
             "identity(1, 2, 3)",
             &["type/argument.unexpected", "type/argument.unexpected"][..],
