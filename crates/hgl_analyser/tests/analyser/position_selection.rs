@@ -208,4 +208,3 @@ fn an_exported_at_position_is_no_selection() {
         checked.report,
     );
 }
-
