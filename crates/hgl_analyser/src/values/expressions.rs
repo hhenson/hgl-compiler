@@ -20,6 +20,7 @@ use crate::hir::{
     ValueCategory,
 };
 use crate::program::{Binding, DeclarationKind, LocalKind};
+use crate::signals::is_signal;
 use crate::syntax::{child, name_before_less_than, name_token, tokens, ungrouped};
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
 use crate::{codes, error};
@@ -1157,6 +1158,10 @@ impl<'a> Typer<'a> {
         // True when nothing is expected of the tuple, which is not the
         // same as what is expected not being known.
         let unexpected = expected.is_none();
+        // EXPR-8: where no type is expected of its entries, or what is
+        // expected is not yet known (GEN-2), each entry would be its
+        // position's type.
+        let entries_untyped = not_null(expected).is_none_or(open);
         let expected = match not_null(expected) {
             Some(Type::Tuple(expected)) if expected.len() == items.len() => Some(expected),
             _ => None,
@@ -1179,6 +1184,9 @@ impl<'a> Typer<'a> {
                 None => self.expression(item, Some(&Type::Unknown)),
             })
             .collect();
+        if entries_untyped {
+            self.signal_entries(&elements, "an entry of a tuple", "EXPR-8");
+        }
         // An element that does not fit has been reported: the tuple is
         // of the type expected, and is not reported again.
         let ty = match expected {
@@ -1340,6 +1348,21 @@ impl<'a> Typer<'a> {
                 Some(entry)
             })
             .collect();
+        // EXPR-9: an entry that is a connection of `signal` rejects as a
+        // tuple's does (EXPR-8). The sequence then has no type, and its
+        // entries are not judged against one another (ERR-9).
+        if !misplaced && read.iter().flatten().any(|entry| is_signal(&entry.ty)) {
+            let elements: Vec<Expr> = items
+                .iter()
+                .enumerate()
+                .map(|(position, item)| match read[position].take() {
+                    Some(entry) if !ordered => entry,
+                    _ => self.expression(item, Some(&Type::Unknown)),
+                })
+                .collect();
+            self.signal_entries(&elements, "an entry of a list", "EXPR-9");
+            return (ExprKind::Sequence(elements), unjudged);
+        }
         let known: Vec<&Type> = read.iter().flatten().map(|entry| &entry.ty).collect();
         let has_null = items.iter().any(branch_is_null);
         // GEN-7, EXPR-9: an unfinished entry can change the sequence's
@@ -1432,6 +1455,44 @@ impl<'a> Typer<'a> {
             size: None,
         };
         (ExprKind::Sequence(elements), ty)
+    }
+
+    /// Reports each of `entries` that is a connection of `signal` or of
+    /// `signal?`, `what` saying where it stands and `rule` the rule of
+    /// that form (EXPR-8, EXPR-9). Kept out of line, as the reports below
+    /// are: reading expressions recurses, and its frames stay small.
+    #[inline(never)]
+    fn signal_entries(&mut self, entries: &[Expr], what: &str, rule: &'static str) {
+        for entry in entries.iter().filter(|entry| is_signal(&entry.ty)) {
+            self.signal_position(entry.at, what, rule);
+        }
+    }
+
+    /// TYPE-12: "a signal is part of no other type". Reports the
+    /// connection of `signal` at `at`, which would be `what`, where
+    /// nothing else says what type that is (EXPR-8, EXPR-9, TYPE-5).
+    #[inline(never)]
+    pub(super) fn signal_position(&mut self, at: Location, what: &str, rule: &'static str) {
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::SIGNAL_POSITION,
+                at,
+                format!("this is a `signal`, and would be {what}"),
+                rule,
+            )
+            .with_note("a `signal` is the whole type of an input, and part of no other type"),
+        );
+    }
+
+    /// Reports each connection of `signal` at its place that would have
+    /// decided the type parameter of the field named with it (TYPE-5).
+    #[inline(never)]
+    pub(super) fn signal_fields(&mut self, fields: Vec<(Location, &str)>) {
+        for (at, field) in fields {
+            let what = format!("the type of the field `{field}`");
+            self.signal_position(at, &what, "TYPE-5");
+        }
     }
 }
 
