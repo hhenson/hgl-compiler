@@ -2337,3 +2337,63 @@ const C: Type = type(L)
         field_type_size_no_cycle.report
     );
 }
+
+/// TYPE-18, UNIT-13 and GEN-2 (#1198): a cold `type(L)` reads `L`'s declared
+/// type. A bare struct name takes its omitted generic defaults, so it depends
+/// on what the explicitly spelled default depends on: the constants in those
+/// defaults, not the constants in the struct's field types.
+#[test]
+fn bare_generic_struct_and_spelled_default_agree_in_cold_queries() {
+    // `SIZE` reads `C`; `C` reads only the declared type of `L`.
+    let program = |declarations: &str| {
+        format!(
+            "module m\n{declarations}\n\
+             const SIZE: i64 = if C == type(1) {{ 1 }} else {{ 2 }}\n\
+             const C: Type = type(L)\n"
+        )
+    };
+    let clean = [
+        // The bare name and its spelled default: `Box<2>` needs no `SIZE`.
+        "struct Box<const N: i64 = 2> { items: list<i64, SIZE> }\n\
+         const L: Box = Box(items: [10, 20])",
+        "struct Box<const N: i64 = 2> { items: list<i64, SIZE> }\n\
+         const L: Box<2> = Box<2>(items: [10, 20])",
+        "struct Plain { items: list<i64, SIZE> }\n\
+         const L: Plain = Plain(items: [10, 20])",
+        "struct Box<const N: i64 = 2> { n: i64 = SIZE }\nconst L: Box = Box()",
+        // A bare name nested in the declared type takes its default too.
+        "struct Box<const N: i64 = 2> { items: list<i64, SIZE> }\n\
+         const L: list<Box, 1> = [Box(items: [10, 20])]",
+    ];
+    for declarations in clean {
+        let checked = check(&[("m.hgl", &program(declarations))]);
+        assert_eq!(
+            checked.summary(),
+            Vec::<String>::new(),
+            "{declarations}\n{}",
+            checked.report
+        );
+    }
+    // Genuine cycles: the declared type names `SIZE` itself, or takes it as
+    // an omitted default, however the default is spelled.
+    let cycles = [
+        "const L: list<i64, SIZE> = [1, 2]",
+        "struct Box<const N: i64 = SIZE> { items: list<i64, N> }\n\
+         const L: Box = Box(items: [1])",
+        "struct Box<const N: i64 = SIZE> { items: list<i64, N> }\n\
+         const L: Box<SIZE> = Box<SIZE>(items: [1])",
+    ];
+    for declarations in cycles {
+        let checked = check(&[("m.hgl", &program(declarations))]);
+        let lines = declarations.lines().count();
+        assert_eq!(
+            checked.summary(),
+            [
+                format!("m.hgl:{}:7 name/constant.cycle UNIT-13", lines + 2),
+                format!("m.hgl:{}:7 name/constant.cycle UNIT-13", lines + 3),
+            ],
+            "{declarations}\n{}",
+            checked.report
+        );
+    }
+}
