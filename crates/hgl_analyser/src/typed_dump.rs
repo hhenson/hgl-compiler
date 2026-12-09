@@ -19,10 +19,12 @@
 //! first, and every other record holds vectors, B-tree sets and plain
 //! values only.
 //!
-//! The concrete instances printed here are those `instantiate` asks for.
-//! The instances calls ask for are found by lowering
-//! (`hgl_lower::instances`), not kept by the analyser: the command prints
-//! them after this dump with [`dump_owner`] and [`dump_payload`].
+//! The concrete instances are the analyser's instance table (#1040 P2):
+//! after the modules, every instance analysis made, sorted by
+//! declaration and key, with its state, signature, body and reports.
+//! Each `instantiate` request also names the instance its key finds. The
+//! instances lowering asks for are printed after this dump by the
+//! command, with [`dump_owner`] and [`dump_payload`].
 
 use std::fmt::{Debug, Write};
 
@@ -43,6 +45,7 @@ pub fn dump_typed_bodies(program: &Program) -> String {
     for (index, module) in program.modules.iter().enumerate() {
         dump_module(&mut out, program, index, module);
     }
+    dump_instances(&mut out, program);
     out
 }
 
@@ -191,7 +194,9 @@ fn dump_module(out: &mut String, program: &Program, index: usize, module: &Modul
             request.at,
         );
         field(out, "request", request);
-        let instance = program.instance_with_inputs(
+        // The instance analysis made for the request, looked up by its
+        // key: the dump makes none (GEN-2).
+        let key = program.instance_key(
             request.target,
             &request.generics,
             &request.requirements,
@@ -201,12 +206,53 @@ fn dump_module(out: &mut String, program: &Program, index: usize, module: &Modul
                 ..InstanceInputs::default()
             },
         );
-        match instance {
-            Some((signature, body)) => {
-                field(out, "signature", &signature);
-                field(out, "body", &body);
+        let found = program.instances().find(&key);
+        match found {
+            Some(id) => {
+                let instance = program.instance(id);
+                field(out, "signature", instance.signature());
+                field(out, "body", instance.body());
             }
             None => out.push_str("  (no instance)\n"),
+        }
+    }
+}
+
+/// GEN-2, GEN-7: every instance analysis made, with its key, state,
+/// signature, body and the reports reading it gave. Sorted by
+/// declaration and key, not by the order first asked for, so a reader
+/// that asks in another order changes nothing here.
+fn dump_instances(out: &mut String, program: &Program) {
+    let set = program.instances();
+    let mut made: Vec<_> = set
+        .instances()
+        .iter()
+        // Those a target made after analysis are no analyser output.
+        .filter(|instance| set.find(instance.key()).is_some_and(|id| set.analysed(id)))
+        .map(|instance| (format!("{:?}", instance.key()), instance))
+        .collect();
+    made.sort_by(|left, right| {
+        (left.1.key().declaration, &left.0).cmp(&(right.1.key().declaration, &right.0))
+    });
+    let _ = writeln!(out, "=== instances {}", made.len());
+    for (number, (key, instance)) in made.into_iter().enumerate() {
+        let (module, declaration) = instance.key().declaration;
+        let name = program
+            .modules
+            .get(module)
+            .and_then(|unit| unit.declarations.get(declaration))
+            .map_or("", |declared| declared.name.as_str());
+        let _ = writeln!(
+            out,
+            "--- instance {number} `{name}` ({module}, {declaration})"
+        );
+        let _ = writeln!(out, "  key: {key}");
+        field(out, "state", &instance.state());
+        field(out, "signature", instance.signature());
+        field(out, "body", instance.body());
+        let reports: Vec<_> = instance.reports().collect();
+        if !reports.is_empty() {
+            field(out, "reports", &reports);
         }
     }
 }
