@@ -1040,7 +1040,12 @@ impl<'a> Typer<'a> {
         );
     }
 
-    fn template_mismatch(&mut self, at: Location, expected: &FunctionType, actual: &FunctionType) {
+    pub(super) fn template_mismatch(
+        &mut self,
+        at: Location,
+        expected: &FunctionType,
+        actual: &FunctionType,
+    ) {
         self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
@@ -1574,7 +1579,7 @@ impl<'a> Typer<'a> {
                 let mut value = match argument.forwarded {
                     Some((_, value)) => {
                         let value = if let Some(slot) = &slot {
-                            self.fit_argument(value, slot, false, Takes::Parameters)
+                            self.fit_forwarded(value, slot, false, Takes::Parameters)
                         } else {
                             value
                         };

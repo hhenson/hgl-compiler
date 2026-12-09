@@ -638,9 +638,13 @@ impl<'a> Typer<'a> {
             let given = with_results.as_ref();
             // FN-17: a static argument takes a declared function slot.
             // Inference cannot turn an ordinary parameter into that slot.
+            // A pack declared for a callback takes one for the callback's
+            // own function parameter, as its call would (FN-8).
+            let dependent = dependent_slot(declared_in, signature);
             if given.iter().zip(&bound).any(|(given, place)| {
                 matches!(given.ty(), Type::Function(_))
                     && !matches!(place, Place::Parameter(index) if matches!(signature.parameters[*index].ty, Type::Function(_)))
+                    && !matches!(place, Place::Pack(index, _) if Some(*index) == dependent)
             }) {
                 continue;
             }
