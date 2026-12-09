@@ -1673,6 +1673,23 @@ impl<'a> Typer<'a> {
                     }
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
                     self.give_in(key, node, Some(schema))
+                } else if dependent_positions.contains(&position)
+                    && self.function_name(&node).is_some()
+                {
+                    // FN-8 and FN-17: an entry of a pack declared for a
+                    // function goes to that function's own parameters,
+                    // one of which may take a function.
+                    Given {
+                        key,
+                        value: self.unknown_operand(&node),
+                        node,
+                        by_place: false,
+                        by_function: false,
+                        type_evidence: true,
+                        dependent_callback: None,
+                        explicit: None,
+                        retried: false,
+                    }
                 } else {
                     self.give(key, node)
                 }

@@ -120,3 +120,19 @@ fn callable_arguments_and_calls_keep_their_reading() {
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// FN-8 and FN-17: an entry of a pack declared for a function goes to
+/// that function's own parameters, and one of them may take a function.
+#[test]
+fn a_function_forwarded_to_a_callback_parameter_is_accepted() {
+    let checked = module(concat!(
+        "const fn twice(x: i64) -> i64 => x * 2\n",
+        "fn applied(member: i64, f: fn(i64) -> i64) -> i64 => f(member)\n",
+        "const fn applied_value(member: i64, f: const fn(i64) -> i64) -> i64 => f(member)\n",
+        "operator pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R\n",
+        "impl const fn pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R => f(...args)\n",
+        "const fn passed() -> i64 => pass(applied_value, 2, twice)\n",
+        "fn mapped(items: dict<i64, i64>) -> dict<i64, i64> => map(applied, items, twice)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
