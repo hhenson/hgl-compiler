@@ -82,9 +82,10 @@ impl Typer<'_> {
     }
 
     /// GEN-3, GEN-7: a generic parameter its requirement states is a
-    /// struct, of either kind. `p.x` of one is read in each instance, and
-    /// so is `getattr_(p, "x")`; a parameter with no such requirement
-    /// keeps the operator's candidates its requirement may state.
+    /// struct, of either kind. `getattr_(p, "x")` of one is read in each
+    /// instance; `p.x` is not yet (#1452). A parameter with no such
+    /// requirement keeps the operator's candidates its requirement may
+    /// state.
     fn generic_struct(&self, ty: &Type) -> bool {
         matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
             && super::requirements::category_holds(
