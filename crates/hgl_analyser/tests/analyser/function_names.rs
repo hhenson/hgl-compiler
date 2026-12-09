@@ -136,3 +136,58 @@ fn a_function_forwarded_to_a_callback_parameter_is_accepted() {
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// FN-8, FN-17 and FN-19 (#1425): an entry of a pack declared for a
+/// callback is given as the callback's call gives it. A value of the
+/// wrong type rejects where the instance's body gives it on
+/// (`type.mismatch`); a function reaching a parameter that takes none
+/// rejects as a function read as a value; a function of another shape
+/// than the parameter's function type rejects where it is written.
+#[test]
+fn a_forwarded_entry_is_checked_against_the_callback_parameter_it_reaches() {
+    let checked = module(concat!(
+        "const fn twice(x: i64) -> i64 => x * 2\n",
+        "const fn halve(x: f64) -> f64 => x / 2.0\n",
+        "const fn applied_value(member: i64, apply: const fn(i64) -> i64) -> i64 => apply(member)\n",
+        "operator pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R\n",
+        "impl const fn pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R => f(...args)\n",
+        "const fn wrong_type() -> i64 => pass(applied_value, \"s\", twice)\n",
+        "const fn misplaced() -> i64 => pass(applied_value, twice, twice)\n",
+        "const fn misshapen() -> i64 => pass(applied_value, 3, halve)\n",
+        "const fn named() -> i64 => pass(applied_value, member: twice, apply: twice)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:33 type/type.mismatch EXPR-5",
+            "m.hgl:8:52 local:type/function.value FN-17",
+            "m.hgl:9:55 type/type.mismatch FN-17",
+            "m.hgl:10:56 local:type/function.value FN-17",
+        ],
+        "{}",
+        checked.report,
+    );
+    assert!(
+        checked
+            .report
+            .contains("this is `str`, and the parameter `member` is `i64`"),
+        "{}",
+        checked.report,
+    );
+}
+
+/// FN-8 and FN-17 (#1425): the positive control. A function reaching the
+/// callback's parameter that takes one, by position or by name, and a
+/// value of the parameter's type, check clean.
+#[test]
+fn a_forwarded_function_reaching_a_function_parameter_is_accepted() {
+    let checked = module(concat!(
+        "const fn twice(x: i64) -> i64 => x * 2\n",
+        "const fn applied_value(member: i64, apply: const fn(i64) -> i64) -> i64 => apply(member)\n",
+        "operator pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R\n",
+        "impl const fn pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R => f(...args)\n",
+        "const fn positional() -> i64 => pass(applied_value, 3, twice)\n",
+        "const fn named() -> i64 => pass(applied_value, member: 3, apply: twice)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

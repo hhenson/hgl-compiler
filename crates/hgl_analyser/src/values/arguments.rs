@@ -811,7 +811,7 @@ impl<'a> Typer<'a> {
                     });
                     if let Some((_, read)) = forwarded {
                         let value = match expected {
-                            Some((slot, traced)) => self.fit_argument(read, slot, traced, takes),
+                            Some((slot, traced)) => self.fit_forwarded(read, slot, traced, takes),
                             None => read,
                         };
                         hir::Argument {
@@ -899,6 +899,30 @@ impl<'a> Typer<'a> {
             parameter,
             pack: None,
             value,
+        }
+    }
+
+    /// Fits a forwarded pack entry (FN-19). A function, given on to a
+    /// parameter that takes one, fits as the function it names does: by
+    /// that parameter's function type (FN-8, FN-17).
+    pub(super) fn fit_forwarded(
+        &mut self,
+        value: Expr,
+        slot: &Slot<'_>,
+        traced: bool,
+        takes: Takes,
+    ) -> Expr {
+        let (Type::Function(template), Type::Function(actual)) = (&slot.ty, &value.ty) else {
+            return self.fit_argument(value, slot, traced, takes);
+        };
+        if super::function_arguments::matches_template(template, actual) {
+            return value;
+        }
+        self.template_mismatch(value.at, template, actual);
+        Expr {
+            kind: ExprKind::Unread,
+            ty: Type::Unknown,
+            ..value
         }
     }
 

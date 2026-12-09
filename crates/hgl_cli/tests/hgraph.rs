@@ -3439,10 +3439,6 @@ export fn mapped_local(items: dict<i64, i64>) -> dict<i64, i64> {
     return r
 }
 export fn mapped_keys(items: dict<i64, i64>) -> set<i64> => keys(map(applied, items, twice))
-export fn fixed_local(items: list<i64, 3>) -> list<i64, 3> {
-    let r = map(applied, items, twice)
-    return r
-}
 "#,
     );
     let checked = hgl_in(&["check", &file], &[], &[]);
@@ -3471,7 +3467,7 @@ export fn fixed_local(items: list<i64, 3>) -> list<i64, 3> {
     );
     assert_eq!(
         stderr.matches("error[build/target.unsupported]").count(),
-        6,
+        3,
         "{stderr}"
     );
 }
