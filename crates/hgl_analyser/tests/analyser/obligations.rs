@@ -78,6 +78,39 @@ fn an_instance_whose_selected_result_fails_rejects_at_its_making_call() {
     );
 }
 
+/// GEN-3, GEN-7, D1 and D3: a struct's `requires` that fails whatever
+/// the selected results are, for a concrete argument beside one, is the
+/// declaration's: it rejects where the declaration is written, with no
+/// call. Only what a provisional argument decides is left to instances.
+#[test]
+fn an_instance_independent_requires_rejects_where_it_is_declared() {
+    let checked = module(concat!(
+        "operator items_of<T, C>(value: T) -> C\n",
+        "impl const fn items_of<T>(value: T) -> list<i64, 2> => [1, 2]\n",
+        "impl const fn items_of(value: i64) -> list<i64, 3> => [value, value + 1, value + 2]\n",
+        "struct Pair<A, B> requires B in {i64} {\n",
+        "    first: A\n",
+        "    second: B\n",
+        "}\n",
+        "export const fn wrong<T>(value: T) -> i64 {\n",
+        "    let values = items_of(value)\n",
+        "    return Pair(first: values, second: \"x\").first[0]\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:11:12 constraint/requires.unmet GEN-3"]
+    );
+    let wrong = declared(&checked, "wrong");
+    assert!(
+        checked
+            .program
+            .obligations(wrong)
+            .iter()
+            .all(|obligation| obligation.need != Need::Always)
+    );
+}
+
 /// GEN-3, GEN-7, EXPR-5 (#734): a membership trial reads an operator
 /// call's result given to another call, or to an operator, as the
 /// member's instance types it: `n1(items, 1)` is an `f64` for `V` =

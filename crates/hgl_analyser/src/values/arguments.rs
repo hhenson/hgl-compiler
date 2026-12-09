@@ -303,7 +303,12 @@ impl<'a> Typer<'a> {
             }
             let checked_from = self.results.diagnostics.len();
             self.requires_met(at, (module, declaration), applied);
-            self.defer_provisional_use(at, &arguments, checked_from);
+            self.defer_provisional_use(
+                at,
+                ((module, declaration), applied),
+                &arguments,
+                checked_from,
+            );
         }
         // TST-3: a trace "is stored in no field", bare or inside a
         // value given to one.
