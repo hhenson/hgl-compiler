@@ -1538,7 +1538,8 @@ fn nested_forms_run_on_the_sdk() {
 
 /// CTRL-12/15/16, SOURCE-4: traverse fields in order and complete empty
 /// sources; GEN-3: a value typed as an abstract parent is in `abstract
-/// struct` alone, and its loop visits the parent's fields.
+/// struct` alone, and its loop visits the parent's fields. GEN-19: a
+/// constant `getattr_` name reads the same field of another value.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn ordinary_struct_fields_iterate_on_the_sdk() {
@@ -1556,7 +1557,7 @@ fn ordinary_struct_fields_iterate_on_the_sdk() {
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
         stdout.ends_with(
-            "rejection cases: 2 passed, 0 failed\nexecutable cases: 5 passed, 0 failed, 0 not run\n"
+            "rejection cases: 4 passed, 0 failed\nexecutable cases: 5 passed, 0 failed, 0 not run\n"
         ),
         "{stdout}"
     );

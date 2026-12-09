@@ -67,6 +67,8 @@ mod anonymous;
 pub(crate) use anonymous::remap_locals;
 // Arguments given to parameters or fields, and a struct's construction (EXPR-2, TYPE-5).
 mod arguments;
+// `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
+mod attribute_reads;
 // What every call is held to once it is built (FN-1, FN-9, FN-15, TIME-8).
 mod call_checks;
 pub(crate) use call_checks::fixed_expression;
