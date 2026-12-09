@@ -965,6 +965,99 @@ fn an_operator_call_records_positional_and_named_captures() {
     }
 }
 
+/// GEN-8 and GEN-10 (Spec #390 P4): each call of the bounded value
+/// function `manifest` binds the fixed `serial` and its own positional and
+/// named type packs, written (`east`) or inferred (`west`), with each
+/// source key in order.
+#[test]
+fn each_call_binds_its_own_fixed_parameter_and_type_packs() {
+    let checked = check(&[(
+        "demo.pack_signatures.hgl",
+        include_str!("../../../hgl_hgraph/tests/fixtures/demo.pack_signatures.hgl"),
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked.program.module("demo.pack_signatures").unwrap();
+    let docket = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == "docket")
+        .unwrap();
+    let mut calls = Vec::new();
+    walk_statements(
+        &module.bodies[docket].as_ref().unwrap().statements,
+        &mut |expr| {
+            if let ExprKind::Call {
+                callee: Callee::Function { type_packs, .. },
+                arguments,
+                ..
+            } = &expr.kind
+            {
+                let captured: Vec<_> = arguments
+                    .iter()
+                    .map(|argument| {
+                        (
+                            argument.parameter,
+                            argument.pack.clone(),
+                            argument.value.ty.to_string(),
+                        )
+                    })
+                    .collect();
+                let packs: Vec<_> = type_packs
+                    .iter()
+                    .map(|pack| {
+                        (
+                            pack.parameter,
+                            pack.keys.clone(),
+                            pack.types
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .collect();
+                calls.push((captured, packs));
+            }
+        },
+    );
+    let at = PackKey::Position;
+    let name = |name: &str| PackKey::Name(name.into());
+    assert_eq!(
+        calls,
+        [
+            // `manifest<str>(10, "oats", sealed: true, bay: 9)`
+            (
+                vec![
+                    (Some(0), None, "i64".into()),
+                    (Some(1), Some(at(0)), "str".into()),
+                    (Some(2), Some(name("sealed")), "bool".into()),
+                    (Some(2), Some(name("bay")), "i64".into()),
+                ],
+                vec![
+                    (0, vec![at(0)], vec!["str".into()]),
+                    (
+                        1,
+                        vec![name("sealed"), name("bay")],
+                        vec!["bool".into(), "i64".into()]
+                    ),
+                ],
+            ),
+            // `manifest(20, false, "rye", zone: "B")`
+            (
+                vec![
+                    (Some(0), None, "i64".into()),
+                    (Some(1), Some(at(0)), "bool".into()),
+                    (Some(1), Some(at(1)), "str".into()),
+                    (Some(2), Some(name("zone")), "str".into()),
+                ],
+                vec![
+                    (0, vec![at(0), at(1)], vec!["bool".into(), "str".into()]),
+                    (1, vec![name("zone")], vec!["str".into()]),
+                ],
+            ),
+        ]
+    );
+}
+
 /// FN-8: packs have no defaults, cannot be const, and follow fixed parameters.
 #[test]
 fn a_pack_has_no_default_is_not_const_and_follows_fixed_parameters() {

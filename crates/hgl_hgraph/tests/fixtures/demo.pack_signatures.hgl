@@ -1,0 +1,22 @@
+module demo.pack_signatures
+
+# GEN-8 and GEN-10 (Spec #390 P4): one bounded value function with a fixed
+# parameter, a positional type pack and a named type pack. Each call in
+# `docket` binds its own concrete signature: `east` writes `str` and binds
+# Cargo = (str,), Marks = (sealed: bool, bay: i64); `west` infers
+# Cargo = (bool, str), Marks = (zone: str). The body returns only `serial`.
+
+# Quoted strings have type str and true and false have type bool.
+const fn manifest<...Cargo{1:2}, ...Marks>(
+    serial: i64, crates: ...Cargo, marks: ...{Marks}
+) -> i64 => serial
+
+const fn docket() -> i64 {
+    let east = manifest<str>(10, "oats", sealed: true, bay: 9)
+    let west = manifest(20, false, "rye", zone: "B")
+    return east + west
+}
+
+test docket_value {
+    assert docket() == 30
+}
