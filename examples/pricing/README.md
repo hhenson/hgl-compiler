@@ -210,6 +210,16 @@ latest mark each time it changes ([EXPR-7][expressions]).
 export fn latest_mark(marks: list<f64, 2>) -> f64 => marks[-1]
 ```
 
+The feed can update a mark and set the displayed depth in one delta.
+An update at or beyond that depth fails with `value.index_out_of_range`
+([TYPE-16][types]).
+
+```hgl
+fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
+    when { return delta<list<f64>>(updated: [slot: mark], size_modified: depth) }
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -222,8 +232,9 @@ passed   executable  examples.pricing::the_widest_spread_is_published_when_it_gr
 passed   executable  examples.pricing::the_midpoint_uses_both_sides_of_the_selected_venue
 passed   executable  examples.pricing::the_opening_reference_publishes_once
 passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
+passed   executable  examples.pricing::mark_updates_respect_the_published_depth
 rejection cases: 0 passed, 0 failed
-executable cases: 6 passed, 0 failed, 0 not run
+executable cases: 7 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

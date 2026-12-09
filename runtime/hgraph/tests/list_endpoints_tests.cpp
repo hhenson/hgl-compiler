@@ -251,10 +251,8 @@ TEST_CASE("a growing list read whole fails at a gap of an i64, and gives NaN at 
     CHECK((*f64_read[1])[3] == 5.0);
 }
 
-/// A delta that a list cannot take fails the write that publishes it
-/// (TYPE-16): a fixed list's position past its bounds, with the code of an
-/// index outside a list (EXPR-3), and an `updated` entry at or past the size
-/// written with it, with none.
+/// TYPE-16: an `updated` entry at or past the size written with it fails
+/// publication with the code of an index outside a list (EXPR-3).
 struct Refused {
     static constexpr auto name = "test::refused";
 
@@ -275,6 +273,15 @@ struct FixedRefused {
     }
 };
 
+/// TYPE-16: a fixed list keeps its size. A size change alone has no code.
+struct FixedResize {
+    static constexpr auto name = "test::fixed_resize";
+
+    static void eval(hgraph::In<"size", hgraph::TS<i64>> size, hgraph::Out<Pair> out_) {
+        hglrt::publish(out_, list_delta<std::array<i64, 2>>{.size_modified = size.value()});
+    }
+};
+
 /// A reader of a connection of the schema `S`, so that what publishes it
 /// is evaluated.
 template <class S>
@@ -290,12 +297,14 @@ TEST_CASE("a delta a list cannot take fails its publication (TYPE-16, EXPR-3)") 
                       wiring, hgraph::wire<Refused>(wiring, replayed(wiring, Dense<i64>{0, 1})));
               });
           }) == std::nullopt);
-    CHECK(code_raised([] {
-              (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-                  hgraph::wire<Sink<Growing>>(
-                      wiring, hgraph::wire<Refused>(wiring, replayed(wiring, Dense<i64>{0, 2})));
-              });
-          }) == "");
+    for (const i64 outside : {i64{2}, i64{3}}) {
+        CHECK(code_raised([&] {
+                  (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+                      const auto indices = replayed(wiring, Dense<i64>{0, outside});
+                      hgraph::wire<Sink<Growing>>(wiring, hgraph::wire<Refused>(wiring, indices));
+                  });
+              }) == "value.index_out_of_range");
+    }
     // TYPE-16: -1 is outside a delta's absolute positions even though the
     // same subscript would select the last element (EXPR-7).
     for (const i64 outside : {i64{-1}, i64{2}}) {
@@ -305,6 +314,18 @@ TEST_CASE("a delta a list cannot take fails its publication (TYPE-16, EXPR-3)") 
                       hgraph::wire<Sink<Pair>>(wiring, hgraph::wire<FixedRefused>(wiring, indices));
                   });
               }) == "value.index_out_of_range");
+    }
+    try {
+        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+            hgraph::wire<Sink<Pair>>(
+                wiring, hgraph::wire<FixedResize>(wiring, replayed(wiring, Dense<i64>{2, 1})));
+        });
+        FAIL_CHECK("a fixed list's size change should fail publication");
+    } catch (const std::exception& failure) {
+        const auto error = hglrt::carried_error(failure);
+        REQUIRE(error.has_value());
+        CHECK_FALSE(error->code.has_value());
+        CHECK(error->message == "a list of 2 keeps its size, which the delta moves");
     }
 }
 
