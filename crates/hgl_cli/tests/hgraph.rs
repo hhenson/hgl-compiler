@@ -3162,6 +3162,43 @@ fn pack_parameters_run_on_the_sdk() {
     );
 }
 
+/// GEN-8 (Spec #390 P1 and P4): the fixtures the lowering, analyser and
+/// emitter tests read also run natively: `posting() == 42` and
+/// `caption() == "filed"` beside an `instantiate` request, and
+/// `docket() == 30` over two concrete pack signatures of `manifest`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn instantiate_and_pack_signature_fixtures_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("instantiate_and_pack_signatures");
+    for (name, source) in [
+        (
+            "demo.counterfoil.hgl",
+            include_str!("../../hgl_hgraph/tests/fixtures/demo.counterfoil.hgl"),
+        ),
+        (
+            "demo.pack_signatures.hgl",
+            include_str!("../../hgl_hgraph/tests/fixtures/demo.pack_signatures.hgl"),
+        ),
+    ] {
+        let file = write(&root, name, source);
+        let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+        let stdout = text(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{name}: {stdout}{}",
+            text(&output.stderr)
+        );
+        assert!(
+            stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+            "{name}: {stdout}"
+        );
+    }
+}
+
 fn dependent_pack_program(root: &Path) -> (String, String) {
     let declarations = write(
         root,
