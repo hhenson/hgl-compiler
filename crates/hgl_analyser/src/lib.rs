@@ -78,6 +78,7 @@
 //! and the rest is analysed.
 
 mod assemble;
+pub mod canonical;
 mod const_inputs;
 mod constant;
 mod cycles;
@@ -89,9 +90,11 @@ mod forms;
 pub mod hir;
 mod imports;
 mod instance;
+pub mod instance_set;
 mod key_types;
 pub use const_inputs::{ConstInput, ConstInputFault};
 pub use instance::InstanceInputs;
+pub use instance_set::{Instance, InstanceId, InstanceKey, InstanceSet, InstanceState};
 mod laws;
 mod phases;
 mod program;
@@ -771,6 +774,9 @@ fn analyse_with_test_candidates(
     // TIME-8: "a use of another type in one program rejects", asked of
     // every typed body of the program at once.
     store_keys::key_types(&program, store_key_uses, diagnostics);
+    // GEN-2: the instances analysis made; a target makes only its own
+    // function specialisations after this (FN-17).
+    program.close_instances();
     diagnostics.publish_warnings();
     program
 }

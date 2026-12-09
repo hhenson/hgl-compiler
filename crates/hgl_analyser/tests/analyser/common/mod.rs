@@ -234,6 +234,21 @@ pub fn module(text: &str) -> Checked {
 }
 
 /// The typed body of the function `name` of module `m`.
+/// The signature and body of the instance of `declaration` a call
+/// makes, read from the program's one instance table (GEN-2): `None`
+/// for a declaration with no body.
+pub fn instance(
+    program: &Program,
+    declaration: (usize, usize),
+    generics: &[hgl_analyser::Argument],
+    requirements: &[hgl_analyser::hir::Answer],
+    inputs: hgl_analyser::InstanceInputs<'_>,
+) -> Option<(hgl_analyser::Signature, Body)> {
+    let id = program.make_instance(declaration, generics, requirements, inputs)?;
+    let made = program.instance(id);
+    Some((made.signature().clone(), made.body().clone()))
+}
+
 pub fn body<'a>(checked: &'a Checked, name: &str) -> &'a Body {
     let module = checked.program.module("m").expect("module m exists");
     let index = module
