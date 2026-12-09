@@ -34,6 +34,7 @@
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
 #include <hglrt/values.h>
+#include <hglrt/windows.h>
 
 #include <hgraph/types/generated.h>
 
@@ -314,7 +315,12 @@ namespace detail {
 /// END-4: a child of an output loses its value.
 template <class O>
 void invalidated(const O& child) {
-    static_cast<void>(child.begin_mutation(child.evaluation_time()).invalidate());
+    if constexpr (window_view<O>) {
+        // TYPE-11, END-4: reusing a position starts with no held samples.
+        window_invalidate(child);
+    } else {
+        static_cast<void>(child.begin_mutation(child.evaluation_time()).invalidate());
+    }
 }
 
 /// Fails the publication of a list's delta that its list cannot take (TYPE-16:
