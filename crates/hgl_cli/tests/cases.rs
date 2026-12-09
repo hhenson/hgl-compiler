@@ -663,6 +663,39 @@ fn the_specifications_rejection_illustration_passes() {
     );
 }
 
+/// TST-12's illustration of a documented declaration: an annotation
+/// before a declaration's documentation comment applies to the line the
+/// declaration begins on, so a documented one-line constant can be a
+/// rejection case.
+#[test]
+fn an_annotation_before_documentation_applies_to_the_declaration() {
+    let root = scratch("documented");
+    let file = write(
+        &root,
+        "documented.hgl",
+        concat!(
+            "module examples.documented\n",
+            "# expect-error(type, \"constant.failure\")\n",
+            "/** A constant whose division has a zero divisor. */\n",
+            "export const ZERO: i64 = 7 // 0\n",
+        ),
+    );
+    let output = hgl(&["test", &argument(&root)]);
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(&output.stdout),
+        format!(
+            concat!(
+                "passed   rejection   {file}:4 const ZERO\n",
+                "rejection cases: 1 passed, 0 failed\n",
+                "executable cases: none selected\n",
+            ),
+            file = file
+        )
+    );
+}
+
 /// The directory to keep is the target's, and means nothing without
 /// one.
 #[test]

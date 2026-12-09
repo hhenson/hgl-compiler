@@ -14,12 +14,15 @@
 //! ```
 //!
 //! It says that the next line of source that is not itself an annotation
-//! is rejected, with that category and code. The production gives the
+//! is rejected, with that category and code. Where that line begins with
+//! the documentation comment of a declaration, the line meant is the one
+//! the declaration begins on. The production gives the
 //! characters of the comment, not tokens: the lexer has made the whole
 //! comment one token, and this module reads inside it.
 
 use hgl_diagnostics::{Category, Location, catalogue};
 use hgl_lexer::literal::decode_string;
+use hgl_parser::documentation::attached;
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::{FileId, SourceFile};
 
@@ -35,7 +38,9 @@ pub struct Expectation {
     /// Where the annotation is written.
     pub at: Location,
     /// The line the annotation applies to, counted from 0: the next line
-    /// of its file that is not an annotation.
+    /// of its file that is not an annotation or, where that line begins
+    /// with a declaration's documentation comment, the declaration's
+    /// first line.
     pub line: usize,
 }
 
@@ -90,6 +95,7 @@ pub(crate) fn read(
     // TST-12: an annotation "applies to the next physical source line
     // that is not itself an annotation, so several may precede one line".
     let annotated: Vec<usize> = found.iter().map(|(line, ..)| *line).collect();
+    let documented = documented_lines(source, root);
     let lines = source.line_count() as usize;
     let mut expectations = Vec::new();
     for (line, category, code, at) in found {
@@ -104,6 +110,13 @@ pub(crate) fn read(
             ));
             continue;
         }
+        // TST-12: "Where that line begins, after any spaces or tabs, with
+        // the documentation comment of a declaration (SDOC-1), the
+        // annotation applies to the line the declaration begins on".
+        let target = documented
+            .iter()
+            .find(|(comment, _)| *comment == target)
+            .map_or(target, |(_, declaration)| *declaration);
         expectations.push(Expectation {
             category,
             code,
@@ -112,6 +125,36 @@ pub(crate) fn read(
         });
     }
     expectations
+}
+
+/// Each line that begins, after spaces or tabs, with the documentation
+/// comment of a declaration (SDOC-1), paired with the line the
+/// declaration begins on, both counted from 0.
+///
+/// The parser makes a declaration's comment the first token of its node
+/// (`attached`), so a comment that documents nothing, or the earlier of
+/// two, is not listed. Any documented declaration counts, not only one
+/// that can own a case: a field, an enum member, a declaration in a test.
+fn documented_lines(source: &SourceFile, root: &SyntaxNode) -> Vec<(usize, usize)> {
+    root.descendants()
+        .filter_map(|node| {
+            // `?` gives `None` from the closure when the node has no
+            // comment: the node is skipped.
+            let comment = attached(&node)?;
+            let start = comment.span().start;
+            let line = source.line_index(start);
+            if !alone_on_line(source, line, start) {
+                return None;
+            }
+            // The declaration begins at its first token that is not
+            // trivia; the comment and the whitespace after it are.
+            let first = node
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .find(|token| !token.kind().is_trivia())?;
+            Some((line, source.line_index(first.span().start)))
+        })
+        .collect()
 }
 
 /// True when only spaces and tabs stand before byte `offset` on line
