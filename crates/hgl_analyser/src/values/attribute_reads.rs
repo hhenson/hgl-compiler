@@ -51,7 +51,13 @@ impl Typer<'_> {
             // taken back when the language has no member of it to read.
             let mark = self.mark();
             let base = self.expression(&value, None);
-            if language_member(&base.ty) || self.generic_struct(&base.ty) {
+            if language_member(&base.ty) {
+                return Some(self.member_of(base, &field, at));
+            }
+            if self.generic_struct(&base.ty) {
+                // GEN-7: each instance reads the body again, where the
+                // member is the field of its own struct.
+                self.results.defer_field_loop();
                 return Some(self.member_of(base, &field, at));
             }
             self.take_back(mark, false);
