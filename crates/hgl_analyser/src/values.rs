@@ -134,6 +134,8 @@ pub(crate) use operator_defaults::{
 };
 // A call of an operator: its requested output, arguments and candidates (GEN-5, GEN-6).
 mod operators;
+// Core's private `at_position`, selected by the compiler (MAP-2, FN-17).
+mod position_selection;
 // `requires`, and what a generic body may call by it (GEN-3, GEN-7, GEN-16).
 mod provisional_types;
 mod quantifiers;

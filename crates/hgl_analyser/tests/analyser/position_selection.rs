@@ -1,0 +1,167 @@
+//! Core's private `at_position` selection (MAP-2, FN-17; hgl_core#322,
+//! hgl_spec#406). Core's fixed-size `map` bodies give each child
+//! `at_position<Ps[arg]>(args[arg], i)`: the argument whole where its
+//! type is the matched parameter's, its entry at `i` where it is a
+//! `list<P, N>`. The compiler selects it, keyed to core's private
+//! declaration, so a whole function argument reaches the function
+//! parameter it is matched to. A program's own `at_position` is an
+//! ordinary operator.
+//!
+//! A finding is written `file:line:column category/code rule`.
+
+use crate::common;
+
+use common::{Checked, check, module};
+
+/// No lines.
+const NONE: [&str; 0] = [];
+
+/// The callbacks the `map` tests share: `added` takes two values,
+/// `stepped` a value and a temporal function, `valued` a value and a
+/// value function.
+const CALLBACKS: &str = concat!(
+    "fn added(member: i64, step: i64) -> i64 => member + step\n",
+    "fn stepped(member: i64, step: fn(i64) -> i64) -> i64 => step(member)\n",
+    "const fn valued(member: i64, step: const fn(i64) -> i64) -> i64 => step(member)\n",
+    "const fn twice(x: i64) -> i64 => x * 2\n",
+    "const fn halve(x: f64) -> f64 => x / 2.0\n",
+    "fn later(x: i64) -> i64 => x * 3\n",
+);
+
+/// The callbacks above, then `text`. `text` starts on line 8.
+fn with_callbacks(text: &str) -> Checked {
+    module(&format!("{CALLBACKS}{text}"))
+}
+
+/// MAP-2: over lists of one fixed size, an argument of the parameter's
+/// type is given whole to every child, and a `list<P, N>` gives each
+/// child its entry. Both through core's selection, which now selects no
+/// candidate of `at_position`.
+#[test]
+fn whole_values_and_split_entries_are_selected() {
+    let checked = with_callbacks(concat!(
+        "fn whole(items: list<i64, 3>) -> list<i64, 3> => map(added, items, 5)\n",
+        "fn split(items: list<i64, 3>, steps: list<i64, 3>) -> list<i64, 3> => map(added, items, steps)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// MAP-2 and FN-17 (hgl_spec#406): a function given for the child's own
+/// function parameter is given whole. The selection passes on the
+/// function the call fixed, by position or by name, and the result is
+/// the fixed-size list. Before the built-in selection the instance's
+/// `at_position` had no candidate (`operator.no_candidate`).
+#[test]
+fn a_whole_function_reaches_its_function_parameter() {
+    let checked = with_callbacks(concat!(
+        "fn fixed(items: list<i64, 3>) -> list<i64, 3> => map(stepped, items, twice)\n",
+        "fn named(items: list<i64, 3>) -> list<i64, 3> => map(stepped, items, step: twice)\n",
+        "fn value(items: list<i64, 3>) -> list<i64, 3> => map(valued, items, twice)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-17: the function reaching the child's parameter is held to it.
+/// Another signature is `type.mismatch`; a temporal function where the
+/// parameter takes a value function, too; and a function reaching a
+/// parameter that takes a value is read as a value (`function.value`).
+#[test]
+fn a_whole_function_is_checked_at_its_parameter() {
+    let checked = with_callbacks(concat!(
+        "fn signature(items: list<i64, 3>) -> list<i64, 3> => map(stepped, items, halve)\n",
+        "fn phase(items: list<i64, 3>) -> list<i64, 3> => map(valued, items, later)\n",
+        "fn slot(items: list<i64, 3>) -> list<i64, 3> => map(added, items, twice)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:74 type/type.mismatch FN-17",
+            "m.hgl:9:69 type/type.mismatch FN-17",
+            "m.hgl:10:67 local:type/function.value FN-17",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// The selection is keyed to core's private declaration, not to the
+/// name a call spells. A program's own `at_position`, written as core's
+/// is, is an ordinary operator: its candidate takes the function as a
+/// value and returns it, which FN-17 rejects, so the instance has no
+/// candidate.
+#[test]
+fn a_program_s_own_at_position_follows_the_ordinary_rules() {
+    let checked = with_callbacks(concat!(
+        "operator at_position<P, A>(arg: A, const at: i64) -> P\n",
+        "impl fn at_position<P>(arg: P, const at: i64) -> P => arg\n",
+        "operator first<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R\n",
+        "impl fn first<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R =>\n",
+        "    f(...{for arg in arg_keys(Ps): if arg in arg_keys(As) { at_position<Ps[arg]>(args[arg], 0) }})\n",
+        "fn values() -> i64 => first(added, 1, 2)\n",
+        "fn function() -> i64 => first(stepped, 1, twice)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:14:25 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// A core that declares the selection as `core/mapping.hgl` does, and an
+/// operator whose body gives each entry through it. `exported` makes the
+/// selection public: it is then not core's private selection.
+fn fixture_core(exported: bool) -> String {
+    format!(
+        concat!(
+            "module core\n",
+            "{}operator at_position<P, A>(arg: A, const at: i64) -> P\n",
+            "impl fn at_position<P, N>(arg: list<P, N>, const at: i64) -> P => arg[at]\n",
+            "impl fn at_position<P>(arg: P, const at: i64) -> P => arg\n",
+            "export operator first<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> R\n",
+            "impl fn first<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> R =>\n",
+            "    f(...{{for arg in arg_keys(Ps): if arg in arg_keys(As) {{ at_position<Ps[arg]>(args[arg], 0) }}}})\n",
+        ),
+        if exported { "export " } else { "" },
+    )
+}
+
+/// The program `text`, of module `m` from its line 2, with the core above.
+fn with_fixture(exported: bool, text: &str) -> Checked {
+    check(&[
+        ("core.hgl", &fixture_core(exported)),
+        ("m.hgl", &format!("module m\n{text}")),
+    ])
+}
+
+/// The module the fixture tests share: a whole value, a split entry and
+/// a whole function given through core's `first`.
+const FIXTURE_PROGRAM: &str = concat!(
+    "fn kept(member: i64, other: i64) -> i64 => member\n",
+    "fn stepped(member: i64, step: fn(i64) -> i64) -> i64 => step(member)\n",
+    "fn twice(x: i64) -> i64 => x\n",
+    "fn whole() -> i64 => first(kept, 1, 2)\n",
+    "fn split(items: list<i64, 2>) -> i64 => first(kept, items, 2)\n",
+    "fn function() -> i64 => first(stepped, 1, twice)\n",
+);
+
+/// Core's private declaration selects, with no help from its candidates'
+/// bodies: a whole value, a split entry and a whole function each check.
+#[test]
+fn a_private_core_declaration_is_the_selection() {
+    let checked = with_fixture(false, FIXTURE_PROGRAM);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// The same declaration exported is no private selection: its
+/// candidates judge the calls, and the whole function has none.
+#[test]
+fn an_exported_at_position_is_no_selection() {
+    let checked = with_fixture(true, FIXTURE_PROGRAM);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:25 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report,
+    );
+}

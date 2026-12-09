@@ -3439,6 +3439,10 @@ export fn mapped_local(items: dict<i64, i64>) -> dict<i64, i64> {
     return r
 }
 export fn mapped_keys(items: dict<i64, i64>) -> set<i64> => keys(map(applied, items, twice))
+export fn fixed_local(items: list<i64, 3>) -> list<i64, 3> {
+    let r = map(applied, items, twice)
+    return r
+}
 "#,
     );
     let checked = hgl_in(&["check", &file], &[], &[]);
@@ -3465,9 +3469,19 @@ export fn mapped_keys(items: dict<i64, i64>) -> set<i64> => keys(map(applied, it
         3,
         "{stderr}"
     );
+    // MAP-2, FN-17: the fixed-size call checks (core's `at_position`
+    // passes `twice` on whole, hgl_core#322); the target declines its
+    // instance once.
+    assert_eq!(
+        stderr
+            .matches("does not write a call of an instance that is not written yet")
+            .count(),
+        1,
+        "{stderr}"
+    );
     assert_eq!(
         stderr.matches("error[build/target.unsupported]").count(),
-        3,
+        4,
         "{stderr}"
     );
 }

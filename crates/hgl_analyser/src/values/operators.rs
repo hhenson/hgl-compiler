@@ -679,6 +679,11 @@ impl<'a> Typer<'a> {
         if !self.written_operator_inputs_fit(public, &explicit, &given) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
+        // MAP-2, FN-17: core's private `at_position` is selected by the
+        // compiler, not among its candidates.
+        if let Some(selected) = self.select_position(operator, &explicit, &mut given) {
+            return selected;
+        }
         let dictionary_fallback =
             match self.dictionary_get_fallback(operator, public, &candidates, &given) {
                 Ok(DictionaryFallback::WrittenNull(index)) => {

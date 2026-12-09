@@ -118,7 +118,7 @@ analyser: partial
 - A second positional pack or a second named pack in one declaration reports `pack.duplicate` at its parameter name. A declaration may have one of each kind.
 - A dependent call matches the supplied arguments to the selected callback, excluding the parameters named by `without`. A defaulted parameter is reflected and contributes no argument unless supplied.
 - Candidate inference reads the default of a `without` parameter before projecting a reflected pack. A written exclusion overrides that default (GEN-8).
-- An operator call gives each entry of a pack declared for its callback as the callback's call would. A function entry is read against the callback parameter its key reaches. A value entry of the wrong type is rejected where the instance gives it on (`type.mismatch`, FN-19). Left: a plain generic function's dependent pack does not yet read a function entry; it reports `generic.unresolved`. Core's fixed-size `map` cannot pass a function entry through `at_position`, so its instance rejects (hgl_core#322).
+- An operator call gives each entry of a pack declared for its callback as the callback's call would. A function entry is read against the callback parameter its key reaches. A value entry of the wrong type is rejected where the instance gives it on (`type.mismatch`, FN-19). Left: a plain generic function's dependent pack does not yet read a function entry; it reports `generic.unresolved`. Core's fixed-size `map` passes a function entry on whole through its private `at_position` (FN-17 below).
 
 transpiler: partial
 
@@ -273,6 +273,7 @@ analyser: partial
 - A call through a function parameter gives arguments by position or by a name written in its template (FN-17).
 - A function's or an operator's name read as an ordinary value, anywhere but as a callee or the argument of a parameter that takes a function, reports local `function.value` where it is written. An operand of a call not read, or of a parameter whose type was rejected, is left unread (FN-17).
 - A function given in a pack declared for a callback goes to the callback parameter its key reaches (FN-8). If that parameter takes a function, the entry is checked against its function type and takes that type. If not, the entry reports local `function.value`.
+- A pack selection passes a whole function argument on to its matched parameter (hgl_spec#406). Core's private `at_position<P>(arg, at)` is selected by the compiler, keyed to that declaration: an argument of type `P` is passed on whole (a function as the function the call fixed, checked at the parameter it reaches), and a `list<P, N>` is read at `at`. A program's own `at_position` is an ordinary operator; FN-17 still rejects its candidate returning a function. The pinned specification does not yet carry the sentence; pin hgl_spec#406 when it lands.
 
 transpiler: partial
 
