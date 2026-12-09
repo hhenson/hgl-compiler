@@ -697,6 +697,9 @@ impl Reader<'_> {
             } else {
                 None
             };
+            let type_slot = (at_least > 0)
+                .then(|| all_type_slots(&parameters, pack_at, fewest, most))
+                .flatten();
             let mut want = parameter.map_or(Kind::Unknown, |(_, kind)| *kind);
             // GEN-14, TYPE-18: the contextual descriptor spelling follows
             // a callable's declared slot too. Keep ordinary name lookup for
@@ -721,12 +724,9 @@ impl Reader<'_> {
             }
             // Where every place the packs before leave for the
             // argument is of one kind, it is given to that kind of
-            // parameter wherever it lands (GEN-14, GEN-10): a name
-            // that is a value given to only type slots is read as a
-            // type and reported, and one given to only value slots
-            // as a value.
+            // parameter wherever it lands (GEN-14, GEN-10).
             if want == Kind::Unknown && at_least > 0 {
-                if let Some((_, kind)) = all_type_slots(&parameters, pack_at, fewest, most) {
+                if let Some((_, kind)) = type_slot {
                     want = *kind;
                 } else if let Some((_, kind)) = all_value_slots(&parameters, pack_at, fewest, most)
                 {
@@ -859,25 +859,9 @@ impl Reader<'_> {
                 // GEN-8: `_` in an `instantiate` keeps a parameter open.
                 arguments.push(Argument::Type(Type::Unknown));
             } else if !is_type(kind) && !self.indexed_pack(&argument) {
-                // An expression is a value. Where its place is known,
-                // the parameter there takes a type; where the packs
-                // before leave several, every one of them is a type
-                // slot (GEN-14).
-                let type_slot = parameter
-                    .filter(|(_, kind)| matches!(*kind, Kind::Type | Kind::Pack))
-                    .or_else(|| {
-                        (at_least > 0)
-                            .then(|| all_type_slots(&parameters, pack_at, fewest, most))
-                            .flatten()
-                    });
+                // An expression is a value (GEN-14).
                 if let Some((name, _)) = type_slot {
-                    self.argument_kind(
-                        &argument,
-                        Some(format!(
-                            "`{target_name}` takes a type for `{name}`, and `{}` is a value",
-                            text_of(&argument)
-                        )),
-                    );
+                    self.value_in_type_slot(&argument, &target_name, name);
                 }
                 if type_slot.is_none()
                     && should_defer(&raw_expected, &bound, &deferred, at)
@@ -905,8 +889,15 @@ impl Reader<'_> {
             } else if let Some(found_name) = self.resolve_value_name(&argument, want) {
                 // The parser reads a lone name as a type. One that names
                 // a value is a constant.
-                match found_name {
-                    ValueNameKind::ContextualReport => {
+                match (found_name, type_slot) {
+                    // GEN-14: a named constant is the wrong kind before
+                    // it needs a value. Keep the failed argument open for
+                    // error recovery.
+                    (ValueNameKind::Constant(_), Some((name, _))) => {
+                        self.value_in_type_slot(&argument, &target_name, name);
+                        arguments.push(Argument::Type(Type::Unknown));
+                    }
+                    (ValueNameKind::ContextualReport, _) => {
                         arguments.push(Argument::Constant(self.held(
                             &argument,
                             Err(Fault::Reported),
@@ -914,7 +905,7 @@ impl Reader<'_> {
                             place.as_deref(),
                         )));
                     }
-                    ValueNameKind::Constant(text) => {
+                    (ValueNameKind::Constant(text), None) => {
                         if should_defer(&raw_expected, &bound, &deferred, at)
                             && let Some(raw_type) = raw_expected
                         {
@@ -1088,36 +1079,43 @@ impl Reader<'_> {
         }
     }
 
-    /// Determines whether a lone `NamedType` names a value (constant or
-    /// generic value parameter) rather than a type.
+    /// Reports a value that can only land in type slots (GEN-14).
+    fn value_in_type_slot(&mut self, argument: &SyntaxNode, target: &str, parameter: &str) {
+        self.argument_kind(
+            argument,
+            Some(format!(
+                "`{target}` takes a type for `{parameter}`, and `{}` is a value",
+                text_of(argument)
+            )),
+        );
+    }
+
+    /// Determines whether a lone `NamedType` names a value.
     ///
-    /// `want` is the kind of the parameter the name is given to. Where
-    /// a type goes, a name is read as a type.
+    /// GEN-14 checks constants and generic value parameters even where
+    /// a type is required. TYPE-18 gives the contextual spelling `Type`
+    /// its descriptor reading in those slots.
     fn resolve_value_name(&mut self, node: &SyntaxNode, want: Kind) -> Option<ValueNameKind> {
-        if matches!(want, Kind::Type | Kind::Pack)
-            || node.kind() != SyntaxKind::NamedType
-            || child(node, SyntaxKind::GenericArgs).is_some()
-        {
+        if node.kind() != SyntaxKind::NamedType || child(node, SyntaxKind::GenericArgs).is_some() {
             return None;
         }
         let name = name_token(node)?;
         let contextual_type =
             name.text() == "Type" && child(node, SyntaxKind::QualifiedName).is_none();
+        let type_required = matches!(want, Kind::Type | Kind::Pack);
+        let has_value_report = self
+            .module
+            .contextual_type_reports
+            .contains_key(&self.at(name.span()));
+        if type_required && (contextual_type || has_value_report) {
+            return None;
+        }
         let binding = self.bindings.get(&(self.file, name.span().start)).copied();
-        if want == Kind::Value
-            && self
-                .module
-                .contextual_type_reports
-                .contains_key(&self.at(name.span()))
-        {
+        if want == Kind::Value && has_value_report {
             return Some(ValueNameKind::ContextualReport);
         }
         let Some(binding) = binding else {
-            if self
-                .module
-                .contextual_type_reports
-                .contains_key(&self.at(name.span()))
-            {
+            if has_value_report {
                 // A failed ordinary value lookup is not a second reading as
                 // the descriptor type. held emits the retained lookup report.
                 return Some(ValueNameKind::ContextualReport);
@@ -1145,7 +1143,8 @@ impl Reader<'_> {
                     _ => return None,
                 }
             }
-            Binding::Local { .. } => {}
+            Binding::Local { .. } if !type_required => {}
+            Binding::Local { .. } => return None,
             // UNIT-13: a constant of a module is "a compile-time
             // constant where a generic value argument (GEN-8) ...
             // requires one".

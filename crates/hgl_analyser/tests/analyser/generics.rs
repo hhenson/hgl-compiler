@@ -687,10 +687,56 @@ fn a_range_pack_checks_the_argument_after_it() {
     );
 }
 
-/// GEN-14, GEN-10: a lone name that names a value is a constant; but
-/// given after a pack whose length is a range, it is read as a type
-/// where every permitted length puts it in a type slot, and stays a
-/// value where some length leaves it a value slot (#1044).
+/// GEN-14: a named constant is the same kind of argument as a literal.
+/// UNIT-10: the first operand of built-in `list` is a written type.
+#[test]
+fn a_named_constant_in_a_generic_type_slot_is_the_wrong_kind() {
+    let declarations = concat!(
+        "module probe.named_argument\n",
+        "const limit: i64 = 2\n",
+        "struct Box<T> { value: T }\n",
+        "const fn count<T>(n: i64) -> list<T> => []\n",
+    );
+    for (source, expected) in [
+        (
+            "const fn f() -> i64 => Box<limit>(value: 7).value\n",
+            "m.hgl:5:28 type/generic.argument_kind GEN-14",
+        ),
+        (
+            "const fn f() -> i64 {\n    let b: Box<limit> = Box(value: 7)\n    return b.value\n}\n",
+            "m.hgl:6:16 type/generic.argument_kind GEN-14",
+        ),
+        (
+            "instantiate count<limit>\n",
+            "m.hgl:5:19 type/generic.argument_kind GEN-14",
+        ),
+        (
+            "const fn f() -> i64 {\n    let xs = count<limit>(3)\n    return 0\n}\n",
+            "m.hgl:6:20 type/generic.argument_kind GEN-14",
+        ),
+        (
+            "const fn f() -> i64 => Box<3>(value: 7).value\n",
+            "m.hgl:5:28 type/generic.argument_kind GEN-14",
+        ),
+        (
+            "const fn f() -> i64 {\n    let xs: list<limit> = []\n    return 0\n}\n",
+            "m.hgl:6:18 type/type.not_a_type UNIT-10",
+        ),
+    ] {
+        let checked = check(&[("m.hgl", &format!("{declarations}{source}"))]);
+        assert!(checked.rejected, "{source}");
+        assert_eq!(
+            checked.summary().first().map(String::as_str),
+            Some(expected),
+            "{source}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-14, GEN-10: a named value given after a ranged pack is the wrong
+/// kind if every length puts it in a type slot. If any length leaves a
+/// value slot, the pack must be resolved before checking the kind.
 #[test]
 fn a_range_pack_reads_a_named_value_by_its_places() {
     let checked = module(concat!(
@@ -708,15 +754,15 @@ fn a_range_pack_reads_a_named_value_by_its_places() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:5:39 type/type.not_a_type UNIT-10",
-            "m.hgl:6:53 type/type.not_a_type GEN-13",
+            "m.hgl:5:39 type/generic.argument_kind GEN-14",
+            "m.hgl:6:53 type/generic.argument_kind GEN-14",
         ]
     );
     assert_eq!(
         messages(&checked),
         [
-            "`THREE` is a constant, not a type",
-            "`N` is a generic value parameter, not a type",
+            "`Row` takes a type for `Ts`, and `THREE` is a value",
+            "`Row` takes a type for `Ts`, and `N` is a value",
         ]
     );
 }
