@@ -151,6 +151,8 @@ analyser: partial
 
 analyser: partial
 
+- A generic declaration records what it leaves to its instances: GEN-7's instance entries I1 to I6 and I8, each with its place and the instance input that makes it need a reading (`obligations`). An instance reads its body again only where a recorded obligation needs a reading with its inputs (hgl-compiler#1040).
+- A use of a result each instance's selected candidate gives is judged in the instance (I3): a struct's `requires` that the generic candidate's provisional result fails is recorded at the construction and not rejected where the declaration is written; each instance reads it with the selected type and rejects at the call that makes it (hgl-compiler#681). A membership trial types an operator call's result given to another call or operator as the member's instance selects it, a literal in it read as that candidate's parameter (EXPR-5, hgl-compiler#734); a use no member admits still rejects where it is declared, with no call (D2).
 - A structurally admitted fallback can prove a call in a generic body. A condition on an exact candidate can select that candidate when the instance provides the needed type.
 - Inline pack-key passes are checked when an instance supplies its keys. Only the branch a constant condition selects is read. A failing pass reports at the call that made the instance and names the failing body and any nested instances (FN-19, CTRL-16). A standalone `for key in arg_keys(Ps)` composes its body once per key, in the pack's order, only in the instance that supplies the pack; each pass is its own body, an outer `var` carries across passes, and the key reads as its constant there (GEN-17).
 

@@ -1139,6 +1139,20 @@ a request past them is declined with its reason
 (`Monomorphised::callable_limit`). No stage after it makes an
 instance.
 
+What an instance reads again is what its declaration recorded
+(`obligations`, GEN-7's instance entries I1 to I6 and I8). Each
+obligation has its place and the instance input that makes it need a
+reading: a test's candidates, a function given at a parameter of
+function type, a type parameter bound to none, forwarded pack entries,
+const inputs, generic arguments, a node's endpoint shape, or every
+instance. `checked_instance` reads the body again where one needs a
+reading. A typer that reads a body where it is declared records a use
+of a selected result whose check the provisional type fails
+(`Program::defer_to_instances`, I3) in place of rejecting it; every
+instance then reads it, and reports at the call that makes it. A
+membership trial types an argument that is a selected operator call's
+result as the member's instance selects it (`Typer::trial_values`).
+
 A call that writes the operator's generic arguments, `make<T>()`, is
 the requirement those agree with (GEN-8): what the operator's signature
 says of a parameter or of its result with them in place is what the

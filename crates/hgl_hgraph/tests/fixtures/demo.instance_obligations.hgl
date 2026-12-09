@@ -1,0 +1,37 @@
+module demo.instance_obligations
+
+# GEN-7, I3 (hgl-compiler#681): a use of a result an instance's selected
+# candidate gives is judged in the instance, not on the generic
+# candidate's provisional type. `outer(5)` selects the `i64` candidate,
+# whose `list<i64, 3>` meets `Need`'s `requires`.
+operator items_of<T, C>(value: T) -> C
+impl const fn items_of<T>(value: T) -> list<i64, 2> => [1, 2]
+impl const fn items_of(value: i64) -> list<i64, 3> => [value, value + 1, value + 2]
+struct Need<T> requires T in {list<i64, 3>, i64} { inner: T }
+const fn outer<T>(value: T) -> i64 {
+    let values = items_of(value)
+    return Need(inner: values).inner[0]
+}
+
+# GEN-3, GEN-7, EXPR-5 (hgl-compiler#734): under `V in {i64, f64}` an
+# operator call's result given to another call or an operator is typed in
+# each membership trial as its instance types it.
+operator n1<L, C>(items: C, zero: L? = null) -> L
+impl const fn n1<V>(items: list<V>, zero: V? = null) -> V
+    requires V in {i64, f64} => if zero == null { items[0] } else { zero + items[0] }
+const fn chained<V>(items: list<V>) -> V requires V in {i64, f64} => n1(items, n1(items, 1))
+const fn product<V>(items: list<V>) -> V requires V in {i64, f64} => n1(items, 1) * n1(items, 2)
+
+test selected_result_use {
+    assert outer(5) == 5
+}
+
+test nested_result {
+    assert chained([1.5, 2.0]) == 4.0
+    assert chained([3, 4]) == 7
+}
+
+test two_results {
+    assert product([1.5, 2.0]) == 8.75
+    assert product([3, 4]) == 20
+}

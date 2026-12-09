@@ -10,7 +10,91 @@ use super::{Typer, candidates::Selecting, inference::infer, members::index_resul
 use crate::hir::{self, Expr, ExprKind};
 use crate::{Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Type};
 
+/// How deep a membership trial follows calls of selected operators given
+/// as arguments to one another ([`Typer::trial_values`]).
+const TRIAL_NESTING: usize = 8;
+
 impl Typer<'_> {
+    /// GEN-7, I3: where a generic declaration is read, a check that fails
+    /// for the provisional type of a selected result, from `from` on in
+    /// the reports, is no rejection there: "In the instance the call is
+    /// of the type its selected candidate gives". The reports are taken
+    /// back, and the use at `at` is left to each instance, which reads
+    /// it with the selected type (hgl-compiler#681). True where it was.
+    pub(super) fn defer_provisional_use(
+        &mut self,
+        at: Location,
+        arguments: &[hir::Argument],
+        from: usize,
+    ) -> bool {
+        if !self.env.instance().is_empty()
+            || self.env.signature.generics.is_empty()
+            || !self.results.diagnostics.as_slice()[from..]
+                .iter()
+                .any(|report| report.severity == hgl_diagnostics::Severity::Error)
+            || !arguments
+                .iter()
+                .any(|argument| self.provisional_type(&argument.value, 0).is_some())
+        {
+            return false;
+        }
+        self.results.diagnostics.truncate(from);
+        self.env.program.defer_to_instances(
+            self.env.declaration.at,
+            crate::obligations::Entry::ResultUse,
+            at,
+        );
+        true
+    }
+
+    /// GEN-7, EXPR-5: the arguments of `selecting` as the instance with
+    /// the generic arguments `combination` reads them, where one is the
+    /// call of an operator each instance selects for: of the result the
+    /// candidate selected with those arguments gives, a literal among its
+    /// own arguments read as that candidate's parameter. `None` where no
+    /// argument is such a call, or one selects no candidate: the trial
+    /// then reads each argument's type with the combination in place.
+    /// A membership trial so judges `n1(items, n1(items, 1))` under
+    /// `V in {i64, f64}` with the `f64` the inner call gives for `f64`
+    /// (hgl-compiler#734). `depth` bounds the nesting it follows.
+    pub(super) fn trial_values(
+        &mut self,
+        selecting: &Selecting,
+        combination: &[(Location, Argument)],
+        depth: usize,
+    ) -> Option<Vec<Expr>> {
+        if depth > TRIAL_NESTING {
+            return None;
+        }
+        let selections: Vec<Selecting> = self.results.selections().to_vec();
+        let no_packs = super::dependent_packs::PackTypes::new(&[], &[]);
+        let map: Vec<(Location, &Argument)> = combination.iter().map(|(at, a)| (*at, a)).collect();
+        let own: Vec<Location> = combination.iter().map(|(at, _)| *at).collect();
+        let in_place = |ty: &Type| {
+            super::inference::placed(no_packs.project(ty, &map).unwrap_or(Type::Unknown), &own)
+        };
+        let mut selected = false;
+        let mut values = Vec::with_capacity(selecting.given().len());
+        for given in selecting.given() {
+            let mut value = Expr {
+                ty: in_place(&given.value.ty),
+                ..given.value.clone()
+            };
+            if let Some(inner) = selections.iter().find(|call| call.at == given.value.at) {
+                let nested = self.trial_values(inner, combination, depth + 1);
+                if let super::candidates::AtInstance::Selected(chosen, _) =
+                    self.select_at_instance(inner, combination, &no_packs, nested)
+                    && let Some(result) = chosen.result()
+                {
+                    value.ty = result.clone();
+                    selected = true;
+                }
+            }
+            values.push(value);
+        }
+        selected.then_some(values)
+    }
+
     /// Replace provisional call results with unknowns. None means the
     /// declaration already knows the result type of this expression.
     pub(super) fn provisional_type(&self, value: &Expr, since: usize) -> Option<Type> {

@@ -45,6 +45,7 @@ mod instances;
 mod interfaces;
 mod native_implementation_phases;
 mod nodes;
+mod obligations;
 mod operator_defaults;
 mod operator_literal_options;
 mod pack_key_loops;

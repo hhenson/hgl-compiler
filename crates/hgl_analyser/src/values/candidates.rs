@@ -3073,7 +3073,10 @@ impl<'a> Typer<'a> {
                 member_trials.into_iter().find_map(|members| {
                     let mark = typer.mark();
                     let selected = if members.is_empty() {
-                        typer.select_at_instance(&record, combination, &no_packs, None)
+                        // GEN-7, EXPR-5: a selected result is of the type
+                        // the member's instance selects for it (#734).
+                        let values = typer.trial_values(&record, combination, 0);
+                        typer.select_at_instance(&record, combination, &no_packs, values)
                     } else {
                         // Stated member types can use symbolic keys. They
                         // supply just those members, without a pack's arity.
@@ -3657,6 +3660,11 @@ pub(crate) struct Selecting {
 }
 
 impl Selecting {
+    /// Its arguments, as the call gives them.
+    pub(super) fn given(&self) -> &[Given] {
+        &self.arguments
+    }
+
     /// The written argument that fills this parameter before selection.
     pub(crate) fn argument_for(&self, signature: &Signature, slot: usize) -> Option<&Expr> {
         self.arguments
@@ -4798,6 +4806,11 @@ pub(super) struct Chosen<'s> {
 }
 
 impl Chosen<'_> {
+    /// The result of the candidate as this call takes it.
+    pub(super) fn result(&self) -> Option<&Type> {
+        self.taken.result.as_ref()
+    }
+
     /// The resolved signature of this operator candidate.
     pub(super) fn signature(&self) -> &Signature {
         &self.taken

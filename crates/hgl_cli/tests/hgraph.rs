@@ -33,6 +33,8 @@ mod executable;
 mod formatting;
 #[path = "hgraph/graph_control.rs"]
 mod graph_control;
+#[path = "hgraph/instance_obligations.rs"]
+mod instance_obligations;
 #[path = "hgraph/list_indices.rs"]
 mod list_indices;
 #[path = "hgraph/nullable_default.rs"]
