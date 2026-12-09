@@ -43,6 +43,8 @@ mod nullable_dict;
 mod nullable_equality;
 #[path = "hgraph/nullable_struct_fields.rs"]
 mod nullable_struct_fields;
+#[path = "hgraph/parent_order.rs"]
+mod parent_order;
 #[path = "hgraph/rebind_place.rs"]
 mod rebind_place;
 #[path = "hgraph/recursive_nullable.rs"]
