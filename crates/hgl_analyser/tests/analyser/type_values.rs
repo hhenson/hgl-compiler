@@ -2148,6 +2148,64 @@ const fn place<const N: i64>(arg: Tag<N>) -> i64 {
     }
 }
 
+/// TYPE-18 and UNIT-13: `type(L.items)` is the declared type of `items`, so a
+/// cold query of a field depends on the constants written in that field's
+/// type, and a cycle through one rejects. `type(L)` reads no field type and
+/// stays clean (#1415).
+#[test]
+fn a_cold_field_query_reads_the_field_types_constants() {
+    let program = |types: &str, constant: &str, query: &str| {
+        format!(
+            "module m\n{types}\nconst SIZE: i64 = if C == type(1) {{ 1 }} else {{ 2 }}\n\
+             const L: {constant}\nconst C: Type = type({query})\n"
+        )
+    };
+    let plain = "struct Plain { items: list<i64, SIZE>\n n: i64 }";
+    let generic = "struct Box<const N: i64 = 2> { items: list<i64, SIZE> }";
+    let nested = "struct Plain { items: list<i64, SIZE> }\nstruct Outer { inner: Plain }";
+    let inherited =
+        "abstract struct Base { items: list<i64, SIZE> }\nstruct Child: Base { n: i64 }";
+    let wrapped = "struct Plain { items: list<i64, SIZE> }\nstruct W<T> { value: T }";
+    let plain_value = "Plain = Plain(items: [10, 20], n: 1)";
+    let outer_value = "Outer = Outer(inner: Plain(items: [1, 2]))";
+    let child_value = "Child = Child(items: [1, 2], n: 1)";
+    let cases = [
+        // The whole value and a field whose type names no constant.
+        (plain, plain_value, "L", false),
+        (plain, plain_value, "L.n", false),
+        (generic, "Box = Box(items: [1, 2])", "L", false),
+        (nested, outer_value, "L.inner", false),
+        (inherited, child_value, "L.n", false),
+        // The field whose type names `SIZE`.
+        (plain, plain_value, "L.items", true),
+        (plain, plain_value, "(L).items", true),
+        (generic, "Box = Box(items: [1, 2])", "L.items", true),
+        (generic, "Box<2> = Box<2>(items: [1, 2])", "L.items", true),
+        (nested, outer_value, "L.inner.items", true),
+        (inherited, child_value, "L.items", true),
+        (
+            wrapped,
+            "W<Plain> = W<Plain>(value: Plain(items: [1, 2]))",
+            "L.value.items",
+            true,
+        ),
+    ];
+    for (types, constant, query, cyclic) in cases {
+        let source = program(types, constant, query);
+        let checked = check(&[("m.hgl", &source)]);
+        let expected: Vec<String> = if cyclic {
+            let lines = types.lines().count();
+            [lines + 2, lines + 4]
+                .iter()
+                .map(|line| format!("m.hgl:{line}:7 name/constant.cycle UNIT-13"))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        assert_eq!(checked.summary(), expected, "{source}\n{}", checked.report);
+    }
+}
+
 /// TYPE-18 and UNIT-13: a cold `type(...)` query reads a typed constant's
 /// declared type without evaluating its value or reporting `constant.cycle`.
 #[test]
