@@ -163,9 +163,11 @@ fn documented_name(owner: &SyntaxNode, part: Option<&str>) -> String {
                 Some(part) => format!("[part {part}]"),
             };
         }
-        SyntaxKind::StructMember | SyntaxKind::EnumMember => syntax::name_token(owner),
-        // A native property may be named by a reserved word (LEX-9).
-        SyntaxKind::NativeProperty => syntax::tokens(owner).next(),
+        // A member's name is its first token: a struct field, enum member
+        // or native property may be named by a reserved word (LEX-9).
+        SyntaxKind::StructMember | SyntaxKind::EnumMember | SyntaxKind::NativeProperty => {
+            syntax::tokens(owner).next()
+        }
         _ => None,
     };
     if let (Some(parent), Some(member)) = (owner.parent(), member) {
