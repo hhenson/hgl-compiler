@@ -27,6 +27,7 @@ mod empty_tuples;
 mod endpoint_hooks;
 mod endpoints;
 mod engine_time;
+mod error_codes;
 mod errors;
 mod evals;
 mod field_types;

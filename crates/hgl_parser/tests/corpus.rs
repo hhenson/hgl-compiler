@@ -39,8 +39,6 @@ const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
-const ERRORS: &str = "hgl_spec/spec/language/errors-and-diagnostics.md";
-
 const FUNCTIONS: &str = "hgl_spec/spec/language/functions-and-phases.md";
 
 const PENDING: &[Pending] = &[
@@ -73,16 +71,6 @@ const PENDING: &[Pending] = &[
         file: GENERICS,
         opening: "operator bump<T>(var value: T, by: T)             # every candidate marks `value`",
         reason: "GEN-6, FN-15: `var` in a requirement's argument (#1051)",
-    },
-    Pending {
-        file: ERRORS,
-        opening: "module examples.results",
-        reason: "ERR-16: an `errors` declaration (#1453)",
-    },
-    Pending {
-        file: ERRORS,
-        opening: "module examples.orders",
-        reason: "ERR-16: an `errors` declaration (#1453)",
     },
     Pending {
         file: EXPRESSIONS,

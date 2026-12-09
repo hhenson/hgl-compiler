@@ -201,6 +201,7 @@ fn label(item: &Item) -> String {
             named(keyword, decl.name())
         }
         Item::Instantiate(_) => "instantiate".to_string(),
+        Item::ErrorCodes(_) => "errors".to_string(),
         Item::TestContext(_) => "test context".to_string(),
         Item::Run(run) => match run.word() {
             Some(word) => format!("{} statement", word.text()),

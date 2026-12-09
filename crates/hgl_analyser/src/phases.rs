@@ -25,7 +25,7 @@ use hgl_lexer::literal::decode_string;
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::FileId;
 
-use crate::program::{Declaration, DeclarationKind, Phase, Program, RUN_CONFIG, Role};
+use crate::program::{Declaration, DeclarationKind, Module, Phase, Program, RUN_CONFIG, Role};
 use crate::syntax::{child, test_statements, tokens};
 use crate::types::Detail;
 use crate::{codes, error};
@@ -169,7 +169,7 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
         }
         for test in &module.tests {
             let file = module.files[test.file].file;
-            test_body(&test.syntax, file, diagnostics);
+            test_body(&test.syntax, file, module, diagnostics);
             for statement in test_statements(&test.syntax) {
                 yield_placement(&statement, file, false, diagnostics);
             }
@@ -400,7 +400,7 @@ fn in_anonymous_function(declaration: &Declaration, file: FileId, diagnostics: &
 ///
 /// What an anonymous function in a test holds is that function's, and
 /// not the test's own.
-fn test_body(test: &SyntaxNode, file: FileId, diagnostics: &mut Diagnostics) {
+fn test_body(test: &SyntaxNode, file: FileId, module: &Module, diagnostics: &mut Diagnostics) {
     for node in own_nodes(test) {
         match node.kind() {
             // TST-3: "an integration test injects `run_config`, and no
@@ -432,16 +432,21 @@ fn test_body(test: &SyntaxNode, file: FileId, diagnostics: &mut Diagnostics) {
                     .with_note("what a test runs is a function it names in `eval`"),
                 );
             }
-            SyntaxKind::RaisesAssertion => raises_code(&node, file, diagnostics),
+            SyntaxKind::RaisesAssertion => raises_code(&node, file, module, diagnostics),
             _ => {}
         }
     }
 }
 
-/// TST-10: "`assert raises(\"code\")` requires one literal catalogued
-/// execution code." The argument is a string literal, written out, whose
-/// value the catalogue lists among its execution codes.
-fn raises_code(assertion: &SyntaxNode, file: FileId, diagnostics: &mut Diagnostics) {
+/// TST-10: "`assert raises(\"code\")` requires one string literal that is
+/// an accepted code of the test's module (ERR-16)". The argument is a
+/// string literal, written out, whose value the module accepts.
+fn raises_code(
+    assertion: &SyntaxNode,
+    file: FileId,
+    module: &Module,
+    diagnostics: &mut Diagnostics,
+) {
     // What stands between the parentheses: every child but the block.
     let arguments: Vec<SyntaxNode> = assertion
         .children()
@@ -460,12 +465,12 @@ fn raises_code(assertion: &SyntaxNode, file: FileId, diagnostics: &mut Diagnosti
     };
     if code
         .as_deref()
-        .is_some_and(hgl_diagnostics::catalogue::is_execution)
+        .is_some_and(|code| module.accepts_code(code))
     {
         return;
     }
     let message = match &code {
-        Some(code) => format!("`{code}` is no execution code of the catalogue"),
+        Some(code) => format!("`{code}` is no accepted code of this module"),
         None => "`raises` names one execution code, as a string literal".to_string(),
     };
     diagnostics.emit(
@@ -476,7 +481,10 @@ fn raises_code(assertion: &SyntaxNode, file: FileId, diagnostics: &mut Diagnosti
             message,
             "TST-10",
         )
-        .with_note("an execution code names a failure of a running program: `value.missing_key`"),
+        .with_note(
+            "a module accepts the catalogue's execution codes, such as `value.missing_key`, \
+             the codes of its `errors` block, and those of the modules it imports",
+        ),
     );
 }
 
