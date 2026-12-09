@@ -101,6 +101,8 @@ ast_nodes! {
     NativeTypeDecl,
     /// `export const scale: i64 = 2`
     ConstantDecl,
+    /// `errors { "order.lot", "order.price" }` (ERR-16)
+    ErrorCodesDecl,
     /// `native const fn describe(value: i64) -> str`, with any contract
     /// body
     NativeFnDecl,
@@ -306,6 +308,8 @@ pub enum Item {
     Constant(ConstantDecl),
     /// `native fn` or `native const fn`
     NativeFunction(NativeFnDecl),
+    /// `errors { "order.lot" }`: the codes a module declares (ERR-16)
+    ErrorCodes(ErrorCodesDecl),
     /// `test name { ... }`
     Test(TestDecl),
     /// `test { ... }`
@@ -332,6 +336,7 @@ impl Item {
             SyntaxKind::NativeTypeDecl => Item::NativeType(NativeTypeDecl { syntax: node }),
             SyntaxKind::ConstantDecl => Item::Constant(ConstantDecl { syntax: node }),
             SyntaxKind::NativeFnDecl => Item::NativeFunction(NativeFnDecl { syntax: node }),
+            SyntaxKind::ErrorCodesDecl => Item::ErrorCodes(ErrorCodesDecl { syntax: node }),
             SyntaxKind::TestDecl => Item::Test(TestDecl { syntax: node }),
             SyntaxKind::TestContext => Item::TestContext(TestContext { syntax: node }),
             SyntaxKind::RunStmt => Item::Run(RunStmt { syntax: node }),
@@ -353,6 +358,7 @@ impl Item {
             Item::NativeType(item) => item.syntax(),
             Item::Constant(item) => item.syntax(),
             Item::NativeFunction(item) => item.syntax(),
+            Item::ErrorCodes(item) => item.syntax(),
             Item::Test(item) => item.syntax(),
             Item::TestContext(item) => item.syntax(),
             Item::Run(item) => item.syntax(),
@@ -448,6 +454,18 @@ impl ConstantDecl {
     /// The `export` before the constant, when it has one.
     pub fn export(&self) -> Option<SyntaxToken> {
         tokens(&self.syntax).find(|token| token.kind() == SyntaxKind::KwExport)
+    }
+}
+
+impl ErrorCodesDecl {
+    /// The string literal token of each code the block writes, in source
+    /// order (ERR-16). A block the parser could not read whole may hold
+    /// fewer.
+    pub fn codes(&self) -> impl Iterator<Item = SyntaxToken> {
+        self.syntax
+            .children()
+            .filter(|node| node.kind() == SyntaxKind::ErrorCode)
+            .filter_map(|node| tokens(&node).find(|token| token.kind() == SyntaxKind::Str))
     }
 }
 

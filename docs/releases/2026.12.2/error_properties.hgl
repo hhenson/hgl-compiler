@@ -36,3 +36,5 @@ test direct_error_properties {
         eval phase_of_constructed(value: [1])
     }
 }
+
+errors { "notes.constructed" }

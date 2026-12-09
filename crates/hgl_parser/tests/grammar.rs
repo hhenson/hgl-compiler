@@ -178,6 +178,12 @@ const TOUR: &str = r#"module tour.all part one
 use tour.other::{helper, const}
 use tour.other as other
 
+errors {
+    /** A refusal. */
+    "tour.refused",
+    "tour.late",
+}
+
 /** Scales a value. */
 @suppress_warning("node.no_activation")
 export const fn scale<T, ...Rest, const N: i64>(

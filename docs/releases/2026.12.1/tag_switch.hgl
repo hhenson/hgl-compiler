@@ -29,3 +29,5 @@ test a_switch_on_a_tag_test_proves_the_tag {
     assert clamped(42) == 42
     assert clamped(500) == 100
 }
+
+errors { "notes.too_large" }

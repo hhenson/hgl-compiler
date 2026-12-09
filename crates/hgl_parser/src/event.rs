@@ -58,6 +58,8 @@ fn documentable(kind: SyntaxKind) -> bool {
             | SyntaxKind::StructMember
             | SyntaxKind::EnumDecl
             | SyntaxKind::EnumMember
+            // SDOC-1: "a code in a module's `errors` block (ERR-16)".
+            | SyntaxKind::ErrorCode
             | SyntaxKind::NativeTypeDecl
             | SyntaxKind::NativeProperty
             | SyntaxKind::ConstantDecl

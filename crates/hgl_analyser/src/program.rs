@@ -366,6 +366,17 @@ pub struct Module {
     /// The module's `instantiate` items, each with the position of its
     /// file in `files`. They declare nothing, and name what they request.
     pub(crate) instantiations: Vec<(usize, SyntaxNode)>,
+    /// The module's `errors` blocks, each with the position of its file
+    /// in `files`, in file and source order (ERR-16).
+    pub(crate) error_blocks: Vec<(usize, hgl_parser::ast::ErrorCodesDecl)>,
+    /// The codes the module's own `errors` block declares: the first
+    /// block's, less each code the block writes twice or the catalogue
+    /// already has as an execution code (ERR-16).
+    pub error_codes: Vec<String>,
+    /// The codes the module accepts besides the catalogue's execution
+    /// codes: its own and those of every module it imports, directly or
+    /// through their imports (ERR-16). Ask [`Module::accepts_code`].
+    pub(crate) accepted_codes: HashSet<String>,
     /// The calls in each declaration's body that a membership its
     /// `requires` states authorises, whose candidate each instance of
     /// it selects for itself (GEN-3, GEN-7, GEN-5): one entry
@@ -384,6 +395,13 @@ pub struct Module {
 }
 
 impl Module {
+    /// True when `code` is an accepted code of the module: an execution
+    /// code of the catalogue, a code of its registry, or one of a module
+    /// it imports, directly or through their imports (ERR-16).
+    pub fn accepts_code(&self, code: &str) -> bool {
+        hgl_diagnostics::catalogue::is_execution(code) || self.accepted_codes.contains(code)
+    }
+
     /// Qualifies a name with this module's path and its named test's
     /// identity when the declaration belongs to a test (TST-1).
     pub fn qualified_declaration_name(&self, name: &str, test_owner: Option<usize>) -> String {

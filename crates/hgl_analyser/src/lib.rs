@@ -84,6 +84,7 @@ mod cycles;
 mod declare;
 mod declared;
 pub mod documentation;
+mod error_codes;
 pub mod formatting;
 mod forms;
 pub mod hir;
@@ -296,6 +297,13 @@ pub mod codes {
     /// `assert raises(...)` given what is no literal catalogued
     /// execution code (TST-10).
     pub const TEST_RAISES_CODE: &str = "test.raises_code";
+    /// A second `errors` block, a code written twice in one, a code of the
+    /// catalogue's execution codes, or a code a module it imports
+    /// declares (ERR-16).
+    pub const ERROR_CODE_DUPLICATE: &str = "error_code.duplicate";
+    /// A string-literal `code` of `error(...)` that is no accepted code of
+    /// its module (ERR-4, ERR-16).
+    pub const ERROR_CODE_UNKNOWN: &str = "error_code.unknown";
     /// Eval's call is of no function of a module (TST-5).
     pub const EVAL_TARGET: &str = "eval.target";
     /// The value of an eval of an outputless target is bound or
@@ -751,6 +759,8 @@ fn analyse_with_test_candidates(
         declare::declare(module, files, diagnostics);
     }
     imports::resolve(&mut program, diagnostics);
+    // ERR-16: each module's registry, once the modules it imports are known.
+    error_codes::check(&mut program, diagnostics);
     let before_bodies = diagnostics.len();
     resolve::resolve(&mut program, diagnostics);
     forms::check(&program, diagnostics);

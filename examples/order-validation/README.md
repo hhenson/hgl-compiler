@@ -28,6 +28,8 @@ alongside the accepted orders.
 - Tag guards `is_ok` and `is_err` admitting `.value` and `.error`
   ([ERR-3][errors]), and nullable refinement on `error.code`
   ([ERR-4][errors], [ERR-12][errors]).
+- A module's declared error codes, checked where an `error` is made
+  ([ERR-16][errors]).
 - Error isolation with `capture(...)` and `.value` / `.error` read side by
   side ([ERR-7][errors], [ERR-8][errors], [TIME-3][temporal]).
 - Tests of value code ([TST-3][tests]), dense traces with `assert eval`
@@ -54,6 +56,22 @@ export struct Order {
 
 /** The size of one lot of each instrument we trade. */
 const lots: dict<str, i64> = ["AAPL": 100, "MSFT": 50]
+```
+
+The codes of the module's own refusals are declared in one `errors` block
+([ERR-16][errors]). A `code` written as a string literal that the module
+does not accept is `error_code.unknown`; a second block, or a code declared
+twice, is `error_code.duplicate`:
+
+```hgl
+errors {
+    /** The quantity is not positive. */
+    "order.quantity",
+    /** The quantity is not a whole number of lots. */
+    "order.lot",
+    /** The limit price is not positive. */
+    "order.limit",
+}
 ```
 
 `checked` is a value function ([FN-1][functions]) that returns
@@ -158,11 +176,9 @@ test an_unknown_instrument_fails_the_run {
 }
 ```
 
-`assert raises` takes a catalogued execution code only ([TST-10][tests]),
-so `assert raises("order.lot")` is a source error; the failing run above
-uses the lookup's `value.missing_key`, while the program's own refusal
-codes are checked as data and through `capture` (whether `assert raises`
-should accept program codes is tracked in hgl_spec#324).
+`assert raises` takes an accepted code of the test's module ([TST-10][tests],
+[ERR-16][errors]): a catalogued execution code, as here, or one the module's
+`errors` block declares, as `assert raises("order.lot")` could.
 
 To keep the stream alive when `accepted` fails, wrap the call in `capture`
 ([ERR-7][errors]). A failure ends only that pass of the captured node:

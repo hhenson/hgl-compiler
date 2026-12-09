@@ -365,6 +365,7 @@ fn nullable_publications_do_not_infer_a_bare_success() {
         "fn relay(value: i64?) -> i64? => value\n",
         "test a { assert eval relay(value: [null]) == [choose()] }\n",
         "test b { assert eval relay(value: [null]) == [fetch(1)] }\n",
+        "errors { \"sample.none\" }\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -390,7 +391,8 @@ fn a_bare_fallible_candidate_does_not_hide_an_ambiguity() {
              impl const fn convert_value<T>(value: i64) -> result<T, error>{condition} =>\n\
                  err(error(message: \"none\", code: \"sample.none\"))\n\
              impl const fn convert_value(value: i64) -> {concrete} => value\n\
-             const fn read() -> i64? => convert_value(1)\n"
+             const fn read() -> i64? => convert_value(1)\n\
+             errors {{ \"sample.none\" }}\n"
         );
         let checked = module(&source);
         assert_eq!(
@@ -412,6 +414,7 @@ fn an_equality_can_resolve_a_fallible_candidates_bare_result() {
         "    err(error(message: \"none\", code: \"sample.none\"))\n",
         "const fn read() -> i64? => convert_value(1)\n",
         "const fn written() -> i64? => convert_value<i64>(1)\n",
+        "errors { \"sample.none\" }\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     assert_eq!(
@@ -430,6 +433,7 @@ fn a_type_membership_leaves_a_nullable_bare_result_unresolved() {
         "    err(error(message: \"none\", code: \"sample.none\"))\n",
         "const fn read() -> i64? => convert_value(1)\n",
         "const fn written() -> i64? => convert_value<i64>(1)\n",
+        "errors { \"sample.none\" }\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -543,6 +547,7 @@ fn a_symbol_rejects_an_unresolved_bare_result_in_a_nullable_place() {
         "    inject out\n",
         "    when { out = Room(size: value) + \"a\" }\n",
         "}\n",
+        "errors { \"sample.none\" }\n",
     ));
     assert_eq!(
         checked.summary(),
