@@ -313,9 +313,8 @@ void invalidated(const O& child) {
     static_cast<void>(child.begin_mutation(child.evaluation_time()).invalidate());
 }
 
-/// Fails the publication of a list's delta that its list cannot take (TYPE-16:
-/// "the write that publishes it fails"), with no code: the catalogue names
-/// none for it.
+/// Fails publication when a delta tries to resize a fixed list (TYPE-16).
+/// The catalogue assigns no code to this size change.
 [[noreturn]] void refused_delta(std::string message, std::source_location where);
 
 } // namespace detail
@@ -382,10 +381,11 @@ struct publisher<hgraph::TSL<C, N>> {
             size = detail::list_size_after(out.size(), delta);
             if (delta.size_modified.has_value() && !delta.updated.empty() &&
                 static_cast<std::uint64_t>(delta.updated.rbegin()->first) >= size) {
-                detail::refused_delta(
-                    std::format("the delta updates the position {} and gives the list a size of {}",
-                                delta.updated.rbegin()->first, size),
-                    where);
+                // TYPE-16: an update outside the new size is a position failure.
+                fail(codes::index_out_of_range,
+                     std::format("the delta updates the position {} and gives the list a size of {}",
+                                 delta.updated.rbegin()->first, size),
+                     where);
             }
             out.resize(size);
         } else {

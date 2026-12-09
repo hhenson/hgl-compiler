@@ -96,3 +96,18 @@ export fn latest_mark(marks: list<f64, 2>) -> f64 => marks[-1]
 test the_latest_mark_is_the_last_in_the_pair {
     assert eval latest_mark(marks: [[99.0, 100.0], [100.0, 101.0]]) == [100.0, 101.0]
 }
+
+# TYPE-16: the feed can update a mark and set the displayed depth in one tick.
+fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
+    when { return delta<list<f64>>(updated: [slot: mark], size_modified: depth) }
+}
+
+fn first_displayed_mark(slot: i64, mark: f64, depth: i64) -> f64 => resize_marks(slot, mark, depth)[0]
+
+# TYPE-16: the update must fit within the depth given by the same delta.
+test mark_updates_respect_the_published_depth {
+    assert eval first_displayed_mark(slot: [0], mark: [100.0], depth: [1]) == [100.0]
+    assert raises("value.index_out_of_range") {
+        eval first_displayed_mark(slot: [1], mark: [100.0], depth: [1])
+    }
+}
