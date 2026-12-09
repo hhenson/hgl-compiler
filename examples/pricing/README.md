@@ -203,6 +203,13 @@ test the_opening_reference_publishes_once {
 }
 ```
 
+When a feed supplies two marks in chronological order, `[-1]` selects the
+latest mark each time it changes ([EXPR-7][expressions]).
+
+```hgl
+export fn latest_mark(marks: list<f64, 2>) -> f64 => marks[-1]
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -214,8 +221,9 @@ passed   executable  examples.pricing::the_price_waits_for_both_sides
 passed   executable  examples.pricing::the_widest_spread_is_published_when_it_grows
 passed   executable  examples.pricing::the_midpoint_uses_both_sides_of_the_selected_venue
 passed   executable  examples.pricing::the_opening_reference_publishes_once
+passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
 rejection cases: 0 passed, 0 failed
-executable cases: 5 passed, 0 failed, 0 not run
+executable cases: 6 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
@@ -245,6 +253,7 @@ ran examples.pricing.backtest on hgraph: 3 publications
 ```
 
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
+[expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [sources]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md

@@ -31,6 +31,8 @@ mod executable;
 mod formatting;
 #[path = "hgraph/graph_control.rs"]
 mod graph_control;
+#[path = "hgraph/list_indices.rs"]
+mod list_indices;
 #[path = "hgraph/nullable_default.rs"]
 mod nullable_default;
 #[path = "hgraph/nullable_dict.rs"]
@@ -6170,115 +6172,6 @@ fn timezone_and_zoned_time_ports_replay_and_record_on_the_sdk() {
          passed   executable  audit.zoned_time_trace::native_case\n\
          rejection cases: 0 passed, 0 failed\n\
          executable cases: 8 passed, 0 failed, 0 not run\n"
-    );
-}
-
-/// EXPR-3: "An index outside a list fails where it is evaluated". The
-/// test is reported at the statement of it that was running, inside a
-/// function it called, with the runtime library's text of the failure.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn a_failure_is_reported_at_its_statement() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("index");
-    let file = write(
-        &root,
-        "src/demo.index.hgl",
-        concat!(
-            "module demo.index\n",
-            "\n",
-            "const fn first(values: list<i64>) -> i64 => values[0]\n",
-            "\n",
-            "test outside {\n",
-            "    let none: list<i64> = []\n",
-            "    assert first(none) == 0\n",
-            "}\n",
-        ),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    let rows: Vec<&str> = stdout.lines().collect();
-    assert_eq!(
-        rows[0], "FAILED   executable  demo.index::outside",
-        "{stdout}"
-    );
-    assert!(
-        rows[1].starts_with(&format!("    {file}:7:5: "))
-            && rows[1].contains("the index 0 is outside a"),
-        "{stdout}"
-    );
-}
-
-/// EXPR-7, GEN-21, TIME-10: a constant index below zero on a growing
-/// list connection follows the child counted from the list's current
-/// end: not valid while the list is empty, the last child as it grows
-/// and shrinks, silent while the list does not change, and a nonnegative
-/// constant stays a direct child selection (Core #209's control).
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn a_negative_constant_index_follows_a_growing_lists_end() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("growing-index");
-    let file = write(
-        &root,
-        "src/demo.growing_index.hgl",
-        concat!(
-            "module demo.growing_index\n",
-            "\n",
-            "fn last(values: list<i64>) -> i64 => values[-1]\n",
-            "fn second(values: list<i64>) -> i64 => values[1]\n",
-            "fn by_parameter(values: list<i64>, const n: i64) -> i64 => values[n]\n",
-            "\n",
-            "test last_growing {\n",
-            "    assert eval last(values: [[3], [3, 8], _]) == [3, 8, _]\n",
-            "}\n",
-            "\n",
-            "test last_from_empty {\n",
-            "    assert eval last(values: [[], [3], [3, 8], [3, 8, 21], _]) == [_, 3, 8, 21, _]\n",
-            "}\n",
-            "\n",
-            "test last_silent_hold {\n",
-            "    assert eval last(values: [[3], [3, 8], _, _, _]) == [3, 8, _, _, _]\n",
-            "}\n",
-            "\n",
-            "test last_shrinks {\n",
-            "    assert eval last(values: [[3, 8], [3], [3, 8, 21], _]) == [8, 3, 21, _]\n",
-            "}\n",
-            "\n",
-            "test second_is_a_direct_child {\n",
-            "    assert eval second(values: [[3], [3, 8], _]) == [_, 8, _]\n",
-            "}\n",
-            "\n",
-            "test parameter_negative {\n",
-            "    assert eval by_parameter(values: [[], [3], [3, 8], _], n: -1) == [_, 3, 8, _]\n",
-            "}\n",
-            "\n",
-            "test parameter_nonnegative {\n",
-            "    assert eval by_parameter(values: [[3], [3, 8], _], n: 1) == [_, 8, _]\n",
-            "}\n",
-        ),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        stdout.lines().collect::<Vec<&str>>(),
-        [
-            "passed   executable  demo.growing_index::last_growing",
-            "passed   executable  demo.growing_index::last_from_empty",
-            "passed   executable  demo.growing_index::last_silent_hold",
-            "passed   executable  demo.growing_index::last_shrinks",
-            "passed   executable  demo.growing_index::second_is_a_direct_child",
-            "passed   executable  demo.growing_index::parameter_negative",
-            "passed   executable  demo.growing_index::parameter_nonnegative",
-            "rejection cases: 0 passed, 0 failed",
-            "executable cases: 7 passed, 0 failed, 0 not run",
-        ],
-        "{stdout}{}",
-        text(&output.stderr)
     );
 }
 

@@ -42,15 +42,14 @@ namespace detail {
 /// The error of an unset read in a place that takes a result (ERR-14).
 std::unexpected<error> unset_result(std::string message);
 
-/// Fails unless `index` is a position of an ordinary list of `size`
-/// elements, unsized or fixed (EXPR-3: "An index outside a list, below zero
-/// or at or past its size, fails where it is evaluated, with code
-/// `value.index_out_of_range`"; EXPR-7: "An index outside an ordinary list
-/// fails the read with code `value.index_out_of_range`, as it fails an
-/// assignment"). `item` alone calls it: a tuple's index is a constant within
-/// its length, and a temporal collection's child is read through
-/// `checked_value`.
-void check_index(i64 index, std::size_t size, std::source_location where);
+/// Resolves a list subscript against `size`: `-1` is the last position and
+/// `-size` is the first. An index outside the list fails with
+/// `value.index_out_of_range`, naming the original index (EXPR-3, EXPR-7).
+std::size_t list_position(i64 index, std::size_t size, std::source_location where);
+
+/// Checks an absolute position against `size`. In particular, a list
+/// delta's positions are absolute (TYPE-16).
+void check_absolute_index(i64 index, std::size_t size, std::source_location where);
 
 /// What `item` of a list of `T` that outlives the read gives: a `const`
 /// reference to the element, and for a `list<bool>` the `bool` itself.
@@ -58,9 +57,9 @@ template <class T>
 using element_read = std::conditional_t<std::is_same_v<T, bool>, bool, const T&>;
 } // namespace detail
 
-/// `values[index]` (EXPR-7): the element of a list at an `i64` position. An
-/// index outside the list, a negative one among them, fails with
-/// `value.index_out_of_range` (EXPR-3).
+/// `values[index]` (EXPR-7): the element of a list at an `i64` index.
+/// Negative indices count from the end and indices outside the list fail
+/// with `value.index_out_of_range` (EXPR-3).
 ///
 /// Of a list that outlives the read, a reference to the element; of one that
 /// ends with the read's statement (`names()[0]`), the element itself, moved
@@ -74,11 +73,11 @@ using element_read = std::conditional_t<std::is_same_v<T, bool>, bool, const T&>
 template <class T>
 detail::element_read<T> item(const std::vector<T>& values, i64 index,
                              std::source_location where = std::source_location::current()) {
-    detail::check_index(index, values.size(), where);
+    const auto position = detail::list_position(index, values.size(), where);
     if constexpr (std::is_same_v<T, bool>) {
-        return static_cast<bool>(values[static_cast<std::size_t>(index)]);
+        return static_cast<bool>(values[position]);
     } else {
-        return values[static_cast<std::size_t>(index)];
+        return values[position];
     }
 }
 
@@ -87,16 +86,14 @@ detail::element_read<T> item(const std::vector<T>& values, i64 index,
 template <class T>
 typename std::vector<T>::reference item(std::vector<T>& values, i64 index,
                                         std::source_location where = std::source_location::current()) {
-    detail::check_index(index, values.size(), where);
-    return values[static_cast<std::size_t>(index)];
+    return values[detail::list_position(index, values.size(), where)];
 }
 
 /// `values[index]` of a list that ends with the read's statement: the
 /// element, moved out of it (a `list<bool>`'s converted to a `bool`).
 template <class T>
 T item(std::vector<T>&& values, i64 index, std::source_location where = std::source_location::current()) {
-    detail::check_index(index, values.size(), where);
-    return static_cast<T>(std::move(values[static_cast<std::size_t>(index)]));
+    return static_cast<T>(std::move(values[detail::list_position(index, values.size(), where)]));
 }
 
 /// `values[index]` of a `const` list that ends with the read's statement:
@@ -104,31 +101,27 @@ T item(std::vector<T>&& values, i64 index, std::source_location where = std::sou
 template <class T>
 T item(const std::vector<T>&& values, i64 index,
        std::source_location where = std::source_location::current()) {
-    detail::check_index(index, values.size(), where);
-    return static_cast<T>(values[static_cast<std::size_t>(index)]);
+    return static_cast<T>(values[detail::list_position(index, values.size(), where)]);
 }
 
 /// `values[index]` of a fixed list, `list<T, N>` (TYPE-4, EXPR-3).
 template <class T, std::size_t N>
 const T& item(const std::array<T, N>& values, i64 index,
               std::source_location where = std::source_location::current()) {
-    detail::check_index(index, N, where);
-    return values[static_cast<std::size_t>(index)];
+    return values[detail::list_position(index, N, where)];
 }
 
 /// `values[index]` of a fixed list as a place.
 template <class T, std::size_t N>
 T& item(std::array<T, N>& values, i64 index, std::source_location where = std::source_location::current()) {
-    detail::check_index(index, N, where);
-    return values[static_cast<std::size_t>(index)];
+    return values[detail::list_position(index, N, where)];
 }
 
 /// `values[index]` of a fixed list that ends with the read's statement: the
 /// element, moved out of it.
 template <class T, std::size_t N>
 T item(std::array<T, N>&& values, i64 index, std::source_location where = std::source_location::current()) {
-    detail::check_index(index, N, where);
-    return std::move(values[static_cast<std::size_t>(index)]);
+    return std::move(values[detail::list_position(index, N, where)]);
 }
 
 /// `values[index]` of a `const` fixed list that ends with the read's
@@ -136,8 +129,7 @@ T item(std::array<T, N>&& values, i64 index, std::source_location where = std::s
 template <class T, std::size_t N>
 T item(const std::array<T, N>&& values, i64 index,
        std::source_location where = std::source_location::current()) {
-    detail::check_index(index, N, where);
-    return values[static_cast<std::size_t>(index)];
+    return values[detail::list_position(index, N, where)];
 }
 
 } // namespace hglrt

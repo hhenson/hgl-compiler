@@ -143,10 +143,10 @@ struct Route {
     }
 };
 
-TEST_CASE("a position designated names its own input, and one outside the list fails (FN-16, EXPR-3)") {
+TEST_CASE("a position designated names its own input, and one outside fails (FN-16, EXPR-3, EXPR-7)") {
     const hglrt::testing::Recording<i64> recorded =
         hglrt::testing::evaluate<i64>([](hgraph::Wiring& wiring, datetime) {
-            auto routed = hgraph::wire<Route>(wiring, replayed(wiring, Dense<i64>{1, std::nullopt, 0}),
+            auto routed = hgraph::wire<Route>(wiring, replayed(wiring, Dense<i64>{-1, std::nullopt, -2}),
                                               replayed(wiring, Dense<i64>{10, 11, std::nullopt}),
                                               replayed(wiring, Dense<i64>{20, 21, std::nullopt}));
             hgraph::wire<hglrt_test::Record>(wiring, routed.as<hgraph::TS<i64>>(),
@@ -156,7 +156,7 @@ TEST_CASE("a position designated names its own input, and one outside the list f
     // ticks with the value it holds (TIME-10).
     CHECK(hglrt::testing::same(recorded, Dense<i64>{20, 21, 11}));
     CHECK(hglrt::designated_position(1, 2) == 1);
-    for (const i64 outside : {i64{2}, i64{-1}}) {
+    for (const i64 outside : {i64{2}, i64{-3}}) {
         std::optional<std::string> code;
         try {
             (void)hglrt::designated_position(outside, 2);
