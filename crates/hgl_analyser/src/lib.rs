@@ -107,6 +107,9 @@ mod layout_queries;
 pub use layout_queries::LayoutApplications;
 mod type_values;
 pub use type_values::TypeStorageLimit;
+mod typed_dump;
+/// Test instrumentation: the typed program as text for `diff -u` (#1437).
+pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod types;
 mod values;
 
