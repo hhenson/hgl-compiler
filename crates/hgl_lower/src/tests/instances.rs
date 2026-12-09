@@ -582,6 +582,62 @@ const fn second() -> i64 => apply(identity, 2)
     assert_eq!(program.instances().find(key), Some(made[0].id));
 }
 
+/// GEN-7, FN-17: the monomorphisation pass records the call outside every
+/// instance that makes one (a root), the instances each body makes, and
+/// each request the target's limits decline, with the limit.
+#[test]
+fn the_pass_records_roots_edges_and_declines() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn outer(f: const fn(i64) -> i64, value: i64) -> i64 => apply(f, value)
+const fn identity(value: i64) -> i64 => value
+const fn first() -> i64 => outer(identity, 1)
+"#,
+    )]);
+    let module = program.module_index("m").expect("fixture module");
+    let outer = declaration(&program.modules[module], "outer");
+    let apply = declaration(&program.modules[module], "apply");
+    let limits = CallableLimits {
+        size: 1000,
+        depth: 64,
+        growth: 4,
+    };
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let made = hgl_analyser::monomorphise(&program, limits, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let position = |declaration| {
+        made.instances()
+            .iter()
+            .position(|made| made.key.declaration == (module, declaration))
+            .expect("an instance of the declaration")
+    };
+    let (outer, apply) = (position(outer), position(apply));
+    assert!(made.roots().iter().any(|(_, index)| *index == outer));
+    assert!(!made.roots().iter().any(|(_, index)| *index == apply));
+    assert_eq!(made.instances()[outer].makes.len(), 1);
+    assert_eq!(made.instances()[outer].makes[0].1, apply);
+    assert!(made.declined().is_empty());
+
+    let tight = CallableLimits {
+        size: 1,
+        depth: 1,
+        growth: 1,
+    };
+    let made = hgl_analyser::monomorphise(&program, tight, &mut diagnostics);
+    // Core's own instances are not specialised with a function.
+    assert!(
+        made.instances()
+            .iter()
+            .all(|made| made.key.declaration.0 != module)
+    );
+    assert!(matches!(
+        made.declined().as_slice(),
+        [(_, hgl_analyser::CallableLimit::Size)]
+    ));
+}
+
 /// FN-8: the slot, key and type of each entry the instance's packs hold,
 /// as its key has them.
 fn pack_entries(instance: &crate::instances::Instance) -> Vec<String> {

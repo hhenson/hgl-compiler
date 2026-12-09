@@ -108,6 +108,14 @@ pub struct Monomorphised {
     limits: CallableLimits,
     /// The exact instances that exceeded the target's growth limit.
     growing: HashSet<InstanceKey>,
+    /// Each request written outside every instance, a root, with the
+    /// instance it makes (GEN-7: the call that makes the instance).
+    roots: Vec<(Location, usize)>,
+    /// Each request the target's limits declined, where it is written,
+    /// with the limit. The search goes on from every other request. A
+    /// `RefCell` lets the search that reads the set record one
+    /// (interior mutability).
+    declined: std::cell::RefCell<Vec<(Location, CallableLimit)>>,
 }
 
 /// Makes the instances `program` asks for, under the target's `limits`
@@ -132,7 +140,7 @@ pub fn monomorphise(
             }
         }
     }
-    let waiting = set.roots(program, &mut layouts);
+    let waiting = set.root_requests(program, &mut layouts);
     // Each call asked from where the search starts is a root, and what
     // an instance asks for is asked from that instance's root: how many
     // instances of each declaration each root has made.
@@ -164,13 +172,14 @@ pub fn monomorphise(
                 set.made[existing].materialized = true;
             }
             reached[existing].insert(root);
-            if let Some(from) = from {
-                set.made[from].makes.push((next.at, existing));
-            }
+            set.edge(from, next.at, existing);
             continue;
         }
         if exceeds_growth(declaration, &next.depths, &chain, parent, set.limits.growth) {
             set.growing.insert(key);
+            set.declined
+                .borrow_mut()
+                .push((next.at, CallableLimit::Growth));
             continue;
         }
         // No rule says a program whose instances never end is
@@ -218,9 +227,6 @@ pub fn monomorphise(
                 .into_iter()
                 .map(|asked| (asked, root, parent, Some(index))),
         );
-        if let Some(from) = from {
-            set.made[from].makes.push((next.at, index));
-        }
         set.by_key.insert(key.clone(), index);
         reached.push(BTreeSet::from([root]));
         set.made.push(Made {
@@ -234,6 +240,7 @@ pub fn monomorphise(
             requirements: next.requirements,
             makes: Vec::new(),
         });
+        set.edge(from, next.at, index);
     }
     set.report_faults(program, &roots, &reached, diagnostics);
     set
@@ -243,6 +250,31 @@ impl Monomorphised {
     /// The instances made, in the order first asked for.
     pub fn instances(&self) -> &[Made] {
         &self.made
+    }
+
+    /// Each root request, a call, eval, run or `instantiate` written
+    /// outside every instance, with the position of the instance it
+    /// makes, in the order the search met them.
+    pub fn roots(&self) -> &[(Location, usize)] {
+        &self.roots
+    }
+
+    /// Each request the target's limits declined, where it is written,
+    /// with the limit, in the order the search met them.
+    pub fn declined(&self) -> Vec<(Location, CallableLimit)> {
+        self.declined.borrow().clone()
+    }
+
+    /// Records that the request written at `at` reaches the instance at
+    /// `index`: an edge from the instance whose body asks, or a root.
+    fn edge(&mut self, from: Option<usize>, at: Location, index: usize) {
+        let edges = match from {
+            Some(from) => &mut self.made[from].makes,
+            None => &mut self.roots,
+        };
+        if !edges.contains(&(at, index)) {
+            edges.push((at, index));
+        }
     }
 
     /// Takes the instances made out, in the order first asked for, for
@@ -287,7 +319,7 @@ impl Monomorphised {
     }
 
     /// The requests the search starts from, in source order (module docs).
-    fn roots(&self, program: &Program, layouts: &mut LayoutApplications<'_>) -> Vec<Asked> {
+    fn root_requests(&self, program: &Program, layouts: &mut LayoutApplications<'_>) -> Vec<Asked> {
         let mut waiting = Vec::new();
         for (index, module) in program.modules.iter().enumerate() {
             for (declaration, body) in module.bodies.iter().enumerate() {
@@ -499,9 +531,19 @@ impl Monomorphised {
             found.extend(self.asks(program, layouts, &map.callback, expanding));
         }
         // Check the borrowed arguments before cloning them into a request.
-        if self.instanced_call(program, callee)
-            && let Ok(depths) =
-                request_depths(program, (*module, *declaration), arguments, &self.limits)
+        // FN-17: a borrowed callable argument is checked against the
+        // target's limits before it is copied; a declined request is
+        // recorded, and the search goes on from the others.
+        let depths = if self.instanced_call(program, callee) {
+            let depths = request_depths(program, (*module, *declaration), arguments, &self.limits);
+            if let Err(limit) = depths {
+                self.declined.borrow_mut().push((value.at, limit));
+            }
+            depths.ok()
+        } else {
+            None
+        };
+        if let Some(depths) = depths
             && let Ok(constants) = program.call_const_inputs(callee, arguments)
         {
             found.push(Asked {
