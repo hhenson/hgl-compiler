@@ -304,6 +304,13 @@ impl Emitter<'_> {
     pub(super) fn payload_type(&mut self, ty: &Type, at: Location) -> Option<String> {
         match FAMILIES.iter().find_map(|family| family.payload(self, ty)) {
             Some(payload) => Some(payload),
+            // TYPE-11, TST-16: the value type writes the window's held
+            // samples for composite storage. A window publication or
+            // trace cell needs its arrival type from the window family.
+            None if matches!(ty, Type::RollingWindow { .. }) => {
+                self.refuse(at, reasons::with(&reasons::VALUE_TYPE, &[&ty]));
+                None
+            }
             None => self.written_type(ty, at),
         }
     }

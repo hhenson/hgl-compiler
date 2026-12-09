@@ -1,0 +1,180 @@
+module demo.window_children
+
+# TYPE-11, TYPE-12 and TYPE-16: a changed child contributes one arrival.
+fn collect(key: str, price: i64) -> dict<str, rolling_window<i64, 3>> {
+    when modified(price) {
+        return delta<dict<str, rolling_window<i64, 3>>>(updated: {key: price})
+    }
+}
+
+fn entries(windows: dict<str, rolling_window<i64, 3>>) -> dict<str, i64> {
+    when modified(windows) { return delta_value(windows).updated }
+}
+
+fn by_key(key: str, price: i64) -> dict<str, i64> => entries(collect(key, price))
+
+test dictionary_arrivals {
+    assert eval by_key(key: ["k", _, "other"], price: [1, 2, 3]) == [
+        {"k": 1}, {"k": 2}, {"other": 3},
+    ]
+}
+
+struct Book {
+    last: i64
+    prices: rolling_window<i64, 3>
+}
+
+fn book(price: i64) -> Book {
+    when modified(price) { return delta<Book>(last: -price, prices: price) }
+}
+
+fn book_arrivals(book: Book) -> tuple<i64?, i64?> {
+    when modified(book) {
+        let change = delta_value(book)
+        return (change.last, change.prices)
+    }
+}
+
+fn book_changes(price: i64) -> tuple<i64?, i64?> => book_arrivals(book(price))
+
+test struct_arrivals {
+    assert eval book_changes(price: [1, 2]) == [(-1, 1), (-2, 2)]
+}
+
+fn pair(price: i64) -> tuple<i64, rolling_window<i64, 3>> {
+    when modified(price) { return (-price, price) }
+}
+
+fn pair_arrivals(pair: tuple<i64, rolling_window<i64, 3>>) -> tuple<i64?, i64?> {
+    when modified(pair) { return delta_value(pair) }
+}
+
+fn pair_changes(price: i64) -> tuple<i64?, i64?> => pair_arrivals(pair(price))
+
+test tuple_arrivals {
+    assert eval pair_changes(price: [1, 2]) == [(-1, 1), (-2, 2)]
+}
+
+fn fixed(price: i64) -> list<rolling_window<i64, 3>, 2> {
+    when modified(price) {
+        return delta<list<rolling_window<i64, 3>, 2>>(updated: {0: price, 1: -price})
+    }
+}
+
+fn fixed_arrivals(windows: list<rolling_window<i64, 3>, 2>) -> dict<i64, i64> {
+    when modified(windows) { return delta_value(windows).updated }
+}
+
+fn fixed_changes(price: i64) -> dict<i64, i64> => fixed_arrivals(fixed(price))
+
+test fixed_list_arrivals {
+    assert eval fixed_changes(price: [1, 2]) == [{0: 1, 1: -1}, {0: 2, 1: -2}]
+}
+
+fn growing(price: i64) -> list<rolling_window<i64, 3>> {
+    when modified(price) {
+        return delta<list<rolling_window<i64, 3>>>(updated: {2: price})
+    }
+}
+
+fn growing_arrivals(windows: list<rolling_window<i64, 3>>) -> dict<i64, i64> {
+    when modified(windows) { return delta_value(windows).updated }
+}
+
+fn growing_changes(price: i64) -> dict<i64, i64> => growing_arrivals(growing(price))
+
+test growing_list_arrivals {
+    assert eval growing_changes(price: [1, 2]) == [{2: 1}, {2: 2}]
+}
+
+# TYPE-11, ERR-14 and END-9: an underfilled window is valid and exposes
+# the arriving value. It reads all held values only from its minimum on.
+fn observe(windows: dict<str, rolling_window<i64, 3>>) -> str {
+    when modified(windows) {
+        if !valid(windows["k"]) { return "unbound" }
+        let arrival: result<i64, error> = delta_value(windows["k"])
+        if !is_ok(arrival) {
+            let code = arrival.error.code
+            if code == null { return "uncoded" }
+            return code
+        }
+        if !modified(windows["k"]) { return "silent" }
+        if !all_valid(windows["k"]) { return convert<str>(arrival.value) }
+        let held: list<i64> = windows["k"]
+        let gone: result<i64, error> = removed_value(windows["k"])
+        if is_ok(gone) { return convert<str>((held, gone.value)) }
+        return convert<str>(held)
+    }
+}
+
+fn child_reads(key: str, price: i64) -> str => observe(collect(key, price))
+
+test child_arrival_validity_samples_and_exit {
+    assert eval child_reads(key: ["other", "k", _, _, _], price: [0, 1, 2, 3, 4]) == [
+        "unbound", "1", "2", "[1, 2, 3]", "([2, 3, 4], 1)",
+    ]
+}
+
+fn read_early(windows: dict<str, rolling_window<i64, 3>>) -> list<i64> {
+    when modified(windows) {
+        if valid(windows["k"]) { return windows["k"] }
+    }
+}
+
+fn early(key: str, price: i64) -> list<i64> => read_early(collect(key, price))
+
+test underfilled_child_raises {
+    assert raises("value.unset_read") { eval early(key: ["k"], price: [1]) }
+}
+
+# TYPE-11, TYPE-16 and END-9: an expiry wakes the reader and reports
+# what left, while neither the child nor the parent's entry has an arrival.
+fn timed_window(price: i64) -> dict<str, rolling_window<i64, 2us, 0us>> {
+    when modified(price) {
+        return delta<dict<str, rolling_window<i64, 2us, 0us>>>(updated: {"k": price})
+    }
+}
+
+fn timed_exit(windows: dict<str, rolling_window<i64, 2us, 0us>>) -> i64 {
+    when modified(windows) {
+        if !valid(windows["k"]) { return }
+        let gone: result<i64, error> = removed_value(windows["k"])
+        let arrival: result<i64, error> = delta_value(windows["k"])
+        let updated = delta_value(windows).updated
+        if is_ok(gone) && !is_ok(arrival) && (updated == {:}) {
+            return gone.value
+        }
+    }
+}
+
+fn timed_exits(price: i64) -> i64 => timed_exit(timed_window(price))
+
+test duration_child_expires_without_an_updated_entry {
+    assert eval timed_exits(price: [1us: 5]) == [4us: 5]
+}
+
+# CTRL-2 (hgl_spec#362): a sampled parent ticks but the previously held
+# window contributes no arrival. Starting with an arrival is #1307.
+fn dict_branch(open: bool, key: str, price: i64) -> dict<str, i64> {
+    let windows = collect(key, price)
+    if open { entries(windows) }
+}
+
+fn book_branch(open: bool, price: i64) -> tuple<i64?, i64?> {
+    let current = book(price)
+    if open { book_arrivals(current) }
+}
+
+fn child_branch(open: bool, key: str, price: i64) -> str {
+    let windows = collect(key, price)
+    if open { observe(windows) }
+}
+
+test branch_samples_without_window_arrivals {
+    assert eval dict_branch(open: [false, _, _, true, _], key: ["k"], price: [1, 2, 3, _, 4]) ==
+        [_, _, _, {:}, {"k": 4}]
+    assert eval book_branch(open: [false, _, _, true, _], price: [1, 2, 3, _, 4]) ==
+        [_, _, _, (-3, null), (-4, 4)]
+    assert eval child_branch(open: [false, _, _, true, _], key: ["k"], price: [1, 2, 3, _, 4]) ==
+        [_, _, _, "value.unset_read", "([2, 3, 4], 1)"]
+}
