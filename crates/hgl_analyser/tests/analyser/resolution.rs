@@ -667,6 +667,10 @@ fn an_instantiate_request_checks_paired_and_pack_callables() {
         "instantiate exact_two<i64>\n",
         "instantiate exact_two<i64, str, bool>\n",
         "instantiate named_only<i64, str>\n",
+        // A named constant admits the value role alone.
+        "const size: i64 = 2\n",
+        "instantiate split_kind<size>\n",
+        "instantiate both_types<size>\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -680,6 +684,7 @@ fn an_instantiate_request_checks_paired_and_pack_callables() {
             "m.hgl:26:13 type/pack.cardinality GEN-10",
             "m.hgl:27:13 type/pack.cardinality GEN-10",
             "m.hgl:28:13 type/generic.argument_count GEN-8",
+            "m.hgl:31:24 type/generic.argument_kind GEN-14",
         ],
         "{}",
         checked.report
