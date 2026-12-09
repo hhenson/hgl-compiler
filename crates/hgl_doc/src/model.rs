@@ -1,7 +1,8 @@
 //! The documentation model. Its serialized fields are the versioned JSON API.
 
+use hgl_analyser::documentation::{self, Markdown, WrittenSignature};
 use hgl_diagnostics::Location;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 /// The current version of the API documentation model.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
@@ -42,7 +43,7 @@ pub(crate) struct Declaration<'a> {
     pub(crate) role: Option<&'static str>,
     pub(crate) exported: bool,
     #[serde(skip)]
-    pub(crate) signature: String,
+    pub(crate) signature: WrittenSignature,
     pub(crate) source: Source<'a>,
     pub(crate) documentation: Option<Documentation>,
     #[serde(flatten)]
@@ -129,7 +130,8 @@ pub(crate) struct Source<'a> {
 #[derive(Serialize)]
 pub(crate) struct Documentation {
     pub(crate) text: String,
-    pub(crate) summary: String,
+    #[serde(serialize_with = "markdown_text")]
+    pub(crate) summary: Markdown,
     pub(crate) sections: Vec<Section>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) examples: Vec<Example>,
@@ -148,15 +150,57 @@ pub(crate) struct Example {
 pub(crate) struct Section {
     pub(crate) heading: Option<String>,
     pub(crate) recognized: bool,
-    pub(crate) text: String,
+    #[serde(serialize_with = "markdown_text")]
+    pub(crate) text: Markdown,
     pub(crate) entries: Vec<Entry>,
     #[serde(skip)]
-    pub(crate) prose: String,
+    pub(crate) prose: Markdown,
 }
 
 /// One key and description as written under its heading.
 #[derive(Serialize)]
 pub(crate) struct Entry {
     pub(crate) key: String,
-    pub(crate) text: String,
+    #[serde(serialize_with = "markdown_text")]
+    pub(crate) text: Markdown,
+}
+
+fn markdown_text<S: Serializer>(markdown: &Markdown, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&markdown.text)
+}
+
+impl From<documentation::CommentDocumentation> for Documentation {
+    fn from(comment: documentation::CommentDocumentation) -> Self {
+        Self {
+            text: comment.text,
+            summary: comment.summary,
+            sections: comment
+                .sections
+                .into_iter()
+                .map(|section| Section {
+                    heading: section.heading,
+                    recognized: section.recognized,
+                    text: section.text,
+                    entries: section
+                        .entries
+                        .into_iter()
+                        .map(|entry| Entry {
+                            key: entry.key,
+                            text: entry.text,
+                        })
+                        .collect(),
+                    prose: section.prose,
+                })
+                .collect(),
+            examples: comment
+                .examples
+                .into_iter()
+                .map(|example| Example {
+                    code: example.code,
+                    position: example.position,
+                    runnable: example.runnable,
+                })
+                .collect(),
+        }
+    }
 }

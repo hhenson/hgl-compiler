@@ -448,7 +448,7 @@ pub struct ModuleFile {
     /// (UNIT-2).
     pub imports: Vec<Import>,
     /// The file's syntax tree.
-    pub syntax: SourceFile,
+    pub(crate) syntax: SourceFile,
 }
 
 /// One name bound by a `use` line.
@@ -687,12 +687,6 @@ impl Declaration {
         self.syntax.span()
     }
 
-    /// The declaration's syntax tree, exposed for documentation extraction
-    /// until signature rendering moves into the analyser.
-    pub fn syntax_node(&self) -> &SyntaxNode {
-        &self.syntax
-    }
-
     /// An implementation inherits the public operator's configuration defaults
     /// (GEN-6). Only their defining declaration owns the open generic calls.
     pub fn declares_default(&self, default: &DefaultExpr) -> bool {
@@ -761,12 +755,6 @@ impl Test {
     /// The byte span the whole test covers in its source file.
     pub fn span(&self) -> Span {
         self.syntax.span()
-    }
-
-    /// The test's syntax tree, exposed for documentation extraction until
-    /// signature rendering moves into the analyser.
-    pub fn syntax_node(&self) -> &SyntaxNode {
-        &self.syntax
     }
 }
 

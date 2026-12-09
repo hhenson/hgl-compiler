@@ -1,20 +1,18 @@
-//! Combines the analysed interface with source text and the parser's SDOC
-//! layout. All indices used for lookup stay within this stage.
+//! Builds the documentation model from the analysed interfaces and their
+//! SDOC views. All indices used for lookup stay within this stage.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
+use hgl_analyser::documentation::{ItemDocumentation, SignaturePart, WrittenParameter};
 use hgl_analyser::{
     DeclarationKind, Detail, GenericKind, GenericParameter, ModuleFile, Pack, Program, Signature,
 };
 use hgl_diagnostics::Location;
-use hgl_parser::ast::AstNode;
-use hgl_parser::documentation::{Comment, attached, fenced_lines};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::{FileId, SourceMap};
 
 use crate::model::{
-    Bounds, Declaration, Documentation, Entry, Example, Generic, Interface, Model, Module,
-    Parameter, Part, ResultType, SCHEMA_VERSION, Section, Source,
+    Bounds, Declaration, Generic, Interface, Model, Module, Parameter, Part, ResultType,
+    SCHEMA_VERSION, Source,
 };
 
 /// An analysed declaration's module and declaration indices.
@@ -78,6 +76,7 @@ pub(crate) fn build<'a>(
                 if private {
                     for test in data.tests.iter().filter(|test| !test.documentation_example) {
                         let part = &data.files[test.file];
+                        let written = test.documentation();
                         declarations.push((
                             (test.file, test.at.span.start),
                             Declaration {
@@ -86,12 +85,9 @@ pub(crate) fn build<'a>(
                                 canonical_name: format!("{}::{}", data.path, test.name),
                                 role: None,
                                 exported: false,
-                                signature: signature(
-                                    test.syntax_node(),
-                                    sources.file(test.at.file).text(),
-                                ),
+                                signature: written.signature,
                                 source: reader.source(&data.path, part, test.at),
-                                documentation: documentation(test.syntax_node()),
+                                documentation: written.comment.map(Into::into),
                                 interface: Interface::default(),
                                 members: Vec::new(),
                                 candidates: Vec::new(),
@@ -136,23 +132,11 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
     }
 
     fn part(&self, module: &'a str, part: &'a ModuleFile) -> Part<'a> {
-        let header = part
-            .syntax
-            .module_decl()
-            .map(|head| (head.syntax().clone(), head.path()))
-            .or_else(|| {
-                part.syntax
-                    .application_decl()
-                    .map(|head| (head.syntax().clone(), head.path()))
-            });
-        let span = header
-            .as_ref()
-            .and_then(|(_, path)| path.as_ref())
-            .map_or_else(|| part.syntax.syntax().span(), |path| path.syntax().span());
+        let (at, comment) = part.documentation();
         Part {
             name: part.part.as_deref(),
-            source: self.source(module, part, Location::new(part.file, span)),
-            documentation: header.and_then(|(syntax, _)| documentation(&syntax)),
+            source: self.source(module, part, at),
+            documentation: comment.map(Into::into),
         }
     }
 
@@ -160,7 +144,8 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
         let data = &self.program.modules[module];
         let declaration = &data.declarations[index];
         let part = &data.files[declaration.file];
-        let syntax = declaration.syntax_node();
+        let detail = data.details.get(index);
+        let mut written = declaration.documentation(detail);
         // GEN-4: a candidate's canonical name belongs to the operator,
         // whereas its file and text belong to the implementing module.
         let owner = declaration
@@ -176,10 +161,9 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
             None => format!("{}::{}", owner.path, declaration.name),
         };
         let mut interface = Interface {
-            requires: child(syntax, SyntaxKind::RequiresClause).map(|clause| written(&clause)),
-            properties: children(syntax, SyntaxKind::OperatorProperties)
-                .map(|clause| written(&clause))
-                .collect(),
+            requires: written.requires,
+            properties: written.properties,
+            abstract_struct: written.abstract_struct,
             ..Interface::default()
         };
         let mut members = Vec::new();
@@ -187,18 +171,19 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
             reader: self,
             module: &data.path,
             part,
-            syntax,
             canonical_name: &canonical_name,
             exported: declaration.is_public(),
         };
-        match data.details.get(index) {
-            Some(Detail::Callable(signature)) => callable(syntax, signature, &mut interface),
+        match detail {
+            Some(Detail::Callable(signature)) => callable(
+                signature,
+                written.parameters,
+                written.result,
+                &mut interface,
+            ),
             Some(Detail::Struct(shape)) => {
-                interface.generic_parameters = generics(syntax, &shape.generics);
+                interface.generic_parameters = generics(&shape.generics, &mut written.parameters);
                 interface.parents = shape.parents.iter().map(ToString::to_string).collect();
-                interface.abstract_struct = syntax
-                    .children_with_tokens()
-                    .any(|item| item.kind() == SyntaxKind::KwAbstract);
                 for field in &shape.fields {
                     let ty = field.ty.as_ref().or_else(|| {
                         // A field that only overrides a parent's default
@@ -211,7 +196,7 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
                     });
                     members.push(container.member(
                         "field",
-                        SyntaxKind::StructMember,
+                        written.members.remove(&field.at),
                         &field.name,
                         field.at,
                         ty.map(ToString::to_string),
@@ -223,7 +208,7 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
                 for member in &shape.members {
                     members.push(container.member(
                         "enumMember",
-                        SyntaxKind::EnumMember,
+                        written.members.remove(&member.at),
                         &member.name,
                         member.at,
                         None,
@@ -235,7 +220,7 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
                 for property in &shape.properties {
                     members.push(container.member(
                         "nativeProperty",
-                        SyntaxKind::NativeProperty,
+                        written.members.remove(&property.at),
                         &property.name,
                         property.at,
                         Some(property.ty.to_string()),
@@ -245,7 +230,7 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
             }
             Some(Detail::Constant(ty)) => {
                 interface.ty = Some(ty.to_string());
-                interface.value = default(syntax);
+                interface.value = written.item.initializer;
             }
             Some(Detail::Plain) | None => {}
         }
@@ -255,9 +240,9 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
             canonical_name,
             role: declaration.kind.role().map(|role| role.as_str()),
             exported: declaration.is_public(),
-            signature: signature(syntax, self.sources.file(declaration.at.file).text()),
+            signature: written.item.signature,
             source: self.source(&data.path, part, declaration.at),
-            documentation: documentation(syntax),
+            documentation: written.item.comment.map(Into::into),
             interface,
             members,
             candidates: Vec::new(),
@@ -270,7 +255,6 @@ struct MemberContainer<'a, 'b, 'path, F> {
     reader: &'b Reader<'a, 'path, F>,
     module: &'a str,
     part: &'a ModuleFile,
-    syntax: &'b SyntaxNode,
     canonical_name: &'b str,
     exported: bool,
 }
@@ -279,28 +263,29 @@ impl<'a, F: Fn(FileId) -> String> MemberContainer<'a, '_, '_, F> {
     fn member(
         &self,
         kind: &'static str,
-        syntax_kind: SyntaxKind,
+        written: Option<ItemDocumentation>,
         name: &'a str,
         at: Location,
         ty: Option<String>,
         value: Option<String>,
     ) -> Declaration<'a> {
-        let syntax = children(self.syntax, syntax_kind).find(|node| encloses(node, at));
+        let written = written.unwrap_or_else(|| ItemDocumentation {
+            signature: vec![SignaturePart::Text(name.to_owned())],
+            comment: None,
+            initializer: None,
+        });
         Declaration {
             kind,
             name,
             canonical_name: format!("{}.{name}", self.canonical_name),
             role: None,
             exported: self.exported,
-            signature: syntax.as_ref().map_or_else(
-                || name.to_owned(),
-                |node| signature(node, self.reader.sources.file(at.file).text()),
-            ),
+            signature: written.signature,
             source: self.reader.source(self.module, self.part, at),
-            documentation: syntax.as_ref().and_then(documentation),
+            documentation: written.comment.map(Into::into),
             interface: Interface {
                 ty,
-                default: syntax.as_ref().and_then(default),
+                default: written.initializer,
                 value,
                 ..Interface::default()
             },
@@ -326,33 +311,27 @@ fn kind(declaration: DeclarationKind) -> &'static str {
     }
 }
 
-fn callable<'a>(syntax: &SyntaxNode, signature: &'a Signature, interface: &mut Interface<'a>) {
-    interface.generic_parameters = generics(syntax, &signature.generics);
-    for (kind, output) in [
-        (
-            SyntaxKind::ConfigParamList,
-            &mut interface.configuration_parameters,
-        ),
-        (SyntaxKind::ParamList, &mut interface.parameters),
+fn callable<'a>(
+    signature: &'a Signature,
+    mut written: HashMap<Location, WrittenParameter>,
+    result: Option<String>,
+    interface: &mut Interface<'a>,
+) {
+    interface.generic_parameters = generics(&signature.generics, &mut written);
+    for (configuration, output) in [
+        (true, &mut interface.configuration_parameters),
+        (false, &mut interface.parameters),
     ] {
-        let list = child(syntax, kind);
-        let written_parameters: Vec<_> = list
-            .iter()
-            .flat_map(|list| children(list, SyntaxKind::Param))
-            .collect();
-        let configuration = kind == SyntaxKind::ConfigParamList;
         for parameter in signature
             .parameters
             .iter()
             .filter(|parameter| parameter.configuration == configuration)
         {
-            let node = written_parameters
-                .iter()
-                .find(|node| encloses(node, parameter.at));
+            let (written, default) = written_parameter(written.remove(&parameter.at));
             output.push(Parameter {
                 name: &parameter.name,
                 ty: parameter.ty.to_string(),
-                written: node.map(written),
+                written,
                 constant: parameter.constant,
                 var: parameter.var,
                 reference: parameter.reference,
@@ -364,27 +343,25 @@ fn callable<'a>(syntax: &SyntaxNode, signature: &'a Signature, interface: &mut I
                     minimum: parameter.pack_bounds.0,
                     maximum: parameter.pack_bounds.1,
                 }),
-                default: node.and_then(default),
+                default,
             });
         }
     }
     interface.result = signature.result.as_ref().map(|ty| ResultType {
         ty: ty.to_string(),
-        written: child(syntax, SyntaxKind::ReturnType).map(|node| written(&node)),
+        written: result,
         reference: signature.reference,
     });
 }
 
-fn generics<'a>(syntax: &SyntaxNode, parameters: &'a [GenericParameter]) -> Vec<Generic<'a>> {
-    let list = child(syntax, SyntaxKind::GenericParams);
-    let nodes: Vec<_> = list
-        .iter()
-        .flat_map(|list| children(list, SyntaxKind::GenericParam))
-        .collect();
+fn generics<'a>(
+    parameters: &'a [GenericParameter],
+    written: &mut HashMap<Location, WrittenParameter>,
+) -> Vec<Generic<'a>> {
     parameters
         .iter()
         .map(|parameter| {
-            let node = nodes.iter().find(|node| encloses(node, parameter.at));
+            let (written, default) = written_parameter(written.remove(&parameter.at));
             let (kind, ty, bounds) = match &parameter.kind {
                 GenericKind::Plain => ("plain", None, None),
                 GenericKind::Type => ("type", None, None),
@@ -403,210 +380,15 @@ fn generics<'a>(syntax: &SyntaxNode, parameters: &'a [GenericParameter]) -> Vec<
                 kind,
                 ty,
                 bounds,
-                written: node.map(written),
-                default: node.and_then(default),
+                written,
+                default,
             }
         })
         .collect()
 }
 
-fn documentation(syntax: &SyntaxNode) -> Option<Documentation> {
-    let token = attached(syntax)?;
-    let comment = Comment::read(&token);
-    let mut summary = String::new();
-    let mut sections = Vec::new();
-    prose_sections(&comment.summary(), &mut sections, Some(&mut summary));
-    for section in comment.sections() {
-        let text = section.text();
-        let Some(heading) = section.heading() else {
-            prose_sections(&text, &mut sections, None);
-            continue;
-        };
-        let entries: Vec<_> = section
-            .entries()
-            // SDOC-3 does not give a spelling for struct field keys.
-            .filter(|_| syntax.kind() != SyntaxKind::StructDecl || heading != "Args:")
-            .map(|entry| Entry {
-                key: entry.name.to_string(),
-                text: entry.text(),
-            })
-            .collect();
-        sections.push(Section {
-            heading: Some(heading.to_string()),
-            recognized: true,
-            prose: if entries.is_empty() {
-                text.clone()
-            } else {
-                section.prose()
-            },
-            text,
-            entries,
-        });
-    }
-    Some(Documentation {
-        text: comment.text(),
-        summary,
-        sections,
-        examples: comment
-            .examples()
-            .into_iter()
-            .map(|example| Example {
-                code: example.code,
-                position: example.position,
-                runnable: example.runnable,
-            })
-            .collect(),
+fn written_parameter(parameter: Option<WrittenParameter>) -> (Option<String>, Option<String>) {
+    parameter.map_or((None, None), |parameter| {
+        (Some(parameter.text), parameter.default)
     })
-}
-
-/// Splits the prose left by SDOC-3 into a first-paragraph summary, plain
-/// prose, and authored headings. Code fences protect literal text
-/// (SDOC-7). Only the parser's recognized sections
-/// above can carry entries for the declaration.
-fn prose_sections(text: &str, sections: &mut Vec<Section>, summary: Option<&mut String>) {
-    let lines: Vec<_> = text.lines().collect();
-    let literal: Vec<_> = fenced_lines(text).collect();
-    let heading_at = |at: usize| {
-        if literal[at] {
-            None
-        } else {
-            authored_heading(&lines[at..])
-        }
-    };
-    let mut at = 0;
-    if let Some(summary) = summary {
-        while at < lines.len() && !blank(lines[at]) && !literal[at] && heading_at(at).is_none() {
-            at += 1;
-        }
-        *summary = lines[..at].join("\n");
-    }
-
-    while let Some(&line) = lines.get(at) {
-        if blank(line) {
-            at += 1;
-            continue;
-        }
-        let heading = heading_at(at);
-        let start = at + usize::from(heading.is_some());
-        at = start + 1;
-        while at < lines.len() {
-            let next = lines[at];
-            let in_section = match heading {
-                Some(_) => blank(next) || next.starts_with("    "),
-                None => heading_at(at).is_none(),
-            };
-            if !in_section {
-                break;
-            }
-            at += 1;
-        }
-        let contents = &lines[start..at];
-        let first = contents
-            .iter()
-            .position(|line| !blank(line))
-            .unwrap_or(contents.len());
-        let end = contents
-            .iter()
-            .rposition(|line| !blank(line))
-            .map_or(first, |last| last + 1);
-        let text = contents[first..end]
-            .iter()
-            .map(|line| {
-                if heading.is_some() {
-                    line.strip_prefix("    ").unwrap_or(line)
-                } else {
-                    line
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        sections.push(Section {
-            heading: heading.map(str::to_string),
-            recognized: false,
-            text,
-            entries: Vec::new(),
-            prose: String::new(),
-        });
-    }
-}
-
-fn authored_heading<'a>(lines: &[&'a str]) -> Option<&'a str> {
-    let (line, remaining) = lines.split_first()?;
-    let heading = line.trim_end();
-    (!line.starts_with([' ', '\t'])
-        && heading.ends_with(':')
-        && remaining
-            .iter()
-            .find(|line| !blank(line))
-            .is_some_and(|line| line.starts_with("    ")))
-    .then_some(heading)
-}
-
-fn blank(line: &str) -> bool {
-    line.trim().is_empty()
-}
-
-fn encloses(node: &SyntaxNode, at: Location) -> bool {
-    let span = node.span();
-    span.start <= at.span.start && at.span.end <= span.end
-}
-
-fn children(parent: &SyntaxNode, kind: SyntaxKind) -> impl Iterator<Item = SyntaxNode> {
-    parent.children().filter(move |item| item.kind() == kind)
-}
-
-fn child(parent: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxNode> {
-    children(parent, kind).next()
-}
-
-/// The child after the assignment, where a declaration permits a default.
-fn default(node: &SyntaxNode) -> Option<String> {
-    node.children_with_tokens()
-        .skip_while(|item| item.kind() != SyntaxKind::Eq)
-        .find_map(|item| item.into_node())
-        .map(|node| written(&node))
-}
-
-/// Takes the written header and its initializers (SDOC-4). Callable and
-/// test bodies, member lists, and the attached comment are separate.
-fn signature(node: &SyntaxNode, source: &str) -> String {
-    let before_body = matches!(
-        node.kind(),
-        SyntaxKind::FnDecl | SyntaxKind::NativeFnDecl | SyntaxKind::TestDecl
-    );
-    let before_members = matches!(
-        node.kind(),
-        SyntaxKind::StructDecl | SyntaxKind::EnumDecl | SyntaxKind::NativeTypeDecl
-    );
-    let start = node
-        .children_with_tokens()
-        .find(|element| !element.kind().is_trivia())
-        .map_or_else(
-            || node.span().start,
-            |element| element.text_range().start().into(),
-        );
-    let end = node
-        .children_with_tokens()
-        .find(|element| {
-            (before_body
-                && matches!(
-                    element.kind(),
-                    SyntaxKind::ArrowBody | SyntaxKind::Block | SyntaxKind::NativeContractBody
-                ))
-                || (before_members && element.kind() == SyntaxKind::LBrace)
-        })
-        .map_or_else(
-            || node.span().end,
-            |element| element.text_range().start().into(),
-        );
-    normalized(&source[start as usize..end as usize])
-}
-
-/// Authored annotations and expressions kept intact except for LEX-15 line breaks.
-fn written(node: &SyntaxNode) -> String {
-    normalized(&node.text().to_string())
-}
-
-fn normalized(text: &str) -> String {
-    text.trim().replace("\r\n", "\n").replace('\r', "\n")
 }
