@@ -11,7 +11,7 @@
 
 use crate::common;
 
-use common::{Checked, check, module};
+use common::{Checked, check, locals, module};
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -57,8 +57,51 @@ fn a_whole_function_reaches_its_function_parameter() {
         "fn fixed(items: list<i64, 3>) -> list<i64, 3> => map(stepped, items, twice)\n",
         "fn named(items: list<i64, 3>) -> list<i64, 3> => map(stepped, items, step: twice)\n",
         "fn value(items: list<i64, 3>) -> list<i64, 3> => map(valued, items, twice)\n",
+        "fn fixed_local(items: list<i64, 3>) -> list<i64, 3> {\n",
+        "    let r = map(stepped, items, twice)\n",
+        "    return r\n",
+        "}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // The fixed-size candidate gives the list of one fixed size.
+    assert_eq!(
+        locals(&checked, "fixed_local"),
+        ["items: list<i64, 3>", "r: list<i64, 3>"]
+    );
+}
+
+/// MAP-7 and MAP-2: the fixed-size form with no result gives the whole
+/// function to each child the same way.
+#[test]
+fn a_whole_function_reaches_a_child_with_no_result() {
+    let checked = with_callbacks(concat!(
+        "fn noted(member: i64, step: fn(i64) -> i64) { let seen = step(member) }\n",
+        "fn each(items: list<i64, 3>) { map(noted, items, twice) }\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-17: outside the selection, a function is still no value. Given to
+/// an ordinary generic parameter it is read as a value
+/// (`function.value`), and a generic function cannot return it to a
+/// parameter that takes a function (`function.argument`).
+#[test]
+fn a_function_is_still_no_value_of_an_ordinary_generic() {
+    let checked = with_callbacks(concat!(
+        "fn same<T>(x: T) -> T => x\n",
+        "fn once(f: fn(i64) -> i64) -> i64 => f(1)\n",
+        "fn as_value() -> i64 => same(twice)(3)\n",
+        "fn returned() -> i64 => once(same(twice))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:30 local:type/function.value FN-17",
+            "m.hgl:11:30 type/function.argument FN-17",
+        ],
+        "{}",
+        checked.report,
+    );
 }
 
 /// FN-17: the function reaching the child's parameter is held to it.
@@ -165,3 +208,4 @@ fn an_exported_at_position_is_no_selection() {
         checked.report,
     );
 }
+
