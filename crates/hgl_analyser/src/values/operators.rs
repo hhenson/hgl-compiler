@@ -2533,7 +2533,7 @@ impl<'a> Typer<'a> {
     /// Reads an argument before its place takes its form.
     pub(super) fn argument_read(&mut self, given: Given, ty: &Type) -> Expr {
         if given.retried {
-            self.expression(&given.node, Some(ty))
+            self.committed_expression(&given.node, ty)
         } else {
             given.value
         }

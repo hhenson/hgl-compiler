@@ -4350,7 +4350,9 @@ test constant { assert eval select_side(input:"x") == [.buy] }
 /// held in a typed local, `list<T, 1>`: each alternative reads it as the
 /// fixed list its candidate takes, and each instance selects its own
 /// candidate (GEN-5). An alternative with no candidate rejects the
-/// declaration, naming it (#1015).
+/// declaration, naming it (#1015). The readings of `[value]` are kept by
+/// the alternative being tried among the rest (#1039): one kept for `i64`
+/// does not stand for `f64`.
 #[test]
 fn a_membership_authorises_a_dependent_inline_list_argument() {
     let checked = module(concat!(
@@ -4386,4 +4388,37 @@ fn a_membership_authorises_a_dependent_inline_list_argument() {
     assert_eq!(called(&checked, &instance("c1")), ["score(list<i64, 1>)"]);
     assert_eq!(called(&checked, &instance("c2")), ["score(list<f64, 1>)"]);
     assert_eq!(called(&checked, &instance("c3")), ["score(list<f64, 1>)"]);
+}
+
+/// GEN-3, FN-17: the same inline list read in an anonymous function given
+/// to an operator. The callback's template, `fn(i64) -> i64`, is the same
+/// for each member of `T`; what its body reads is not. A callback's
+/// reading is kept by the alternative being tried among the rest (#1039),
+/// so each member selects its own candidate, and `str` none.
+#[test]
+fn a_membership_reads_a_callback_for_each_alternative() {
+    let checked = module(concat!(
+        "operator score<T>(value: T) -> i64\n",
+        "impl const fn score(value: list<i64, 1>) -> i64 => 1\n",
+        "impl const fn score(value: list<f64, 1>) -> i64 => 2\n",
+        "operator visit<R>(f: fn(i64) -> R, a: i64) -> R\n",
+        "impl fn visit<R>(f: fn(i64) -> R, a: i64) -> R => f(a)\n",
+        "fn inline<T>(value: T) -> i64 requires T in {i64, f64} =>\n",
+        "    visit(fn(x) => score([value]) + x, 1)\n",
+        "fn lacking<T>(value: T) -> i64 requires T in {i64, f64, str} =>\n",
+        "    visit(fn(x) => score([value]) + x, 1)\n",
+        "fn c1() -> i64 => inline(7)\n",
+        "fn c2() -> i64 => inline(8.0)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:20 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("for `T` = `str`"),
+        "{}",
+        checked.report
+    );
 }

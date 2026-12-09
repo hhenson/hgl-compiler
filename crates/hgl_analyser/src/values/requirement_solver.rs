@@ -100,6 +100,26 @@ pub(in crate::values) struct SolverMark {
     candidate: Option<(usize, usize)>,
 }
 
+/// The requirement tests a reading stands under (`Solver::reading_context`).
+pub(in crate::values) struct SolverContext {
+    under_test: Vec<Tested>,
+    requirements_testing: Vec<Testing>,
+    test_root: Option<Location>,
+    spec_root: Option<*const SpecRoot>,
+}
+
+/// The solver's progress as a reading leaves it: counts, and the
+/// shared lists by identity and length (`Solver::footprint`). Two equal
+/// footprints taken around one reading say it recorded nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::values) struct SolverFootprint {
+    past_requiring: u32,
+    cycles: u32,
+    spec_root: Option<*const SpecRoot>,
+    flip_records: Option<(*const Vec<Rc<FlipRecord>>, usize)>,
+    left_out: (*const Vec<Rc<LeftOut>>, usize),
+}
+
 /// The current test an admission may attribute a candidate to (GEN-16).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::values) struct AdmissionFrame(NonZeroUsize);
@@ -189,6 +209,84 @@ impl Solver {
         }
     }
 
+    /// The requirement tests a reading made now stands under, or `None`
+    /// where no reading may be kept: while a test is run again each way
+    /// or answered for the record, whose readings record verdicts
+    /// (`super::readings`, #1039).
+    pub(in crate::values) fn reading_context(&self) -> Option<SolverContext> {
+        self.keeps_readings().then(|| SolverContext {
+            under_test: self.under_test.clone(),
+            // The candidate a frame tests is read only to record where a
+            // repeat leaves it out (`LeftOut`): a pure reading records
+            // none, and a trial's record is taken back with it.
+            requirements_testing: self
+                .requirements_testing
+                .iter()
+                .map(|testing| Testing {
+                    candidate: None,
+                    ..testing.clone()
+                })
+                .collect(),
+            test_root: self.test_root,
+            spec_root: self.spec_root(),
+        })
+    }
+
+    /// True when a reading made in `context` stands under the same
+    /// requirement tests as one made now. The root a past test kept is
+    /// compared only while a whole test is underway: see
+    /// [`Solver::footprint`].
+    pub(in crate::values) fn in_context(&self, context: &SolverContext) -> bool {
+        self.keeps_readings()
+            && self.test_root == context.test_root
+            && (self.test_root.is_none() || self.spec_root() == context.spec_root)
+            && self.under_test == context.under_test
+            && self.requirements_testing.len() == context.requirements_testing.len()
+            && self
+                .requirements_testing
+                .iter()
+                .zip(&context.requirements_testing)
+                .all(|(now, then)| {
+                    now.same_requirement(then)
+                        && now.site == then.site
+                        && now.through_fields == then.through_fields
+                        && now.negated == then.negated
+                })
+    }
+
+    fn keeps_readings(&self) -> bool {
+        !self.answering
+            && !self.speculating
+            && self.flip_verdict.is_none()
+            && self.flip_run.is_none()
+    }
+
+    fn spec_root(&self) -> Option<*const SpecRoot> {
+        self.progress.spec_root.as_ref().map(Rc::as_ptr)
+    }
+
+    /// What a reading may leave in the solver's progress, compared
+    /// before and after it to tell whether it changed any (#1039).
+    /// Where no whole test is underway, the root a past test kept and
+    /// its repeats are read by none: the next test clears them where it
+    /// begins (`enter_root`), so they are left out.
+    pub(in crate::values) fn footprint(&self) -> SolverFootprint {
+        let progress = &self.progress;
+        let live = self.test_root.is_some();
+        SolverFootprint {
+            past_requiring: progress.past_requiring,
+            cycles: progress.cycles,
+            spec_root: self.spec_root().filter(|_| live),
+            flip_records: live.then(|| {
+                (
+                    Rc::as_ptr(&progress.flip_records),
+                    progress.flip_records.len(),
+                )
+            }),
+            left_out: (Rc::as_ptr(&progress.left_out), progress.left_out.len()),
+        }
+    }
+
     /// Number of recursion cycles found so far (GEN-16).
     pub(in crate::values) fn cycles(&self) -> u32 {
         self.progress.cycles
@@ -253,7 +351,8 @@ impl Solver {
 }
 
 /// A named operator requirement being tested (GEN-16), one step of the requirements a test has come through.
-#[cfg_attr(debug_assertions, derive(Clone, Debug, PartialEq))]
+#[derive(Clone)]
+#[cfg_attr(debug_assertions, derive(Debug, PartialEq))]
 pub(super) struct Testing {
     /// The operator it names.
     pub(super) operator: OperatorRef,

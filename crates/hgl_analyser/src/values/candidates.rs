@@ -2594,15 +2594,15 @@ impl<'a> Typer<'a> {
         widening: bool,
         preserves: impl FnOnce(&Expr) -> bool,
     ) -> bool {
+        let mark = self.mark();
         // Past the function's bound nothing more is tried, and the
         // caller leaves its call unjudged.
-        if !self.may_reread() {
+        let Some((value, clean)) = self.trial_expression(node, ty) else {
+            self.take_back(mark, false);
             return true;
-        }
-        let mark = self.mark();
-        let value = self.expression(node, Some(ty));
+        };
         let value = self.fit(value, ty, "its place");
-        let fits = self.take_back(mark, false);
+        let fits = self.take_back(mark, false) && clean;
         fits && (widening || !widens_an_entry(&value)) && preserves(&value)
     }
 
@@ -2675,7 +2675,11 @@ impl<'a> Typer<'a> {
                 checking[position].value = given.value.clone();
                 continue;
             }
-            if !self.may_reread() {
+            // A callback whose reading is kept is not read again, and
+            // spends none of the construct's allowance (EXPR-5, #1039).
+            let kept =
+                given.dependent_callback.is_none() && self.keeps_callback(&given.node, &template);
+            if !kept && !self.may_reread() {
                 return None;
             }
             let mark = self.mark();

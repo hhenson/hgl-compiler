@@ -141,6 +141,8 @@ mod provisional_types;
 mod quantifiers;
 mod read_flow;
 mod read_results;
+// Readings kept by node, expected type and context, to be used again (#1039; EXPR-5, FN-17).
+mod readings;
 mod requirement_solver;
 mod requirements;
 mod selection;
@@ -956,6 +958,9 @@ struct Typer<'a> {
     spent: bool,
     /// The active requirement tests and their rollback state.
     solver: Solver,
+    /// The readings of the construct being read, kept to be used again
+    /// where their node is read in the same context (#1039).
+    readings: readings::Readings<'a>,
     /// The values of the module constants this function's constants
     /// have named (UNIT-13): a constant named twice is read once.
     constants: crate::constant::Constants,
@@ -1087,6 +1092,7 @@ impl<'a> Typer<'a> {
             modes: Modes::default(),
             flow: Flow::default(),
             solver: Solver::default(),
+            readings: readings::Readings::default(),
             selection: Selector::default(),
             constants: Default::default(),
             type_query_locations: Vec::new(),
@@ -1390,6 +1396,7 @@ impl<'a> Typer<'a> {
         self.rereads = allowance(node);
         self.spent = false;
         self.construct = self.at(node);
+        self.readings.clear();
         Some(outer)
     }
 
@@ -1398,6 +1405,7 @@ impl<'a> Typer<'a> {
     /// spends none of the allowance of the one that holds it.
     fn end_construct(&mut self, outer: Option<Construct>) {
         if let Some(outer) = outer {
+            self.readings.clear();
             self.rereads = outer.rereads;
             self.spent = outer.spent;
             self.construct = outer.at;

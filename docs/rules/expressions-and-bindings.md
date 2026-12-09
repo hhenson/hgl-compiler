@@ -82,6 +82,7 @@ analyser: partial
 - A graph instance rechecks newly known values against established field, tuple, list, set and dictionary entry types (GEN-7).
 - A graph instance refits an assigned list literal's known entries against the element type established by the inferred variable's initializer (EXPR-3, GEN-7).
 - What is read again to learn its place's type is counted for each statement, so a statement is judged the same whatever comes before it; one that needs more than its bound, 10,000 and 16 for each node of its syntax, is local `reading.limit`, and is not accepted
+- A reading of an argument or an anonymous function is kept for its statement by its node, the type expected of it and the state it is read in, the membership alternative being tried included (GEN-3), and is used again where the same reading recurs: a candidate's trial or the committed read. A reused reading is not counted, so callbacks nested through an operator are read once for each level (FN-17, #1039). Left: an operand read first with nothing expected, and arguments tried with a different type at each level, are still counted for each reading (#1039 step 3)
 - A written generic value argument that is a live connection rejects with
   `generic.argument_constant` (GEN-8).
 - Left: A required-constant call to a `const fn` can pass checking without its

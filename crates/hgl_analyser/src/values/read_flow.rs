@@ -12,8 +12,10 @@ use crate::{
 };
 
 /// The local state a read owns. Modes and the requirement solver have separate state.
-#[derive(Clone, Default)]
-#[cfg_attr(debug_assertions, derive(Debug, PartialEq))]
+// `PartialEq` compares two readers' states: the rollback check, and the
+// context a memoised reading was read in (`super::readings`).
+#[derive(Clone, Default, PartialEq)]
+#[cfg_attr(debug_assertions, derive(Debug))]
 pub(super) struct Flow {
     /// The parameters and locals found so far.
     pub(super) locals: Vec<Local>,
