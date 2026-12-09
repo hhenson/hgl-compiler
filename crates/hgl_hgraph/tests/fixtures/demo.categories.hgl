@@ -30,6 +30,47 @@ test nominal_categories {
     assert kind(Label(text: "a")) == "struct"
 }
 
+# GEN-3, GEN-10, OPS-14: an abstract struct is in `abstract struct` and a
+# concrete one in `struct`, disjoint; the static type decides.
+abstract struct Leg {}
+struct Fixed : Leg {
+    rate: f64
+}
+struct Timed : Leg {
+    rank: i64
+    at: zoned_datetime
+}
+impl const fn kind<T>(value: T) -> str requires T in abstract struct => "abstract struct"
+operator ordered_field<T>(value: T) -> bool
+impl const fn ordered_field(value: i64) -> bool => true
+impl const fn ordered_field(value: f64) -> bool => true
+operator pair_kind<L, R>(lhs: L, rhs: R) -> str
+impl const fn pair_kind<S>(lhs: S, rhs: S) -> str
+    requires S in abstract struct => "abstract"
+impl const fn pair_kind<S>(lhs: S, rhs: S) -> str
+    requires S in struct && each T in field_types(S) { ordered_field(T) -> bool }
+    => "concrete"
+const fn as_legs(lhs: Leg, rhs: Leg) -> str => pair_kind(lhs, rhs)
+const fn leg_kind(value: Leg) -> str => kind(value)
+const fn any_struct<S>(value: S) -> bool
+    requires S in struct || S in abstract struct => true
+const fn leg_seen(value: Leg) -> bool => any_struct(value)
+const fn forwarded_parent<S>(value: S) -> str requires S in abstract struct => kind(value)
+const fn forwarded_parent_leg(value: Leg) -> str => forwarded_parent(value)
+test abstract_and_concrete_categories {
+    let low = Fixed(rate: 1.0)
+    let high = Fixed(rate: 2.0)
+    let london = Timed(rank: 1, at: @2026-09-03T09:30+01:00[Europe/London])
+    assert as_legs(low, london) == "abstract"
+    assert pair_kind(low, high) == "concrete"
+    assert leg_kind(london) == "abstract struct"
+    assert forwarded_parent_leg(low) == "abstract struct"
+    assert kind(low) == "struct"
+    assert leg_seen(low)
+    assert any_struct(low)
+    assert any_struct(Label(text: "a"))
+}
+
 # GEN-10: ordinary specialization and an independently typed callback
 # retain the whole tuple sequence, with no extra tuple nesting.
 const fn echo<...Ts>(value: tuple<Ts>) -> tuple<Ts> => value
@@ -104,6 +145,16 @@ const fn rejected_pack_count() -> tuple<i64> => pair((1,))
 const fn pack_is_not_one_type<...Ts>(value: list<Ts>) -> bool => true
 # expect-error(type, "generic.argument_kind")
 const fn category_takes_no_value() -> bool => type_category<1>()
+# expect-error(operator, "operator.no_candidate")
+const fn rejected_unordered_pair(lhs: Timed, rhs: Timed) -> str => pair_kind(lhs, rhs)
+# expect-error(operator, "operator.no_candidate")
+const fn rejected_parent_shown(value: Leg) -> str => shown(value)
+# expect-error(constraint, "requires.unmet")
+const fn rejected_parent_struct(value: Leg) -> bool => only_struct(value)
+# expect-error(constraint, "requires.unmet")
+const fn rejected_enum_struct(value: Tag) -> bool => any_struct(value)
+# expect-error(constraint, "requires.unmet")
+const fn rejected_concrete_parent<T>(value: T) -> str requires T in struct => forwarded_parent(value)
 
 # GEN-10: independent enclosing packs both survive tuple forwarding.
 const fn combine<...As, ...Bs>(left: tuple<As>, right: tuple<Bs>, joined: tuple<As, Bs>) -> tuple<As, Bs> => echo(joined)

@@ -70,11 +70,6 @@ const PENDING: &[Pending] = &[
         opening: "operator bump<T>(var value: T, by: T)             # every candidate marks `value`",
         reason: "GEN-6, FN-15: `var` in a requirement's argument (#1051)",
     },
-    Pending {
-        file: GENERICS,
-        opening: "module examples.abstract_category",
-        reason: "GEN-3: `abstract struct` category in requires (#1071)",
-    },
 ];
 
 #[test]

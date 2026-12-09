@@ -266,6 +266,13 @@ impl Parser<'_> {
                 // GEN-3: category keywords are no types or values, and
                 // are admitted only on this side of a membership.
                 self.leaf(ConstraintCategory);
+            } else if membership && self.at(KwAbstract) && self.nth(1) == KwStruct {
+                // GEN-3: `abstract struct` is the category of the
+                // abstract structs, written as two keywords.
+                self.start(ConstraintCategory);
+                self.bump();
+                self.bump();
+                self.finish();
             } else {
                 self.constraint_operand();
             }

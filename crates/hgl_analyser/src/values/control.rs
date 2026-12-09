@@ -926,7 +926,7 @@ impl<'a> Typer<'a> {
             && super::requirements::category_holds(
                 self.env.program,
                 &sequence.ty,
-                SyntaxKind::KwStruct,
+                super::requirements::Categories::ANY_STRUCT,
             ) == Some(true)
         {
             self.results.defer_field_loop();
