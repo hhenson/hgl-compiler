@@ -3205,6 +3205,7 @@ pub(super) fn instances_hold(
         .chain(crate::type_values::instance_declarations(program))
         .chain(crate::key_types::instance_declarations(program))
         .chain(super::sizes::instance_declarations(program))
+        .chain(deferring_declarations(program))
         .collect();
     loop {
         let more: Vec<(usize, usize)> = passed
@@ -3340,7 +3341,8 @@ pub(super) fn instances_hold(
                 || dependent_patterns.contains(&made.callee)
                 || !constants.is_empty()
                 || program.generic_store_bodies.contains(&made.callee)
-                || crate::type_values::has_instance_query(program, made.callee);
+                || crate::type_values::has_instance_query(program, made.callee)
+                || defers_to_instances(program, made.callee);
             let recheck_resultless = made.generics.contains(&Argument::NoResult);
             // CTRL-6: a label that names a generic value parameter
             // (CTRL-12) comes to the value this call passes only in the
@@ -4510,6 +4512,25 @@ fn resolved_key(
         ..crate::InstanceInputs::default()
     };
     program.instance_key(callee, generics, answers, inputs)
+}
+
+/// GEN-7: whether the admission of `declaration` left a use to each
+/// of its instances ([`Program::defer_to_instances`]): each instance
+/// reads it, and reports what it finds at the call that makes it.
+fn defers_to_instances(program: &Program, (module, declaration): (usize, usize)) -> bool {
+    !program
+        .deferred_uses(program.modules[module].declarations[declaration].at)
+        .is_empty()
+}
+
+/// The declarations whose admission left a use to their instances.
+fn deferring_declarations(program: &Program) -> impl Iterator<Item = (usize, usize)> + '_ {
+    program
+        .modules
+        .iter()
+        .enumerate()
+        .flat_map(|(module, unit)| (0..unit.declarations.len()).map(move |at| (module, at)))
+        .filter(|&declaration| defers_to_instances(program, declaration))
 }
 
 /// The inputs a made call gives its instance.

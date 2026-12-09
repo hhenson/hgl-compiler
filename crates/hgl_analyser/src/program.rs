@@ -77,6 +77,9 @@ pub struct Program {
     /// ([`Program::make_instance`]). A `RefCell` lets a stage that holds
     /// the program by shared reference add one (interior mutability).
     pub(crate) instance_set: std::cell::RefCell<crate::instance_set::InstanceSet>,
+    /// What each generic declaration leaves to its instances (GEN-7),
+    /// recorded where it is admitted ([`Program::obligations`]).
+    pub(crate) deferred_uses: std::cell::RefCell<crate::obligations::Deferred>,
 }
 
 impl Program {

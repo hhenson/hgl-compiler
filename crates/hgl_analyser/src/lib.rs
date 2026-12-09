@@ -100,6 +100,7 @@ pub use instance_set::{Instance, InstanceId, InstanceKey, InstanceSet, InstanceS
 pub use monomorphise::{CallableLimit, CallableLimits, Monomorphised, monomorphise};
 mod laws;
 pub mod monomorphise;
+pub mod obligations;
 pub mod pack_slots;
 mod phases;
 mod program;

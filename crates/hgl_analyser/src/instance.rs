@@ -388,8 +388,6 @@ impl Program {
             changed_results: RefCell::new(Vec::new()),
         };
         let graph = declared.phases.get(declaration) == Some(&Some(Phase::Graph));
-        let recheck_endpoints =
-            crate::values::node_endpoint_reads(declared, declaration, Some(&taken));
         let mut reread_body = false;
         let mut selected_pack_branches = Vec::new();
         let reread_inputs = InstanceInputs {
@@ -397,29 +395,20 @@ impl Program {
             pack_inputs: pending_forwards,
             ..inputs
         };
-        // GEN-7: a callback bound to no result can change how the
-        // instance reads its tail expression or an explicit return.
-        if (inputs.test_candidates.is_some()
-            || recheck_endpoints
-            || (!functions.is_empty() && self.callback_phase_bodies.contains(&(module, declaration)))
-            // TYPE-10: an annotation extent awaits a concrete category.
-            || self.deferred_list_sizes.contains(&(module, declaration))
-            || self.generic_field_loops.contains(&(module, declaration))
-            || generics.contains(&Argument::NoResult)
-            || pending_forwards.is_some()
-            || !inputs.constants.is_empty()
-            || self.generic_store_bodies.contains(&(module, declaration))
-            // TYPE-18: a cold query's operand is absent from runtime HIR.
-            // Re-read it with concrete inputs so selected result types are
-            // retained without retaining or executing the operand's calls.
-            || crate::type_values::has_instance_query(self, (module, declaration))
-            || (!generics.is_empty()
-                && (crate::values::has_dependent_index(self, (module, declaration), &body)
-                    || crate::formatting::has_dependent_formatting(
-                        self,
-                        (module, declaration),
-                        &body,
-                    ))))
+        // GEN-7, steps 2 and 3 of hgl-compiler#1040: the instance reads
+        // its body again where the declaration recorded an obligation
+        // that needs a reading with these inputs, and only there.
+        let given = crate::obligations::Given {
+            generics,
+            inputs: &inputs,
+            functions: !functions.is_empty(),
+            pack_entries: pending_forwards.is_some(),
+            signature: &taken,
+        };
+        if self
+            .obligations((module, declaration))
+            .iter()
+            .any(|obligation| obligation.needs_reading(self, (module, declaration), &given))
             && let Some((reread, branches)) = crate::values::reread_instance_body(
                 self,
                 (module, declaration),
