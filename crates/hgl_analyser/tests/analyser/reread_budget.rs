@@ -268,6 +268,31 @@ fn a_construct_past_its_allowance_is_reported_and_the_next_is_judged() {
     );
 }
 
+/// EXPR-5, GEN-5: the same comparison nested four to seven deep is
+/// judged, with no report of its own, and the statement after it as it
+/// would be alone. Each level's trial reading of an operand is kept and
+/// used again where the same type is expected of it (#1039): before
+/// readings were kept, four levels were past the allowance.
+#[test]
+fn a_comparison_nested_seven_deep_is_judged() {
+    for depth in 4..=7 {
+        let mut nested = String::from("maybe == null");
+        for _ in 0..depth {
+            nested = format!("[{nested}] == [true]");
+        }
+        let text = format!(
+            "module m\nconst fn nested(maybe: i64?) -> i64 {{\n    let held = {nested}\n    \
+             let wrong = true + .nan\n    return 0\n}}\n"
+        );
+        let checked = check(&[("m.hgl", &text)]);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:22 operator/operator.no_candidate OPS-1"],
+            "depth {depth}"
+        );
+    }
+}
+
 /// FN-17 and EXPR-5: a callback given to an operator is read under the
 /// call's template and again where the call is committed. Its reading is
 /// kept by node, template and the state it is read in, and a reading
