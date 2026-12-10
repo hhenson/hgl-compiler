@@ -35,6 +35,7 @@ driver: partial
 analyser: done
 
 - `run` is written in an application and in an integration test: in a test that is none it is `run.position`
+- `eval` and `run` in a function body, a test's helper and an anonymous function included, or in a declaration expression are `run.position` at the word; blocks held by a test's own `assert raises`, `if` and `for` statements remain admitted
 - A run statement in a module is UNIT-14's
 
 transpiler: done

@@ -135,10 +135,16 @@ fn an_annotation_before_documentation_expects_the_declarations_line() {
 /// "Deliberate rejection, complete module, value code in a test ... In
 /// `t`, outside an `eval`, `pass(1)` is a call of a graph in value code,
 /// and rejects ... Proposed: both reject with `call.role`."
-const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[(
-    "examples.test_value_code",
-    &[(8, "function-kind/call.role")],
-)];
+const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
+    (
+        "examples.test_value_code",
+        &[(8, "function-kind/call.role")],
+    ),
+    (
+        "examples.eval_placement",
+        &[(6, "phase/run.position"), (12, "phase/run.position")],
+    ),
+];
 
 /// Examples that import another example of their own document: the
 /// document, the importing module and the module it imports.
