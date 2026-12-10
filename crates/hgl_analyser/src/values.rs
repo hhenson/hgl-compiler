@@ -1256,15 +1256,16 @@ impl<'a> Typer<'a> {
     /// index of the owner the read is under (#1469): slice 5.1 (#1441)
     /// answers from that index, and must answer as this scan does.
     fn node_at(&self, at: Location) -> Option<SyntaxNode> {
-        if at.file != self.env.file {
-            return None;
-        }
-        let found = self
-            .env
-            .declaration
-            .syntax
-            .descendants()
-            .find(|node| node.span() == at.span);
+        // Another file has no node here; the index must agree.
+        let found = (at.file == self.env.file)
+            .then(|| {
+                self.env
+                    .declaration
+                    .syntax
+                    .descendants()
+                    .find(|node| node.span() == at.span)
+            })
+            .flatten();
         if cfg!(debug_assertions)
             && let Some(tree) = &self.env.program.body_tree
             && let Some(owner) = self.env.declaration.owner

@@ -82,9 +82,10 @@ pub struct Program {
     /// recorded where it is admitted ([`Program::obligations`]).
     pub(crate) deferred_uses: std::cell::RefCell<crate::obligations::Deferred>,
     /// The body tree of the files analysed and its bridge to their
-    /// syntax (#1254), while they are analysed; `None` after, and for a
-    /// program not made by analysis. Debug builds check each
-    /// `Typer::node_at` answer against its site index.
+    /// syntax (#1254), from assembly on; `None` for a program not made
+    /// by analysis. Debug builds check each `Typer::node_at` answer
+    /// against its site index, a target's reads after analysis
+    /// included.
     pub(crate) body_tree: Option<std::rc::Rc<crate::body::Built>>,
 }
 

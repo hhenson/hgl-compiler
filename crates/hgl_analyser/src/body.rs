@@ -79,7 +79,7 @@ impl BodyStore {
 }
 
 /// What the builder makes: the frozen store and the bridge beside it.
-/// The program holds it while it is analysed
+/// The program holds it from assembly on
 /// ([`crate::Program::body_tree`]).
 pub(crate) struct Built {
     /// The store.
