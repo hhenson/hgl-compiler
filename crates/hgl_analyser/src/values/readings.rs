@@ -1,5 +1,5 @@
 //! Memoised readings of an expression or a callback within one construct
-//! (#1039, step 2; EXPR-5, FN-17, GEN-5).
+//! (#1039, steps 2 and 3; EXPR-5, FN-17, GEN-5).
 //!
 //! The typing pass reads some syntax more than once: an argument that
 //! takes its type from its place is tried as each candidate's parameter
@@ -14,11 +14,29 @@
 //! with the expected type and that state ([`Context`]): the environment,
 //! with the instance's or a membership trial's arguments (GEN-3, GEN-7);
 //! the modes; the flow (locals, facts, assignment and return state); the
-//! selection and sink state; and the requirement tests it stands under
-//! (GEN-10, GEN-16). Nothing is kept while a requirement test is run
-//! again each way or answered for the record. A membership alternative
-//! is in the key twice: as the trial's arguments in the environment, and
-//! as the types the call's requirement test is supplied with.
+//! selection and sink state; and what it reads of the requirement tests
+//! standing where it began (GEN-10, GEN-13, GEN-16). Nothing is kept
+//! while a requirement test is run again each way or answered for the
+//! record. A membership alternative is in the key twice: as the trial's
+//! arguments in the environment, and as the types the call's requirement
+//! test is supplied with.
+//!
+//! The tests standing where a reading began it reads only by key: it
+//! looks for a repeat of a requirement (`repeat`), for one under test
+//! (`known_answer`), counts one operator's tests against GEN-13's bound,
+//! and reads an answer kept for another candidate. The solver notes those
+//! lookups while the reading is under way. Where none found anything
+//! below the reading, it stands under any tests where the same keys find
+//! nothing either and no operator stands more often; a reading that found
+//! something below it stands only under the same tests.
+//!
+//! An operator call whose result is a closed scalar type that every
+//! candidate gives ([`Typer::closed_result`]) is kept by that type, not
+//! by the type its place expects: the place infers no generic parameter
+//! (GEN-2) and tells no candidate from another (GEN-5), and what fits it
+//! is [`Typer::fit`]'s to say. A committed read where nothing or that
+//! type is expected uses it; a trial where another plain type is expected
+//! has it fitted there, which reports as the reading would have.
 //!
 //! Three parts of that state are compared more narrowly, each because the
 //! reading cannot see the rest. An anonymous function's body is read in a
@@ -42,7 +60,9 @@
 //! context recurs, a committed one included: there is nothing to apply.
 //! A reading that changed something serves only a trial that takes it
 //! back ([`Typer::take_back`]), which asks only for the value read and
-//! whether it was reported.
+//! whether it was reported. A reading used again without its effects is
+//! counted, so a reading around it is not judged pure; a literal trial
+//! is taken back whole, and leaves the count as it found it.
 //!
 //! What is not part of the key, on purpose: the caches, which a reading
 //! may fill but which do not change what it reads; and the construct's
@@ -262,6 +282,8 @@ impl<'a> Typer<'a> {
         self.footprint() == context.footprint
             && Rc::ptr_eq(&self.env, &context.env)
             && self.modes == context.modes
+            && self.results.sinks() == context.sinks
+            && self.pair_scope() == context.pair_scope
             && self.selection.callback_captures == context.callback_captures
             && self.selection.probing_pair_role == context.probing_pair_role
             && same_bindings(&self.immediate_values(), &context.immediate_values)

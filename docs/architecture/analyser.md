@@ -762,6 +762,22 @@ reported. A reused reading spends none of the construct's allowance of
 rereads (`reading.limit`). So a callback holding another such call is
 read once for each level, not twice (#821, #1039).
 
+Two readings stand for one another more widely than their state's
+equality. An operator call whose result is a closed scalar type that
+every candidate gives, a comparison or `wrap<T>(values: T) -> i64`, is
+kept by that type whatever its place: the place infers nothing and tells
+no candidate from another, so a committed read where nothing or that
+type is expected uses it, and a trial where another plain type is
+expected has it fitted there. And of the requirement tests standing
+where a reading began, the reading reads only what it looks up by key
+(`repeat`, `known_answer`, GEN-13's counts, the answer cache); the
+solver notes those lookups, and the reading stands under other tests
+where they find the same. So a comparison of lists nested to any depth
+and `wrap([...])` nested forty deep are judged, where each level tried
+the level inside under each candidate's type. A call whose result its
+place decides, `pick<T>(values: list<T>) -> T`, is read again for each,
+and its nesting still meets `reading.limit`.
+
 The pass is built form by form. So far it reads:
 
 | Form | Rule | What is done |
