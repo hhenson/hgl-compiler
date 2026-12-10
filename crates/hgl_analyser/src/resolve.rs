@@ -2700,8 +2700,12 @@ fn arg_keys_call(body: &OwnerBody, domain: Use, grouped: bool) -> Option<Vec<&In
     let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
         return None;
     };
-    // The callee's first word, qualified or not.
-    if !path.first().is_some_and(|word| &*word.text == "arg_keys") {
+    // GEN-17 uses an unqualified callee. A qualified path includes its
+    // `::` token and follows UNIT-2 lookup.
+    let [name] = path.as_slice() else {
+        return None;
+    };
+    if &*name.text != "arg_keys" {
         return None;
     }
     Some(

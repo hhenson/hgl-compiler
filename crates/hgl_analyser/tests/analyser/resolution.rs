@@ -519,6 +519,68 @@ fn an_alias_qualifies_a_public_declaration() {
     assert_eq!(checked.prelude_names("m"), NONE);
 }
 
+/// UNIT-2, CTRL-12, GEN-17: a qualified loop domain resolves its
+/// exported function and binds a list element as an ordinary iteration name.
+#[test]
+fn arg_keys_alias_resolves_exported_loop_domain() {
+    let checked = check(&[
+        (
+            "feeds.hgl",
+            "module feeds\nexport const fn rows() -> list<i64> => [1]\n",
+        ),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "use feeds as arg_keys\n",
+                "const fn first() -> i64 {\n",
+                "    for row in arg_keys::rows() {\n",
+                "        return row\n",
+                "    }\n",
+                "    return 0\n",
+                "}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        uses(&checked, "m"),
+        ["rows 4:26 -> feeds value function", "row 5:16 -> Iteration"]
+    );
+}
+
+/// UNIT-2, CTRL-12, GEN-17: a qualified loop domain checks that the
+/// named function exists and is public.
+#[test]
+fn arg_keys_alias_rejects_private_and_missing_loop_domains() {
+    let checked = check(&[
+        (
+            "feeds.hgl",
+            "module feeds\nconst fn rows() -> list<i64> => [1]\n",
+        ),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "use feeds as arg_keys\n",
+                "const fn probe() {\n",
+                "    for row in arg_keys::rows() {}\n",
+                "    for row in arg_keys::missing() {}\n",
+                "}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:26 module/import.private UNIT-2",
+            "m.hgl:5:26 name/import.unknown_name UNIT-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 // ---- GEN-1 and GEN-14: generics ----
 
 /// GEN-8 and GEN-14: a request names a callable and checks its written
