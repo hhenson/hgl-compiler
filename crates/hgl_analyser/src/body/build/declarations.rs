@@ -187,6 +187,7 @@ pub(super) fn owner(lower: &mut Lower<'_>, root: &SyntaxNode) {
                     Some(text) => lower.atom(Literal::String(text.text().into()), at),
                     None => lower.missing(code, code.span().end),
                 };
+                lower.record(code, root);
                 lower.root(Slot::ErrorCode(index as u32), root);
             }
         }

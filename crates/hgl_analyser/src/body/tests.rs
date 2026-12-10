@@ -556,19 +556,29 @@ fn parsed_alone(text: &str) -> Vec<ParsedFile> {
     vec![parsed(&mut sources, "fixture.hgl", text)]
 }
 
-#[test]
-fn a_pack_clause_lowers_its_callable_and_each_key_to_a_reference() {
-    // FN-8, FN-19: `f` and each excluded key are references made at the
-    // clause (designer finding 6 on #1437).
-    let text = concat!(
-        "module m\n",
-        "operator each_slot<R, ...Ps, ...As, const key: str = \"key\", const index: str = \"index\">(\n",
-        "    f: fn(...{Ps}) -> R,\n",
-        "    args: ...{As for f without key, index},\n",
-        ") -> list<R>\n",
+/// A clause reference resolution binds: its name, its token's start
+/// and its binding.
+type Bound = (String, u32, crate::Binding);
+
+/// Builds and analyses an operator whose callable parameter is
+/// `callable` and whose pack has the clause `clause`. Gives the names of
+/// the references made at the clause, the roles of the pack's inputs,
+/// each clause reference resolution binds, and the text.
+fn pack_clause(callable: &str, clause: &str) -> (Vec<String>, Vec<Role>, Vec<Bound>, String) {
+    let text = format!(
+        concat!(
+            "module m\n",
+            "operator each_slot<R, ...Ps, ...As, const key: str = \"key\", const index: str = \"index\">(\n",
+            "    {callable}: fn(...{{Ps}}) -> R,\n",
+            "    args: ...{{As {clause}}},\n",
+            ") -> list<R>\n",
+        ),
+        callable = callable,
+        clause = clause
     );
-    let (_, built) = built(text);
+    let (_, built) = built(&text);
     let body = &built.store.owners[0];
+    assert_eq!(super::clean::faults(&built.store), Vec::new(), "{clause}");
     let names: Vec<String> = body
         .terms
         .iter()
@@ -579,7 +589,6 @@ fn a_pack_clause_lowers_its_callable_and_each_key_to_a_reference() {
             _ => None,
         })
         .collect();
-    assert_eq!(names, ["f", "key", "index"]);
     let pack = body
         .terms
         .iter()
@@ -592,37 +601,93 @@ fn a_pack_clause_lowers_its_callable_and_each_key_to_a_reference() {
         })
         .expect("a pack type with a clause");
     let roles: Vec<Role> = pack.iter().map(|input| input.role.clone()).collect();
-    assert_eq!(
-        roles,
-        [
-            Role::Operand(Operand::ElementType),
-            Role::Operand(Operand::For),
-            Role::Operand(Operand::Excluded),
-            Role::Operand(Operand::Excluded),
-        ]
-    );
-    assert_eq!(super::clean::faults(&built.store), Vec::new());
 
-    // Resolution binds each by its term: the keys to the generic value
-    // parameters.
     let mut sources = SourceMap::new();
-    let files = vec![parsed(&mut sources, "fixture.hgl", text)];
+    let files = vec![parsed(&mut sources, "fixture.hgl", &text)];
     let mut diagnostics = Diagnostics::new();
     let program = crate::analyse(&files, &mut diagnostics);
     let module = program.module("m").expect("the module");
-    let bound: Vec<String> = module
+    let mut bound: Vec<Bound> = module
         .bindings
-        .keys()
-        .filter(|key| key.owner() == super::owner::OwnerId(0))
-        .filter(|key| body.origin(body.term_site(key.term())).form == WrittenForm::PackFor)
-        .filter_map(|key| match body.term(key.term()) {
-            Term::Ref(super::terms::NameKey::Lexical(path)) => Some(path[0].text.to_string()),
+        .iter()
+        .filter(|(key, _)| key.owner() == super::owner::OwnerId(0))
+        .filter(|(key, _)| body.origin(body.term_site(key.term())).form == WrittenForm::PackFor)
+        .filter_map(|(key, binding)| match body.term(key.term()) {
+            Term::Ref(super::terms::NameKey::Lexical(path)) => Some((
+                path[0].text.to_string(),
+                path[0].span.start,
+                binding.clone(),
+            )),
             _ => None,
         })
         .collect();
-    let mut bound = bound;
-    bound.sort();
-    assert_eq!(bound, ["f", "index", "key"]);
+    bound.sort_by_key(|(_, start, _)| *start);
+    (names, roles, bound, text)
+}
+
+#[test]
+fn a_pack_clause_lowers_its_callable_and_each_key_to_a_reference() {
+    use Operand::{ElementType, Excluded, For};
+    // FN-8, FN-19: the callable and each excluded key are references
+    // made at the clause (designer finding 6 on #1437), and resolution
+    // binds each by its term: the callable to the parameter, the keys to
+    // the generic value parameters.
+    let (names, roles, bound, text) = pack_clause("f", "for f without key, index");
+    assert_eq!(names, ["f", "key", "index"]);
+    assert_eq!(
+        roles,
+        [ElementType, For, Excluded, Excluded].map(Role::Operand)
+    );
+    let clause = text.find("for f").expect("the clause") as u32;
+    let starts: Vec<(&str, u32)> = bound
+        .iter()
+        .map(|(name, start, _)| (name.as_str(), *start))
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            ("f", clause + 4),
+            ("key", clause + 14),
+            ("index", clause + 19)
+        ]
+    );
+    assert!(matches!(
+        bound[0].2,
+        crate::Binding::Local {
+            kind: crate::LocalKind::Parameter,
+            ..
+        }
+    ));
+
+    // LEX-10: `without` is a contextual word. The name after `for` is the
+    // callable whatever its spelling; only the word after the callable
+    // separates the keys.
+    let (names, roles, bound, text) = pack_clause("without", "for without without key, index");
+    assert_eq!(names, ["without", "key", "index"]);
+    assert_eq!(
+        roles,
+        [ElementType, For, Excluded, Excluded].map(Role::Operand)
+    );
+    let callable = text.find("for without").expect("the clause") as u32 + 4;
+    assert_eq!(bound[0].0, "without");
+    assert_eq!(bound[0].1, callable);
+    let parameter = text.find("without: fn").expect("the parameter") as u32;
+    assert!(
+        matches!(
+            &bound[0].2,
+            crate::Binding::Local {
+                kind: crate::LocalKind::Parameter,
+                at,
+            } if at.span.start == parameter
+        ),
+        "{bound:?}"
+    );
+    assert_eq!(bound.len(), 3, "{bound:?}");
+
+    let (names, roles, bound, _) = pack_clause("without", "for without");
+    assert_eq!(names, ["without"]);
+    assert_eq!(roles, [ElementType, For].map(Role::Operand));
+    assert_eq!(bound.len(), 1, "{bound:?}");
 }
 
 /// The bridge gives the use a node lowered to (designer finding 3 on
@@ -727,4 +792,54 @@ fn each_example_has_a_key_of_its_own() {
     keys.sort_by_key(|key| (key.file, key.parent, key.ordinal, key.example));
     keys.dedup();
     assert_eq!(keys.len(), count, "every owner has a key of its own");
+}
+
+/// A qualified callee is a reference at its `QualifiedName`, and the
+/// bridge gives that node the callee edge's use: a construction's and a
+/// constraint call's (designer finding 3 on #1437).
+#[test]
+fn a_qualified_callee_is_the_use_of_its_name() {
+    let text = concat!(
+        "module m\n",
+        "const fn f() -> i64 => pc::Box<i64>(value: 1).value\n",
+        "const fn g<T>(x: T) -> T requires pc::comparable(T) => x\n",
+    );
+    let (_, built) = built(text);
+    for (index, kind) in [
+        (0, SyntaxKind::TypedConstructor),
+        (1, SyntaxKind::ConstraintCall),
+    ] {
+        let owner = super::owner::OwnerId(index);
+        let body = &built.store.owners[index as usize];
+        let nodes = &built.bridge.owners[index as usize];
+        let call = nodes
+            .iter()
+            .find(|node| node.kind() == kind)
+            .unwrap_or_else(|| panic!("a {kind:?}"));
+        let qualified = call
+            .children()
+            .find(|kid| kid.kind() == SyntaxKind::QualifiedName)
+            .expect("a qualified name");
+        let named = built
+            .bridge
+            .use_of(owner, &qualified)
+            .expect("the name's use");
+        assert_eq!(body.origin(named.at).form, WrittenForm::QualifiedName);
+        let applied = built.bridge.use_of(owner, call).expect("the call's use");
+        let callee = match body.term(applied.term) {
+            Term::Apply {
+                head: Head::Callable(callee),
+                ..
+            } => *callee,
+            Term::Apply { inputs, .. } => {
+                inputs
+                    .iter()
+                    .find(|input| input.role == Role::Operand(Operand::Callee))
+                    .expect("a callee input")
+                    .value
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(named, callee, "{kind:?}");
+    }
 }

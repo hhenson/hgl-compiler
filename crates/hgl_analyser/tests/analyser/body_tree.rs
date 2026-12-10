@@ -8,8 +8,8 @@
 //! (each fenced block and each `.hgl` file, the conformance cases
 //! included), Core itself, and the workspace's examples. A whole file is
 //! read as one; a run of declarations as a fragment; a run of statements
-//! as the body of a function. What does not parse cleanly so is no
-//! clean parse, and is left out.
+//! as the body of a function. Every file must parse cleanly; a fragment
+//! that does not is no clean parse, and must be one of [`UNPARSED`].
 
 use crate::common;
 
@@ -53,11 +53,107 @@ fn clean_parse(name: &str, text: &str) -> Option<ParsedFile> {
         })
 }
 
+/// The specification's fragments that do not parse cleanly yet, each
+/// as its document under `spec/` and its first line, trimmed: the
+/// parser corpus's pending samples (`hgl_parser/tests/corpus.rs`).
+const UNPARSED: &[(&str, &str, &str)] = &[
+    (
+        "hgl_core/spec/compound-assignment.md",
+        "export operator iadd_<L, R>(var lhs: L, rhs: R)",
+        "ASG-1, ASG-5: `var` in a requirement's argument (#1051)",
+    ),
+    (
+        "hgl_core/spec/compound-assignment.md",
+        "struct Money { pence: i64 }",
+        "ASG-1, ASG-2: a configured compound operator (#1051)",
+    ),
+    (
+        "hgl_core/spec/diagnostics.md",
+        "export operator debug_print<...As, ...Ks>(",
+        "FN-19 pack spreading (#434)",
+    ),
+    (
+        "hgl_spec/spec/language/expressions-and-bindings.md",
+        "const fn tally(words: list<str>, step: i64) -> str {",
+        "EXPR-18: a configured compound operator (#1051)",
+    ),
+    (
+        "hgl_spec/spec/language/expressions-and-bindings.md",
+        "enum Mode { fast, exact }",
+        "EXPR-18: a configured compound operator (#1051)",
+    ),
+    (
+        "hgl_spec/spec/language/expressions-and-bindings.md",
+        "const fn closed_on(closed: set<date>, day: date) -> bool => day in closed",
+        "EXPR-21: `x in c` at comparison precedence (#1339)",
+    ),
+    (
+        "hgl_spec/spec/language/functions-and-phases.md",
+        "const fn rounded{places: i64 = 2}(value: f64) -> f64",
+        "FN-20: a declaration's `expect` lines (#1331)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "struct Pair<A, B> { fields: tuple<A, B> }",
+        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "struct Pair<A, B> {",
+        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "operator bump<T>(var value: T, by: T)             # every candidate marks `value`",
+        "GEN-6, FN-15: `var` in a requirement's argument (#1051)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "const fn echo<...Ts>(value: tuple<...Ts>) -> tuple<...Ts> => value",
+        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "module examples.categories",
+        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "module examples.tuple_specificity",
+        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "const fn pick<const K: i64>(v: i64) -> str {",
+        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "module examples.pack_expansion",
+        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "module examples.pack_patterns",
+        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
+    ),
+];
+
 #[test]
 fn every_clean_parse_of_the_corpus_lowers_without_gaps() {
-    let mut samples = common::spec_hgl();
-    samples.extend(common::workspace_examples());
-    samples.extend(
+    // Whole files: each must parse cleanly.
+    let mut files: Vec<common::Sample> = Vec::new();
+    // The specification's fragments: those that do not parse are listed.
+    let mut fragments: Vec<common::Sample> = Vec::new();
+    for sample in common::spec_hgl() {
+        if sample.origin.contains(".md:") {
+            fragments.push(sample);
+        } else {
+            files.push(sample);
+        }
+    }
+    files.extend(common::workspace_examples());
+    files.extend(
         hgl_analyser::CORE_FILES
             .iter()
             .map(|(name, text)| common::Sample {
@@ -65,19 +161,48 @@ fn every_clean_parse_of_the_corpus_lowers_without_gaps() {
                 text: text.to_string(),
             }),
     );
-    let mut lowered = 0;
+    assert!(files.len() > 100 && fragments.len() > 300);
+
     let mut faults = Vec::new();
-    for sample in &samples {
-        let Some(parsed) = clean_parse(&sample.origin, &sample.text) else {
-            continue;
-        };
-        lowered += 1;
-        faults.extend(hgl_analyser::body_tree_lowering_faults(&[parsed]));
+    let mut unparsed_files = Vec::new();
+    for sample in &files {
+        match clean_parse(&sample.origin, &sample.text) {
+            Some(parsed) => faults.extend(hgl_analyser::body_tree_lowering_faults(&[parsed])),
+            None => unparsed_files.push(sample.origin.clone()),
+        }
     }
-    println!("{lowered} of {} samples parse cleanly", samples.len());
-    // Core and the examples are clean parses all, and most of the
-    // specification's samples are.
-    assert!(lowered > 400, "{lowered} of {}", samples.len());
+    assert!(
+        unparsed_files.is_empty(),
+        "accepted files that do not parse cleanly: {unparsed_files:?}"
+    );
+
+    let mut unparsed: Vec<(String, String)> = Vec::new();
+    for sample in &fragments {
+        match clean_parse(&sample.origin, &sample.text) {
+            Some(parsed) => faults.extend(hgl_analyser::body_tree_lowering_faults(&[parsed])),
+            None => {
+                let document = sample.origin.rsplit_once(':').map_or("", |(file, _)| file);
+                let opening = sample.text.lines().next().unwrap_or("").trim();
+                unparsed.push((document.to_string(), opening.to_string()));
+            }
+        }
+    }
+    let mut expected: Vec<(String, String)> = UNPARSED
+        .iter()
+        .map(|(document, opening, _)| (document.to_string(), opening.to_string()))
+        .collect();
+    unparsed.sort();
+    expected.sort();
+    assert_eq!(
+        unparsed, expected,
+        "the fragments that do not parse cleanly are the listed ones"
+    );
+    println!(
+        "{} files and {} of {} fragments lowered",
+        files.len(),
+        fragments.len() - unparsed.len(),
+        fragments.len()
+    );
     assert!(
         faults.is_empty(),
         "{} faults in clean parses:\n{}",

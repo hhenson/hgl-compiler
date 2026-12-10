@@ -277,6 +277,10 @@ fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
         stats.lookups += 1;
     }
 
+    let mut made_at = vec![false; body.origins.len()];
+    for site in &body.term_sites {
+        made_at[site.index()] = true;
+    }
     // The bridge both ways, for every written origin, and the use each
     // node lowered to: its own origin's, or one it stands around, a
     // wrapper's or a recovered node's.
@@ -300,6 +304,16 @@ fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
             owner.0
         );
         let Some(used) = bridge.use_of(owner, node) else {
+            // A node a term was made at lowered to a use, but the owner's
+            // own node and a clause that makes several terms (`for f
+            // without key`).
+            assert!(
+                !made_at[index]
+                    || index == body.at.index()
+                    || origin.form == super::origin::WrittenForm::PackFor,
+                "owner {}: {node:?} made a term and records no use",
+                owner.0
+            );
             continue;
         };
         stats.uses += 1;

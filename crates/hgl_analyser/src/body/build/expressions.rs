@@ -445,7 +445,9 @@ impl Lower<'_> {
                 .map(|token| TokenSite::of(&token))
                 .collect();
             let at = self.origin(&qualified);
-            return self.leaf(Term::Ref(NameKey::Lexical(path)), at);
+            let callee = self.leaf(Term::Ref(NameKey::Lexical(path)), at);
+            self.record(&qualified, callee);
+            return callee;
         }
         match tokens(node).next() {
             Some(token) if token.kind() == SyntaxKind::Ident => self.leaf(

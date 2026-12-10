@@ -222,25 +222,31 @@ impl Lower<'_> {
 
     /// `for f without key, index`: a reference to the callable `f`, then
     /// one to each excluded key, all made at the clause (FN-8, FN-19).
+    /// As the parser reads it, the callable is the name after `for`,
+    /// whatever its spelling, and only the word after the callable may
+    /// be the separator `without` (LEX-10): `for without without key`
+    /// names a callable `without`.
     fn pack_for(&mut self, node: &SyntaxNode) -> Vec<Input> {
         let site = self.origin(node);
-        let words: Vec<_> = tokens(node)
-            .filter(|token| token.kind() == SyntaxKind::Ident)
-            .collect();
-        let without = words.iter().position(|word| word.text() == "without");
-        if let Some(without) = without {
-            self.retag(site, words[without].span(), TokenRole::Keyword);
-        }
-        let callable = match words.first().filter(|_| without != Some(0)) {
+        let mut words = tokens(node).skip_while(|token| token.kind() != SyntaxKind::KwFor);
+        words.next();
+        let mut words = words.peekable();
+        let callable = match words.next_if(|token| token.kind() == SyntaxKind::Ident) {
             Some(callable) => self.leaf(
-                Term::Ref(NameKey::Lexical(vec![TokenSite::of(callable)])),
+                Term::Ref(NameKey::Lexical(vec![TokenSite::of(&callable)])),
                 site,
             ),
-            None => self.missing(node, node.span().end),
+            None => self.missing(node, self.insertion(node, &[SyntaxKind::KwFor])),
         };
         let mut inputs = vec![operand(Operand::For, ReadMode::Value, callable)];
-        for key in without.map_or(&[][..], |without| &words[without + 1..]) {
-            let key = self.leaf(Term::Ref(NameKey::Lexical(vec![TokenSite::of(key)])), site);
+        let Some(without) =
+            words.next_if(|token| token.kind() == SyntaxKind::Ident && token.text() == "without")
+        else {
+            return inputs;
+        };
+        self.retag(site, without.span(), TokenRole::Keyword);
+        for key in words.filter(|token| token.kind() == SyntaxKind::Ident) {
+            let key = self.leaf(Term::Ref(NameKey::Lexical(vec![TokenSite::of(&key)])), site);
             inputs.push(operand(Operand::Excluded, ReadMode::Value, key));
         }
         inputs
@@ -429,7 +435,9 @@ impl Lower<'_> {
         let callee = if let Some(qualified) = kids.kind(SyntaxKind::QualifiedName) {
             let path = self.path(node);
             let at = self.origin(&qualified);
-            self.leaf(Term::Ref(NameKey::Lexical(path)), at)
+            let callee = self.leaf(Term::Ref(NameKey::Lexical(path)), at);
+            self.record(&qualified, callee);
+            callee
         } else {
             match tokens(node).find(|token| token.kind() == SyntaxKind::Ident) {
                 Some(name) => self.leaf(
