@@ -363,19 +363,28 @@ const KEYED_DICTIONARY_SOURCE: &str = r#"module keyed_format
 
 const FORMATS: dict<str, str> = ["small": "{}"]
 const PATTERN: str = FORMATS["small"]
+const KEY: dict<i64, i64> = [1: 2, 3: 4]
+const REVERSED_KEY: dict<i64, i64> = [3: 4, 1: 2]
+const KEYED_FORMATS: dict<dict<i64, i64>, str> = [KEY: "{}"]
+const KEYED_PATTERN: str = KEYED_FORMATS[REVERSED_KEY]
 const fn show(value: i64) -> str => format(PATTERN, value)
+const fn show_keyed(value: i64) -> str => format(KEYED_PATTERN, value)
 const fn show_from(const formats: dict<str, str>, value: i64) -> str =>
     format(formats["small"], value)
 
-test keyed { assert show(42) == "42" }
+test keyed {
+    assert show(42) == "42"
+    assert show_keyed(42) == "42"
+}
 test projected_parameter {
     assert show_from(FORMATS, 42) == "42"
     assert show_from(["small": "{:x}"], 42) == "2a"
 }
 "#;
 
-/// FMT-1, FN-1 and EXPR-7: a constant dictionary supplies a format pattern
-/// through a module constant and a const parameter (#761).
+/// FMT-1, FN-1, EXPR-7 and EXPR-9: a constant dictionary supplies a format
+/// pattern through a module constant, a const parameter and a dictionary-valued
+/// key whose entries are written in another order (#761).
 #[test]
 fn keyed_dictionary_format_patterns_emit() {
     let root = scratch("keyed-dictionary-format-emit");

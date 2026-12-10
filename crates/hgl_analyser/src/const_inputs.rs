@@ -2169,9 +2169,10 @@ fn is_forwarded_comparison_call(
         )
 }
 
-/// Write keys from normalized values. Brackets frame lists, tuples,
-/// dictionaries and named structures without repeatedly escaping a nested
-/// part's text.
+/// Write keys from normalized values. Brackets frame lists, tuples and named
+/// structures without repeatedly escaping a nested part's text. A dictionary's
+/// encoded entries are sorted and length-framed, making their boundaries and
+/// order independent of the source.
 fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstInputFault> {
     use ConstInputFault::Unread;
     use std::fmt::Write;
@@ -2207,11 +2208,20 @@ fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstInputFault> {
             parts
         }
         ExprKind::Pairs(entries) if matches!(value.ty, Type::Dict { .. }) => {
+            let mut entries = entries
+                .iter()
+                .map(|(key, value)| {
+                    let mut entry = String::new();
+                    key_value(key, &mut entry)?;
+                    entry.push(':');
+                    key_value(value, &mut entry)?;
+                    Ok(entry)
+                })
+                .collect::<Result<Vec<_>, ConstInputFault>>()?;
+            entries.sort_unstable();
             output.push_str("dict[");
-            for (key, value) in entries {
-                key_value(key, output)?;
-                key_value(value, output)?;
-                output.push(',');
+            for entry in entries {
+                let _ = write!(output, "{}:{entry}", entry.len());
             }
             output.push(']');
             return Ok(());
@@ -3713,6 +3723,48 @@ const C: Settings = Settings(part: ("a", -0.0), count: 1)
         };
         assert_eq!(key("A"), key("B"));
         assert_ne!(key("A"), key("C"));
+    }
+
+    /// GEN-13 and EXPR-9: dictionary instance keys separate each key from
+    /// its value and do not depend on the order of the entries (#761).
+    #[test]
+    fn const_dictionary_keys_delimit_entries_and_ignore_pair_order() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let file = sources
+            .add(
+                "m.hgl",
+                r#"module m
+const A: dict<i64, i64> = [1: 23, 12: 34]
+const B: dict<i64, i64> = [12: 3, 1: 234]
+const C: dict<i64, i64> = [1: 2, 3: 4]
+const D: dict<i64, i64> = [3: 4, 1: 2]
+"#,
+            )
+            .unwrap();
+        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+        let tree = parse(
+            &sources,
+            file,
+            &tokens,
+            Entry::SourceFile,
+            Limits::default(),
+            &mut diagnostics,
+        );
+        let program = analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let key = |name: &str| {
+            let module = &program.modules[0];
+            let declaration = module.scope[name][0];
+            let constant = module.constants[declaration].as_ref().unwrap();
+            let mut reader = Reader::new(&program);
+            let value = reader.read(&constant.value, INPUT_DEPTH, &[]).unwrap();
+            let mut output = String::new();
+            key_value(&value, &mut output).unwrap();
+            output
+        };
+        assert_ne!(key("A"), key("B"));
+        assert_eq!(key("C"), key("D"));
     }
 
     /// OPS-12: Core comparison defaults count as built-in only when every
