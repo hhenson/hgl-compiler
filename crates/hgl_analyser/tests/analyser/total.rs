@@ -252,38 +252,62 @@ fn values_read_again_are_counted_for_each_statement() {
 /// such an argument is tried in turn, which would multiply the work at
 /// each level; the readings are counted for each statement, and one that
 /// needs more than its bound is reported (`reading.limit`): what is
-/// past it is not judged, and is never accepted. Each level is tried as
-/// a `list<i64>` and as a `list<f64>`, two readings that are not the
-/// same, so keeping readings (#1039) does not bring it within the bound.
+/// past it is not judged, and is never accepted. `pick` gives what its
+/// list holds, so each candidate expects the call inside as a different
+/// type, and no reading of it stands for another (#1039).
 #[test]
 fn candidate_trials_past_a_statements_bound_are_reported() {
+    let checked = nested_calls(
+        concat!(
+            "operator pick<T>(values: list<T>) -> T\n",
+            "impl const fn pick(values: list<i64>) -> i64 => values[0]\n",
+            "impl const fn pick(values: list<f64>) -> f64 => values[0]\n",
+        ),
+        "pick",
+    );
+    assert_eq!(checked, ["m.hgl:6:5 type/reading.limit EXPR-5"]);
+}
+
+/// GEN-5, EXPR-5: the same nesting through an operator whose result is
+/// an `i64` whatever its place is judged, and accepted. Each level is
+/// tried as a `list<i64>` and as a `list<f64>`, which read the call
+/// inside where an `i64` and an `f64` are expected; its result is the
+/// same in both, so its reading is kept and used again for each (#1039).
+#[test]
+fn candidate_trials_of_a_closed_result_are_read_once() {
+    let checked = nested_calls(
+        concat!(
+            "operator wrap<T>(values: T) -> i64\n",
+            "impl const fn wrap(values: list<i64>) -> i64 => 0\n",
+            "impl const fn wrap(values: list<f64>) -> i64 => 0\n",
+        ),
+        "wrap",
+    );
+    assert!(checked.is_empty(), "{checked:?}");
+}
+
+/// The findings of a module of `operators` and a function whose
+/// statement nests a call of `name` forty deep around `1`, each level's
+/// argument a sequence of one entry, on the analyser's sized stack, as
+/// in `hgl`. It ends in well under twenty seconds.
+fn nested_calls(operators: &str, name: &str) -> Vec<String> {
     let depth = 40;
-    let mut text = String::from(concat!(
-        "module m\n",
-        "operator wrap<T>(values: T) -> i64\n",
-        "impl const fn wrap(values: list<i64>) -> i64 => 0\n",
-        "impl const fn wrap(values: list<f64>) -> i64 => 0\n",
-        "const fn deep() {\n    let nested = ",
-    ));
-    for _ in 0..depth {
-        text.push_str("wrap([");
-    }
+    let mut text = format!("module m\n{operators}const fn deep() {{\n    let nested = ");
+    text.push_str(&format!("{name}([").repeat(depth));
     text.push('1');
-    for _ in 0..depth {
-        text.push_str("])");
-    }
+    text.push_str(&"])".repeat(depth));
     text.push_str("\n}\n");
-    // Deep candidate trials need the analyser's sized stack, as in `hgl`.
     let limits = hgl_parser::Limits::default();
-    let worker = std::thread::Builder::new()
+    std::thread::Builder::new()
         .stack_size(hgl_analyser::stack_size(limits))
         .spawn(move || {
             let started = std::time::Instant::now();
             let checked = check_broken(&[("m.hgl", text.as_str())]);
             assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
-            assert_eq!(checked.summary(), ["m.hgl:6:5 type/reading.limit EXPR-5"]);
             assert!(started.elapsed() < std::time::Duration::from_secs(20));
+            checked.summary()
         })
-        .expect("a thread starts");
-    worker.join().expect("the analyser fits the stack");
+        .expect("a thread starts")
+        .join()
+        .expect("the analyser fits the stack")
 }

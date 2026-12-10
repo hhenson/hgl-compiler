@@ -1623,7 +1623,7 @@ pub(super) fn symbol_span(node: &SyntaxNode) -> Option<Span> {
 }
 
 /// The operator a token is, between two operands.
-fn binary_operator(kind: SyntaxKind) -> Option<BinaryOperator> {
+pub(super) fn binary_operator(kind: SyntaxKind) -> Option<BinaryOperator> {
     Some(match kind {
         SyntaxKind::Plus => BinaryOperator::Add,
         SyntaxKind::Minus => BinaryOperator::Subtract,

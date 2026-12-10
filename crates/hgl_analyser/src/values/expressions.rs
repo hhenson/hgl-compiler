@@ -25,7 +25,7 @@ use crate::syntax::{child, name_before_less_than, name_token, tokens, ungrouped}
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
 use crate::{codes, error};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExpressionFit {
     Value,
     InputPattern,
@@ -72,6 +72,22 @@ impl<'a> Typer<'a> {
     }
 
     pub(super) fn expression_with_fit(
+        &mut self,
+        node: &SyntaxNode,
+        expected: Option<&Type>,
+        value_use: ValueUse,
+        fit: ExpressionFit,
+    ) -> Expr {
+        // GEN-5, EXPR-5: a call whose result its place cannot shape is
+        // read once, whatever its place (#1039).
+        if let Some(result) = self.closed_result(node) {
+            return self.memoised_closed(node, expected, (value_use, fit), result);
+        }
+        self.expression_with_fit_read(node, expected, value_use, fit)
+    }
+
+    /// [`Typer::expression_with_fit`], read where it stands.
+    pub(super) fn expression_with_fit_read(
         &mut self,
         node: &SyntaxNode,
         expected: Option<&Type>,
