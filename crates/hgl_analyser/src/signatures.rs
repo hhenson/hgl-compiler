@@ -25,6 +25,7 @@ use crate::constant::{Constants, Fault, Scope};
 use crate::declared::names_parameter;
 use crate::program::{Binding, DeclarationKind, Phase, Program, Role};
 use crate::types::{Detail, GenericKind, NamedKind, Pack, Type};
+use crate::values::report_run_position;
 use crate::{codes, error};
 
 mod native;
@@ -533,12 +534,36 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 let GenericKind::Value(ty) = &generic.kind else {
                     continue;
                 };
-                if names_parameter(ty) {
-                    continue;
-                }
                 let Some(default) = generic_default(body, generic) else {
                     continue;
                 };
+                // RUN-3: a generic value default is a declaration
+                // expression too. Report every eval or run it holds, at
+                // its word, and leave the misplaced expression out of
+                // constant checking.
+                let mut misplaced = false;
+                for construct in written(body, [default]) {
+                    let origin = body.origin(construct.site);
+                    if !matches!(origin.form, WrittenForm::Eval | WrittenForm::Run) {
+                        continue;
+                    }
+                    let word = origin
+                        .tokens
+                        .first()
+                        .map_or(origin.span, |(_, token)| token.span);
+                    report_run_position(
+                        Location::new(file, word),
+                        origin.form == WrittenForm::Run,
+                        diagnostics,
+                    );
+                    misplaced = true;
+                }
+                if misplaced {
+                    continue;
+                }
+                if names_parameter(ty) {
+                    continue;
+                }
                 let place = format!("the generic value parameter `{}`", generic.name);
                 if let Some(Detail::Callable(signature)) = module.details.get(index)
                     && crate::laws::predicate(body, default).is_some()
