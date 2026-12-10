@@ -11,7 +11,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -90,10 +89,9 @@ struct Changed {
 };
 
 /// A struct's delta as the compiler writes one, named a delta (`type_named`).
+/// Only its classification is checked, so it declares no `==`.
 struct PointDelta {
     f64 x;
-
-    friend bool operator==(const PointDelta&, const PointDelta&) = default;
 };
 
 /// A struct that holds itself through a list (TYPE-6).
@@ -132,8 +130,7 @@ struct hglrt::fields<PointDelta> {
 };
 template <>
 struct hglrt::type_named<PointDelta> {
-    static constexpr std::string_view name = "delta<Point>";
-    static constexpr std::array<std::string_view, 1> fields{"x"};
+    // `named_delta` reads `delta` alone.
     static constexpr bool delta = true;
 };
 template <>
