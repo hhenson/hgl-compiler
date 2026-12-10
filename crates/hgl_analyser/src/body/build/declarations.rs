@@ -10,7 +10,9 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::Span;
 
 use super::super::origin::{TokenRole, TokenSite};
-use super::super::owner::{FileHeader, ImportDescriptor, ModuleHeader, OwnerRole, Slot};
+use super::super::owner::{
+    FileHeader, ImportDescriptor, ModuleHeader, OwnerRole, PropertyClause, Slot,
+};
 use super::super::terms::{Binder, Literal, Policy, Use};
 use super::{Kids, Lower, tokens};
 
@@ -119,6 +121,10 @@ pub(super) fn owner(lower: &mut Lower<'_>, root: &SyntaxNode) {
         kids.all(|kid| matches!(kid.kind(), K::WarningAnnotation | K::TimeoutAnnotation))
     {
         let at = lower.origin(&annotation);
+        // `@timeout(…)`: the word after `@` names the annotation's form.
+        if let Some(word) = tokens(&annotation).find(|token| token.kind() == K::Ident) {
+            lower.retag(at, word.span(), TokenRole::Keyword);
+        }
         lower.body.declaration.annotations.push(at);
     }
     match root.kind() {
@@ -138,7 +144,7 @@ pub(super) fn owner(lower: &mut Lower<'_>, root: &SyntaxNode) {
             }
             // GEN-3: a generic struct's requirements.
             if let Some(requires) = kids.kind(K::RequiresClause) {
-                let requires = lower.annotation(&requires);
+                let requires = lower.lower(&requires);
                 lower.root(Slot::Requires, requires);
             }
             let members = kids.all(|kid| kid.kind() == K::StructMember);
@@ -181,6 +187,7 @@ pub(super) fn owner(lower: &mut Lower<'_>, root: &SyntaxNode) {
                     Some(text) => lower.atom(Literal::String(text.text().into()), at),
                     None => lower.missing(code, code.span().end),
                 };
+                lower.record(code, root);
                 lower.root(Slot::ErrorCode(index as u32), root);
             }
         }
@@ -212,16 +219,7 @@ pub(super) fn owner(lower: &mut Lower<'_>, root: &SyntaxNode) {
     // children, under a recovered root.
     let rest: Vec<SyntaxNode> = kids.rest().filter(|kid| !lower.is_owner(kid)).collect();
     if !rest.is_empty() {
-        let surviving = rest.iter().map(|kid| lower.lower(kid)).collect();
-        let count = lower.body.origin(site).written_node_count;
-        let recovered = lower.synthetic(
-            super::super::origin::WrittenForm::Recovered,
-            root.span(),
-            Vec::new(),
-            site,
-            count,
-        );
-        let gap = lower.leaf(super::super::terms::Term::Gap { surviving }, recovered);
+        let gap = lower.recovered(root, None, &rest);
         lower.root(Slot::Recovered, gap);
     }
 }
@@ -345,14 +343,15 @@ impl Lower<'_> {
         if let Some(result) = kids.kind(K::ReturnType) {
             self.body.declaration.reference_result =
                 tokens(&result).any(|token| token.kind() == K::KwRef);
-            let result = self.annotation(&result);
+            let result = self.lower(&result);
             self.root(Slot::Result, result);
         }
         if let Some(requires) = kids.kind(K::RequiresClause) {
-            let requires = self.annotation(&requires);
+            let requires = self.lower(&requires);
             self.root(Slot::Requires, requires);
         }
-        if let Some(properties) = kids.kind(K::OperatorProperties) {
+        // GEN-9: an operator may write several clauses, one per domain.
+        for properties in kids.all(|kid| kid.kind() == K::OperatorProperties) {
             self.properties(&properties);
         }
         if let Some(contract) = kids.kind(K::NativeContractBody) {
@@ -529,9 +528,9 @@ impl Lower<'_> {
             value
         });
         let rest: Vec<SyntaxNode> = kids.rest().collect();
-        for extra in rest {
-            let extra = self.lower(&extra);
-            self.root(Slot::Recovered, extra);
+        if !rest.is_empty() {
+            let gap = self.recovered(node, None, &rest);
+            self.root(Slot::Recovered, gap);
         }
         (annotation, value, cardinality)
     }
@@ -565,26 +564,49 @@ impl Lower<'_> {
         });
     }
 
-    /// `properties<T> { associative, identity = 0 }`: the domain type a
-    /// root, each property a member binder (GEN-9).
+    /// `properties<i64, f64> { associative, identity = 0 }`: one clause,
+    /// each domain type a root and each property a member binder
+    /// (GEN-9).
     fn properties(&mut self, node: &SyntaxNode) {
         let site = self.origin(node);
         if let Some(word) = tokens(node).next() {
             self.retag(site, word.span(), TokenRole::Keyword);
         }
         let mut kids = Kids::of(node);
-        if let Some(domain) = kids.take(|kid| kid.kind() != SyntaxKind::OperatorProperty) {
-            let domain = self.lower(&domain);
-            self.root(Slot::PropertyDomain, domain);
+        let first_domain = self.property_domains();
+        let brace = tokens(node)
+            .find(|token| token.kind() == SyntaxKind::LBrace)
+            .map_or(u32::MAX, |token| token.span().start);
+        let domains =
+            kids.all(|kid| kid.span().end <= brace && kid.kind() != SyntaxKind::OperatorProperty);
+        for (offset, domain) in domains.iter().enumerate() {
+            let domain = self.lower(domain);
+            self.root(Slot::PropertyDomain(first_domain + offset as u32), domain);
         }
+        let first_member = self.body.declaration.members.len() as u32;
         let properties = kids.all(|kid| kid.kind() == SyntaxKind::OperatorProperty);
         for property in properties {
             self.member(&property, Policy::OperatorProperty);
         }
-        for extra in kids.rest().collect::<Vec<_>>() {
-            let extra = self.lower(&extra);
-            self.root(Slot::Recovered, extra);
+        self.body.declaration.properties.push(PropertyClause {
+            at: site,
+            domain: first_domain..first_domain + domains.len() as u32,
+            members: first_member..self.body.declaration.members.len() as u32,
+        });
+        let rest: Vec<SyntaxNode> = kids.rest().collect();
+        if !rest.is_empty() {
+            let gap = self.recovered(node, None, &rest);
+            self.root(Slot::Recovered, gap);
         }
+    }
+
+    /// How many property domain roots the clauses so far have.
+    fn property_domains(&self) -> u32 {
+        self.body
+            .declaration
+            .properties
+            .last()
+            .map_or(0, |clause| clause.domain.end)
     }
 }
 

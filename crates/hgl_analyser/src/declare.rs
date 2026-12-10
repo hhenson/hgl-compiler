@@ -494,7 +494,7 @@ impl Walk<'_> {
                     }
                     previous = Some(span);
                 }
-                let position = store.owner(owner).key.ordinal;
+                let position = target.position;
                 self.test(
                     Test {
                         name: format!("{label}#example-{position}"),

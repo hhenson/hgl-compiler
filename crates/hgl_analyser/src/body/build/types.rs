@@ -28,7 +28,13 @@ impl Lower<'_> {
                 Some(word) => self.leaf(Term::Ref(NameKey::Builtin(word.text().into())), site),
                 None => self.gap(node),
             },
-            K::UnboundedSize => self.atom(Literal::Unbounded, site),
+            // TYPE-10: `unbounded` is the form's word, no name.
+            K::UnboundedSize => {
+                if let Some(word) = tokens(node).next() {
+                    self.retag(site, word.span(), TokenRole::Keyword);
+                }
+                self.atom(Literal::Unbounded, site)
+            }
             K::NamedType => self.named_type(node),
             K::TupleType => self.constructed(node, TypeConstructor::Tuple),
             K::ListType => self.constructed(node, TypeConstructor::List),
@@ -48,7 +54,17 @@ impl Lower<'_> {
             }
             K::PackMemberType => self.pack_member(node),
             K::PackType => self.pack_type(node),
-            K::PackFor => self.pack_for(node),
+            // A clause outside a pack's braces: its names, readable.
+            K::PackFor => {
+                let id = self.reserve(site);
+                let surviving = self
+                    .pack_for(node)
+                    .into_iter()
+                    .map(|input| input.value)
+                    .collect();
+                self.set(id, Term::Gap { surviving });
+                Use { term: id, at: site }
+            }
             K::FunctionType => self.function_type(node),
             K::ConstraintBinary => self.constraint_binary(node),
             K::ConstraintNot => self.predicate(node, Predicate::Not),
@@ -192,8 +208,7 @@ impl Lower<'_> {
         };
         let mut inputs = vec![operand(Operand::ElementType, ReadMode::Type, element)];
         if let Some(clause) = kids.kind(SyntaxKind::PackFor) {
-            let clause = self.pack_for(&clause);
-            inputs.push(operand(Operand::For, ReadMode::Value, clause));
+            inputs.extend(self.pack_for(&clause));
         }
         self.set(
             id,
@@ -205,23 +220,36 @@ impl Lower<'_> {
         self.finish(node, Use { term: id, at: site }, kids)
     }
 
-    /// `for f without key, index`: a reference to the callable `f`. The
-    /// excluded names stay in the origin's tokens (FN-8).
-    fn pack_for(&mut self, node: &SyntaxNode) -> Use {
+    /// `for f without key, index`: a reference to the callable `f`, then
+    /// one to each excluded key, all made at the clause (FN-8, FN-19).
+    /// As the parser reads it, the callable is the name after `for`,
+    /// whatever its spelling, and only the word after the callable may
+    /// be the separator `without` (LEX-10): `for without without key`
+    /// names a callable `without`.
+    fn pack_for(&mut self, node: &SyntaxNode) -> Vec<Input> {
         let site = self.origin(node);
-        let words: Vec<_> = tokens(node)
-            .filter(|token| token.kind() == SyntaxKind::Ident)
-            .collect();
-        if let Some(without) = words.iter().find(|word| word.text() == "without") {
-            self.retag(site, without.span(), TokenRole::Keyword);
-        }
-        match words.first() {
+        let mut words = tokens(node).skip_while(|token| token.kind() != SyntaxKind::KwFor);
+        words.next();
+        let mut words = words.peekable();
+        let callable = match words.next_if(|token| token.kind() == SyntaxKind::Ident) {
             Some(callable) => self.leaf(
-                Term::Ref(NameKey::Lexical(vec![TokenSite::of(callable)])),
+                Term::Ref(NameKey::Lexical(vec![TokenSite::of(&callable)])),
                 site,
             ),
-            None => self.missing(node, node.span().end),
+            None => self.missing(node, self.insertion(node, &[SyntaxKind::KwFor])),
+        };
+        let mut inputs = vec![operand(Operand::For, ReadMode::Value, callable)];
+        let Some(without) =
+            words.next_if(|token| token.kind() == SyntaxKind::Ident && token.text() == "without")
+        else {
+            return inputs;
+        };
+        self.retag(site, without.span(), TokenRole::Keyword);
+        for key in words.filter(|token| token.kind() == SyntaxKind::Ident) {
+            let key = self.leaf(Term::Ref(NameKey::Lexical(vec![TokenSite::of(&key)])), site);
+            inputs.push(operand(Operand::Excluded, ReadMode::Value, key));
         }
+        inputs
     }
 
     /// `const fn(value: i64) -> i64`: a function type with its callable
@@ -248,7 +276,7 @@ impl Lower<'_> {
             // The edge stands at the whole `-> ref T`, which holds the
             // `ref`; its value is the type written there (FN-16).
             let at = self.origin(&result);
-            let result = self.annotation(&result);
+            let result = self.lower(&result);
             inputs.push(Input {
                 at,
                 ..operand(Operand::Result, ReadMode::Type, result)
@@ -284,6 +312,7 @@ impl Lower<'_> {
         };
         self.note_wrapped(at, value);
         let value = self.finish(param, value, kids);
+        self.record(param, value);
         Input {
             role: Role::Param(label),
             mode: ReadMode::Type,
@@ -406,7 +435,9 @@ impl Lower<'_> {
         let callee = if let Some(qualified) = kids.kind(SyntaxKind::QualifiedName) {
             let path = self.path(node);
             let at = self.origin(&qualified);
-            self.leaf(Term::Ref(NameKey::Lexical(path)), at)
+            let callee = self.leaf(Term::Ref(NameKey::Lexical(path)), at);
+            self.record(&qualified, callee);
+            callee
         } else {
             match tokens(node).find(|token| token.kind() == SyntaxKind::Ident) {
                 Some(name) => self.leaf(
@@ -429,7 +460,7 @@ impl Lower<'_> {
             });
         }
         if let Some(result) = kids.kind(SyntaxKind::ReturnType) {
-            let result = self.annotation(&result);
+            let result = self.lower(&result);
             inputs.push(operand(Operand::Result, ReadMode::Type, result));
         }
         self.set(

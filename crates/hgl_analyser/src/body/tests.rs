@@ -280,7 +280,7 @@ fn the_site_index_answers_as_node_at_for_equal_spans_and_misses() {
         .map(|site| body.origin(site.origin).form)
         .collect();
     assert_eq!(all, [WrittenForm::Expr, WrittenForm::Call]);
-    let node = built.bridge.node(site);
+    let node = built.bridge.node(site).expect("a written site");
     assert_eq!(node.kind(), SyntaxKind::ExprStmt);
     assert_eq!(node.span(), call);
     // No node covers exactly `(x`.
@@ -317,7 +317,10 @@ fn a_documentation_example_is_an_owner_in_the_original_comment() {
     let body = &store.owners[example.index()];
     assert_eq!(body.declaration.role, OwnerRole::Example);
     assert_eq!(body.key.parent, Some(store.files[0].items[0]));
-    assert_eq!(body.key.ordinal, 1);
+    // The file's first example, its comment's first fence.
+    assert_eq!(body.key.ordinal, 0);
+    assert!(body.key.example);
+    assert_eq!(store.files[0].example_targets[0].1.position, 1);
     // Its literal `2` is at its place in the comment.
     let text = GOLDENS[7].1;
     let two = text.find("=> 2").expect("the helper") as u32 + 3;
@@ -332,10 +335,13 @@ fn a_documentation_example_is_an_owner_in_the_original_comment() {
     // no node of the example, and neither does its index.
     let documented = &store.owners[body.key.parent.expect("a parent").index()];
     assert!(documented.children.is_empty());
-    let example_span = built.bridge.node(super::sites::Site {
-        owner: example,
-        origin: body.at,
-    });
+    let example_span = built
+        .bridge
+        .node(super::sites::Site {
+            owner: example,
+            origin: body.at,
+        })
+        .expect("a written site");
     assert_eq!(
         documented
             .sites
@@ -511,6 +517,331 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
     ));
     assert!(decided.contains(&Some(true)), "{decided:?}");
     assert!(decided.contains(&Some(false)), "{decided:?}");
+}
+
+/// The clean-parse check (#1468) finds each fault the recovery fixture
+/// lowers to, and none in a fixture that parses cleanly.
+#[test]
+fn the_clean_parse_check_finds_recovery_and_nothing_else() {
+    use super::clean::{FaultKind, counts, faults};
+    let (_, recovered) = built(GOLDENS[6].1);
+    let found = faults(&recovered.store);
+    let kinds: Vec<&FaultKind> = found.iter().map(|fault| &fault.kind).collect();
+    assert!(kinds.contains(&&FaultKind::Recovered), "{found:?}");
+    assert!(kinds.contains(&&FaultKind::Missing), "{found:?}");
+    assert!(kinds.contains(&&FaultKind::Gap), "{found:?}");
+    let total = counts(&recovered.store);
+    let count = |kind: &FaultKind| kinds.iter().filter(|each| **each == kind).count();
+    assert_eq!(total.recovered, count(&FaultKind::Recovered));
+    assert_eq!(total.missing, count(&FaultKind::Missing));
+    assert_eq!(total.gaps, count(&FaultKind::Gap));
+    let stats = verify(&recovered, &parsed_alone(GOLDENS[6].1));
+    assert_eq!(
+        (stats.recovered, stats.missing, stats.gaps),
+        (total.recovered, total.missing, total.gaps)
+    );
+
+    for (name, text) in GOLDENS {
+        if name == "recovery" {
+            continue;
+        }
+        let (_, built) = built(text);
+        assert_eq!(faults(&built.store), Vec::new(), "{name}");
+    }
+}
+
+/// The files of `text` alone, for a second verification.
+fn parsed_alone(text: &str) -> Vec<ParsedFile> {
+    let mut sources = SourceMap::new();
+    vec![parsed(&mut sources, "fixture.hgl", text)]
+}
+
+/// A clause reference resolution binds: its name, its token's start
+/// and its binding.
+type Bound = (String, u32, crate::Binding);
+
+/// Builds and analyses an operator whose callable parameter is
+/// `callable` and whose pack has the clause `clause`. Gives the names of
+/// the references made at the clause, the roles of the pack's inputs,
+/// each clause reference resolution binds, and the text.
+fn pack_clause(callable: &str, clause: &str) -> (Vec<String>, Vec<Role>, Vec<Bound>, String) {
+    let text = format!(
+        concat!(
+            "module m\n",
+            "operator each_slot<R, ...Ps, ...As, const key: str = \"key\", const index: str = \"index\">(\n",
+            "    {callable}: fn(...{{Ps}}) -> R,\n",
+            "    args: ...{{As {clause}}},\n",
+            ") -> list<R>\n",
+        ),
+        callable = callable,
+        clause = clause
+    );
+    let (_, built) = built(&text);
+    let body = &built.store.owners[0];
+    assert_eq!(super::clean::faults(&built.store), Vec::new(), "{clause}");
+    let names: Vec<String> = body
+        .terms
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| body.origin(body.term_sites[*index]).form == WrittenForm::PackFor)
+        .filter_map(|(_, term)| match term {
+            Term::Ref(super::terms::NameKey::Lexical(path)) => Some(path[0].text.to_string()),
+            _ => None,
+        })
+        .collect();
+    let pack = body
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(super::terms::TypeConstructor::Pack)),
+                inputs,
+            } if inputs.len() > 1 => Some(inputs.clone()),
+            _ => None,
+        })
+        .expect("a pack type with a clause");
+    let roles: Vec<Role> = pack.iter().map(|input| input.role.clone()).collect();
+
+    let mut sources = SourceMap::new();
+    let files = vec![parsed(&mut sources, "fixture.hgl", &text)];
+    let mut diagnostics = Diagnostics::new();
+    let program = crate::analyse(&files, &mut diagnostics);
+    let module = program.module("m").expect("the module");
+    let mut bound: Vec<Bound> = module
+        .bindings
+        .iter()
+        .filter(|(key, _)| key.owner() == super::owner::OwnerId(0))
+        .filter(|(key, _)| body.origin(body.term_site(key.term())).form == WrittenForm::PackFor)
+        .filter_map(|(key, binding)| match body.term(key.term()) {
+            Term::Ref(super::terms::NameKey::Lexical(path)) => Some((
+                path[0].text.to_string(),
+                path[0].span.start,
+                binding.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    bound.sort_by_key(|(_, start, _)| *start);
+    (names, roles, bound, text)
+}
+
+#[test]
+fn a_pack_clause_lowers_its_callable_and_each_key_to_a_reference() {
+    use Operand::{ElementType, Excluded, For};
+    // FN-8, FN-19: the callable and each excluded key are references
+    // made at the clause (designer finding 6 on #1437), and resolution
+    // binds each by its term: the callable to the parameter, the keys to
+    // the generic value parameters.
+    let (names, roles, bound, text) = pack_clause("f", "for f without key, index");
+    assert_eq!(names, ["f", "key", "index"]);
+    assert_eq!(
+        roles,
+        [ElementType, For, Excluded, Excluded].map(Role::Operand)
+    );
+    let clause = text.find("for f").expect("the clause") as u32;
+    let starts: Vec<(&str, u32)> = bound
+        .iter()
+        .map(|(name, start, _)| (name.as_str(), *start))
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            ("f", clause + 4),
+            ("key", clause + 14),
+            ("index", clause + 19)
+        ]
+    );
+    assert!(matches!(
+        bound[0].2,
+        crate::Binding::Local {
+            kind: crate::LocalKind::Parameter,
+            ..
+        }
+    ));
+
+    // LEX-10: `without` is a contextual word. The name after `for` is the
+    // callable whatever its spelling; only the word after the callable
+    // separates the keys.
+    let (names, roles, bound, text) = pack_clause("without", "for without without key, index");
+    assert_eq!(names, ["without", "key", "index"]);
+    assert_eq!(
+        roles,
+        [ElementType, For, Excluded, Excluded].map(Role::Operand)
+    );
+    let callable = text.find("for without").expect("the clause") as u32 + 4;
+    assert_eq!(bound[0].0, "without");
+    assert_eq!(bound[0].1, callable);
+    let parameter = text.find("without: fn").expect("the parameter") as u32;
+    assert!(
+        matches!(
+            &bound[0].2,
+            crate::Binding::Local {
+                kind: crate::LocalKind::Parameter,
+                at,
+            } if at.span.start == parameter
+        ),
+        "{bound:?}"
+    );
+    assert_eq!(bound.len(), 3, "{bound:?}");
+
+    let (names, roles, bound, _) = pack_clause("without", "for without");
+    assert_eq!(names, ["without"]);
+    assert_eq!(roles, [ElementType, For].map(Role::Operand));
+    assert_eq!(bound.len(), 1, "{bound:?}");
+}
+
+/// The bridge gives the use a node lowered to (designer finding 3 on
+/// #1437): a group's is its operand's term at the group, an assignment's
+/// its `store`, and a list or a synthetic origin has none.
+#[test]
+fn the_bridge_gives_the_use_of_a_node() {
+    let text =
+        "module m\nconst fn f(x: i64) -> i64 {\n    var y = (x)\n    y += 1\n    return g(y)\n}\n";
+    let (_, built) = built(text);
+    let owner = super::owner::OwnerId(0);
+    let body = &built.store.owners[0];
+    let nodes = &built.bridge.owners[0];
+    let node = |kind: SyntaxKind| {
+        nodes
+            .iter()
+            .find(|node| node.kind() == kind)
+            .unwrap_or_else(|| panic!("a {kind:?}"))
+    };
+    let group = built
+        .bridge
+        .use_of(owner, node(SyntaxKind::ParenExpr))
+        .expect("a group's use");
+    assert_eq!(body.origin(group.at).form, WrittenForm::Paren);
+    let inner = node(SyntaxKind::ParenExpr)
+        .children()
+        .next()
+        .expect("an operand");
+    let operand = built
+        .bridge
+        .use_of(owner, &inner)
+        .expect("an operand's use");
+    assert_eq!(group.term, operand.term);
+    assert_ne!(group.at, operand.at);
+
+    let store = built
+        .bridge
+        .use_of(owner, node(SyntaxKind::AssignStmt))
+        .expect("an assignment's use");
+    assert!(matches!(
+        body.term(store.term),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Store),
+            ..
+        }
+    ));
+    // The result type's use is its type's, at the type: `-> T` stands
+    // around it.
+    let result = built
+        .bridge
+        .use_of(owner, node(SyntaxKind::ReturnType))
+        .expect("a result's use");
+    assert_eq!(body.origin(result.at).form, WrittenForm::ScalarType);
+    // An argument list and the owner's own node are no term's use.
+    assert_eq!(built.bridge.use_of(owner, node(SyntaxKind::ArgList)), None);
+    assert_eq!(built.bridge.use_of(owner, &nodes[0]), None);
+
+    // A synthetic origin has no node.
+    let (_, recovered) = super::tests::built(GOLDENS[6].1);
+    let (owner, origin) = recovered
+        .store
+        .owners
+        .iter()
+        .enumerate()
+        .find_map(|(index, body)| {
+            body.origins
+                .iter()
+                .position(|origin| !origin.written)
+                .map(|origin| (index, origin))
+        })
+        .expect("a synthetic origin");
+    assert_eq!(
+        recovered.bridge.node(super::sites::Site {
+            owner: super::owner::OwnerId(owner as u32),
+            origin: super::origin::OriginId(origin as u32),
+        }),
+        None
+    );
+}
+
+/// Two members of one declaration, each with a first example, are two
+/// owners with two keys (designer finding 5 on #1437).
+#[test]
+fn each_example_has_a_key_of_its_own() {
+    let (_, built) = built(GOLDENS[7].1);
+    let store = &built.store;
+    let examples: Vec<&super::OwnerBody> = store.files[0]
+        .example_targets
+        .iter()
+        .map(|(owner, _)| store.owner(*owner))
+        .collect();
+    let positions: Vec<u32> = store.files[0]
+        .example_targets
+        .iter()
+        .map(|(_, target)| target.position)
+        .collect();
+    assert_eq!(positions, [1, 1, 1]);
+    assert_eq!(examples[1].key.parent, examples[2].key.parent);
+    assert_ne!(examples[1].key, examples[2].key);
+    let mut keys: Vec<_> = store.owners.iter().map(|owner| owner.key).collect();
+    let count = keys.len();
+    keys.sort_by_key(|key| (key.file, key.parent, key.ordinal, key.example));
+    keys.dedup();
+    assert_eq!(keys.len(), count, "every owner has a key of its own");
+}
+
+/// A qualified callee is a reference at its `QualifiedName`, and the
+/// bridge gives that node the callee edge's use: a construction's and a
+/// constraint call's (designer finding 3 on #1437).
+#[test]
+fn a_qualified_callee_is_the_use_of_its_name() {
+    let text = concat!(
+        "module m\n",
+        "const fn f() -> i64 => pc::Box<i64>(value: 1).value\n",
+        "const fn g<T>(x: T) -> T requires pc::comparable(T) => x\n",
+    );
+    let (_, built) = built(text);
+    for (index, kind) in [
+        (0, SyntaxKind::TypedConstructor),
+        (1, SyntaxKind::ConstraintCall),
+    ] {
+        let owner = super::owner::OwnerId(index);
+        let body = &built.store.owners[index as usize];
+        let nodes = &built.bridge.owners[index as usize];
+        let call = nodes
+            .iter()
+            .find(|node| node.kind() == kind)
+            .unwrap_or_else(|| panic!("a {kind:?}"));
+        let qualified = call
+            .children()
+            .find(|kid| kid.kind() == SyntaxKind::QualifiedName)
+            .expect("a qualified name");
+        let named = built
+            .bridge
+            .use_of(owner, &qualified)
+            .expect("the name's use");
+        assert_eq!(body.origin(named.at).form, WrittenForm::QualifiedName);
+        let applied = built.bridge.use_of(owner, call).expect("the call's use");
+        let callee = match body.term(applied.term) {
+            Term::Apply {
+                head: Head::Callable(callee),
+                ..
+            } => *callee,
+            Term::Apply { inputs, .. } => {
+                inputs
+                    .iter()
+                    .find(|input| input.role == Role::Operand(Operand::Callee))
+                    .expect("a callee input")
+                    .value
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(named, callee, "{kind:?}");
+    }
 }
 
 /// The `in` that ends a loop's names is told by where it stands, so a

@@ -8,6 +8,7 @@ mod applications;
 mod assembly;
 mod atomic_field_constructors;
 mod atomic_twin_candidates;
+mod body_tree;
 mod bracket_bases;
 mod candidate_ties;
 mod capabilities;

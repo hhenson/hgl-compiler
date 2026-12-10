@@ -120,16 +120,19 @@ impl Builder {
             .and_then(|example| example.test.parent())
         {
             // Each example's parent is the owner whose comment holds it;
-            // none where the comment documents what is no owner.
+            // none where the comment documents what is no owner. Its
+            // ordinal is its index among the file's examples: two
+            // members of one declaration may each hold a first example.
             let parents: HashMap<SyntaxNode, (Option<OwnerId>, u32)> = parsed
                 .examples
                 .iter()
-                .map(|example| {
+                .enumerate()
+                .map(|(index, example)| {
                     let parent = example
                         .owner
                         .ancestors()
                         .find_map(|node| self.owner_nodes.get(&node).copied());
-                    (example.test.clone(), (parent, example.position as u32))
+                    (example.test.clone(), (parent, index as u32))
                 })
                 .collect();
             let targets: HashMap<SyntaxNode, ExampleTarget> = parsed
@@ -212,6 +215,7 @@ impl Builder {
                         let id = self.open_owner(file, parent_owner, nested, ordinal, &node, omit);
                         if examples.is_some() && matches!(parent, Some((Table::Header, ..))) {
                             self.owners[id.index()].declaration.role = OwnerRole::Example;
+                            self.owners[id.index()].key.example = true;
                         }
                         Table::Owner(id)
                     } else {
@@ -314,6 +318,7 @@ impl Builder {
             documents,
             span: node.span(),
             fence: example.at,
+            position: example.position as u32,
         }
     }
 
@@ -379,6 +384,7 @@ impl Builder {
                 file,
                 parent,
                 ordinal,
+                example: false,
             },
             declaration: Descriptor {
                 role: declarations::role(node),
@@ -396,11 +402,14 @@ impl Builder {
             first_token: first_token_span(node),
         });
         self.bridge.owners.push(Vec::new());
+        self.bridge.origins.push(HashMap::new());
+        self.bridge.uses.push(Vec::new());
         self.owner_nodes.insert(node.clone(), id);
         id
     }
 
-    /// Lowers one owner's node to its descriptor, roots and terms.
+    /// Lowers one owner's node to its descriptor, roots and terms, and
+    /// gives the bridge each node's origin and the use it lowered to.
     fn lower(&mut self, owner: OwnerId) {
         let nodes = std::mem::take(&mut self.bridge.owners[owner.index()]);
         let body = &mut self.owners[owner.index()];
@@ -413,9 +422,13 @@ impl Builder {
                 .collect(),
             owner_nodes: &self.owner_nodes,
             lambdas: Vec::new(),
+            uses: vec![None; nodes.len()],
         };
         let root = nodes[0].clone();
         declarations::owner(&mut lower, &root);
+        let Lower { index, uses, .. } = lower;
+        self.bridge.origins[owner.index()] = index;
+        self.bridge.uses[owner.index()] = uses;
         self.bridge.owners[owner.index()] = nodes;
     }
 
@@ -522,6 +535,8 @@ pub(super) struct Lower<'a> {
     /// The function expressions being lowered, innermost last: the
     /// target of a `return` inside one.
     pub(super) lambdas: Vec<TermId>,
+    /// The use each written node lowered to, by its origin.
+    uses: Vec<Option<Use>>,
 }
 
 /// How deep the builder may call itself before it asks for more stack.
@@ -648,9 +663,19 @@ impl Lower<'_> {
     }
 
     /// Lowers any node, asking for more stack first when the nesting is
-    /// deep.
+    /// deep, and records the use it lowered to.
     pub(super) fn lower(&mut self, node: &SyntaxNode) -> Use {
-        stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || self.dispatch(node))
+        let used = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || self.dispatch(node));
+        self.record(node, used);
+        used
+    }
+
+    /// Records that `node` lowered to `used`, for the bridge
+    /// ([`Bridge::use_of`]).
+    pub(super) fn record(&mut self, node: &SyntaxNode, used: Use) {
+        if let Some(origin) = self.index.get(node) {
+            self.uses[origin.index()] = Some(used);
+        }
     }
 
     /// Wraps `main` in a `Recovered` gap with the children of `node` it
@@ -661,12 +686,23 @@ impl Lower<'_> {
         if rest.is_empty() {
             return main;
         }
+        self.recovered(node, Some(main), &rest)
+    }
+
+    /// A `Recovered` gap over `node`, holding `main` and then `rest`, the
+    /// children its grammar has no place for, each lowered.
+    pub(super) fn recovered(
+        &mut self,
+        node: &SyntaxNode,
+        main: Option<Use>,
+        rest: &[SyntaxNode],
+    ) -> Use {
         let own = self.origin(node);
         let count = self.body.origin(own).written_node_count;
         let site = self.synthetic(WrittenForm::Recovered, node.span(), Vec::new(), own, count);
-        self.body.origins[site.index()].wrapped = Some(main.at);
+        self.body.origins[site.index()].wrapped = main.map(|main| main.at);
         let gap = self.reserve(site);
-        let mut surviving = vec![main];
+        let mut surviving: Vec<Use> = main.into_iter().collect();
         surviving.extend(rest.iter().map(|kid| self.lower(kid)));
         self.set(gap, Term::Gap { surviving });
         Use {

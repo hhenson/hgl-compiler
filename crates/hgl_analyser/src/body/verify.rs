@@ -13,15 +13,19 @@
 //!   node of an equal span, and no answer for a miss. A literal
 //!   `descendants().find` scan, `node_at`'s own code, checks every answer
 //!   of a small owner and a sample of a large one;
-//! * the bridge maps each written origin to its node and back;
-//! * each owner node opens exactly one owner, and every term is reached
-//!   from its owner's roots;
+//! * the bridge maps each written origin to its node and back, and each
+//!   node it gives a use for to a use at its origin, or at the origin it
+//!   stands around (a wrapper's) or recovers;
+//! * each owner node opens exactly one owner, no two owners have one
+//!   key, and every term is reached from its owner's roots;
 //! * each input edge stands at its value's origin or around it, a function
 //!   type's result at its `->` annotation, and the operands of `!`, `&&`
 //!   and `||` have their own places and modes.
 //!
 //! A difference panics. With `HGL_BODY_TREE_STATS` set to a file, each
-//! run appends one line of counts to it, for the acceptance evidence.
+//! run appends one line of counts to it, for the acceptance evidence,
+//! the `Recovered` and `Missing` origins and the gaps of the clean-parse
+//! check (`clean`) included.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -61,6 +65,15 @@ pub(crate) struct Stats {
     pub(crate) equal_spans: usize,
     /// Lookups also compared with `node_at`'s literal scan.
     pub(crate) literal: usize,
+    /// Written nodes the bridge gives a use for.
+    pub(crate) uses: usize,
+    /// `Recovered` origins (#1468): none for a clean parse.
+    pub(crate) recovered: usize,
+    /// `Missing` origins: none for a clean parse.
+    pub(crate) missing: usize,
+    /// Gaps at written nodes (an `Error` node, or one with no reading):
+    /// none for a clean parse.
+    pub(crate) gaps: usize,
 }
 
 /// Above this many nodes, an owner's literal scans are sampled.
@@ -151,6 +164,14 @@ pub(crate) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
         owner_nodes,
         "each owner node opens one owner"
     );
+    let mut keys = HashSet::new();
+    for (index, body) in store.owners.iter().enumerate() {
+        assert!(
+            keys.insert(body.key),
+            "owner {index}: no other owner has the key {:?}",
+            body.key
+        );
+    }
 
     for index in 0..store.owners.len() {
         let owner = OwnerId(index as u32);
@@ -160,6 +181,10 @@ pub(crate) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
         reached(body, index);
         edges(body, index);
     }
+    let counts = super::clean::counts(store);
+    stats.recovered = counts.recovered;
+    stats.missing = counts.missing;
+    stats.gaps = counts.gaps;
     if let Ok(path) = std::env::var("HGL_BODY_TREE_STATS")
         && let Ok(mut out) = std::fs::OpenOptions::new()
             .create(true)
@@ -168,7 +193,7 @@ pub(crate) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
     {
         let _ = writeln!(
             out,
-            "files={} owners={} nodes={} synthetic={} terms={} lookups={} hits={} equal_spans={} literal={}",
+            "files={} owners={} nodes={} synthetic={} terms={} lookups={} hits={} equal_spans={} literal={} recovered={} missing={} gaps={}",
             stats.files,
             stats.owners,
             stats.nodes,
@@ -177,7 +202,10 @@ pub(crate) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
             stats.lookups,
             stats.hits,
             stats.equal_spans,
-            stats.literal
+            stats.literal,
+            stats.recovered,
+            stats.missing,
+            stats.gaps
         );
     }
     stats
@@ -189,10 +217,12 @@ fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
     let store = &built.store;
     let bridge = &built.bridge;
     let body = &store.owners[owner.index()];
-    let root = bridge.node(Site {
-        owner,
-        origin: body.at,
-    });
+    let root = bridge
+        .node(Site {
+            owner,
+            origin: body.at,
+        })
+        .expect("an owner's own origin is written");
     // `descendants().find` answers with the first node in preorder of a
     // span: the outermost.
     let mut first: HashMap<Span, SyntaxNode> = HashMap::new();
@@ -231,7 +261,10 @@ fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
     };
     for (index, span) in queries.iter().enumerate() {
         let at = Location::new(file, *span);
-        let found = body.sites.at(at).map(|site| bridge.node(site).clone());
+        let found = body
+            .sites
+            .at(at)
+            .and_then(|site| bridge.node(site).cloned());
         let expected = first.get(span).cloned();
         assert_eq!(found, expected, "owner {}: site at {span:?}", owner.0);
         if index % literal_every == 0 {
@@ -254,21 +287,58 @@ fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
         stats.lookups += 1;
     }
 
-    // The bridge both ways, for every written origin.
+    let mut made_at = vec![false; body.origins.len()];
+    for site in &body.term_sites {
+        made_at[site.index()] = true;
+    }
+    // The bridge both ways, for every written origin, and the use each
+    // node lowered to: its own origin's, or one it stands around, a
+    // wrapper's or a recovered node's.
     for (index, origin) in body.origins.iter().enumerate() {
-        if !origin.written {
-            continue;
-        }
         let site = Site {
             owner,
             origin: OriginId(index as u32),
         };
-        let node = bridge.node(site);
+        let Some(node) = bridge.node(site) else {
+            assert!(
+                !origin.written,
+                "owner {}: a written origin has a node",
+                owner.0
+            );
+            continue;
+        };
         assert_eq!(
             bridge.site_of(store, owner, node),
             Some(site),
             "owner {}: bridge back from {node:?}",
             owner.0
+        );
+        let Some(used) = bridge.use_of(owner, node) else {
+            // A node a term was made at lowered to a use, but the owner's
+            // own node and a clause that makes several terms (`for f
+            // without key`).
+            assert!(
+                !made_at[index]
+                    || index == body.at.index()
+                    || origin.form == super::origin::WrittenForm::PackFor,
+                "owner {}: {node:?} made a term and records no use",
+                owner.0
+            );
+            continue;
+        };
+        stats.uses += 1;
+        assert!(
+            used.term.index() < body.terms.len(),
+            "owner {}: use of {node:?}",
+            owner.0
+        );
+        let at = body.origin(used.at);
+        let recovered = at.form == super::origin::WrittenForm::Recovered && at.span == origin.span;
+        assert!(
+            used.at == site.origin || origin.wrapped == Some(used.at) || recovered,
+            "owner {}: {node:?} lowered to a use at {:?}",
+            owner.0,
+            at.form
         );
     }
 }
@@ -377,14 +447,9 @@ fn children(term: &Term) -> Vec<Use> {
             out
         }
         Term::Region { steps, tail } => steps.iter().copied().chain(*tail).collect(),
-        Term::Bind {
-            binder,
-            annotation,
-            init,
-        } => annotation
+        Term::Bind { binder } => binder
+            .annotation
             .iter()
-            .chain(init)
-            .chain(&binder.annotation)
             .chain(&binder.default)
             .copied()
             .collect(),

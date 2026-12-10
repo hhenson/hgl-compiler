@@ -130,6 +130,41 @@ pub fn dump_body_tree(files: &[ParsedFile], full: bool) -> String {
     };
     body::dump::store(&built.store, view)
 }
+/// Test instrumentation: what `files` lower to that a clean parse must
+/// not (#1468): each `Recovered` origin, `Missing` origin, gap at a
+/// written node, and name token no term or binder holds, one line each,
+/// as `file:line:column form fault: "text"`.
+#[doc(hidden)]
+pub fn body_tree_lowering_faults(files: &[ParsedFile]) -> Vec<String> {
+    let built = body::build(files);
+    body::clean::faults(&built.store)
+        .into_iter()
+        .map(|fault| {
+            let body = built.store.owner(fault.owner);
+            let source = &built.store.files[body.key.file as usize].source;
+            let what = match &fault.kind {
+                body::clean::FaultKind::Recovered => "recovered".to_string(),
+                body::clean::FaultKind::Missing => "missing".to_string(),
+                body::clean::FaultKind::Gap => "gap".to_string(),
+                body::clean::FaultKind::Unheld(name) => format!("unheld name `{name}`"),
+            };
+            let text: String = source
+                .slice(fault.span)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(60)
+                .collect();
+            format!(
+                "{}:{} {} {what}: {text:?}",
+                source.name(),
+                source.line_col(fault.span.start),
+                fault.form.name(),
+            )
+        })
+        .collect()
+}
 /// Test instrumentation: the typed program as text for `diff -u` (#1437).
 pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod types;

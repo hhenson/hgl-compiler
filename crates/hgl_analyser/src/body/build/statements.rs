@@ -114,15 +114,13 @@ impl Lower<'_> {
             policy,
             modifiers: Vec::new(),
             annotation,
-            default: None,
+            default: init,
             cardinality: None,
         };
         self.set(
             id,
             Term::Bind {
                 binder: Box::new(binder),
-                annotation,
-                init,
             },
         );
         self.finish(node, Use { term: id, at: site }, kids)
@@ -246,8 +244,6 @@ impl Lower<'_> {
             let value = self.leaf(
                 Term::Bind {
                     binder: Box::new(binder),
-                    annotation: None,
-                    init: None,
                 },
                 site,
             );
@@ -434,7 +430,7 @@ impl Lower<'_> {
             } else {
                 Match::Default
             };
-            let body = self.case_region(&case);
+            let body = self.lower(&case);
             arms.push(Arm { test, body, at });
         }
         self.set(

@@ -39,6 +39,7 @@
 #[cfg(test)]
 mod boundary;
 mod build;
+pub(crate) mod clean;
 pub(crate) mod dump;
 pub(crate) mod origin;
 pub(crate) mod owner;
@@ -98,7 +99,7 @@ impl Built {
             .owner(owner)
             .sites
             .at(at)
-            .map(|site| self.bridge.node(site))
+            .and_then(|site| self.bridge.node(site))
     }
 }
 

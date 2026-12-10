@@ -125,6 +125,13 @@ fn header(out: &mut String, index: usize, file: &FileHeader, view: View) {
         owners(&file.items),
         owners(&file.examples)
     );
+    for (owner, target) in &file.example_targets {
+        let _ = writeln!(
+            out,
+            "  example o{} position={} fence={}",
+            owner.0, target.position, target.fence.start
+        );
+    }
     if view == View::Full {
         for (id, origin) in file.origins.iter().enumerate() {
             origin_line(out, id, origin);
@@ -192,7 +199,10 @@ pub(crate) fn owner(out: &mut String, store: &BodyStore, id: OwnerId, view: View
         let _ = write!(out, " name={}", site(name));
     }
     if let Some(parent) = body.key.parent {
-        let _ = write!(out, " parent=o{} ordinal={}", parent.0, body.key.ordinal);
+        let _ = write!(out, " parent=o{}", parent.0);
+    }
+    if body.key.parent.is_some() || body.key.example {
+        let _ = write!(out, " ordinal={}", body.key.ordinal);
     }
     for modifier in &declaration.modifiers {
         let _ = write!(out, " modifier={}", site(modifier));
@@ -228,6 +238,15 @@ pub(crate) fn owner(out: &mut String, store: &BodyStore, id: OwnerId, view: View
                 binder_text(body, binder, policy)
             );
         }
+    }
+    for clause in &declaration.properties {
+        let _ = writeln!(
+            out,
+            "  properties {} domain={:?} members={:?}",
+            origin_text(body.origin(clause.at)),
+            clause.domain,
+            clause.members
+        );
     }
     let roots: Vec<String> = body
         .roots
@@ -328,16 +347,8 @@ fn term_lines(out: &mut String, body: &OwnerBody, index: usize, term: &Term) {
             }
             out.push('\n');
         }
-        Term::Bind {
-            binder,
-            annotation: _,
-            init,
-        } => {
-            let _ = write!(out, "Bind {} {place}", binder_text(body, binder, None));
-            if let Some(init) = init {
-                let _ = write!(out, " init={}", use_text(body, *init));
-            }
-            out.push('\n');
+        Term::Bind { binder } => {
+            let _ = writeln!(out, "Bind {} {place}", binder_text(body, binder, None));
         }
         Term::Lambda {
             params,

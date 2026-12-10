@@ -10,8 +10,8 @@
 //! `node_at`'s scan of the test's syntax does.
 //!
 //! The **bridge** maps each written origin to its rowan node and back,
-//! for readers not yet converted to the core (body-tree design, "Mixed
-//! readers"). It holds the parser's nodes, which are neither `Send` nor
+//! and each node to the [`Use`] it lowered to, for readers not yet
+//! converted to the core (body-tree design, "Mixed readers"). It holds the parser's nodes, which are neither `Send` nor
 //! `Sync`, so it lives beside the frozen [`super::BodyStore`], not in it.
 //! Slice 7 (#1443) deletes it.
 
@@ -19,9 +19,12 @@ use hgl_diagnostics::Location;
 use hgl_parser::{HasSpan, SyntaxNode};
 use hgl_source::{FileId, Span};
 
+use std::collections::HashMap;
+
 use super::BodyStore;
 use super::origin::OriginId;
 use super::owner::OwnerId;
+use super::terms::Use;
 
 /// A written occurrence: an origin of one owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -142,6 +145,12 @@ pub(crate) struct Bridge {
     pub(crate) owners: Vec<Vec<SyntaxNode>>,
     /// For each file header, the node of each origin, by origin.
     pub(crate) files: Vec<Vec<SyntaxNode>>,
+    /// For each owner, the written origin of each of its nodes.
+    pub(crate) origins: Vec<HashMap<SyntaxNode, OriginId>>,
+    /// For each owner, the use each written node lowered to, by origin:
+    /// `None` for a node that is no term's use (an argument list, a
+    /// binder, the owner's own node).
+    pub(crate) uses: Vec<Vec<Option<Use>>>,
 }
 
 impl Bridge {
@@ -169,10 +178,22 @@ impl Bridge {
         hgl_parser::ast::ErrorCodesDecl::cast(self.handle(owner))
     }
 
-    /// The rowan node of a written site. Panics for a synthetic origin,
-    /// which has none.
-    pub(crate) fn node(&self, site: Site) -> &SyntaxNode {
-        &self.owners[site.owner.index()][site.origin.index()]
+    /// The rowan node of a written site; `None` for a synthetic origin
+    /// (`Missing`, `Recovered`, `UnreadComparison`), which has none.
+    pub(crate) fn node(&self, site: Site) -> Option<&SyntaxNode> {
+        self.owners[site.owner.index()].get(site.origin.index())
+    }
+
+    /// The use `node`, written in `owner`, lowered to: what an
+    /// unconverted reader holding a node passes to a converted one
+    /// (body-tree design, "Mixed readers"). The use of `(x)` is `x`'s
+    /// term at the group; of `x += 1` its `store`; of a node the
+    /// builder recovered, the `Recovered` gap. `None` for a node of
+    /// another owner, and for one that is no term's use: an argument
+    /// list, a binder, the owner's own node.
+    pub(crate) fn use_of(&self, owner: OwnerId, node: &SyntaxNode) -> Option<Use> {
+        let origin = self.origins[owner.index()].get(node)?;
+        self.uses[owner.index()][origin.index()]
     }
 
     /// The written site of `node`, searched in `owner`'s index: the
@@ -186,6 +207,6 @@ impl Bridge {
         store.owners[owner.index()]
             .sites
             .all_at(node.span())
-            .find(|site| self.node(*site) == node)
+            .find(|site| self.node(*site) == Some(node))
     }
 }

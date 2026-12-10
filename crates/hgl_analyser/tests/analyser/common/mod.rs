@@ -435,6 +435,54 @@ pub fn example_modules() -> Vec<Sample> {
     samples
 }
 
+/// Every piece of HGL in the pinned specification and core: each
+/// fenced `hgl` block of their Markdown and each `.hgl` file.
+pub fn spec_hgl() -> Vec<Sample> {
+    let mut files = Vec::new();
+    files_under(&spec_root(), &mut files);
+    let mut samples = Vec::new();
+    for path in files {
+        match path.extension().and_then(|extension| extension.to_str()) {
+            Some("md") => samples.extend(hgl_blocks(&read(&path)).into_iter().map(
+                |(line, text)| Sample {
+                    origin: format!("{}:{line}", origin(&path)),
+                    text,
+                },
+            )),
+            Some("hgl") => samples.push(Sample {
+                origin: origin(&path),
+                text: read(&path),
+            }),
+            _ => {}
+        }
+    }
+    assert!(
+        !samples.is_empty(),
+        "no HGL found under spec/; run `git submodule update --init`"
+    );
+    samples
+}
+
+/// Every `.hgl` file of the workspace's `examples/` (#1216).
+pub fn workspace_examples() -> Vec<Sample> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut files = Vec::new();
+    files_under(&root, &mut files);
+    files
+        .iter()
+        .filter(|path| path.extension().is_some_and(|extension| extension == "hgl"))
+        .map(|path| Sample {
+            origin: path
+                .strip_prefix(&root)
+                .unwrap_or(path)
+                .display()
+                .to_string()
+                .replace('\\', "/"),
+            text: read(path),
+        })
+        .collect()
+}
+
 /// Every `.hgl` file under `directory` of `spec/`.
 pub fn hgl_files(directory: &str) -> Vec<Sample> {
     let mut files = Vec::new();

@@ -9,10 +9,10 @@ owner o0 demo.statements.counter function file=0 FnDecl@24..274/40 name="counter
 n0 Ref builtin(signal) SignalType@41..47/1
 n1 Ref builtin(i64) ScalarType@52..55/1
 n2 Region Block@56..274/34 open="{"@56..57 close="}"@273..274 steps=[n3, n6, n9, n12, n17, n29]
-n3 Bind "count"@68..73 state type=n4 StateDecl@62..82/3 init=n5
+n3 Bind "count"@68..73 state type=n4 default=n5 StateDecl@62..82/3
 n4 Ref builtin(i64) ScalarType@75..78/1
 n5 Atom integer("0") Integer@81..82/1
-n6 Bind "last"@93..97 cache type=n7 CacheDecl@87..108/3 init=n8
+n6 Bind "last"@93..97 cache type=n7 default=n8 CacheDecl@87..108/3
 n7 Ref builtin(f64) ScalarType@99..102/1
 n8 Atom float("0.0") Float@105..108/1
 n9 Apply capability InjectDecl@113..130/1 comma=","@123..124
@@ -118,7 +118,7 @@ n3 Ref builtin(i64) ScalarType@366..369/1
 n4 Region Block@370..685/42 open="{"@370..371 close="}"@684..685 steps=[n5, n7, n9, n17, n26, n31, n43, n48]
 n5 Bind "total"@380..385 var type=n6 LocalDecl@376..390/2
 n6 Ref builtin(i64) ScalarType@387..390/1
-n7 Bind "limit"@399..404 let LocalDecl@395..408/2 init=n8
+n7 Bind "limit"@399..404 let default=n8 LocalDecl@395..408/2
 n8 Atom integer("3") Integer@407..408/1
 n9 Iterate each For@413..474/8 comma=","@422..423 domain=n10 binders=["index"@417..422, "item"@424..428] body=n11 collect=nothing
 n10 Ref lexical(items) Name@432..437/1
