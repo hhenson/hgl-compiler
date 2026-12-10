@@ -141,6 +141,20 @@ const UNPARSED: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Lowers each whole file, read as a source file only: the faults of
+/// those that parse cleanly, and the names of those that do not.
+fn lower_files(files: &[common::Sample]) -> (Vec<String>, Vec<String>) {
+    let mut faults = Vec::new();
+    let mut unparsed = Vec::new();
+    for sample in files {
+        match clean(&sample.origin, &sample.text, Entry::SourceFile) {
+            Some(parsed) => faults.extend(hgl_analyser::body_tree_lowering_faults(&[parsed])),
+            None => unparsed.push(sample.origin.clone()),
+        }
+    }
+    (faults, unparsed)
+}
+
 #[test]
 fn every_clean_parse_of_the_corpus_lowers_without_gaps() {
     // Whole files: each must parse cleanly.
@@ -165,25 +179,20 @@ fn every_clean_parse_of_the_corpus_lowers_without_gaps() {
     );
     assert!(files.len() > 100 && fragments.len() > 300);
 
-    let mut faults = Vec::new();
-    let mut unparsed_files = Vec::new();
     // A file is a source file: it is never retried as a fragment, so a
-    // file-level fault (a missing `module` line, UNIT-1) fails here.
-    assert!(
-        clean(
-            "headerless.hgl",
-            "const fn f() -> i64 => 1\n",
-            Entry::SourceFile
-        )
-        .is_none(),
+    // file-level fault (a missing `module` line, UNIT-1) is reported. The
+    // corpus goes the same way as this headerless file.
+    let headerless = common::Sample {
+        origin: "headerless.hgl".to_string(),
+        text: "const fn f() -> i64 => 1\n".to_string(),
+    };
+    let (_, probe) = lower_files(std::slice::from_ref(&headerless));
+    assert_eq!(
+        probe,
+        ["headerless.hgl"],
         "a file with no `module` line is no clean parse"
     );
-    for sample in &files {
-        match clean(&sample.origin, &sample.text, Entry::SourceFile) {
-            Some(parsed) => faults.extend(hgl_analyser::body_tree_lowering_faults(&[parsed])),
-            None => unparsed_files.push(sample.origin.clone()),
-        }
-    }
+    let (mut faults, unparsed_files) = lower_files(&files);
     assert!(
         unparsed_files.is_empty(),
         "accepted files that do not parse cleanly: {unparsed_files:?}"
