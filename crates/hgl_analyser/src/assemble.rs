@@ -157,6 +157,7 @@ pub(crate) fn assemble(
             instantiations: Vec::new(),
             instantiation_owners: Vec::new(),
             error_blocks: Vec::new(),
+            error_block_owners: Vec::new(),
             error_codes: Vec::new(),
             accepted_codes: Default::default(),
             selecting: Vec::new(),
