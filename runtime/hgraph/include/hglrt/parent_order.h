@@ -27,7 +27,10 @@
 // another value of an abstract struct's, this order again. A list, a tuple
 // or a concrete struct has an order where each of its parts has one. A type
 // with none here, a `zoned_datetime`, an enum or a nullable among them, has
-// no core candidate of `compare_`, and a field of it counts by `==`. A
+// no core candidate of `compare_`, and a field of it counts by `==`. So
+// does a delta that is a type of its own (TYPE-16b), a set's, a
+// dictionary's or a struct's: it names its properties as a struct does
+// (`fields`), but is no concrete struct (`concrete_struct`). A
 // struct within its own cycle (TYPE-6, `children: atomic<list<Tree>>`) is
 // taken to have an order while its other parts decide.
 //
@@ -61,6 +64,27 @@ struct member_type<F C::*> {
     using type = F;
 };
 
+/// True where `T` is a set's or a dictionary's delta, a type of its own
+/// (TYPE-16b), whose properties the library names as a struct's (`fields`).
+template <class T>
+struct collection_delta : std::false_type {};
+template <class K>
+struct collection_delta<set_delta<K>> : std::true_type {};
+template <class K, class V, class D>
+struct collection_delta<dict_delta<K, V, D>> : std::true_type {};
+
+/// True where the compiler names `T` a struct's delta (`type_named`).
+template <class T>
+concept named_delta = requires { requires type_named<T>::delta; };
+
+/// A concrete struct (OPS-14's table): a struct the compiler writes, and
+/// no delta that is a type of its own (TYPE-16b), though such a delta
+/// names its properties as one does (`written_struct`). Core has no
+/// candidate of `compare_` for such a delta, so a field of it counts by
+/// its `==` (hgl-compiler#1508).
+template <class T>
+concept concrete_struct = written_struct<T> && !collection_delta<T>::value && !named_delta<T>;
+
 template <class T, class... Seen>
 consteval bool has_order();
 
@@ -93,7 +117,7 @@ consteval bool has_order() {
         return []<std::size_t... I>(std::index_sequence<I...>) {
             return (has_order<std::tuple_element_t<I, T>, Seen...>() && ...);
         }(std::make_index_sequence<std::tuple_size_v<T>>{});
-    } else if constexpr (written_struct<T>) {
+    } else if constexpr (concrete_struct<T>) {
         return members_ordered<std::remove_cvref_t<decltype(fields<T>::members)>, T, Seen...>();
     } else {
         return false;
@@ -167,7 +191,7 @@ std::partial_ordering order_of(const T& lhs, const T& rhs) {
                 return order_of(std::get<position>(lhs), std::get<position>(rhs));
             });
     } else {
-        static_assert(written_struct<T>, "has_order admits no other type");
+        static_assert(concrete_struct<T>, "has_order admits no other type");
         return first_unequal<std::tuple_size_v<std::remove_cvref_t<decltype(fields<T>::members)>>>(
             [&](auto at) {
                 const auto member = std::get<decltype(at)::value>(fields<T>::members);
