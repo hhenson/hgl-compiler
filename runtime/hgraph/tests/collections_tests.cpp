@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -78,6 +79,23 @@ struct Marked {
     friend bool operator==(const Marked&, const Marked&) = default;
 };
 
+/// A struct that inherits from `Shape` with a set's and a dictionary's delta,
+/// each a type of its own with no order (TYPE-16b).
+struct Changed {
+    i64 id;
+    hglrt::set_delta<i64> moved;
+    hglrt::dict_delta<str, i64> booked;
+
+    friend bool operator==(const Changed&, const Changed&) = default;
+};
+
+/// A struct's delta as the compiler writes one, named a delta (`type_named`).
+struct PointDelta {
+    f64 x;
+
+    friend bool operator==(const PointDelta&, const PointDelta&) = default;
+};
+
 /// A struct that holds itself through a list (TYPE-6).
 struct Tree {
     i64 value;
@@ -105,11 +123,29 @@ struct hglrt::fields<Marked> {
     static constexpr auto members = std::tuple{&Marked::id, &Marked::mark};
 };
 template <>
+struct hglrt::fields<Changed> {
+    static constexpr auto members = std::tuple{&Changed::id, &Changed::moved, &Changed::booked};
+};
+template <>
+struct hglrt::fields<PointDelta> {
+    static constexpr auto members = std::tuple{&PointDelta::x};
+};
+template <>
+struct hglrt::type_named<PointDelta> {
+    static constexpr std::string_view name = "delta<Point>";
+    static constexpr std::array<std::string_view, 1> fields{"x"};
+    static constexpr bool delta = true;
+};
+template <>
 struct hglrt::fields<Tree> {
     static constexpr auto members = std::tuple{&Tree::value, &Tree::children};
 };
 template <>
 struct hglrt::parents<Marked> {
+    using type = std::tuple<Shape>;
+};
+template <>
+struct hglrt::parents<Changed> {
     using type = std::tuple<Shape>;
 };
 template <>
@@ -454,6 +490,19 @@ TEST_CASE("two values of an abstract struct compare by the struct each holds (OP
     CHECK(compare(Marked{1, std::nullopt}, Marked{1, std::nullopt}) == CmpResult::equivalent);
     CHECK(compare(Marked{1, 7}, Marked{1, 8}) == CmpResult::unordered);
     CHECK(compare(Marked{1, 7}, Marked{1, std::nullopt}) == CmpResult::unordered);
+    // A set's and a dictionary's delta have no order (TYPE-16b): each counts
+    // by its `==`, not by its properties' sizes (hgl-compiler#1508).
+    const hglrt::set_delta<i64> added{{2}, {}};
+    const hglrt::dict_delta<str, i64> booked{{{"a", 1}}, {"a"}};
+    const hglrt::dict_delta<str, i64> dropped{{}, {"a"}};
+    CHECK(compare(Changed{1, added, booked}, Changed{1, added, booked}) == CmpResult::equivalent);
+    CHECK(compare(Changed{1, {}, {}}, Changed{1, {}, {}}) == CmpResult::equivalent);
+    CHECK(compare(Changed{1, {}, booked}, Changed{1, added, booked}) == CmpResult::unordered);
+    CHECK(compare(Changed{1, added, booked}, Changed{1, {}, booked}) == CmpResult::unordered);
+    CHECK(compare(Changed{1, added, dropped}, Changed{1, added, booked}) == CmpResult::unordered);
+    CHECK(compare(Changed{1, added, booked}, Changed{1, added, dropped}) == CmpResult::unordered);
+    // A field before them still decides.
+    CHECK(compare(Changed{1, added, booked}, Changed{2, {}, dropped}) == CmpResult::less);
 }
 
 TEST_CASE("a part has core's order where each of its parts has one (OPS-14, TYPE-6)") {
@@ -467,6 +516,10 @@ TEST_CASE("a part has core's order where each of its parts has one (OPS-14, TYPE
     static_assert(!has_order<std::optional<i64>>() && !has_order<hglrt::list<std::optional<i64>>>());
     static_assert(!has_order<std::tuple<i64, std::optional<i64>>>() && !has_order<Marked>());
     static_assert(has_order<Tree>());
+    // A delta that is a type of its own is no concrete struct (TYPE-16b).
+    static_assert(!has_order<hglrt::set_delta<i64>>() && !has_order<hglrt::dict_delta<str, i64>>());
+    static_assert(!has_order<PointDelta>() && !has_order<Changed>());
+    static_assert(hglrt::detail::concrete_struct<Point> && !hglrt::detail::concrete_struct<PointDelta>);
     using std::partial_ordering;
     // A list: length first, then the first position that is not equivalent.
     CHECK(order_of(hglrt::list<i64>{9}, hglrt::list<i64>{0, 0}) == partial_ordering::less);

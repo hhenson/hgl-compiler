@@ -43,7 +43,8 @@ fn write_core(root: &Path) {
 }
 
 /// OPS-14's illustration of the order seen through an abstract struct,
-/// and the table's row for it: each kind of field, a nested parent, a
+/// and the table's row for it: each kind of field, a set's and a
+/// dictionary's delta (TYPE-16b), a nested parent, a
 /// generic struct, a parent of a parent, and the comparisons OPS-12
 /// derives from it.
 const SOURCE: &str = concat!(
@@ -90,6 +91,11 @@ const SOURCE: &str = concat!(
     "struct Boxed<T> : Leg {\n",
     "    value: T\n",
     "}\n",
+    "struct Changes : Leg {\n",
+    "    rank: i64\n",
+    "    moved: delta<set<str>>\n",
+    "    booked: delta<dict<str, i64>>\n",
+    "}\n",
     "abstract struct Mid : Leg {}\n",
     "struct Deep : Mid {\n",
     "    n: i64\n",
@@ -133,6 +139,22 @@ const SOURCE: &str = concat!(
     "    assert order(parts, Parts(pair: (1, \"b\"), point: Point(x: 1, y: 9), names: [\"a\", \"b\"], note: \"x\")) == .less\n",
     "    assert order(parts, Parts(pair: (1, \"b\"), point: Point(x: 1, y: 9), names: [\"b\"], note: null)) == .unordered\n",
     "    assert order(parts, Parts(pair: (1, \"b\"), point: Point(x: 1, y: 9), names: [\"a\"], note: \"x\")) == .unordered\n",
+    "}\n",
+    "\n",
+    "test parent_deltas {\n",
+    "    let added = delta<set<str>>(added: [\"a\"])\n",
+    "    let none = delta<set<str>>()\n",
+    "    let booked = delta<dict<str, i64>>(updated: [\"a\": 1], removed: [\"b\"])\n",
+    "    let dropped = delta<dict<str, i64>>(removed: [\"b\"])\n",
+    "    let full = Changes(rank: 1, moved: added, booked: booked)\n",
+    "    assert order(full, Changes(rank: 1, moved: added, booked: booked)) == .equivalent\n",
+    "    assert order(Changes(rank: 1, moved: none, booked: dropped), Changes(rank: 1, moved: none, booked: dropped)) == .equivalent\n",
+    "    assert order(Changes(rank: 1, moved: none, booked: booked), full) == .unordered\n",
+    "    assert order(full, Changes(rank: 1, moved: none, booked: booked)) == .unordered\n",
+    "    assert order(Changes(rank: 1, moved: added, booked: dropped), full) == .unordered\n",
+    "    assert order(full, Changes(rank: 1, moved: added, booked: dropped)) == .unordered\n",
+    "    assert order(full, Changes(rank: 2, moved: none, booked: dropped)) == .less\n",
+    "    assert equal(full, full) && unequal(full, Changes(rank: 1, moved: none, booked: booked))\n",
     "}\n",
     "\n",
     "test parent_nesting {\n",
@@ -215,7 +237,8 @@ fn the_abstract_parent_candidate_is_written_as_its_provider() {
 /// different arguments, are `unordered`; one struct compares field by
 /// field in order, a field whose type has no `compare_` (an enum, a
 /// nullable, a `zoned_datetime`, a list of one, a concrete struct with
-/// one) by its `==`; a nested parent compares the same way. OPS-12's
+/// one) by its `==`, a set's and a dictionary's delta among them
+/// (TYPE-16b, #1508); a nested parent compares the same way. OPS-12's
 /// `<`, `<=`, `==` and `!=` read the outcome. Two values typed as one
 /// concrete struct with an unordered field have no `<` (#192).
 #[test]
@@ -242,7 +265,7 @@ fn values_typed_as_one_abstract_struct_compare_on_the_sdk() {
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
         stdout.ends_with(
-            "rejection cases: 1 passed, 0 failed\nexecutable cases: 4 passed, 0 failed, 0 not run\n"
+            "rejection cases: 1 passed, 0 failed\nexecutable cases: 5 passed, 0 failed, 0 not run\n"
         ),
         "{stdout}"
     );
