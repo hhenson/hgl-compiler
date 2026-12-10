@@ -49,7 +49,7 @@ use crate::program::{
 use crate::{Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Type, codes, error, warning};
 
 /// Resolves the names of every module, filling in [`Module::uses`],
-/// [`Module::decisions`] and their by-site forms, and adding to
+/// [`Module::decisions`] and their forms by term, and adding to
 /// [`Module::prelude_names`].
 pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for index in 0..program.modules.len() {
@@ -66,9 +66,8 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             index,
             file: 0,
             file_id: first.file,
-            // `enter` points the walk at an owner before any term is
-            // read; the first file's first owner until then.
-            owner: OwnerId(0),
+            // No owner until `enter` points the walk at one.
+            owner: None,
             in_test: false,
             test_owner: None,
             configures: false,
@@ -271,8 +270,9 @@ struct Resolver<'a> {
     /// The file being resolved: its position in the module, and itself.
     file: usize,
     file_id: FileId,
-    /// The owner whose terms are being walked.
-    owner: OwnerId,
+    /// The owner whose terms are being walked: `None` before the first
+    /// `enter`, so a read before it fails rather than reading owner 0.
+    owner: Option<OwnerId>,
     /// True inside a test or a test helper, where the module's test
     /// scope is visible (TST-1).
     in_test: bool,
@@ -365,20 +365,20 @@ enum Named {
 }
 
 /// How a reference was written, and where.
-struct NameUseSite<'p> {
+struct WrittenName<'p> {
     /// How.
     named: Named,
     /// Its path as written, `::` included.
     path: &'p [TokenSite],
     /// The key of its `Ref` term.
-    site: TermKey,
+    key: TermKey,
     /// What encloses it.
     parent: Parent,
     /// The constructs around it.
     within: Within,
 }
 
-impl NameUseSite<'_> {
+impl WrittenName<'_> {
     /// True when the path is qualified, `alias::name`.
     fn qualified(&self) -> bool {
         is_qualified(self.path)
@@ -472,14 +472,20 @@ impl Resolver<'_> {
         Location::new(self.file_id, token.span)
     }
 
+    /// The owner being walked. Panics before the first `enter`.
+    fn owner(&self) -> OwnerId {
+        self.owner
+            .expect("the resolver reads a term only after `enter`")
+    }
+
     /// The owner being walked.
     fn body(&self) -> &OwnerBody {
-        self.store.owner(self.owner)
+        self.store.owner(self.owner())
     }
 
     /// The key of term `term` of the owner being walked.
     fn term_key(&self, term: TermId) -> TermKey {
-        TermKey::new(self.owner, term)
+        TermKey::new(self.owner(), term)
     }
 
     /// The written form of a use.
@@ -497,7 +503,7 @@ impl Resolver<'_> {
     fn used(
         &mut self,
         token: &TokenSite,
-        site: Option<TermKey>,
+        key: Option<TermKey>,
         binding: Binding,
     ) -> Option<Binding> {
         self.uses.push(NameUse {
@@ -508,8 +514,8 @@ impl Resolver<'_> {
                 .test_owner
                 .is_some_and(|test| self.module.tests[test].documentation_example),
         });
-        if let Some(site) = site {
-            self.bindings.insert(site, binding.clone());
+        if let Some(key) = key {
+            self.bindings.insert(key, binding.clone());
         }
         Some(binding)
     }
@@ -520,7 +526,7 @@ impl Resolver<'_> {
     fn enter(&mut self, file: usize, owner: OwnerId, in_test: bool) {
         self.file = file;
         self.file_id = self.module.files[file].file;
-        self.owner = owner;
+        self.owner = Some(owner);
         self.in_test = in_test;
         self.test_owner = None;
         self.frames.clear();
@@ -566,7 +572,7 @@ impl Resolver<'_> {
             self.configures = true;
             self.frames.push(Frame::default());
             for statement in &module.store {
-                self.owner = statement.owner;
+                self.owner = Some(statement.owner);
                 self.roots(Within::default());
             }
             self.configures = false;
@@ -603,7 +609,7 @@ impl Resolver<'_> {
     /// Walks every root of the owner being walked, in written order.
     fn roots(&mut self, within: Within) {
         let store = self.store;
-        for &(_, root) in &store.owner(self.owner).roots {
+        for &(_, root) in &store.owner(self.owner()).roots {
             self.walk(root, Parent::Other, within);
         }
     }
@@ -612,7 +618,7 @@ impl Resolver<'_> {
     /// configuration it writes (RUN-6).
     fn run_form(&mut self, root: Use) {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         let form = body.origin(root.at).form;
         let run = matches!(form, WrittenForm::Run | WrittenForm::Eval);
         match body.term(root.term) {
@@ -642,7 +648,7 @@ impl Resolver<'_> {
     /// A function, an operator or a native function.
     fn callable(&mut self) {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         self.frames.push(Frame::default());
         // GEN-18: a law default needs the bound function parameter.
         let (law_defaults, mut defaults): (Vec<Use>, Vec<Use>) = self
@@ -766,7 +772,7 @@ impl Resolver<'_> {
     /// defaults in the same UNIT-7 scope as the declaration's other defaults.
     fn generic_params(&mut self) -> Vec<Use> {
         let store = self.store;
-        let generics = &store.owner(self.owner).declaration.generics;
+        let generics = &store.owner(self.owner()).declaration.generics;
         // GEN-1: "Generic scope covers the whole declaration", the
         // generic parameters themselves included. Every name is bound
         // before any type is read, so that in `<const N: T, T>` the
@@ -792,7 +798,7 @@ impl Resolver<'_> {
 
     fn structure(&mut self, declaration: usize) {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         self.frames.push(Frame::default());
         let mut defaults = self.generic_params();
         // UNIT-7: a default is resolved "excluding ... the struct's
@@ -1076,7 +1082,7 @@ impl Resolver<'_> {
 
     fn dispatch(&mut self, at: Use, parent: Parent, within: Within) {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         // Parentheses group (EXPR-1): what stands directly inside them is
         // inside them, and what looks through them still sees its place.
         let parent = if matches!(
@@ -1134,7 +1140,7 @@ impl Resolver<'_> {
     #[inline(never)]
     fn reference(&mut self, term: TermId, parent: Parent, within: Within) {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         let Term::Ref(NameKey::Lexical(path)) = body.term(term) else {
             return;
         };
@@ -1147,11 +1153,11 @@ impl Resolver<'_> {
             // which looks it up ([`Resolver::own_name`]).
             _ => return,
         };
-        let site = self.term_key(term);
-        self.name_use(NameUseSite {
+        let key = self.term_key(term);
+        self.name_use(WrittenName {
             named,
             path,
-            site,
+            key,
             parent,
             within,
         });
@@ -1161,16 +1167,16 @@ impl Resolver<'_> {
     /// reference's, a constraint call's or an instantiation's.
     fn own_name(&mut self, callee: Use, named: Named, parent: Parent, within: Within) {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
             // A builtin keyword, or a name the parser could not read.
             return;
         };
-        let site = self.term_key(callee.term);
-        self.name_use(NameUseSite {
+        let key = self.term_key(callee.term);
+        self.name_use(WrittenName {
             named,
             path,
-            site,
+            key,
             parent,
             within,
         });
@@ -1178,7 +1184,7 @@ impl Resolver<'_> {
 
     /// A use of a name: resolved, unless a default reads it as a type
     /// (UNIT-7, GEN-14).
-    fn name_use(&mut self, name: NameUseSite<'_>) -> Option<Binding> {
+    fn name_use(&mut self, name: WrittenName<'_>) -> Option<Binding> {
         match self.default_type_name(&name) {
             Some(binding) => binding,
             None => self.name_of(&name),
@@ -1346,7 +1352,7 @@ impl Resolver<'_> {
     /// looked up, the pack's and the key's.
     fn pack_member(&mut self, term: TermId, inputs: &[Input]) {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         let origin = body.origin(body.term_site(term));
         let references: Vec<TermId> = inputs
             .iter()
@@ -1354,10 +1360,10 @@ impl Resolver<'_> {
             .map(|input| input.value.term)
             .collect();
         for (position, name) in origin_identifiers(origin).enumerate() {
-            let site = references
+            let key = references
                 .get(position)
                 .map(|&reference| self.term_key(reference));
-            self.lookup(name, site);
+            self.lookup(name, key);
         }
     }
 
@@ -1366,7 +1372,7 @@ impl Resolver<'_> {
     /// term, which is resolved once (EXPR-15).
     fn store(&mut self, inputs: &[Input], within: Within) {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         let mut place = None;
         for input in inputs {
             match input.role {
@@ -1436,7 +1442,7 @@ impl Resolver<'_> {
     #[inline(never)]
     fn inject(&mut self, inputs: &[Input], leads: bool, within: Within) {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         // TST-17: an integration test injects it "before its other
         // statements"; an application anywhere before its run statement.
         let placed = self.configures && (!self.in_test || leads);
@@ -1514,7 +1520,7 @@ impl Resolver<'_> {
     #[inline(never)]
     fn undecided(&mut self, term: TermId, arms: &[crate::body::terms::Arm], within: Within) {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         let Some(constructor) = arms
             .iter()
             .find(|arm| arm.test == Match::Static(StaticChoice::Constructor))
@@ -1561,15 +1567,15 @@ impl Resolver<'_> {
     /// The binding of an undecided run's name.
     fn own_name_binding(&mut self, callee: Use, within: Within) -> Option<Binding> {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
             return None;
         };
-        let site = self.term_key(callee.term);
-        self.name_use(NameUseSite {
+        let key = self.term_key(callee.term);
+        self.name_use(WrittenName {
             named: Named::Undecided,
             path,
-            site,
+            key,
             parent: Parent::Other,
             within,
         })
@@ -1579,7 +1585,7 @@ impl Resolver<'_> {
     /// leading `inject`s as the test's configuration (TST-17).
     fn region(&mut self, at: Use, test_block: bool, within: Within) {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         let Term::Region { steps, tail } = body.term(at.term) else {
             return;
         };
@@ -1635,7 +1641,7 @@ impl Resolver<'_> {
     /// statements, and of the same under the cases of a `switch`.
     fn declared_later(&self, at: Use, frame: &mut Frame) {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         let Term::Region { steps, tail } = body.term(at.term) else {
             return;
         };
@@ -1714,7 +1720,7 @@ impl Resolver<'_> {
     /// body, not for `items`.
     fn for_statement(&mut self, domain: Use, binders: &[Binder], body: Use, within: Within) {
         let mut kind = LocalKind::Iteration;
-        if let Some(arguments) = arg_keys_call(self.store.owner(self.owner), domain, true) {
+        if let Some(arguments) = arg_keys_call(self.store.owner(self.owner()), domain, true) {
             // GEN-17: in a loop `arg_keys(Ps)` is a language form. The
             // name of the type pack is looked up, rather than the
             // contextual `arg_keys` form itself.
@@ -1760,7 +1766,7 @@ impl Resolver<'_> {
         }
         let mut kind = LocalKind::Iteration;
         let arguments = if pack {
-            arg_keys_call(self.store.owner(self.owner), domain, true)
+            arg_keys_call(self.store.owner(self.owner()), domain, true)
         } else {
             None
         };
@@ -1815,7 +1821,7 @@ impl Resolver<'_> {
         }
         for parameter in params {
             let store = self.store;
-            let origin = store.owner(self.owner).origin(parameter.at);
+            let origin = store.owner(self.owner()).origin(parameter.at);
             if let Some(name) = origin_identifiers(origin).next() {
                 self.bind(name, LocalKind::Parameter);
             }
@@ -1829,7 +1835,7 @@ impl Resolver<'_> {
     fn each_constraint(&mut self, domain: Use, binders: &[Binder], body: Use, within: Within) {
         let mut kind = LocalKind::GenericParameter;
         // What is iterated is outside the scope of the name.
-        if arg_keys_call(self.store.owner(self.owner), domain, false).is_some() {
+        if arg_keys_call(self.store.owner(self.owner()), domain, false).is_some() {
             kind = LocalKind::PackKey;
         }
         self.walk(domain, Parent::QuantifierDomain, within);
@@ -1849,7 +1855,7 @@ impl Resolver<'_> {
     /// (`type.not_a_type`).
     fn field_view_form(&mut self, call: Use) {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         let Term::Apply {
             head: Head::Callable(callee),
             inputs,
@@ -2079,7 +2085,7 @@ impl Resolver<'_> {
     /// is used. `Some` with what the name resolved to when the rule
     /// applies; `None` when it does not, and the name is resolved as
     /// usual.
-    fn default_type_name(&mut self, node: &NameUseSite<'_>) -> Option<Option<Binding>> {
+    fn default_type_name(&mut self, node: &WrittenName<'_>) -> Option<Option<Binding>> {
         let Named::Type { arguments } = node.named else {
             return None;
         };
@@ -2119,14 +2125,14 @@ impl Resolver<'_> {
 
     /// Resolves the name a use writes: its `alias::name`, or its first
     /// identifier.
-    fn name_of(&mut self, node: &NameUseSite<'_>) -> Option<Binding> {
-        let site = Some(node.site);
+    fn name_of(&mut self, node: &WrittenName<'_>) -> Option<Binding> {
+        let key = Some(node.key);
         // EXPR-9, TYPE-5: an independently expected struct consumes this
         // word as a field label. Only a dictionary reads it as a name.
         if node.parent == Parent::KeyedKey && node.named == Named::Expression && !node.qualified() {
             let name = node.path.first()?;
             let before = self.diagnostics.len();
-            let binding = self.lookup(name, site);
+            let binding = self.lookup(name, key);
             let reports = self.diagnostics.as_slice()[before..].to_vec();
             self.diagnostics.truncate(before);
             if !reports.is_empty() {
@@ -2148,7 +2154,7 @@ impl Resolver<'_> {
             if node.parent == Parent::GenericArgument && !arguments {
                 let name = node.identifiers().next()?;
                 let before = self.diagnostics.len();
-                let binding = self.lookup_or_form(name, site, true);
+                let binding = self.lookup_or_form(name, key, true);
                 let reports = self.diagnostics.as_slice()[before..].to_vec();
                 self.diagnostics.truncate(before);
                 if !reports.is_empty() {
@@ -2162,7 +2168,7 @@ impl Resolver<'_> {
             let mut names = node.identifiers();
             let alias = names.next()?;
             let name = names.next()?;
-            return self.qualified(alias, name, site);
+            return self.qualified(alias, name, key);
         }
         let name = node.identifiers().next()?;
         // ERR-13 and UNIT-10: result forms and the TIME-9 wake selector
@@ -2196,13 +2202,13 @@ impl Resolver<'_> {
         };
         if predicate.is_some() {
             if node.within.requires {
-                return self.lookup_or_form(name, site, true);
+                return self.lookup_or_form(name, key, true);
             }
             if node.within.generic_parameter {
                 return None;
             }
         }
-        self.lookup(name, site)
+        self.lookup(name, key)
     }
 
     /// A GEN-18 predicate of one bare function parameter, `associative(f)`
@@ -2211,7 +2217,7 @@ impl Resolver<'_> {
     /// call forms retain ordinary name resolution.
     fn law_predicate(&self, term: TermId) -> Option<(Law, String)> {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         let (path, operands): (&[TokenSite], Vec<Use>) = match body.term(term) {
             Term::Apply {
                 head: Head::Primitive(Primitive::Predicate(Predicate::Call)),
@@ -2297,8 +2303,8 @@ impl Resolver<'_> {
     }
 
     /// UNIT-10: resolves a name to its nearest binding in scope.
-    fn lookup(&mut self, token: &TokenSite, site: Option<TermKey>) -> Option<Binding> {
-        self.lookup_or_form(token, site, false)
+    fn lookup(&mut self, token: &TokenSite, key: Option<TermKey>) -> Option<Binding> {
+        self.lookup_or_form(token, key, false)
     }
 
     /// A contextual law form is used only after ordinary bindings have
@@ -2306,7 +2312,7 @@ impl Resolver<'_> {
     fn lookup_or_form(
         &mut self,
         token: &TokenSite,
-        site: Option<TermKey>,
+        key: Option<TermKey>,
         fallback_form: bool,
     ) -> Option<Binding> {
         let name = &*token.text;
@@ -2343,7 +2349,7 @@ impl Resolver<'_> {
                     .with_related(bound, "declared here"),
                 );
             }
-            return self.used(token, site, Binding::Local { at: bound, kind });
+            return self.used(token, key, Binding::Local { at: bound, kind });
         }
 
         if self.reject_default_name(token) {
@@ -2379,7 +2385,7 @@ impl Resolver<'_> {
             }
             return self.used(
                 token,
-                site,
+                key,
                 Binding::Declarations {
                     module: target,
                     declarations,
@@ -2391,7 +2397,7 @@ impl Resolver<'_> {
             let declarations = bound.to_vec();
             return self.used(
                 token,
-                site,
+                key,
                 Binding::Declarations {
                     module: self.index,
                     declarations,
@@ -2428,7 +2434,7 @@ impl Resolver<'_> {
             };
             return self.used(
                 token,
-                site,
+                key,
                 Binding::Declarations {
                     module: self.index,
                     declarations,
@@ -2445,7 +2451,7 @@ impl Resolver<'_> {
             if !declarations.is_empty() {
                 return self.used(
                     token,
-                    site,
+                    key,
                     Binding::Declarations {
                         module: core,
                         declarations,
@@ -2547,7 +2553,7 @@ impl Resolver<'_> {
         &mut self,
         alias: &TokenSite,
         name: &TokenSite,
-        site: Option<TermKey>,
+        key: Option<TermKey>,
     ) -> Option<Binding> {
         let bound = self
             .frames
@@ -2619,7 +2625,7 @@ impl Resolver<'_> {
         }
         self.used(
             name,
-            site,
+            key,
             Binding::Declarations {
                 module: target,
                 declarations,
@@ -2695,7 +2701,7 @@ impl Resolver<'_> {
     #[inline(never)]
     fn check_application(&mut self, term: TermId, inputs: &[Input]) {
         let store = self.store;
-        let body = store.owner(self.owner);
+        let body = store.owner(self.owner());
         // The bare left name of the comparison.
         let Some(left) = inputs
             .iter()

@@ -817,12 +817,17 @@ fn analyse_with_test_candidates(
     // and resolution read it (slice 2, #1438); the passes after them read
     // the parser's trees still. Debug builds check it against the
     // parser's trees on every analysis.
-    let bodies = body::build(files);
+    // `Rc` shares one tree between this function and the program.
+    let bodies = std::rc::Rc::new(body::build(files));
     if cfg!(debug_assertions) {
         body::verify(&bodies, files);
     }
     let (mut program, module_files) =
         assemble::assemble(&bodies.store, &bodies.bridge, diagnostics);
+    // The typing reads reach the tree through the program, during and
+    // after analysis: debug builds check each `node_at` answer against
+    // the owner's site index.
+    program.body_tree = Some(std::rc::Rc::clone(&bodies));
     for (module, headers) in program.modules.iter_mut().zip(&module_files) {
         debug_assert!(
             module
@@ -861,7 +866,9 @@ fn analyse_with_test_candidates(
     program.close_instances();
     diagnostics.publish_warnings();
     // Both representations stay live to here, as they will while readers
-    // move to the store.
+    // move to the store. The program keeps the tree: a target's
+    // monomorphisation and layout queries type bodies after this, and
+    // debug builds check their `node_at` answers too.
     drop(bodies);
     program
 }
