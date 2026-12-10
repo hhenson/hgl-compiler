@@ -7,7 +7,7 @@ use hgl_lexer::literal::decode_integer;
 use hgl_source::FileId;
 
 use crate::body::terms::{Binder, Operand, Role, Term};
-use crate::body::walk::{self, Parents};
+use crate::body::walk;
 use crate::body::{
     BodyStore, OriginId, OwnerBody, OwnerId, OwnerRole, Slot, TokenSite, Use, WrittenForm,
 };
@@ -259,7 +259,6 @@ impl Reader<'_> {
     pub(super) fn enter(&mut self, file: FileId, owner: OwnerId) {
         self.file = file;
         self.owner = owner;
-        self.parents = Parents::of(self.store.owner(owner));
         self.generics.clear();
         self.evidence.clear();
         self.in_signature = false;

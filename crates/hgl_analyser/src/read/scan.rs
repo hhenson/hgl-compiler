@@ -550,7 +550,7 @@ impl Reader<'_> {
             && self.relation_has(relation, |token| {
                 token.is_identifier() && &*token.text == "in"
             })
-            && self.parents.root(relation.term) == Some(crate::body::Slot::Requires)
+            && self.body().parents.root(relation.term) == Some(crate::body::Slot::Requires)
             && self.body().declaration.role == crate::body::OwnerRole::Operator
             && self.constraint_type(*left)
             && self

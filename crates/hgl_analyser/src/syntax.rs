@@ -324,8 +324,7 @@ pub(crate) fn is_unevaluated_type_query_use<'s>(
     let Some((_, body, used)) = written_use(program, node) else {
         return false;
     };
-    let parents = crate::body::walk::Parents::of(body);
-    crate::constant::is_unevaluated_type_query_use(program, file, binding, (body, &parents), used)
+    crate::constant::is_unevaluated_type_query_use(program, file, binding, body, used)
 }
 
 /// The literal the literal token `token` writes, as the builder makes

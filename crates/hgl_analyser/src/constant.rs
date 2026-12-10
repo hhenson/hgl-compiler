@@ -66,7 +66,7 @@ use hgl_source::FileId;
 use crate::body::terms::{
     Head, Input, Literal, NameKey, Operand, Predicate, Primitive, Role, TypeConstructor,
 };
-use crate::body::walk::{self, Edge, Parents, own};
+use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenRole, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::hir::{
@@ -1239,13 +1239,13 @@ pub(crate) fn is_unevaluated_type_query_use<'s>(
     program: &Program,
     file: FileId,
     binding: &'s dyn Fn(FileId, u32) -> Option<&'s Binding>,
-    (body, parents): (&OwnerBody, &Parents),
+    body: &OwnerBody,
     used: Use,
 ) -> bool {
     let mut child = used;
     // Each step goes to the term that holds the last: the walk ends at a
     // root.
-    while let Some((parent, edge)) = parents.parent(child.term) {
+    while let Some((parent, edge)) = body.parents.parent(child.term) {
         let Term::Apply { head, inputs } = body.term(parent.term) else {
             child = parent;
             continue;
@@ -1458,7 +1458,6 @@ fn collect_dependencies_in_subtree(
     deps: &mut Vec<(usize, usize)>,
 ) {
     let program = scope.program;
-    let mut parents = None;
     // Every name written under the roots, in written order.
     for written in walk::written(body, roots) {
         let form = body.origin(written.site).form;
@@ -1485,14 +1484,7 @@ fn collect_dependencies_in_subtree(
         let target = (*target_module, *target_declaration);
         match program.modules[*target_module].declarations[*target_declaration].kind {
             DeclarationKind::Constant => {
-                let parents = parents.get_or_insert_with(|| Parents::of(body));
-                if is_unevaluated_type_query_use(
-                    program,
-                    file,
-                    scope.binding,
-                    (body, parents),
-                    used,
-                ) {
+                if is_unevaluated_type_query_use(program, file, scope.binding, body, used) {
                     collect_constant_dependencies(
                         scope,
                         target,

@@ -28,7 +28,7 @@
 //! declaration's descriptor binders and roots, and the core terms under
 //! them, in written order. Where a rule asks what holds a written type,
 //! a parameter, a generic argument or an operand of a constraint, the
-//! reader asks the owner's [`Parents`]; where it asks how the type is
+//! reader asks the owner's [`walk::Parents`]; where it asks how the type is
 //! written, the type's origin. It reads no syntax tree.
 
 use std::collections::{HashMap, HashSet};
@@ -38,7 +38,7 @@ use hgl_source::{FileId, Span};
 
 use crate::body::terms::Binder;
 use crate::body::terms::{Head, Primitive, TypeConstructor};
-use crate::body::walk::{self, Parents, own};
+use crate::body::walk::{self, own};
 use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, TokenSite, Use, WrittenForm};
 use crate::constant::Constants;
 use crate::program::{Binding, DeclarationKind, DependentPack, Module, OperatorRef, Program};
@@ -251,8 +251,6 @@ struct Reader<'a> {
     /// The owner being read: `enter` points the reader at one before it
     /// reads.
     owner: OwnerId,
-    /// What holds each term of the owner being read.
-    parents: Parents,
     /// What each name of the module resolved to, by the file and offset
     /// of its use.
     bindings: HashMap<(FileId, u32), &'a Binding>,
@@ -327,7 +325,6 @@ impl<'a> Reader<'a> {
             module,
             file: first.file,
             owner: OwnerId(0),
-            parents: Parents::default(),
             // What each name resolved to, by where it is used (UNIT-10).
             bindings: module
                 .uses
@@ -648,24 +645,13 @@ impl<'a> Reader<'a> {
     /// what holds the gap: the node it stands for is its first child.
     fn around(&self, used: Use) -> Around<'a> {
         let body = self.body();
-        let Some(holder) = self.parents.holder(used.term) else {
+        let Some((holder, held_at)) = body.parents.holder(used.term) else {
             return Around::Nothing;
         };
         // The use the holder holds: the node itself, or a wrapper around
         // it, `(e)`, whose innermost wrapper is the node's parent.
-        let held = match holder {
-            walk::Holder::Root(slot) => body.root(slot),
-            walk::Holder::Term { parent, edge } => body
-                .term(parent.term)
-                .edges()
-                .into_iter()
-                .find(|(each, _)| *each == edge)
-                .map(|(_, held)| held),
-        };
-        if let Some(held) = held
-            && held.at != used.at
-        {
-            let mut wrapper = held.at;
+        if held_at != used.at {
+            let mut wrapper = held_at;
             // A wrapper's chain ends: each step goes inward.
             for _ in 0..body.origins.len() {
                 match body.origin(wrapper).wrapped {

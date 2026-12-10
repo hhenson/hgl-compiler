@@ -396,45 +396,50 @@ pub(crate) enum Edge {
 /// and edge that first reach it from the roots, depth first. The type
 /// readers ask it where a written type stands: a parameter's type, a
 /// generic argument, an operand of a constraint.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Parents {
-    holders: HashMap<TermId, Holder>,
+    /// Indexed by term ID. The origin is the occurrence on the incoming
+    /// edge or root, which can be a wrapper around the term's own site.
+    holders: Vec<Option<(Holder, OriginId)>>,
 }
 
 impl Parents {
     /// The holders of every term reachable from `body`'s roots.
     pub(crate) fn of(body: &OwnerBody) -> Parents {
-        let mut holders = HashMap::new();
+        let mut holders = vec![None; body.terms.len()];
         let mut stack: Vec<Use> = Vec::new();
         for (slot, root) in body.roots.iter().rev() {
-            holders.entry(root.term).or_insert(Holder::Root(*slot));
+            holders[root.term.index()].get_or_insert((Holder::Root(*slot), root.at));
             stack.push(*root);
         }
-        let mut seen = HashSet::new();
+        let mut seen = vec![false; body.terms.len()];
         while let Some(used) = stack.pop() {
-            if !seen.insert(used.term) {
+            if std::mem::replace(&mut seen[used.term.index()], true) {
                 continue;
             }
             let edges = body.term(used.term).edges();
             for (edge, child) in edges.iter().rev() {
-                holders.entry(child.term).or_insert(Holder::Term {
-                    parent: used,
-                    edge: *edge,
-                });
+                holders[child.term.index()].get_or_insert((
+                    Holder::Term {
+                        parent: used,
+                        edge: *edge,
+                    },
+                    child.at,
+                ));
                 stack.push(*child);
             }
         }
         Parents { holders }
     }
 
-    /// What holds `term`; `None` for a term no root reaches.
-    pub(crate) fn holder(&self, term: TermId) -> Option<Holder> {
-        self.holders.get(&term).copied()
+    /// The holder and the origin of the occurrence it holds, if reachable.
+    pub(crate) fn holder(&self, term: TermId) -> Option<(Holder, OriginId)> {
+        self.holders.get(term.index()).copied().flatten()
     }
 
     /// The use of the term that holds `term`, when a term does.
     pub(crate) fn parent(&self, term: TermId) -> Option<(Use, Edge)> {
-        match self.holder(term)? {
+        match self.holder(term)?.0 {
             Holder::Term { parent, edge } => Some((parent, edge)),
             Holder::Root(_) => None,
         }
@@ -445,7 +450,7 @@ impl Parents {
         let mut term = term;
         // Each step goes to a term reached before: the walk ends.
         for _ in 0..=self.holders.len() {
-            match self.holder(term)? {
+            match self.holder(term)?.0 {
                 Holder::Root(slot) => return Some(slot),
                 Holder::Term { parent, .. } => term = parent.term,
             }

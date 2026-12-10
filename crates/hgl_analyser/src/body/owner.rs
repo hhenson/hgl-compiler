@@ -163,6 +163,9 @@ pub(crate) struct OwnerBody {
     pub(crate) roots: Vec<(Slot, Use)>,
     /// The terms. A parent's ID is reserved before its children's.
     pub(crate) terms: Vec<Term>,
+    /// The incoming edge and occurrence for each reachable term, indexed
+    /// once after lowering so every reader uses the same parent traversal.
+    pub(crate) parents: super::walk::Parents,
     /// For each term, the origin it was made at: its written node, or the
     /// source operation a generated term is blamed on.
     pub(crate) term_sites: Vec<OriginId>,

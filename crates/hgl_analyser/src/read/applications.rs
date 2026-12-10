@@ -1276,7 +1276,8 @@ impl Reader<'_> {
                     return false;
                 };
                 // The first name each enclosing `for` binds.
-                self.parents
+                self.body()
+                    .parents
                     .ancestors(node.term)
                     .filter(|part| body.origin(body.term_site(part.term)).form == WrittenForm::For)
                     .filter_map(|statement| {

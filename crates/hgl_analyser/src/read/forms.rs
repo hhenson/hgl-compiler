@@ -250,7 +250,7 @@ impl Reader<'_> {
     /// The wrapper is recorded whole, and the pass that judges the
     /// condition applies the strip once T is resolved.
     fn strip_null(&mut self, used: Use) -> Type {
-        let in_requires = self.parents.root(used.term) == Some(Slot::Requires);
+        let in_requires = self.body().parents.root(used.term) == Some(Slot::Requires);
         let inner = self.inner(used, Position::OPEN);
         if !in_requires {
             if let Some(name) = walk::tokens(self.body(), used).next() {

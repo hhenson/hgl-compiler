@@ -1236,7 +1236,7 @@ fn the_bridge_locates_a_node_and_the_node_of_a_use() {
 #[test]
 fn a_use_answers_what_holds_it_and_how_it_is_written() {
     use super::owner::Slot;
-    use super::walk::{Edge, Holder, Parents};
+    use super::walk::{Edge, Holder};
     let text = concat!(
         "module m\n",
         "struct Box<T> { value: T }\n",
@@ -1249,11 +1249,11 @@ fn a_use_answers_what_holds_it_and_how_it_is_written() {
         .iter()
         .find(|owner| owner.declaration.role == OwnerRole::Function)
         .expect("the function");
-    let parents = Parents::of(body);
+    let parents = &body.parents;
     let list = body.root(Slot::ParamType(0)).expect("a's type");
     assert_eq!(
         parents.holder(list.term),
-        Some(Holder::Root(Slot::ParamType(0)))
+        Some((Holder::Root(Slot::ParamType(0)), list.at))
     );
     assert_eq!(super::walk::text(body, list), "list<i64, 2 + 1>");
     // The size, the list's second input, held by it.
@@ -1263,10 +1263,13 @@ fn a_use_answers_what_holds_it_and_how_it_is_written() {
     let size = inputs[1].value;
     assert_eq!(
         parents.holder(size.term),
-        Some(Holder::Term {
-            parent: list,
-            edge: Edge::Input(1)
-        })
+        Some((
+            Holder::Term {
+                parent: list,
+                edge: Edge::Input(1)
+            },
+            size.at
+        ))
     );
     assert_eq!(parents.root(size.term), Some(Slot::ParamType(0)));
     assert_eq!(super::walk::text(body, size), "2 + 1");
@@ -1304,6 +1307,8 @@ fn a_use_answers_what_holds_it_and_how_it_is_written() {
     assert_eq!(body.origin(group.at).form, WrittenForm::Paren);
     assert_eq!(super::walk::name(body, group), None);
     let operand = super::walk::ungrouped(body, group);
+    assert_ne!(operand.at, group.at);
+    assert_eq!(parents.holder(operand.term).unwrap().1, group.at);
     assert_eq!(
         super::walk::name(body, operand).map(|name| &*name.text),
         Some("a")

@@ -396,6 +396,7 @@ impl Builder {
             at: OriginId(0),
             roots: Vec::new(),
             terms: Vec::new(),
+            parents: Default::default(),
             term_sites: Vec::new(),
             origins: Vec::new(),
             children: Vec::new(),
@@ -429,6 +430,7 @@ impl Builder {
         let root = nodes[0].clone();
         declarations::owner(&mut lower, &root);
         let Lower { index, uses, .. } = lower;
+        body.parents = super::walk::Parents::of(body);
         self.bridge.origins[owner.index()] = index;
         self.bridge.uses[owner.index()] = uses;
         self.bridge.owners[owner.index()] = nodes;
