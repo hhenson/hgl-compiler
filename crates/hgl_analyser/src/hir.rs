@@ -191,21 +191,17 @@ impl DefaultExpr {
     }
 
     /// CTRL-16 and UNIT-8: an omitted default needs the concrete keys
-    /// for a pack guard or an anonymous call deferred by one.
+    /// for a deferred pack operation or an anonymous call containing one.
     pub(crate) fn needs_pack_specialization(&self) -> bool {
         fn find(value: &Expr, pending: &mut bool) {
             if *pending {
                 return;
             }
+            if needs_pack_inputs(value) {
+                *pending = true;
+                return;
+            }
             let callee = match &value.kind {
-                ExprKind::DeferredPackCondition
-                | ExprKind::Call {
-                    callee: Callee::DeferredPackCall,
-                    ..
-                } => {
-                    *pending = true;
-                    return;
-                }
                 ExprKind::Call { callee, .. } => callee,
                 ExprKind::StaticCallable(callee) => callee.as_ref(),
                 _ => return,
@@ -237,6 +233,19 @@ impl DefaultExpr {
             locals: body.locals,
         }
     }
+}
+
+/// Whether checking an expression needs the instance's concrete pack inputs.
+pub(crate) fn needs_pack_inputs(value: &Expr) -> bool {
+    matches!(
+        &value.kind,
+        ExprKind::Call {
+            callee: Callee::DeferredPackCall,
+            ..
+        } | ExprKind::DeferredPackRead
+            | ExprKind::DeferredPackKeyLoop
+            | ExprKind::DeferredPackCondition
+    )
 }
 
 /// A hook of a node (TIME-3, TIME-5).
