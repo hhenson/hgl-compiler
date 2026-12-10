@@ -359,6 +359,50 @@ test t {
     );
 }
 
+const KEYED_DICTIONARY_SOURCE: &str = r#"module keyed_format
+
+const FORMATS: dict<str, str> = ["small": "{}"]
+const PATTERN: str = FORMATS["small"]
+const fn show(value: i64) -> str => format(PATTERN, value)
+const fn show_from(const formats: dict<str, str>, value: i64) -> str =>
+    format(formats["small"], value)
+
+test keyed { assert show(42) == "42" }
+test projected_parameter {
+    assert show_from(FORMATS, 42) == "42"
+    assert show_from(["small": "{:x}"], 42) == "2a"
+}
+"#;
+
+/// FMT-1, FN-1 and EXPR-7: a constant dictionary supplies a format pattern
+/// through a module constant and a const parameter (#761).
+#[test]
+fn keyed_dictionary_format_patterns_emit() {
+    let root = scratch("keyed-dictionary-format-emit");
+    let file = write(&root, "keyed_format.hgl", KEYED_DICTIONARY_SOURCE);
+    let emitted = emit_format_program(&file, &root.join("cpp"));
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+}
+
+/// FMT-1, FN-1 and EXPR-7: the issue's module and its const-parameter
+/// projection produce the selected entry's text at run time (#761).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn keyed_dictionary_format_patterns_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("keyed-dictionary-format-run");
+    let file = write(&root, "keyed_format.hgl", KEYED_DICTIONARY_SOURCE);
+    let report = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&report.stdout);
+    assert!(report.status.success(), "{stdout}{}", text(&report.stderr));
+    assert!(
+        stdout.contains("executable cases: 2 passed, 0 failed, 0 not run"),
+        "{stdout}"
+    );
+}
+
 /// FMT-2 and GEN-13: reader traversal limits do not make an unbounded set
 /// of instances. Keys count the decoded text.
 #[test]

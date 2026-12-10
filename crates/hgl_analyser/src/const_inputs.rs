@@ -979,9 +979,7 @@ impl<'a> Reader<'a> {
                     ExprKind::Sequence(parts)
                 }
             }
-            ExprKind::Pairs(entries)
-                if self.locals.is_some() && matches!(expression.ty, Type::Dict { .. }) =>
-            {
+            ExprKind::Pairs(entries) if matches!(expression.ty, Type::Dict { .. }) => {
                 let entries = entries
                     .iter()
                     .map(|(key, value)| {
@@ -1053,8 +1051,8 @@ impl<'a> Reader<'a> {
                     .kind
             }
             ExprKind::Index { base, index } => {
-                // The bounded const-input reader normalizes tuples and lists.
-                if self.locals.is_some() && matches!(base.ty, Type::Dict { .. }) {
+                // The bounded const-input reader normalizes tuples, lists and dictionaries.
+                if matches!(base.ty, Type::Dict { .. }) {
                     self.dictionary_entry(base, index, next, generics)?.kind
                 } else {
                     let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
@@ -2171,8 +2169,9 @@ fn is_forwarded_comparison_call(
         )
 }
 
-/// Write keys from normalized values. Brackets frame lists, tuples and
-/// named structures without repeatedly escaping a nested part's text.
+/// Write keys from normalized values. Brackets frame lists, tuples,
+/// dictionaries and named structures without repeatedly escaping a nested
+/// part's text.
 fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstInputFault> {
     use ConstInputFault::Unread;
     use std::fmt::Write;
@@ -2206,6 +2205,16 @@ fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstInputFault> {
         ExprKind::Sequence(parts) => {
             output.push_str("list[");
             parts
+        }
+        ExprKind::Pairs(entries) if matches!(value.ty, Type::Dict { .. }) => {
+            output.push_str("dict[");
+            for (key, value) in entries {
+                key_value(key, output)?;
+                key_value(value, output)?;
+                output.push(',');
+            }
+            output.push(']');
+            return Ok(());
         }
         ExprKind::Construct {
             module,
