@@ -3,9 +3,10 @@
 //! statement, and the statements that set its run's store (TST-3 to
 //! TST-17, RUN-1, UNIT-14). Part of the typing pass ([`super`]).
 
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_string;
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
+use hgl_source::FileId;
 
 use super::env::Env;
 use super::expressions::written_null;
@@ -44,6 +45,33 @@ pub(super) fn trace_pack_type(trace: &Type) -> Option<&Type> {
         Type::Delta(payload) => payload,
         publication => publication,
     })
+}
+
+/// RUN-3: report a run statement outside a test's or an application's
+/// own statements at its word. Signature defaults use this same check as
+/// expression typing.
+pub(crate) fn report_run_outside_own_statements(
+    node: &SyntaxNode,
+    file: FileId,
+    diagnostics: &mut Diagnostics,
+) {
+    let at = Location::new(file, node.span());
+    let word = node
+        .first_token()
+        .map(|word| Location::new(file, word.span()))
+        .unwrap_or(at);
+    let mode = if node.kind() == SyntaxKind::RunExpr {
+        "run"
+    } else {
+        "eval"
+    };
+    diagnostics.emit(error(
+        Category::Phase,
+        codes::RUN_POSITION,
+        word,
+        format!("`{mode}` belongs among a test's or an application's own statements"),
+        "RUN-3",
+    ));
 }
 
 impl<'a> Typer<'a> {
@@ -404,23 +432,7 @@ impl<'a> Typer<'a> {
     /// and declaration expression; a test's own statement blocks remain
     /// with [`Typer::eval`].
     pub(super) fn run_outside_own_statements(&mut self, node: &SyntaxNode) -> (ExprKind, Type) {
-        let at = self.at(node);
-        let word = node
-            .first_token()
-            .map(|word| Location::new(self.env.file, word.span()))
-            .unwrap_or(at);
-        let mode = if node.kind() == SyntaxKind::RunExpr {
-            "run"
-        } else {
-            "eval"
-        };
-        self.results.diagnostics.emit(error(
-            Category::Phase,
-            codes::RUN_POSITION,
-            word,
-            format!("`{mode}` belongs among a test's or an application's own statements"),
-            "RUN-3",
-        ));
+        report_run_outside_own_statements(node, self.env.file, self.results.diagnostics);
         (ExprKind::Unread, Type::Unknown)
     }
 

@@ -141,9 +141,15 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> Expr {
+        // RUN-3 places an eval or run before TIME-9 reads an endpoint
+        // argument. A forbidden one falls through to the placement check.
+        let misplaced_run = matches!(node.kind(), SyntaxKind::EvalExpr | SyntaxKind::RunExpr)
+            && (!self.env.testing() || self.env.anonymous.is_some());
         // TIME-9: a place that expects an endpoint is given one, and no
         // value: the argument of an `endpoint<T>` parameter.
-        if let Some(Type::Endpoint(_)) = expected {
+        if let Some(Type::Endpoint(_)) = expected
+            && !misplaced_run
+        {
             return self.endpoint_given(node);
         }
         // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is

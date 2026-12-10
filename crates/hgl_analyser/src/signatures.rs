@@ -24,7 +24,7 @@ use crate::declared::names_parameter;
 use crate::program::{Binding, Declaration, DeclarationKind, Phase, Program, Role};
 use crate::syntax::{child, has_token};
 use crate::types::{Detail, GenericKind, NamedKind, Pack, Type};
-use crate::values::generic_default;
+use crate::values::{generic_default, report_run_outside_own_statements};
 use crate::{codes, error};
 
 mod native;
@@ -512,6 +512,19 @@ fn generic_defaults(program: &Program, diagnostics: &mut Diagnostics) {
                 let Some(default) = generic_default(&declaration.syntax, generic) else {
                     continue;
                 };
+                // RUN-3: a generic value default is a declaration
+                // expression too. Report every eval or run it holds and
+                // leave the misplaced expression out of constant checking.
+                let mut misplaced = false;
+                for node in default.descendants().filter(|node| {
+                    matches!(node.kind(), SyntaxKind::EvalExpr | SyntaxKind::RunExpr)
+                }) {
+                    report_run_outside_own_statements(&node, file, diagnostics);
+                    misplaced = true;
+                }
+                if misplaced {
+                    continue;
+                }
                 let place = format!("the generic value parameter `{}`", generic.name);
                 if let Some(Detail::Callable(signature)) = module.details.get(index)
                     && crate::laws::predicate(&default).is_some()

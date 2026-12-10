@@ -1296,3 +1296,49 @@ integration_test live {
     )]);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// RUN-3: a generic value parameter's default is a declaration
+/// expression, checked for eval/run placement as an ordinary default is.
+#[test]
+fn generic_value_parameter_defaults_reject_eval_and_run() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+fn pass(value: i64) -> i64 => value
+const fn pick<const N: i64 = eval pass(value: [7])>() -> i64 => N
+const fn choose<const N: i64 = run pass(value: [7])>() -> i64 => N
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:30 phase/run.position RUN-3",
+            "m.hgl:4:32 phase/run.position RUN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// RUN-3 takes precedence over TIME-9's endpoint-argument check: the
+/// default of a native endpoint parameter is a declaration expression.
+#[test]
+fn native_endpoint_parameter_defaults_reject_eval_and_run() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+fn pass(value: i64) -> i64 => value
+native const fn seen(input: endpoint<i64> = eval pass(value: [7])) -> bool
+native const fn live(input: endpoint<i64> = run pass(value: [7])) -> bool
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:45 phase/run.position RUN-3",
+            "m.hgl:4:45 phase/run.position RUN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
