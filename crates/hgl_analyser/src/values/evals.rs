@@ -399,6 +399,31 @@ impl<'a> Typer<'a> {
         (kind, BOOL)
     }
 
+    /// RUN-3: a run statement outside a test's or an application's own
+    /// statements rejects at its word. This includes every function body
+    /// and declaration expression; a test's own statement blocks remain
+    /// with [`Typer::eval`].
+    pub(super) fn run_outside_own_statements(&mut self, node: &SyntaxNode) -> (ExprKind, Type) {
+        let at = self.at(node);
+        let word = node
+            .first_token()
+            .map(|word| Location::new(self.env.file, word.span()))
+            .unwrap_or(at);
+        let mode = if node.kind() == SyntaxKind::RunExpr {
+            "run"
+        } else {
+            "eval"
+        };
+        self.results.diagnostics.emit(error(
+            Category::Phase,
+            codes::RUN_POSITION,
+            word,
+            format!("`{mode}` belongs among a test's or an application's own statements"),
+            "RUN-3",
+        ));
+        (ExprKind::Unread, Type::Unknown)
+    }
+
     /// `eval target(...)` in a named test.
     ///
     /// TST-5: "Eval takes a call of a module function, written as any

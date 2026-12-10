@@ -1208,3 +1208,91 @@ fn an_empty_dictionary_cell_does_not_hide_the_member_type() {
         ["empty_first: trace of delta<dict<str, i64>>"]
     );
 }
+
+/// RUN-3: "Written outside the own statements of a test or of an
+/// application ... in a declaration expression ... or in a function body,
+/// a run statement rejects (`run.position`)." The word is the finding's
+/// location. A test's helper and an anonymous function are functions too.
+#[test]
+fn eval_and_run_outside_a_tests_own_statements_reject() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+fn pass(value: i64) -> i64 => value
+const MODULE_EVAL: i64 = eval pass(value: [7])
+const MODULE_RUN: i64 = run pass(value: [7])
+const fn defaults(evaluated: i64 = eval pass(value: [7]), ran: i64 = run pass(value: [7])) -> i64 => evaluated + ran
+struct Defaults {
+    evaluated: i64 = eval pass(value: [7])
+    ran: i64 = run pass(value: [7])
+}
+const fn outside_eval() -> i64 => eval pass(value: [7])
+fn outside_run() -> i64 => run pass(value: [7])
+test placements {
+    const TEST_EVAL: i64 = eval pass(value: [7])
+    const TEST_RUN: i64 = run pass(value: [7])
+    const fn helper_eval() -> i64 => eval pass(value: [7])
+    const fn helper_run() -> i64 => run pass(value: [7])
+    let anonymous_eval = fn() -> i64 => eval pass(value: [7])
+    let anonymous_run = fn() -> i64 => run pass(value: [7])
+    assert true
+}
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:26 phase/run.position RUN-3",
+            "m.hgl:4:25 phase/run.position RUN-3",
+            "m.hgl:5:36 phase/run.position RUN-3",
+            "m.hgl:5:70 phase/run.position RUN-3",
+            "m.hgl:7:22 phase/run.position RUN-3",
+            "m.hgl:8:16 phase/run.position RUN-3",
+            "m.hgl:10:35 phase/run.position RUN-3",
+            "m.hgl:11:28 phase/run.position RUN-3",
+            "m.hgl:13:28 phase/run.position RUN-3",
+            "m.hgl:14:27 phase/run.position RUN-3",
+            "m.hgl:15:38 phase/run.position RUN-3",
+            "m.hgl:16:37 phase/run.position RUN-3",
+            "m.hgl:17:41 phase/run.position RUN-3",
+            "m.hgl:18:40 phase/run.position RUN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// RUN-3 and TST-11: blocks held by a test's own `assert raises`, `if`
+/// and `for` statements remain the test's own statements.
+#[test]
+fn eval_and_run_are_accepted_in_test_statement_blocks() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+fn pass(value: i64) -> i64 => value
+test simulated {
+    assert raises("value.null") {
+        let raised = eval pass(value: [7])
+    }
+    if true {
+        let conditional = eval pass(value: [7])
+    }
+    for value in [1, 2] {
+        let iterated = eval pass(value: [value])
+    }
+}
+integration_test live {
+    assert raises("value.null") {
+        let raised = run pass(value: [7])
+    }
+    if true {
+        let conditional = run pass(value: [7])
+    }
+    for value in [1, 2] {
+        let iterated = run pass(value: [value])
+    }
+}
+"#,
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

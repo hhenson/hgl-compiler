@@ -258,12 +258,16 @@ impl<'a> Typer<'a> {
                 }
                 SyntaxKind::ImpliedMember => self.implied_member(node, expected),
                 SyntaxKind::IndexExpr => self.index(node),
-                // TST-3: "Eval traces are test-local values." An `eval`
-                // anywhere but in a named test is not read.
-                SyntaxKind::EvalExpr if self.env.testing() => self.eval(node),
+                // TST-3: an eval stands among a named test's own
+                // statements, not in a helper or anonymous function.
                 // TST-17: "beside `eval` it writes `run call` (RUN-3),
                 // whose value is the run's output as an eval's is."
-                SyntaxKind::RunExpr if self.env.testing() => self.eval(node),
+                SyntaxKind::EvalExpr | SyntaxKind::RunExpr
+                    if self.env.testing() && self.env.anonymous.is_none() =>
+                {
+                    self.eval(node)
+                }
+                SyntaxKind::EvalExpr | SyntaxKind::RunExpr => self.run_outside_own_statements(node),
                 // A block or an `if` whose value is used.
                 SyntaxKind::Block | SyntaxKind::IfExpr => {
                     let (value, outcome) = self.flow_with_fit(node, expected, value_use, fit);

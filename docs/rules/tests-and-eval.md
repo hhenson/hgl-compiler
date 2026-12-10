@@ -39,12 +39,9 @@ transpiler: partial
 analyser: partial
 
 - A test's own statements declare no `state` or `cache`, inject nothing but an integration test's `run_config` (RUN-6), and have no hook, `yield` or `return` (`test.statement_phase`)
-- Each leading helper is checked as a function of its declared role
+- Each leading helper is checked as a function of its declared role; an `eval` or `run` in its body is `run.position` at the word, as one in an anonymous function or a declaration expression is (RUN-3)
 - Outside the call an `eval` or a `run` takes its statements are value code, with `assert` among them: a call of a node, a graph or a source is `call.role` (the code proposed), an operator selects among all its candidates and one that selects a temporal candidate is `call.role` too (GEN-5), a `const` parameter takes any value, and nothing is lifted; the call an `eval` or a `run` takes is read as composition is
 - An eval of a target with a result is a trace of the result's type, bound with `let` and compared; a trace, or a value that holds one, stored in a field or given to a temporal function is `trace.escape`; one given to a `const fn` is the list of its publications there (TST-16)
-- Left: `eval` and `run` in ordinary functions can pass source checking
-  without being read. This includes an eval returned by a named test's
-  helper (#837).
 
 ## TST-4
 
