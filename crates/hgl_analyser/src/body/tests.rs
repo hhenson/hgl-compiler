@@ -412,7 +412,7 @@ fn deep_nesting_builds_on_a_small_stack() {
 /// location (#1438): the two agree, use for use and decision for
 /// decision, both GEN-14 decisions and an unresolved name included.
 #[test]
-fn resolution_publishes_bindings_and_decisions_by_use_site() {
+fn resolution_publishes_bindings_and_decisions_by_term_key() {
     let text = concat!(
         "module demo\n",
         "struct Box<T> { value: T }\n",
@@ -652,4 +652,134 @@ fn files_that_share_a_syntax_tree_verify() {
     let built = build(&files);
     let stats = verify(&built, &files);
     assert_eq!(stats.files, 2);
+}
+
+/// Debug builds check every `Typer::node_at` answer against the site
+/// index of the owner the read is under (#1469). Each of an
+/// application's store statements is read under its own owner, so the
+/// second statement's written nodes are found, in its own index, where
+/// a read under the first statement's owner finds none. A `type(...)`
+/// query in an `instantiate` item is read under the item's owner.
+// Release builds check nothing, so record nothing.
+#[cfg(debug_assertions)]
+#[test]
+fn node_at_is_checked_under_the_owner_of_what_it_reads() {
+    let module = concat!(
+        "module demo\n",
+        "export fn beats(const every: duration = 1s) -> i64 {\n",
+        "    state count: i64 = 0\n",
+        "    while {\n",
+        "        count += 1\n",
+        "        yield every: count\n",
+        "    }\n",
+        "}\n",
+        "export const fn pick<T>() -> i64 => 3\n",
+        "const fn tagged<const K: Type>() -> i64 => 3\n",
+        "instantiate tagged<type(pick<i64>())>\n",
+    );
+    let application = concat!(
+        "application demo.app\n",
+        "use demo::{beats, pick}\n",
+        "const base: i64 = 2\n",
+        "inject global_state\n",
+        "put(global_state, \"limit\", base + 1)\n",
+        // A generic call: `node_at` reads its written arguments.
+        "put(global_state, \"picked\", pick<i64>())\n",
+        "eval beats()\n",
+    );
+    let mut sources = SourceMap::new();
+    let mut files: Vec<ParsedFile> = crate::CORE_FILES
+        .iter()
+        .map(|(name, text)| parsed(&mut sources, name, text))
+        .collect();
+    files.push(parsed(&mut sources, "demo.hgl", module));
+    files.push(parsed(&mut sources, "app.hgl", application));
+    let mut diagnostics = Diagnostics::new();
+    crate::values::NODE_AT_CHECKS.set(Some(Vec::new()));
+    crate::analyse(&files, &mut diagnostics);
+    let checks = crate::values::NODE_AT_CHECKS
+        .take()
+        .expect("the checks are recorded");
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    // The store is built the same way every time: its owners are the
+    // ones the analysis read under.
+    let built = build(&files);
+    let owners = |role: OwnerRole| {
+        built
+            .store
+            .owners
+            .iter()
+            .enumerate()
+            .filter(move |(_, body)| body.declaration.role == role)
+            .map(|(index, body)| (super::OwnerId(index as u32), body))
+    };
+    let found_under = |owner: super::OwnerId, body: &super::OwnerBody| {
+        let span = body.origin(body.at).span;
+        checks.iter().any(|(checked, at, found)| {
+            *checked == owner && *found && span.start <= at.span.start && at.span.end <= span.end
+        })
+    };
+    let statements: Vec<_> = owners(OwnerRole::StoreItem).collect();
+    assert_eq!(statements.len(), 3, "an inject and two puts");
+    let (picked, body) = statements[2];
+    assert!(found_under(picked, body), "the last store statement");
+    let (item, body) = owners(OwnerRole::Instantiate)
+        .next()
+        .expect("an instantiate item");
+    assert!(found_under(item, body), "the `type(...)` query's item");
+}
+
+/// The program keeps the body tree after analysis (#1469): a target's
+/// layout queries and monomorphisation type bodies on the program
+/// analysis returned, and debug builds check their `node_at` answers
+/// against the site index too. A cold `type(...)` query, as a layout
+/// query reads one, is such a read.
+// Release builds check nothing, so record nothing.
+#[cfg(debug_assertions)]
+#[test]
+fn node_at_is_checked_after_analysis() {
+    let text = concat!(
+        "module demo\n",
+        "const fn pick<T>() -> i64 => 3\n",
+        "const fn tagged<const K: Type>() -> i64 => 3\n",
+        "instantiate tagged<type(pick<i64>())>\n",
+    );
+    let mut sources = SourceMap::new();
+    let mut files: Vec<ParsedFile> = crate::CORE_FILES
+        .iter()
+        .map(|(name, text)| parsed(&mut sources, name, text))
+        .collect();
+    files.push(parsed(&mut sources, "demo.hgl", text));
+    let mut diagnostics = Diagnostics::new();
+    let program = crate::analyse(&files, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    assert!(program.body_tree.is_some(), "the program keeps the tree");
+
+    // After analysis: the query read cold, under its item's owner.
+    let demo = files.last().expect("the module");
+    let query = demo
+        .root
+        .descendants()
+        .find(|node| node.kind() == SyntaxKind::TypeOfExpr)
+        .expect("a `type(...)` query");
+    crate::values::NODE_AT_CHECKS.set(Some(Vec::new()));
+    let _ = crate::values::query_type(&program, demo.file, &query);
+    let checks = crate::values::NODE_AT_CHECKS
+        .take()
+        .expect("the checks are recorded");
+    let built = build(&files);
+    let (item, _) = built
+        .store
+        .owners
+        .iter()
+        .enumerate()
+        .find(|(_, body)| body.declaration.role == OwnerRole::Instantiate)
+        .expect("an instantiate item");
+    let item = super::OwnerId(item as u32);
+    assert!(
+        checks
+            .iter()
+            .any(|(owner, _, found)| *owner == item && *found),
+        "no `node_at` checked after analysis: {checks:?}"
+    );
 }

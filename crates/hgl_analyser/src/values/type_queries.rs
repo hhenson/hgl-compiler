@@ -113,14 +113,17 @@ fn query_type_with_bindings_inner(
     let Some(file_index) = module.files.iter().position(|source| source.file == file) else {
         return QueryType::Unresolved;
     };
-    let stand_in = Declaration::stand_in(
-        "type query",
-        Location::new(file, query.span()),
-        file_index,
-        query,
-        None,
-        false,
-    );
+    // A query no declaration holds is read under the owner that holds
+    // it, an `instantiate` item, with that item's syntax, as the item's
+    // own check is: `node_at` then answers as the item's site index does
+    // (#1469). One that no item holds either has no owner.
+    let at = Location::new(file, query.span());
+    let stand_in = match super::instantiations::instantiation_syntax(module, at) {
+        Some((file_index, item, owner)) => {
+            Declaration::stand_in("type query", at, file_index, &item, Some(owner), false)
+        }
+        None => Declaration::stand_in("type query", at, file_index, query, None, false),
+    };
     let declaration = found.map_or(&stand_in, |(_, declaration)| declaration);
     let empty = Signature {
         generics: Vec::new(),
