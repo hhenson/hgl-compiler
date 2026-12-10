@@ -283,10 +283,11 @@ pub struct Module {
     /// Names the module uses that nothing binds: no local, parameter,
     /// declaration, import, or declaration of the prelude (UNIT-10,
     /// UNIT-11), each once, where it is first used. In a program that
-    /// has core's module each is reported, `name.unknown`, but for the
-    /// two forms of the language no pass reads yet, `types` and
-    /// `schemas` (GEN-9, GEN-10). In one that has not, no prelude is
-    /// known, and they are only listed here.
+    /// has core's module each unresolved use reports `name.unknown`.
+    /// The `types(Ts)` and `schemas(pack)` view calls are also listed
+    /// here when unbound, and are checked as language forms (GEN-10).
+    /// In a program without core, no prelude is known and unresolved
+    /// uses are only listed here.
     pub prelude_names: Vec<PreludeName>,
     /// Every name used in the module's signatures, bodies, types and
     /// constraints that resolved, with what it resolved to (UNIT-10), in
