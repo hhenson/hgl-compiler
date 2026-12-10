@@ -2170,9 +2170,9 @@ fn is_forwarded_comparison_call(
 }
 
 /// Write keys from normalized values. Brackets frame lists, tuples and named
-/// structures without repeatedly escaping a nested part's text. A dictionary's
-/// encoded entries are sorted and length-framed, making their boundaries and
-/// order independent of the source.
+/// structures without repeatedly escaping a nested part's text. A dictionary
+/// keeps the last value for each encoded key, then sorts and length-frames its
+/// entries, making their boundaries and order independent of the source.
 fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstInputFault> {
     use ConstInputFault::Unread;
     use std::fmt::Write;
@@ -2208,20 +2208,18 @@ fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstInputFault> {
             parts
         }
         ExprKind::Pairs(entries) if matches!(value.ty, Type::Dict { .. }) => {
-            let mut entries = entries
-                .iter()
-                .map(|(key, value)| {
-                    let mut entry = String::new();
-                    key_value(key, &mut entry)?;
-                    entry.push(':');
-                    key_value(value, &mut entry)?;
-                    Ok(entry)
-                })
-                .collect::<Result<Vec<_>, ConstInputFault>>()?;
-            entries.sort_unstable();
+            let mut normalized = BTreeMap::new();
+            for (key, value) in entries {
+                let mut key_text = String::new();
+                key_value(key, &mut key_text)?;
+                let mut value_text = String::new();
+                key_value(value, &mut value_text)?;
+                normalized.insert(key_text, value_text);
+            }
             output.push_str("dict[");
-            for entry in entries {
-                let _ = write!(output, "{}:{entry}", entry.len());
+            for (key, value) in normalized {
+                let length = key.len() + 1 + value.len();
+                let _ = write!(output, "{length}:{key}:{value}");
             }
             output.push(']');
             return Ok(());
@@ -3726,7 +3724,7 @@ const C: Settings = Settings(part: ("a", -0.0), count: 1)
     }
 
     /// GEN-13 and EXPR-9: dictionary instance keys separate each key from
-    /// its value and do not depend on the order of the entries (#761).
+    /// its value, keep only the last write and ignore distinct-entry order (#761).
     #[test]
     fn const_dictionary_keys_delimit_entries_and_ignore_pair_order() {
         let mut sources = SourceMap::new();
@@ -3765,6 +3763,60 @@ const D: dict<i64, i64> = [3: 4, 1: 2]
         };
         assert_ne!(key("A"), key("B"));
         assert_eq!(key("C"), key("D"));
+
+        let at = program.modules[0].declarations[0].at;
+        let integer = |number| Expr {
+            kind: ExprKind::Literal(Value::Int(number)),
+            at,
+            ty: Type::Scalar(Scalar::I64),
+            category: ValueCategory::Value,
+        };
+        let dictionary_type = Type::Dict {
+            key: Box::new(Type::Scalar(Scalar::I64)),
+            value: Box::new(Type::Scalar(Scalar::I64)),
+        };
+        let dictionary = |entries: &[(i64, i64)]| Expr {
+            kind: ExprKind::Pairs(
+                entries
+                    .iter()
+                    .map(|&(key, value)| (integer(key), integer(value)))
+                    .collect(),
+            ),
+            at,
+            ty: dictionary_type.clone(),
+            category: ValueCategory::Value,
+        };
+        let key_of = |value: &Expr| {
+            let mut output = String::new();
+            key_value(value, &mut output).unwrap();
+            output
+        };
+        let overwritten = dictionary(&[(1, 2), (1, 3)]);
+        let opposite = dictionary(&[(1, 3), (1, 2)]);
+        assert_ne!(key_of(&overwritten), key_of(&opposite));
+        assert_eq!(key_of(&overwritten), key_of(&dictionary(&[(1, 3)])));
+
+        let overwritten = dictionary(&[(1, 2), (1, 3), (3, 4)]);
+        let normalized = dictionary(&[(3, 4), (1, 3)]);
+        let pattern = Expr {
+            kind: ExprKind::Literal(Value::Str("{}".to_owned())),
+            at,
+            ty: Type::Scalar(Scalar::Str),
+            category: ValueCategory::Value,
+        };
+        let outer = Expr {
+            kind: ExprKind::Pairs(vec![(overwritten, pattern)]),
+            at,
+            ty: Type::Dict {
+                key: Box::new(dictionary_type),
+                value: Box::new(Type::Scalar(Scalar::Str)),
+            },
+            category: ValueCategory::Value,
+        };
+        let found = Reader::new(&program)
+            .dictionary_entry(&outer, &normalized, INPUT_DEPTH, &[])
+            .unwrap();
+        assert!(matches!(found.kind, ExprKind::Literal(Value::Str(text)) if text == "{}"));
     }
 
     /// OPS-12: Core comparison defaults count as built-in only when every
