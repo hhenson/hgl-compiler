@@ -108,6 +108,38 @@ fn own_constructs(body: &OwnerBody, roots: impl IntoIterator<Item = Use>) -> Vec
         .collect()
 }
 
+/// The written constructs of a test's own body and of the declarations
+/// written in it, each with the body that holds it, in written order.
+/// TST-1: a test-local declaration is an owner of its own; what a local
+/// constant's initializer or a local struct's field default holds is
+/// the test's to judge (TST-3, RUN-6). A named helper function (TST-1)
+/// and an anonymous function (FN-14) have bodies of their own.
+fn test_constructs<'a>(store: &'a BodyStore, test: &'a OwnerBody) -> Vec<(&'a OwnerBody, Written)> {
+    fn collect<'a>(
+        store: &'a BodyStore,
+        body: &'a OwnerBody,
+        found: &mut Vec<(&'a OwnerBody, Written)>,
+    ) {
+        found.extend(
+            own_constructs(body, roots(body))
+                .into_iter()
+                .map(|construct| (body, construct)),
+        );
+        for &child in &body.children {
+            let child = store.owner(child);
+            if child.origin(child.at).form != WrittenForm::FnDecl {
+                collect(store, child, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    collect(store, test, &mut found);
+    // Every owner of a file numbers its origins in the one preorder of
+    // that file, so the order holds across a test and its declarations.
+    found.sort_by_key(|(body, construct)| body.origin(construct.site).source_order);
+    found
+}
+
 /// True for a source: a temporal function whose own body has a `yield`
 /// (SOURCE-1). A `yield` in an anonymous function inside it is that
 /// function's.
@@ -232,10 +264,11 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
         for test in &module.tests {
             let file = module.files[test.file].file;
             let body = store.owner(test.owner);
-            test_body(body, file, module, diagnostics);
+            let constructs = test_constructs(store, body);
+            test_body(&constructs, file, module, diagnostics);
             // The test's statements: its block's.
             yield_placement(body, body.root(Slot::Body), file, false, diagnostics);
-            in_test(body, test.integration, file, diagnostics);
+            in_test(body, &constructs, test.integration, file, diagnostics);
         }
         for (owner, file) in module
             .run
@@ -296,22 +329,20 @@ fn injects_run_config_alone(body: &OwnerBody, site: OriginId) -> bool {
     names.peek().is_some() && names.all(|name| &*name.text == RUN_CONFIG)
 }
 
-/// Each `run_config` an `inject` of a body names, where it is written:
-/// the body's own constructs, and not an anonymous function's, which
-/// injects nothing (FN-9).
-fn run_config_injections(
-    body: &OwnerBody,
-    roots: impl IntoIterator<Item = Use>,
+/// Each `run_config` an `inject` among `constructs` names, with the body
+/// that holds it and where it is written. The constructs are a body's
+/// own, and not an anonymous function's, which injects nothing (FN-9).
+fn run_config_injections<'a>(
+    constructs: impl IntoIterator<Item = (&'a OwnerBody, Written)>,
     file: FileId,
-) -> Vec<(OriginId, Location)> {
-    own_constructs(body, roots)
+) -> Vec<(&'a OwnerBody, OriginId, Location)> {
+    constructs
         .into_iter()
-        .filter(|construct| body.origin(construct.site).form == WrittenForm::InjectDecl)
-        .flat_map(|construct| {
+        .filter(|(body, construct)| body.origin(construct.site).form == WrittenForm::InjectDecl)
+        .flat_map(|(body, construct)| {
             names(body, construct.site)
                 .filter(|name| &*name.text == RUN_CONFIG)
-                .map(|name| (construct.site, Location::new(file, name.span)))
-                .collect::<Vec<_>>()
+                .map(move |name| (body, construct.site, Location::new(file, name.span)))
         })
         .collect()
 }
@@ -322,7 +353,8 @@ fn run_config_injections(
 /// run takes it as a `const` argument." So an `inject run_config` in a
 /// function's body rejects, at the name (`inject.position`).
 fn in_function(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
-    for (_, at) in run_config_injections(body, roots(body), file) {
+    let constructs = own_constructs(body, roots(body));
+    for (_, _, at) in run_config_injections(constructs.into_iter().map(|c| (body, c)), file) {
         diagnostics.emit(
             error(
                 Category::Injectable,
@@ -343,8 +375,14 @@ fn in_function(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
 /// test that is no integration test does not". Each that has no place
 /// there rejects, at the name (`inject.position`): in a test that is no
 /// integration test, and in one that is, after another statement or
-/// inside one.
-fn in_test(body: &OwnerBody, integration: bool, file: FileId, diagnostics: &mut Diagnostics) {
+/// inside one, a local declaration's included (`test_constructs`).
+fn in_test(
+    body: &OwnerBody,
+    constructs: &[(&OwnerBody, Written)],
+    integration: bool,
+    file: FileId,
+    diagnostics: &mut Diagnostics,
+) {
     // The test's leading `inject` statements, which come before its
     // other statements. Its declarations are owners of their own, and
     // no statements of its block.
@@ -354,8 +392,10 @@ fn in_test(body: &OwnerBody, integration: bool, file: FileId, diagnostics: &mut 
         .map(|statement| statement.at)
         .take_while(|&statement| body.origin(statement).form == WrittenForm::InjectDecl)
         .collect();
-    for (statement, at) in run_config_injections(body, roots(body), file) {
-        if integration && leading.contains(&statement) {
+    for (holder, statement, at) in run_config_injections(constructs.iter().copied(), file) {
+        // `std::ptr::eq`: the inject is the test's own, not a local
+        // declaration's, whose origins are numbered afresh.
+        if integration && std::ptr::eq(holder, body) && leading.contains(&statement) {
             continue;
         }
         let message = if integration {
@@ -477,10 +517,16 @@ fn in_anonymous_function(
 /// lifecycle hooks, when, yield, or return." TST-10: "`assert
 /// raises(\"code\")` requires one literal catalogued execution code."
 ///
-/// What an anonymous function in a test holds is that function's, and
-/// not the test's own.
-fn test_body(body: &OwnerBody, file: FileId, module: &Module, diagnostics: &mut Diagnostics) {
-    for construct in own_constructs(body, roots(body)) {
+/// What an anonymous function or a named helper in a test holds is that
+/// function's, and not the test's own; what a local constant or struct
+/// holds is the test's (`test_constructs`).
+fn test_body(
+    constructs: &[(&OwnerBody, Written)],
+    file: FileId,
+    module: &Module,
+    diagnostics: &mut Diagnostics,
+) {
+    for &(body, construct) in constructs {
         match body.origin(construct.site).form {
             // TST-3: "an integration test injects `run_config`, and no
             // other capability (TST-17)". Where it has a place is RUN-6's
