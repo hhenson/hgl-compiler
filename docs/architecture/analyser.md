@@ -59,7 +59,8 @@ comparing two revisions.
 Since slice 2 (#1438), `assemble`, `declare`, `imports`, `documentation`'s
 check and `resolve` read the store: file headers, owner descriptors, core
 terms and origins. Resolution publishes each binding and each GEN-14
-decision by use site (`Module::bindings`, `Module::decided`) beside the
+decision by the key of its term (`TermKey`: owner and term;
+`Module::bindings`, `Module::decided`) beside the
 by-location `Module::uses` and `Module::decisions` the other passes read.
 Each record still carries its owner's syntax handle for those passes; the
 converted ones attach it and never read it. `body::boundary` lists the

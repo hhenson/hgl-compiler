@@ -50,7 +50,7 @@ pub(crate) use origin::{OriginId, TokenRole, TokenSite, WrittenForm};
 pub(crate) use owner::{
     Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
 };
-pub(crate) use sites::{Bridge, UseSite};
+pub(crate) use sites::{Bridge, TermKey};
 pub(crate) use terms::{Policy, Term, TermId, Use};
 pub(crate) use verify::Stats;
 

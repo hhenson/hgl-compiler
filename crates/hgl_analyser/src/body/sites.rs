@@ -97,15 +97,42 @@ impl SiteIndex {
     }
 }
 
-/// A use site: a written occurrence of a core term in one owner, the key
-/// by which resolution publishes what a reference is bound to and what
-/// an undecided `<…>` run was decided to be (#1254).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct UseSite {
-    /// The owner whose terms hold it.
-    pub(crate) owner: OwnerId,
-    /// The occurrence.
-    pub(crate) at: super::terms::Use,
+/// The key of a fact about one core term: its owner and the term. What
+/// a reference is bound to, what an undecided `<…>` run was decided to
+/// be, a written type's meaning and a call's selection are each keyed by
+/// it (#1254).
+///
+/// A term has one key, whichever of its uses a reader holds: `(x)` and
+/// `x`, or an expression statement and its call, are two uses of one
+/// term. An origin is no key: `x += 1` makes a `store` and an `add_` at
+/// one origin, and an undecided run a `Select` and its construction. A
+/// [`super::terms::Use`] stays the key of what a rule asks of one
+/// written occurrence. The fields are private: a key is made only from
+/// an owner and a term.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct TermKey {
+    owner: OwnerId,
+    term: super::terms::TermId,
+}
+
+impl TermKey {
+    /// The key of term `term` of owner `owner`.
+    pub(crate) fn new(owner: OwnerId, term: super::terms::TermId) -> TermKey {
+        TermKey { owner, term }
+    }
+
+    /// The owner whose terms hold the term. Only tests read a key back
+    /// until the readers of slice 3 key by it.
+    #[cfg(test)]
+    pub(crate) fn owner(self) -> OwnerId {
+        self.owner
+    }
+
+    /// The term.
+    #[cfg(test)]
+    pub(crate) fn term(self) -> super::terms::TermId {
+        self.term
+    }
 }
 
 /// The owner-local bridge between written origins and rowan nodes.

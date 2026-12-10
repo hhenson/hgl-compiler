@@ -24,7 +24,7 @@
 //! of those terms where a rule depends on how a name was written. It
 //! publishes what it finds twice: by location ([`Module::uses`],
 //! [`Module::decisions`]) for the passes that read the parser's trees
-//! still, and by use site (`Module::bindings`, `Module::decided`) for
+//! still, and by term (`Module::bindings`, `Module::decided`) for
 //! those that read the store.
 
 use std::collections::{HashMap, HashSet};
@@ -38,7 +38,7 @@ use crate::body::terms::{
     Primitive, Role as InputRole, StaticChoice, TypeConstructor,
 };
 use crate::body::{
-    BodyStore, OwnerBody, OwnerId, OwnerRole, Slot, Term, TermId, TokenSite, Use, UseSite,
+    BodyStore, OwnerBody, OwnerId, OwnerRole, Slot, Term, TermId, TermKey, TokenSite, Use,
     WrittenForm,
 };
 use crate::hir::{self, Callee, EndpointOperation, ExprKind};
@@ -66,7 +66,9 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             index,
             file: 0,
             file_id: first.file,
-            owner: OwnerId::DETACHED,
+            // `enter` points the walk at an owner before any term is
+            // read; the first file's first owner until then.
+            owner: OwnerId(0),
             in_test: false,
             test_owner: None,
             configures: false,
@@ -174,7 +176,9 @@ pub(crate) fn warn_hidden_callables(
             }
         };
         for (index, declaration) in module.declarations.iter().enumerate() {
-            let suppressed = suppresses_warning(store.owner(declaration.owner), code);
+            let suppressed = declaration
+                .owner
+                .is_some_and(|owner| suppresses_warning(store.owner(owner), code));
             if let Some(Detail::Callable(signature)) = module.details.get(index) {
                 for parameter in &signature.parameters {
                     report(
@@ -285,10 +289,10 @@ struct Resolver<'a> {
     inherited: HashMap<(usize, usize), Vec<Hidden>>,
     diagnostics: &'a mut Diagnostics,
     uses: Vec<NameUse>,
-    /// What each resolved reference is bound to, by its use site.
-    bindings: HashMap<UseSite, Binding>,
-    /// What each undecided `<…>` run was decided to be, by its use site.
-    decided: HashMap<UseSite, Option<bool>>,
+    /// What each resolved reference is bound to, by its `Ref` term.
+    bindings: HashMap<TermKey, Binding>,
+    /// What each undecided `<…>` run was decided to be, by its `Select`.
+    decided: HashMap<TermKey, Option<bool>>,
     /// Value-only reports wait for the GEN-14 argument kind to be known.
     contextual_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
     default_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
@@ -366,8 +370,8 @@ struct NameUseSite<'p> {
     named: Named,
     /// Its path as written, `::` included.
     path: &'p [TokenSite],
-    /// Its use site.
-    site: UseSite,
+    /// The key of its `Ref` term.
+    site: TermKey,
     /// What encloses it.
     parent: Parent,
     /// The constructs around it.
@@ -473,16 +477,9 @@ impl Resolver<'_> {
         self.store.owner(self.owner)
     }
 
-    /// The canonical use site of term `term` of the owner being walked:
-    /// the term at the origin it was made at.
-    fn use_site(&self, term: TermId) -> UseSite {
-        UseSite {
-            owner: self.owner,
-            at: Use {
-                term,
-                at: self.body().term_site(term),
-            },
-        }
+    /// The key of term `term` of the owner being walked.
+    fn term_key(&self, term: TermId) -> TermKey {
+        TermKey::new(self.owner, term)
     }
 
     /// The written form of a use.
@@ -500,7 +497,7 @@ impl Resolver<'_> {
     fn used(
         &mut self,
         token: &TokenSite,
-        site: Option<UseSite>,
+        site: Option<TermKey>,
         binding: Binding,
     ) -> Option<Binding> {
         self.uses.push(NameUse {
@@ -537,7 +534,12 @@ impl Resolver<'_> {
         let module = self.module;
         let store = self.store;
         for (index, declaration) in module.declarations.iter().enumerate() {
-            self.enter(declaration.file, declaration.owner, declaration.test_only);
+            // Each declaration a module lists has an owner; only a
+            // stand-in for a written query has none.
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            self.enter(declaration.file, owner, declaration.test_only);
             self.test_owner = declaration.test_owner;
             self.declaration(index);
         }
@@ -725,7 +727,7 @@ impl Resolver<'_> {
             let mut names = origin_identifiers(body.origin(clause.at));
             if let Some(function) = names.next() {
                 let site = matches!(body.term(clause.value.term), Term::Ref(_))
-                    .then(|| self.use_site(clause.value.term));
+                    .then(|| self.term_key(clause.value.term));
                 self.lookup(function, site);
                 // The next identifier is the contextual `without`, when
                 // present.
@@ -897,7 +899,10 @@ impl Resolver<'_> {
     fn parent_fields(&self, id: (usize, usize)) -> Vec<Hidden> {
         let (module, declaration) = id;
         let declared = &self.program.modules[module].declarations[declaration];
-        let body = self.store.owner(declared.owner);
+        let Some(owner) = declared.owner else {
+            return Vec::new();
+        };
+        let body = self.store.owner(owner);
         // A field's name is the first identifier of its member; `time`
         // may be one (LEX-9) and is no name to look up.
         let file = self.program.modules[module].files[declared.file].file;
@@ -934,7 +939,10 @@ impl Resolver<'_> {
         if declared.kind != DeclarationKind::Struct {
             return Vec::new();
         }
-        let body = self.store.owner(declared.owner);
+        let Some(owner) = declared.owner else {
+            return Vec::new();
+        };
+        let body = self.store.owner(owner);
         let generics: Vec<&str> = body
             .declaration
             .generics
@@ -1143,7 +1151,7 @@ impl Resolver<'_> {
             // which looks it up ([`Resolver::own_name`]).
             _ => return,
         };
-        let site = self.use_site(term);
+        let site = self.term_key(term);
         self.name_use(NameUseSite {
             named,
             path,
@@ -1162,7 +1170,7 @@ impl Resolver<'_> {
             // A builtin keyword, or a name the parser could not read.
             return;
         };
-        let site = self.use_site(callee.term);
+        let site = self.term_key(callee.term);
         self.name_use(NameUseSite {
             named,
             path,
@@ -1349,7 +1357,7 @@ impl Resolver<'_> {
         for (position, name) in origin_identifiers(origin).enumerate() {
             let site = references
                 .get(position)
-                .map(|&reference| self.use_site(reference));
+                .map(|&reference| self.term_key(reference));
             self.lookup(name, site);
         }
     }
@@ -1507,7 +1515,7 @@ impl Resolver<'_> {
     }
 
     /// `name<...>(...)` that reads two ways (GEN-14). Resolution decides
-    /// once, at the selection's use site: a reserved call name is the
+    /// once, for the selection's term: a reserved call name is the
     /// form; otherwise the name's binding decides, and an unresolved
     /// name gives no decision.
     #[inline(never)]
@@ -1551,7 +1559,7 @@ impl Resolver<'_> {
             at: Location::new(self.file_id, span),
             constructor,
         });
-        self.decided.insert(self.use_site(term), constructor);
+        self.decided.insert(self.term_key(term), constructor);
         // The names inside are the same names under either reading, so
         // they are resolved as they stand.
         self.arguments(inputs, within);
@@ -1564,7 +1572,7 @@ impl Resolver<'_> {
         let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
             return None;
         };
-        let site = self.use_site(callee.term);
+        let site = self.term_key(callee.term);
         self.name_use(NameUseSite {
             named: Named::Undecided,
             path,
@@ -2296,7 +2304,7 @@ impl Resolver<'_> {
     }
 
     /// UNIT-10: resolves a name to its nearest binding in scope.
-    fn lookup(&mut self, token: &TokenSite, site: Option<UseSite>) -> Option<Binding> {
+    fn lookup(&mut self, token: &TokenSite, site: Option<TermKey>) -> Option<Binding> {
         self.lookup_or_form(token, site, false)
     }
 
@@ -2305,7 +2313,7 @@ impl Resolver<'_> {
     fn lookup_or_form(
         &mut self,
         token: &TokenSite,
-        site: Option<UseSite>,
+        site: Option<TermKey>,
         fallback_form: bool,
     ) -> Option<Binding> {
         let name = &*token.text;
@@ -2546,7 +2554,7 @@ impl Resolver<'_> {
         &mut self,
         alias: &TokenSite,
         name: &TokenSite,
-        site: Option<UseSite>,
+        site: Option<TermKey>,
     ) -> Option<Binding> {
         let bound = self
             .frames
@@ -2646,11 +2654,9 @@ impl Resolver<'_> {
     /// generic parameter list.
     fn writes_generics(&self, module: usize, index: usize) -> bool {
         let declaration = &self.program.modules[module].declarations[index];
-        self.store
-            .owner(declaration.owner)
-            .declaration
-            .generic_list
-            .is_some()
+        declaration
+            .owner
+            .is_some_and(|owner| self.store.owner(owner).declaration.generic_list.is_some())
     }
 
     /// True when a binding is a generic type: a struct with generic

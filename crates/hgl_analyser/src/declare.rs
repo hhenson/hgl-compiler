@@ -459,7 +459,7 @@ impl Walk<'_> {
                 test_owner: Some(owner),
                 file: test.file,
                 syntax: self.bridge.handle(child),
-                owner: child,
+                owner: Some(child),
             });
         }
         self.tests.push(test);
@@ -681,7 +681,7 @@ impl Walk<'_> {
             test_owner: None,
             file: index,
             syntax: self.bridge.handle(owner),
-            owner,
+            owner: Some(owner),
         });
     }
 }

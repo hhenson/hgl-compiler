@@ -22,11 +22,6 @@ use super::terms::{Binder, Term, Use};
 pub(crate) struct OwnerId(pub(crate) u32);
 
 impl OwnerId {
-    /// No owner: what a stand-in declaration for a written query outside
-    /// every declaration records (`Declaration::stand_in`). It indexes
-    /// nothing.
-    pub(crate) const DETACHED: OwnerId = OwnerId(u32::MAX);
-
     /// The position as an index.
     pub(crate) fn index(self) -> usize {
         self.0 as usize

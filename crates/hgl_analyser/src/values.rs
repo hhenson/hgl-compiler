@@ -399,7 +399,7 @@ pub(crate) fn check(
                 Location::new(file, node.span()),
                 *file_index,
                 node,
-                *owner,
+                Some(*owner),
                 false,
             );
             let mut header = Typer::bare(program, module, &stand_in, &empty, found, diagnostics);
@@ -416,7 +416,7 @@ pub(crate) fn check(
                 test.at,
                 test.file,
                 &test.syntax,
-                test.owner,
+                Some(test.owner),
                 true,
             );
             stand_in.test_owner = Some(owner);
@@ -443,7 +443,7 @@ pub(crate) fn check(
                 first.at,
                 first.file,
                 &first.syntax,
-                first.owner,
+                Some(first.owner),
                 false,
             );
             let env = Env {
@@ -458,7 +458,7 @@ pub(crate) fn check(
         // run configuration injected in the statements before it.
         let mut run_body = module.run.as_ref().and_then(|run| {
             let stand_in =
-                Declaration::stand_in("run", run.at, run.file, &run.syntax, run.owner, false);
+                Declaration::stand_in("run", run.at, run.file, &run.syntax, Some(run.owner), false);
             Typer::new(program, module, &stand_in, &empty, found, diagnostics)
                 .record_resolved_written(&resolved_written)
                 .run_statement(store_body.as_ref())

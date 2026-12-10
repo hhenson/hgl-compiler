@@ -146,7 +146,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 test.at,
                 test.file,
                 &test.syntax,
-                test.owner,
+                Some(test.owner),
                 true,
             );
             owner.test_owner = Some(position);
@@ -162,7 +162,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 source.at,
                 source.file,
                 &source.syntax,
-                source.owner,
+                Some(source.owner),
                 false,
             );
             retry(module.store_body.as_ref()?, &owner, &empty)
@@ -173,7 +173,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 source.at,
                 source.file,
                 &source.syntax,
-                source.owner,
+                Some(source.owner),
                 false,
             );
             let run = module.run_body.as_ref()?;

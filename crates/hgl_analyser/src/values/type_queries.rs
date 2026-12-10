@@ -118,7 +118,7 @@ fn query_type_with_bindings_inner(
         Location::new(file, query.span()),
         file_index,
         query,
-        crate::body::OwnerId::DETACHED,
+        None,
         false,
     );
     let declaration = found.map_or(&stand_in, |(_, declaration)| declaration);

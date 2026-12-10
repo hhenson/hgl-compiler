@@ -111,7 +111,12 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     generics: None,
                 },
             };
-            let owner = store.owner(declaration.owner);
+            // Each declaration a module lists has an owner; only a
+            // stand-in for a written query has none.
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            let owner = store.owner(owner);
             documented(owner.comment(owner.at), file, &keys, diagnostics);
             // A struct field, enum member or native property (SDOC-1).
             for member in members(owner) {

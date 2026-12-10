@@ -74,8 +74,14 @@ fn materialize_module(
         let Some((file_index, syntax, owner)) = instantiation_syntax(module, check.at) else {
             continue;
         };
-        let stand_in =
-            Declaration::stand_in("instantiate", check.at, file_index, &syntax, owner, false);
+        let stand_in = Declaration::stand_in(
+            "instantiate",
+            check.at,
+            file_index,
+            &syntax,
+            Some(owner),
+            false,
+        );
         let mut silent = Diagnostics::new();
         let mut typer = Typer::bare(program, module, &stand_in, &empty, found, &mut silent);
         let arguments = resolve_arguments(&mut typer, module, check.at, &check.arguments);

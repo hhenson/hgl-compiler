@@ -11,7 +11,7 @@ use hgl_parser::ast::{AstNode, SourceFile};
 use hgl_parser::{HasSpan, SyntaxNode};
 use hgl_source::{FileId, Span};
 
-use crate::body::{OwnerId, UseSite};
+use crate::body::{OwnerId, TermKey};
 use crate::declared::names_one_of;
 use crate::hir::{Body, DefaultExpr, Run};
 use crate::types::{
@@ -301,15 +301,15 @@ pub struct Module {
     /// What each `name<...>(...)` the parser left undecided was decided
     /// to be (GEN-14).
     pub decisions: Vec<Decision>,
-    /// What each resolved reference is bound to (UNIT-10), by its use
-    /// site in the body store: the published form of [`Module::uses`]
-    /// that converted readers key by (#1254).
-    pub(crate) bindings: HashMap<UseSite, Binding>,
+    /// What each resolved reference is bound to (UNIT-10), by the key of
+    /// its `Ref` term in the body store: the published form of
+    /// [`Module::uses`] that converted readers key by (#1254).
+    pub(crate) bindings: HashMap<TermKey, Binding>,
     /// What each undecided `name<...>(...)` was decided to be (GEN-14),
-    /// by the use site of its static selection: `Some(true)` for the
+    /// by the key of its static selection's term: `Some(true)` for the
     /// construction, `Some(false)` for the comparison, `None` for an
     /// unresolved name. The published form of [`Module::decisions`].
-    pub(crate) decided: HashMap<UseSite, Option<bool>>,
+    pub(crate) decided: HashMap<TermKey, Option<bool>>,
     /// What the types of each declaration are: its signature, or its
     /// fields. One for each of `declarations`, in the same order.
     pub details: Vec<Detail>,
@@ -719,8 +719,9 @@ pub struct Declaration {
     pub file: usize,
     /// The declaration's syntax tree.
     pub(crate) syntax: SyntaxNode,
-    /// The declaration's owner in the body store (#1254).
-    pub(crate) owner: OwnerId,
+    /// The declaration's owner in the body store (#1254). `None` for a
+    /// stand-in for a written query outside every owner.
+    pub(crate) owner: Option<OwnerId>,
 }
 
 impl Declaration {
@@ -752,7 +753,7 @@ impl Declaration {
         at: Location,
         file: usize,
         syntax: &SyntaxNode,
-        owner: OwnerId,
+        owner: Option<OwnerId>,
         test_only: bool,
     ) -> Declaration {
         Declaration {
