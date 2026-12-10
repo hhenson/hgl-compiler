@@ -691,6 +691,70 @@ fn an_instantiate_request_checks_paired_and_pack_callables() {
     );
 }
 
+/// UNIT-10: Pack-view names used as values or types need ordinary bindings.
+#[test]
+fn unbound_pack_view_names_are_reported_outside_view_calls() {
+    let checked = module(concat!(
+        "const fn bad_types() -> i64 => types\n",
+        "const fn bad_schemas() -> i64 => schemas\n",
+        "const fn bad_type_name(value: types) {}\n",
+        "const fn bad_schema_name(value: schemas) {}\n",
+        "const fn bad_call() -> i64 => types()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:32 name/name.unknown UNIT-10",
+            "m.hgl:3:34 name/name.unknown UNIT-10",
+            "m.hgl:4:31 name/name.unknown UNIT-10",
+            "m.hgl:5:33 name/name.unknown UNIT-10",
+            "m.hgl:6:31 name/name.unknown UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-10 and GEN-10: An unbound runtime view is unknown in a requirement.
+#[test]
+fn a_schema_view_is_unknown_in_an_uncalled_requirement() {
+    let checked = module(concat!(
+        "const fn misplaced<...Ts>(args: ...Ts) -> i64\n",
+        "    requires each T in schemas(args) { T == i64 } => 1\n",
+        "const fn grouped<...Ts>(args: ...Ts) -> i64\n",
+        "    requires each T in ((schemas))(args) { T == i64 } => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:24 name/name.unknown UNIT-10",
+            "m.hgl:5:26 name/name.unknown UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-10 and GEN-10: Pack-view calls can use their language meaning.
+#[test]
+fn pack_view_calls_need_no_binding_in_their_contexts() {
+    let checked = module(concat!(
+        "const fn all<...Ts>(args: ...Ts) -> i64\n",
+        "    requires each T in (types(Ts)) { T == i64 } => 1\n",
+        "const fn some<...Ts>(args: ...Ts) -> i64\n",
+        "    requires any T in types(Ts) { T == i64 } => 1\n",
+        "const fn borrow<...Ts>(args: ...{Ts}) {\n",
+        "    schemas(args)\n",
+        "    ((schemas))(args)\n",
+        "}\n",
+        "const fn use_views() -> i64 {\n",
+        "    borrow(item: 1)\n",
+        "    return all(1) + some(true, 1)\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-1: "Generic scope covers the whole declaration": the signature,
 /// the constraints, the body. An `each` constraint binds its name inside
 /// its braces.
