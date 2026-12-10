@@ -13,9 +13,9 @@
 
 //!
 //! The check reads the body store (`crate::body`): each owner's
-//! descriptor and the comment the parser attached to it, its members and
-//! each file's module line. The views the documentation stage publishes
-//! are in `view`, outside analysis.
+//! descriptor and the comment the parser attached to it, its members,
+//! each error code and each file's module line. The views the
+//! documentation stage publishes are in `view`, outside analysis.
 
 mod comment;
 mod signature;
@@ -25,7 +25,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_parser::documentation::Comment;
 use hgl_source::FileId;
 
-use crate::body::{BodyStore, OwnerBody, Policy, TokenSite};
+use crate::body::{BodyStore, OriginId, OwnerBody, Policy, TokenSite, WrittenForm};
 use crate::program::Program;
 use crate::types::Detail;
 use crate::{codes, error};
@@ -46,7 +46,8 @@ struct Keys<'a> {
 impl Keys<'_> {
     /// A declaration that has neither parameters nor generic
     /// parameters: a module, an enum and its members, a struct field,
-    /// a native type and its properties, a constant, a test.
+    /// a native type and its properties, a constant, an error code,
+    /// a test.
     fn none() -> Keys<'static> {
         Keys {
             parameters: Some(Vec::new()),
@@ -121,6 +122,23 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             // A struct field, enum member or native property (SDOC-1).
             for member in members(owner) {
                 documented(owner.comment(member), file, &Keys::none(), diagnostics);
+            }
+        }
+        for (&(file_index, _), &owner) in module.error_blocks.iter().zip(&module.error_block_owners)
+        {
+            let file = module.files[file_index].file;
+            let owner = store.owner(owner);
+            // SDOC-1 attaches the comment to the individual error code;
+            // SDOC-3 gives it no parameters or generic parameters to name.
+            for (index, origin) in owner.origins.iter().enumerate() {
+                if origin.form == WrittenForm::ErrorCode {
+                    documented(
+                        owner.comment(OriginId(index as u32)),
+                        file,
+                        &Keys::none(),
+                        diagnostics,
+                    );
+                }
             }
         }
         for test in &module.tests {
