@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use common::check;
+use common::{check, check_broken};
 
 #[test]
 fn any_accepts_a_matching_member_and_rejects_empty_or_nonmatching_packs() {
@@ -470,6 +470,33 @@ fn a_configured_law_call_uses_the_ordinary_default_scope() {
         "{}",
         rejected.report
     );
+}
+
+#[test]
+fn an_empty_configuration_keeps_a_law_named_call_in_the_default_scope() {
+    // EXPR-10 rejects empty braces. UNIT-7 still applies to the recovered
+    // call because GEN-18 grants the exception only to a plain predicate.
+    let rejected = check_broken(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn associative{extra: i64}(f: const fn(i64, i64) -> i64) -> bool => f(extra, extra) == 0\n",
+            "const fn probe<const law: bool = associative{}(f)>(f: const fn(i64, i64) -> i64) -> bool => law\n",
+        ),
+    )]);
+    assert_eq!(rejected.front_end_errors, 1, "{}", rejected.report);
+    assert!(
+        rejected.report.contains("= rule EXPR-10"),
+        "{}",
+        rejected.report
+    );
+    assert_eq!(
+        rejected.summary(),
+        ["m.hgl:3:48 name/default.formal_argument UNIT-7"],
+        "{}",
+        rejected.report
+    );
+    assert_eq!(rejected.findings[0].primary, "f");
 }
 
 #[test]
