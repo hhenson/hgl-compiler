@@ -398,6 +398,8 @@ pub struct Module {
     /// The module's `errors` blocks, each with the position of its file
     /// in `files`, in file and source order (ERR-16).
     pub(crate) error_blocks: Vec<(usize, hgl_parser::ast::ErrorCodesDecl)>,
+    /// The owner of each of `error_blocks`, in the same order (#1254).
+    pub(crate) error_block_owners: Vec<OwnerId>,
     /// The codes the module's own `errors` block declares: the first
     /// block's, less each code the block writes twice or the catalogue
     /// already has as an execution code (ERR-16).

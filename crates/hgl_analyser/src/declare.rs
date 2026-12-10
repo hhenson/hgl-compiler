@@ -140,11 +140,12 @@ pub(crate) fn declare(
         .iter()
         .map(|&(_, owner)| owner)
         .collect();
-    module.error_blocks = walk
-        .error_blocks
-        .iter()
-        .filter_map(|&(file, owner)| Some((file, bridge.error_codes_handle(owner)?)))
-        .collect();
+    for &(file, owner) in &walk.error_blocks {
+        if let Some(block) = bridge.error_codes_handle(owner) {
+            module.error_blocks.push((file, block));
+            module.error_block_owners.push(owner);
+        }
+    }
     check_reserved_names(module, diagnostics);
     bind_declarations(module, diagnostics);
     bind_native_implementations(module, diagnostics);
