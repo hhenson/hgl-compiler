@@ -1114,3 +1114,117 @@ fn node_at_is_checked_after_analysis() {
         "no `node_at` checked after analysis: {checks:?}"
     );
 }
+
+/// The walk the phase passes read a body by (#1439): each term once,
+/// a compound assignment's shared place included; what a lambda holds
+/// marked so; written nodes in source order.
+#[test]
+fn the_walk_reaches_each_term_once_in_written_order() {
+    let text = concat!(
+        "module m\n",
+        "fn node(x: i64) -> i64 {\n",
+        "    state total: i64 = 0\n",
+        "    when x {\n",
+        "        total += 1\n",
+        "        let f = fn(v: i64) => { state inner: i64 = 0\n v }\n",
+        "    }\n",
+        "}\n",
+    );
+    let (_, built) = built(text);
+    let body = &built.store.owners[0];
+    let roots: Vec<_> = super::walk::roots(body).collect();
+    let reached = super::walk::reached(body, roots.iter().copied());
+    let mut terms: Vec<_> = reached.iter().map(|reached| reached.term).collect();
+    terms.sort();
+    terms.dedup();
+    assert_eq!(terms.len(), reached.len(), "each term once");
+    assert_eq!(reached.len(), body.terms.len(), "every term is reached");
+
+    let written = super::walk::written(body, roots);
+    let orders: Vec<u32> = written
+        .iter()
+        .map(|node| body.origin(node.site).source_order)
+        .collect();
+    assert!(
+        orders.windows(2).all(|pair| pair[0] < pair[1]),
+        "{orders:?}"
+    );
+    let states: Vec<bool> = written
+        .iter()
+        .filter(|node| body.origin(node.site).form == WrittenForm::StateDecl)
+        .map(|node| node.in_lambda)
+        .collect();
+    assert_eq!(states, [false, true]);
+    // The `+=` is one written node, however many terms it lowered to.
+    let assignments = written
+        .iter()
+        .filter(|node| body.origin(node.site).form == WrittenForm::Assign)
+        .count();
+    assert_eq!(assignments, 1);
+}
+
+/// A reader holding a node finds its owner and use, the innermost owner
+/// holding it; a converted pass holding a use finds its node, through a
+/// recovered node's gap too (#1439).
+#[test]
+fn the_bridge_locates_a_node_and_the_node_of_a_use() {
+    let text = concat!(
+        "module m\n",
+        "test outer {\n",
+        "    fn helper(x: i64) -> i64 => (x)\n",
+        "    assert helper(1) == 1\n",
+        "}\n",
+    );
+    let (_, built) = built(text);
+    let store = &built.store;
+    let helper = store
+        .owners
+        .iter()
+        .position(|body| {
+            body.declaration
+                .name
+                .as_ref()
+                .is_some_and(|name| &*name.text == "helper")
+        })
+        .map(|index| super::owner::OwnerId(index as u32))
+        .expect("the helper is an owner");
+    let group = built.bridge.owners[helper.index()]
+        .iter()
+        .find(|node| node.kind() == SyntaxKind::ParenExpr)
+        .expect("a group");
+    let (owner, used) = built.bridge.locate_node(group).expect("the group's use");
+    assert_eq!(owner, helper, "the innermost owner");
+    assert_eq!(built.bridge.use_of(helper, group), Some(used));
+    assert_eq!(built.bridge.node_of_use(store, owner, used), Some(group));
+    // The owner's own node is no term's use.
+    assert_eq!(
+        built
+            .bridge
+            .locate_node(&built.bridge.owners[helper.index()][0]),
+        None
+    );
+
+    // A recovered node's gap gives the node; a missing child has none.
+    let (_, recovered) = super::tests::built(GOLDENS[6].1);
+    let mut gaps = 0;
+    for (index, body) in recovered.store.owners.iter().enumerate() {
+        let owner = super::owner::OwnerId(index as u32);
+        for (term, site) in body.term_sites.iter().enumerate() {
+            let used = super::Use {
+                term: super::TermId(term as u32),
+                at: *site,
+            };
+            let origin = body.origin(*site);
+            let node = recovered.bridge.node_of_use(&recovered.store, owner, used);
+            match origin.form {
+                WrittenForm::Recovered if origin.wrapped.is_some() => {
+                    gaps += 1;
+                    assert_eq!(node.map(|node| node.span()), Some(origin.span));
+                }
+                WrittenForm::Missing => assert_eq!(node, None),
+                _ => {}
+            }
+        }
+    }
+    assert!(gaps > 0, "the recovery golden has a recovered node");
+}

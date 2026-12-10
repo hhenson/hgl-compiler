@@ -44,7 +44,8 @@ impl Reader<'_> {
                         // GEN-18: this operand names a formal function,
                         // rather than writing a type.
                         && !node.parent().is_some_and(|parent| {
-                            crate::laws::requirement(self.module, self.file, &parent).is_some()
+                            crate::syntax::law_requirement(self.program, self.module, &parent)
+                                .is_some()
                         })
                     {
                         self.outermost(&node);

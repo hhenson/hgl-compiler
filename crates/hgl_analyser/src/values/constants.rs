@@ -34,7 +34,7 @@ impl<'a> Typer<'a> {
     /// GEN-9: the identity is read independently against every concrete
     /// domain named by its clause, allowing the usual EXPR-5 widening.
     pub(super) fn property_identities(mut self) {
-        for clause in crate::laws::clauses(&self.env.declaration.syntax) {
+        for clause in property_clauses(&self.env.declaration.syntax) {
             for property in clause
                 .children()
                 .filter(|part| part.kind() == SyntaxKind::OperatorProperty)
@@ -45,7 +45,7 @@ impl<'a> Typer<'a> {
                 let Some(identity) = property.children().next() else {
                     continue;
                 };
-                for domain in crate::laws::domains(&clause) {
+                for domain in property_domains(&clause) {
                     let Some(&expected) =
                         self.env.written.get(&(self.env.file, domain.span().start))
                     else {
@@ -1231,4 +1231,18 @@ fn shaped(ty: &Type) -> bool {
         not_null(Some(ty)),
         Some(Type::RollingWindow { .. } | Type::Atomic(_) | Type::Signal | Type::Endpoint(_))
     )
+}
+
+/// The GEN-9 property clauses written on an operator.
+fn property_clauses(declaration: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
+    declaration
+        .children()
+        .filter(|node| node.kind() == SyntaxKind::OperatorProperties)
+}
+
+/// Each domain a GEN-9 property clause names, in source order.
+fn property_domains(clause: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
+    clause
+        .children()
+        .filter(|node| crate::read::is_type(node.kind()))
 }

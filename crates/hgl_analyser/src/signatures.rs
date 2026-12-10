@@ -16,33 +16,56 @@
 use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::FileId;
 
+use crate::body::terms::{NameKey, Primitive};
+use crate::body::walk::{extras, own, written};
+use crate::body::{BodyStore, OriginId, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm};
 use crate::constant::{Constants, Fault, Scope};
 use crate::declared::names_parameter;
-use crate::program::{Binding, Declaration, DeclarationKind, Phase, Program, Role};
-use crate::syntax::{child, has_token};
+use crate::program::{Binding, DeclarationKind, Phase, Program, Role};
 use crate::types::{Detail, GenericKind, NamedKind, Pack, Type};
-use crate::values::generic_default;
 use crate::{codes, error};
 
 mod native;
 
 /// Checks the signature of every callable of the program.
-pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: bool) {
-    constant_failures(program, diagnostics);
-    generic_defaults(program, diagnostics);
-    crate::laws::check_requirements(program, diagnostics);
+pub(crate) fn check(
+    program: &Program,
+    store: &BodyStore,
+    diagnostics: &mut Diagnostics,
+    tests: bool,
+) {
+    constant_failures(program, store, diagnostics);
+    generic_defaults(program, store, diagnostics);
+    crate::laws::check_requirements(program, store, diagnostics);
     crate::values::check_requirement_operands(program, diagnostics);
-    crate::laws::check_properties(program, diagnostics);
+    crate::laws::check_properties(program, store, diagnostics);
     option_kinds(program, diagnostics, tests);
     pack_declarations(program, diagnostics);
     configuration_shapes(program, diagnostics);
     crate::values::check_candidate_contracts(program, diagnostics, tests);
-    var_parameters(program, diagnostics);
-    ref_marks(program, diagnostics);
-    native::check(program, diagnostics);
+    var_parameters(program, store, diagnostics);
+    ref_marks(program, store, diagnostics);
+    native::check(program, store, diagnostics);
+}
+
+/// The parameters a callable writes, as `read` reads them: its
+/// configuration parameters and then its own, in written order (FN-18).
+fn written_parameters(body: &OwnerBody) -> impl Iterator<Item = &crate::body::terms::Binder> {
+    body.declaration
+        .configuration
+        .iter()
+        .chain(&body.declaration.parameters)
+}
+
+/// The first `ref` written directly in the node of origin `at` (FN-16).
+fn ref_mark(body: &OwnerBody, at: OriginId) -> Option<&TokenSite> {
+    body.origin(at)
+        .tokens
+        .iter()
+        .map(|(_, token)| token)
+        .find(|token| token.is_ref())
 }
 
 /// FN-8 permits one pack of each kind. GEN-6 requires an operator's
@@ -122,10 +145,14 @@ fn pack_declarations(program: &Program, diagnostics: &mut Diagnostics) {
 /// A native temporal declaration, which has no body, is a node or a
 /// graph by the implementation that completes it (NATIVE-3: "`{}`
 /// denotes a graph; `{ when; }` denotes a node"), and takes the mark.
-fn ref_marks(program: &Program, diagnostics: &mut Diagnostics) {
+fn ref_marks(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         for (index, declaration) in module.declarations.iter().enumerate() {
-            let marks = ref_tokens(&declaration.syntax);
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            let body = store.owner(owner);
+            let marks = ref_tokens(body);
             if marks.is_empty() {
                 continue;
             }
@@ -147,13 +174,13 @@ fn ref_marks(program: &Program, diagnostics: &mut Diagnostics) {
                 }
                 DeclarationKind::NativeImplementation(Role::Temporal)
                 | DeclarationKind::NativeCandidateImplementation(Role::Temporal) => {
-                    (!native_node(declaration)).then_some("a graph")
+                    (!native_node(body)).then_some("a graph")
                 }
                 _ => None,
             };
             let file = module.files[declaration.file].file;
             let Some(what) = what else {
-                signal_marks(module, index, file, diagnostics);
+                signal_marks(module, index, body, file, diagnostics);
                 continue;
             };
             for mark in marks {
@@ -161,7 +188,7 @@ fn ref_marks(program: &Program, diagnostics: &mut Diagnostics) {
                     error(
                         Category::FunctionKind,
                         codes::REF_POSITION,
-                        Location::new(file, mark.span()),
+                        Location::new(file, mark.span),
                         format!(
                             "`{}` is {what}, and only a node marks a parameter or its result `ref`",
                             declaration.name
@@ -192,20 +219,16 @@ fn ref_marks(program: &Program, diagnostics: &mut Diagnostics) {
 fn signal_marks(
     module: &crate::program::Module,
     index: usize,
+    body: &OwnerBody,
     file: FileId,
     diagnostics: &mut Diagnostics,
 ) {
     let Some(Detail::Callable(signature)) = module.details.get(index) else {
         return;
     };
-    let syntax = &module.declarations[index].syntax;
-    let mark_of = |node: &hgl_parser::SyntaxNode| {
-        crate::syntax::tokens(node).find(|token| token.kind() == hgl_parser::SyntaxKind::KwRef)
-    };
     let window = |ty: &Type| matches!(ty.omission_removed(), Type::RollingWindow { .. });
     let mut marks = Vec::new();
-    let written = crate::read::parameters(syntax);
-    for (parameter, node) in signature.parameters.iter().zip(&written) {
+    for (parameter, written) in signature.parameters.iter().zip(written_parameters(body)) {
         if !parameter.reference || parameter.configuration {
             continue;
         }
@@ -229,15 +252,16 @@ fn signal_marks(
         } else {
             continue;
         };
-        if let Some(mark) = mark_of(node) {
+        if let Some(mark) = ref_mark(body, written.at) {
             marks.push((mark, message));
         }
     }
     if signature.reference
         && signature.result.as_ref().is_some_and(window)
-        && let Some(mark) = crate::syntax::child(syntax, hgl_parser::SyntaxKind::ReturnType)
-            .as_ref()
-            .and_then(mark_of)
+        && let Some(mark) = body
+            .declaration
+            .result_at
+            .and_then(|result| ref_mark(body, result))
     {
         marks.push((
             mark,
@@ -252,7 +276,7 @@ fn signal_marks(
             error(
                 Category::FunctionKind,
                 codes::REF_POSITION,
-                Location::new(file, mark.span()),
+                Location::new(file, mark.span),
                 message,
                 "FN-16",
             )
@@ -261,36 +285,26 @@ fn signal_marks(
     }
 }
 
-/// Each `ref` written before a parameter of `declaration` or before its
-/// result type, in the order written (FN-16).
-fn ref_tokens(declaration: &hgl_parser::SyntaxNode) -> Vec<hgl_parser::SyntaxToken> {
-    let result = crate::syntax::child(declaration, hgl_parser::SyntaxKind::ReturnType);
-    crate::read::parameters(declaration)
+/// Each `ref` written before a parameter of a declaration or before its
+/// result type, in the order written (FN-16). A configuration
+/// parameter's is no parameter's.
+fn ref_tokens(body: &OwnerBody) -> Vec<&TokenSite> {
+    body.declaration
+        .parameters
         .iter()
-        .filter(|node| {
-            node.parent()
-                .is_some_and(|list| list.kind() == SyntaxKind::ParamList)
-        })
-        .chain(result.iter())
-        .filter_map(|node| {
-            crate::syntax::tokens(node).find(|token| token.kind() == hgl_parser::SyntaxKind::KwRef)
-        })
+        .map(|parameter| parameter.at)
+        .chain(body.declaration.result_at)
+        .filter_map(|at| ref_mark(body, at))
         .collect()
 }
 
 /// NATIVE-3: true where a native temporal implementation part is a node,
 /// "`{ when; }` denotes a node", and not a graph, "`{}` denotes a
 /// graph".
-fn native_node(declaration: &Declaration) -> bool {
-    crate::syntax::child(
-        &declaration.syntax,
-        hgl_parser::SyntaxKind::NativeContractBody,
-    )
-    .into_iter()
-    .flat_map(|body| body.children())
-    .filter(|hook| hook.kind() == hgl_parser::SyntaxKind::NativeHook)
-    .filter_map(|hook| hook.first_token())
-    .any(|keyword| keyword.kind() == hgl_parser::SyntaxKind::KwWhen)
+fn native_node(body: &OwnerBody) -> bool {
+    crate::forms::native_hooks(body)
+        .iter()
+        .any(|keyword| keyword.is_when())
 }
 
 /// FN-15: "A value function, a `const fn` or a native one, may mark a
@@ -299,7 +313,7 @@ fn native_node(declaration: &Declaration) -> bool {
 /// `endpoint<T>` (TIME-9), which no place holds ... A temporal `fn`, a
 /// temporal candidate, and an operator declare none (`parameter.var`)".
 /// Each is reported at the `var`.
-fn var_parameters(program: &Program, diagnostics: &mut Diagnostics) {
+fn var_parameters(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         for (index, declaration) in module.declarations.iter().enumerate() {
             let Some(Detail::Callable(signature)) = module.details.get(index) else {
@@ -326,17 +340,24 @@ fn var_parameters(program: &Program, diagnostics: &mut Diagnostics) {
                 }
                 _ => Some("a temporal function"),
             };
-            let written = crate::read::parameters(&declaration.syntax);
-            for (parameter, node) in signature.parameters.iter().zip(&written) {
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            let body = store.owner(owner);
+            for (parameter, written) in signature.parameters.iter().zip(written_parameters(body)) {
                 if !parameter.var || parameter.configuration {
                     continue;
                 }
-                let Some(var) = crate::syntax::tokens(node)
-                    .find(|token| token.kind() == hgl_parser::SyntaxKind::KwVar)
+                let Some(var) = body
+                    .origin(written.at)
+                    .tokens
+                    .iter()
+                    .map(|(_, token)| token)
+                    .find(|token| token.is_var())
                 else {
                     continue;
                 };
-                let at = Location::new(file, var.span());
+                let at = Location::new(file, var.span);
                 let mut inner = &parameter.ty;
                 while let Type::Nullable(of) = inner {
                     inner = of;
@@ -390,7 +411,7 @@ fn var_parameters(program: &Program, diagnostics: &mut Diagnostics) {
 /// evaluating it is a required-constant failure (ERR-9)", and ERR-9:
 /// "Required constant failures reject where specified". Where it is
 /// read, it says nothing more.
-fn constant_failures(program: &Program, diagnostics: &mut Diagnostics) {
+fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     let everywhere: HashMap<(FileId, u32), &Binding> = program
         .modules
         .iter()
@@ -417,19 +438,21 @@ fn constant_failures(program: &Program, diagnostics: &mut Diagnostics) {
             if !crate::constant::fails_to_evaluate(&scope, (index, position)) {
                 continue;
             }
-            // The expression: the child that is not the written type.
-            let written = crate::read::type_child(&declaration.syntax);
-            let Some(expression) = declaration
-                .syntax
-                .children()
-                .find(|child| Some(child) != written.as_ref())
+            // The expression: the value written after the type.
+            let Some(body) = declaration.owner.map(|owner| store.owner(owner)) else {
+                continue;
+            };
+            let Some(expression) = body
+                .root(Slot::Value)
+                .map(|value| body.origin(own(body, value).at))
+                .filter(|value| value.written)
             else {
                 continue;
             };
             diagnostics.emit(crate::error(
                 Category::Type,
                 codes::CONSTANT_FAILURE,
-                Location::new(file, expression.span()),
+                Location::new(file, expression.span),
                 format!(
                     "evaluating `{}` fails: an operation in it is out of its type's range, \
                      or divides by zero",
@@ -441,7 +464,7 @@ fn constant_failures(program: &Program, diagnostics: &mut Diagnostics) {
     }
 }
 
-fn generic_defaults(program: &Program, diagnostics: &mut Diagnostics) {
+fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     let everywhere: HashMap<(FileId, u32), &Binding> = program
         .modules
         .iter()
@@ -459,6 +482,10 @@ fn generic_defaults(program: &Program, diagnostics: &mut Diagnostics) {
                 Some(Detail::Struct(read)) => &read.generics,
                 _ => continue,
             };
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            let body = store.owner(owner);
             let file = module.files[declaration.file].file;
             let scope = Scope {
                 program,
@@ -469,39 +496,39 @@ fn generic_defaults(program: &Program, diagnostics: &mut Diagnostics) {
                 type_packs: &[],
                 constants: &constants,
             };
-            // What is wrong with the constant `node` as a value of `ty`,
+            let span = |used: Use| body.origin(used.at).span;
+            // What is wrong with the constant `used` as a value of `ty`,
             // `place` named for the message.
-            let check =
-                |node: &SyntaxNode, ty: &Type, place: &str, diagnostics: &mut Diagnostics| {
-                    let at = Location::new(file, node.span());
-                    let read = match crate::constant::typed(node, Some(ty), &scope) {
-                        Ok(read) => read,
-                        Err(fault) => {
-                            if let Some(report) = fault.report(at, place, ty) {
-                                diagnostics.emit(report);
-                            }
-                            return;
+            let check = |used: Use, ty: &Type, place: &str, diagnostics: &mut Diagnostics| {
+                let at = Location::new(file, span(used));
+                let read = match crate::constant::typed_use((owner, used), Some(ty), &scope) {
+                    Ok(read) => read,
+                    Err(fault) => {
+                        if let Some(report) = fault.report(at, place, ty) {
+                            diagnostics.emit(report);
                         }
-                    };
-                    match crate::constant::fit(read.clone(), Some(ty), program) {
-                        Err(Fault::Mismatch(_)) => diagnostics.emit(error(
-                            Category::Type,
-                            codes::TYPE_MISMATCH,
-                            at,
-                            format!(
-                                "this is {}, and {place} is `{ty}`",
-                                crate::constant::described(&read)
-                            ),
-                            "GEN-13",
-                        )),
-                        Err(fault) => {
-                            if let Some(report) = fault.report(at, place, ty) {
-                                diagnostics.emit(report);
-                            }
-                        }
-                        Ok(_) => {}
+                        return;
                     }
                 };
+                match crate::constant::fit(read.clone(), Some(ty), program) {
+                    Err(Fault::Mismatch(_)) => diagnostics.emit(error(
+                        Category::Type,
+                        codes::TYPE_MISMATCH,
+                        at,
+                        format!(
+                            "this is {}, and {place} is `{ty}`",
+                            crate::constant::described(&read)
+                        ),
+                        "GEN-13",
+                    )),
+                    Err(fault) => {
+                        if let Some(report) = fault.report(at, place, ty) {
+                            diagnostics.emit(report);
+                        }
+                    }
+                    Ok(_) => {}
+                }
+            };
             for generic in generics {
                 let GenericKind::Value(ty) = &generic.kind else {
                     continue;
@@ -509,18 +536,18 @@ fn generic_defaults(program: &Program, diagnostics: &mut Diagnostics) {
                 if names_parameter(ty) {
                     continue;
                 }
-                let Some(default) = generic_default(&declaration.syntax, generic) else {
+                let Some(default) = generic_default(body, generic) else {
                     continue;
                 };
                 let place = format!("the generic value parameter `{}`", generic.name);
                 if let Some(Detail::Callable(signature)) = module.details.get(index)
-                    && crate::laws::predicate(&default).is_some()
+                    && crate::laws::predicate(body, default).is_some()
                 {
-                    if crate::laws::default_parameter(signature, &default).is_none() {
+                    if crate::laws::default_parameter(signature, body, default).is_none() {
                         diagnostics.emit(error(
                             Category::Type,
                             codes::TYPE_MISMATCH,
-                            Location::new(file, default.span()),
+                            Location::new(file, span(default)),
                             "a law default must query a formal parameter that takes a function"
                                 .to_string(),
                             "GEN-18",
@@ -533,28 +560,42 @@ fn generic_defaults(program: &Program, diagnostics: &mut Diagnostics) {
                         diagnostics.emit(error(
                             Category::Type,
                             codes::TYPE_MISMATCH,
-                            Location::new(file, default.span()),
+                            Location::new(file, span(default)),
                             format!("a law predicate gives `bool`, and {place} is `{ty}`"),
                             "GEN-18",
                         ));
                     }
                     continue;
                 }
-                check(&default, ty, &place, diagnostics);
+                check(default, ty, &place, diagnostics);
             }
-            let condition = child(&declaration.syntax, SyntaxKind::RequiresClause)
-                .and_then(|clause| clause.children().next());
-            for term in condition
-                .iter()
-                .flat_map(|condition| condition.descendants())
-                .filter(|node| node.kind() == SyntaxKind::ConstraintValue)
-            {
-                let Some(name) = crate::syntax::name_token(&term) else {
+            // The requirement: the clause's condition, without what the
+            // parser could not place after it.
+            let condition = body
+                .root(Slot::Requires)
+                .map(|requires| own(body, requires));
+            let terms = condition.map_or_else(Vec::new, |condition| written(body, [condition]));
+            for term in &terms {
+                if body.origin(term.site).form != WrittenForm::ConstraintValue {
+                    continue;
+                }
+                let Term::Ref(NameKey::Lexical(path)) = body.term(term.term) else {
                     continue;
                 };
-                let generic = generics.iter().find(|generic| generic.name == name.text());
+                // The name a use of the path is recorded at: of
+                // `alias::name` the one after the `::`.
+                let qualified = path.iter().any(TokenSite::is_qualifier);
+                let Some(name) = path
+                    .iter()
+                    .filter(|token| token.is_identifier())
+                    .nth(usize::from(qualified))
+                else {
+                    continue;
+                };
+                let name = &*name.text;
+                let generic = generics.iter().find(|generic| generic.name == name);
                 let ordinary_parameter = matches!(module.details.get(index), Some(Detail::Callable(signature))
-                    if signature.parameters.iter().any(|parameter| parameter.name == name.text()));
+                    if signature.parameters.iter().any(|parameter| parameter.name == name));
                 if ordinary_parameter
                     || generic.is_some_and(|generic| {
                         !matches!(
@@ -566,32 +607,51 @@ fn generic_defaults(program: &Program, diagnostics: &mut Diagnostics) {
                     diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
-                        Location::new(file, term.span()),
+                        Location::new(file, body.origin(term.site).span),
                         "a bare requirement term must name a bool generic value parameter"
                             .to_string(),
                         "GEN-3",
                     ));
                 }
             }
-            for relation in condition
-                .iter()
-                .flat_map(|condition| condition.descendants())
-                .filter(|node| node.kind() == SyntaxKind::ConstraintRelation)
-            {
-                let operands: Vec<SyntaxNode> = relation.children().collect();
+            let extras = extras(body);
+            for term in &terms {
+                if body.origin(term.site).form != WrittenForm::ConstraintRelation {
+                    continue;
+                }
+                let Term::Apply {
+                    head: crate::body::terms::Head::Primitive(Primitive::Predicate(_)),
+                    inputs,
+                } = body.term(term.term)
+                else {
+                    continue;
+                };
+                // A relation of two operands, each written, and nothing
+                // the parser could not place.
+                let operands: Vec<Use> = inputs.iter().map(|input| input.value).collect();
                 let [left, right] = operands.as_slice() else {
                     continue;
                 };
+                if !body.origin(left.at).written
+                    || !body.origin(right.at).written
+                    || extras.get(&term.site).is_some_and(|rest| !rest.is_empty())
+                {
+                    continue;
+                }
                 // The generic value parameter a lone name is.
-                let option = |operand: &SyntaxNode| {
-                    (operand.kind() == SyntaxKind::NamedType)
-                        .then(|| operand.text().to_string())
-                        .and_then(|name| {
-                            generics.iter().find(|generic| {
-                                generic.name == name.trim()
-                                    && matches!(generic.kind, GenericKind::Value(_))
-                            })
-                        })
+                let option = |operand: &Use| {
+                    if body.origin(operand.at).form != WrittenForm::NamedType {
+                        return None;
+                    }
+                    let Term::Ref(NameKey::Lexical(path)) = body.term(operand.term) else {
+                        return None;
+                    };
+                    let [name] = path.as_slice() else {
+                        return None;
+                    };
+                    generics.iter().find(|generic| {
+                        generic.name == *name.text && matches!(generic.kind, GenericKind::Value(_))
+                    })
                 };
                 let (generic, compared) = match (option(left), option(right)) {
                     (Some(generic), None) => (generic, right),
@@ -605,16 +665,39 @@ fn generic_defaults(program: &Program, diagnostics: &mut Diagnostics) {
                     continue;
                 }
                 let place = format!("`{}`", generic.name);
-                if compared.kind() == SyntaxKind::ConstraintSet {
-                    for member in compared.children() {
-                        check(&member, ty, &place, diagnostics);
+                if body.origin(compared.at).form == WrittenForm::ConstraintSet {
+                    if let Term::Apply { inputs, .. } = body.term(compared.term) {
+                        for member in inputs {
+                            check(member.value, ty, &place, diagnostics);
+                        }
                     }
-                } else if has_token(&relation, SyntaxKind::EqEq) {
-                    check(compared, ty, &place, diagnostics);
+                } else if body
+                    .origin(term.site)
+                    .tokens
+                    .iter()
+                    .any(|(_, token)| token.is_equal_equal())
+                {
+                    check(*compared, ty, &place, diagnostics);
                 }
             }
         }
     }
+}
+
+/// The default `generic` is written with, `3` of `const N: i64 = 3`: the
+/// value after its `=`, when one is written (GEN-2).
+fn generic_default(body: &OwnerBody, generic: &crate::types::GenericParameter) -> Option<Use> {
+    let written = body.declaration.generics.iter().find(|written| {
+        body.origin(written.at)
+            .tokens
+            .iter()
+            .map(|(_, token)| token)
+            .take_while(|token| !token.is_colon())
+            .any(|token| token.span.start == generic.at.span.start)
+    })?;
+    written
+        .default
+        .filter(|default| body.origin(own(body, *default).at).written)
 }
 
 /// GEN-6: "Across the candidates of one operator an option's name is

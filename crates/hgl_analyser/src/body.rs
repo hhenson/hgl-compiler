@@ -28,9 +28,10 @@
 //! built: [`BodyStore`] is `Send + Sync`, and IDs are local to their owner.
 //!
 //! Assembly, declaration, imports, the documentation check and resolution
-//! read it (slice 2, #1438); the passes after them read the parser's tree
-//! still, through the records' syntax handles and the bridge, until their
-//! slices convert them. `boundary` lists the converted files and checks
+//! read it (slice 2, #1438), and so do `forms`, `phases`, `laws` and
+//! `signatures` (slice 3, #1439), through `walk`; the passes after them
+//! read the parser's tree still, through the records' syntax handles and
+//! the bridge, until their slices convert them. `boundary` lists the converted files and checks
 //! them. Debug builds check the store against the parser's tree on every
 //! analysis (`verify`), and each `Typer::node_at` answer against the
 //! site index of the owner its read is under (#1469); `dump` prints the
@@ -48,6 +49,7 @@ pub(crate) mod terms;
 #[cfg(test)]
 mod tests;
 mod verify;
+pub(crate) mod walk;
 
 pub(crate) use origin::{OriginId, TokenRole, TokenSite, WrittenForm};
 pub(crate) use owner::{

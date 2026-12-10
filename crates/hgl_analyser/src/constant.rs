@@ -412,6 +412,24 @@ pub(crate) fn typed(
     value(node, expected, scope)
 }
 
+/// [`typed`] of the constant a converted pass holds by its use: `used`,
+/// written in `owner`. This reader reads the node the use was made at
+/// until slice 4 of #1254 converts it (body-tree design, "Mixed
+/// readers"). A use with no node, a missing child, has been reported
+/// by the parser.
+pub(crate) fn typed_use(
+    (owner, used): (crate::body::OwnerId, crate::body::Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+) -> Result<Typed, Fault> {
+    let tree = scope.program.body_tree.as_ref().ok_or(Fault::Reported)?;
+    let node = tree
+        .bridge
+        .node_of_use(&tree.store, owner, used)
+        .ok_or(Fault::Reported)?;
+    typed(node, expected, scope)
+}
+
 /// `read` as a value of `expected`, the type its place expects
 /// (EXPR-5). `None` where that is not known.
 pub(crate) fn fit(

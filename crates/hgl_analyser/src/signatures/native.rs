@@ -2,16 +2,16 @@
 //! Declaration collection has already checked name and role.
 
 use hgl_diagnostics::{Category, Diagnostics};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
+use crate::body::walk::own;
+use crate::body::{BodyStore, Slot, Term, Use, WrittenForm};
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::program::{Declaration, DeclarationKind, Module, Program};
-use crate::syntax::{child, tokens};
 use crate::types::{Argument, Detail, GenericKind, Signature, Type};
 use crate::{codes, error};
 
 /// A completing part must match one of the signatures of its name and role.
-pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics) {
+pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         for (part, detail) in module.declarations.iter().zip(&module.details) {
             let Detail::Callable(written) = detail else {
@@ -51,9 +51,10 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics) {
                     continue;
                 };
                 let reason = difference(contract, written).or_else(|| {
-                    finite_constraints_differ(module, (public, contract), (part, written)).then(
-                        || "this declaration and its implementation admit different types".into(),
-                    )
+                    finite_constraints_differ(store, module, (public, contract), (part, written))
+                        .then(|| {
+                            "this declaration and its implementation admit different types".into()
+                        })
                 });
                 let Some(reason) = reason else {
                     mismatch = None;
@@ -197,18 +198,22 @@ fn dependent_signature_part(ty: &Type) -> bool {
 /// NATIVE-2: compare finite type memberships by generic parameter position
 /// (GEN-8) and the types each set admits (GEN-3).
 fn finite_constraints_differ(
+    store: &BodyStore,
     module: &Module,
     public: (&Declaration, &Signature),
     part: (&Declaration, &Signature),
 ) -> bool {
-    let public_requires = child(&public.0.syntax, SyntaxKind::RequiresClause);
-    let part_requires = child(&part.0.syntax, SyntaxKind::RequiresClause);
-    let public_bound = public_requires
-        .as_ref()
-        .and_then(|requires| finite_membership(module, public, requires));
-    let part_bound = part_requires
-        .as_ref()
-        .and_then(|requires| finite_membership(module, part, requires));
+    // Each declaration's `requires` clause, by its owner and use.
+    let requires = |declaration: &Declaration| {
+        let owner = declaration.owner?;
+        Some((owner, store.owner(owner).root(Slot::Requires)?))
+    };
+    let public_requires = requires(public.0);
+    let part_requires = requires(part.0);
+    let public_bound =
+        public_requires.and_then(|requires| finite_membership(store, module, public, requires));
+    let part_bound =
+        part_requires.and_then(|requires| finite_membership(store, module, part, requires));
     let excludes_a_type = |a: &[&Type], b: &[&Type]| {
         a.iter()
             .any(|ty| b.iter().all(|other| same_type(ty, other) == Some(false)))
@@ -229,26 +234,39 @@ fn finite_constraints_differ(
 /// set of concrete types. Other constraint shapes stay with the general
 /// equivalence check.
 fn finite_membership<'a>(
+    store: &BodyStore,
     module: &'a Module,
     (declaration, signature): (&Declaration, &Signature),
-    requires: &SyntaxNode,
+    (owner, requires): (crate::body::OwnerId, Use),
 ) -> Option<(usize, Vec<&'a Type>)> {
-    let relation = requires.children().next()?;
-    if relation.kind() != SyntaxKind::ConstraintRelation
-        || !tokens(&relation).any(|token| token.text() == "in")
+    let body = store.owner(owner);
+    // The clause's condition, without what the parser could not place
+    // after it.
+    let relation = own(body, requires);
+    let site = body.origin(relation.at);
+    if site.form != WrittenForm::ConstraintRelation
+        || !site.tokens.iter().any(|(_, token)| &*token.text == "in")
     {
         return None;
     }
     let file = module.files[declaration.file].file;
-    let written_at = |node: &SyntaxNode| {
-        let start = node.span().start;
+    // The type read at a written operand, by where it starts.
+    let written_at = |operand: &Use| {
+        let origin = body.origin(own(body, *operand).at);
+        if !origin.written {
+            return None;
+        }
+        let start = origin.span.start;
         module
             .written
             .iter()
             .find(|written| written.at.file == file && written.at.span.start == start)
             .map(|written| &written.ty)
     };
-    let mut operands = relation.children();
+    let Term::Apply { inputs, .. } = body.term(relation.term) else {
+        return None;
+    };
+    let mut operands = inputs.iter().map(|input| input.value);
     let Type::Parameter { at, .. } = written_at(&operands.next()?)? else {
         return None;
     };
@@ -257,13 +275,16 @@ fn finite_membership<'a>(
         .iter()
         .position(|generic| generic.at == *at)?;
     let set = operands.next()?;
-    if set.kind() != SyntaxKind::ConstraintSet {
+    if body.origin(set.at).form != WrittenForm::ConstraintSet {
         return None;
     }
-    let types = set
-        .children()
+    let Term::Apply { inputs, .. } = body.term(set.term) else {
+        return None;
+    };
+    let types = inputs
+        .iter()
         .map(|member| {
-            let ty = written_at(&member)?;
+            let ty = written_at(&member.value)?;
             concrete_constraint_member(ty).then_some(ty)
         })
         .collect::<Option<Vec<_>>>()?;

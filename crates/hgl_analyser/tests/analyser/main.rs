@@ -53,6 +53,7 @@ mod operator_literal_options;
 mod pack_key_loops;
 mod pack_literals;
 mod parameter_defaults;
+mod pass_order;
 mod phases;
 mod position_selection;
 mod public_requirements;

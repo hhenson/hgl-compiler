@@ -45,9 +45,10 @@ pub(super) fn build(files: &[ParsedFile]) -> Built {
     let Builder {
         files: headers,
         owners,
-        bridge,
-        ..
+        mut bridge,
+        owner_nodes,
     } = builder;
+    bridge.owner_nodes = owner_nodes;
     Built {
         store: BodyStore {
             files: headers,

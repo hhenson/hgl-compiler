@@ -904,8 +904,9 @@ impl<'a> Typer<'a> {
                 // guarantee, even in a body with no type parameters.
                 let formal_law = given.iter().any(|argument| matches!(&argument.value.kind,
                     ExprKind::StaticCallable(callback) if matches!(callback.as_ref(), Callee::Parameter { .. })))
-                    && candidates.iter().any(|(module, declaration, _)| program.modules[*module].declarations[*declaration]
-                        .syntax.descendants().any(|node| crate::laws::predicate(&node).is_some()));
+                    && candidates.iter().any(|(module, declaration, _)| {
+                        crate::laws::writes_predicate(program, &program.modules[*module].declarations[*declaration])
+                    });
                 if formal_law {
                     self.results.diagnostics.emit(self.no_one_candidate(
                         (name.text(), Location::new(self.env.file, name.span())),

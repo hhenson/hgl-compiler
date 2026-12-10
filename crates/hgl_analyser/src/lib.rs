@@ -814,8 +814,9 @@ fn analyse_with_test_candidates(
     tests: bool,
 ) -> Program {
     // The body tree (#1254), built once per owner. Assembly, declaration
-    // and resolution read it (slice 2, #1438); the passes after them read
-    // the parser's trees still. Debug builds check it against the
+    // and resolution read it (slice 2, #1438), and so do the header and
+    // phase passes, `forms` to `signatures` (slice 3, #1439); the passes
+    // after them read the parser's trees still. Debug builds check it against the
     // parser's trees on every analysis.
     // `Rc` shares one tree between this function and the program.
     let bodies = std::rc::Rc::new(body::build(files));
@@ -843,12 +844,12 @@ fn analyse_with_test_candidates(
     error_codes::check(&mut program, diagnostics);
     let before_bodies = diagnostics.len();
     resolve::resolve(&mut program, &bodies.store, diagnostics);
-    forms::check(&program, diagnostics);
-    phases::classify(&mut program);
+    forms::check(&program, &bodies.store, diagnostics);
+    phases::classify(&mut program, &bodies.store);
     read::read(&mut program, diagnostics);
-    phases::check(&program, diagnostics);
+    phases::check(&program, &bodies.store, diagnostics);
     declared::check(&mut program, diagnostics);
-    signatures::check(&program, diagnostics, tests);
+    signatures::check(&program, &bodies.store, diagnostics, tests);
     documentation::check(&program, &bodies.store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics);

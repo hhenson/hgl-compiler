@@ -58,7 +58,7 @@ use requirement_solver::{Solver, SolverMark};
 use selection::{Candidate, SelectionMark, Selector};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
-pub(crate) use constants::{ParameterDefaultRead, generic_default, reread_parameter_default};
+pub(crate) use constants::{ParameterDefaultRead, reread_parameter_default};
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
 
@@ -312,7 +312,7 @@ pub(crate) fn check(
                     } else {
                         typer.results.inferred_key_exprs = Some(&body_inferred_keys);
                     }
-                    if crate::phases::is_source(declaration) {
+                    if crate::phases::is_source(program, declaration) {
                         typer.source()
                     } else {
                         typer.node()
@@ -1225,7 +1225,11 @@ impl<'a> Typer<'a> {
     fn body_at_phase(mut self, phase: Option<Phase>) -> Option<hir::Body> {
         match phase {
             Some(Phase::Graph) => self.graph().0,
-            Some(Phase::Node) if crate::phases::is_source(self.env.declaration) => self.source(),
+            Some(Phase::Node)
+                if crate::phases::is_source(self.env.program, self.env.declaration) =>
+            {
+                self.source()
+            }
             Some(Phase::Node) => self.node(),
             _ => self.body(),
         }

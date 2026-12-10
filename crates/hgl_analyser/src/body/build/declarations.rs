@@ -343,6 +343,7 @@ impl Lower<'_> {
         if let Some(result) = kids.kind(K::ReturnType) {
             self.body.declaration.reference_result =
                 tokens(&result).any(|token| token.kind() == K::KwRef);
+            self.body.declaration.result_at = Some(self.origin(&result));
             let result = self.lower(&result);
             self.root(Slot::Result, result);
         }

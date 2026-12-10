@@ -19,26 +19,46 @@
 //!
 //! What a hook or a graph admits inside is for the passes that read the
 //! bodies.
+//!
+//! It reads the body tree (`crate::body`, slice 3 of #1254): a body's
+//! constructs are the terms its roots reach, each at the origin of the
+//! node it was written as, and a statement of the body itself is a step
+//! of its region. An anonymous function's terms are reached through its
+//! lambda (FN-14).
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_string;
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::FileId;
 
+use crate::body::walk::{Written, extras, own, roots, written};
+use crate::body::{
+    BodyStore, OriginId, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm,
+    terms::{Operand, Role as InputRole},
+};
 use crate::program::{Declaration, DeclarationKind, Module, Phase, Program, RUN_CONFIG, Role};
-use crate::syntax::{child, test_statements, tokens};
 use crate::types::Detail;
 use crate::{codes, error};
 
-/// Fills in [`crate::Module::phases`] for every module of the program.
-pub(crate) fn classify(program: &mut Program) {
+/// Fills in [`crate::Module::phases`], and which declarations are
+/// sources, for every module of the program.
+pub(crate) fn classify(program: &mut Program, store: &BodyStore) {
     for module in &mut program.modules {
-        module.phases = module.declarations.iter().map(phase_of).collect();
+        module.phases = module
+            .declarations
+            .iter()
+            .map(|declaration| phase_of(store, declaration))
+            .collect();
+        module.sources = module
+            .declarations
+            .iter()
+            .map(|declaration| source(store, declaration))
+            .collect();
     }
 }
 
 /// What a temporal HGL body or native implementation contract describes.
-fn phase_of(declaration: &Declaration) -> Option<Phase> {
+fn phase_of(store: &BodyStore, declaration: &Declaration) -> Option<Phase> {
+    let body = store.owner(declaration.owner?);
     match declaration.kind {
         DeclarationKind::Function(Role::Temporal)
         | DeclarationKind::Implementation(Role::Temporal, _) => {}
@@ -46,100 +66,136 @@ fn phase_of(declaration: &Declaration) -> Option<Phase> {
         | DeclarationKind::NativeCandidateImplementation(Role::Temporal) => {
             // NATIVE-3: `{}` denotes a graph and `{ when; }` a node.
             // Native markers are contracts, not HGL runtime statements.
-            let contract = child(&declaration.syntax, SyntaxKind::NativeContractBody)?;
-            let node = contract
-                .children()
-                .filter(|part| part.kind() == SyntaxKind::NativeHook)
-                .filter_map(|hook| hook.first_token())
-                .any(|keyword| keyword.kind() == SyntaxKind::KwWhen);
+            body.root(Slot::Contract)?;
+            let node = crate::forms::native_hooks(body)
+                .iter()
+                .any(|keyword| keyword.is_when());
             return Some(if node { Phase::Node } else { Phase::Graph });
         }
         _ => return None,
     }
     // FN-3: "Iteration and conditionals follow the containing phase.
     // They do not alone classify a body as runtime." Only these do, in
-    // any position: `descendants` walks every node under the
-    // declaration.
+    // any position: every construct the body's roots reach.
     //
     // FN-2: "`state`, `cache`, `start`, `when`, `stop`, `yield`, or an
     // `inject` of any capability but `global_state` classifies that
     // complete body as runtime ... A graph may inject `global_state`
     // (FN-9)."
-    let runtime = own_nodes(&declaration.syntax)
-        .iter()
-        .any(|node| match node.kind() {
-            SyntaxKind::StateDecl
-            | SyntaxKind::CacheDecl
-            | SyntaxKind::LifecycleBlock
-            | SyntaxKind::WhenStmt
-            | SyntaxKind::YieldStmt => true,
-            SyntaxKind::InjectDecl => tokens(node)
-                .filter(|token| token.kind() == SyntaxKind::Ident)
-                .any(|name| name.text() != "global_state"),
+    let runtime = own_constructs(body, roots(body)).iter().any(|construct| {
+        match body.origin(construct.site).form {
+            WrittenForm::StateDecl
+            | WrittenForm::CacheDecl
+            | WrittenForm::LifecycleBlock
+            | WrittenForm::When
+            | WrittenForm::Yield => true,
+            WrittenForm::InjectDecl => {
+                names(body, construct.site).any(|name| &*name.text != "global_state")
+            }
             _ => false,
-        });
+        }
+    });
     Some(if runtime { Phase::Node } else { Phase::Graph })
 }
 
-/// Nodes of a function or test's own body. An anonymous function (FN-14)
-/// or a test's named helper (TST-1) has a body of its own.
-pub(crate) fn own_nodes(root: &SyntaxNode) -> Vec<SyntaxNode> {
-    fn collect(node: &SyntaxNode, found: &mut Vec<SyntaxNode>) {
-        for child in node.children() {
-            if matches!(child.kind(), SyntaxKind::FnExpr | SyntaxKind::FnDecl) {
-                continue;
-            }
-            found.push(child.clone());
-            collect(&child, found);
-        }
-    }
-    let mut found = Vec::new();
-    collect(root, &mut found);
-    found
+/// The written constructs `roots` reach in a function or test's own
+/// body, in written order. An anonymous function (FN-14) has a body of
+/// its own, and a test's named helper (TST-1) is an owner of its own.
+fn own_constructs(body: &OwnerBody, roots: impl IntoIterator<Item = Use>) -> Vec<Written> {
+    written(body, roots)
+        .into_iter()
+        .filter(|construct| !construct.in_lambda)
+        .collect()
 }
 
 /// True for a source: a temporal function whose own body has a `yield`
 /// (SOURCE-1). A `yield` in an anonymous function inside it is that
 /// function's.
-pub(crate) fn is_source(declaration: &Declaration) -> bool {
-    own_nodes(&declaration.syntax)
+fn source(store: &BodyStore, declaration: &Declaration) -> bool {
+    let Some(owner) = declaration.owner else {
+        return false;
+    };
+    let body = store.owner(owner);
+    own_constructs(body, roots(body))
         .iter()
-        .any(|node| node.kind() == SyntaxKind::YieldStmt)
+        .any(|construct| body.origin(construct.site).form == WrittenForm::Yield)
+}
+
+/// True where `declaration` is a source (SOURCE-1), for a reader that
+/// holds a declaration of `program` or a stand-in for a test, a run or a
+/// store statement, which has its owner's body.
+pub(crate) fn is_source(program: &Program, declaration: &Declaration) -> bool {
+    program
+        .body_tree
+        .as_ref()
+        .is_some_and(|tree| source(&tree.store, declaration))
 }
 
 /// True for a construct only a node's body holds, one of its
 /// declarations or one of its hooks. `yield` is a source's, which has
 /// a shape of its own (SOURCE-1).
-fn is_node_construct(kind: SyntaxKind) -> bool {
-    is_declaration(kind) || is_hook(kind)
+fn is_node_construct(form: WrittenForm) -> bool {
+    is_declaration(form) || is_hook(form)
 }
 
 /// `state`, `cache`, `inject`.
-fn is_declaration(kind: SyntaxKind) -> bool {
+fn is_declaration(form: WrittenForm) -> bool {
     matches!(
-        kind,
-        SyntaxKind::StateDecl | SyntaxKind::CacheDecl | SyntaxKind::InjectDecl
+        form,
+        WrittenForm::StateDecl | WrittenForm::CacheDecl | WrittenForm::InjectDecl
     )
 }
 
 /// `start`, `when`, `stop`.
-fn is_hook(kind: SyntaxKind) -> bool {
-    matches!(kind, SyntaxKind::LifecycleBlock | SyntaxKind::WhenStmt)
+fn is_hook(form: WrittenForm) -> bool {
+    matches!(form, WrittenForm::LifecycleBlock | WrittenForm::When)
 }
 
 /// The keyword a construct begins with, and where it is written.
-fn keyword(node: &SyntaxNode, file: FileId) -> Option<(SyntaxToken, Location)> {
-    let token = tokens(node).next()?;
-    let at = Location::new(file, token.span());
-    Some((token, at))
+fn keyword(body: &OwnerBody, site: OriginId, file: FileId) -> Option<(&TokenSite, Location)> {
+    let (_, token) = body.origin(site).tokens.first()?;
+    Some((token, Location::new(file, token.span)))
+}
+
+/// The names an `inject` writes.
+fn names(body: &OwnerBody, site: OriginId) -> impl Iterator<Item = &TokenSite> {
+    body.origin(site)
+        .tokens
+        .iter()
+        .map(|(_, token)| token)
+        .filter(|token| token.is_identifier())
+}
+
+/// The statements of a body's block, each by the use of its own node,
+/// in written order; none where the body is no block (an arrow body, or
+/// none written).
+fn statements(body: &OwnerBody) -> Option<Vec<Use>> {
+    let root = own(body, body.root(Slot::Body)?);
+    if body.origin(root.at).form != WrittenForm::Block {
+        return None;
+    }
+    let Term::Region { steps, tail } = body.term(root.term) else {
+        return None;
+    };
+    Some(
+        steps
+            .iter()
+            .chain(tail)
+            .map(|step| own(body, *step))
+            .collect(),
+    )
 }
 
 /// Holds the body of every function of the program to the shape its
 /// phase has.
-pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
+pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         for (index, declaration) in module.declarations.iter().enumerate() {
             let file = module.files[declaration.file].file;
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            let body = store.owner(owner);
             // Native value implementations state their contract in the
             // body (NATIVE-3, NATIVE-5).
             let value_function = matches!(
@@ -150,38 +206,51 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
                     | DeclarationKind::NativeCandidateImplementation(Role::Value)
             );
             if value_function {
-                in_value_function(declaration, file, diagnostics);
+                in_value_function(declaration, body, file, diagnostics);
             }
-            yield_placement(&declaration.syntax, file, value_function, diagnostics);
+            yield_placement(body, roots(body), file, value_function, diagnostics);
             // NATIVE-3 contracts have their own hook/inject validation in
             // forms::hooks; their markers are no ordinary HGL node body.
             if module.phases.get(index) == Some(&Some(Phase::Node))
-                && declaration.syntax.kind() != SyntaxKind::NativeFnDecl
+                && body.origin(body.at).form != WrittenForm::NativeFnDecl
             {
                 let outputless = matches!(
                     module.details.get(index),
                     Some(Detail::Callable(signature)) if signature.result.is_none()
                 );
-                node_body(declaration, file, outputless, diagnostics);
-                in_anonymous_function(declaration, file, diagnostics);
+                node_body(
+                    declaration,
+                    (body, module.is_source(index)),
+                    file,
+                    outputless,
+                    diagnostics,
+                );
+                in_anonymous_function(declaration, body, file, diagnostics);
             }
-            in_function(&declaration.syntax, file, diagnostics);
+            in_function(body, file, diagnostics);
         }
         for test in &module.tests {
             let file = module.files[test.file].file;
-            test_body(&test.syntax, file, module, diagnostics);
-            for statement in test_statements(&test.syntax) {
-                yield_placement(&statement, file, false, diagnostics);
-            }
-            in_test(&test.syntax, test.integration, file, diagnostics);
+            let body = store.owner(test.owner);
+            test_body(body, file, module, diagnostics);
+            // The test's statements: its block's.
+            yield_placement(body, body.root(Slot::Body), file, false, diagnostics);
+            in_test(body, test.integration, file, diagnostics);
         }
-        for (syntax, file) in module
+        for (owner, file) in module
             .run
             .iter()
-            .map(|run| (&run.syntax, run.file))
-            .chain(module.store.iter().map(|store| (&store.syntax, store.file)))
+            .map(|run| (run.owner, run.file))
+            .chain(module.store.iter().map(|store| (store.owner, store.file)))
         {
-            yield_placement(syntax, module.files[file].file, false, diagnostics);
+            let body = store.owner(owner);
+            yield_placement(
+                body,
+                roots(body),
+                module.files[file].file,
+                false,
+                diagnostics,
+            );
         }
     }
 }
@@ -191,26 +260,24 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
 /// inside a source. A value function also cannot yield (FN-1, FN-2).
 /// Direct yields in a source or a test keep their own phase checks.
 fn yield_placement(
-    root: &SyntaxNode,
+    body: &OwnerBody,
+    roots: impl IntoIterator<Item = Use>,
     file: FileId,
     value_function: bool,
     diagnostics: &mut Diagnostics,
 ) {
-    for node in root
-        .descendants()
-        .filter(|node| node.kind() == SyntaxKind::YieldStmt)
-    {
-        let (context, rule) = if node
-            .ancestors()
-            .any(|ancestor| ancestor.kind() == SyntaxKind::FnExpr)
-        {
+    for construct in written(body, roots) {
+        if body.origin(construct.site).form != WrittenForm::Yield {
+            continue;
+        }
+        let (context, rule) = if construct.in_lambda {
             ("an anonymous function", "SOURCE-1")
         } else if value_function {
             ("a value function", "FN-1")
         } else {
             continue;
         };
-        if let Some((_, at)) = keyword(&node, file) {
+        if let Some((_, at)) = keyword(body, construct.site, file) {
             diagnostics.emit(error(
                 Category::Phase,
                 codes::YIELD_OUTSIDE_SOURCE,
@@ -224,24 +291,26 @@ fn yield_placement(
 
 /// True for an `inject` of `run_config` alone, which RUN-6 places
 /// (`inject.position`), and no other rule judges.
-fn injects_run_config_alone(node: &SyntaxNode) -> bool {
-    let mut names = tokens(node)
-        .filter(|token| token.kind() == SyntaxKind::Ident)
-        .peekable();
-    names.peek().is_some() && names.all(|name| name.text() == RUN_CONFIG)
+fn injects_run_config_alone(body: &OwnerBody, site: OriginId) -> bool {
+    let mut names = names(body, site).peekable();
+    names.peek().is_some() && names.all(|name| &*name.text == RUN_CONFIG)
 }
 
 /// Each `run_config` an `inject` of a body names, where it is written:
-/// the statement's own nodes, and not an anonymous function's, which
+/// the body's own constructs, and not an anonymous function's, which
 /// injects nothing (FN-9).
-fn run_config_injections(root: &SyntaxNode, file: FileId) -> Vec<(SyntaxNode, Location)> {
-    own_nodes(root)
+fn run_config_injections(
+    body: &OwnerBody,
+    roots: impl IntoIterator<Item = Use>,
+    file: FileId,
+) -> Vec<(OriginId, Location)> {
+    own_constructs(body, roots)
         .into_iter()
-        .filter(|node| node.kind() == SyntaxKind::InjectDecl)
-        .flat_map(|node| {
-            tokens(&node)
-                .filter(|token| token.kind() == SyntaxKind::Ident && token.text() == RUN_CONFIG)
-                .map(|name| (node.clone(), Location::new(file, name.span())))
+        .filter(|construct| body.origin(construct.site).form == WrittenForm::InjectDecl)
+        .flat_map(|construct| {
+            names(body, construct.site)
+                .filter(|name| &*name.text == RUN_CONFIG)
+                .map(|name| (construct.site, Location::new(file, name.span)))
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -252,8 +321,8 @@ fn run_config_injections(root: &SyntaxNode, file: FileId) -> Vec<(SyntaxNode, Lo
 /// does not, and neither does a function: one that needs a bound of the
 /// run takes it as a `const` argument." So an `inject run_config` in a
 /// function's body rejects, at the name (`inject.position`).
-fn in_function(root: &SyntaxNode, file: FileId, diagnostics: &mut Diagnostics) {
-    for (_, at) in run_config_injections(root, file) {
+fn in_function(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
+    for (_, at) in run_config_injections(body, roots(body), file) {
         diagnostics.emit(
             error(
                 Category::Injectable,
@@ -275,13 +344,17 @@ fn in_function(root: &SyntaxNode, file: FileId, diagnostics: &mut Diagnostics) {
 /// there rejects, at the name (`inject.position`): in a test that is no
 /// integration test, and in one that is, after another statement or
 /// inside one.
-fn in_test(test: &SyntaxNode, integration: bool, file: FileId, diagnostics: &mut Diagnostics) {
+fn in_test(body: &OwnerBody, integration: bool, file: FileId, diagnostics: &mut Diagnostics) {
     // The test's leading `inject` statements, which come before its
-    // other statements.
-    let leading: Vec<SyntaxNode> = test_statements(test)
-        .take_while(|statement| statement.kind() == SyntaxKind::InjectDecl)
+    // other statements. Its declarations are owners of their own, and
+    // no statements of its block.
+    let leading: Vec<OriginId> = statements(body)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|statement| statement.at)
+        .take_while(|&statement| body.origin(statement).form == WrittenForm::InjectDecl)
         .collect();
-    for (statement, at) in run_config_injections(test, file) {
+    for (statement, at) in run_config_injections(body, roots(body), file) {
         if integration && leading.contains(&statement) {
             continue;
         }
@@ -309,18 +382,24 @@ fn in_test(test: &SyntaxNode, integration: bool, file: FileId, diagnostics: &mut
 /// "Capabilities belong to nodes ... A value function has none. A
 /// value it needs from one, the evaluation time say, is its argument",
 /// so an `inject` in one is rejected as they are.
-fn in_value_function(declaration: &Declaration, file: FileId, diagnostics: &mut Diagnostics) {
-    for node in declaration.syntax.descendants() {
+fn in_value_function(
+    declaration: &Declaration,
+    body: &OwnerBody,
+    file: FileId,
+    diagnostics: &mut Diagnostics,
+) {
+    for construct in written(body, roots(body)) {
+        let form = body.origin(construct.site).form;
         // RUN-6 places `inject run_config` (`in_function`).
-        if !is_node_construct(node.kind())
-            || (node.kind() == SyntaxKind::InjectDecl && injects_run_config_alone(&node))
+        if !is_node_construct(form)
+            || (form == WrittenForm::InjectDecl && injects_run_config_alone(body, construct.site))
         {
             continue;
         }
-        let Some((word, at)) = keyword(&node, file) else {
+        let Some((word, at)) = keyword(body, construct.site, file) else {
             continue;
         };
-        let diagnostic = if node.kind() == SyntaxKind::InjectDecl {
+        let diagnostic = if form == WrittenForm::InjectDecl {
             error(
                 Category::Phase,
                 codes::NODE_IN_VALUE_FUNCTION,
@@ -344,8 +423,7 @@ fn in_value_function(declaration: &Declaration, file: FileId, diagnostics: &mut 
                 format!(
                     "`{}` is a node's, and `{}` is a `const fn`: a value function has no state \
                      and no hooks",
-                    word.text(),
-                    declaration.name
+                    word.text, declaration.name
                 ),
                 "FN-1",
             )
@@ -361,19 +439,21 @@ fn in_value_function(declaration: &Declaration, file: FileId, diagnostics: &mut 
 ///
 /// One written in a graph is not judged here: what it may be there is
 /// not stated.
-fn in_anonymous_function(declaration: &Declaration, file: FileId, diagnostics: &mut Diagnostics) {
-    for node in declaration.syntax.descendants() {
-        if !is_node_construct(node.kind())
-            || !node
-                .ancestors()
-                .any(|ancestor| ancestor.kind() == SyntaxKind::FnExpr)
-        {
+fn in_anonymous_function(
+    declaration: &Declaration,
+    body: &OwnerBody,
+    file: FileId,
+    diagnostics: &mut Diagnostics,
+) {
+    for construct in written(body, roots(body)) {
+        let form = body.origin(construct.site).form;
+        if !is_node_construct(form) || !construct.in_lambda {
             continue;
         }
-        let Some((word, at)) = keyword(&node, file) else {
+        let Some((word, at)) = keyword(body, construct.site, file) else {
             continue;
         };
-        let (what, rule) = if node.kind() == SyntaxKind::InjectDecl {
+        let (what, rule) = if form == WrittenForm::InjectDecl {
             ("no capability", "FN-9")
         } else {
             ("no state and no hooks", "FN-3")
@@ -385,8 +465,7 @@ fn in_anonymous_function(declaration: &Declaration, file: FileId, diagnostics: &
             format!(
                 "`{}` is a node's, and this anonymous function is called from the hooks of \
                  `{}`: a value function has {what}",
-                word.text(),
-                declaration.name
+                word.text, declaration.name
             ),
             rule,
         ));
@@ -400,21 +479,21 @@ fn in_anonymous_function(declaration: &Declaration, file: FileId, diagnostics: &
 ///
 /// What an anonymous function in a test holds is that function's, and
 /// not the test's own.
-fn test_body(test: &SyntaxNode, file: FileId, module: &Module, diagnostics: &mut Diagnostics) {
-    for node in own_nodes(test) {
-        match node.kind() {
+fn test_body(body: &OwnerBody, file: FileId, module: &Module, diagnostics: &mut Diagnostics) {
+    for construct in own_constructs(body, roots(body)) {
+        match body.origin(construct.site).form {
             // TST-3: "an integration test injects `run_config`, and no
             // other capability (TST-17)". Where it has a place is RUN-6's
             // to say (`in_test`).
-            SyntaxKind::InjectDecl if injects_run_config_alone(&node) => {}
-            SyntaxKind::StateDecl
-            | SyntaxKind::CacheDecl
-            | SyntaxKind::InjectDecl
-            | SyntaxKind::LifecycleBlock
-            | SyntaxKind::WhenStmt
-            | SyntaxKind::YieldStmt
-            | SyntaxKind::ReturnStmt => {
-                let Some((word, at)) = keyword(&node, file) else {
+            WrittenForm::InjectDecl if injects_run_config_alone(body, construct.site) => {}
+            WrittenForm::StateDecl
+            | WrittenForm::CacheDecl
+            | WrittenForm::InjectDecl
+            | WrittenForm::LifecycleBlock
+            | WrittenForm::When
+            | WrittenForm::Yield
+            | WrittenForm::Return => {
+                let Some((word, at)) = keyword(body, construct.site, file) else {
                     continue;
                 };
                 diagnostics.emit(
@@ -425,14 +504,14 @@ fn test_body(test: &SyntaxNode, file: FileId, module: &Module, diagnostics: &mut
                         format!(
                             "`{}` has no place in a test: a test is a composition block with \
                              assertions",
-                            word.text()
+                            word.text
                         ),
                         "TST-3",
                     )
                     .with_note("what a test runs is a function it names in `eval`"),
                 );
             }
-            SyntaxKind::RaisesAssertion => raises_code(&node, file, module, diagnostics),
+            WrittenForm::RaisesAssertion => raises_code(body, construct, file, module, diagnostics),
             _ => {}
         }
     }
@@ -442,25 +521,56 @@ fn test_body(test: &SyntaxNode, file: FileId, module: &Module, diagnostics: &mut
 /// an accepted code of the test's module (ERR-16)". The argument is a
 /// string literal, written out, whose value the module accepts.
 fn raises_code(
-    assertion: &SyntaxNode,
+    body: &OwnerBody,
+    assertion: Written,
     file: FileId,
     module: &Module,
     diagnostics: &mut Diagnostics,
 ) {
-    // What stands between the parentheses: every child but the block.
-    let arguments: Vec<SyntaxNode> = assertion
-        .children()
-        .filter(|part| part.kind() != SyntaxKind::Block)
+    let Term::Apply { inputs, .. } = body.term(assertion.term) else {
+        return;
+    };
+    // What stands between the parentheses: every child written but the
+    // block, in written order, those the grammar has no place for last.
+    let extras = extras(body);
+    let arguments: Vec<Use> = inputs
+        .iter()
+        .filter(|input| {
+            matches!(
+                input.role,
+                InputRole::Operand(Operand::Code) | InputRole::Operand(Operand::Body)
+            )
+        })
+        .map(|input| input.value)
+        .chain(
+            extras
+                .get(&assertion.site)
+                .into_iter()
+                .flat_map(|rest| rest.iter().copied()),
+        )
+        .map(|argument| own(body, argument))
+        .filter(|argument| {
+            let origin = body.origin(argument.at);
+            origin.written && origin.form != WrittenForm::Block
+        })
         .collect();
     let Some(first) = arguments.first() else {
         // The parser already reported a missing argument.
         return;
     };
     let code = match arguments.as_slice() {
-        [literal] if literal.kind() == SyntaxKind::Literal => tokens(literal)
-            .next()
-            .filter(|token| token.kind() == SyntaxKind::Str)
-            .and_then(|token| decode_string(token.text()).ok()),
+        [literal]
+            if matches!(
+                body.origin(literal.at).form,
+                WrittenForm::String | WrittenForm::TextBlock
+            ) =>
+        {
+            body.origin(literal.at)
+                .tokens
+                .first()
+                .filter(|(_, token)| token.is_string())
+                .and_then(|(_, token)| decode_string(&token.text).ok())
+        }
         _ => None,
     };
     if code
@@ -477,7 +587,7 @@ fn raises_code(
         error(
             Category::Type,
             codes::TEST_RAISES_CODE,
-            Location::new(file, first.span()),
+            Location::new(file, body.origin(first.at).span),
             message,
             "TST-10",
         )
@@ -498,7 +608,12 @@ fn raises_code(
 /// holds every `yield`, then `stop`, and nothing else; the block is
 /// `{ ... }`, a `while`, or a `for` ... a source declares no `var`. A
 /// source has no `when`."
-fn source_body(declaration: &Declaration, file: FileId, diagnostics: &mut Diagnostics) {
+fn source_body(
+    declaration: &Declaration,
+    body: &OwnerBody,
+    file: FileId,
+    diagnostics: &mut Diagnostics,
+) {
     let rejected = |diagnostics: &mut Diagnostics, at: Location, message: String| {
         diagnostics.emit(error(
             Category::Phase,
@@ -509,17 +624,35 @@ fn source_body(declaration: &Declaration, file: FileId, diagnostics: &mut Diagno
         ));
     };
     let name = &declaration.name;
+    let span = |site: OriginId| Location::new(file, body.origin(site).span);
     // SOURCE-1 forbids temporal inputs. A function parameter is fixed
-    // at compile time (FN-17), so it supplies no input.
-    for parameter in crate::read::parameters(&declaration.syntax) {
-        if !crate::read::is_const(&parameter)
-            && child(&parameter, SyntaxKind::FunctionType).is_none()
-        {
+    // at compile time (FN-17), so it supplies no input. The parameters
+    // are its configuration's and then its own, as written (FN-18).
+    for parameter in body
+        .declaration
+        .configuration
+        .iter()
+        .chain(&body.declaration.parameters)
+    {
+        // FN-5: `const` before the name.
+        let names: Vec<&TokenSite> = body
+            .origin(parameter.at)
+            .tokens
+            .iter()
+            .map(|(_, token)| token)
+            .take_while(|token| !token.is_colon())
+            .filter(|token| token.is_identifier())
+            .collect();
+        let constant = names.len() > 1 && &*names[0].text == "const";
+        let function = parameter
+            .annotation
+            .is_some_and(|ty| body.origin(own(body, ty).at).form == WrittenForm::FunctionType);
+        if !constant && !function {
             diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::SOURCE_INPUT,
-                    Location::new(file, parameter.span()),
+                    span(parameter.at),
                     format!("`{name}` is a source, and has no temporal parameter"),
                     "SOURCE-1",
                 )
@@ -527,13 +660,20 @@ fn source_body(declaration: &Declaration, file: FileId, diagnostics: &mut Diagno
             );
         }
     }
-    let own = own_nodes(&declaration.syntax);
-    let body = child(&declaration.syntax, SyntaxKind::Block);
-    for node in &own {
-        match node.kind() {
+    let constructs = own_constructs(body, roots(body));
+    let statements = statements(body);
+    let in_body = |site: OriginId| {
+        statements
+            .as_ref()
+            .is_some_and(|statements| statements.iter().any(|statement| statement.at == site))
+    };
+    for construct in &constructs {
+        let site = construct.site;
+        let form = body.origin(site).form;
+        match form {
             // "A source has no `when`", wherever it is written.
-            SyntaxKind::WhenStmt => {
-                if let Some((_, at)) = keyword(node, file) {
+            WrittenForm::When => {
+                if let Some((_, at)) = keyword(body, site, file) {
                     diagnostics.emit(error(
                         Category::Phase,
                         codes::SOURCE_WHEN,
@@ -544,14 +684,16 @@ fn source_body(declaration: &Declaration, file: FileId, diagnostics: &mut Diagno
                 }
             }
             // "A source declares no `var`."
-            SyntaxKind::LocalDecl
-                if tokens(node)
-                    .next()
-                    .is_some_and(|word| word.kind() == SyntaxKind::KwVar) =>
+            WrittenForm::LocalDecl
+                if body
+                    .origin(site)
+                    .tokens
+                    .first()
+                    .is_some_and(|(_, word)| word.is_var()) =>
             {
                 rejected(
                     diagnostics,
-                    Location::new(file, node.span()),
+                    span(site),
                     format!(
                         "`{name}` is a source, and a source declares no `var`: what it keeps \
                          from one `yield` to the next is a `cache` or a `state`"
@@ -560,18 +702,15 @@ fn source_body(declaration: &Declaration, file: FileId, diagnostics: &mut Diagno
             }
             // It injects `clock`, `logger` and `global_state`, "and not
             // `out`, `scheduler`, or `alarm`".
-            SyntaxKind::InjectDecl => {
-                let taken: Vec<String> = tokens(node)
-                    .filter(|token| {
-                        token.kind() == SyntaxKind::Ident
-                            && matches!(token.text(), "out" | "scheduler" | "alarm")
-                    })
-                    .map(|token| format!("`{}`", token.text()))
+            WrittenForm::InjectDecl => {
+                let taken: Vec<String> = names(body, site)
+                    .filter(|name| matches!(&*name.text, "out" | "scheduler" | "alarm"))
+                    .map(|name| format!("`{}`", name.text))
                     .collect();
                 if !taken.is_empty() {
                     rejected(
                         diagnostics,
-                        Location::new(file, node.span()),
+                        span(site),
                         format!(
                             "`{name}` is a source, and does not inject {}: `yield` writes its \
                              output and sets its next evaluation",
@@ -584,9 +723,9 @@ fn source_body(declaration: &Declaration, file: FileId, diagnostics: &mut Diagno
         }
         // TIME-5 has the declarations and the lifecycle hooks at the
         // level of the body, in a source as in any node.
-        if (is_declaration(node.kind()) || node.kind() == SyntaxKind::LifecycleBlock)
-            && node.parent() != body
-            && let Some((word, at)) = keyword(node, file)
+        if (is_declaration(form) || form == WrittenForm::LifecycleBlock)
+            && !in_body(site)
+            && let Some((word, at)) = keyword(body, site, file)
         {
             diagnostics.emit(error(
                 Category::Phase,
@@ -594,20 +733,20 @@ fn source_body(declaration: &Declaration, file: FileId, diagnostics: &mut Diagno
                 at,
                 format!(
                     "`{}` stands in a node's body itself, and not inside another block",
-                    word.text()
+                    word.text
                 ),
                 "TIME-5",
             ));
         }
     }
-    let Some(body) = body else {
+    let Some(statements) = statements else {
         return;
     };
-    let statements: Vec<SyntaxNode> = body.children().collect();
     // "A source with no declaration and no hook has a body of
     // statements, `yield` among them."
     let structured = statements.iter().any(|statement| {
-        is_declaration(statement.kind()) || statement.kind() == SyntaxKind::LifecycleBlock
+        let form = body.origin(statement.at).form;
+        is_declaration(form) || form == WrittenForm::LifecycleBlock
     });
     if !structured {
         return;
@@ -625,59 +764,60 @@ fn source_body(declaration: &Declaration, file: FileId, diagnostics: &mut Diagno
     let mut reached = Place::Declarations;
     // Where the block, `start` and `stop` were first written.
     let mut block: Option<Location> = None;
-    let mut lifecycle: Vec<(String, Location)> = Vec::new();
+    let mut lifecycle: Vec<(&str, Location)> = Vec::new();
     for statement in &statements {
-        let at = Location::new(file, statement.span());
-        let kind = statement.kind();
+        let at = span(statement.at);
+        let origin = body.origin(statement.at);
+        let form = origin.form;
         // `{ ... }` as a statement is a block in an expression
         // statement.
-        let is_block = match kind {
-            SyntaxKind::WhileStmt | SyntaxKind::ForStmt => true,
-            SyntaxKind::ExprStmt => statement
-                .children()
-                .next()
-                .is_some_and(|inner| inner.kind() == SyntaxKind::Block),
+        let is_block = match form {
+            WrittenForm::While | WrittenForm::For => true,
+            WrittenForm::Expr => origin
+                .wrapped
+                .is_some_and(|inner| body.origin(inner).form == WrittenForm::Block),
             _ => false,
         };
-        let place = if is_declaration(kind) {
+        let place = if is_declaration(form) {
             Place::Declarations
-        } else if kind == SyntaxKind::LifecycleBlock {
-            let word = keyword(statement, file);
-            let Some((word, word_at)) = word else {
+        } else if form == WrittenForm::LifecycleBlock {
+            let Some((word, word_at)) = keyword(body, statement.at, file) else {
                 continue;
             };
             // TIME-5: "At most one start and one stop are admitted."
-            match lifecycle.iter().find(|(earlier, _)| earlier == word.text()) {
+            match lifecycle
+                .iter()
+                .find(|(earlier, _)| *earlier == &*word.text)
+            {
                 Some((_, first)) => {
                     diagnostics.emit(
                         error(
                             Category::Phase,
                             codes::NODE_DUPLICATE_HOOK,
                             word_at,
-                            format!("a node has one `{}`, and this is a second", word.text()),
+                            format!("a node has one `{}`, and this is a second", word.text),
                             "TIME-5",
                         )
                         .with_related(*first, "the first"),
                     );
                     continue;
                 }
-                None => lifecycle.push((word.text().to_string(), word_at)),
+                None => lifecycle.push((&word.text, word_at)),
             }
             // "A `yield` in a hook" is no part of the one block.
-            for inner in own_nodes(statement)
-                .iter()
-                .filter(|inner| inner.kind() == SyntaxKind::YieldStmt)
-            {
+            for inner in own_constructs(body, [*statement]).iter().filter(|inner| {
+                inner.site != statement.at && body.origin(inner.site).form == WrittenForm::Yield
+            }) {
                 rejected(
                     diagnostics,
-                    Location::new(file, inner.span()),
+                    span(inner.site),
                     format!(
                         "a source yields in its one block, and this `yield` is in `{}`",
-                        word.text()
+                        word.text
                     ),
                 );
             }
-            if word.kind() == SyntaxKind::KwStart {
+            if word.is_start() {
                 Place::Start
             } else {
                 Place::Stop
@@ -700,7 +840,7 @@ fn source_body(declaration: &Declaration, file: FileId, diagnostics: &mut Diagno
             }
             block = Some(at);
             Place::Block
-        } else if kind == SyntaxKind::WhenStmt {
+        } else if form == WrittenForm::When {
             // Reported above, as `source.when`.
             continue;
         } else {
@@ -718,7 +858,7 @@ fn source_body(declaration: &Declaration, file: FileId, diagnostics: &mut Diagno
             if place == Place::Declarations {
                 // TIME-5: "State/cache/inject declarations precede
                 // executable hooks", and so the block they run around.
-                if let Some((word, word_at)) = keyword(statement, file) {
+                if let Some((word, word_at)) = keyword(body, statement.at, file) {
                     diagnostics.emit(error(
                         Category::Phase,
                         codes::NODE_DECLARATION_ORDER,
@@ -726,7 +866,7 @@ fn source_body(declaration: &Declaration, file: FileId, diagnostics: &mut Diagno
                         format!(
                             "`{}` follows a hook or the block: a source's declarations come \
                              first",
-                            word.text()
+                            word.text
                         ),
                         "TIME-5",
                     ));
@@ -748,19 +888,21 @@ fn source_body(declaration: &Declaration, file: FileId, diagnostics: &mut Diagno
 }
 
 /// The body of a node: its declarations and then its hooks, and nothing
-/// else (FN-2).
+/// else (FN-2). `body` is the declaration's, with whether it is a
+/// source.
 fn node_body(
     declaration: &Declaration,
+    (body, source): (&OwnerBody, bool),
     file: FileId,
     outputless: bool,
     diagnostics: &mut Diagnostics,
 ) {
     // A source is a node of another shape, with statements and `yield`
     // (SOURCE-1).
-    if is_source(declaration) {
+    if source {
         // SOURCE-1: "A source declares a result, which is what it exists
         // to publish: one with no result arrow rejects."
-        if child(&declaration.syntax, SyntaxKind::ReturnType).is_none() {
+        if body.root(Slot::Result).is_none() {
             diagnostics.emit(error(
                 Category::Phase,
                 codes::SOURCE_RESULT,
@@ -772,20 +914,25 @@ fn node_body(
                 "SOURCE-1",
             ));
         }
-        source_body(declaration, file, diagnostics);
+        source_body(declaration, body, file, diagnostics);
         return;
     }
-    let own = own_nodes(&declaration.syntax);
-    let body = child(&declaration.syntax, SyntaxKind::Block);
+    let statements = statements(body);
     // TIME-3: "A `when` nested in another block is rejected." TIME-5
     // has the declarations and the lifecycle hooks at the same level:
     // they "precede executable hooks", and "At most one start and one
     // stop are admitted."
-    for node in &own {
-        if !is_node_construct(node.kind()) || node.parent() == body {
+    for construct in own_constructs(body, roots(body)) {
+        let form = body.origin(construct.site).form;
+        let in_body = statements.as_ref().is_some_and(|statements| {
+            statements
+                .iter()
+                .any(|statement| statement.at == construct.site)
+        });
+        if !is_node_construct(form) || in_body {
             continue;
         }
-        let Some((word, at)) = keyword(node, file) else {
+        let Some((word, at)) = keyword(body, construct.site, file) else {
             continue;
         };
         diagnostics.emit(error(
@@ -794,33 +941,33 @@ fn node_body(
             at,
             format!(
                 "`{}` stands in a node's body itself, and not inside another block",
-                word.text()
+                word.text
             ),
-            if node.kind() == SyntaxKind::WhenStmt {
+            if form == WrittenForm::When {
                 "TIME-3"
             } else {
                 "TIME-5"
             },
         ));
     }
-    let Some(body) = body else {
+    let Some(statements) = statements else {
         return;
     };
     // The first hook, once one is met: a declaration after it is out of
     // order.
     let mut hook: Option<Location> = None;
     // Where `start` and `stop` were first written.
-    let mut lifecycle: Vec<(String, Location)> = Vec::new();
-    for statement in body.children() {
-        let kind = statement.kind();
-        if !is_node_construct(kind) {
+    let mut lifecycle: Vec<(&str, Location)> = Vec::new();
+    for statement in &statements {
+        let form = body.origin(statement.at).form;
+        if !is_node_construct(form) {
             // FN-2: "and nothing else: a local that every hook reads is
             // a `cache`, and work done once belongs in `start`."
             diagnostics.emit(
                 error(
                     Category::Phase,
                     codes::NODE_STATEMENT,
-                    Location::new(file, statement.span()),
+                    Location::new(file, body.origin(statement.at).span),
                     format!(
                         "`{}` is a node, and its body holds only its declarations and its hooks",
                         declaration.name
@@ -834,10 +981,10 @@ fn node_body(
             );
             continue;
         }
-        let Some((word, at)) = keyword(&statement, file) else {
+        let Some((word, at)) = keyword(body, statement.at, file) else {
             continue;
         };
-        if is_declaration(kind) {
+        if is_declaration(form) {
             // TIME-5: "State/cache/inject declarations precede
             // executable hooks."
             if let Some(hook) = hook {
@@ -848,7 +995,7 @@ fn node_body(
                         at,
                         format!(
                             "`{}` follows a hook: a node's declarations come before its hooks",
-                            word.text()
+                            word.text
                         ),
                         "TIME-5",
                     )
@@ -857,14 +1004,12 @@ fn node_body(
             }
             // TIME-7: `inject out` "is rejected for outputless
             // functions."
-            if kind == SyntaxKind::InjectDecl && outputless {
-                for name in tokens(&statement)
-                    .filter(|token| token.kind() == SyntaxKind::Ident && token.text() == "out")
-                {
+            if form == WrittenForm::InjectDecl && outputless {
+                for name in names(body, statement.at).filter(|name| &*name.text == "out") {
                     diagnostics.emit(error(
                         Category::Injectable,
                         codes::INJECT_OUT_WITHOUT_RESULT,
-                        Location::new(file, name.span()),
+                        Location::new(file, name.span),
                         format!(
                             "`out` is a node's result, and `{}` declares none",
                             declaration.name
@@ -873,22 +1018,25 @@ fn node_body(
                     ));
                 }
             }
-        } else if is_hook(kind) {
+        } else if is_hook(form) {
             hook.get_or_insert(at);
-            if kind == SyntaxKind::LifecycleBlock {
+            if form == WrittenForm::LifecycleBlock {
                 // TIME-5: "At most one start and one stop are admitted."
-                match lifecycle.iter().find(|(earlier, _)| earlier == word.text()) {
+                match lifecycle
+                    .iter()
+                    .find(|(earlier, _)| *earlier == &*word.text)
+                {
                     Some((_, first)) => diagnostics.emit(
                         error(
                             Category::Phase,
                             codes::NODE_DUPLICATE_HOOK,
                             at,
-                            format!("a node has one `{}`, and this is a second", word.text()),
+                            format!("a node has one `{}`, and this is a second", word.text),
                             "TIME-5",
                         )
                         .with_related(*first, "the first"),
                     ),
-                    None => lifecycle.push((word.text().to_string(), at)),
+                    None => lifecycle.push((&word.text, at)),
                 }
             }
         }

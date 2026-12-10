@@ -146,6 +146,7 @@ pub(crate) fn assemble(
             store_body: None,
             defaults: Vec::new(),
             phases: Vec::new(),
+            sources: Vec::new(),
             written: Vec::new(),
             delta_inputs: Vec::new(),
             key_type_inputs: Vec::new(),

@@ -529,7 +529,7 @@ fn bind_candidate_generics(
         let Some(default) = generic_default(&candidate.syntax, generic) else {
             continue;
         };
-        if crate::laws::predicate(&default).is_some() {
+        if crate::syntax::law_predicate(typer.env.program, &default).is_some() {
             continue;
         }
         let resolved: Vec<Argument> = found

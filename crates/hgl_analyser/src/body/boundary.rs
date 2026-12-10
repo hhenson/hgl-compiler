@@ -19,6 +19,12 @@ pub(crate) const CONVERTED: &[&str] = &[
     "imports.rs",
     "documentation.rs",
     "resolve.rs",
+    // Slice 3 (#1439): header and phase passes.
+    "forms.rs",
+    "phases.rs",
+    "laws.rs",
+    "signatures.rs",
+    "signatures/native.rs",
 ];
 
 /// What a converted file's code may not write: the parser's syntax types
@@ -38,9 +44,10 @@ const FORBIDDEN: &[&str] = &[
     ".syntax",
     "syntax_node",
     "crate::read::parameters",
-    "crate::laws::predicate",
     ".node(",
     "site_of(&",
+    "locate_node",
+    "node_of_use",
     "bridge.files",
     "bridge.owners",
 ];

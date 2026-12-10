@@ -439,13 +439,6 @@ fn reserved_call(name: &str) -> bool {
     RESULT_FORMS.contains(&name) || name == "scheduled"
 }
 
-/// The two law predicates defined by GEN-18.
-#[derive(Clone, Copy)]
-enum Law {
-    Associative,
-    Commutative,
-}
-
 /// The parameters of a callable, its configuration parameters among
 /// them, in written order (FN-5, FN-18).
 fn parameters(body: &OwnerBody) -> Vec<&Binder> {
@@ -2212,84 +2205,11 @@ impl Resolver<'_> {
     }
 
     /// A GEN-18 predicate of one bare function parameter, `associative(f)`
-    /// or `commutative(f)`, written as a constraint call or a call with
-    /// one positional argument: the law and the parameter's name. Other
-    /// call forms retain ordinary name resolution.
-    fn law_predicate(&self, term: TermId) -> Option<(Law, String)> {
-        let store = self.store;
-        let body = store.owner(self.owner());
-        let (path, operands): (&[TokenSite], Vec<Use>) = match body.term(term) {
-            Term::Apply {
-                head: Head::Primitive(Primitive::Predicate(Predicate::Call)),
-                inputs,
-            } if self.term_form(term) == WrittenForm::ConstraintCall => {
-                if inputs
-                    .iter()
-                    .any(|input| input.role == InputRole::Operand(Operand::Result))
-                {
-                    return None;
-                }
-                let callee = inputs
-                    .iter()
-                    .find(|input| input.role == InputRole::Operand(Operand::Callee))?;
-                let Term::Ref(NameKey::Lexical(path)) = body.term(callee.value.term) else {
-                    return None;
-                };
-                let operands = inputs
-                    .iter()
-                    .filter(|input| input.role == InputRole::Positional)
-                    .map(|input| input.value)
-                    .collect();
-                (path, operands)
-            }
-            Term::Apply {
-                head: Head::Callable(callee),
-                inputs,
-            } if self.term_form(term) == WrittenForm::Call => {
-                if self.form(*callee) != WrittenForm::Name {
-                    return None;
-                }
-                let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
-                    return None;
-                };
-                let operands = inputs
-                    .iter()
-                    .filter(|input| body.origin(input.at).form != WrittenForm::ConfigArg)
-                    .map(|input| {
-                        // The predicate has no named argument or spread.
-                        (input.role == InputRole::Positional
-                            && body.origin(input.at).form == WrittenForm::Arg)
-                            .then_some(input.value)
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                (path, operands)
-            }
-            _ => return None,
-        };
-        if is_qualified(path) {
-            return None;
-        }
-        let law = match &*identifiers(path).next()?.text {
-            "associative" => Law::Associative,
-            "commutative" => Law::Commutative,
-            _ => return None,
-        };
-        let [operand] = operands.as_slice() else {
-            return None;
-        };
-        if !matches!(
-            self.form(*operand),
-            WrittenForm::Name | WrittenForm::NamedType
-        ) {
-            return None;
-        }
-        let Term::Ref(NameKey::Lexical(path)) = body.term(operand.term) else {
-            return None;
-        };
-        if is_qualified(path) {
-            return None;
-        }
-        Some((law, identifiers(path).next()?.text.to_string()))
+    /// or `commutative(f)`, the term `term` of this owner
+    /// ([`crate::laws::predicate_term`]). Other call forms retain
+    /// ordinary name resolution.
+    fn law_predicate(&self, term: TermId) -> Option<(crate::laws::Law, String)> {
+        crate::laws::predicate_term(self.store.owner(self.owner()), term)
     }
 
     /// The declarations in this test's scope that bind a name (TST-1, FN-4).

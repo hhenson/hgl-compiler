@@ -259,6 +259,9 @@ pub(crate) struct Descriptor {
     pub(crate) properties: Vec<PropertyClause>,
     /// True for `-> ref T` (FN-15).
     pub(crate) reference_result: bool,
+    /// Where the result's `-> T` is written, which holds its `ref`
+    /// (FN-16), when one is.
+    pub(crate) result_at: Option<OriginId>,
     /// True when the caller left the owner out (`ParsedFile::omit`).
     pub(crate) omitted: bool,
 }

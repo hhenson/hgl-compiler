@@ -40,7 +40,7 @@ use super::origin::{OriginId, WrittenForm};
 use super::owner::OwnerId;
 use super::sites::Site;
 use super::terms::{
-    Head, Match, Operand, Predicate, Primitive, ReadMode, Role, Term, TermId, TypeConstructor, Use,
+    Head, Operand, Predicate, Primitive, ReadMode, Role, Term, TermId, TypeConstructor, Use,
 };
 use crate::ParsedFile;
 
@@ -371,7 +371,7 @@ fn reached(body: &super::OwnerBody, index: usize) {
         if std::mem::replace(&mut reached[term], true) {
             continue;
         }
-        stack.extend(children(&body.terms[term]));
+        stack.extend(body.terms[term].uses());
     }
     if let Some(lost) = reached.iter().position(|reached| !reached) {
         panic!("owner {index}: term n{lost} is reached from no root");
@@ -432,49 +432,5 @@ fn edges(body: &super::OwnerBody, index: usize) {
             }
             _ => {}
         }
-    }
-}
-
-/// The uses a term holds.
-fn children(term: &Term) -> Vec<Use> {
-    match term {
-        Term::Atom(_) | Term::Ref(_) => Vec::new(),
-        Term::Apply { head, inputs } => {
-            let mut out: Vec<Use> = inputs.iter().map(|input| input.value).collect();
-            if let Head::Callable(callee) = head {
-                out.push(*callee);
-            }
-            out
-        }
-        Term::Region { steps, tail } => steps.iter().copied().chain(*tail).collect(),
-        Term::Bind { binder } => binder
-            .annotation
-            .iter()
-            .chain(&binder.default)
-            .copied()
-            .collect(),
-        Term::Lambda {
-            params,
-            result,
-            body,
-        } => params
-            .iter()
-            .flat_map(|param| param.annotation.into_iter().chain(param.default))
-            .chain(*result)
-            .chain([*body])
-            .collect(),
-        Term::Select { subject, arms } => {
-            let mut out: Vec<Use> = subject.iter().copied().collect();
-            for arm in arms {
-                out.push(arm.body);
-                if let Match::Boolean(test) | Match::Label(test) = arm.test {
-                    out.push(test);
-                }
-            }
-            out
-        }
-        Term::Iterate { domain, body, .. } => vec![*domain, *body],
-        Term::Leave { value, .. } => value.iter().copied().collect(),
-        Term::Gap { surviving } => surviving.clone(),
     }
 }
