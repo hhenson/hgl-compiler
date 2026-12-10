@@ -709,6 +709,7 @@ impl Lower<'_> {
         };
         let mut inputs = Vec::new();
         if let Some(config) = kids.kind(SyntaxKind::OperatorConfig) {
+            self.body.origins[site.index()].has_configuration = true;
             inputs.extend(self.configuration(&config));
         }
         if let Some(arguments) = kids.kind(SyntaxKind::ArgList) {

@@ -428,6 +428,9 @@ pub(crate) struct Origin {
     /// `(e)`, the expression of an expression statement, the type of a
     /// `-> T`.
     pub(crate) wrapped: Option<OriginId>,
+    /// A call wrote a braced configuration, including an empty one the
+    /// parser rejected (EXPR-10).
+    pub(crate) has_configuration: bool,
     /// The outermost written scope containing this origin whose form
     /// [`WrittenForm::is_scope`], or else the owner's own origin.
     pub(crate) enclosing_scope: Option<OriginId>,

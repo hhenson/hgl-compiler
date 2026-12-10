@@ -257,6 +257,7 @@ impl Builder {
                         written_node_count: 0,
                         source_order: order,
                         wrapped: None,
+                        has_configuration: false,
                         enclosing_scope,
                         written: true,
                     };
@@ -601,6 +602,7 @@ impl Lower<'_> {
             written_node_count: count,
             source_order: like.source_order,
             wrapped: None,
+            has_configuration: false,
             enclosing_scope: like.enclosing_scope,
             written: false,
         });
