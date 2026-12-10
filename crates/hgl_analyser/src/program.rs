@@ -382,6 +382,10 @@ pub struct Module {
     /// a declaration that is no temporal function or has no body
     /// written in HGL.
     pub phases: Vec<Option<Phase>>,
+    /// Which declarations are sources (SOURCE-1), as phase
+    /// classification found them: one entry for each of `declarations`,
+    /// in the same order ([`Module::is_source`]).
+    pub(crate) sources: Vec<bool>,
     /// The module's declaration scope: for each name, the positions in
     /// `declarations` of what it is bound to. One, or the two of a
     /// temporal and value pair (FN-4).
@@ -451,9 +455,7 @@ impl Module {
     /// `yield` is a source"). A `yield` in an anonymous function inside
     /// it is that function's. An instance of a generic source is one too.
     pub fn is_source(&self, declaration: usize) -> bool {
-        self.declarations
-            .get(declaration)
-            .is_some_and(crate::phases::is_source)
+        self.sources.get(declaration).copied().unwrap_or(false)
     }
 
     /// The declarations `name` is bound to in the module's scope: none,

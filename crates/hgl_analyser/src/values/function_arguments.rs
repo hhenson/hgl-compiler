@@ -1147,7 +1147,7 @@ impl<'a> Typer<'a> {
     /// `inject` of its own body rejects. A nested anonymous function's
     /// body is its own (FN-14), and is not walked here.
     fn value_callback_injections(&mut self, function: &SyntaxNode) {
-        for node in crate::phases::own_nodes(function) {
+        for node in own_nodes(function) {
             if node.kind() != SyntaxKind::InjectDecl {
                 continue;
             }
@@ -2340,4 +2340,23 @@ pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -
             (Some(_), None) => expected.result_admits_none,
             _ => false,
         }
+}
+
+/// The nodes of a function's own body, every node under `root` but those
+/// of an anonymous function written in it, which has a body of its own
+/// (FN-14). A reader of the parser's tree until slice 5 of #1254
+/// converts this family.
+fn own_nodes(root: &SyntaxNode) -> Vec<SyntaxNode> {
+    fn collect(node: &SyntaxNode, found: &mut Vec<SyntaxNode>) {
+        for child in node.children() {
+            if matches!(child.kind(), SyntaxKind::FnExpr | SyntaxKind::FnDecl) {
+                continue;
+            }
+            found.push(child.clone());
+            collect(&child, found);
+        }
+    }
+    let mut found = Vec::new();
+    collect(root, &mut found);
+    found
 }

@@ -1767,7 +1767,7 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
-        let laws = crate::laws::verdicts(&condition, &|node| {
+        let laws = super::law_calls::verdicts(&condition, &|node| {
             self.law_call(callee, signature, node, &|parameter| {
                 arguments
                     .iter()

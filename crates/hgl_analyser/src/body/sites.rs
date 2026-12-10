@@ -151,6 +151,8 @@ pub(crate) struct Bridge {
     /// `None` for a node that is no term's use (an argument list, a
     /// binder, the owner's own node).
     pub(crate) uses: Vec<Vec<Option<Use>>>,
+    /// The owner each owner's own node opens.
+    pub(crate) owner_nodes: HashMap<SyntaxNode, OwnerId>,
 }
 
 impl Bridge {
@@ -194,6 +196,37 @@ impl Bridge {
     pub(crate) fn use_of(&self, owner: OwnerId, node: &SyntaxNode) -> Option<Use> {
         let origin = self.origins[owner.index()].get(node)?;
         self.uses[owner.index()][origin.index()]
+    }
+
+    /// The owner `node` is written in, and the use it lowered to: what
+    /// an unconverted reader that holds a node but not its owner passes
+    /// to a converted one. The owner is the innermost whose own node
+    /// holds `node`. `None` for a node of no owner, and for one that is
+    /// no term's use ([`Bridge::use_of`]).
+    pub(crate) fn locate_node(&self, node: &SyntaxNode) -> Option<(OwnerId, Use)> {
+        let owner = node
+            .ancestors()
+            .find_map(|ancestor| self.owner_nodes.get(&ancestor).copied())?;
+        Some((owner, self.use_of(owner, node)?))
+    }
+
+    /// The written node `used` of `owner` was made at, for an
+    /// unconverted reader a converted pass hands a use to: its origin's
+    /// node, or for a node the builder recovered, the node of the use
+    /// its `Recovered` gap wraps. `None` for a missing child, which has
+    /// no node.
+    pub(crate) fn node_of_use(
+        &self,
+        store: &BodyStore,
+        owner: OwnerId,
+        used: Use,
+    ) -> Option<&SyntaxNode> {
+        let origin = store.owner(owner).origin(used.at);
+        let at = match origin.form {
+            super::origin::WrittenForm::Recovered => origin.wrapped?,
+            _ => used.at,
+        };
+        self.node(Site { owner, origin: at })
     }
 
     /// The written site of `node`, searched in `owner`'s index: the

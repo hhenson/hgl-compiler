@@ -44,7 +44,7 @@ impl<'a> Typer<'a> {
     /// neither its scheduler nor its alarm (TIME-9: "A node that injects
     /// neither rejects it (`inject.no_scheduler`)").
     fn no_scheduler(&mut self, selector: Location) {
-        let note = if crate::phases::is_source(self.env.declaration) {
+        let note = if crate::phases::is_source(self.env.program, self.env.declaration) {
             "a source injects neither: its `yield time: value` sets its next evaluation"
         } else {
             "`inject scheduler` or `inject alarm` gives the node one"

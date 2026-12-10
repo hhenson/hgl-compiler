@@ -594,7 +594,7 @@ impl<'a> Typer<'a> {
             };
             // GEN-18 is evaluated against the static function argument
             // by the call reader, rather than by the cold constant reader.
-            if crate::laws::predicate(&default).is_some() {
+            if crate::syntax::law_predicate(self.env.program, &default).is_some() {
                 continue;
             }
             // A default that is not of the type as it is declared is

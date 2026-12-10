@@ -337,6 +337,61 @@ impl TokenSite {
     pub(crate) fn is_less_than(&self) -> bool {
         self.kind == SyntaxKind::Lt
     }
+
+    /// True for the `ref` keyword (FN-16).
+    pub(crate) fn is_ref(&self) -> bool {
+        self.kind == SyntaxKind::KwRef
+    }
+
+    /// True for the `...` of a pack or a spread (FN-8, FN-19).
+    pub(crate) fn is_ellipsis(&self) -> bool {
+        self.kind == SyntaxKind::Ellipsis
+    }
+
+    /// True for an integer literal.
+    pub(crate) fn is_integer(&self) -> bool {
+        self.kind == SyntaxKind::Int
+    }
+
+    /// True for the `=` of an initializer, a default or an assignment.
+    pub(crate) fn is_equals(&self) -> bool {
+        self.kind == SyntaxKind::Eq
+    }
+
+    /// True for `:`.
+    pub(crate) fn is_colon(&self) -> bool {
+        self.kind == SyntaxKind::Colon
+    }
+
+    /// True for `-`.
+    pub(crate) fn is_minus(&self) -> bool {
+        self.kind == SyntaxKind::Minus
+    }
+
+    /// True for `&&`.
+    pub(crate) fn is_and(&self) -> bool {
+        self.kind == SyntaxKind::AmpAmp
+    }
+
+    /// True for `==`.
+    pub(crate) fn is_equal_equal(&self) -> bool {
+        self.kind == SyntaxKind::EqEq
+    }
+
+    /// True for the `when` keyword (TIME-3, NATIVE-3).
+    pub(crate) fn is_when(&self) -> bool {
+        self.kind == SyntaxKind::KwWhen
+    }
+
+    /// True for the `start` keyword (TIME-5).
+    pub(crate) fn is_start(&self) -> bool {
+        self.kind == SyntaxKind::KwStart
+    }
+
+    /// True for the `stop` keyword (TIME-5).
+    pub(crate) fn is_stop(&self) -> bool {
+        self.kind == SyntaxKind::KwStop
+    }
 }
 
 /// An origin's position in its owner's origin table. Local to the owner

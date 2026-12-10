@@ -68,6 +68,17 @@ converted files and fails a test when one names a syntax type, rowan, the
 parser's AST or the shared syntax helpers. The SDOC-4 views `hgl_doc` calls
 after analysis (`documentation::view`) read the handle still (#1043).
 
+Since slice 3 (#1439), `forms`, `phases` (classification and checks),
+`laws` and `signatures` with its native contracts read descriptor
+binders, roots, core edges and origins too. `body::walk` follows a body's
+edges, each term once, noting what a lambda holds, and gives the written
+nodes reached in written order, the order the passes report in.
+Classification records which declarations are sources
+(`Module::is_source`). A typing reader that still holds a node asks a law
+query of the use the node lowered to (`Bridge::locate_node`, through
+`crate::syntax`), and a converted pass hands the constant reader a use,
+whose node it finds (`Bridge::node_of_use`), until slice 4 converts it.
+
 ## Resolution
 
 Scopes nest as the source does: a declaration (its generic parameters and

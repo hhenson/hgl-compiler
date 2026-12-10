@@ -911,7 +911,9 @@ impl<'a> Typer<'a> {
                 // (ERR-9).
                 let unfit = defaulted.iter().find_map(|&index| {
                     let default = generic_default(&candidate.syntax, &signature.generics[index])?;
-                    if crate::laws::default_parameter(signature, &default).is_some() {
+                    if crate::syntax::law_default_parameter(self.env.program, signature, &default)
+                        .is_some()
+                    {
                         return None;
                     }
                     let (GenericKind::Value(resolved), GenericKind::Value(declared)) =
@@ -2246,7 +2248,7 @@ impl<'a> Typer<'a> {
                     })
             })
         };
-        let laws = crate::laws::verdicts(&condition, &|node| {
+        let laws = super::law_calls::verdicts(&condition, &|node| {
             self.law_call((module, declaration), signature, node, &|parameter| {
                 let position = bound
                     .iter()

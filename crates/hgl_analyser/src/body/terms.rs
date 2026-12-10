@@ -111,6 +111,56 @@ pub(crate) enum Term {
     },
 }
 
+impl Term {
+    /// The uses the term holds, its edges to other terms: inputs and a
+    /// callable head, steps and tail, a binding's written type and
+    /// initializer, a lambda's parameter types, result and body, a
+    /// selection's subject, arm bodies and tests, an iteration's domain
+    /// and body, a returned value and a gap's surviving children.
+    pub(crate) fn uses(&self) -> Vec<Use> {
+        match self {
+            Term::Atom(_) | Term::Ref(_) => Vec::new(),
+            Term::Apply { head, inputs } => {
+                let mut out: Vec<Use> = inputs.iter().map(|input| input.value).collect();
+                if let Head::Callable(callee) = head {
+                    out.push(*callee);
+                }
+                out
+            }
+            Term::Region { steps, tail } => steps.iter().copied().chain(*tail).collect(),
+            Term::Bind { binder } => binder
+                .annotation
+                .iter()
+                .chain(&binder.default)
+                .copied()
+                .collect(),
+            Term::Lambda {
+                params,
+                result,
+                body,
+            } => params
+                .iter()
+                .flat_map(|param| param.annotation.into_iter().chain(param.default))
+                .chain(*result)
+                .chain([*body])
+                .collect(),
+            Term::Select { subject, arms } => {
+                let mut out: Vec<Use> = subject.iter().copied().collect();
+                for arm in arms {
+                    out.push(arm.body);
+                    if let Match::Boolean(test) | Match::Label(test) = arm.test {
+                        out.push(test);
+                    }
+                }
+                out
+            }
+            Term::Iterate { domain, body, .. } => vec![*domain, *body],
+            Term::Leave { value, .. } => value.iter().copied().collect(),
+            Term::Gap { surviving } => surviving.clone(),
+        }
+    }
+}
+
 /// An untyped literal payload. Each keeps its written text: an integer's
 /// type is not fixed until its place or a unary minus is known (EXPR-5).
 #[derive(Debug, Clone, PartialEq, Eq)]

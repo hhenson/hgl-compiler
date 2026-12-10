@@ -276,6 +276,15 @@ Fixed by #1468 (#1458 review, findings 2, 3, 5, 6 and 7):
 - **Keys.** An example's `SourceOwner` ordinal is its index among its file's examples, and `example` marks it; its fence position is `ExampleTarget::position`. Verification checks that no two owners share a key.
 - **One place.** `Bind` holds its type and initializer in its binder only, as `annotation` and `default`.
 
+### Slice 3 record
+
+Fixed by #1439:
+
+- **Converted.** `forms`, `phases` (classify and check), `laws` and `signatures` with `signatures/native.rs` read descriptor binders, roots, core edges and origins, and join the checked list.
+- **Reading a body.** `body::walk` reaches each term of a set of roots once and notes a lambda's; its written nodes come in source order, which is the passes' diagnostic order. A recovered node's own use is its `Recovered` gap's first child, and its extra children the rest. A body's statements are its region's steps and tail.
+- **Mixed readers.** A typing reader holding a node finds its owner and use with `Bridge::locate_node` (the innermost owner node above it) and asks `laws`, through `crate::syntax`; a converted pass hands `constant::typed_use` a use, whose node `Bridge::node_of_use` gives. `Module::is_source` answers from classification.
+- **Builder addition.** A descriptor keeps its result annotation's origin (`result_at`), which holds a `-> ref` (FN-16).
+
 ### Acceptance evidence
 
 **Mechanical boundary.** A check lists the converted files and grows with each slice. It fails if a listed file names `SyntaxNode` or `SyntaxKind`, uses rowan, the parser’s AST or its tokens directly, or reaches them through a renamed import or a re-export. After slice 7 the list is **all Rust in `crates/hgl_analyser`, tests included, except the builder module**, and the check requires zero matches. Test fixtures enter through the builder. Slice 7 also runs analysis with the parse handles unreachable from every pass after building, and verifies that outside callers can still use them until #1043.

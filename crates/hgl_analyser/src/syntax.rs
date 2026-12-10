@@ -263,3 +263,66 @@ pub(crate) fn is_unevaluated_type_query_operand(
     }
     false
 }
+
+// ---- Law queries for the readers of the parser's tree ----
+//
+// The law readers (`crate::laws`) read the body tree. A reader that
+// still holds a node, until its slice of #1254 converts it, hands them
+// the use the node lowered to, through the bridge (body-tree design,
+// "Mixed readers").
+
+/// The owner `node` is written in, its body and the use it lowered to.
+fn written_use<'p>(
+    program: &'p crate::Program,
+    node: &SyntaxNode,
+) -> Option<(
+    crate::body::OwnerId,
+    &'p crate::body::OwnerBody,
+    crate::body::Use,
+)> {
+    let tree = program.body_tree.as_ref()?;
+    let (owner, used) = tree.bridge.locate_node(node)?;
+    Some((owner, tree.store.owner(owner), used))
+}
+
+/// [`crate::laws::predicate`] of the use `node` lowered to.
+pub(crate) fn law_predicate(
+    program: &crate::Program,
+    node: &SyntaxNode,
+) -> Option<(crate::laws::Law, String)> {
+    let (_, body, used) = written_use(program, node)?;
+    crate::laws::predicate(body, used)
+}
+
+/// [`crate::laws::requirement`] of the use `node` lowered to, a
+/// constraint call of a declaration of `module`.
+pub(crate) fn law_requirement(
+    program: &crate::Program,
+    module: &crate::Module,
+    node: &SyntaxNode,
+) -> Option<(crate::laws::Law, String)> {
+    let (owner, body, used) = written_use(program, node)?;
+    crate::laws::requirement(module, (owner, body), used)
+}
+
+/// [`crate::laws::query`] of the use `node` lowered to, written in a
+/// declaration of `module`.
+pub(crate) fn law_query(
+    program: &crate::Program,
+    module: &crate::Module,
+    node: &SyntaxNode,
+) -> Option<(crate::laws::Law, String)> {
+    let (owner, body, used) = written_use(program, node)?;
+    crate::laws::query(module, (owner, body), used)
+}
+
+/// [`crate::laws::default_parameter`] of the use the generic default
+/// `node` lowered to.
+pub(crate) fn law_default_parameter(
+    program: &crate::Program,
+    signature: &crate::types::Signature,
+    node: &SyntaxNode,
+) -> Option<usize> {
+    let (_, body, used) = written_use(program, node)?;
+    crate::laws::default_parameter(signature, body, used)
+}

@@ -60,11 +60,14 @@ pub(crate) fn report_run_outside_own_statements(
         .first_token()
         .map(|word| Location::new(file, word.span()))
         .unwrap_or(at);
-    let mode = if node.kind() == SyntaxKind::RunExpr {
-        "run"
-    } else {
-        "eval"
-    };
+    report_run_position(word, node.kind() == SyntaxKind::RunExpr, diagnostics);
+}
+
+/// RUN-3: the `run.position` report itself, at the word of a `run`
+/// (`run` true) or an `eval`, for a reader of the body tree or of the
+/// parser's nodes.
+pub(crate) fn report_run_position(word: Location, run: bool, diagnostics: &mut Diagnostics) {
+    let mode = if run { "run" } else { "eval" };
     diagnostics.emit(error(
         Category::Phase,
         codes::RUN_POSITION,
