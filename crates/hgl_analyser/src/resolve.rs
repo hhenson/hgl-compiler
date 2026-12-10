@@ -718,21 +718,21 @@ impl Resolver<'_> {
             if body.origin(annotation.at).form != WrittenForm::PackType {
                 continue;
             }
-            let Some(clause) = inputs
-                .iter()
-                .find(|input| input.role == InputRole::Operand(Operand::For))
-            else {
-                continue;
-            };
-            let mut names = origin_identifiers(body.origin(clause.at));
-            if let Some(function) = names.next() {
-                let site = matches!(body.term(clause.value.term), Term::Ref(_))
-                    .then(|| self.term_key(clause.value.term));
-                self.lookup(function, site);
-                // The next identifier is the contextual `without`, when
-                // present.
-                for exclusion in names.skip(1) {
-                    self.lookup(exclusion, None);
+            // The callable, then each excluded key: a reference each,
+            // made at the clause.
+            for input in inputs {
+                if !matches!(
+                    input.role,
+                    InputRole::Operand(Operand::For | Operand::Excluded)
+                ) {
+                    continue;
+                }
+                let Term::Ref(NameKey::Lexical(path)) = body.term(input.value.term) else {
+                    continue;
+                };
+                if let Some(name) = path.first() {
+                    let site = self.term_key(input.value.term);
+                    self.lookup(name, Some(site));
                 }
             }
         }
@@ -1101,11 +1101,7 @@ impl Resolver<'_> {
                     self.region(at, false, within);
                 }
             }
-            Term::Bind {
-                binder,
-                annotation,
-                init,
-            } => self.local(binder, *annotation, *init, within),
+            Term::Bind { binder } => self.local(binder, binder.annotation, binder.default, within),
             Term::Lambda {
                 params,
                 result,
@@ -1298,7 +1294,10 @@ impl Resolver<'_> {
                 // bound (FN-8), not where its type is.
                 Primitive::Type(TypeConstructor::Pack) => {
                     for input in inputs {
-                        if input.role != InputRole::Operand(Operand::For) {
+                        if !matches!(
+                            input.role,
+                            InputRole::Operand(Operand::For | Operand::Excluded)
+                        ) {
                             self.input(input, within);
                         }
                     }

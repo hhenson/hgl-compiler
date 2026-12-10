@@ -60,3 +60,6 @@ integration_test live {
     fn inner() -> i64 => 3
     assert run{length: 1s} inner() == 3
 }
+
+# GEN-9: two clauses, the first over two domains.
+operator again<T>(a: T, b: T) -> T properties<i64, f64> { associative } properties<str> { identity = "" }

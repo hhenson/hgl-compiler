@@ -280,7 +280,7 @@ fn the_site_index_answers_as_node_at_for_equal_spans_and_misses() {
         .map(|site| body.origin(site.origin).form)
         .collect();
     assert_eq!(all, [WrittenForm::Expr, WrittenForm::Call]);
-    let node = built.bridge.node(site);
+    let node = built.bridge.node(site).expect("a written site");
     assert_eq!(node.kind(), SyntaxKind::ExprStmt);
     assert_eq!(node.span(), call);
     // No node covers exactly `(x`.
@@ -317,7 +317,10 @@ fn a_documentation_example_is_an_owner_in_the_original_comment() {
     let body = &store.owners[example.index()];
     assert_eq!(body.declaration.role, OwnerRole::Example);
     assert_eq!(body.key.parent, Some(store.files[0].items[0]));
-    assert_eq!(body.key.ordinal, 1);
+    // The file's first example, its comment's first fence.
+    assert_eq!(body.key.ordinal, 0);
+    assert!(body.key.example);
+    assert_eq!(store.files[0].example_targets[0].1.position, 1);
     // Its literal `2` is at its place in the comment.
     let text = GOLDENS[7].1;
     let two = text.find("=> 2").expect("the helper") as u32 + 3;
@@ -332,10 +335,13 @@ fn a_documentation_example_is_an_owner_in_the_original_comment() {
     // no node of the example, and neither does its index.
     let documented = &store.owners[body.key.parent.expect("a parent").index()];
     assert!(documented.children.is_empty());
-    let example_span = built.bridge.node(super::sites::Site {
-        owner: example,
-        origin: body.at,
-    });
+    let example_span = built
+        .bridge
+        .node(super::sites::Site {
+            owner: example,
+            origin: body.at,
+        })
+        .expect("a written site");
     assert_eq!(
         documented
             .sites
@@ -511,4 +517,214 @@ fn resolution_publishes_bindings_and_decisions_by_use_site() {
     ));
     assert!(decided.contains(&Some(true)), "{decided:?}");
     assert!(decided.contains(&Some(false)), "{decided:?}");
+}
+
+/// The clean-parse check (#1468) finds each fault the recovery fixture
+/// lowers to, and none in a fixture that parses cleanly.
+#[test]
+fn the_clean_parse_check_finds_recovery_and_nothing_else() {
+    use super::clean::{FaultKind, counts, faults};
+    let (_, recovered) = built(GOLDENS[6].1);
+    let found = faults(&recovered.store);
+    let kinds: Vec<&FaultKind> = found.iter().map(|fault| &fault.kind).collect();
+    assert!(kinds.contains(&&FaultKind::Recovered), "{found:?}");
+    assert!(kinds.contains(&&FaultKind::Missing), "{found:?}");
+    assert!(kinds.contains(&&FaultKind::Gap), "{found:?}");
+    let total = counts(&recovered.store);
+    let count = |kind: &FaultKind| kinds.iter().filter(|each| **each == kind).count();
+    assert_eq!(total.recovered, count(&FaultKind::Recovered));
+    assert_eq!(total.missing, count(&FaultKind::Missing));
+    assert_eq!(total.gaps, count(&FaultKind::Gap));
+    let stats = verify(&recovered, &parsed_alone(GOLDENS[6].1));
+    assert_eq!(
+        (stats.recovered, stats.missing, stats.gaps),
+        (total.recovered, total.missing, total.gaps)
+    );
+
+    for (name, text) in GOLDENS {
+        if name == "recovery" {
+            continue;
+        }
+        let (_, built) = built(text);
+        assert_eq!(faults(&built.store), Vec::new(), "{name}");
+    }
+}
+
+/// The files of `text` alone, for a second verification.
+fn parsed_alone(text: &str) -> Vec<ParsedFile> {
+    let mut sources = SourceMap::new();
+    vec![parsed(&mut sources, "fixture.hgl", text)]
+}
+
+#[test]
+fn a_pack_clause_lowers_its_callable_and_each_key_to_a_reference() {
+    // FN-8, FN-19: `f` and each excluded key are references made at the
+    // clause (designer finding 6 on #1437).
+    let text = concat!(
+        "module m\n",
+        "operator each_slot<R, ...Ps, ...As, const key: str = \"key\", const index: str = \"index\">(\n",
+        "    f: fn(...{Ps}) -> R,\n",
+        "    args: ...{As for f without key, index},\n",
+        ") -> list<R>\n",
+    );
+    let (_, built) = built(text);
+    let body = &built.store.owners[0];
+    let names: Vec<String> = body
+        .terms
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| body.origin(body.term_sites[*index]).form == WrittenForm::PackFor)
+        .filter_map(|(_, term)| match term {
+            Term::Ref(super::terms::NameKey::Lexical(path)) => Some(path[0].text.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, ["f", "key", "index"]);
+    let pack = body
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(super::terms::TypeConstructor::Pack)),
+                inputs,
+            } if inputs.len() > 1 => Some(inputs.clone()),
+            _ => None,
+        })
+        .expect("a pack type with a clause");
+    let roles: Vec<Role> = pack.iter().map(|input| input.role.clone()).collect();
+    assert_eq!(
+        roles,
+        [
+            Role::Operand(Operand::ElementType),
+            Role::Operand(Operand::For),
+            Role::Operand(Operand::Excluded),
+            Role::Operand(Operand::Excluded),
+        ]
+    );
+    assert_eq!(super::clean::faults(&built.store), Vec::new());
+
+    // Resolution binds each by its term: the keys to the generic value
+    // parameters.
+    let mut sources = SourceMap::new();
+    let files = vec![parsed(&mut sources, "fixture.hgl", text)];
+    let mut diagnostics = Diagnostics::new();
+    let program = crate::analyse(&files, &mut diagnostics);
+    let module = program.module("m").expect("the module");
+    let bound: Vec<String> = module
+        .bindings
+        .keys()
+        .filter(|key| key.owner() == super::owner::OwnerId(0))
+        .filter(|key| body.origin(body.term_site(key.term())).form == WrittenForm::PackFor)
+        .filter_map(|key| match body.term(key.term()) {
+            Term::Ref(super::terms::NameKey::Lexical(path)) => Some(path[0].text.to_string()),
+            _ => None,
+        })
+        .collect();
+    let mut bound = bound;
+    bound.sort();
+    assert_eq!(bound, ["f", "index", "key"]);
+}
+
+/// The bridge gives the use a node lowered to (designer finding 3 on
+/// #1437): a group's is its operand's term at the group, an assignment's
+/// its `store`, and a list or a synthetic origin has none.
+#[test]
+fn the_bridge_gives_the_use_of_a_node() {
+    let text =
+        "module m\nconst fn f(x: i64) -> i64 {\n    var y = (x)\n    y += 1\n    return g(y)\n}\n";
+    let (_, built) = built(text);
+    let owner = super::owner::OwnerId(0);
+    let body = &built.store.owners[0];
+    let nodes = &built.bridge.owners[0];
+    let node = |kind: SyntaxKind| {
+        nodes
+            .iter()
+            .find(|node| node.kind() == kind)
+            .unwrap_or_else(|| panic!("a {kind:?}"))
+    };
+    let group = built
+        .bridge
+        .use_of(owner, node(SyntaxKind::ParenExpr))
+        .expect("a group's use");
+    assert_eq!(body.origin(group.at).form, WrittenForm::Paren);
+    let inner = node(SyntaxKind::ParenExpr)
+        .children()
+        .next()
+        .expect("an operand");
+    let operand = built
+        .bridge
+        .use_of(owner, &inner)
+        .expect("an operand's use");
+    assert_eq!(group.term, operand.term);
+    assert_ne!(group.at, operand.at);
+
+    let store = built
+        .bridge
+        .use_of(owner, node(SyntaxKind::AssignStmt))
+        .expect("an assignment's use");
+    assert!(matches!(
+        body.term(store.term),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Store),
+            ..
+        }
+    ));
+    // The result type's use is its type's, at the type: `-> T` stands
+    // around it.
+    let result = built
+        .bridge
+        .use_of(owner, node(SyntaxKind::ReturnType))
+        .expect("a result's use");
+    assert_eq!(body.origin(result.at).form, WrittenForm::ScalarType);
+    // An argument list and the owner's own node are no term's use.
+    assert_eq!(built.bridge.use_of(owner, node(SyntaxKind::ArgList)), None);
+    assert_eq!(built.bridge.use_of(owner, &nodes[0]), None);
+
+    // A synthetic origin has no node.
+    let (_, recovered) = super::tests::built(GOLDENS[6].1);
+    let (owner, origin) = recovered
+        .store
+        .owners
+        .iter()
+        .enumerate()
+        .find_map(|(index, body)| {
+            body.origins
+                .iter()
+                .position(|origin| !origin.written)
+                .map(|origin| (index, origin))
+        })
+        .expect("a synthetic origin");
+    assert_eq!(
+        recovered.bridge.node(super::sites::Site {
+            owner: super::owner::OwnerId(owner as u32),
+            origin: super::origin::OriginId(origin as u32),
+        }),
+        None
+    );
+}
+
+/// Two members of one declaration, each with a first example, are two
+/// owners with two keys (designer finding 5 on #1437).
+#[test]
+fn each_example_has_a_key_of_its_own() {
+    let (_, built) = built(GOLDENS[7].1);
+    let store = &built.store;
+    let examples: Vec<&super::OwnerBody> = store.files[0]
+        .example_targets
+        .iter()
+        .map(|(owner, _)| store.owner(*owner))
+        .collect();
+    let positions: Vec<u32> = store.files[0]
+        .example_targets
+        .iter()
+        .map(|(_, target)| target.position)
+        .collect();
+    assert_eq!(positions, [1, 1, 1]);
+    assert_eq!(examples[1].key.parent, examples[2].key.parent);
+    assert_ne!(examples[1].key, examples[2].key);
+    let mut keys: Vec<_> = store.owners.iter().map(|owner| owner.key).collect();
+    let count = keys.len();
+    keys.sort_by_key(|key| (key.file, key.parent, key.ordinal, key.example));
+    keys.dedup();
+    assert_eq!(keys.len(), count, "every owner has a key of its own");
 }

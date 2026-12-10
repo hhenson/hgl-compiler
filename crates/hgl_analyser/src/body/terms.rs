@@ -60,13 +60,11 @@ pub(crate) enum Term {
     },
     /// The introduction of a lexical binding.
     Bind {
-        /// The name and its storage policy. Boxed: a binder is several
-        /// times the size of the other terms.
+        /// The name, its storage policy, and its written type and
+        /// initializer (the binder's `annotation` and `default`), each in
+        /// this one place. Boxed: a binder is several times the size of
+        /// the other terms.
         binder: Box<Binder>,
-        /// The written type, when one is.
-        annotation: Option<Use>,
-        /// The initializer, when one is.
-        init: Option<Use>,
     },
     /// A callable scope: a function expression (FN-17).
     Lambda {
@@ -370,8 +368,10 @@ pub(crate) enum Operand {
     Domain,
     /// The element type of a pack.
     ElementType,
-    /// A pack's `for f without key` clause.
+    /// The callable of a pack's `for f without key` clause.
     For,
+    /// A key a pack's `for f without key` clause excludes.
+    Excluded,
 }
 
 impl Operand {
@@ -398,6 +398,7 @@ impl Operand {
             Operand::Domain => "domain",
             Operand::ElementType => "element_type",
             Operand::For => "for",
+            Operand::Excluded => "without",
         }
     }
 }
@@ -500,7 +501,8 @@ pub(crate) struct Binder {
     pub(crate) modifiers: Vec<TokenSite>,
     /// The written type, when one is.
     pub(crate) annotation: Option<Use>,
-    /// The written default, when one is.
+    /// The written default, when one is; a `let`'s or a `state`'s
+    /// initializer.
     pub(crate) default: Option<Use>,
     /// A pack's written cardinality, `{1:*}` (FN-19, GEN-17), by origin.
     pub(crate) cardinality: Option<OriginId>,

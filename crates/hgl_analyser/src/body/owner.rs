@@ -84,6 +84,9 @@ pub(crate) struct ExampleTarget {
     pub(crate) span: Span,
     /// An empty span at the example's opening fence, in the comment.
     pub(crate) fence: Span,
+    /// The example's position among its comment's `Examples:` fences,
+    /// from one (SDOC-9).
+    pub(crate) position: u32,
 }
 
 /// Where a documented node is written.
@@ -130,8 +133,9 @@ pub(crate) struct ImportDescriptor {
     pub(crate) first_token: Span,
 }
 
-/// Where an owner sits in its source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where an owner sits in its source: no two owners of a store have
+/// one key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct SourceOwner {
     /// The position of its file in [`super::BodyStore::files`].
     pub(crate) file: u32,
@@ -139,8 +143,11 @@ pub(crate) struct SourceOwner {
     /// declaration whose documentation holds an example.
     pub(crate) parent: Option<OwnerId>,
     /// Its position among its parent's (or its file's) owners, from
-    /// zero; an example's position among its comment's fences, from one.
+    /// zero; an example's, among its file's examples, from zero.
     pub(crate) ordinal: u32,
+    /// True for a runnable documentation example (SDOC-9), whose ordinal
+    /// counts its file's examples and not its parent's children.
+    pub(crate) example: bool,
 }
 
 /// One owner's body: its descriptor, roots, terms and origins.
@@ -248,10 +255,26 @@ pub(crate) struct Descriptor {
     /// Its fields, enum members, native properties or operator
     /// properties.
     pub(crate) members: Vec<Binder>,
+    /// An operator's `properties<…> { … }` clauses (GEN-9), in order.
+    pub(crate) properties: Vec<PropertyClause>,
     /// True for `-> ref T` (FN-15).
     pub(crate) reference_result: bool,
     /// True when the caller left the owner out (`ParsedFile::omit`).
     pub(crate) omitted: bool,
+}
+
+/// One `properties<i64, f64> { associative, identity = 0 }` clause of
+/// an operator (GEN-9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PropertyClause {
+    /// Where the clause is written.
+    pub(crate) at: OriginId,
+    /// Its domain types: the roots `Slot::PropertyDomain(n)` for each
+    /// `n` of the range.
+    pub(crate) domain: std::ops::Range<u32>,
+    /// Its properties: the positions in [`Descriptor::members`] of the
+    /// range.
+    pub(crate) members: std::ops::Range<u32>,
 }
 
 /// What sort of owner it is.
@@ -336,8 +359,9 @@ pub(crate) enum Slot {
     /// The value of member `n`: a field default or override, an enum
     /// member's number, an operator property's value.
     MemberValue(u32),
-    /// The domain type of an operator's `properties<T>` (GEN-9).
-    PropertyDomain,
+    /// Domain type `n` of an operator's `properties<…>` clauses, counted
+    /// across the clauses (GEN-9).
+    PropertyDomain(u32),
     /// A constant's type.
     Type,
     /// A constant's value.
@@ -370,7 +394,7 @@ impl Slot {
             Slot::Base(n) => format!("base[{n}]"),
             Slot::MemberType(n) => format!("member_type[{n}]"),
             Slot::MemberValue(n) => format!("member_value[{n}]"),
-            Slot::PropertyDomain => "property_domain".to_string(),
+            Slot::PropertyDomain(n) => format!("property_domain[{n}]"),
             Slot::Type => "type".to_string(),
             Slot::Value => "value".to_string(),
             Slot::Instantiation(n) => format!("instantiation[{n}]"),

@@ -28,7 +28,13 @@ impl Lower<'_> {
                 Some(word) => self.leaf(Term::Ref(NameKey::Builtin(word.text().into())), site),
                 None => self.gap(node),
             },
-            K::UnboundedSize => self.atom(Literal::Unbounded, site),
+            // TYPE-10: `unbounded` is the form's word, no name.
+            K::UnboundedSize => {
+                if let Some(word) = tokens(node).next() {
+                    self.retag(site, word.span(), TokenRole::Keyword);
+                }
+                self.atom(Literal::Unbounded, site)
+            }
             K::NamedType => self.named_type(node),
             K::TupleType => self.constructed(node, TypeConstructor::Tuple),
             K::ListType => self.constructed(node, TypeConstructor::List),
@@ -48,7 +54,17 @@ impl Lower<'_> {
             }
             K::PackMemberType => self.pack_member(node),
             K::PackType => self.pack_type(node),
-            K::PackFor => self.pack_for(node),
+            // A clause outside a pack's braces: its names, readable.
+            K::PackFor => {
+                let id = self.reserve(site);
+                let surviving = self
+                    .pack_for(node)
+                    .into_iter()
+                    .map(|input| input.value)
+                    .collect();
+                self.set(id, Term::Gap { surviving });
+                Use { term: id, at: site }
+            }
             K::FunctionType => self.function_type(node),
             K::ConstraintBinary => self.constraint_binary(node),
             K::ConstraintNot => self.predicate(node, Predicate::Not),
@@ -192,8 +208,7 @@ impl Lower<'_> {
         };
         let mut inputs = vec![operand(Operand::ElementType, ReadMode::Type, element)];
         if let Some(clause) = kids.kind(SyntaxKind::PackFor) {
-            let clause = self.pack_for(&clause);
-            inputs.push(operand(Operand::For, ReadMode::Value, clause));
+            inputs.extend(self.pack_for(&clause));
         }
         self.set(
             id,
@@ -205,23 +220,30 @@ impl Lower<'_> {
         self.finish(node, Use { term: id, at: site }, kids)
     }
 
-    /// `for f without key, index`: a reference to the callable `f`. The
-    /// excluded names stay in the origin's tokens (FN-8).
-    fn pack_for(&mut self, node: &SyntaxNode) -> Use {
+    /// `for f without key, index`: a reference to the callable `f`, then
+    /// one to each excluded key, all made at the clause (FN-8, FN-19).
+    fn pack_for(&mut self, node: &SyntaxNode) -> Vec<Input> {
         let site = self.origin(node);
         let words: Vec<_> = tokens(node)
             .filter(|token| token.kind() == SyntaxKind::Ident)
             .collect();
-        if let Some(without) = words.iter().find(|word| word.text() == "without") {
-            self.retag(site, without.span(), TokenRole::Keyword);
+        let without = words.iter().position(|word| word.text() == "without");
+        if let Some(without) = without {
+            self.retag(site, words[without].span(), TokenRole::Keyword);
         }
-        match words.first() {
+        let callable = match words.first().filter(|_| without != Some(0)) {
             Some(callable) => self.leaf(
                 Term::Ref(NameKey::Lexical(vec![TokenSite::of(callable)])),
                 site,
             ),
             None => self.missing(node, node.span().end),
+        };
+        let mut inputs = vec![operand(Operand::For, ReadMode::Value, callable)];
+        for key in without.map_or(&[][..], |without| &words[without + 1..]) {
+            let key = self.leaf(Term::Ref(NameKey::Lexical(vec![TokenSite::of(key)])), site);
+            inputs.push(operand(Operand::Excluded, ReadMode::Value, key));
         }
+        inputs
     }
 
     /// `const fn(value: i64) -> i64`: a function type with its callable
@@ -245,7 +267,7 @@ impl Lower<'_> {
             }
         }
         if let Some(result) = kids.kind(SyntaxKind::ReturnType) {
-            let result = self.annotation(&result);
+            let result = self.lower(&result);
             inputs.push(operand(Operand::Result, ReadMode::Type, result));
         }
         self.set(
@@ -278,6 +300,7 @@ impl Lower<'_> {
         };
         self.note_wrapped(at, value);
         let value = self.finish(param, value, kids);
+        self.record(param, value);
         Input {
             role: Role::Param(label),
             mode: ReadMode::Type,
@@ -429,7 +452,7 @@ impl Lower<'_> {
             });
         }
         if let Some(result) = kids.kind(SyntaxKind::ReturnType) {
-            let result = self.annotation(&result);
+            let result = self.lower(&result);
             inputs.push(operand(Operand::Result, ReadMode::Type, result));
         }
         self.set(

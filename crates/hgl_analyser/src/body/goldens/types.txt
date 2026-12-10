@@ -124,7 +124,7 @@ n48 Ref lexical(a) Name@416..417/1
   #29 Param@159..182/4 order=32 scope=#0 name="i"@159..160 colon=":"@160..161
   #30 ListType@162..182/3 order=33 scope=#0 keyword="list"@162..166 open="<"@166..167 comma=","@170..171 close=">"@181..182
   #31 ScalarType@167..170/1 order=34 scope=#0 keyword="f64"@167..170
-  #32 UnboundedSize@172..181/1 order=35 scope=#0 name="unbounded"@172..181
+  #32 UnboundedSize@172..181/1 order=35 scope=#0 keyword="unbounded"@172..181
   #33 Param@184..195/3 order=36 scope=#0 name="j"@184..185 colon=":"@185..186
   #34 SetType@187..195/2 order=37 scope=#0 keyword="set"@187..190 open="<"@190..191 close=">"@194..195
   #35 ScalarType@191..194/1 order=38 scope=#0 keyword="str"@191..194

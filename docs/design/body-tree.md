@@ -49,7 +49,7 @@ enum Term {
     Atom(LiteralPayload), Ref(NameKey),
     Apply { head: Head, inputs: Vec<Input> },
     Region { steps: Vec<Use>, tail: Option<Use> },
-    Bind { slot: Binder, annotation: Option<Use>, init: Option<Use> }, // Binder: name site and storage policy
+    Bind { slot: Binder },                    // Binder: name site, storage policy, type and initializer
     Lambda { params: Vec<Binder>, result: Option<Use>, body: Use },
     Select { subject: Option<Use>, arms: Vec<Arm> },   // no subject for a static choice
     Iterate { domain: Use, binders: Vec<Binder>, body: Use, collect: CollectionMode },
@@ -261,10 +261,20 @@ Fixed by #1437 in `crates/hgl_analyser/src/body/`:
 Fixed by #1438:
 
 - **Converted.** `assemble`, `declare`, `imports`, `documentation`'s SDOC-3 check and `resolve` read file headers, descriptors, core terms and origins. `body::boundary` holds the checked list and its test.
-- **Published by term.** `Module::bindings` keys each resolved reference by the `TermKey` of its `Ref`: its owner and term. `Module::decided` keys each GEN-14 decision by its `Select`'s. A `TermKey` has private fields and is made from an owner and a term only, so every use of a term, `(x)` or `x`, finds it (#1458 review, finding 1). The by-location `uses` and `decisions` stay for unconverted readers. A `for f without key` exclusion is a token with no term and is published by location only.
+- **Published by term.** `Module::bindings` keys each resolved reference by the `TermKey` of its `Ref`: its owner and term. `Module::decided` keys each GEN-14 decision by its `Select`'s. A `TermKey` has private fields and is made from an owner and a term only, so every use of a term, `(x)` or `x`, finds it (#1458 review, finding 1). The by-location `uses` and `decisions` stay for unconverted readers.
 - **Records.** `Declaration`, `Test`, `RunStatement` and `StoreStatement` carry their `OwnerId`; `ModuleFile` its header index; `Module::instantiation_owners` parallels `instantiations`. Each still carries its syntax handle for unconverted readers. A converted pass attaches it with `Bridge::handle` and never reads it. A stand-in for a written query outside every owner has no owner: `Declaration::owner` is an `Option`.
-- **Builder additions.** A `NameKey::Lexical` path holds token sites, `::` included, so a fault is reported at the segment written and `a::` stays qualified. Descriptor words (name, `export`, `const`, `impl`, integration, timeout) come from the parser's item accessors. Owners and headers keep attached documentation comments and their first token. Headers keep the module-path and import-path origins, the fallback source text and each example's documented site and fence. A struct's `requires` is a `Requires` root, and a qualified constraint call's callee is a reference at its `QualifiedName`. A second `properties<T>` clause stays under a `Recovered` root, which resolution reads in place; slice 3 lowers it.
+- **Builder additions.** A `NameKey::Lexical` path holds token sites, `::` included, so a fault is reported at the segment written and `a::` stays qualified. Descriptor words (name, `export`, `const`, `impl`, integration, timeout) come from the parser's item accessors. Owners and headers keep attached documentation comments and their first token. Headers keep the module-path and import-path origins, the fallback source text and each example's documented site and fence. A struct's `requires` is a `Requires` root, and a qualified constraint call's callee is a reference at its `QualifiedName`. A second `properties<T>` clause stayed under a `Recovered` root until #1468.
 - **Outside analysis.** The SDOC-4 views `hgl_doc` calls after analysis moved to `documentation/view.rs`, which reads the syntax handle until #1043. `Comment::of_text` reads a comment from its text.
+
+### Clean-parse record
+
+Fixed by #1468 (#1458 review, findings 2, 3, 5, 6 and 7):
+
+- **Clean-parse check.** `body::clean` lists every `Recovered` and `Missing` origin, every gap at a written node, and every name token no term, binder or descriptor holds. The analyser's corpus test runs it over each clean parse of the pinned specification and core, Core and `examples/`, and requires none. The stats line adds `recovered`, `missing` and `gaps`.
+- **Forms it found.** Each `properties<…>` clause is a `PropertyClause` of the descriptor, its domain types roots `PropertyDomain(n)`, its properties members. A `for f without key, index` gives `f` and each key a `Ref` at the clause, inputs `for` and `without` of the pack. An annotation's word, `in` of `key in arg_keys(Ps)` and `unbounded` are keywords. A binder's extra children are under a `Recovered` gap, as an owner's are.
+- **Bridge.** `Bridge::use_of(owner, node)` gives the use `Lower::lower` made of a node: a wrapper's is its operand's term at the wrapper, a recovered node's its `Recovered` gap. `Bridge::node` is `None` for a synthetic origin.
+- **Keys.** An example's `SourceOwner` ordinal is its index among its file's examples, and `example` marks it; its fence position is `ExampleTarget::position`. Verification checks that no two owners share a key.
+- **One place.** `Bind` holds its type and initializer in its binder only, as `annotation` and `default`.
 
 ### Acceptance evidence
 

@@ -30,7 +30,7 @@ owner o1 demo.recovery.missing function file=0 FnDecl@67..129/11 name="missing"@
 n0 Ref builtin(i64) ScalarType@87..90/1
 n1 Ref builtin(i64) ScalarType@95..98/1
 n2 Region Block@99..129/5 open="{"@99..100 close="}"@128..129 steps=[n3, n5]
-n3 Bind "x"@109..110 let LocalDecl@105..112/1 init=n4
+n3 Bind "x"@109..110 let default=n4 LocalDecl@105..112/1
 n4 Gap Missing@112..112/0 surviving=[]
 n5 Leave owner Return@118..127/3 value=n6
 n6 Apply identity(getitem_) Index@125..127/2 open="["@126..127

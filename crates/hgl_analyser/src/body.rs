@@ -37,6 +37,7 @@
 #[cfg(test)]
 mod boundary;
 mod build;
+pub(crate) mod clean;
 pub(crate) mod dump;
 pub(crate) mod origin;
 pub(crate) mod owner;

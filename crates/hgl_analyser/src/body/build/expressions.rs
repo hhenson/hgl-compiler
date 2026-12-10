@@ -349,6 +349,11 @@ impl Lower<'_> {
     /// `key in arg_keys(Ps)`: a membership predicate (GEN-17).
     fn pack_key_membership(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
+        for token in tokens(node) {
+            if token.kind() == SyntaxKind::Ident && token.text() == "in" {
+                self.retag(site, token.span(), TokenRole::Keyword);
+            }
+        }
         let id = self.reserve(site);
         let mut kids = Kids::of(node);
         let element = match kids.take(|_| true) {
@@ -588,7 +593,7 @@ impl Lower<'_> {
         };
         let result = kids
             .kind(SyntaxKind::ReturnType)
-            .map(|result| self.annotation(&result));
+            .map(|result| self.lower(&result));
         self.lambdas.push(id);
         let body = match kids
             .take(|kid| matches!(kid.kind(), SyntaxKind::ArrowBody | SyntaxKind::Block))
@@ -713,7 +718,7 @@ impl Lower<'_> {
     /// One argument: `a`, `label: a` or `...pack` (EXPR-2, FN-19).
     fn argument(&mut self, entry: &SyntaxNode) -> Input {
         let at = self.origin(entry);
-        let value = self.argument_value(entry);
+        let value = self.lower(entry);
         let role = match entry.kind() {
             SyntaxKind::PackSpreadArg => Role::Spread,
             SyntaxKind::Arg | SyntaxKind::ConfigArg => match label(entry) {
