@@ -7,6 +7,7 @@
 #include <exception>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -218,6 +219,37 @@ TEST_CASE("a construction failure keeps its code, phase and HGL raise site (RUN-
         CHECK(hglrt::describe(failure) ==
               "value.missing_key: no seed (in graph, construction, at 1970-01-01T00:00:00.000001), "
               "raised at audit/construction.hgl:6");
+    }
+}
+
+TEST_CASE("an ordinary construction failure keeps its message, cause and phase (RUN-4, CRUN-6)") {
+    const hglrt::testing::Entry entry = [](hgraph::Wiring&, datetime) {
+        throw std::length_error("too much text");
+    };
+    try {
+        (void)hglrt::testing::run(entry);
+        FAIL("the run did not fail");
+    } catch (const std::exception& failure) {
+        CHECK(std::string{failure.what()} == "too much text");
+        const std::optional<hglrt::error> carried = hglrt::carried_error(failure);
+        REQUIRE(carried.has_value());
+        CHECK_FALSE(carried->code.has_value());
+        CHECK(carried->message == "too much text");
+        REQUIRE(carried->context.has_value());
+        CHECK(carried->context->node == "graph");
+        CHECK(carried->context->phase == "construction");
+        CHECK(carried->context->evaluation_time == start);
+        CHECK(hglrt::describe(failure) ==
+              "too much text (in graph, construction, at 1970-01-01T00:00:00.000001)");
+        const auto* nested = dynamic_cast<const std::nested_exception*>(&failure);
+        REQUIRE(nested != nullptr);
+        bool original_cause = false;
+        try {
+            nested->rethrow_nested();
+        } catch (const std::length_error& cause) {
+            original_cause = std::string{cause.what()} == "too much text";
+        }
+        CHECK(original_cause);
     }
 }
 

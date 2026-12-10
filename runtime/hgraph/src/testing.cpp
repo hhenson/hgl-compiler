@@ -252,13 +252,16 @@ Run run(const Entry& entry, const Bounds& bounds, Mode mode) {
             return builder.make_executor();
         } catch (...) {
             // RUN-4 and CRUN-6: this is the run's construction phase. Keep the
-            // original failure nested so its code and HGL raise site survive.
+            // original failure nested so its message, code and HGL raise site survive.
             const std::exception_ptr failure = std::current_exception();
             try {
                 std::rethrow_exception(failure);
             } catch (const std::exception& escaped) {
                 std::optional<error> carried = carried_error(escaped);
-                if (carried.has_value() && !carried->context.has_value()) {
+                if (!carried.has_value()) {
+                    carried = make_error(escaped.what());
+                }
+                if (!carried->context.has_value()) {
                     carried->context = hgraph::ErrorContext{"graph", "construction", start};
                     const auto where = raised_at(escaped).value_or(std::source_location::current());
                     std::throw_with_nested(Failure(std::move(*carried), where));
