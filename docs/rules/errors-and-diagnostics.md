@@ -62,13 +62,13 @@ analyser: done
 - A graph instance refits newly known `message` and `code` values, including any required read of the message (GEN-7, ERR-12).
 - `.context` is an `error context?`, a type of this compiler's, whose `.node` and `.phase` are a `str` and `.evaluation_time` a `datetime`, read under ERR-12 and never assigned (`binding.immutable`)
 
-transpiler: partial
+transpiler: done
 
 - Emits error construction, message and code reads, equality and nullable provenance,
   and a direct property read of an error connection: a node of its own, the value
   read lifted over the connection, which fails on a read of a null context (FN-6,
-  ERR-12). The runtime retains the first failure location on propagation.
-- Left: Construction provenance is tracked under CRUN-6 (#816).
+  ERR-12). The runtime retains the first failure location on propagation and
+  gives graph wiring failures construction provenance.
 
 ## ERR-5
 

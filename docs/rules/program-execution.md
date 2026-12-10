@@ -45,13 +45,11 @@ transpiler: done
 
 ## RUN-4
 
-transpiler: partial
+transpiler: done
 
 - Applications and evals start a fresh run with its own store and lifecycle.
-  Start, evaluation and stop failures retain the node and phase, and the run
-  cleans up after failure.
-- Left: A graph construction failure can report its code and source location
-  without the construction phase (CRUN-6, #816).
+  Construction, start, evaluation and stop failures retain their phase, and
+  the run cleans up after failure.
 
 ## RUN-5
 

@@ -229,25 +229,48 @@ hgraph::GlobalStateView Run::store() const {
 
 Run run(const Entry& entry, const Bounds& bounds, Mode mode) {
     const auto [start, given_end] = resolved(bounds, mode);
-    hgraph::Wiring wiring;
-    entry(wiring, start);
     // CRUN-3: "`forever` ... after every [evaluation time]: no cycle runs at
     // either": a run with no end ends at the latest end, which hgraph's own
     // last time is later than.
     const datetime end = given_end.value_or(latest_end());
-    hgraph::GraphExecutorBuilder builder;
-    builder.graph_builder(std::move(wiring).finish())
-        .mode(mode == Mode::simulation ? hgraph::GraphExecutorMode::Simulation
-                                       : hgraph::GraphExecutorMode::RealTime)
-        .start_time(start)
-        .end_time(end);
-    if (runs().watched) {
-        // One for the process: an executor keeps its observers for as long
-        // as it lives, and a run's is kept for its store.
-        static StopAtStart stopper;
-        builder.add_lifecycle_observer(&stopper);
-    }
-    hgraph::GraphExecutorValue executor = builder.make_executor();
+    hgraph::GraphExecutorValue executor = [&] {
+        try {
+            hgraph::Wiring wiring;
+            entry(wiring, start);
+            hgraph::GraphExecutorBuilder builder;
+            builder.graph_builder(std::move(wiring).finish())
+                .mode(mode == Mode::simulation ? hgraph::GraphExecutorMode::Simulation
+                                               : hgraph::GraphExecutorMode::RealTime)
+                .start_time(start)
+                .end_time(end);
+            if (runs().watched) {
+                // One for the process: an executor keeps its observers for as long
+                // as it lives, and a run's is kept for its store.
+                static StopAtStart stopper;
+                builder.add_lifecycle_observer(&stopper);
+            }
+            return builder.make_executor();
+        } catch (...) {
+            // RUN-4 and CRUN-6: this is the run's construction phase. Keep the
+            // original failure nested so its message, code and HGL raise site survive.
+            const std::exception_ptr failure = std::current_exception();
+            try {
+                std::rethrow_exception(failure);
+            } catch (const std::exception& escaped) {
+                std::optional<error> carried = carried_error(escaped);
+                if (!carried.has_value()) {
+                    carried = make_error(escaped.what());
+                }
+                if (!carried->context.has_value()) {
+                    carried->context = hgraph::ErrorContext{"graph", "construction", start};
+                    const auto where = raised_at(escaped).value_or(std::source_location::current());
+                    std::throw_with_nested(Failure(std::move(*carried), where));
+                }
+            } catch (...) {
+            }
+            std::rethrow_exception(failure);
+        }
+    }();
     {
         const UnderWay registered(executor.view());
         const auto view = executor.view();
