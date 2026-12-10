@@ -7,6 +7,7 @@ use hgl_diagnostics::{Category, Location};
 use hgl_lexer::literal::decode_string;
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
+use super::env::Env;
 use super::expressions::written_null;
 use super::fit::{open, whole};
 use super::{BOOL, Called, Typer};
@@ -14,7 +15,7 @@ use crate::declared::names_parameter;
 use crate::hir::{
     self, BinaryOperator, Body, Expr, ExprKind, Hook, LocalId, Run, Stmt, Value, ValueCategory,
 };
-use crate::program::{DeclarationKind, LocalKind, RUN_CONFIG, Role, StoreStatement};
+use crate::program::{Declaration, DeclarationKind, LocalKind, RUN_CONFIG, Role, StoreStatement};
 use crate::syntax::{child, name_token, test_statements, tokens, ungrouped};
 use crate::types::{ConstantValue, Detail, NamedKind, Scalar, TraceStyle, Type};
 use crate::{codes, error};
@@ -80,14 +81,22 @@ impl<'a> Typer<'a> {
     /// They are read as the statements of a node's `start` are, which
     /// is where a node uses a capability before its graph runs: with
     /// no parameter and no input, each is value code.
-    pub(super) fn store(mut self, written: &[StoreStatement]) -> Option<Body> {
+    ///
+    /// Each statement is read under its own owner, `stand_ins` in
+    /// statement order: one block of locals and flow, and each
+    /// statement's written nodes found in its own syntax (#1469).
+    pub(super) fn store(
+        mut self,
+        written: &[StoreStatement],
+        stand_ins: &'a [Declaration],
+    ) -> Option<Body> {
         // UNIT-14: "Those statements ... are value code", whose operators
         // select among all candidates (GEN-5).
         self.modes.value_code = true;
         let statements = self.with_position(
             |modes| &mut modes.hook,
             Some(Hook::Start),
-            |typer| typer.store_statements(written),
+            |typer| typer.store_statements(written, stand_ins),
         );
         Some(Body {
             locals: self.flow.locals,
@@ -95,82 +104,95 @@ impl<'a> Typer<'a> {
         })
     }
 
-    fn store_statements(&mut self, written: &[StoreStatement]) -> Vec<Stmt> {
+    fn store_statements(
+        &mut self,
+        written: &[StoreStatement],
+        stand_ins: &'a [Declaration],
+    ) -> Vec<Stmt> {
         let mut statements = Vec::new();
-        for store in written {
-            let Some(node) = store.syntax.children().next() else {
-                continue;
+        for (store, stand_in) in written.iter().zip(stand_ins) {
+            let env = Env {
+                declaration: stand_in,
+                ..Env::clone(&self.env)
             };
-            if node.kind() == SyntaxKind::InjectDecl {
-                // FN-9: "An application injects `global_state`, which it
-                // uses only to set the run's store before its run
-                // statement (UNIT-14), and `run_config` (RUN-6), and no
-                // other."
-                for name in tokens(&node).filter(|token| token.kind() == SyntaxKind::Ident) {
-                    if name.text() != "global_state" && name.text() != RUN_CONFIG {
-                        self.results.diagnostics.emit(error(
-                            Category::Phase,
-                            codes::APPLICATION_STATEMENT,
-                            Location::new(self.env.file, name.span()),
-                            format!(
-                                "an application injects `run_config` and `global_state`, and \
-                                 not `{}`",
-                                name.text()
-                            ),
-                            "UNIT-14",
-                        ));
-                    }
+            self.with_env(env, |typer| typer.store_statement(store, &mut statements));
+        }
+        statements
+    }
+
+    /// One statement of an application's store, read under its owner.
+    fn store_statement(&mut self, store: &StoreStatement, statements: &mut Vec<Stmt>) {
+        let Some(node) = store.syntax.children().next() else {
+            return;
+        };
+        if node.kind() == SyntaxKind::InjectDecl {
+            // FN-9: "An application injects `global_state`, which it
+            // uses only to set the run's store before its run
+            // statement (UNIT-14), and `run_config` (RUN-6), and no
+            // other."
+            for name in tokens(&node).filter(|token| token.kind() == SyntaxKind::Ident) {
+                if name.text() != "global_state" && name.text() != RUN_CONFIG {
+                    self.results.diagnostics.emit(error(
+                        Category::Phase,
+                        codes::APPLICATION_STATEMENT,
+                        Location::new(self.env.file, name.span()),
+                        format!(
+                            "an application injects `run_config` and `global_state`, and \
+                             not `{}`",
+                            name.text()
+                        ),
+                        "UNIT-14",
+                    ));
                 }
-                statements.extend(self.inject(&node));
-                continue;
             }
-            let reported = self.results.diagnostics.len();
-            let statement = self.statement(&node);
-            // A call that is itself rejected is not judged again
-            // (ERR-9).
-            if self.results.diagnostics.len() == reported && !self.puts_to_the_store(&statement) {
+            statements.extend(self.inject(&node));
+            return;
+        }
+        let reported = self.results.diagnostics.len();
+        let statement = self.statement(&node);
+        // A call that is itself rejected is not judged again
+        // (ERR-9).
+        if self.results.diagnostics.len() == reported && !self.puts_to_the_store(&statement) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Phase,
+                    codes::APPLICATION_STATEMENT,
+                    store.at,
+                    "an application's statement before its run sets the run's store, and \
+                     this is no `put` on it"
+                        .to_string(),
+                    "UNIT-14",
+                )
+                .with_note("`inject global_state`, and then `put(global_state, key, value)`"),
+            );
+        } else if self.results.diagnostics.len() == reported {
+            // "its value is read as a constant's is (UNIT-13)": the
+            // store is `put`'s own argument, and is read by nothing
+            // the call is given. A value that reads the store,
+            // `get<i64>(global_state, "limit") + 1`, is no
+            // constant's. RUN-6: "Its `put` values may read
+            // `run_config` after that `inject`, and no other
+            // capability."
+            for at in self.reads_of_the_store(&statement) {
                 self.results.diagnostics.emit(
                     error(
                         Category::Phase,
                         codes::APPLICATION_STATEMENT,
-                        store.at,
-                        "an application's statement before its run sets the run's store, and \
-                         this is no `put` on it"
+                        at,
+                        "what a store statement puts is read as a constant's value is, \
+                         and reads no capability but `run_config`: the store is `put`'s \
+                         own argument"
                             .to_string(),
                         "UNIT-14",
                     )
-                    .with_note("`inject global_state`, and then `put(global_state, key, value)`"),
+                    .with_note(
+                        "a constant, a call of a `const fn` on constants, or a property of \
+                         `run_config` is such a value",
+                    ),
                 );
-            } else if self.results.diagnostics.len() == reported {
-                // "its value is read as a constant's is (UNIT-13)": the
-                // store is `put`'s own argument, and is read by nothing
-                // the call is given. A value that reads the store,
-                // `get<i64>(global_state, "limit") + 1`, is no
-                // constant's. RUN-6: "Its `put` values may read
-                // `run_config` after that `inject`, and no other
-                // capability."
-                for at in self.reads_of_the_store(&statement) {
-                    self.results.diagnostics.emit(
-                        error(
-                            Category::Phase,
-                            codes::APPLICATION_STATEMENT,
-                            at,
-                            "what a store statement puts is read as a constant's value is, \
-                             and reads no capability but `run_config`: the store is `put`'s \
-                             own argument"
-                                .to_string(),
-                            "UNIT-14",
-                        )
-                        .with_note(
-                            "a constant, a call of a `const fn` on constants, or a property of \
-                             `run_config` is such a value",
-                        ),
-                    );
-                }
             }
-            statements.push(statement);
         }
-        statements
+        statements.push(statement);
     }
 
     /// Where a `put` on the store reads the store again, in what it is

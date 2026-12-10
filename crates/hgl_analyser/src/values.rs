@@ -437,22 +437,15 @@ pub(crate) fn check(
         // UNIT-14: the statements an application sets its run's store
         // with are no declaration either. They are read together, as
         // the statements of one block are.
-        let mut store_body = module.store.first().and_then(|first| {
-            let stand_in = Declaration::stand_in(
-                "store",
-                first.at,
-                first.file,
-                &first.syntax,
-                Some(first.owner),
-                false,
-            );
+        let store_stand_ins = store_stand_ins(module);
+        let mut store_body = store_stand_ins.first().and_then(|first| {
             let env = Env {
                 body: BodyKind::ApplicationStore,
-                ..Env::new(program, module, &stand_in, &empty, found)
+                ..Env::new(program, module, first, &empty, found)
             };
             Typer::read(env, found.selecting, diagnostics)
                 .record_resolved_written(&resolved_written)
-                .store(&module.store)
+                .store(&module.store, &store_stand_ins)
         });
         // RUN-1, RUN-6: an application's run statement reads the
         // run configuration injected in the statements before it.
@@ -929,6 +922,39 @@ struct Selected<'e> {
     arguments: &'e [hir::Argument],
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Where a test asks for them, the `Typer::node_at` answers checked
+    /// against a site index on this thread: the owner, the location, and
+    /// whether a node was found (#1469). `None` records nothing.
+    pub(crate) static NODE_AT_CHECKS: RefCell<Option<Vec<(crate::body::OwnerId, Location, bool)>>> =
+        const { RefCell::new(None) };
+}
+
+/// The stand-ins an application's store statements are read under, one
+/// for each statement, in order (UNIT-14).
+///
+/// Each statement is an owner of its own, with its own site index, so
+/// each is read under its own owner, and `Typer::node_at` finds a
+/// statement's written nodes in that statement's syntax (#1469). The
+/// statements still share one block: one reader, one flow.
+fn store_stand_ins(module: &Module) -> Vec<Declaration> {
+    module
+        .store
+        .iter()
+        .map(|statement| {
+            Declaration::stand_in(
+                "store",
+                statement.at,
+                statement.file,
+                &statement.syntax,
+                Some(statement.owner),
+                false,
+            )
+        })
+        .collect()
+}
+
 /// What the earlier passes found of a module, each by the file and
 /// offset it is written at. It holds references only, so it is copied
 /// to each `Typer` (`Copy`).
@@ -1225,15 +1251,38 @@ impl<'a> Typer<'a> {
     }
 
     /// The outermost node of the declaration being read written at `at`.
+    ///
+    /// Debug builds check the answer, at every call, against the site
+    /// index of the owner the read is under (#1469): slice 5.1 (#1441)
+    /// answers from that index, and must answer as this scan does.
     fn node_at(&self, at: Location) -> Option<SyntaxNode> {
         if at.file != self.env.file {
             return None;
         }
-        self.env
+        let found = self
+            .env
             .declaration
             .syntax
             .descendants()
-            .find(|node| node.span() == at.span)
+            .find(|node| node.span() == at.span);
+        if cfg!(debug_assertions)
+            && let Some(tree) = &self.env.program.body_tree
+            && let Some(owner) = self.env.declaration.owner
+        {
+            assert_eq!(
+                tree.node_at(owner, at),
+                found.as_ref(),
+                "owner {}: `node_at` at {at:?} answers otherwise than its site index",
+                owner.0
+            );
+            #[cfg(test)]
+            NODE_AT_CHECKS.with_borrow_mut(|checks| {
+                if let Some(checks) = checks {
+                    checks.push((owner, at, found.is_some()));
+                }
+            });
+        }
+        found
     }
 
     /// Adds a local. `assigned` says whether it has a value from the

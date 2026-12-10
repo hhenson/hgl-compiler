@@ -132,7 +132,7 @@ fn has_error_in(diagnostics: &Diagnostics, at: Location) -> bool {
 
 /// Finds the owning file index, `InstantiateDecl` syntax node and owner
 /// for `at`.
-fn instantiation_syntax(
+pub(super) fn instantiation_syntax(
     module: &Module,
     at: Location,
 ) -> Option<(usize, SyntaxNode, crate::body::OwnerId)> {

@@ -81,6 +81,11 @@ pub struct Program {
     /// What each generic declaration leaves to its instances (GEN-7),
     /// recorded where it is admitted ([`Program::obligations`]).
     pub(crate) deferred_uses: std::cell::RefCell<crate::obligations::Deferred>,
+    /// The body tree of the files analysed and its bridge to their
+    /// syntax (#1254), while they are analysed; `None` after, and for a
+    /// program not made by analysis. Debug builds check each
+    /// `Typer::node_at` answer against its site index.
+    pub(crate) body_tree: Option<std::rc::Rc<crate::body::Built>>,
 }
 
 impl Program {
@@ -719,8 +724,11 @@ pub struct Declaration {
     pub file: usize,
     /// The declaration's syntax tree.
     pub(crate) syntax: SyntaxNode,
-    /// The declaration's owner in the body store (#1254). `None` for a
-    /// stand-in for a written query outside every owner.
+    /// The declaration's owner in the body store (#1254), whose site
+    /// index `Typer::node_at` answers as (#1469). A stand-in has the
+    /// owner of what it reads: a test's, a store or run statement's, an
+    /// `instantiate` item's. `None` for a stand-in for a written query
+    /// that no declaration or `instantiate` item holds.
     pub(crate) owner: Option<OwnerId>,
 }
 
