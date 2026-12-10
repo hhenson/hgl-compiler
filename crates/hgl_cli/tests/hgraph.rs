@@ -7415,6 +7415,45 @@ fn an_interrupt_of_hgl_alone_stops_a_run_in_real_time() {
     );
 }
 
+/// RUN-4 and CRUN-6 on the SDK: a graph wiring failure reports the
+/// construction phase without losing its code or HGL source location.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_construction_failure_reports_its_phase_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("construction_failure");
+    let file = write(
+        &root,
+        "audit.construction.hgl",
+        concat!(
+            "application audit.construction\n",
+            "\n",
+            "fn ticks(const value: i64) -> i64 { yield 1us: value }\n",
+            "fn entry() -> i64 {\n",
+            "    inject global_state\n",
+            "    return ticks(value: get<i64>(global_state, \"seed\"))\n",
+            "}\n",
+            "\n",
+            "eval entry()\n",
+        ),
+    );
+    let output = hgl_in(&["run", &argument(&root), "--target", "hgraph"], &[], &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = text(&output.stderr);
+    let last = stderr.lines().last().unwrap_or("");
+    assert!(
+        last.starts_with(
+            "hgl: audit.construction failed: value.missing_key: the global store holds nothing under 'seed'"
+        ),
+        "{stderr}"
+    );
+    assert!(last.contains(", construction, at "), "{stderr}");
+    assert!(last.ends_with(&format!(", raised at {file}:6")), "{stderr}");
+}
+
 /// CAP-6 on the SDK: every ordinary value put in the run's store is got
 /// back as itself, including nullables, structs, tuples, dictionaries,
 /// sets and deltas. Values are written in a node, where a graph is built,
@@ -7531,8 +7570,8 @@ fn store_values_and_failure_places_on_the_sdk() {
         (
             "demo.store.unbuilt",
             format!(
-                "hgl: demo.store.unbuilt failed: value.missing_key: the global store holds nothing under 'by', \
-                 raised at {module}:80"
+                "hgl: demo.store.unbuilt failed: value.missing_key: the global store holds nothing under 'by' \
+                 (in graph, construction, at 1970-01-01T00:00:00.000001), raised at {module}:80"
             ),
         ),
     ] {

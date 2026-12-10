@@ -36,6 +36,9 @@ struct Lifecycle {
 
 } // namespace
 
+/// Fails as generated graph-building code on an HGL source line does.
+void fails_while_wiring();
+
 TEST_CASE("assert raises takes a failure of its code alone (TST-10, TST-11)") {
     hglrt::testing::raises("numeric.out_of_range",
                            [] { (void)hglrt::add__i64_i64(std::numeric_limits<i64>::max(), 1); });
@@ -199,6 +202,25 @@ TEST_CASE("a failure of a run escapes the eval, with its code (CEVAL-6, ERR-8)")
     CHECK(code_raised([&] { (void)hglrt::testing::evaluate<i64>(unrecorded); }) == "(no code)");
 }
 
+TEST_CASE("a construction failure keeps its code, phase and HGL raise site (RUN-4, CRUN-6)") {
+    const hglrt::testing::Entry entry = [](hgraph::Wiring&, datetime) { fails_while_wiring(); };
+    try {
+        (void)hglrt::testing::run(entry);
+        FAIL("the run did not fail");
+    } catch (const std::exception& failure) {
+        const std::optional<hglrt::error> carried = hglrt::carried_error(failure);
+        REQUIRE(carried.has_value());
+        CHECK(carried->code == "value.missing_key");
+        REQUIRE(carried->context.has_value());
+        CHECK(carried->context->node == "graph");
+        CHECK(carried->context->phase == "construction");
+        CHECK(carried->context->evaluation_time == start);
+        CHECK(hglrt::describe(failure) ==
+              "value.missing_key: no seed (in graph, construction, at 1970-01-01T00:00:00.000001), "
+              "raised at audit/construction.hgl:6");
+    }
+}
+
 TEST_CASE("a run in real time starts at the host clock's present (CRUN-2, RUN-3)") {
     const datetime before = std::chrono::floor<hglrt::duration>(hgraph::engine_clock::now());
     const auto [present, none] = hglrt::testing::resolved({}, Mode::real_time);
@@ -207,4 +229,9 @@ TEST_CASE("a run in real time starts at the host clock's present (CRUN-2, RUN-3)
     CHECK(hglrt::testing::resolved({.length = 1s}, Mode::real_time).second.has_value());
     // A start given is kept.
     CHECK(hglrt::testing::resolved({.start = start + 1s}, Mode::real_time).first == start + 1s);
+}
+
+void fails_while_wiring() {
+#line 6 "audit/construction.hgl"
+    hglrt::fail("value.missing_key", "no seed");
 }

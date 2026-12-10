@@ -907,9 +907,9 @@ runner: planned
 transpiler: partial
 
 - The host stops the graph on success or failure and returns no result for a failed run.
-  It preserves captured failure provenance for the supported hook phases.
-- Left: Construction has no distinct HGL provenance tag where the underlying runtime
-  reports a build failure. Cleanup errors use the runtime's failure report.
+  It preserves captured failure provenance for the supported hook phases and
+  tags graph wiring failures with the construction phase and HGL raise site.
+- Left: Cleanup errors use the runtime's failure report.
 
 ## CRUN-7
 
