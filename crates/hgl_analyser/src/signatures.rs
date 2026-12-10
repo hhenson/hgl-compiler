@@ -506,9 +506,6 @@ fn generic_defaults(program: &Program, diagnostics: &mut Diagnostics) {
                 let GenericKind::Value(ty) = &generic.kind else {
                     continue;
                 };
-                if names_parameter(ty) {
-                    continue;
-                }
                 let Some(default) = generic_default(&declaration.syntax, generic) else {
                     continue;
                 };
@@ -523,6 +520,9 @@ fn generic_defaults(program: &Program, diagnostics: &mut Diagnostics) {
                     misplaced = true;
                 }
                 if misplaced {
+                    continue;
+                }
+                if names_parameter(ty) {
                     continue;
                 }
                 let place = format!("the generic value parameter `{}`", generic.name);

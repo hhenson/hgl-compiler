@@ -1307,6 +1307,8 @@ fn generic_value_parameter_defaults_reject_eval_and_run() {
 fn pass(value: i64) -> i64 => value
 const fn pick<const N: i64 = eval pass(value: [7])>() -> i64 => N
 const fn choose<const N: i64 = run pass(value: [7])>() -> i64 => N
+const fn generic_pick<T, const N: T = eval pass(value: [7])>() -> i64 => 0
+const fn generic_choose<T, const N: T = run pass(value: [7])>() -> i64 => 0
 "#,
     )]);
     assert_eq!(
@@ -1314,6 +1316,8 @@ const fn choose<const N: i64 = run pass(value: [7])>() -> i64 => N
         [
             "m.hgl:3:30 phase/run.position RUN-3",
             "m.hgl:4:32 phase/run.position RUN-3",
+            "m.hgl:5:39 phase/run.position RUN-3",
+            "m.hgl:6:41 phase/run.position RUN-3",
         ],
         "{}",
         checked.report
@@ -1330,6 +1334,8 @@ fn native_endpoint_parameter_defaults_reject_eval_and_run() {
 fn pass(value: i64) -> i64 => value
 native const fn seen(input: endpoint<i64> = eval pass(value: [7])) -> bool
 native const fn live(input: endpoint<i64> = run pass(value: [7])) -> bool
+native const fn grouped_seen(input: endpoint<i64> = (eval pass(value: [7]))) -> bool
+native const fn grouped_live(input: endpoint<i64> = (run pass(value: [7]))) -> bool
 "#,
     )]);
     assert_eq!(
@@ -1337,6 +1343,8 @@ native const fn live(input: endpoint<i64> = run pass(value: [7])) -> bool
         [
             "m.hgl:3:45 phase/run.position RUN-3",
             "m.hgl:4:45 phase/run.position RUN-3",
+            "m.hgl:5:54 phase/run.position RUN-3",
+            "m.hgl:6:54 phase/run.position RUN-3",
         ],
         "{}",
         checked.report
