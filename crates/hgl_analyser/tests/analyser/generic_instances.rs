@@ -4429,4 +4429,27 @@ fn a_membership_reads_a_callback_for_each_alternative() {
         "{}",
         checked.report
     );
+    // Each instance's callback selects its own member's candidate.
+    let in_callback = |caller: &str| {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        callback_bodies(&instance)
+            .iter()
+            .flat_map(|callback| called(&checked, callback))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(in_callback("c1"), ["add_(i64, i64)", "score(list<i64, 1>)"]);
+    assert_eq!(in_callback("c2"), ["add_(i64, i64)", "score(list<f64, 1>)"]);
+}
+
+/// The bodies of the anonymous functions given as arguments in `body`.
+fn callback_bodies(body: &Body) -> Vec<Body> {
+    let mut found = Vec::new();
+    walk_statements(&body.statements, &mut |value: &Expr| {
+        if let ExprKind::StaticCallable(callee) = &value.kind
+            && let Callee::Anonymous(function) = callee.as_ref()
+        {
+            found.push(function.body.clone());
+        }
+    });
+    found
 }

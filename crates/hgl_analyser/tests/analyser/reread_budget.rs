@@ -241,41 +241,56 @@ fn a_published_delta_is_judged_after_any_count() {
 }
 
 /// A construct whose judging reads its expressions again more often
-/// than this compiler does for one statement is reported (local
-/// `reading.limit`), and is never left unjudged: a comparison of lists
-/// nested eight deep tries each level as each candidate's parameter.
-/// A kept reading is used again only where the same type is expected,
-/// and each level is tried as several, so it stays past the allowance
-/// with readings kept (#1039). The statement after it is judged as it
+/// than this compiler does for one statement is reported
+/// (`reading.limit`), and is never left unjudged: a call nested forty
+/// deep whose result its place decides, `pick<T>(values: list<T>) -> T`,
+/// tries each level as each candidate's parameter, and each candidate
+/// expects the level inside as a different type, so no reading of it
+/// stands for another (#1039). The statement after it is judged as it
 /// would be alone.
 #[test]
 fn a_construct_past_its_allowance_is_reported_and_the_next_is_judged() {
-    let mut nested = String::from("maybe == null");
-    for _ in 0..8 {
-        nested = format!("[{nested}] == [true]");
-    }
+    let depth = 40;
+    let nested = format!("{}1{}", "pick([".repeat(depth), "])".repeat(depth));
     let text = format!(
-        "module m\nconst fn nested(maybe: i64?) -> i64 {{\n    let held = {nested}\n    \
+        "module m\n\
+         operator pick<T>(values: list<T>) -> T\n\
+         impl const fn pick(values: list<i64>) -> i64 => values[0]\n\
+         impl const fn pick(values: list<f64>) -> f64 => values[0]\n\
+         const fn nested(maybe: i64?) -> i64 {{\n    let held = {nested}\n    \
          let wrong = true + .nan\n    return 0\n}}\n"
     );
-    let checked = check(&[("m.hgl", &text)]);
+    let checked = on_sized_stack(text);
     assert_eq!(
-        checked.summary(),
+        checked,
         [
-            "m.hgl:3:5 type/reading.limit EXPR-5",
-            "m.hgl:4:22 operator/operator.no_candidate OPS-1",
+            "m.hgl:6:5 type/reading.limit EXPR-5",
+            "m.hgl:7:22 operator/operator.no_candidate OPS-1",
         ]
     );
 }
 
-/// EXPR-5, GEN-5: the same comparison nested four to seven deep is
-/// judged, with no report of its own, and the statement after it as it
-/// would be alone. Each level's trial reading of an operand is kept and
-/// used again where the same type is expected of it (#1039): before
-/// readings were kept, four levels were past the allowance.
+/// The findings of a module `m` of `text`, checked on the analyser's
+/// sized stack, as `hgl` checks it: deep nesting needs it.
+fn on_sized_stack(text: String) -> Vec<String> {
+    std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(move || check(&[("m.hgl", &text)]).summary())
+        .expect("a thread starts")
+        .join()
+        .expect("the analyser fits the stack")
+}
+
+/// EXPR-5, GEN-5: a comparison of lists nested as deep as the parser
+/// admits is judged, with no report of its own, and the statement after
+/// it as it would be alone. Each level tries the level inside as each
+/// candidate's parameter. A comparison's result is a `bool` whatever its
+/// place, so its reading is kept and used again for each (#1039):
+/// before readings were kept four levels were past the allowance, and
+/// before they were kept whatever the place, eight.
 #[test]
-fn a_comparison_nested_seven_deep_is_judged() {
-    for depth in 4..=7 {
+fn a_nested_comparison_is_judged_at_any_depth() {
+    for depth in [4, 7, 8, 16, 40] {
         let mut nested = String::from("maybe == null");
         for _ in 0..depth {
             nested = format!("[{nested}] == [true]");
@@ -284,9 +299,8 @@ fn a_comparison_nested_seven_deep_is_judged() {
             "module m\nconst fn nested(maybe: i64?) -> i64 {{\n    let held = {nested}\n    \
              let wrong = true + .nan\n    return 0\n}}\n"
         );
-        let checked = check(&[("m.hgl", &text)]);
         assert_eq!(
-            checked.summary(),
+            on_sized_stack(text),
             ["m.hgl:4:22 operator/operator.no_candidate OPS-1"],
             "depth {depth}"
         );
