@@ -219,7 +219,9 @@ impl Lower<'_> {
     }
 
     /// `inject out, clock` or `inject run_config{length: 3s}`: capability
-    /// lookup binding each name, then any configuration (TIME-8, RUN-6).
+    /// lookup binding each name (TIME-8). The configuration written after
+    /// a name follows that name's binder in the inputs, which is how a
+    /// reader tells whose it is (RUN-6).
     fn inject(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
         let id = self.reserve(site);
@@ -227,9 +229,13 @@ impl Lower<'_> {
         let names: Vec<_> = tokens(node)
             .filter(|token| token.kind() == SyntaxKind::Ident)
             .collect();
-        for name in names {
+        let mut kids = Kids::of(node);
+        let configurations = kids.all(|kid| kid.kind() == SyntaxKind::OperatorConfig);
+        let mut configurations = configurations.iter().peekable();
+        let mut names = names.iter().peekable();
+        while let Some(name) = names.next() {
             let binder = Binder {
-                name: Some(TokenSite::of(&name)),
+                name: Some(TokenSite::of(name)),
                 at: site,
                 policy: Policy::Inject,
                 modifiers: Vec::new(),
@@ -251,10 +257,13 @@ impl Lower<'_> {
                 value,
                 at: site,
             });
-        }
-        let mut kids = Kids::of(node);
-        if let Some(config) = kids.kind(SyntaxKind::OperatorConfig) {
-            inputs.extend(self.configuration(&config));
+            // The braces that stand before the next name are this one's.
+            let next = names
+                .peek()
+                .map_or(node.span().end, |next| next.span().start);
+            while let Some(config) = configurations.next_if(|config| config.span().start < next) {
+                inputs.extend(self.configuration(config));
+            }
         }
         self.set(
             id,
