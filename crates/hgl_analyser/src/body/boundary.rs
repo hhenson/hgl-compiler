@@ -5,8 +5,9 @@
 //! The list grows with each slice (#1437 to #1443). A listed file may not
 //! name the parser's syntax types, use rowan, the parser's AST or its
 //! tokens, or reach them through a renamed import, the analyser's shared
-//! syntax helpers (`crate::syntax`), a record's syntax handle or the
-//! bridge's readers. It may attach a handle to a record it makes
+//! syntax helpers (`crate::syntax`, which hold the node readers the
+//! unconverted passes share), a record's syntax handle or the bridge's
+//! readers. It may attach a handle to a record it makes
 //! (`Bridge::handle`) for the readers not yet converted; it never reads
 //! one. Slice 7 (#1443) makes the list every Rust file of the analyser
 //! but this module's builder.
@@ -25,6 +26,15 @@ pub(crate) const CONVERTED: &[&str] = &[
     "laws.rs",
     "signatures.rs",
     "signatures/native.rs",
+    // Slice 4 (#1440): written types and the early constant reader.
+    "read.rs",
+    "read/applications.rs",
+    "read/declarations.rs",
+    "read/forms.rs",
+    "read/packs.rs",
+    "read/scan.rs",
+    "types.rs",
+    "constant.rs",
 ];
 
 /// What a converted file's code may not write: the parser's syntax types
@@ -43,11 +53,11 @@ const FORBIDDEN: &[&str] = &[
     "syntax::",
     ".syntax",
     "syntax_node",
-    "crate::read::parameters",
     ".node(",
     "site_of(&",
     "locate_node",
     "node_of_use",
+    ".use_of(",
     "bridge.files",
     "bridge.owners",
 ];
@@ -122,6 +132,10 @@ mod tests {
         assert_eq!(
             violations("use crate::syntax::child;"),
             [(1, "crate::syntax"), (1, "syntax::")]
+        );
+        assert_eq!(
+            violations("let used = tree.bridge.use_of(owner, &node);"),
+            [(1, ".use_of(")]
         );
         assert!(violations("let syntax_free = MySyntaxNodes;").is_empty());
         assert!(violations("// SyntaxNode in a comment").is_empty());

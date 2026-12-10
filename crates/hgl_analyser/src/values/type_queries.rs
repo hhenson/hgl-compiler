@@ -32,6 +32,24 @@ pub(crate) fn outermost_type_queries(node: &SyntaxNode, found: &mut Vec<SyntaxNo
     }
 }
 
+/// [`query_type`] of the query `used`, written in `owner`, as the
+/// converted constant reader holds it (body-tree design, "Mixed
+/// readers"): the node the use was made at is read. A use with no node
+/// has been reported by the parser.
+pub(crate) fn query_type_of(
+    program: &Program,
+    file: FileId,
+    (owner, used): (crate::body::OwnerId, crate::body::Use),
+) -> QueryType {
+    let Some(tree) = program.body_tree.as_ref() else {
+        return QueryType::Unresolved;
+    };
+    match tree.bridge.node_of_use(&tree.store, owner, used) {
+        Some(node) => query_type(program, file, node),
+        None => QueryType::Unresolved,
+    }
+}
+
 /// Read a query in its declaration's lexical environment without emitting
 /// diagnostics. Used when `crate::constant` evaluates a module constant
 /// whose expression contains `type(...)` (TYPE-18).
@@ -418,7 +436,7 @@ fn is_declaration_level(program: &Program, module_index: usize, at: Location) ->
                 parent.kind(),
                 SyntaxKind::Param | SyntaxKind::StructMember | SyntaxKind::ConstantDecl
             )
-            && !crate::read::is_type(node.kind())
+            && !crate::syntax::is_type(node.kind())
         {
             return false;
         }
@@ -1039,7 +1057,7 @@ fn evaluate_deferred_declared(
         type_packs: &[],
         constants: &constants,
     };
-    let read = crate::constant::read(&node, expected, &scope);
+    let read = crate::syntax::constant_read(&node, expected, &scope);
     match read {
         Ok(value) if crate::constant::worked_out(&value) && !has_deferred_type_query(&value) => {
             pass.instance_dependent |= depends_on_instance;

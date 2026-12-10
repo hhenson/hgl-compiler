@@ -502,7 +502,7 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             // `place` named for the message.
             let check = |used: Use, ty: &Type, place: &str, diagnostics: &mut Diagnostics| {
                 let at = Location::new(file, span(used));
-                let read = match crate::constant::typed_use((owner, used), Some(ty), &scope) {
+                let read = match crate::constant::typed((owner, used), Some(ty), &scope) {
                     Ok(read) => read,
                     Err(fault) => {
                         if let Some(report) = fault.report(at, place, ty) {

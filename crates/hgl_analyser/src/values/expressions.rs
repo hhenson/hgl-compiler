@@ -514,7 +514,7 @@ impl<'a> Typer<'a> {
                     }
                 };
             }
-            _ => crate::constant::literal(&token),
+            _ => crate::syntax::literal(&token),
         };
         match read {
             Some((value, scalar)) => (ExprKind::Literal(value), Type::Scalar(scalar)),

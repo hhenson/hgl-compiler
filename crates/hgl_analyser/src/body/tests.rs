@@ -1228,3 +1228,121 @@ fn the_bridge_locates_a_node_and_the_node_of_a_use() {
     }
     assert!(gaps > 0, "the recovery golden has a recovered node");
 }
+
+/// What the type and constant readers ask of a use (#1440): what holds
+/// it, by slot or by parent edge; the name it writes, a wrapper writing
+/// none; its text, a space where trivia stood; and a node with no term
+/// of its own, found among its operation's descendants.
+#[test]
+fn a_use_answers_what_holds_it_and_how_it_is_written() {
+    use super::owner::Slot;
+    use super::walk::{Edge, Holder, Parents};
+    let text = concat!(
+        "module m\n",
+        "struct Box<T> { value: T }\n",
+        "const fn f(a: list<i64,  2 /* two */ + 1>, b: Box<pc::Curve>) -> i64 => (a)[0]\n",
+    );
+    let (_, built) = built(text);
+    let body = built
+        .store
+        .owners
+        .iter()
+        .find(|owner| owner.declaration.role == OwnerRole::Function)
+        .expect("the function");
+    let parents = Parents::of(body);
+    let list = body.root(Slot::ParamType(0)).expect("a's type");
+    assert_eq!(
+        parents.holder(list.term),
+        Some(Holder::Root(Slot::ParamType(0)))
+    );
+    assert_eq!(super::walk::text(body, list), "list<i64, 2 + 1>");
+    // The size, the list's second input, held by it.
+    let Term::Apply { inputs, .. } = body.term(list.term) else {
+        panic!("a list type is an application");
+    };
+    let size = inputs[1].value;
+    assert_eq!(
+        parents.holder(size.term),
+        Some(Holder::Term {
+            parent: list,
+            edge: Edge::Input(1)
+        })
+    );
+    assert_eq!(parents.root(size.term), Some(Slot::ParamType(0)));
+    assert_eq!(super::walk::text(body, size), "2 + 1");
+    // `Box<pc::Curve>`: the name the specialization writes, and its
+    // argument's qualified name.
+    let boxed = body.root(Slot::ParamType(1)).expect("b's type");
+    assert_eq!(
+        super::walk::name(body, boxed).map(|name| &*name.text),
+        Some("Box")
+    );
+    let Term::Apply { inputs, .. } = body.term(boxed.term) else {
+        panic!("a generic named type is a specialization");
+    };
+    let curve = inputs.last().expect("the argument").value;
+    assert_eq!(
+        super::walk::name(body, curve).map(|name| &*name.text),
+        Some("Curve")
+    );
+    assert_eq!(
+        parents.ancestors(curve.term).collect::<Vec<_>>(),
+        [boxed],
+        "the specialization holds its argument"
+    );
+    // `(a)[0]`: the group writes no name of its own; its operand does.
+    let reached = super::walk::written(body, super::walk::roots(body));
+    let index = reached
+        .iter()
+        .find(|node| body.origin(node.site).form == WrittenForm::Index)
+        .expect("the index");
+    let Term::Apply { inputs, .. } = body.term(index.term) else {
+        panic!("an index is an application");
+    };
+    // The index's base is the group's use of `a`'s term.
+    let group = inputs[0].value;
+    assert_eq!(body.origin(group.at).form, WrittenForm::Paren);
+    assert_eq!(super::walk::name(body, group), None);
+    let operand = super::walk::ungrouped(body, group);
+    assert_eq!(
+        super::walk::name(body, operand).map(|name| &*name.text),
+        Some("a")
+    );
+}
+
+/// An empty `{}` of configuration has no term: the operation keeps it
+/// as a written node among its descendants, before its operand
+/// (#1440).
+#[test]
+fn an_empty_configuration_stays_among_its_operations_nodes() {
+    use super::owner::Slot;
+    let (_, built) = built("module m\nconst A: i64 = -{} 1\nconst B: i64 = -(1 +{x: 1} 2)\n");
+    let configured = |name: &str| {
+        let body = built
+            .store
+            .owners
+            .iter()
+            .find(|owner| owner.declaration.name.as_ref().map(|name| &*name.text) == Some(name))
+            .expect("the constant");
+        let value = body.root(Slot::Value).expect("its value");
+        let operator = body
+            .origin(value.at)
+            .tokens
+            .first()
+            .expect("the minus")
+            .1
+            .span;
+        let Term::Apply { inputs, .. } = body.term(value.term) else {
+            panic!("a negation is an application");
+        };
+        let before = body
+            .origin(inputs.last().expect("the operand").at)
+            .span
+            .start;
+        super::walk::written_within(body, value, operator.end, before)
+            .any(|origin| origin.form == WrittenForm::OperatorConfig)
+    };
+    assert!(configured("A"));
+    // The configuration inside the operand is the operand's own.
+    assert!(!configured("B"));
+}
