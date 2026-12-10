@@ -431,6 +431,63 @@ fn a_law_default_is_a_bool_and_other_defaults_cannot_read_formal_arguments() {
 }
 
 #[test]
+fn a_configured_law_call_uses_the_ordinary_default_scope() {
+    // UNIT-7, GEN-18: only the plain law predicate may read a formal.
+    let declarations = concat!(
+        "module m\n",
+        "const fn associative{extra: i64}(f: const fn(i64, i64) -> i64) -> bool => f(extra, extra) == 0\n",
+    );
+    let check_default = |default: &str| {
+        check(&[(
+            "m.hgl",
+            &format!(
+                "{declarations}const fn probe<const law: bool = {default}>(f: const fn(i64, i64) -> i64, n: i64) -> bool => law\n"
+            ),
+        )])
+    };
+    let accepted = check_default("associative(f)");
+    assert!(!accepted.rejected, "{}", accepted.report);
+
+    let rejected = check_default("associative{extra: n}(f)");
+    assert!(rejected.rejected, "{}", rejected.report);
+    let hidden: Vec<_> = rejected
+        .findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.code.as_str(),
+                finding.rule,
+                finding.primary.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        hidden,
+        [
+            ("name/default.formal_argument", "UNIT-7", "n"),
+            ("name/default.formal_argument", "UNIT-7", "f")
+        ],
+        "{}",
+        rejected.report
+    );
+}
+
+#[test]
+fn a_configured_call_with_a_law_name_can_read_the_defining_scope() {
+    // UNIT-7, GEN-18: the signature reader checks this as a normal call.
+    let accepted = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const operand: i64 = 2\n",
+            "const fn associative{extra: i64}(value: i64) -> bool => value == extra\n",
+            "const fn probe<const law: bool = associative{extra: 2}(operand)>() -> bool => law\n",
+        ),
+    )]);
+    assert!(!accepted.rejected, "{}", accepted.report);
+}
+
+#[test]
 fn law_queries_and_defaults_follow_a_forwarded_function_identity() {
     // GEN-18, FN-17: the given operator identity follows a callback through
     // a generic body; a named function or an anonymous one has no law.

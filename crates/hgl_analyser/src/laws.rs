@@ -60,8 +60,8 @@ fn first_identifier(path: &[TokenSite]) -> Option<&TokenSite> {
 
 /// A GEN-18 predicate of one bare function parameter, `associative(f)`
 /// or `commutative(f)`, in a requirement or generic default: the law and
-/// the parameter's name. It is written as a constraint call or as a call
-/// with one positional argument. Other call forms retain ordinary name
+/// the parameter's name. It is written as a constraint call or as a plain
+/// call with one positional argument. Other call forms retain ordinary name
 /// resolution. Grouping is transparent (GEN-15): `(e)` is a use of
 /// `e`'s term. A node the parser recovered is read as its own node.
 pub(crate) fn predicate(body: &OwnerBody, at: Use) -> Option<(Law, String)> {
@@ -106,9 +106,9 @@ pub(crate) fn predicate_term(body: &OwnerBody, term: TermId) -> Option<(Law, Str
             };
             let operands = inputs
                 .iter()
-                .filter(|input| body.origin(input.at).form != WrittenForm::ConfigArg)
                 .map(|input| {
-                    // The predicate has no named argument or spread.
+                    // GEN-18 requires a plain call: configuration, named
+                    // arguments and spreads all have other input forms.
                     (input.role == Role::Positional
                         && body.origin(input.at).form == WrittenForm::Arg)
                         .then_some(input.value)
