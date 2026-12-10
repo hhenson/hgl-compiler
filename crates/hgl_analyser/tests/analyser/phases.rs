@@ -833,6 +833,55 @@ fn a_tests_local_declarations_hold_the_tests_statements() {
     );
 }
 
+/// TST-1: a helper written after a test's statements is misplaced, and
+/// the parser recovers it inside the test's block. It is still a named
+/// function with a body of its own: what it holds is not the test's
+/// (TST-3, RUN-6), and the test's own statements after it are.
+#[test]
+fn a_misplaced_helper_holds_no_statements_of_its_test() {
+    let checked = check_broken(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "integration_test scoped {\n",
+            "    assert true\n",
+            "    fn helper() -> i64 {\n",
+            "        inject run_config\n",
+            "        return 1\n",
+            "    }\n",
+            "    return\n",
+            "}\n",
+        ),
+    )]);
+    // The parser's TST-1 report, then the test's own `return`, and
+    // nothing from the helper's `inject` (5:16) or `return` (6:9).
+    assert_eq!(checked.front_end_errors, 1, "{}", checked.report);
+    let reported: Vec<(&str, &str)> = checked
+        .report
+        .match_indices("error[")
+        .map(|(start, _)| {
+            let rest = &checked.report[start..];
+            let code = &rest[6..rest.find(']').unwrap()];
+            let at = rest.split("m.hgl:").nth(1).unwrap();
+            (code, &at[..at.find('\n').unwrap()])
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            ("parse/syntax.expected_token", "4:5"),
+            ("phase/test.statement_phase", "8:5"),
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(checked.report.contains("rule TST-1"), "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:5 phase/test.statement_phase TST-3"]
+    );
+}
+
 /// RUN-6: an `inject run_config` in a test's local constant initializer
 /// has no place in the enclosing test either: in an integration test it
 /// stands inside a declaration, not among the leading statements, and

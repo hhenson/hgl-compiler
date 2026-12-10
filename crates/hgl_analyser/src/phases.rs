@@ -30,7 +30,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_string;
 use hgl_source::FileId;
 
-use crate::body::walk::{Written, extras, own, roots, written};
+use crate::body::walk::{Written, extras, own, roots, written, written_short_of};
 use crate::body::{
     BodyStore, OriginId, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm,
     terms::{Operand, Role as InputRole},
@@ -101,8 +101,11 @@ fn phase_of(store: &BodyStore, declaration: &Declaration) -> Option<Phase> {
 /// The written constructs `roots` reach in a function or test's own
 /// body, in written order. An anonymous function (FN-14) has a body of
 /// its own, and a test's named helper (TST-1) is an owner of its own.
+/// So is a named function the parser recovered inside the body, a
+/// helper written after a test's statements say: the walk stops at it
+/// and goes on with what follows.
 fn own_constructs(body: &OwnerBody, roots: impl IntoIterator<Item = Use>) -> Vec<Written> {
-    written(body, roots)
+    written_short_of(body, roots, |form| form == WrittenForm::FnDecl)
         .into_iter()
         .filter(|construct| !construct.in_lambda)
         .collect()
