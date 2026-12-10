@@ -44,11 +44,12 @@ transpiler: partial
 
 parser: done
 
-- Category keywords `struct` and `enum` occur only after a membership's `in`.
+- Category keywords `struct`, `abstract struct` and `enum` occur only after a membership's `in`.
 
 analyser: partial
 
 - Category membership tests the nominal kind, including generic structs, and excludes nullable types, other composites, native types and ordinary constants. Stated category facts are preserved through generic calls; negation and disjunction do not invent positive category evidence. The complete `examples.categories` illustration executes all three selections, with the separate `i64` call rejected.
+- `struct` holds for a concrete struct alone and `abstract struct` for an abstract one alone, tested on the static type during candidate selection: two parameters typed as an abstract parent select only an `abstract struct` candidate, whatever the values given. `S in struct || S in abstract struct` and an `each` over `field_types(S)` state a struct of either kind; a forwarded or quantified requirement proves only the categories it states, and a field loop reads a parameter of either kind (GEN-10, CTRL-15). `examples.abstract_category` is accepted, OPS-14's two `compare_` constraints select as it states, and `(Timed, Timed)` is `operator.no_candidate` (#1071).
 - A category stated for a reflected pack member applies to that pack and key (GEN-7, GEN-17).
 - A positive conjunctive `any` equality binds one unresolved generic from the first matching pack entry, and so may its membership in a set of types that each name the unresolved generic: the first matching entry's alternatives are taken in the order written, and the first alternative that can hold binds it (GEN-10). An alternative binds only where every other part of it is resolved, the T of a `strip_null(T)` it names included, and the unresolved generic stands inside no `strip_null`. Tentative bindings are discarded on a failed trial and conjuncts revisited to a fixed point. Negation and disjunction only test supplied bindings. The same binding holds where the `requires` stands on the operator declaration, read with the call's reflected packs, as it does on a candidate; the result the binding completes is then the output the call requests, so `keyed(scaled, prices, two)` in an unannotated `let` is a `dict<str, f64>`.
 - `strip_null(T)` is a type a `requires` reads, and nowhere else: written where a type is written there, as `Ps[arg]` is (GEN-17), it is the resolved T without its outer `?`, and binds nothing; a `?` within a part of T is untouched. Where T is not resolved the form supplies no type, so an alternative that names it is left out of the set, and a function given bare resolves through the alternatives that remain (FN-17). Written elsewhere it is no type (`type.not_a_type`).
@@ -150,6 +151,8 @@ analyser: partial
 
 analyser: partial
 
+- A generic declaration records what it leaves to its instances: GEN-7's instance entries I1 to I6 and I8, each with its place and the instance input that makes it need a reading (`obligations`). An instance reads its body again only where a recorded obligation needs a reading with its inputs (hgl-compiler#1040).
+- A use of a result each instance's selected candidate gives is judged in the instance (I3): a struct's `requires` that the generic candidate's provisional result fails is recorded at the construction and not rejected where the declaration is written; each instance reads it with the selected type and rejects at the call that makes it (hgl-compiler#681). A membership trial types an operator call's result given to another call or operator as the member's instance selects it, a literal in it read as that candidate's parameter (EXPR-5, hgl-compiler#734); a use no member admits still rejects where it is declared, with no call (D2).
 - A structurally admitted fallback can prove a call in a generic body. A condition on an exact candidate can select that candidate when the instance provides the needed type.
 - Inline pack-key passes are checked when an instance supplies its keys. Only the branch a constant condition selects is read. A failing pass reports at the call that made the instance and names the failing body and any nested instances (FN-19, CTRL-16). A standalone `for key in arg_keys(Ps)` composes its body once per key, in the pack's order, only in the instance that supplies the pack; each pass is its own body, an outer `var` carries across passes, and the key reads as its constant there (GEN-17).
 
@@ -202,7 +205,7 @@ analyser: partial
 
 analyser: done
 
-- Property domains are ordinary concrete value types. A generic domain rejects with local `property.domain`.
+- Property domains are ordinary concrete value types. A generic domain rejects with `property.domain`.
 - Each domain in a clause gets its laws and expects its own identity type (EXPR-5). A repeated domain in one or more clauses, or a repeated property in one clause, rejects at the later domain or property (`property.duplicate`).
 - Law queries read the public operator's metadata for the concrete operand type; an ordinary or anonymous function declares no guarantee. Metadata performs no arithmetic transformation.
 
@@ -232,7 +235,7 @@ analyser: partial
 - Left: positive existential constraints do not yet prove a nonempty pack for tuple indexing (#724).
 - A named operator requirement under `each` or `any` checks the value candidates for the current concrete type or key, including nested written types (GEN-16). The candidate's return value does not determine the verdict.
 - An ordinary value context rejects the borrowed view from `schemas(pack)`.
-- `each` and `any` over `field_types(S)` in the `requires` of a function, a candidate and a struct. The view is each field's declared type, a parent's first, with the struct's arguments in place (TYPE-4). Over a type that is no struct neither holds. It is tested in candidate selection (GEN-5) and for a named operator requirement (GEN-16); no body is read. A requirement that comes through the view to itself with no `!` on the cycle holds there. One that comes back to itself outside the view does not hold that way (GEN-16, #1073), and a generic call's requirement is answered with the same steps it was tested with, so it takes the candidate a direct call selects. Where a requirement tested on the way to such a repeat holds with the repeat left out and does not hold with it counted, the program rejects as under a negation, at the call or the requirement that began the whole test (`requires.cycle`, whose catalogue row is proposed; GEN-16 checks a repeat through no view alike). `field_types(Row)` and `field_types(alias::Row)` name a struct that takes no generic argument or whose only parameter is a pack that admits none (the empty pack), or an enum or native type, over which neither quantifier holds; no argument, more than one, or one that is no name reports local `field_types.form`, and a name that binds no type, a generic value parameter or a type pack included, `type.not_a_type`; a struct's type pack is expanded in its fields, and `Ts[key]` takes the member at the struct's key; a candidate's options keep their call values beside the view (GEN-6). A positive `each` says `S` is a struct and makes its requirements known for the field value of a value-code loop over a value of `S` (GEN-7, CTRL-12); each instance rereads the loop with its own fields. Across `||`, in the condition or inside the `each` body, only the requirements both alternatives resolve to alike are known, and an `each` speaks for the parameter its subject is bound to, not one of the same name. `field_types` elsewhere is `name.unknown`.
+- `each` and `any` over `field_types(S)` in the `requires` of a function, a candidate and a struct. The view is each field's declared type, a parent's first, with the struct's arguments in place (TYPE-4). Over a type that is no struct neither holds. It is tested in candidate selection (GEN-5) and for a named operator requirement (GEN-16); no body is read. A requirement that comes through the view to itself with no `!` on the cycle holds there. One that comes back to itself outside the view does not hold that way (GEN-16, #1073), and a generic call's requirement is answered with the same steps it was tested with, so it takes the candidate a direct call selects. Where a requirement tested on the way to such a repeat holds with the repeat left out and does not hold with it counted, the program rejects as under a negation, at the call or the requirement that began the whole test (`requires.cycle`, whose catalogue row is proposed; GEN-16 checks a repeat through no view alike). `field_types(Row)` and `field_types(alias::Row)` name a struct that takes no generic argument or whose only parameter is a pack that admits none (the empty pack), or an enum or native type, over which neither quantifier holds; no argument, more than one, or one that is no name reports `field_types.form`, and a name that binds no type, a generic value parameter or a type pack included, `type.not_a_type`; a struct's type pack is expanded in its fields, and `Ts[key]` takes the member at the struct's key; a candidate's options keep their call values beside the view (GEN-6). A positive `each` says `S` is a struct and makes its requirements known for the field value of a value-code loop over a value of `S` (GEN-7, CTRL-12); each instance rereads the loop with its own fields. Across `||`, in the condition or inside the `each` body, only the requirements both alternatives resolve to alike are known, and an `each` speaks for the parameter its subject is bound to, not one of the same name. `field_types` elsewhere is `name.unknown`.
 - Left: the view over a value of an abstract `S` in a loop (hgl_spec#298); a cycle through `!` is not told (hgl_spec#292); graph field loops (#373).
 
 transpiler: partial
@@ -316,7 +319,7 @@ parser: partial
 analyser: partial
 
 - A constraint call that names an operator is a requirement, and names a value operation
-- An operand written as a value, `answer(7)`, or a set, `answer({i64, str})`, rejects where the requirement is written (GEN-16, local `requirement.operand`); a type, a generic type parameter and a pack member `Ts[key]` stand, and an index built on a name nothing binds keeps only `name.unknown` where the name is read (UNIT-10)
+- An operand written as a value, `answer(7)`, or a set, `answer({i64, str})`, rejects where the requirement is written (GEN-16, `requirement.operand`); a type, a generic type parameter and a pack member `Ts[key]` stand, and an index built on a name nothing binds keeps only `name.unknown` where the name is read (UNIT-10)
 - A candidate that marks a parameter `var` answers none
 - Where a call selects a candidate it is tested with the candidate's generic parameters in place, as the call it names would select: one most-specific value candidate admits the types supplied and gives the arrow's type where one is stated, the operator's defaults taking part (GEN-8)
 - A requirement's result arrow is taken as written: a candidate that gives `result<R, error>` or `R?` answers no arrow of the payload, `-> i64` over a `result` or an `R?`, and `-> i64?` over a `result`, reject at the call (`requires.unmet`) because a required call cannot materialize the implicit read (ERR-15, hgl_spec#306). The result asked whole, TYPE-14 widening to `T?` over a candidate that gives `T`, the GEN-5 guaranteed candidate asked for the complete result, and the ordinary direct-call read (ERR-15) are unchanged. The rule holds for every operator: Core's `convert(T) -> str` is not answered by a candidate that gives `result<str, error>` (#939), with no rule special to `convert`
@@ -372,9 +375,10 @@ analyser: done
 
 ## GEN-19
 
-analyser: planned
+analyser: partial
 
-- Index and member syntax binding to `getitem_` and `getattr_`.
+- `getattr_(x, name)` with a constant `str` name is the read `x.name`: a literal, a constant, a named argument, and the name of a field loop's pass (CTRL-15), in an ordinary body and in each instance of a generic one. It types and rejects as `x.name` does (`member.unknown`, EXPR-7). A value whose type has no member the language reads, an enum among them, keeps the operator's candidates; a name that is not constant leaves the call to them, which core has none of (`operator.no_candidate`, GEN-5). In a generic body the read of a value of the loop's own type has that pass's field type, so an `each` over `field_types(S)` covers it; a value of another type is checked in each instance (GEN-7). Outside a loop, a parameter its requirement states is a struct is read in each instance, where a missing field is `member.unknown`; one with no such requirement keeps the operator's candidates, those a requirement states. Tested in `value_code.rs` and `demo.struct_iteration.hgl`; `examples.generic_stats` uses it.
+- Left: index and member syntax binding a program's `getitem_` and `getattr_` candidates (#1283).
 
 ## GEN-20
 
@@ -387,3 +391,101 @@ analyser: planned
 analyser: planned
 
 - Structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.
+
+## GEN-22
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-23
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-24
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-25
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-26
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-27
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-28
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-29
+
+parser: planned
+
+- An expansion among type arguments, GEN-10 slice 1 #1336.
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-30
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-31
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-32
+
+parser: planned
+
+- An expansion among type arguments, GEN-10 slice 1 #1336.
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-33
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-34
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-35
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-36
+
+analyser: planned
+
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.

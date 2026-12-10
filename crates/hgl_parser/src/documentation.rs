@@ -219,6 +219,20 @@ fn read_examples(
     }
 }
 
+/// Reads the HGL fences of a normalized Markdown fragment (SDOC-7, SDOC-9).
+/// The returned fence spans are relative to `text`.
+pub fn markdown_examples(text: &str, in_examples: bool) -> Vec<Example> {
+    let mut examples = Vec::new();
+    let mut ordinal = 0;
+    read_examples(
+        &comment_lines(text, 0),
+        in_examples,
+        &mut ordinal,
+        &mut examples,
+    );
+    examples
+}
+
 /// One recognized SDOC-3 section or a stretch of unheaded prose.
 pub struct Section<'a> {
     heading: Option<&'static str>,

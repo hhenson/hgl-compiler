@@ -90,6 +90,52 @@ struct SolverProgress {
     /// `cycle_note` to name the cycle in the
     /// rejection the test reports (GEN-16).
     left_out: Rc<Vec<Rc<LeftOut>>>,
+    /// Which root and repeats, and which left-out records, these are:
+    /// a memoised reading compares them, never where they are stored.
+    stamps: Stamps,
+}
+
+/// A number for each state of the root and repeats and of the left-out
+/// records, new at each change and never given again, so two equal
+/// numbers are one state, however memory is reused (`super::readings`,
+/// #1039). The rollback check compares the records, not these, so it
+/// holds them equal.
+#[derive(Clone, Copy, Default)]
+#[cfg_attr(debug_assertions, derive(Debug))]
+struct Stamps {
+    root: u64,
+    left_out: u64,
+}
+
+impl PartialEq for Stamps {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// The next unused stamp (`Stamps`). A thread-local counter
+/// (`thread_local!` gives each thread its own) never gives a number twice.
+fn next_stamp() -> u64 {
+    thread_local! {
+        static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    }
+    NEXT.with(|next| {
+        let stamp = next.get();
+        next.set(stamp + 1);
+        stamp
+    })
+}
+
+impl SolverProgress {
+    /// Notes a change to the root or the repeats.
+    fn root_changed(&mut self) {
+        self.stamps.root = next_stamp();
+    }
+
+    /// Notes a change to the left-out records.
+    fn left_out_changed(&mut self) {
+        self.stamps.left_out = next_stamp();
+    }
 }
 
 /// The saved progress and append positions of a speculative solver read.
@@ -98,6 +144,89 @@ pub(in crate::values) struct SolverMark {
     answered_len: Option<usize>,
     replay_len: Option<usize>,
     candidate: Option<(usize, usize)>,
+}
+
+/// The requirement tests a reading stands under (`Solver::reading_context`).
+pub(in crate::values) struct SolverContext {
+    under_test: Vec<Tested>,
+    requirements_testing: Vec<Testing>,
+    test_root: Option<Location>,
+    /// While a whole test is underway: whether it has kept its root, and
+    /// the repeats it has met. A reading reads them only to keep the
+    /// root once and each repeat once (`remember_root`, `repeat`).
+    root: Option<(bool, Vec<Tested>)>,
+    /// The repeats left out so far, which a reading reads only to record
+    /// each once (`repeat`).
+    left_out: Vec<Tested>,
+    /// What the reading read of the tests below it, once it has ended.
+    observed: Option<Observed>,
+}
+
+/// What a reading being kept reads of the requirement tests that stood
+/// where it began (#1039). A test it begins and ends itself it reads as
+/// any reading of the same syntax would; one that stood before it is
+/// read only by key, to look for a repeat (`repeat`, GEN-16), for a
+/// requirement under test (`known_answer`) and for how many tests of
+/// one operator stand (GEN-13). Where the reading found none of those
+/// below it, another reading of it stands under any tests in which
+/// those keys are not found either, and in which no operator stands
+/// more often. One that found a test below it is read again unless the
+/// tests are the same ([`SolverContext`]).
+#[derive(Clone, Default)]
+#[cfg_attr(debug_assertions, derive(Debug))]
+pub(in crate::values) struct Observed {
+    /// How many named requirements were being tested where it began.
+    testing: usize,
+    /// How many requirements were under test where it began.
+    under_test: usize,
+    /// The answer cache in use where it began, and its length.
+    answers: (u64, usize),
+    /// The named requirements looked for below it and not found there.
+    absent: Vec<Testing>,
+    /// The requirements looked for under test below it and not found.
+    absent_under_test: Vec<Tested>,
+    /// For each operator whose tests were counted, how many stood below it.
+    counts: Vec<(OperatorRef, usize)>,
+    /// True once it found a test, a requirement or an answer below it.
+    found_below: bool,
+}
+
+/// The readings being kept, innermost last, with what each has read,
+/// and which answer cache is in use. Rollback leaves them alone: what a
+/// reading read stays read. The rollback check compares the solver's
+/// tests, not these, so it holds them equal.
+#[derive(Default)]
+#[cfg_attr(debug_assertions, derive(Debug))]
+struct Observers {
+    stack: Vec<Observed>,
+    /// A stamp for the answer cache in use, new where a test installs one.
+    answers: u64,
+}
+
+impl PartialEq for Observers {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+// The rollback check's copy of the solver (`Solver` is `Clone` there)
+// compares no observers, and copying them at every mark would cost as
+// much as the readings they observe: the copy has none.
+impl Clone for Observers {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// The solver's progress as a reading leaves it: counts, and the
+/// stamps of the root, repeats and left-out records (`Solver::footprint`). Two equal
+/// footprints taken around one reading say it recorded nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::values) struct SolverFootprint {
+    past_requiring: u32,
+    cycles: u32,
+    root: Option<u64>,
+    left_out: u64,
 }
 
 /// The current test an admission may attribute a candidate to (GEN-16).
@@ -127,6 +256,9 @@ pub(in crate::values) struct Solver {
     /// The named operator requirements being tested, the outermost
     /// first (GEN-10).
     requirements_testing: Vec<Testing>,
+    /// What the readings being kept have read of the tests that stood
+    /// where each began (`super::readings`, #1039).
+    observers: Observers,
     /// Where the whole test of requirements now underway began: the
     /// call or the requirement that began it (GEN-16). `None` while no
     /// test is underway. A test that comes, with a negation on the way,
@@ -189,6 +321,204 @@ impl Solver {
         }
     }
 
+    /// The requirement tests a reading made now stands under, or `None`
+    /// where no reading may be kept: while a test is run again each way
+    /// or answered for the record, whose readings record verdicts
+    /// (`super::readings`, #1039).
+    pub(in crate::values) fn reading_context(&self) -> Option<SolverContext> {
+        self.keeps_readings().then(|| SolverContext {
+            under_test: self.under_test.clone(),
+            // The candidate a frame tests is read only to record where a
+            // repeat leaves it out (`LeftOut`): a pure reading records
+            // none, and a trial's record is taken back with it.
+            requirements_testing: self
+                .requirements_testing
+                .iter()
+                .map(|testing| Testing {
+                    candidate: None,
+                    ..testing.clone()
+                })
+                .collect(),
+            test_root: self.test_root,
+            root: self.live_root(),
+            left_out: self.left_out_keys().cloned().collect(),
+            observed: None,
+        })
+    }
+
+    /// Begins observing a reading being kept: see [`Observed`].
+    pub(in crate::values) fn observe(&mut self) {
+        let answers = (
+            self.observers.answers,
+            self.admission_answered.as_ref().map_or(0, Vec::len),
+        );
+        self.observers.stack.push(Observed {
+            testing: self.requirements_testing.len(),
+            under_test: self.under_test.len(),
+            answers,
+            ..Observed::default()
+        });
+    }
+
+    /// Ends the innermost observation, keeping what it read in `context`.
+    pub(in crate::values) fn observed(&mut self, context: &mut SolverContext) {
+        context.observed = self.observers.stack.pop();
+    }
+
+    /// Ends the innermost observation, for a reading that is not kept.
+    pub(in crate::values) fn forget_observation(&mut self) {
+        self.observers.stack.pop();
+    }
+
+    /// True when a reading made in `context` stands under the same
+    /// requirement tests as one made now, with the same repeats recorded.
+    pub(in crate::values) fn in_context(&self, context: &SolverContext) -> bool {
+        if !self.keeps_readings()
+            || self.test_root.is_some() != context.test_root.is_some()
+            || self.live_root() != context.root
+            || !self.left_out_keys().eq(&context.left_out)
+            || self.requirements_testing.is_empty() != context.requirements_testing.is_empty()
+            || self.under_test.is_empty() != context.under_test.is_empty()
+        {
+            return false;
+        }
+        match &context.observed {
+            // It read nothing of the tests below it but by key: those
+            // keys are not found here either, and no operator stands
+            // more often.
+            Some(observed) if !observed.found_below => {
+                observed.absent.iter().all(|absent| {
+                    !self
+                        .requirements_testing
+                        .iter()
+                        .any(|testing| testing.same_requirement(absent))
+                }) && observed
+                    .absent_under_test
+                    .iter()
+                    .all(|key| !self.under_test.contains(key))
+                    && observed.counts.iter().all(|(operator, count)| {
+                        self.under_test
+                            .iter()
+                            .filter(|(tested, ..)| tested == operator)
+                            .count()
+                            <= *count
+                    })
+            }
+            _ => {
+                self.test_root == context.test_root
+                    && self.under_test == context.under_test
+                    && self.requirements_testing.len() == context.requirements_testing.len()
+                    && self
+                        .requirements_testing
+                        .iter()
+                        .zip(&context.requirements_testing)
+                        .all(|(now, then)| {
+                            now.same_requirement(then)
+                                && now.site == then.site
+                                && now.through_fields == then.through_fields
+                                && now.negated == then.negated
+                        })
+            }
+        }
+    }
+
+    /// Notes, for each reading being kept, a named requirement looked for
+    /// among the tests standing: where it was found below the reading,
+    /// or not found at all.
+    fn note_testing(&mut self, testing: &Testing, found: Option<usize>) {
+        for observed in &mut self.observers.stack {
+            match found {
+                Some(at) if at >= observed.testing => {}
+                Some(_) => observed.found_below = true,
+                None if observed
+                    .absent
+                    .iter()
+                    .any(|absent| absent.same_requirement(testing)) => {}
+                None => observed.absent.push(Testing {
+                    candidate: None,
+                    ..testing.clone()
+                }),
+            }
+        }
+    }
+
+    /// Notes, for each reading being kept, a requirement looked for under
+    /// test, and how many tests of its operator stand.
+    fn note_under_test(&mut self, key: &Tested) {
+        for observed in &mut self.observers.stack {
+            let below = &self.under_test[..observed.under_test.min(self.under_test.len())];
+            if below.contains(key) {
+                observed.found_below = true;
+            } else if !observed.absent_under_test.contains(key) {
+                observed.absent_under_test.push(key.clone());
+            }
+            let count = below.iter().filter(|(tested, ..)| *tested == key.0).count();
+            match observed
+                .counts
+                .iter_mut()
+                .find(|(operator, _)| *operator == key.0)
+            {
+                Some((_, known)) => *known = (*known).max(count),
+                None => observed.counts.push((key.0, count)),
+            }
+        }
+    }
+
+    /// Notes, for each reading being kept, an answer read from the cache
+    /// at `index`: one kept before the reading began is found below it.
+    fn note_answer(&mut self, index: usize) {
+        let stamp = self.observers.answers;
+        for observed in &mut self.observers.stack {
+            if observed.answers.0 == stamp && index < observed.answers.1 {
+                observed.found_below = true;
+            }
+        }
+    }
+
+    /// What a reading may read of the root and repeats of the whole test
+    /// underway: see [`SolverContext`]. Where none is underway they are
+    /// read by none: the next test clears them where it begins
+    /// (`enter_root`).
+    fn live_root(&self) -> Option<(bool, Vec<Tested>)> {
+        self.test_root.map(|_| {
+            (
+                self.progress.spec_root.is_some(),
+                self.progress
+                    .flip_records
+                    .iter()
+                    .map(|record| record.key.clone())
+                    .collect(),
+            )
+        })
+    }
+
+    fn left_out_keys(&self) -> impl Iterator<Item = &Tested> {
+        self.progress.left_out.iter().map(|record| &record.key)
+    }
+
+    fn keeps_readings(&self) -> bool {
+        !self.answering
+            && !self.speculating
+            && self.flip_verdict.is_none()
+            && self.flip_run.is_none()
+    }
+
+    /// What a reading may leave in the solver's progress, compared
+    /// before and after it to tell whether it changed any (#1039).
+    /// Where no whole test is underway, the root a past test kept and
+    /// its repeats are read by none: the next test clears them where it
+    /// begins (`enter_root`), so they are left out.
+    pub(in crate::values) fn footprint(&self) -> SolverFootprint {
+        let progress = &self.progress;
+        let live = self.test_root.is_some();
+        SolverFootprint {
+            past_requiring: progress.past_requiring,
+            cycles: progress.cycles,
+            root: live.then_some(progress.stamps.root),
+            left_out: progress.stamps.left_out,
+        }
+    }
+
     /// Number of recursion cycles found so far (GEN-16).
     pub(in crate::values) fn cycles(&self) -> u32 {
         self.progress.cycles
@@ -228,15 +558,22 @@ impl Solver {
 
     /// A standalone check starts with no earlier candidate rejections (GEN-16).
     pub(super) fn clear_idle_rejections(&mut self) {
-        if self.requirements_testing.is_empty() {
+        if self.requirements_testing.is_empty() && !self.progress.left_out.is_empty() {
             Rc::make_mut(&mut self.progress.left_out).clear();
+            self.progress.left_out_changed();
         }
     }
 
     fn clear_repeats(&mut self) {
-        self.progress.spec_root = None;
-        Rc::make_mut(&mut self.progress.flip_records).clear();
-        Rc::make_mut(&mut self.progress.left_out).clear();
+        if self.progress.spec_root.is_some() || !self.progress.flip_records.is_empty() {
+            self.progress.spec_root = None;
+            Rc::make_mut(&mut self.progress.flip_records).clear();
+            self.progress.root_changed();
+        }
+        if !self.progress.left_out.is_empty() {
+            Rc::make_mut(&mut self.progress.left_out).clear();
+            self.progress.left_out_changed();
+        }
     }
 
     // Replay pairs verdicts by the chain containing this test. The
@@ -253,7 +590,8 @@ impl Solver {
 }
 
 /// A named operator requirement being tested (GEN-16), one step of the requirements a test has come through.
-#[cfg_attr(debug_assertions, derive(Clone, Debug, PartialEq))]
+#[derive(Clone)]
+#[cfg_attr(debug_assertions, derive(Debug, PartialEq))]
 pub(super) struct Testing {
     /// The operator it names.
     pub(super) operator: OperatorRef,
@@ -385,6 +723,8 @@ pub(super) struct RequirementAdmission {
     tested: bool,
     pushed: bool,
     outer_cache: Option<Vec<(Tested, Answered)>>,
+    /// The stamp of the answer cache it replaced (`Observers`).
+    outer_answers: u64,
 }
 
 /// The scoped modes of the reads replaying a whole test.
@@ -451,6 +791,7 @@ impl Solver {
     pub(super) fn remember_root(&mut self, root: impl FnOnce() -> SpecRoot) {
         if self.progress.spec_root.is_none() {
             self.progress.spec_root = Some(Rc::new(root()));
+            self.progress.root_changed();
         }
     }
 
@@ -494,12 +835,17 @@ impl Solver {
         let outer_cache = tested
             .then(|| self.admission_answered.replace(Vec::new()))
             .flatten();
+        let outer_answers = self.observers.answers;
+        if tested {
+            self.observers.answers = next_stamp();
+        }
         let frame = self.admission_frame().filter(|_| tested || pushed);
         RequirementAdmission {
             frame,
             tested,
             pushed,
             outer_cache,
+            outer_answers,
         }
     }
 
@@ -507,6 +853,7 @@ impl Solver {
     pub(super) fn end_admission(&mut self, admission: RequirementAdmission) {
         if admission.tested {
             self.admission_answered = admission.outer_cache;
+            self.observers.answers = admission.outer_answers;
             self.pop_key();
         }
         if admission.pushed {
@@ -533,6 +880,9 @@ impl Solver {
         }
         let root = self.progress.spec_root.clone()?;
         let records = std::mem::take(&mut self.progress.flip_records);
+        if !records.is_empty() {
+            self.progress.root_changed();
+        }
         Some(ReplayPlan { root, records })
     }
 
@@ -561,10 +911,14 @@ impl Solver {
     /// Decide a return to an active requirement (GEN-10, GEN-16).
     /// A cycle location is evidence for the caller's diagnostic.
     pub(super) fn repeat(&mut self, testing: &Testing) -> Option<(Step, Option<Location>)> {
-        let earlier = self
+        let found = self
             .requirements_testing
             .iter()
-            .rposition(|earlier| earlier.same_requirement(testing))?;
+            .rposition(|earlier| earlier.same_requirement(testing));
+        if !self.observers.stack.is_empty() {
+            self.note_testing(testing, found);
+        }
+        let earlier = found?;
         // The steps of the cycle: those tested after the test it comes
         // back to, and the repeat itself. GEN-16 reads a `!` that any
         // of them stands under: from the repeated candidate's `requires`
@@ -642,6 +996,7 @@ impl Solver {
                     .chain([testing.key()])
                     .collect(),
             }));
+            self.progress.left_out_changed();
         }
         if !self.speculating
             && !self.answering
@@ -658,6 +1013,7 @@ impl Solver {
                 through_fields,
                 depth: earlier + 1,
             }));
+            self.progress.root_changed();
         }
         Some((step, None))
     }
@@ -665,6 +1021,9 @@ impl Solver {
     /// The cached verdict, repeated candidate rejection, or recursion limit
     /// for a named requirement. No outcome means to read its candidates.
     pub(super) fn known_answer(&mut self, key: &Tested, negated: bool) -> Option<Option<Answered>> {
+        if !self.observers.stack.is_empty() {
+            self.note_under_test(key);
+        }
         if self.under_test.contains(key) {
             return Some(Some(Answered::Unmet));
         }
@@ -679,6 +1038,10 @@ impl Solver {
             .filter(|(tested, ..)| *tested == key.0)
             .count();
         if instances >= REQUIRING {
+            // What the bound gives depends on every test standing.
+            for observed in &mut self.observers.stack {
+                observed.found_below = true;
+            }
             self.progress.past_requiring += 1;
             return Some(None);
         }
@@ -692,12 +1055,20 @@ impl Solver {
         // `requirement_step` reads it: the operands alone
         // cannot say, a zero-operand requirement has none.
         if !negated
-            && let Some(answer) = self
+            && let Some((index, answer)) = self
                 .admission_answered
                 .as_ref()
-                .and_then(|cache| cache.iter().find(|(tested, _)| *tested == *key))
-                .map(|(_, answer)| answer.clone())
+                .and_then(|cache| cache.iter().position(|(tested, _)| *tested == *key))
+                .map(|index| {
+                    (
+                        index,
+                        self.admission_answered.as_ref().unwrap()[index].1.clone(),
+                    )
+                })
         {
+            if !self.observers.stack.is_empty() {
+                self.note_answer(index);
+            }
             return Some(Some(answer));
         }
         None
@@ -880,6 +1251,7 @@ mod tests {
                 spec_root: Some(root.clone()),
                 flip_records: Rc::new(vec![flip.clone()]),
                 left_out: Rc::new(vec![rejected.clone()]),
+                stamps: Stamps::default(),
             },
             ..Solver::default()
         };

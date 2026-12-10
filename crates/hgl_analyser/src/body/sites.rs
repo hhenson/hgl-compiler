@@ -1,0 +1,129 @@
+//! The site index, and the temporary bridge to the parser's tree.
+//!
+//! The **site index** answers "which written occurrence has exactly this
+//! span?" for one owner, the question `Typer::node_at` answers today by
+//! scanning the declaration's syntax in preorder. It gives the same
+//! answer: the outermost node with that span, equal-span wrappers
+//! included (an expression statement before its call), and nothing for a
+//! span no node has or a location in another file. An owner's index
+//! covers the owners written inside it too (a test's helpers), as
+//! `node_at`'s scan of the test's syntax does.
+//!
+//! The **bridge** maps each written origin to its rowan node and back,
+//! for readers not yet converted to the core (body-tree design, "Mixed
+//! readers"). It holds the parser's nodes, which are neither `Send` nor
+//! `Sync`, so it lives beside the frozen [`super::BodyStore`], not in it.
+//! Slice 7 (#1443) deletes it.
+
+use hgl_diagnostics::Location;
+use hgl_parser::{HasSpan, SyntaxNode};
+use hgl_source::{FileId, Span};
+
+use super::BodyStore;
+use super::origin::OriginId;
+use super::owner::OwnerId;
+
+/// A written occurrence: an origin of one owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Site {
+    /// The owner whose origin table holds it.
+    pub(crate) owner: OwnerId,
+    /// The origin.
+    pub(crate) origin: OriginId,
+}
+
+/// One indexed span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Entry {
+    span: Span,
+    /// The written node's preorder position: the outermost of equal
+    /// spans has the smallest.
+    order: u32,
+    site: Site,
+}
+
+/// The sorted spans of one owner's written origins, nested owners'
+/// included.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SiteIndex {
+    file: Option<FileId>,
+    entries: Vec<Entry>,
+}
+
+impl SiteIndex {
+    /// An index of `sites`, each a span, a preorder position and a site,
+    /// in `file`.
+    pub(crate) fn new(file: FileId, sites: impl IntoIterator<Item = (Span, u32, Site)>) -> Self {
+        let mut entries: Vec<Entry> = sites
+            .into_iter()
+            .map(|(span, order, site)| Entry { span, order, site })
+            .collect();
+        entries.sort_by_key(|entry| (entry.span.start, entry.span.end, entry.order));
+        entries.shrink_to_fit();
+        SiteIndex {
+            file: Some(file),
+            entries,
+        }
+    }
+
+    /// The outermost written occurrence at exactly `at`, as
+    /// `Typer::node_at` finds it: `None` for another file and for a span
+    /// no written node has.
+    pub(crate) fn at(&self, at: Location) -> Option<Site> {
+        if self.file != Some(at.file) {
+            return None;
+        }
+        self.all_at(at.span).next()
+    }
+
+    /// Every written occurrence at exactly `span`, outermost first.
+    pub(crate) fn all_at(&self, span: Span) -> impl Iterator<Item = Site> + '_ {
+        // `partition_point` is a binary search: the first entry not
+        // before `span` in the index's order.
+        let first = self
+            .entries
+            .partition_point(|entry| (entry.span.start, entry.span.end) < (span.start, span.end));
+        self.entries[first..]
+            .iter()
+            .take_while(move |entry| entry.span == span)
+            .map(|entry| entry.site)
+    }
+
+    /// The indexed spans, in index order, with their preorder positions.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (Span, u32, Site)> + '_ {
+        self.entries
+            .iter()
+            .map(|entry| (entry.span, entry.order, entry.site))
+    }
+}
+
+/// The owner-local bridge between written origins and rowan nodes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Bridge {
+    /// For each owner, the node of each written origin, by origin.
+    pub(crate) owners: Vec<Vec<SyntaxNode>>,
+    /// For each file header, the node of each origin, by origin.
+    pub(crate) files: Vec<Vec<SyntaxNode>>,
+}
+
+impl Bridge {
+    /// The rowan node of a written site. Panics for a synthetic origin,
+    /// which has none.
+    pub(crate) fn node(&self, site: Site) -> &SyntaxNode {
+        &self.owners[site.owner.index()][site.origin.index()]
+    }
+
+    /// The written site of `node`, searched in `owner`'s index: the
+    /// origin whose node it is.
+    pub(crate) fn site_of(
+        &self,
+        store: &BodyStore,
+        owner: OwnerId,
+        node: &SyntaxNode,
+    ) -> Option<Site> {
+        store.owners[owner.index()]
+            .sites
+            .all_at(node.span())
+            .find(|site| self.node(*site) == node)
+    }
+}

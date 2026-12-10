@@ -1,0 +1,6 @@
+application demo.live
+use demo.statements::{counter}
+
+inject run_config{length: 3s}
+put(global_state, "limit", 3)
+run counter(tick: every(1s))

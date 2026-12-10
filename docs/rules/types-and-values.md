@@ -318,7 +318,9 @@ transpiler: partial
 - Writes a nullable of a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs as
   one endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against
-  null, applies partial field deltas and refines in a hook (#965, #1234).
+  null, applies partial field deltas and refines in a hook; a replayed null
+  between present values publishes nothing through a guarded read (#965,
+  #1234, #1228).
 - Left: a nullable of a struct with an optional struct field (deferred in
   `bundle_field` and `nullable_struct_field`) or a list field (at any depth,
   including behind an atomic field), a refined read of one in a graph, and a
@@ -417,7 +419,7 @@ analyser: partial
 - `Type`-valued generic arguments (in calls, written struct applications, signatures, struct fields/parents, and defaults) defer `type(...)` evaluation past `read` so same-module calls, constructors, annotated or inferred locals, declared unassigned locals, and module `Type` constants derived from them resolve with full lexical context while preserving operand diagnostics (GEN-8, GEN-13). Delayed declaration dependencies resolve to a fixed point. In a generic body, the concrete instance determines an overload-dependent query used as an argument.
 - Cold `type(...)` queries of typed module constants (including self-referential `const SELF: Type = type(SELF)` and mutually queried constants) read the constant's declared type without evaluating its value or reporting `constant.cycle`, while expressions, sizes, and generic value arguments that read the constant's value still reject cycles (UNIT-13). A declared type that names a struct without generic arguments depends on the struct's omitted generic defaults (GEN-2), not its field types, the same as the spelled default (#1198).
 - Proposed: an explicit delta of Type or a value that stores one rejects with `shape/delta.unsupported_shape` (TYPE-16).
-- A cold query that reads a member of a constant, `type(L.items)`, also depends on the constants written in the type of each field it selects, through nested members and a parent's fields (TYPE-4), so a cycle through that field type rejects with `constant.cycle`. `type(L)` reads no field type (UNIT-13, #1415).
+- A cold query that reads a member of a constant, `type(L.items)`, also depends on the constants written in the type of each field it selects, through nested members and a parent's fields (TYPE-4), so a cycle through that field type rejects with `constant.cycle`. A list, dictionary or literal tuple index on the way selects the element type, so `type(L.boxes[0].items)` reads the type of `items` too (#1424). `type(L)` reads no field type (UNIT-13, #1415).
 - Left: Type-containing connections lack the proposed source rejection (#907); nested forbidden-delta diagnostics may duplicate or cascade (#908).
 
 transpiler: partial
@@ -430,3 +432,33 @@ transpiler: partial
   by their checker stub (#874), and unresolved anonymous-function query operands (#906)
   decline before native compilation. A query block with `return 5` can already
   reject at source against its enclosing `Type` result (#906).
+
+## TYPE-19
+
+analyser: unscheduled
+
+- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+
+## TYPE-20
+
+analyser: unscheduled
+
+- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+
+## TYPE-21
+
+analyser: unscheduled
+
+- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+
+## TYPE-22
+
+analyser: unscheduled
+
+- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+
+## TYPE-23
+
+analyser: unscheduled
+
+- Added by the Spec pin raise (#1453). No stage cites or tests it yet.

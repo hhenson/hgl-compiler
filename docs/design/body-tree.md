@@ -1,0 +1,272 @@
+# A desugared, untyped core for the analyser
+
+This is the implementation specification for #1254. It replaces the analyser’s reads of the parser’s rowan tree with one desugared, untyped tree of core terms for each source owner. Seven slices implement it (#1437 to #1443).
+
+## Rules
+
+1. **One reader of rowan.** The builder is the only code in `hgl_analyser` that reads the parser’s tree. Every other pass reads the builder’s output. That includes assembly, declaration, resolution, `forms`, `phases`, `read`, `laws`, `signatures`, the early constant reader, typing and instance reads.
+2. **Full desugaring.** Every surface form lowers to the core vocabulary below. No core variant stands for a surface form.
+3. **The written form lives in the origin.** A rule that judges how something was written reads the origin’s `WrittenForm` and token sites. No reader parses a slice of source text or walks a shadow syntax tree.
+4. **The early constant reader is ported.** `constant.rs` reads the core. #1041 later replaces the port with its evaluator over typed HIR.
+5. **Nothing observable changes.** Each slice preserves the accepted and rejected programs, the typed HIR, every diagnostic (order, category, code, message, notes, primary and related spans) and both reading budgets. This is a change of representation. It implements no rule and changes no entry in the [rule ledger](../rules.md).
+6. **The store is frozen.** After building it is immutable and `Send + Sync`. IDs are local to their owner.
+
+## The body tree
+
+At entry to `analyse_with_test_candidates`, before assembly, the builder reads each parsed file and its runnable documentation examples. It emits file headers, imports, declaration descriptors and one immutable tree of core terms per source owner. A source owner is a declaration, a named test (a runnable documentation example included), an application’s store or run statement, or an explicit `instantiate` item. Assembly groups file descriptors into modules. Declaration collection assigns semantic identities to owners. The builder resolves no name. The same body can then be read with different bindings, expected types, flow states and instance inputs.
+
+### The core vocabulary
+
+| Form | What a reader gets |
+| --- | --- |
+| `Atom`, `Ref` | An untyped literal payload or a reference to resolve. Source names keep their qualification. Builtin type names and spec-defined operator identities can be designated directly. |
+| `Apply` | A head and ordered input edges. A head can be a callable term, a core operator identity or an analyser primitive. Calls, projections, construction, type application and static queries use this one form. |
+| `Region`, `Bind`, `Lambda` | Ordered steps and an optional tail, introduction of a lexical binding, and a callable scope. A region may be visited conditionally or more than once. It introduces no return target: a `Leave` inside it names the enclosing `Lambda` or owner. |
+| `Select`, `Iterate` | Selection among guarded regions and iteration of a region over a domain. They preserve branch scope, binder scope and evaluation order. The semantic reader decides static selection, runtime flow, graph composition or constraint evaluation. |
+| `Leave`, `Gap` | An explicit transfer to a return target, or an unavailable input with its recovery children. A yield is a resumable effect. A valid omitted argument is absence from the call’s inputs. |
+
+**Illustrative Rust sketch.** These are the complete term variants. Expressions and statements share IDs. An expression statement is a step edge, a block is a region, and a written type is an addressable root into these same terms.
+
+```rust
+struct OwnerId(u32);
+struct TermId(u32);                           // local to an owner
+struct OriginId(u32);                         // local to a source file or mapped fence
+struct Use { term: TermId, at: OriginId }     // a written occurrence of a core term
+struct BodyStore { files: Vec<FileHeader>, owners: Vec<OwnerBody> }
+struct FileHeader {
+    source: MappedSource,                     // source text, line table and fence mappings
+    module: ModuleHeader, imports: Vec<Import>, items: Vec<OwnerId>,
+    origins: Vec<Origin>,
+}
+struct OwnerBody {
+    key: SourceOwner,                         // file, lexical parent and source ordinal
+    declaration: Descriptor,                  // name, role, modifiers and attachments
+    at: OriginId,
+    roots: Vec<(Slot, Use)>,                  // body, signature, requires, defaults, etc.
+    terms: Vec<Term>,
+}
+enum Term {
+    Atom(LiteralPayload), Ref(NameKey),
+    Apply { head: Head, inputs: Vec<Input> },
+    Region { steps: Vec<Use>, tail: Option<Use> },
+    Bind { slot: Binder, annotation: Option<Use>, init: Option<Use> }, // Binder: name site and storage policy
+    Lambda { params: Vec<Binder>, result: Option<Use>, body: Use },
+    Select { subject: Option<Use>, arms: Vec<Arm> },   // no subject for a static choice
+    Iterate { domain: Use, binders: Vec<Binder>, body: Use, collect: CollectionMode },
+    Leave { target: ReturnScope, value: Option<Use> },
+    Gap { surviving: Vec<Use> },
+}
+enum Head { Callable(Use), Identity(CoreName), Primitive(Operation) }
+struct Input { role: Role, mode: ReadMode, value: Use, at: OriginId }
+struct Arm { test: Match, body: Use, at: OriginId } // Boolean, label, default or static test
+struct WrittenTypeSite { owner: OwnerId, root: Use } // key of the type reader's results
+struct Origin {
+    form: WrittenForm,                         // catalogue in the lowering tables
+    at: Location,                              // original file and half-open byte span
+    tokens: Vec<(TokenRole, TokenSite)>,       // original spelling and byte span
+    written_node_count: usize,
+    source_order: u32,                         // original preorder, breaks equal-span ties
+    wrapped: Option<OriginId>,                 // operand occurrence of an erased wrapper
+    enclosing_scope: Option<OriginId>,         // enclosing written diagnostic/fuel scope
+}
+```
+
+An owner ID indexes the store. File order and lexical preorder determine IDs before module assembly. A file header owns its origin table and orders its declarations. Slots distinguish parameter and return types, value/type arguments, requirements, defaults, fields, properties, effects and body roots. A descriptor carries declaration data such as a name, parameter modes, visibility or owning test and refers to these slots. Descriptors contain no executable syntax. A `Binder` carries the name’s site and its policy: `let`, `var`, `state` or `cache` storage, a parameter’s passing mode, or a pack’s cardinality. A `NameKey` is `builtin(keyword)` or `lexical(path)`, the path as written. The type reader publishes each written type by its `WrittenTypeSite`. Nodes, slots and input edges retain their own occurrences. For example, a call has an origin at the whole call, its labelled input has an origin at the argument, and the input’s value has its own origin.
+
+A head names a Core identity wherever pinned Core declares one for the operation (`add_`, `neg_`, `getitem_`, `getattr_`). A primitive is used only where pinned Core declares none. The primitives are aggregate construction (`product`, `sequence`, `braces`), type construction (one per type constructor, `Function` with its callable phase among them), `specialize`, the static type query, requirement predicates, range construction, `store`, capability lookup, hook registration (`start`, `stop`, `when`), `yield`, `assert`, `raises`, `eval`, `run` and `instantiate`. Slice 1 fixes the list. A head changes how a reader finds its operands. It switches no reader: each form is typed where it is typed today. An operator symbol goes through the selector as now. An index or member projection keeps its direct reader, with the constant-index check and the `Index` or `Member` HIR, until GEN-19 is implemented. `Apply` carries no selected overload, type or constant value. Roles are positional, labelled, configuration, spread, generic and binder, plus the named operand slots a primitive defines, such as the `base` and `key` of a projection and the `param` and `result` of a function type. Modes distinguish an ordinary value, a place, a type operand, a cold operand and a conditional region. Preserve the order of input edges even when binding permutes them into formal order. The order of candidate *trials* stays the typer’s. Sharing an ID does not authorize evaluating its effects twice.
+
+**Origins survive many-to-one and one-to-many lowering.** For `(e)` the enclosing use and the operand point to one term through different origins. The outer origin links to the wrapped occurrence, so a bare-name rule sees the parentheses and a fault in the name can use the inner span. For a compound write, several core operations can point back to one assignment and its specific place, token and RHS. A generated temporary has an owner-local hygienic identity and a blame site at the source operation. Preserve wrapper occurrences, including a braced tail’s expression statement, in the source index. A missing child has an insertion site and zero written nodes. A recovered subtree has its original extent/count and readable children. Consumers follow core edges for operands and consult origins for rules about spelling, diagnostic attribution and fuel.
+
+**`WrittenForm` is a closed catalogue.** Each parser node kind in [`kind.rs`](../../crates/hgl_parser/src/kind.rs) has a tag, named after the kind without a trailing `Expr` or `Stmt` (`FnDecl`, `ScalarType`, `Call`). An application’s file-level items are the exception, because `RunStmt` would collide with `RunExpr`: `RunStmt` is `RunItem` and `StoreStmt` is `StoreItem`. A kind whose rules depend on its token has one tag per token class (`Integer` and `Float` for `Literal`). `Missing`, `Recovered` and `UnreadComparison` have no node kind. The lowering tables name tags by family, so `Decl` stands for every declaration kind and `TypeName` for the scalar and named types. Slice 1 fixes the catalogue, and its test fails on a node kind that has no tag or no golden.
+
+### Worked example
+
+```hgl
+module demo
+const fn apply(f: const fn(value: i64) -> i64) -> i64 => f(value: (1,)[0])
+```
+
+The slice 1 golden prints owners in source order, then roots in slot order and terms in first-visit preorder, reserving the parent’s ID before its children. Inline the relevant origin as `WrittenForm@start..end/count`, with byte offsets in the original file. Token sites carry spans. A `Ref` prints its `NameKey`. An `Apply` prints its head as `callable(term)`, `identity(name)` or the primitive with its parameter, and each input as its role, label and value. The compact view omits empty input lists and unreferenced wrapper records. The full origin fixture checks those records too.
+
+```text
+owner o0 demo.apply file=0 FnDecl@12..86/20 name="apply"@21..26
+  param[0] "f"@27..28 type=n0
+  result=n3 body=n4
+n0 Apply type(Function) FunctionType@30..57/6 mode=const
+  param "value"@39..44 -> n1   result -> n2
+n1 Ref builtin(i64) ScalarType@46..49/1
+n2 Ref builtin(i64) ScalarType@54..57/1
+n3 Ref builtin(i64) ScalarType@62..65/1
+n4 Region ArrowBody@66..86/9 arrow="=>"@66..68 steps=[] tail=n5
+n5 Apply callable(n6) Call@69..86/8
+  labelled "value"@71..76 -> n7 Arg@71..85/5
+n6 Ref lexical(f) Name@69..70/1
+n7 Apply identity(getitem_) Index@78..85/4 open="["@82..83 close="]"@84..85
+  base -> n8   key -> n10
+n8 Apply aggregate(product) Tuple@78..82/2 comma=","@80..81
+  positional -> n9
+n9 Atom integer("1") Integer@79..80/1
+n10 Atom integer("0") Integer@83..84/1
+```
+
+Resolution binds `n6` to `f`. The type reader publishes its callable signature at `n0` and the three written `i64` sites. Typing follows `n4.tail` to `n5`. Its labelled edge matches the formal of `n0`. At `n7` today’s index reader sees a product with one entry and constant index zero (EXPR-7) and produces the same `Index` HIR. It checks the projected `i64` against the formal. FN-7 checks the call’s result against `n3`. The index, tuple and arrow survive as origins on `Apply` and `Region`. Their sites distinguish a bad index, a bad call label and an exhausted arrow scope. The counts are the rowan `descendants().count()` of each written node, the node itself included.
+
+```mermaid
+flowchart TD
+    P["Parser output · rowan and mapped fences"] --> B["Builder · only analyser reader of rowan"]
+    B --> U["File and declaration records · untyped core · origins"]
+    U --> A["Assemble, declare, import and resolve"]
+    U --> S["Forms, phase classification, written types, laws and signatures"]
+    U --> C["Early constant reader · port in constant.rs"]
+    A --> S
+    C -->|"facts requested by the current pass"| S
+    U --> T["Lexical typing and instance reads"]
+    S --> T
+    T --> H["Typed HIR · checked instance set"]
+    P -.-> X["Outside analyser · #1043 retires ModuleFile.syntax and the syntax_node accessors, read by hgl_doc and the driver's run-config replacement"]
+```
+
+## Surface-to-core lowering
+
+Each row gives its `WrittenForm` tags (or tag family) and the sites the builder must record. Punctuation that matters to a rule stays available even if the corresponding wrapper disappears. Normalization describes the *input* to a check. Enabled operations and diagnostic codes still follow the pinned spec/Core and the current implementation’s coverage. [Parser node inventory](../../crates/hgl_parser/src/kind.rs) · [Pinned grammar mirror](../../crates/hgl_parser/tests/fixtures/grammar.ebnf) · [Rule ledger](../rules.md)
+
+### Values, calls and places
+
+| Surface forms | Lowering | Rule and origin evidence | Diagnostic risk |
+| --- | --- | --- | --- |
+| Integer, float, string/text block, boolean, null, duration, tenor, temporal literal | `Atom(payload)`. Keep integer magnitude until the expected type or unary-minus rule is known. | EXPR-5, LEX-2, LEX-7, LEX-11, LEX-13, LEX-20, LEX-23, LEX-25, LEX-28, TYPE-2, TYPE-14, TYPE-17. `Integer/Float/String/TextBlock/Bool/Null/Duration/Tenor/Temporal` and raw literal site. | Fixing `1` to i64 early rejects a valid f64 context. Keep invalid literal and mapped text positions. |
+| Bare/qualified name, explicit or implied enum member | `Ref(path)`, projection of an explicit base, or member lookup with an expected-type receiver. Enum construction uses ordinary application. | UNIT-2, UNIT-10, TYPE-7, EXPR-5. `Name/Qualified/Member/ImpliedMember`, segments, qualifier, dot and member. | Alias failure, unknown field and missing enum context have different codes and sites. |
+| Group, empty/singleton/multiple tuple, entry pair | Group reuses its operand. Tuple and pair use product construction with ordered entries. | EXPR-1, EXPR-8, EXPR-9. `Group/Tuple/Pair`, delimiters, comma or colon and each element. | A singleton is distinct from grouping. A bare-name-only rule can reject the grouped spelling even when its term is identical. |
+| Bracket values, pairs, empty brackets, dense/timed traces, `_` cell | `Apply(aggregate, inputs)` with ordered entries or pairs. A hole supplies an absent-entry atom. Expected type and test context select the aggregate interpretation. | EXPR-5, EXPR-9, TST-6, TST-7. `Sequence/Pair/Hole`, brackets, entry positions, colon and underscore. | Do not choose list over set/dict/trace during building. Absent, zero and null differ. |
+| Braced set, keyed braces, empty `{,}`/`{:}`, bare key versus expression key, block | Aggregate construction with entry edges, or a `Region` for a block. A bare key supplies an addressable name occurrence that can furnish a field label or an expression. | EXPR-5, EXPR-9, TYPE-5, CTRL-9, CTRL-10. `Set/Keyed/BareKey/ExprKey/BracedBlock`, braces, comma, colon and key. | A duplicate key, set member and field have different reports. Avoid a spurious lookup diagnostic for a field label. |
+| Plain or generic call/construction, explicit function reference, ambiguous angles | Callable `Apply`, specialization with generic slots, or, where both readings parse, a static `Select` that the name’s binding decides (see the GEN-14 seam). A reference with generic arguments specializes without invoking. | GEN-8, GEN-14, LEX-27, FN-17. `Call/GenericApply/FunctionRef/AmbiguousAngles`, name, angle boundaries, attachment, commas and parentheses. | Preserve the decision, its diagnostic owner and the unread result of a chosen comparison. |
+| Positional, labelled, spread, omitted, configuration and generic arguments | Ordered `Input` edges with roles. Omitted slots have no edge. Empty parentheses, empty brace configuration and parenthesized options retain their delimiter sites. Forwarded packs and generic substitutions remain unresolved until the signature is known. | EXPR-2, EXPR-10, EXPR-12, EXPR-13, FN-8, FN-18, FN-19, GEN-8, GEN-14. `Arg/Spread/Config/GenericArg`, label, colon, ellipsis, braces/angles, occurrence order. | Reordering the operands changes first failure. Preserve duplicate labels, misplaced configuration and the defining site of a default. |
+| Named, qualified, specialized or anonymous callback, optional parameter/result annotations | `Ref`, specialization or `Lambda` over binders and a region. | FN-7, FN-14, FN-17. `Name/Qualified/FunctionRef/Lambda/Param/Result`, name, modifier, colon, arrow and captures’ use sites. | Treating a reference as an invocation loses callback context. Preserve forbidden captures and trial diagnostics. |
+| Unary and binary symbols, comparisons including spaceship, optional configuration | `Apply(identity, ordered inputs)`, e.g. `neg_` and `add_`. For binary symbols emit left, configuration, right. For unary symbols emit configuration, operand. A named call retains EXPR-2 order. | EXPR-1, EXPR-10 to EXPR-13, GEN-4. `Prefix/Infix/ConfiguredSymbol`, operator and option labels/values. | Preserve operator blame, associativity, minimum integer and which error occurs first. |
+| Boolean conjunction, disjunction and negation, symbol versus named call | Logical identity application. A conditional RHS region preserves short circuit and guard facts for value code. Graph typing can select the logical operation over connections. | EXPR-6, EXPR-13, GEN-5. `Prefix/Infix/NamedCall`, operator or callee name, links and grouping boundaries. | An eager argument read can reject a guarded payload or change graph selection. |
+| Index, field, child endpoint, pack entry or projection inside a place | Address a base and key once. In value-use context apply `getitem_` or `getattr_` with an index or a member-name literal. In place context reuse the same base/key path for the update. | EXPR-7, LEX-9, GEN-17, GEN-19 to GEN-21, ERR-6, ERR-14. `Index/Member`, brackets/dot, base, key/name. | Preserve bounds, strict dictionary reads and child versus whole-payload checks. A const tuple index is judged at the written key. |
+| `error(...)`, `delta<T>(...)`, and the written `str(v)`, `bytes(v)`, `any(v)` | Constructor application with type and labelled payload inputs. A type-keyword call is an `Apply` whose head is the builtin type `Ref`. LEX-10 makes it no expression, and its reader answers as it does today. | LEX-10, TYPE-8, TYPE-16, ERR-4. `TypeCall/DeltaConstructor`, keyword, type, field labels. | Keep the type-keyword call’s present result and the distinct missing-message, bad-label and delta-overlap reports. |
+| Contextual result/capture calls, endpoint/activity, capability, formatting, pack-view and law calls | Apply a reference or reserved operation to role-tagged operands. Classify name-dependent operations after resolution. | LEX-10, ERR-2 to ERR-4, ERR-7, ERR-13, TIME-4, TIME-8, TIME-9, FMT-3, GEN-9, GEN-10, GEN-18. `Name/Qualified/Call/GenericApply`, callee, bare operand, label, pattern span. | Respect reserving and qualification, result context, phase, required bare names and the failing format site. Preserve the individual `ok`, `err`, `is_ok`, `is_err` and `capture` rules. |
+| `type(e)`, `Type` as an argument, ordinary `const(name)` | Type query is `Apply(static type query, cold e)`. `Type` uses a kind-dependent reference. `const(name)` follows ordinary call lookup. | TYPE-18, GEN-14, FN-5. `TypeQuery/GenericArg/Call`, keyword/name, parentheses and entire operand. | Check a cold operand without executing it or creating a value dependency. Preserve deferred queries, cycle checks and the operand’s own faults. |
+| Half-open range, list or pack comprehension, pack-key membership | Construct a range/domain, `Iterate` with an element or keyed collector, or apply a membership predicate. | EXPR-16, EXPR-17, LEX-29, FN-19, GEN-17, CTRL-16. `Range/ListLoop/PackLoop/PackMembership`, range token, binder, domain, key and yielded expression. | Preserve fixed sizes, key kinds, phase limits and guarded faults on an unselected pass. |
+
+**GEN-14 seam.** When both readings of `name<…>(…)` parse, the parser emits an `UndecidedConstructor` node that holds the constructor reading. It records nothing of the comparison reading. The builder lowers the node to a `Select` with no subject and two arms under a static binding test. The constructor arm is the specialization or call. The comparison arm is a `Gap` whose origin has the form `UnreadComparison` and spans the whole run. Resolution decides once and publishes the decision by the `Select`’s use site. A reserved call name forces the constructor reading. Otherwise the callee’s binding decides: a generic type or generic callable is a constructor, any other binding a comparison, and an unresolved name gives no decision. The kinds of the generic slots take no part in the choice. They check the arguments inside the chosen application, so a wrong-kind argument to a generic callee keeps its report and never falls back to a comparison. Typing visits only the chosen arm. A chosen comparison arm gives the unread result it gives today.
+
+**Undecided, in #1446:** how the parser hands the comparison reading to the builder, so that its arm can be lowered to core terms. The origin keeps every site the parser records for the run: the name, the angle brackets, the commas and the parentheses. That is not the comparison reading. The parser’s probe checks that reading and discards it, the generic arguments stand in the tree as types, and the reading regroups with what surrounds the node: in `f(a<b,c>(d))` it gives `f` two arguments, and in `x + a<b>(c) * y` it takes in both neighbours. Building it from the sites would be parsing in the builder, which rule 3 excludes. No slice depends on the answer.
+
+### Control, declarations and written types
+
+| Surface forms | Lowering | Rule and origin evidence | Diagnostic risk |
+| --- | --- | --- | --- |
+| Arrow/block function body, block with or without tail, expression statement, bare/valued return, absent/native body | `Region(steps, tail)`, `Leave(target, value?)`, or absence of a body slot. Tail interpretation depends on the enclosing signature. | FN-7, CTRL-5, CTRL-10, SOURCE-4, NATIVE-3. `ArrowBody/BracedBlock/ExprStmt/Return/Native`, arrow, braces, tail or return site. | Inserting an unconditional return changes discard and fallthrough. Preserve the written scope chosen for fuel. |
+| `let`, `var`, with/without annotation or initializer | `Bind` with storage policy and optional roots. Definite assignment and nullable initialization are judged by the reader. | EXPR-3, EXPR-4, CTRL-11. `Let/Var`, binder, type and initializer sites. | Inventing a default can hide an unassigned read or change a binding’s category. |
+| Rebinding, field/index write, compound or configured assignment | Apply `store` to a place. A compound update takes the place and RHS once and pairs `store` with the binary identity the analyser dispatches today (`add_` for `+=`). Pinned Core declares no `setattr_`, `setitem_` or `iadd_`; the head becomes that identity when GEN-20 and EXPR-18 are implemented. Connection rebinding follows the graph read/operation/write rule. | EXPR-3, EXPR-15, EXPR-18, FN-15, GEN-20, GEN-21. `Assign/CompoundAssign/Member/Index`, root, path, operator, config and RHS. | A textual expansion can read or evaluate an index twice, use the wrong operator or report an immutable place at a generated name. |
+| If, else-if, omitted else, switch with case labels/default | `Select` over the subject and ordered regions. Arm order and the absence of a default encode fallthrough. An else-if is a nested selection. A case region inherits the enclosing switch block’s binding scope (UNIT-12). | CTRL-1 to CTRL-6, CTRL-10, CTRL-13 to CTRL-16. `If/ElseIf/Switch/Case/Default`, selector, labels, branch boundaries and tail. | Type constant labels before comparing them. Preserve nullable outcomes, duplicates, return coverage and unselected-branch suppression. |
+| `for` with one/two binders, range/collection, `while` with/without guard | `Iterate` with an iterable domain or a repeated guard region and no collector. A missing optional guard yields an always-open domain. | CTRL-7, CTRL-8, CTRL-12, CTRL-15, CTRL-16, EXPR-16. `For/While/IterationPattern`, binders, domain, guard and block. | A condition must be reread on each value-code iteration. Preserve phase constraints and the unrolled binder’s location. |
+| State, cache, inject and configuration, start/stop/when with optional guard, source yield | `Bind` storage, apply capability lookup, register a hook region and optional guard, or apply resumable yield with time and publication inputs. | FN-2, FN-9, TIME-3 to TIME-9, SOURCE-1 to SOURCE-4. `State/Cache/Inject/Start/Stop/When/Yield`, keyword, name, initializer, guard, time/value. | A state initializer, an unguarded read or an out-of-phase publication must be reported at its own site. |
+| Tests, integration tests, test context/helpers, runnable documentation examples under their `Fragment` root, assert/raises, eval/run with configuration braces, application store/run | Owner/test-scope descriptors with region roots. Apply assertion, protected assertion or run effects, retaining target, mode, configuration and trace roots. | SDOC-9, TST-1 to TST-5, TST-10 to TST-14, TST-17, UNIT-14, RUN-1, RUN-6. `Test/Integration/Fence/TestContext/Assert/Raises/Eval/Run/StoreItem`, owner, code, call, mapped tokens. | Preserve rejection omission, test-candidate scope, ordered trace checks and quoted diagnostics in the original comment. |
+| Named/qualified or scalar type, `Type`, tuple/list/set/dict/window, signal/endpoint/atomic/result/error/delta, nullable suffix, pack member, strip-null and size arguments | Builtin or lexical `Ref`, or type-constructor `Apply` with ordered type, value and extent slots. Nullable wraps the preceding term. `unbounded` has an atom distinct from an omitted slot. | TYPE-1 to TYPE-3, TYPE-9 to TYPE-16, TYPE-18, GEN-3, GEN-13, GEN-17. `TypeName/TypeApply/Nullable/PackMember/StripNull/Extent`, name, nested args, suffix, key, size. | Preserve the particular nested type, wrong extent, nullable boundary or instance-dependent pack key. |
+| Ordinary/const/var/ref/function parameters, configuration params, positional/named/reflected packs, exclusions/cardinality, generic type/value/pack params, optional/ref result | Descriptor or lambda binders with passing/pack policies. Build function types with parameter and result input slots. Bounds, exclusions and defaults have addressable roots. | FN-5, FN-8, FN-15 to FN-19, GEN-1, GEN-13, GEN-17. `Param/ConfigParam/FunctionType/GenericParam/Pack/Cardinality/Result`, modifiers, labels, bounds, arrow. | Preserve duplicate or misplaced modifiers, default placement, pack cardinality and callback signature diagnostics. |
+| Module/application, parts, imports/aliases, named declarations, operator declarations with their property clauses, export/impl/native roles, native property/contract hooks, annotations and attached documentation | File, import, owner and binding descriptors with ordered slots. Native hook declarations are effect contracts. Documentation and annotation keys use mapped source records. | UNIT-1 to UNIT-5, UNIT-10, UNIT-12, UNIT-14, GEN-4, NATIVE-1 to NATIVE-3, ERR-10, SDOC-3. `Module/Application/Part/Import/Decl/NativeContract/Annotation/Doc`, path, modifiers, name, hook and attachment sites. | Preserve file/import and duplicate-declaration order, native pairing, omitted owners and warning/documentation ownership. |
+| Constant, parameter/generic/field defaults, struct base/field introduction or override, enum number, property domain/identity, explicit instantiate or hole | Introduce owner/field slots with initializer roots, bind base references, record property predicates, or apply specialization to a materialization root. | UNIT-7, UNIT-8, UNIT-13, TYPE-3 to TYPE-7, GEN-8, GEN-9, GEN-13. `Const/Default/Base/Field/Override/EnumMember/Property/Instantiate/Hole`, name, equals, domain, generic and placeholder sites. | Retain defining scope, declaration-time errors, distinct constant identities and the original fault path to a requested instance. |
+| Requirement negation/grouping, and/or, equality/membership/is, sets/categories, boolean term, constraint call with argument modes or result, each/any | Reference, predicate application, static selection or quantified iteration. Groups alias their operand. A result annotation is an input to a callability check. | GEN-3, GEN-10, GEN-15 to GEN-18. `Requires/Relation/Predicate/ConstraintCall/Quantifier/Group`, operator, bare operand, quantifier binder, argument modifiers, result arrow. | Preserve short-circuit evidence, membership alternatives, forbidden predicate results and the diagnostic scope of each binder. |
+| Missing required child, invalid token run, recovered subtree versus valid empty form | `Gap(surviving)`, or an input whose value is an empty `Gap` at a precise insertion site. Valid empty regions/aggregates retain their normal forms. | ERR-9 and enclosing rule. `Missing/Recovered`, expected insertion or skipped range plus intact sibling sites. | Leave parser recovery reports intact, avoid duplicate semantic errors and keep checking later siblings. |
+
+## Source identity, lifetime and diagnostics
+
+The builder keeps one store for each file set. Source text and line tables come from `hgl_source` (#1253). The positions of a runnable documentation example come from the parser’s `ParsedFile.examples`, which already map each token back to its place in the original comment. The final `Env` tables `bindings`, `written` and `calls` key by owner and use site. Only migration joins use source offsets. A read carries the originating use beside the typed value through trials, deferred requests and obligations. The public typed HIR layout stays independent of these indices. Slice 1 (#1437) builds the sorted per-owner index and checks it against `Typer::node_at`’s outermost exact-span choice, including equal spans and misses.
+
+Freeze the store as `Send + Sync`. Ownership lasts through the last instance that can borrow it. That covers any request lowering still makes after analysis when a slice lands, and the instances a later program makes from cached Core (#1043). The parser owns syntax errors. Semantic passes retain their diagnostic order, category, code, message, notes, related spans, deferred warnings and guarded CTRL-16 faults. Under `Mark`/`take_back`, a discarded reading discards its effects with the existing rollback and `keep_flow` exceptions.
+
+**Reading fuel counts written syntax.** Every origin stores `written_node_count`, the rowan descendant count of its written node, taken before desugaring. Generated terms add no allowance and no charge. Two readers spend fuel, and each keeps its own scope and report site.
+
+- **Ordinary rereads.** A construct’s allowance is the saturating `10_000 + 16 * written_node_count`. The constructs are the declaration, each statement, each statement of a node or source body (hooks included) and each let-pack declaration. An arrow body is not one: it spends the declaration’s allowance and reports at the declaration. A construct begun while an expression is being read shares the enclosing allowance, and the enclosing allowance returns when a construct ends. The charge points stay where they are. A speculative reading suppresses the report. A construct reports once, because its spent mark survives rollback, and the next statement has its own allowance.
+- **Callback capture search.** A scope belongs to a failing diagnostic, not to the callback. For each error of a trial, the scope is the outermost written scope containing that diagnostic’s primary span whose form is an arrow body, a local declaration, a return, an assignment, an expression statement, a `for`, a `while` or a `switch`, and otherwise the declaration. `Origin.enclosing_scope` and `form` select it. The search splits on the failing scope with the fewest free capture slots and charges that scope. Each scope has its own allowance by the same formula, and each split costs `max(1, written_node_count)` of it. Exhaustion reports once at the charged scope. So a callback bound in one statement that fails in a later return charges the return. In an arrow function that is the arrow body, where an ordinary reread reports at the declaration.
+
+The report is `reading.limit`, citing EXPR-5. Every slice keeps the bound (#1444). [Construct allowance](../../crates/hgl_analyser/src/values.rs) · [Capture search](../../crates/hgl_analyser/src/values/callback_phases.rs)
+
+## Sequencing, size and migration
+
+#1437 starts now. In parallel, w30 builds the tree in slice 1, w29 delivers #1039 steps 2 and 3 together (P1), and w46 delivers #1040 step 1 with the closed `InstanceSet` output (P2). Whichever of w29 and w46 finishes first takes #1040 steps 2 and 3 together (P3), once P1 and P2 have landed. Slice 2 (#1438), the first production reader conversion, starts after #1437 and P1–P3 have landed.
+
+#1039 step 1 and the six #1252 splits are complete. Preserve the separation of environment, modes, flow, results, solver and selection. The controller schedules intervening fixes between slices.
+
+- **#1039 and the #1249 spike.** A use ID replaces only the node in a call-scoped memo key. Include expected type, membership alternative, flow, modes and other observed inputs. The incomplete key rejected `score([value])` across `T in {i64, f64}`. Reuse requires a pure read or effects applied once at commit. The discarded literal-fit cache reduced conformance reads from 71 to 47 and core_conformance from 460 to 355, with a baseline statement maximum of 19. Eight-deep nullable/list stopped exhausting fuel. The 40-deep wrap and the 13-deep resultless callback still exhausted it. Cached mode had workspace tests only. Reuse the recorder at `468aac7902257d98409b27e8dac199d9e8772291`, keeping the prototype off main. Measure #821’s nesting curve independently of the partial-type/inference-variable pilot.
+- **#1040.** The instance key is independent of local term IDs. An obligation carries its owner, originating use, and the region entry flow supplied by #1040. Read with the concrete signature, substitutions, functions, packs, constants, requirement answers and test scope. Preserve declaration-time checks, changed-result rereads, and GEN-7’s fault site and path to the making root. Lowering consumes the checked instance set. Recheck instance-dependent regions under their concrete inputs.
+- **#1041.** Port `constant.rs` to the same core in slice 4, whether or not #1041 has landed. If it has, the port covers only the reads that run before typed HIR exists. Its input is an owner/use, expected type and existing constant scope. Resolve module initializers and dependencies through descriptor roots, preserve cycle detection, caches, failure versus unevaluated values, and defer TYPE-18 at the current points. `read` passes value-argument, extent and default roots directly to `constant::typed` and `constant::read`. Keep the same arithmetic, equality and set of evaluable forms. #1041 later replaces this port with its evaluator over typed HIR.
+- **#1043.** The remaining syntax contract is outside analyser computation. Outside callers keep four accessors: `syntax_node` on `Declaration`, `Test` and `StoreStatement`, and one for a module file. Each holds a handle that is opaque to analyser passes. The builder module defines the handle and every signature that names a rowan or parser AST type. `ModuleFile.syntax` is a public field of the parser’s `SourceFile` type today, so slice 7 replaces the field with the handle and a builder-defined accessor, and changes its one reader in `hgl_doc`’s extraction to call it. Analyser passes use the recorded path, range, header or body ID. #1043 removes external reachability, which today is `hgl_doc`’s extraction and the driver’s run-config replacement, and owns final program layout, sharing and Core caching. No analyser pass waits for that cleanup to stop reading rowan.
+
+**Undecided, and where each question lives.** This document keeps no open question. Four decisions are open in other issues, and no slice waits on any of them.
+
+- #1039: a typed HIR arena and solver. Revisit only if the partial-type pilot preserves acceptance and diagnostics at no greater cost.
+- #1040: instancing by substitution alone. The body tree supplies the reads required by GEN-7 and the other instance-dependent rules.
+- #1444: whether to keep the reading bound after #1039. Both readers use the budgets above in every slice.
+- #1446: lowering the comparison reading of an undecided `<…>` run (GEN-14 seam).
+
+**Mixed readers.** Until slice 7 a converted reader and an unconverted one can meet at any operand, because every typing family calls back into expression dispatch. From slice 1 the builder module keeps a temporary owner-local bridge from each origin to its rowan node and back. Only a file not yet on the checked list may ask the bridge for a node. A converted file passes a `Use`. Each family has one production reader and one publisher of each diagnostic at every commit. Slice 7 deletes the bridge.
+
+**Migration baseline.** At compiler revision `6df98cec`, a whole-word count of `SyntaxNode` and `SyntaxKind` in `crates/hgl_analyser/src/**/*.rs` gives 2,261 occurrences in 69 of 88 Rust files, including imports and comments.
+
+| Files at the design baseline | Occurrences | Files with matches |
+| --- | ---: | ---: |
+| `values.rs` and `values/` | 1,341 | 46 |
+| `resolve.rs` | 149 | 1 |
+| `constant.rs` (3,632 lines to audit) | 105 | 1 |
+| `read.rs` and `read/`, including scan and applications | 309 | 6 |
+| `phases.rs`, `forms.rs`, `laws.rs` | 85 + 40 + 40 | 3 |
+| `signatures.rs` and `signatures/` | 30 | 2 |
+| `syntax.rs` (89), `types.rs` (17), `cycles.rs` (13), `program.rs` (10), `declare.rs` (10), `declared.rs` (9), `documentation.rs` (7), `lib.rs` (3), `key_types.rs` (2), `type_values.rs` (2) | 162 | 10 |
+
+The table gives a lower bound on affected files. `assemble.rs` traverses parser AST wrappers, and `const_inputs.rs` reads a declaration’s syntax span, without naming either counted type. Recount on the implementation base after #1040.
+
+### Implementation issues
+
+Slices 2–7 follow Chain A’s W3 window, with one author at a time editing shared files. After slice 2, each slice starts when the preceding slice has landed. Every slice meets the acceptance evidence below against its immediate parent.
+
+| Slice | Change | Exit check |
+| --- | --- | --- |
+| 1. Builder and reference results (#1437) | Build file headers, descriptors, owner trees and origins beside the current readers: every lowering family and recovery shape, runnable documentation examples, the GEN-14 `Select`, the written counts and the mixed-reader bridge. Add the test-only `dump-typed-bodies`. | A golden for every `WrittenForm` tag and recovery shape, and the tag coverage test. In debug builds over the suite and corpus, each stored count equals the rowan count and the site index answers as `node_at` does, equal spans and misses included. The store is `Send + Sync` and built once per owner. |
+| 2. Files, declarations and bindings (#1438) | `assemble`, `declare`, `imports`, `documentation` and `resolve` read file and owner records. Bindings and GEN-14 decisions are published by use site. | Module and test order, `ParsedFile.omit`, fallback source text and prelude lookup are unchanged. These files join the checked list. |
+| 3. Header and phase passes (#1439) | `forms`, `phases` (classify and check), `laws` and `signatures` with its native contracts read descriptor slots, core edges and origins. | The diagnostic schedule is unchanged where a converted pass meets an unconverted one. These files join the checked list. |
+| 4. Written types and early constants (#1440) | `read` with its scan, forms and applications, `types.rs` and `constant.rs` move together. The scan enumerates written-type roots in source order, nested body annotations included. | Forward references, enum values, sizes, defaults, deferred cold queries, cycles and faults are unchanged. No caller hands the constant reader a syntax node. These files join the checked list. |
+| 5. Lexical typing (#1441) | `values.rs` and `values/` move one reader family at a time, each family its own pull request, in the order below. A family’s reader serves a lexical and a concrete environment alike. | Each pull request meets the acceptance evidence. Trial order, rollback, `keep_flow`, single publication and both reading budgets are unchanged. Each family’s files join the checked list. |
+| 6. Instances and remaining readers (#1442) | #1040’s obligations carry owner and use IDs. `values/graph_instance.rs`, `const_inputs.rs`, `declared`, `key_types`, `type_values`, `cycles` and late materialization read the core. | Full and regional instance reads, root reports, test scopes and GEN-7’s path are unchanged. These files join the checked list. |
+| 7. Remove the migration joins (#1443) | Delete the offset joins, the bridge and `syntax.rs`. `Env`’s tables key by owner and use site. `program.rs` and `lib.rs` hold only the opaque handle: the public `ModuleFile.syntax` field becomes a builder-defined accessor, and `hgl_doc` calls it. Unit-test fixtures, those of `const_inputs.rs` included, enter through the builder. | The mechanical boundary below holds for the whole analyser. Outside callers still work through the builder’s four accessors. |
+
+**Order within slice 5.** The families call one another through expression dispatch, so no order avoids the bridge. This one converts callees before most of their callers:
+
+1. shared infrastructure (`values.rs`, `modes`, `fit`), where ordinary fuel moves to stored counts and `node_at` and `syntax_of` switch to the slice 1 site index;
+2. literals (`braces`, `constants`, `deltas`, `collection_constants`);
+3. results (`results`);
+4. aggregates (`sizes`, `members`, `children`, `candidates/sequence_readings`);
+5. calls (`calls`, `arguments`, `function_arguments`, `candidates`, `candidate_contracts`, `inference`, `forwarded_packs`, `dependent_packs`, `format_calls`, `law_calls`, `type_queries`, `instantiations`, `call_checks`);
+6. operators (`symbols`, `operators`);
+7. requirements (`requirements`, `quantifiers`, `requirement_solver`);
+8. callbacks (`anonymous`, `callback_evidence`, `callback_phases`), where the capture search moves to stored counts;
+9. statements and places (`statements`), then control (`control`);
+10. hooks and time (`node`, `capabilities`, `endpoints`, `lifting`);
+11. tests and run (`evals`);
+12. expression dispatch (`expressions`).
+
+### Slice 1 record
+
+Fixed by #1437 in `crates/hgl_analyser/src/body/`:
+
+- **Catalogue** (`origin.rs`): one `WrittenForm` per node kind, the kind without `Expr` or `Stmt` (`ExprStmt` is `Expr`, `FnExpr` is `Fn`); `RunItem`, `StoreItem`; literal classes `Integer`, `Float`, `String`, `TextBlock`, `Bool`, `Null`, `Duration`, `Tenor`, `Temporal`; `Missing`, `Recovered`, `UnreadComparison`. The parser's `Error` kind is `Error`. `Recovered` wraps a node whose grammar left children unread.
+- **Primitives** (`terms.rs`): `aggregate(product|sequence|braces)`, `type(Tuple|List|Set|Dict|RollingWindow|Endpoint|Atomic|Result|Delta|Nullable|StripNull|PackMember|Pack|Function)`, `specialize`, `type_query`, `predicate(and|or|not|membership|is|equal|not_equal|call)`, `range`, `store`, `capability`, `hook(start|stop|when)`, `yield`, `assert`, `raises`, `eval`, `run`, `instantiate`. Identities: the binary and unary operator identities, `getitem_`, `getattr_`.
+- **Departures from the sketch.** Origin tables are owner-local, as term IDs are, so a fence needs no table of its own; the file header keeps the origins no owner holds. `Iterate` carries `each` or `while`. A `Binder` carries its modifiers, written type, default and cardinality. A term records the origin it was made at (`term_sites`), the blame site of a generated term. A block's last expression statement is its `tail`. A test's helpers and a context's items are owners of their own, and an owner's site index includes theirs, as `node_at`'s scan of the test does; an example is no child of the declaration it documents.
+
+### Acceptance evidence
+
+**Mechanical boundary.** A check lists the converted files and grows with each slice. It fails if a listed file names `SyntaxNode` or `SyntaxKind`, uses rowan, the parser’s AST or its tokens directly, or reaches them through a renamed import or a re-export. After slice 7 the list is **all Rust in `crates/hgl_analyser`, tests included, except the builder module**, and the check requires zero matches. Test fixtures enter through the builder. Slice 7 also runs analysis with the parse handles unreachable from every pass after building, and verifies that outside callers can still use them until #1043.
+
+**Comparison with the parent.** Compare the immediate parent and the candidate at identical toolchain and spec/Core pins.
+
+- Diff `dump-typed-bodies` with `diff -u`: lexical and concrete HIR, selected callees, types and locations, in deterministic owner order.
+- Compare accept/reject and the full ordered diagnostics, with messages, notes and primary and related spans.
+- Include grouped and bare operands, both GEN-14 decisions, a wrong-kind generic argument to a generic callee in an undecided run, a constant tuple index in and out of bounds, short-circuit versus graph reads, a cold field type query, a cyclic constant, #681, #734, test-only candidates, recovery and equal spans.
+- Include an ERR-2 report that quotes `written_label` inside a runnable documentation example, with its primary span in the original comment.
+- Exhaust ordinary rereads in one statement of a block body and check the single report and the next statement’s own reading. Exhaust the capture search in an arrow body and check its single report at the arrow. Exhaust it for a callback bound in one statement that fails in a later return, and check the report at the return.
+- Repeat #1249’s table (totals, max, p95 and p99 for lexical and instanced Core, conformance, rejections and core_conformance), #821’s nesting curve and the three adversarial depths.
+
+**Gates and report.** Run `cargo fmt --check`, workspace Clippy and workspace tests with rollback assertions, `scripts/compare-emit.sh` for generated C++ and exit results, Core cases, runnable docs and the runtime/SDK gates. Report the tests actually run and skipped, release Core and depth-90 timings, stack use, peak memory while both representations are live, terms per written node, builds per owner and any unsupported rule.

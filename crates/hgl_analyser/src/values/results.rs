@@ -4,6 +4,7 @@
 //! Part of the typing pass ([`super`]).
 
 use hgl_diagnostics::{Category, Location};
+use hgl_lexer::literal::decode_string;
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::calls::arguments_of;
@@ -457,6 +458,9 @@ impl<'a> Typer<'a> {
             // A second `&mut self` use: the slot is filled after the
             // value is read.
             let filled = label.text() == "message";
+            if !filled {
+                self.check_written_code(&value);
+            }
             let value = self.expression(&value, Some(ty));
             let value = self.fit(value, ty, what);
             if filled {
@@ -480,6 +484,37 @@ impl<'a> Typer<'a> {
             code: code.map(Box::new),
         };
         (kind, Type::Error)
+    }
+
+    /// ERR-16: "A `code` argument of `error(...)` written as a string
+    /// literal is an accepted code of the module it is written in
+    /// (`error_code.unknown`)". A code given any other way is not checked.
+    fn check_written_code(&mut self, value: &SyntaxNode) {
+        if value.kind() != SyntaxKind::Literal {
+            return;
+        }
+        let Some(code) = tokens(value)
+            .find(|token| token.kind() == SyntaxKind::Str)
+            .and_then(|token| decode_string(token.text()).ok())
+        else {
+            return;
+        };
+        if self.env.module.accepts_code(&code) {
+            return;
+        }
+        self.results.diagnostics.emit(
+            error(
+                Category::Name,
+                codes::ERROR_CODE_UNKNOWN,
+                self.at(value),
+                format!("`{code}` is no accepted code of this module"),
+                "ERR-16",
+            )
+            .with_note(
+                "a module accepts the catalogue's execution codes, the codes of its `errors` \
+                 block, and those of the modules it imports",
+            ),
+        );
     }
 
     /// `capture(callable, args...)` (ERR-7): "In composition,

@@ -32,6 +32,9 @@
 //! Duration arithmetic (OPS-10, OPS-13) and tenor arithmetic, comparison,
 //! movement primitives and text (TEN-1, TEN-2, TEN-3, TEN-4, TEN-9)
 //! use the selected binding in the same way.
+//! So does core's `compare_<S>` of two values typed as one abstract
+//! struct (OPS-14): `compare__S_S<Leg>`, which compares at run time the
+//! structs the two hold.
 //! Core's `write` uses the ordinary native function binding, with its
 //! stream and flush arguments (OUT-1, OUT-2).
 //!

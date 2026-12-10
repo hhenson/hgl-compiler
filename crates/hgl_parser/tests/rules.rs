@@ -3417,3 +3417,63 @@ fn type_is_contextual_in_value_and_member_positions() {
     statements("let t: Type = type(42)\nlet nested = type(type(t))");
     statements("let type = 1\nRecord(type: type)");
 }
+
+// ---- ERR-16 ----
+
+#[test]
+fn an_errors_block_holds_string_codes() {
+    // ERR-16: "one or more string literals, each a code". A comma may
+    // trail, and a line break may follow `{`, each comma and the last code.
+    assert_eq!(
+        declarations("errors { \"order.lot\", \"order.price\" }"),
+        "ErrorCodesDecl[\"errors\" \"{\" ErrorCode[\"\\\"order.lot\\\"\"] \",\" \
+         ErrorCode[\"\\\"order.price\\\"\"] \"}\"]"
+    );
+    same_tree(
+        Entry::Declarations,
+        "errors {\n    \"order.lot\",\n    \"order.price\",\n}",
+        "errors { \"order.lot\", \"order.price\", }",
+    );
+    // SDOC-1: a documentation comment documents the code it precedes,
+    // so it is not reported as documenting nothing (`doc.unattached`).
+    declarations("errors {\n    /** A lot. */\n    \"order.lot\",\n}");
+}
+
+#[test]
+fn an_errors_block_holds_a_code() {
+    // ERR-16: `errors { }` "rejects as syntax": a block holds a code.
+    let found = rejected(Entry::Declarations, "errors { }");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("ERR-16 1:10: expected an error code"),
+        "{found:?}"
+    );
+    // What is no string literal is no code.
+    rejected(Entry::Declarations, "errors { order }");
+    rejected(Entry::Declarations, "errors { \"a\" \"b\" }");
+    rejected(Entry::Declarations, "errors { , }");
+}
+
+#[test]
+fn errors_is_a_name_except_where_a_block_begins() {
+    // LEX-10, ERR-16: "`errors` ... begins this block where it begins a
+    // top-level item and `{` follows, and is an ordinary identifier
+    // everywhere else."
+    statements("let errors = quantity % 100");
+    statements("errors = errors + 1");
+    declarations("fn errors(value: i64) -> i64 => value");
+    declarations("const errors: i64 = 1");
+    declarations("struct Report { errors: i64 }");
+    declarations("errors(1)");
+}
+
+#[test]
+fn an_errors_block_stands_among_declarations_not_in_a_test() {
+    // ERR-16: "at any place among that file's declarations".
+    declarations("fn f() -> i64 => 1\nerrors { \"a.b\" }\nfn g() -> i64 => 2");
+    // ERR-16, TST-1: "a test declares none".
+    let found = rejected(Entry::Declarations, "test {\n    errors { \"a.b\" }\n}");
+    assert!(found[0].starts_with("TST-1 "), "{found:?}");
+    // It is not exported: `export` takes a declaration of a name.
+    rejected(Entry::Declarations, "export errors { \"a.b\" }");
+}

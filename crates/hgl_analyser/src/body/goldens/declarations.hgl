@@ -1,0 +1,62 @@
+module shapes.geometry part solids
+use shapes.core::{Point, origin}
+use shapes.units as u
+
+export abstract struct Shape<T> {
+    label: str = "shape"
+    size: T
+}
+
+struct Square : Shape<i64> {
+    label = "square"
+    side: i64
+}
+
+export enum Side { buy, sell = 3, error }
+
+export native type Store {
+    capacity: i64
+}
+
+const limit: i64 = 10
+
+errors { "order.lot", "order.price", }
+
+operator plus<T>(a: T, b: T) -> T properties<i64> { associative, identity = 0 }
+
+impl const fn plus(a: i64, b: i64) -> i64 => a + b
+
+operator first_of<T>(values: ...T{1:*}) -> T
+
+export operator pick<...Ts{2}, const N: i64 = 4>{const zero: str = "keep"}(
+    values: ...{Ts for f without key, index},
+    f: fn(...{Ts}) -> i64,
+    var count: i64,
+) -> ref i64 requires each T in Ts { T in {i64, f64} } && !(N == 3) || comparable(Ts) -> bool
+
+operator classify<T, const B: bool>(value: T) -> str
+    requires any T in types(T) { T is Shape } && B && T in abstract struct && T != str
+
+native fn accumulate(value: i64) -> i64 {
+    inject out
+    start;
+    when;
+}
+
+instantiate plus<i64, _>, first_of<str>,
+
+@suppress_warning("name.hides_function")
+fn shown() -> i64 => 1
+
+test {
+    fn helper() -> i64 => 2
+    test helped {
+        assert helper() == 2
+    }
+}
+
+@timeout(5s)
+integration_test live {
+    fn inner() -> i64 => 3
+    assert run{length: 1s} inner() == 3
+}

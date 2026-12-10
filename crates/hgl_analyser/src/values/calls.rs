@@ -93,6 +93,11 @@ impl PairPhases {
         })
     }
 
+    /// Where the pair call whose phases these are is written.
+    pub(super) fn scope(&self) -> Location {
+        self.scope
+    }
+
     fn contains(&self, at: Location) -> bool {
         at.file == self.scope.file
             && self.scope.span.start <= at.span.start
@@ -596,6 +601,11 @@ impl<'a> Typer<'a> {
             && let Some(operation) = EndpointOperation::language_form(name.text())
         {
             return self.endpoint(operation, &name, &list);
+        }
+        // GEN-19: with a constant name, core's `getattr_` is the read
+        // `x.name`, whatever candidates the operator has.
+        if let Some(read) = self.constant_member_read(&list, (module, declarations)) {
+            return read;
         }
         self.call_named(&name, &list, (module, declarations), expected, None)
     }
@@ -1365,7 +1375,7 @@ impl<'a> Typer<'a> {
             .map(|(_, _, value)| hir::Argument {
                 parameter: None,
                 pack: None,
-                value: self.expression(&value, Some(&Type::Unknown)),
+                value: self.unknown_operand(&value),
             })
             .collect();
         (unread_call_kind(arguments), Type::Unknown)
@@ -3090,6 +3100,56 @@ mod tests {
                     reads <= max_reads,
                     "{name} d={depth}: reads={reads} > {max_reads}"
                 );
+            }
+        }
+    }
+
+    /// FN-17, EXPR-5 (#821, #1039): an anonymous function given to an
+    /// operator is read under the call's template and again where the
+    /// call is committed. Its reading is kept by node, template and the
+    /// state it is read in, so each body nested that way is read once,
+    /// however deep: the work is linear in the nesting, not doubled at
+    /// each level. The same holds through a plain generic function. A
+    /// callback with no result is read at most twice for each level: to
+    /// learn that it has none, and then as a function with none.
+    #[test]
+    fn nested_operator_callbacks_read_each_body_once() {
+        let operator = concat!(
+            "operator visit<R>(f: fn(i64) -> R, a: i64) -> R\n",
+            "impl fn visit<R>(f: fn(i64) -> R, a: i64) -> R => f(a)\n",
+        );
+        let function = "fn visit<R>(f: fn(i64) -> R, a: i64) -> R => f(a)\n";
+        let nested = |depth: usize, leaf: &str| {
+            (1..=depth).rev().fold(leaf.to_string(), |inner, level| {
+                let input = if level == 1 {
+                    "count".to_string()
+                } else {
+                    format!("x{}", level - 1)
+                };
+                format!("visit(fn(x{level}) => {inner}, {input})")
+            })
+        };
+        for depth in [1usize, 8, 19, 32] {
+            for (name, header) in [("operator", operator), ("function", function)] {
+                let valued = nested(depth, &format!("x{depth} + 1"));
+                let body = format!("{header}fn d(count: i64) -> i64 => {valued}\n");
+                let (diagnostics, _, _, reads) = check_with_read_counts(&body);
+                assert!(
+                    diagnostics.as_slice().is_empty(),
+                    "{name} d={depth}: {diagnostics:?}"
+                );
+                assert_eq!(reads, depth, "{name} d={depth}");
+
+                let resultless = nested(depth, &format!("record(x{depth})"));
+                let body = format!(
+                    "{header}fn record(value: i64) {{}}\nfn d(count: i64) {{ {resultless} }}\n"
+                );
+                let (diagnostics, _, _, reads) = check_with_read_counts(&body);
+                assert!(
+                    diagnostics.as_slice().is_empty(),
+                    "{name} none d={depth}: {diagnostics:?}"
+                );
+                assert!(reads <= 2 * depth, "{name} none d={depth}: reads={reads}");
             }
         }
     }

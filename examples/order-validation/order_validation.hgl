@@ -12,6 +12,15 @@ export struct Order {
 /** The size of one lot of each instrument we trade. */
 const lots: dict<str, i64> = ["AAPL": 100, "MSFT": 50]
 
+errors {
+    /** The quantity is not positive. */
+    "order.quantity",
+    /** The quantity is not a whole number of lots. */
+    "order.lot",
+    /** The limit price is not positive. */
+    "order.limit",
+}
+
 /** The number of lots an order is for, or why it is refused. */
 export const fn checked(order: Order) -> result<i64, error> {
     let lot: i64 = get(lots, order.instrument)

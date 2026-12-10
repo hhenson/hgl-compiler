@@ -171,3 +171,9 @@ transpiler: done
 
 - Emits each application's own entry unit, computes its pre-run arguments and store
   actions in written order and links the pieces it reaches.
+
+## UNIT-15
+
+analyser: unscheduled
+
+- Added by the Spec pin raise (#1453). No stage cites or tests it yet.

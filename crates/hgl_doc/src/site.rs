@@ -9,7 +9,7 @@ use hgl_analyser::Program;
 use hgl_diagnostics::Location;
 use serde::Serialize;
 
-use crate::markdown::{Markup, Renderers, escaped, render, render_section};
+use crate::markdown::{Markup, Renderers, escaped, render, render_heading};
 use crate::model::{Declaration, Documentation, Interface, Model, Module, Section, Source};
 use crate::{LinkContext, links, signatures};
 
@@ -513,18 +513,12 @@ impl<'a> Site<'a> {
                     let parent_level = if let Some(heading) = &section.heading {
                         // Use the same inline Markdown rules as the section text.
                         let title = heading.strip_suffix(':').unwrap_or(heading);
-                        render(output, &format!("# {title} #"), level, link);
+                        render_heading(output, title, level, link);
                         section_level
                     } else {
                         level
                     };
-                    render_section(
-                        output,
-                        &section.text,
-                        parent_level,
-                        section.recognized && section.heading.as_deref() == Some("Examples:"),
-                        link,
-                    );
+                    render(output, &section.text, parent_level, link);
                 }
             }
         }

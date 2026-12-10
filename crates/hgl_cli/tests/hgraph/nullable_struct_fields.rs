@@ -122,3 +122,62 @@ fn a_nullable_struct_with_optional_and_nested_fields_runs_on_the_sdk() {
          executable cases: 7 passed, 0 failed, 0 not run\n"
     );
 }
+
+/// TYPE-14, TYPE-15, TST-5: a replayed `Quote?` of a struct with two scalar
+/// fields goes valid, then null, then valid again. A read of either field
+/// behind a test against null publishes nothing on the null tick (`_`), the
+/// whole nullable records the null, and the one-field struct of #965 is the
+/// control (#1228).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_two_field_nullable_struct_replays_a_null_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("nullable_struct_two_fields");
+    let file = write(
+        &root,
+        "src/audit/nullable_struct_two_fields.hgl",
+        concat!(
+            "module audit.nullable_struct_two_fields\n",
+            "struct Quote {\n",
+            "    bid: i64\n",
+            "    ask: i64\n",
+            "}\n",
+            "struct Single { bid: i64 }\n",
+            "fn bid(quote: Quote?) -> i64 { when quote != null { return quote.bid } }\n",
+            "fn ask(quote: Quote?) -> i64 { when quote != null { return quote.ask } }\n",
+            "fn hold(quote: Quote?) -> Quote? => quote\n",
+            "fn single(quote: Single?) -> i64 { when quote != null { return quote.bid } }\n",
+            "test bid_skips_null {\n",
+            "    assert eval bid(quote: [Quote(bid: 99, ask: 101), null, Quote(bid: 100, ask: 102)]) == [99, _, 100]\n",
+            "}\n",
+            "test ask_skips_null {\n",
+            "    assert eval ask(quote: [Quote(bid: 99, ask: 101), null, Quote(bid: 100, ask: 102)]) == [101, _, 102]\n",
+            "}\n",
+            "test hold_records_null {\n",
+            "    assert eval hold(quote: [Quote(bid: 99, ask: 101), null, Quote(bid: 100, ask: 102)]) == [Quote(bid: 99, ask: 101), null, Quote(bid: 100, ask: 102)]\n",
+            "}\n",
+            "test single_control {\n",
+            "    assert eval single(quote: [Single(bid: 99), null, Single(bid: 100)]) == [99, _, 100]\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.nullable_struct_two_fields::bid_skips_null\n\
+         passed   executable  audit.nullable_struct_two_fields::ask_skips_null\n\
+         passed   executable  audit.nullable_struct_two_fields::hold_records_null\n\
+         passed   executable  audit.nullable_struct_two_fields::single_control\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 4 passed, 0 failed, 0 not run\n"
+    );
+}

@@ -15,6 +15,8 @@ mod bool_keys;
 mod build_reuse;
 #[path = "hgraph/capture_keys.rs"]
 mod capture_keys;
+#[path = "hgraph/collection_out_reads.rs"]
+mod collection_out_reads;
 mod common;
 #[path = "hgraph/debug_tests.rs"]
 mod debug_tests;
@@ -31,6 +33,8 @@ mod executable;
 mod formatting;
 #[path = "hgraph/graph_control.rs"]
 mod graph_control;
+#[path = "hgraph/instance_obligations.rs"]
+mod instance_obligations;
 #[path = "hgraph/list_indices.rs"]
 mod list_indices;
 #[path = "hgraph/nullable_default.rs"]
@@ -41,6 +45,8 @@ mod nullable_dict;
 mod nullable_equality;
 #[path = "hgraph/nullable_struct_fields.rs"]
 mod nullable_struct_fields;
+#[path = "hgraph/parent_order.rs"]
+mod parent_order;
 #[path = "hgraph/rebind_place.rs"]
 mod rebind_place;
 #[path = "hgraph/recursive_nullable.rs"]
@@ -1532,7 +1538,10 @@ fn nested_forms_run_on_the_sdk() {
     );
 }
 
-/// CTRL-12/15/16, SOURCE-4: traverse fields in order and complete empty sources.
+/// CTRL-12/15/16, SOURCE-4: traverse fields in order and complete empty
+/// sources; GEN-3: a value typed as an abstract parent is in `abstract
+/// struct` alone, and its loop visits the parent's fields. GEN-19: a
+/// constant `getattr_` name reads the same field of another value.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn ordinary_struct_fields_iterate_on_the_sdk() {
@@ -1549,7 +1558,9 @@ fn ordinary_struct_fields_iterate_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with(
+            "rejection cases: 4 passed, 0 failed\nexecutable cases: 5 passed, 0 failed, 0 not run\n"
+        ),
         "{stdout}"
     );
 }
@@ -3153,6 +3164,43 @@ fn pack_parameters_run_on_the_sdk() {
     );
 }
 
+/// GEN-8 (Spec #390 P1 and P4): the fixtures the lowering, analyser and
+/// emitter tests read also run natively: `posting() == 42` and
+/// `caption() == "filed"` beside an `instantiate` request, and
+/// `docket() == 30` over two concrete pack signatures of `manifest`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn instantiate_and_pack_signature_fixtures_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("instantiate_and_pack_signatures");
+    for (name, source) in [
+        (
+            "demo.counterfoil.hgl",
+            include_str!("../../hgl_hgraph/tests/fixtures/demo.counterfoil.hgl"),
+        ),
+        (
+            "demo.pack_signatures.hgl",
+            include_str!("../../hgl_hgraph/tests/fixtures/demo.pack_signatures.hgl"),
+        ),
+    ] {
+        let file = write(&root, name, source);
+        let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+        let stdout = text(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{name}: {stdout}{}",
+            text(&output.stderr)
+        );
+        assert!(
+            stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+            "{name}: {stdout}"
+        );
+    }
+}
+
 fn dependent_pack_program(root: &Path) -> (String, String) {
     let declarations = write(
         root,
@@ -3461,9 +3509,19 @@ export fn fixed_local(items: list<i64, 3>) -> list<i64, 3> {
         3,
         "{stderr}"
     );
+    // MAP-2, FN-17: the fixed-size call checks (core's `at_position`
+    // passes `twice` on whole, hgl_core#322); the target declines its
+    // instance once.
+    assert_eq!(
+        stderr
+            .matches("does not write a call of an instance that is not written yet")
+            .count(),
+        1,
+        "{stderr}"
+    );
     assert_eq!(
         stderr.matches("error[build/target.unsupported]").count(),
-        6,
+        4,
         "{stderr}"
     );
 }
@@ -8078,8 +8136,9 @@ fn fixed_length_tuple_example_runs_on_the_sdk() {
     );
 }
 
-/// GEN-3 and GEN-10: category selection and tuple type packs execute on
-/// the SDK, including forwarding and independently typed callbacks.
+/// GEN-3 and GEN-10: category selection, the abstract and concrete struct
+/// categories included, and tuple type packs execute on the SDK, including
+/// forwarding and independently typed callbacks.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn category_constraints_and_tuple_packs_run_on_the_sdk() {
@@ -8102,7 +8161,7 @@ fn category_constraints_and_tuple_packs_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with(
-            "rejection cases: 30 passed, 0 failed\nexecutable cases: 21 passed, 0 failed, 0 not run\n"
+            "rejection cases: 35 passed, 0 failed\nexecutable cases: 22 passed, 0 failed, 0 not run\n"
         ),
         "{stdout}"
     );

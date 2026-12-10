@@ -6,8 +6,9 @@
 use crate::common;
 
 use common::{Checked, body, module};
-use hgl_analyser::hir::{ExprKind, PackKey, Stmt, TypePackArgument, Value, walk_statements};
-use hgl_analyser::{InstanceInputs, Scalar, Type};
+use hgl_analyser::hir::{ExprKind, PackKey, Stmt, Value, walk_statements};
+use hgl_analyser::instance_set::{GenericArg, PackArg, TypeKey};
+use hgl_analyser::{Scalar, Type};
 
 /// The declaration `name` of module `m` as a `(module, declaration)`.
 fn declared(checked: &Checked, name: &str) -> (usize, usize) {
@@ -25,43 +26,40 @@ fn declared(checked: &Checked, name: &str) -> (usize, usize) {
     (module, declaration)
 }
 
-/// The instance body of `name`, whose reflected pack is the given
-/// `keys` and types, in that order. The function argument slot stays
-/// unbound; the bodies of the tests here never call it.
+/// The instance body of `name` a call in the program makes, whose
+/// reflected pack is the given `keys` and types, in that order (GEN-17).
 fn instance_with_keys(
     checked: &Checked,
     name: &str,
     keys: &[(&str, Type)],
 ) -> hgl_analyser::hir::Body {
     let declaration = declared(checked, name);
-    let pack = TypePackArgument {
-        parameter: 0,
-        types: keys.iter().map(|(_, ty)| ty.clone()).collect(),
-        infer_from_arguments: false,
-        forwarded_from: None,
-        tuple_sources: Vec::new(),
-        reflected: None,
+    common::monomorphise(&checked.program);
+    let program = &checked.program;
+    let wanted = PackArg {
         keys: keys
             .iter()
             .map(|(key, _)| PackKey::Name((*key).to_string()))
             .collect(),
+        types: keys
+            .iter()
+            .map(|(_, ty)| TypeKey::of(program, ty))
+            .collect(),
+        reflected: None,
     };
-    checked
-        .program
-        .instance_with_inputs(
-            declaration,
-            &[],
-            &[],
-            InstanceInputs {
-                functions: &[],
-                type_packs: &[pack],
-                pack_inputs: Some(&[]),
-                constants: &[],
-                test_candidates: None,
-            },
-        )
-        .expect("the instance checks")
-        .1
+    let set = program.instances();
+    let id = set
+        .of_declaration(declaration)
+        .iter()
+        .copied()
+        .find(|&id| {
+            matches!(
+                set.get(id).key().generics.as_slice(),
+                [GenericArg::Pack(pack)] if pack.keys == wanted.keys && pack.types == wanted.types
+            )
+        })
+        .expect("a call makes the instance");
+    set.get(id).body().clone()
 }
 
 /// The `str` constants read in a body, in order (the pass keys among

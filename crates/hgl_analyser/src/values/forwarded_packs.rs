@@ -1694,16 +1694,20 @@ pub(super) fn check_instances(
                 past_the_limit(&[at], instance.declaration, program, diagnostics);
                 break;
             }
-            let reports = std::cell::RefCell::new(hgl_diagnostics::Diagnostics::new());
-            let mut graph_reports = hgl_diagnostics::Diagnostics::new();
-            let checked = program.checked_instance(
-                instance.declaration,
-                &instance.generics,
-                &instance.requirements,
-                instance.inputs(),
-                &reports,
-                &mut graph_reports,
-            );
+            // GEN-2: the instance is made once, with what reading it
+            // reported; this walk reads the table's entry.
+            let made = program
+                .make_instance(
+                    instance.declaration,
+                    &instance.generics,
+                    &instance.requirements,
+                    instance.inputs(),
+                )
+                .map(|id| program.instance(id));
+            let checked = made.as_deref().map(|made| &made.checked);
+            let (reports, graph_reports) = made.as_deref().map_or_else(Default::default, |made| {
+                (made.faults().placing.clone(), made.faults().body.clone())
+            });
             if anonymous {
                 // A callback's computed value can feed a compile-time check
                 // in this body. Recheck it before reusing the source graph,
@@ -1712,9 +1716,7 @@ pub(super) fn check_instances(
                     .as_ref()
                     .map(|checked| checked_calls(program, &checked.body));
                 checking.body_reports = graph_reports.as_slice().to_vec();
-                checking
-                    .body_reports
-                    .extend_from_slice(reports.borrow().as_slice());
+                checking.body_reports.extend_from_slice(reports.as_slice());
                 if let Some(uses) = checked
                     .as_ref()
                     .and_then(|checked| checked.result_uses.as_ref())

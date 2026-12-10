@@ -1,0 +1,85 @@
+module demo.collection_out_reads
+
+# TIME-7: "`inject out` exposes that same result for reads". A keyed
+# accumulator: the running quantity under each key, the entry `out` holds
+# plus what arrived. TIME-1: a read of `out` whole requires its `valid`.
+fn net(key: str, quantity: i64) -> dict<str, i64> {
+    inject out
+    when {
+        var held: i64 = 0
+        if valid(out) { held = get(out, key, 0) }
+        return delta<dict<str, i64>>(updated: [key: held + quantity])
+    }
+}
+
+# A key leaves when its running quantity would fall below zero.
+fn kept(key: str, quantity: i64) -> dict<str, i64> {
+    inject out
+    when {
+        if valid(out) && get(out, key, 0) + quantity < 0 {
+            return delta<dict<str, i64>>(removed: [key])
+        }
+        var held: i64 = 0
+        if valid(out) { held = get(out, key, 0) }
+        return delta<dict<str, i64>>(updated: [key: held + quantity])
+    }
+}
+
+# A read after a write in the same evaluation sees that write.
+fn tenfold(key: str, quantity: i64) -> dict<str, i64> {
+    inject out
+    when {
+        out = delta<dict<str, i64>>(updated: [key: quantity])
+        let held: i64 = get(out, key, 0)
+        return delta<dict<str, i64>>(updated: [key: held * 10])
+    }
+}
+
+# A growing list: what `out` holds, and what arrived.
+fn grown(value: i64) -> list<i64> {
+    inject out
+    when {
+        if !valid(out) { return [value] }
+        var all: list<i64> = out
+        append(all, value)
+        return all
+    }
+}
+
+# Control: a scalar result is read.
+fn total(value: i64) -> i64 {
+    inject out
+    when {
+        if !valid(out) { return value }
+        return out + value
+    }
+}
+
+# TIME-1, ERR-14: a read of a dictionary `out` that is not valid fails.
+fn unguarded(key: str, quantity: i64) -> dict<str, i64> {
+    inject out
+    when {
+        let held: i64 = get(out, key, 0)
+        return delta<dict<str, i64>>(updated: [key: held + quantity])
+    }
+}
+
+test a_dictionary_out {
+    assert eval net(key: ["a", "a"], quantity: [1, 2]) == [["a": 1], ["a": 3]]
+}
+test keys_accumulate_apart {
+    assert eval net(key: ["a", "b", "a"], quantity: [1, 5, 2])
+        == [["a": 1], ["a": 1, "b": 5], ["a": 3, "b": 5]]
+}
+test a_key_leaves {
+    assert eval kept(key: ["a", "b", "a"], quantity: [1, 2, -5])
+        == [["a": 1], ["a": 1, "b": 2], ["b": 2]]
+}
+test a_read_after_a_write {
+    assert eval tenfold(key: ["a", "b"], quantity: [1, 2]) == [["a": 10], ["a": 10, "b": 20]]
+}
+test a_list_out { assert eval grown(value: [1, 2]) == [[1], [1, 2]] }
+test a_scalar_out { assert eval total(value: [1, 2]) == [1, 3] }
+test an_unguarded_read {
+    assert eval unguarded(key: ["a"], quantity: [1]) == [["a": 1]]
+}

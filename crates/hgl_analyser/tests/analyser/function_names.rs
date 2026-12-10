@@ -1,0 +1,193 @@
+//! A function's or an operator's name read as an ordinary value (FN-17).
+
+use crate::common;
+
+use common::module;
+
+const NONE: [&str; 0] = [];
+
+/// FN-17: a function is given by its name as the argument of a
+/// parameter that takes a function, and is otherwise called. The issue
+/// #780 cases reject where the name is written, once each.
+#[test]
+fn a_function_name_read_as_a_value_rejects_where_written() {
+    let checked = module(concat!(
+        "const fn helper2() -> i64 => 1\n",
+        "const fn triple(x: i64) -> i64 => x * 3\n",
+        "const fn e1(b: i64 = helper2) -> i64 => b\n",
+        "const fn use1() -> i64 {\n",
+        "    let held = triple\n",
+        "    let shown: bool = held\n",
+        "    return held(5)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:22 type/function.value FN-17",
+            "m.hgl:6:16 type/function.value FN-17",
+        ],
+        "{}",
+        checked.report,
+    );
+    assert!(
+        checked
+            .report
+            .contains("`triple` names a function and cannot be read as a value"),
+        "{}",
+        checked.report,
+    );
+}
+
+/// FN-17: an operator's name, a temporal function's, and a function
+/// returned, stored in a list or computed with are no values either.
+#[test]
+fn every_value_place_rejects_a_function_name() {
+    let checked = module(concat!(
+        "const fn add_one(x: i64) -> i64 => x + 1\n",
+        "operator pick<T>(value: T) -> T\n",
+        "impl const fn pick(value: i64) -> i64 => value\n",
+        "fn twice(x: i64) -> i64 => x * 2\n",
+        "const fn returned() -> i64 => add_one\n",
+        "const fn summed() -> i64 => add_one + 1\n",
+        "const fn listed() -> list<i64> => [add_one]\n",
+        "const fn held() -> i64 {\n",
+        "    let chosen = pick\n",
+        "    return 1\n",
+        "}\n",
+        "fn composed(x: i64) -> i64 => twice\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:31 type/function.value FN-17",
+            "m.hgl:7:29 type/function.value FN-17",
+            "m.hgl:8:36 type/function.value FN-17",
+            "m.hgl:10:18 type/function.value FN-17",
+            "m.hgl:13:31 type/function.value FN-17",
+        ],
+        "{}",
+        checked.report,
+    );
+    assert!(
+        checked
+            .report
+            .contains("`pick` names an operator and cannot be read as a value"),
+        "{}",
+        checked.report,
+    );
+}
+
+/// FN-17: "in a function with a `let g = add_one`, `apply(g, 2)`, since
+/// a binding holds no function (`function.argument`)". The binding
+/// rejects where it is written, and the call still rejects its argument.
+#[test]
+fn a_binding_of_a_function_name_is_no_callback() {
+    let checked = module(concat!(
+        "const fn add_one(x: i64) -> i64 => x + 1\n",
+        "const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+        "const fn bound() -> i64 {\n",
+        "    let g = add_one\n",
+        "    return apply(g, 2)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:13 type/function.value FN-17",
+            "m.hgl:6:18 type/function.argument FN-17",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// FN-17: names given to a parameter that takes a function, by position
+/// or by name, with generic arguments or bare, and direct calls, are
+/// accepted. So is a function named in a call this pass does not read.
+#[test]
+fn callable_arguments_and_calls_keep_their_reading() {
+    let checked = module(concat!(
+        "const fn add_one(x: i64) -> i64 => x + 1\n",
+        "const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+        "operator pick<T>(value: T) -> T\n",
+        "impl const fn pick(value: i64) -> i64 => value\n",
+        "const fn direct() -> i64 => add_one(2) + pick(3)\n",
+        "const fn named() -> i64 => apply(add_one, 2) + apply(f: add_one, x: 2)\n",
+        "const fn operator_given() -> i64 => apply(pick, 2) + apply(pick<i64>, 2)\n",
+        "const fn onward(f: const fn(i64) -> i64) -> i64 => apply(f, 1)\n",
+        "const fn anonymous() -> i64 => apply(fn(n) => add_one(n), 2)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-8 and FN-17: an entry of a pack declared for a function goes to
+/// that function's own parameters, and one of them may take a function.
+#[test]
+fn a_function_forwarded_to_a_callback_parameter_is_accepted() {
+    let checked = module(concat!(
+        "const fn twice(x: i64) -> i64 => x * 2\n",
+        "fn applied(member: i64, f: fn(i64) -> i64) -> i64 => f(member)\n",
+        "const fn applied_value(member: i64, f: const fn(i64) -> i64) -> i64 => f(member)\n",
+        "operator pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R\n",
+        "impl const fn pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R => f(...args)\n",
+        "const fn passed() -> i64 => pass(applied_value, 2, twice)\n",
+        "fn mapped(items: dict<i64, i64>) -> dict<i64, i64> => map(applied, items, twice)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-8, FN-17 and FN-19 (#1425): an entry of a pack declared for a
+/// callback is given as the callback's call gives it. A value of the
+/// wrong type rejects where the instance's body gives it on
+/// (`type.mismatch`); a function reaching a parameter that takes none
+/// rejects as a function read as a value; a function of another shape
+/// than the parameter's function type rejects where it is written.
+#[test]
+fn a_forwarded_entry_is_checked_against_the_callback_parameter_it_reaches() {
+    let checked = module(concat!(
+        "const fn twice(x: i64) -> i64 => x * 2\n",
+        "const fn halve(x: f64) -> f64 => x / 2.0\n",
+        "const fn applied_value(member: i64, apply: const fn(i64) -> i64) -> i64 => apply(member)\n",
+        "operator pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R\n",
+        "impl const fn pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R => f(...args)\n",
+        "const fn wrong_type() -> i64 => pass(applied_value, \"s\", twice)\n",
+        "const fn misplaced() -> i64 => pass(applied_value, twice, twice)\n",
+        "const fn misshapen() -> i64 => pass(applied_value, 3, halve)\n",
+        "const fn named() -> i64 => pass(applied_value, member: twice, apply: twice)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:33 type/type.mismatch EXPR-5",
+            "m.hgl:8:52 type/function.value FN-17",
+            "m.hgl:9:55 type/type.mismatch FN-17",
+            "m.hgl:10:56 type/function.value FN-17",
+        ],
+        "{}",
+        checked.report,
+    );
+    assert!(
+        checked
+            .report
+            .contains("this is `str`, and the parameter `member` is `i64`"),
+        "{}",
+        checked.report,
+    );
+}
+
+/// FN-8 and FN-17 (#1425): the positive control. A function reaching the
+/// callback's parameter that takes one, by position or by name, and a
+/// value of the parameter's type, check clean.
+#[test]
+fn a_forwarded_function_reaching_a_function_parameter_is_accepted() {
+    let checked = module(concat!(
+        "const fn twice(x: i64) -> i64 => x * 2\n",
+        "const fn applied_value(member: i64, apply: const fn(i64) -> i64) -> i64 => apply(member)\n",
+        "operator pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R\n",
+        "impl const fn pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R => f(...args)\n",
+        "const fn positional() -> i64 => pass(applied_value, 3, twice)\n",
+        "const fn named() -> i64 => pass(applied_value, member: 3, apply: twice)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

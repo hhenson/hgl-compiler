@@ -1949,17 +1949,19 @@ fn extract_relation_domains(
         } else if right.kind() == SyntaxKind::ConstraintCategory
             && let Some(index) = ctx.unresolved_type_node(left)
         {
-            let kind = if has_token(right, SyntaxKind::KwEnum) {
-                NamedKind::Enum
-            } else {
-                NamedKind::Struct
+            // GEN-3: these domains only choose witnesses, which the call
+            // matcher then checks. `NamedKind::Struct` holds both struct
+            // categories, so either stands for all structs when it must
+            // hold, and excludes none when it must not.
+            let next = match (has_token(right, SyntaxKind::KwEnum), positive) {
+                (true, true) => Some(DomainValues::with_category(NamedKind::Enum)),
+                (true, false) => Some(DomainValues::exclude_category(NamedKind::Enum)),
+                (false, true) => Some(DomainValues::with_category(NamedKind::Struct)),
+                (false, false) => None,
             };
-            let next = if positive {
-                DomainValues::with_category(kind)
-            } else {
-                DomainValues::exclude_category(kind)
-            };
-            domains[index] = domains[index].clone().intersect(next);
+            if let Some(next) = next {
+                domains[index] = domains[index].clone().intersect(next);
+            }
         }
     }
 

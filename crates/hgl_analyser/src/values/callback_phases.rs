@@ -346,5 +346,5 @@ impl Typer<'_> {
 }
 
 fn limit(report: &Diagnostic) -> bool {
-    report.code == hgl_diagnostics::Code::Local(crate::codes::local::READING_LIMIT)
+    report.code == hgl_diagnostics::Code::Catalogued(crate::codes::READING_LIMIT)
 }

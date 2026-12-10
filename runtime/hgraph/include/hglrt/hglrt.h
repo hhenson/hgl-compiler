@@ -6,7 +6,8 @@
 // conversions.h, tenors.h, lists.h, endpoints.h, capabilities.h, output.h), HGL's failures
 // (failure.h), a capture and the temporal values of errors and results
 // (capture.h), sets, dictionaries and what a struct tells the library
-// (collections.h), the temporal forms of a nullable scalar (nullables.h), of
+// (collections.h), the order of two values of an abstract struct
+// (parent_order.h), the temporal forms of a nullable scalar (nullables.h), of
 // a struct and a tuple (structs.h), of a set and a dictionary (keyed.h) and of
 // a list (list_endpoints.h),
 // the reads checked when they run (checked.h), constants and sources
@@ -36,6 +37,7 @@
 #include <hglrt/nullables.h>
 #include <hglrt/ordered_reduce.h>
 #include <hglrt/output.h>
+#include <hglrt/parent_order.h>
 #include <hglrt/references.h>
 #include <hglrt/scalar.h>
 #include <hglrt/sources.h>

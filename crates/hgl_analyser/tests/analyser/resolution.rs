@@ -811,7 +811,8 @@ fn a_generic_types_name_decides_an_undecided_constructor() {
 }
 
 /// GEN-14 and LEX-27: an adjacent `<` opens a generic callable's
-/// arguments. A spaced comparison and a local value keep their reading.
+/// arguments. A spaced comparison and a local value keep their reading,
+/// and a function compared there is read as a value (FN-17).
 #[test]
 fn adjacent_less_than_starts_a_generic_callable_application() {
     let checked = module(concat!(
@@ -829,6 +830,7 @@ fn adjacent_less_than_starts_a_generic_callable_application() {
         [
             "m.hgl:5:38 type/generic.invalid_application GEN-14",
             "m.hgl:6:38 type/generic.invalid_application GEN-14",
+            "m.hgl:7:36 type/function.value FN-17",
         ]
     );
 }
@@ -885,6 +887,7 @@ fn a_qualified_generic_callable_does_not_fall_back_to_comparison() {
         [
             "m.hgl:3:41 type/generic.invalid_application GEN-14",
             "m.hgl:4:41 type/generic.invalid_application GEN-14",
+            "m.hgl:5:36 type/function.value FN-17",
         ]
     );
 }

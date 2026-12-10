@@ -31,6 +31,7 @@ fn kinds(items: impl Iterator<Item = Item>) -> Vec<&'static str> {
             Item::NativeType(_) => "native type",
             Item::NativeFunction(_) => "native fn",
             Item::Constant(_) => "const",
+            Item::ErrorCodes(_) => "errors",
             Item::Test(_) => "test",
             Item::TestContext(_) => "test context",
             Item::Run(_) => "run",
@@ -103,6 +104,7 @@ fn a_file_lists_its_items_in_order() {
         "instantiate add<i64>\n",
         "native type Handle\n",
         "native fn tick() -> i64\n",
+        "errors { \"a.one\", \"a.two\" }\n",
         "test t { assert true }\n",
         "test {\n    fn helper() {}\n    test inner { assert true }\n}\n",
     ));
@@ -117,6 +119,7 @@ fn a_file_lists_its_items_in_order() {
             "instantiate",
             "native type",
             "native fn",
+            "errors",
             "test",
             "test context"
         ]
@@ -125,6 +128,15 @@ fn a_file_lists_its_items_in_order() {
         panic!("the last item is the test context");
     };
     assert_eq!(kinds(context.items()), ["fn", "test"]);
+    // ERR-16: an `errors` block gives the string of each of its codes.
+    let Some(Item::ErrorCodes(block)) = source
+        .items()
+        .find(|item| matches!(item, Item::ErrorCodes(_)))
+    else {
+        panic!("the file holds an errors block");
+    };
+    let codes: Vec<String> = block.codes().map(|code| code.text().to_string()).collect();
+    assert_eq!(codes, ["\"a.one\"", "\"a.two\""]);
 }
 
 /// FN-1, FN-5, GEN-4: a function's modifiers and its name.

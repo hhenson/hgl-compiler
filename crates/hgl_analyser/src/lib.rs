@@ -78,21 +78,31 @@
 //! and the rest is analysed.
 
 mod assemble;
+mod body;
+pub mod call_inputs;
+pub mod canonical;
 mod const_inputs;
 mod constant;
 mod cycles;
 mod declare;
 mod declared;
-mod documentation;
+pub mod documentation;
+mod error_codes;
 pub mod formatting;
 mod forms;
 pub mod hir;
 mod imports;
 mod instance;
+pub mod instance_set;
 mod key_types;
 pub use const_inputs::{ConstInput, ConstInputFault};
 pub use instance::InstanceInputs;
+pub use instance_set::{Instance, InstanceId, InstanceKey, InstanceSet, InstanceState};
+pub use monomorphise::{CallableLimit, CallableLimits, Monomorphised, monomorphise};
 mod laws;
+pub mod monomorphise;
+pub mod obligations;
+pub mod pack_slots;
 mod phases;
 mod program;
 mod read;
@@ -107,6 +117,21 @@ mod layout_queries;
 pub use layout_queries::LayoutApplications;
 mod type_values;
 pub use type_values::TypeStorageLimit;
+mod typed_dump;
+/// Test instrumentation: the body tree of `files` as text (#1437). The
+/// full view adds every origin record.
+#[doc(hidden)]
+pub fn dump_body_tree(files: &[ParsedFile], full: bool) -> String {
+    let built = body::build(files);
+    let view = if full {
+        body::dump::View::Full
+    } else {
+        body::dump::View::Compact
+    };
+    body::dump::store(&built.store, view)
+}
+/// Test instrumentation: the typed program as text for `diff -u` (#1437).
+pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod types;
 mod values;
 
@@ -296,6 +321,13 @@ pub mod codes {
     /// `assert raises(...)` given what is no literal catalogued
     /// execution code (TST-10).
     pub const TEST_RAISES_CODE: &str = "test.raises_code";
+    /// A second `errors` block, a code written twice in one, a code of the
+    /// catalogue's execution codes, or a code a module it imports
+    /// declares (ERR-16).
+    pub const ERROR_CODE_DUPLICATE: &str = "error_code.duplicate";
+    /// A string-literal `code` of `error(...)` that is no accepted code of
+    /// its module (ERR-4, ERR-16).
+    pub const ERROR_CODE_UNKNOWN: &str = "error_code.unknown";
     /// Eval's call is of no function of a module (TST-5).
     pub const EVAL_TARGET: &str = "eval.target";
     /// The value of an eval of an outputless target is bound or
@@ -609,59 +641,48 @@ pub mod codes {
     /// A function argument must name a known callable (FN-17).
     pub const FUNCTION_ARGUMENT: &str = "function.argument";
 
+    /// A statement whose judging reads its expressions again more
+    /// often than this compiler does for one: an expression that
+    /// takes its type from its place is tried for each candidate
+    /// (EXPR-5, GEN-5), and those nest. What is past that many is not
+    /// judged, and the statement is rejected (`reading.limit`).
+    pub const READING_LIMIT: &str = "reading.limit";
+
+    /// A compile-time function used as a runtime value (FN-17).
+    pub const FUNCTION_VALUE: &str = "function.value";
+
+    /// A function type writes a positional pack (FN-17, GEN-17).
+    pub const PACK_FUNCTION_TYPE: &str = "pack.function_type";
+
+    /// A configuration parameter has a mode FN-18 forbids.
+    pub const PARAMETER_CONFIGURATION: &str = "parameter.configuration";
+
+    /// A candidate does not declare one of its operator's configuration parameters (GEN-6).
+    pub const IMPL_CONFIGURATION: &str = "impl.configuration";
+
+    /// A property clause names an unresolved generic domain (GEN-9).
+    pub const PROPERTY_DOMAIN: &str = "property.domain";
+
+    /// `field_types` given no argument, more than one, or one that
+    /// is no name of a type (GEN-10).
+    pub const FIELD_TYPES_FORM: &str = "field_types.form";
+
+    /// A named operator requirement is supplied a value or a set
+    /// where it supplies types (GEN-16).
+    pub const REQUIREMENT_OPERAND: &str = "requirement.operand";
+
     /// Codes local to this compiler: the specification rejects what
     /// they report and its catalogue has no row for it. Each is
     /// proposed to the specification, and is replaced by the catalogued
     /// code when one is agreed.
     pub mod local {
-        /// A statement whose judging reads its expressions again more
-        /// often than this compiler does for one: an expression that
-        /// takes its type from its place is tried for each candidate
-        /// (EXPR-5, GEN-5), and those nest. What is past that many is not
-        /// judged, and the statement is rejected. Local: the language
-        /// sets no limit.
-        pub const READING_LIMIT: &str = "reading.limit";
-
         /// A return or an assignment to an outer `var` in a graph
         /// loop that still makes a child per member. The pinned CTRL-15
         /// rejects the dynamic sequence instead. See issue #373.
         pub const LOOP_CARRIED: &str = "loop.carried";
 
-        /// A compile-time function used as a runtime value (FN-17).
-        pub const FUNCTION_VALUE: &str = "function.value";
-
-        /// A function type writes a positional pack (FN-17, GEN-17).
-        pub const PACK_FUNCTION_TYPE: &str = "pack.function_type";
-
-        /// A configuration parameter has a mode FN-18 forbids.
-        pub const PARAMETER_CONFIGURATION: &str = "parameter.configuration";
-
-        /// A candidate does not declare one of its operator's configuration parameters (GEN-6).
-        pub const IMPL_CONFIGURATION: &str = "impl.configuration";
-
-        /// A property clause names an unresolved generic domain (GEN-9).
-        pub const PROPERTY_DOMAIN: &str = "property.domain";
-
-        /// `field_types` given no argument, more than one, or one that
-        /// is no name of a type (GEN-10).
-        pub const FIELD_TYPES_FORM: &str = "field_types.form";
-
-        /// A named operator requirement is supplied a value or a set
-        /// where it supplies types (GEN-16).
-        pub const REQUIREMENT_OPERAND: &str = "requirement.operand";
-
         /// Every local code of this stage.
-        pub const ALL: [&str; 9] = [
-            READING_LIMIT,
-            LOOP_CARRIED,
-            FUNCTION_VALUE,
-            PACK_FUNCTION_TYPE,
-            PARAMETER_CONFIGURATION,
-            IMPL_CONFIGURATION,
-            PROPERTY_DOMAIN,
-            FIELD_TYPES_FORM,
-            REQUIREMENT_OPERAND,
-        ];
+        pub const ALL: [&str; 1] = [LOOP_CARRIED];
     }
 }
 
@@ -757,11 +778,20 @@ fn analyse_with_test_candidates(
     diagnostics: &mut Diagnostics,
     tests: bool,
 ) -> Program {
+    // The body tree (#1254), built once per owner beside the current
+    // readers, which read none of it yet (slice 1, #1437). Debug builds
+    // check it against the parser's trees on every analysis.
+    let bodies = body::build(files);
+    if cfg!(debug_assertions) {
+        body::verify(&bodies, files);
+    }
     let (mut program, module_files) = assemble::assemble(files, diagnostics);
     for (module, files) in program.modules.iter_mut().zip(&module_files) {
         declare::declare(module, files, diagnostics);
     }
     imports::resolve(&mut program, diagnostics);
+    // ERR-16: each module's registry, once the modules it imports are known.
+    error_codes::check(&mut program, diagnostics);
     let before_bodies = diagnostics.len();
     resolve::resolve(&mut program, diagnostics);
     forms::check(&program, diagnostics);
@@ -782,7 +812,13 @@ fn analyse_with_test_candidates(
     // TIME-8: "a use of another type in one program rejects", asked of
     // every typed body of the program at once.
     store_keys::key_types(&program, store_key_uses, diagnostics);
+    // GEN-2: the instances analysis made; the monomorphisation pass
+    // makes the rest a target asks for ([`monomorphise`]).
+    program.close_instances();
     diagnostics.publish_warnings();
+    // Both representations stay live to here, as they will while readers
+    // move to the store.
+    drop(bodies);
     program
 }
 

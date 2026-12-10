@@ -1209,9 +1209,9 @@ impl Resolver<'_> {
             _ => None,
         };
         let Some(subject) = subject else {
-            self.diagnostics.emit(crate::local_error(
+            self.diagnostics.emit(crate::error(
                 Category::Type,
-                codes::local::FIELD_TYPES_FORM,
+                codes::FIELD_TYPES_FORM,
                 self.at(&view),
                 "`field_types` takes one type, written as its name: `field_types(S)`".to_string(),
                 "GEN-10",
