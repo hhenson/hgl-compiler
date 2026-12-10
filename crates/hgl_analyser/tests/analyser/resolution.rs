@@ -715,6 +715,26 @@ fn unbound_pack_view_names_are_reported_outside_view_calls() {
     );
 }
 
+/// UNIT-10 and GEN-10: An unbound runtime view is unknown in a requirement.
+#[test]
+fn a_schema_view_is_unknown_in_an_uncalled_requirement() {
+    let checked = module(concat!(
+        "const fn misplaced<...Ts>(args: ...Ts) -> i64\n",
+        "    requires each T in schemas(args) { T == i64 } => 1\n",
+        "const fn grouped<...Ts>(args: ...Ts) -> i64\n",
+        "    requires each T in ((schemas))(args) { T == i64 } => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:24 name/name.unknown UNIT-10",
+            "m.hgl:5:26 name/name.unknown UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// UNIT-10 and GEN-10: Pack-view calls can use their language meaning.
 #[test]
 fn pack_view_calls_need_no_binding_in_their_contexts() {

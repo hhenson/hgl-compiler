@@ -2218,14 +2218,18 @@ impl Resolver<'_> {
                 return None;
             }
         }
-        // GEN-10: `types(Ts)` is a view for a quantifier, and `schemas(pack)`
-        // is a borrowed schema view. UNIT-10 still resolves ordinary bindings
-        // first and requires them for bare uses of either name.
+        // GEN-10: `types(Ts)` is a quantifier view and `schemas(pack)` is a
+        // runtime-only borrowed view. UNIT-10 resolves ordinary bindings first
+        // and requires them for bare uses of either name.
         let missing = match (&*name.text, node.parent) {
             ("types", Parent::Callee { view: true, .. }) if node.within.requires => {
                 MissingName::PackView
             }
-            ("schemas", Parent::Callee { .. } | Parent::GroupedCallee) => MissingName::PackView,
+            ("schemas", Parent::Callee { .. } | Parent::GroupedCallee)
+                if !node.within.requires && !node.within.generic_parameter =>
+            {
+                MissingName::PackView
+            }
             _ => MissingName::Unknown,
         };
         self.lookup_name(name, key, missing)
