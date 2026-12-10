@@ -9,7 +9,9 @@
 //! declaration's data, names, modifiers and binders, and refers to roots
 //! by [`Slot`]; it holds no executable syntax.
 
-use hgl_source::FileId;
+use std::sync::Arc;
+
+use hgl_source::{FileId, Span};
 
 use super::origin::{Origin, OriginId, TokenSite};
 use super::sites::SiteIndex;
@@ -20,6 +22,11 @@ use super::terms::{Binder, Term, Use};
 pub(crate) struct OwnerId(pub(crate) u32);
 
 impl OwnerId {
+    /// No owner: what a stand-in declaration for a written query outside
+    /// every declaration records (`Declaration::stand_in`). It indexes
+    /// nothing.
+    pub(crate) const DETACHED: OwnerId = OwnerId(u32::MAX);
+
     /// The position as an index.
     pub(crate) fn index(self) -> usize {
         self.0 as usize
@@ -32,6 +39,9 @@ impl OwnerId {
 pub(crate) struct FileHeader {
     /// The file.
     pub(crate) file: FileId,
+    /// The file's text and line table: the caller's, or else one made
+    /// from the parsed tree's text (`ParsedFile::source`).
+    pub(crate) source: Arc<hgl_source::SourceFile>,
     /// The origin of the file's root, a `SourceFile` or a `Fragment`.
     pub(crate) root: OriginId,
     /// The `module` or `application` line, when one is written.
@@ -42,12 +52,52 @@ pub(crate) struct FileHeader {
     pub(crate) items: Vec<OwnerId>,
     /// The file's runnable documentation examples (SDOC-9), in order.
     pub(crate) examples: Vec<OwnerId>,
+    /// What each example of `examples` documents, by its owner, in
+    /// order. The declarations an example's block holds document nothing.
+    pub(crate) example_targets: Vec<(OwnerId, ExampleTarget)>,
     /// The origin of the synthetic `Fragment` that holds the examples'
     /// trees, when the file has any.
     pub(crate) fence_root: Option<OriginId>,
     /// The origins of the root, the module line, the imports and any
     /// recovered tokens between items.
     pub(crate) origins: Vec<Origin>,
+    /// The documentation comment attached to an origin of the header
+    /// (SDOC-1), by origin, in order.
+    pub(crate) comments: Vec<(OriginId, TokenSite)>,
+}
+
+impl FileHeader {
+    /// The origin `id`.
+    pub(crate) fn origin(&self, id: OriginId) -> &Origin {
+        &self.origins[id.index()]
+    }
+
+    /// The documentation comment attached to origin `id` (SDOC-1).
+    pub(crate) fn comment(&self, id: OriginId) -> Option<&TokenSite> {
+        comment_of(&self.comments, id)
+    }
+}
+
+/// What a runnable documentation example documents (SDOC-9): the written
+/// node whose comment holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ExampleTarget {
+    /// The documented node: an origin of the file's header (its module
+    /// line) or of an owner.
+    pub(crate) documents: Documented,
+    /// The documented node's span.
+    pub(crate) span: Span,
+    /// An empty span at the example's opening fence, in the comment.
+    pub(crate) fence: Span,
+}
+
+/// Where a documented node is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Documented {
+    /// An origin of the file header: the module or application line.
+    Header(OriginId),
+    /// An origin of an owner: the declaration, or a member of it.
+    Owner(OwnerId, OriginId),
 }
 
 /// A file's `module` or `application` line (UNIT-1, UNIT-14).
@@ -61,6 +111,8 @@ pub(crate) struct ModuleHeader {
     pub(crate) part: Option<TokenSite>,
     /// Where the line is written.
     pub(crate) at: OriginId,
+    /// Where the path is written, when one is.
+    pub(crate) path_at: Option<OriginId>,
 }
 
 /// One `use` line (UNIT-2).
@@ -76,6 +128,11 @@ pub(crate) struct ImportDescriptor {
     pub(crate) omitted: bool,
     /// Where the line is written.
     pub(crate) at: OriginId,
+    /// Where the path is written, when one is.
+    pub(crate) path_at: Option<OriginId>,
+    /// The bytes of the line's first token, a documentation comment
+    /// included; empty at its start when it has none.
+    pub(crate) first_token: Span,
 }
 
 /// Where an owner sits in its source.
@@ -116,6 +173,12 @@ pub(crate) struct OwnerBody {
     pub(crate) children: Vec<OwnerId>,
     /// The site index: written spans to origins, nested owners included.
     pub(crate) sites: SiteIndex,
+    /// The documentation comment attached to an origin (SDOC-1), by
+    /// origin, in order.
+    pub(crate) comments: Vec<(OriginId, TokenSite)>,
+    /// The bytes of the owner's first token, a documentation comment
+    /// included; empty at its start when it has none.
+    pub(crate) first_token: Span,
 }
 
 impl OwnerBody {
@@ -123,6 +186,37 @@ impl OwnerBody {
     pub(crate) fn origin(&self, id: OriginId) -> &Origin {
         &self.origins[id.index()]
     }
+
+    /// The term `id`.
+    pub(crate) fn term(&self, id: super::terms::TermId) -> &Term {
+        &self.terms[id.index()]
+    }
+
+    /// The origin term `id` was made at.
+    pub(crate) fn term_site(&self, id: super::terms::TermId) -> OriginId {
+        self.term_sites[id.index()]
+    }
+
+    /// The root of `slot`, when the owner has one.
+    pub(crate) fn root(&self, slot: Slot) -> Option<Use> {
+        self.roots
+            .iter()
+            .find(|(each, _)| *each == slot)
+            .map(|(_, root)| *root)
+    }
+
+    /// The documentation comment attached to origin `id` (SDOC-1).
+    pub(crate) fn comment(&self, id: OriginId) -> Option<&TokenSite> {
+        comment_of(&self.comments, id)
+    }
+}
+
+/// The comment of `id` in a sorted comment table.
+fn comment_of(comments: &[(OriginId, TokenSite)], id: OriginId) -> Option<&TokenSite> {
+    comments
+        .binary_search_by_key(&id, |(origin, _)| *origin)
+        .ok()
+        .map(|index| &comments[index].1)
 }
 
 /// What an owner declares.
@@ -135,10 +229,23 @@ pub(crate) struct Descriptor {
     /// Its modifier words, in order: `export`, `const`, `impl`, `native`,
     /// `abstract`, `integration_test`, and an operator's name after `impl`.
     pub(crate) modifiers: Vec<TokenSite>,
+    /// Its `export` word (UNIT-3), when it has one.
+    pub(crate) export: Option<TokenSite>,
+    /// True for `const fn` and `native const fn` (FN-1, NATIVE-1).
+    pub(crate) constant: bool,
+    /// True for `impl fn` and `native impl fn` (GEN-4, NATIVE-1).
+    pub(crate) implementation: bool,
+    /// True for `integration_test` (TST-17).
+    pub(crate) integration: bool,
+    /// The duration of a test's `@timeout(...)` (TST-17), when written.
+    pub(crate) timeout: Option<TokenSite>,
     /// Its annotations (`@suppress_warning`, `@timeout`), by origin.
     pub(crate) annotations: Vec<OriginId>,
     /// Its generic parameters (GEN-1, GEN-13, GEN-17).
     pub(crate) generics: Vec<Binder>,
+    /// Where its generic parameter list `<…>` is written, when it has
+    /// one, an empty one included.
+    pub(crate) generic_list: Option<OriginId>,
     /// Its configuration parameters (FN-18).
     pub(crate) configuration: Vec<Binder>,
     /// Its parameters (FN-5).

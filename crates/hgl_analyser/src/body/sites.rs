@@ -97,6 +97,17 @@ impl SiteIndex {
     }
 }
 
+/// A use site: a written occurrence of a core term in one owner, the key
+/// by which resolution publishes what a reference is bound to and what
+/// an undecided `<…>` run was decided to be (#1254).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct UseSite {
+    /// The owner whose terms hold it.
+    pub(crate) owner: OwnerId,
+    /// The occurrence.
+    pub(crate) at: super::terms::Use,
+}
+
 /// The owner-local bridge between written origins and rowan nodes.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Bridge {
@@ -107,6 +118,30 @@ pub(crate) struct Bridge {
 }
 
 impl Bridge {
+    /// The syntax handle of an owner's own node, which the records of
+    /// the program keep for the readers not yet converted. A converted
+    /// pass attaches it to the record it makes and never reads it.
+    pub(crate) fn handle(&self, owner: OwnerId) -> SyntaxNode {
+        self.owners[owner.index()][0].clone()
+    }
+
+    /// The syntax handle of a file's root, as the module file record
+    /// keeps it. `None` for a tree that is no source file.
+    pub(crate) fn file_handle(&self, header: usize) -> Option<hgl_parser::ast::SourceFile> {
+        use hgl_parser::ast::AstNode;
+        hgl_parser::ast::SourceFile::cast(self.files[header].first()?.clone())
+    }
+
+    /// The syntax handle of an `errors` block, as its module keeps it
+    /// for the registry check (ERR-16).
+    pub(crate) fn error_codes_handle(
+        &self,
+        owner: OwnerId,
+    ) -> Option<hgl_parser::ast::ErrorCodesDecl> {
+        use hgl_parser::ast::AstNode;
+        hgl_parser::ast::ErrorCodesDecl::cast(self.handle(owner))
+    }
+
     /// The rowan node of a written site. Panics for a synthetic origin,
     /// which has none.
     pub(crate) fn node(&self, site: Site) -> &SyntaxNode {

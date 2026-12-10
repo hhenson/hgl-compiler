@@ -19,12 +19,17 @@ mod types;
 
 use std::collections::HashMap;
 
+use std::sync::Arc;
+
+use hgl_parser::documentation::attached;
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::Span;
 use rowan::WalkEvent;
 
 use super::origin::{Origin, OriginId, TokenRole, TokenSite, WrittenForm};
-use super::owner::{Descriptor, FileHeader, OwnerBody, OwnerId, OwnerRole, SourceOwner};
+use super::owner::{
+    Descriptor, Documented, ExampleTarget, FileHeader, OwnerBody, OwnerId, OwnerRole, SourceOwner,
+};
 use super::sites::{Bridge, Site, SiteIndex};
 use super::terms::{Literal, ReturnScope, Term, TermId, Use};
 use super::{BodyStore, Built};
@@ -83,15 +88,26 @@ struct Frame {
 
 impl Builder {
     fn file(&mut self, index: u32, parsed: &ParsedFile) {
+        // A caller that gives no source text gets one made from the
+        // tree's, which is the file's text (the tree is lossless).
+        let source = parsed.source.clone().unwrap_or_else(|| {
+            Arc::new(
+                hgl_source::SourceFile::from_verbatim("", parsed.root.text().to_string())
+                    .expect("parsed syntax tree text fits in u32"),
+            )
+        });
         let header = FileHeader {
             file: parsed.file,
+            source,
             root: OriginId(0),
             module: None,
             imports: Vec::new(),
             items: Vec::new(),
             examples: Vec::new(),
+            example_targets: Vec::new(),
             fence_root: None,
             origins: Vec::new(),
+            comments: Vec::new(),
         };
         self.files.push(header);
         self.bridge.files.push(Vec::new());
@@ -116,7 +132,22 @@ impl Builder {
                     (example.test.clone(), (parent, example.position as u32))
                 })
                 .collect();
+            let targets: HashMap<SyntaxNode, ExampleTarget> = parsed
+                .examples
+                .iter()
+                .map(|example| (example.test.clone(), self.target(index, example)))
+                .collect();
             self.walk(index, &fence, &[], Some(&parents));
+            let header = &mut self.files[index as usize];
+            // Only an example's own owner documents something: the
+            // declarations its block holds are its children.
+            header.example_targets = (examples..self.owners.len())
+                .filter(|&owner| self.owners[owner].declaration.role == OwnerRole::Example)
+                .filter_map(|owner| {
+                    let node = self.bridge.owners[owner].first()?;
+                    Some((OwnerId(owner as u32), *targets.get(node)?))
+                })
+                .collect();
         }
         let header = &mut self.files[index as usize];
         for (offset, body) in self.owners[first..].iter().enumerate() {
@@ -225,6 +256,15 @@ impl Builder {
                         written: true,
                     };
                     order += 1;
+                    if let Some(comment) = attached(&node) {
+                        let comment = (id, TokenSite::of(&comment));
+                        match table {
+                            Table::Header => self.files[file as usize].comments.push(comment),
+                            Table::Owner(owner) => {
+                                self.owners[owner.index()].comments.push(comment)
+                            }
+                        }
+                    }
                     self.push_origin(table, origin, node.clone(), file, examples.is_some());
                     stack.push(Frame {
                         table,
@@ -243,6 +283,37 @@ impl Builder {
                     }
                 }
             }
+        }
+    }
+
+    /// What `example` documents: the origin of its documented node, in
+    /// the header of file `file` or in the owner that holds the node.
+    fn target(
+        &self,
+        file: u32,
+        example: &hgl_parser::documentation::RunnableExample,
+    ) -> ExampleTarget {
+        let node = &example.owner;
+        let owner = node
+            .ancestors()
+            .find_map(|ancestor| self.owner_nodes.get(&ancestor).copied());
+        let position = |nodes: &[SyntaxNode]| {
+            nodes
+                .iter()
+                .position(|each| each == node)
+                .map(|index| OriginId(index as u32))
+        };
+        let documents = owner
+            .and_then(|owner| {
+                position(&self.bridge.owners[owner.index()])
+                    .map(|origin| Documented::Owner(owner, origin))
+            })
+            .or_else(|| position(&self.bridge.files[file as usize]).map(Documented::Header))
+            .unwrap_or(Documented::Header(OriginId(0)));
+        ExampleTarget {
+            documents,
+            span: node.span(),
+            fence: example.at,
         }
     }
 
@@ -321,6 +392,8 @@ impl Builder {
             origins: Vec::new(),
             children: Vec::new(),
             sites: SiteIndex::default(),
+            comments: Vec::new(),
+            first_token: first_token_span(node),
         });
         self.bridge.owners.push(Vec::new());
         self.owner_nodes.insert(node.clone(), id);
@@ -379,6 +452,16 @@ impl Builder {
         body.origins.shrink_to_fit();
         body.roots.shrink_to_fit();
         self.bridge.owners[owner.index()].shrink_to_fit();
+    }
+}
+
+/// The bytes of a node's first token, whatever its kind: the keyword a
+/// declaration starts with, or the documentation comment before it. An
+/// empty span at the node's start when it has no token.
+fn first_token_span(node: &SyntaxNode) -> Span {
+    match node.first_token() {
+        Some(token) => token.span(),
+        None => Span::empty(node.span().start),
     }
 }
 

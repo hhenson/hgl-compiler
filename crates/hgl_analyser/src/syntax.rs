@@ -142,32 +142,6 @@ pub(crate) fn pack_member_names(node: &SyntaxNode) -> Option<(SyntaxToken, Synta
     Some((bare_name(operands.next()?)?, bare_name(operands.next()?)?))
 }
 
-/// The name of the view of a struct's field types, a form of the
-/// language (GEN-10).
-pub(crate) const FIELD_TYPES: &str = "field_types";
-
-/// Whether `callee`, a name called, is `field_types` where GEN-10 admits
-/// the view: after the `in` of an `each` or an `any` in a `requires`.
-pub(crate) fn is_field_types_view(callee: &SyntaxNode) -> bool {
-    let Some(call) = parent_outside_grouping(callee) else {
-        return false;
-    };
-    call.kind() == SyntaxKind::CallExpr
-        && call.children().next().as_ref() == Some(callee)
-        && parent_outside_grouping(&call).is_some_and(|quantifier| {
-            matches!(
-                quantifier.kind(),
-                SyntaxKind::ConstraintEach | SyntaxKind::ConstraintAny
-            ) && quantifier
-                .children()
-                .next()
-                .is_some_and(|iterable| ungrouped(iterable) == call)
-        })
-        && call
-            .ancestors()
-            .any(|part| part.kind() == SyntaxKind::RequiresClause)
-}
-
 /// The call of the pack key form `arg_keys(Ps)`, before checking its argument (GEN-17).
 pub(crate) fn is_arg_keys_call(node: &SyntaxNode) -> bool {
     node.kind() == SyntaxKind::CallExpr

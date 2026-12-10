@@ -69,14 +69,19 @@ pub struct Comment<'a> {
 impl<'a> Comment<'a> {
     /// Reads a documentation comment token, retaining spans for diagnostics.
     pub fn read(comment: &'a SyntaxToken) -> Self {
-        let text = comment.text();
+        Self::of_text(comment.text(), comment.span().start)
+    }
+
+    /// Reads a documentation comment from its text, `/** ... */`, written
+    /// at byte `start` of its file, retaining spans for diagnostics.
+    pub fn of_text(text: &'a str, start: u32) -> Self {
         let end = if text.len() >= 5 && text.ends_with("*/") {
             text.len() - 2
         } else {
             text.len()
         };
         let inner = text.get(3..end).unwrap_or("");
-        let mut lines = comment_lines(inner, comment.span().start + 3);
+        let mut lines = comment_lines(inner, start + 3);
         // Text beside the opening delimiter is a summary, independent
         // of the indentation and headings of the lines that follow.
         let (first, body) = lines.split_first_mut().expect("a comment has a first line");

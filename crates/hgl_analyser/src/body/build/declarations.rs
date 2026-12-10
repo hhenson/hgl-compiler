@@ -35,57 +35,67 @@ pub(super) fn role(node: &SyntaxNode) -> OwnerRole {
 }
 
 /// Reads a file's module line and `use` lines from its header origins.
+/// The module line is the file's first, as `SourceFile::module_decl` and
+/// `application_decl` find it: a `module` line before an `application`
+/// one (UNIT-1, UNIT-14).
 pub(super) fn header(header: &mut FileHeader, nodes: &[SyntaxNode], omit: &[Span]) {
+    use hgl_parser::ast::{AstNode, ModuleDecl, UseDecl};
+    let origin = |node: &SyntaxNode| {
+        nodes
+            .iter()
+            .position(|each| each == node)
+            .map(|index| super::super::origin::OriginId(index as u32))
+    };
+    let root = nodes
+        .first()
+        .filter(|root| root.kind() == SyntaxKind::SourceFile);
+    let line = root.and_then(|root| {
+        let lines = || root.children();
+        lines()
+            .find(|kid| kid.kind() == SyntaxKind::ModuleDecl)
+            .or_else(|| lines().find(|kid| kid.kind() == SyntaxKind::ApplicationDecl))
+    });
+    if let Some(node) = line
+        && let Some(at) = origin(&node)
+    {
+        let application = node.kind() == SyntaxKind::ApplicationDecl;
+        let path = node
+            .children()
+            .find(|kid| kid.kind() == SyntaxKind::ModulePath);
+        let part = ModuleDecl::cast(node.clone())
+            .and_then(|module| module.part())
+            .filter(|_| !application)
+            .map(|token| TokenSite::of(&token));
+        header.module = Some(ModuleHeader {
+            application,
+            path: path.as_ref().map(path_words).unwrap_or_default(),
+            part,
+            at,
+            path_at: path.as_ref().and_then(origin),
+        });
+    }
     for (index, node) in nodes.iter().enumerate() {
         let at = super::super::origin::OriginId(index as u32);
-        match node.kind() {
-            SyntaxKind::ModuleDecl | SyntaxKind::ApplicationDecl if header.module.is_none() => {
-                let path = node
-                    .children()
-                    .find(|kid| kid.kind() == SyntaxKind::ModulePath)
-                    .map(|path| path_words(&path))
-                    .unwrap_or_default();
-                let part = tokens(node)
-                    .skip_while(|token| token.kind() != SyntaxKind::KwPart)
-                    .nth(1)
-                    .map(|token| TokenSite::of(&token));
-                header.module = Some(ModuleHeader {
-                    application: node.kind() == SyntaxKind::ApplicationDecl,
-                    path,
-                    part,
-                    at,
-                });
-            }
-            SyntaxKind::UseDecl => {
-                let path = node
-                    .children()
-                    .find(|kid| kid.kind() == SyntaxKind::ModulePath)
-                    .map(|path| path_words(&path))
-                    .unwrap_or_default();
-                let names = node
-                    .children()
-                    .find(|kid| kid.kind() == SyntaxKind::ImportSet)
-                    .map(|set| {
-                        tokens(&set)
-                            .filter(|token| token.kind() == SyntaxKind::Ident)
-                            .map(|token| TokenSite::of(&token))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let alias = tokens(node)
-                    .skip_while(|token| token.kind() != SyntaxKind::KwAs)
-                    .nth(1)
-                    .map(|token| TokenSite::of(&token));
-                header.imports.push(ImportDescriptor {
-                    path,
-                    names,
-                    alias,
-                    omitted: omit.contains(&node.span()),
-                    at,
-                });
-            }
-            _ => {}
-        }
+        let Some(import) = UseDecl::cast(node.clone()) else {
+            continue;
+        };
+        let path = import.path().map(|path| path.syntax().clone());
+        let names = import
+            .import_set()
+            .map(|set| set.names().map(|token| TokenSite::of(&token)).collect())
+            .unwrap_or_default();
+        header.imports.push(ImportDescriptor {
+            path: path.as_ref().map(path_words).unwrap_or_default(),
+            names,
+            alias: import.alias().map(|token| TokenSite::of(&token)),
+            omitted: omit.contains(&node.span()),
+            at,
+            path_at: path.as_ref().and_then(origin),
+            first_token: match node.first_token() {
+                Some(token) => token.span(),
+                None => Span::empty(node.span().start),
+            },
+        });
     }
 }
 
@@ -104,6 +114,7 @@ pub(super) fn owner(lower: &mut Lower<'_>, root: &SyntaxNode) {
     lower.body.at = site;
     let mut kids = Kids::of(root);
     lower.descriptor_words(root);
+    lower.item_words(root);
     for annotation in
         kids.all(|kid| matches!(kid.kind(), K::WarningAnnotation | K::TimeoutAnnotation))
     {
@@ -124,6 +135,11 @@ pub(super) fn owner(lower: &mut Lower<'_>, root: &SyntaxNode) {
                     let root = lower.lower(base);
                     lower.root(Slot::Base(index as u32), root);
                 }
+            }
+            // GEN-3: a generic struct's requirements.
+            if let Some(requires) = kids.kind(K::RequiresClause) {
+                let requires = lower.annotation(&requires);
+                lower.root(Slot::Requires, requires);
             }
             let members = kids.all(|kid| kid.kind() == K::StructMember);
             for member in members {
@@ -275,6 +291,44 @@ impl Lower<'_> {
         self.body.declaration.name = name.as_ref().map(TokenSite::of);
     }
 
+    /// The words the parser's item reads give the declaration: its name,
+    /// `export`, `const` and `impl`, and a test's integration word and
+    /// timeout. The parser's AST decides these, so the descriptor and the
+    /// item agree on every tree, a recovered one included.
+    fn item_words(&mut self, root: &SyntaxNode) {
+        use hgl_parser::ast::Item;
+        let Some(item) = Item::cast(root.clone()) else {
+            return;
+        };
+        let declaration = &mut self.body.declaration;
+        let site = |token: SyntaxToken| TokenSite::of(&token);
+        let (name, export) = match &item {
+            Item::Function(function) => {
+                declaration.constant = function.is_const();
+                declaration.implementation = function.is_impl();
+                (function.name(), function.export())
+            }
+            Item::NativeFunction(function) => {
+                declaration.constant = function.is_const();
+                declaration.implementation = function.is_impl();
+                (function.name(), function.export())
+            }
+            Item::Struct(item) => (item.name(), item.export()),
+            Item::Enum(item) => (item.name(), item.export()),
+            Item::Operator(item) => (item.name(), item.export()),
+            Item::NativeType(item) => (item.name(), item.export()),
+            Item::Constant(item) => (item.name(), item.export()),
+            Item::Test(test) => {
+                declaration.integration = test.is_integration();
+                declaration.timeout = test.timeout().map(site);
+                (test.name(), None)
+            }
+            _ => return,
+        };
+        declaration.name = name.map(site);
+        declaration.export = export.map(site);
+    }
+
     /// A function's, a native function's or an operator's signature,
     /// requirements, properties and body, in written order.
     fn callable(&mut self, root: &SyntaxNode, kids: &mut Kids) {
@@ -318,6 +372,7 @@ impl Lower<'_> {
     /// parameter's type and each default a root (GEN-1, GEN-13, GEN-17).
     fn generics(&mut self, list: &SyntaxNode) {
         use SyntaxKind as K;
+        self.body.declaration.generic_list = Some(self.origin(list));
         let params: Vec<SyntaxNode> = list
             .children()
             .filter(|kid| kid.kind() == K::GenericParam)

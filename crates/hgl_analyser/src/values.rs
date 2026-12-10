@@ -388,13 +388,18 @@ pub(crate) fn check(
             selected.push(calls);
             graph_return_checks.push(check_return);
         }
-        for (file_index, node) in &module.instantiations {
+        for ((file_index, node), owner) in module
+            .instantiations
+            .iter()
+            .zip(&module.instantiation_owners)
+        {
             let file = module.files[*file_index].file;
             let stand_in = Declaration::stand_in(
                 "instantiate",
                 Location::new(file, node.span()),
                 *file_index,
                 node,
+                *owner,
                 false,
             );
             let mut header = Typer::bare(program, module, &stand_in, &empty, found, diagnostics);
@@ -406,8 +411,14 @@ pub(crate) fn check(
         // empty signature.
         let mut test_bodies = Vec::with_capacity(module.tests.len());
         for (owner, test) in module.tests.iter().enumerate() {
-            let mut stand_in =
-                Declaration::stand_in(&test.name, test.at, test.file, &test.syntax, true);
+            let mut stand_in = Declaration::stand_in(
+                &test.name,
+                test.at,
+                test.file,
+                &test.syntax,
+                test.owner,
+                true,
+            );
             stand_in.test_owner = Some(owner);
             let body_kind = if test.integration {
                 BodyKind::IntegrationTest
@@ -427,8 +438,14 @@ pub(crate) fn check(
         // with are no declaration either. They are read together, as
         // the statements of one block are.
         let mut store_body = module.store.first().and_then(|first| {
-            let stand_in =
-                Declaration::stand_in("store", first.at, first.file, &first.syntax, false);
+            let stand_in = Declaration::stand_in(
+                "store",
+                first.at,
+                first.file,
+                &first.syntax,
+                first.owner,
+                false,
+            );
             let env = Env {
                 body: BodyKind::ApplicationStore,
                 ..Env::new(program, module, &stand_in, &empty, found)
@@ -440,7 +457,8 @@ pub(crate) fn check(
         // RUN-1, RUN-6: an application's run statement reads the
         // run configuration injected in the statements before it.
         let mut run_body = module.run.as_ref().and_then(|run| {
-            let stand_in = Declaration::stand_in("run", run.at, run.file, &run.syntax, false);
+            let stand_in =
+                Declaration::stand_in("run", run.at, run.file, &run.syntax, run.owner, false);
             Typer::new(program, module, &stand_in, &empty, found, diagnostics)
                 .record_resolved_written(&resolved_written)
                 .run_statement(store_body.as_ref())

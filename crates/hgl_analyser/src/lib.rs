@@ -778,34 +778,43 @@ fn analyse_with_test_candidates(
     diagnostics: &mut Diagnostics,
     tests: bool,
 ) -> Program {
-    // The body tree (#1254), built once per owner beside the current
-    // readers, which read none of it yet (slice 1, #1437). Debug builds
-    // check it against the parser's trees on every analysis.
+    // The body tree (#1254), built once per owner. Assembly, declaration
+    // and resolution read it (slice 2, #1438); the passes after them read
+    // the parser's trees still. Debug builds check it against the
+    // parser's trees on every analysis.
     let bodies = body::build(files);
     if cfg!(debug_assertions) {
         body::verify(&bodies, files);
     }
-    let (mut program, module_files) = assemble::assemble(files, diagnostics);
-    for (module, files) in program.modules.iter_mut().zip(&module_files) {
-        declare::declare(module, files, diagnostics);
+    let (mut program, module_files) =
+        assemble::assemble(&bodies.store, &bodies.bridge, diagnostics);
+    for (module, headers) in program.modules.iter_mut().zip(&module_files) {
+        debug_assert!(
+            module
+                .files
+                .iter()
+                .map(|file| file.header)
+                .eq(headers.iter().copied())
+        );
+        declare::declare(module, &bodies.store, &bodies.bridge, files, diagnostics);
     }
     imports::resolve(&mut program, diagnostics);
     // ERR-16: each module's registry, once the modules it imports are known.
     error_codes::check(&mut program, diagnostics);
     let before_bodies = diagnostics.len();
-    resolve::resolve(&mut program, diagnostics);
+    resolve::resolve(&mut program, &bodies.store, diagnostics);
     forms::check(&program, diagnostics);
     phases::classify(&mut program);
     read::read(&mut program, diagnostics);
     phases::check(&program, diagnostics);
     declared::check(&mut program, diagnostics);
     signatures::check(&program, diagnostics, tests);
-    documentation::check(&program, diagnostics);
+    documentation::check(&program, &bodies.store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics);
     key_types::check_instantiations(&program, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
-    resolve::warn_hidden_callables(&program, diagnostics);
+    resolve::warn_hidden_callables(&program, &bodies.store, diagnostics);
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.
     cycles::check(&program, diagnostics);
@@ -948,6 +957,10 @@ pub const CORE_FILES: [(&str, &str); 16] = [
 /// else is in scope. No declaration, import alias, parameter, or local
 /// takes one of them".
 pub const RESULT_FORMS: [&str; 5] = ["ok", "err", "is_ok", "is_err", "capture"];
+
+/// The name of the view of a struct's field types, a form of the
+/// language (GEN-10).
+pub(crate) const FIELD_TYPES: &str = "field_types";
 
 /// The names `inject` may name (TIME-8): "The injectables are `out`,
 /// `logger`, `clock`, `scheduler`, `alarm`, `global_state`, and

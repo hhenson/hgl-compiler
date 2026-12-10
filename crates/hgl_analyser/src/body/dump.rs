@@ -431,7 +431,8 @@ fn key_text(key: &NameKey) -> String {
         NameKey::Lexical(path) => format!(
             "lexical({})",
             path.iter()
-                .map(|word| &**word)
+                .filter(|word| !word.is_qualifier())
+                .map(|word| &*word.text)
                 .collect::<Vec<_>>()
                 .join("::")
         ),

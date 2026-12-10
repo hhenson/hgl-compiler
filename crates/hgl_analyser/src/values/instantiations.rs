@@ -71,10 +71,11 @@ fn materialize_module(
         if has_error_in(diagnostics, check.at) {
             continue;
         }
-        let Some((file_index, syntax)) = instantiation_syntax(module, check.at) else {
+        let Some((file_index, syntax, owner)) = instantiation_syntax(module, check.at) else {
             continue;
         };
-        let stand_in = Declaration::stand_in("instantiate", check.at, file_index, &syntax, false);
+        let stand_in =
+            Declaration::stand_in("instantiate", check.at, file_index, &syntax, owner, false);
         let mut silent = Diagnostics::new();
         let mut typer = Typer::bare(program, module, &stand_in, &empty, found, &mut silent);
         let arguments = resolve_arguments(&mut typer, module, check.at, &check.arguments);
@@ -123,13 +124,23 @@ fn has_error_in(diagnostics: &Diagnostics, at: Location) -> bool {
     })
 }
 
-/// Finds the owning file index and `InstantiateDecl` syntax node for `at`.
-fn instantiation_syntax(module: &Module, at: Location) -> Option<(usize, SyntaxNode)> {
-    module.instantiations.iter().find_map(|(file_index, node)| {
-        let file = module.files.get(*file_index)?.file;
-        (file == at.file && node.span().start <= at.span.start && at.span.end <= node.span().end)
-            .then(|| (*file_index, node.clone()))
-    })
+/// Finds the owning file index, `InstantiateDecl` syntax node and owner
+/// for `at`.
+fn instantiation_syntax(
+    module: &Module,
+    at: Location,
+) -> Option<(usize, SyntaxNode, crate::body::OwnerId)> {
+    module
+        .instantiations
+        .iter()
+        .zip(&module.instantiation_owners)
+        .find_map(|((file_index, node), owner)| {
+            let file = module.files.get(*file_index)?.file;
+            (file == at.file
+                && node.span().start <= at.span.start
+                && at.span.end <= node.span().end)
+                .then(|| (*file_index, node.clone(), *owner))
+        })
 }
 
 /// Resolves any deferred `type(...)` queries inside written `instantiate`

@@ -6,25 +6,40 @@
 //! (UNIT-12), with one
 //! exception: a temporal function and a value function may share a name
 //! (FN-4).
+//!
+//! It reads the body store (`crate::body`): each file header's `use`
+//! lines and top-level owners, and each owner's descriptor, in file and
+//! source order.
 
 use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_parser::ast::{AstNode, Item, TestDecl, UseDecl};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
-use hgl_source::{FileId, Span};
+use hgl_source::FileId;
 
+use crate::body::{
+    BodyStore, Bridge, Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole,
+    Slot, TokenSite, WrittenForm,
+};
 use crate::hir::EndpointOperation;
 use crate::program::{
     Declaration, DeclarationKind, Import, ImportKind, Module, Program, Role, RunStatement,
     StoreStatement, Test,
 };
-use crate::{ParsedFile, codes, error, syntax};
+use crate::{ParsedFile, codes, error};
 
 /// Fills in a module's imports, declarations, tests and scope from its
-/// files. The parsed inputs give each file's omissions and documentation tests.
-pub(crate) fn declare(module: &mut Module, inputs: &[&ParsedFile], diagnostics: &mut Diagnostics) {
+/// files' headers and owners. `inputs` are the parsed files, in the order
+/// of the store's headers: they give each file's omissions (TST-13).
+pub(crate) fn declare(
+    module: &mut Module,
+    store: &BodyStore,
+    bridge: &Bridge,
+    inputs: &[ParsedFile],
+    diagnostics: &mut Diagnostics,
+) {
     let mut walk = Walk {
+        store,
+        bridge,
         declarations: Vec::new(),
         test_declarations: Vec::new(),
         tests: Vec::new(),
@@ -37,27 +52,19 @@ pub(crate) fn declare(module: &mut Module, inputs: &[&ParsedFile], diagnostics: 
     };
     let mut run_omitted = false;
     for (index, file) in module.files.iter_mut().enumerate() {
-        let omit = &inputs[index].omit;
+        let header = &store.files[file.header];
         // UNIT-2: imports precede declarations. Once a declaration has
         // been seen, an import is out of place.
         let mut declaration_seen = false;
-        for item in file.syntax.items() {
-            if omit.contains(&item.syntax().span()) {
-                // TST-13: what is left out is no part of the program. A
-                // run statement left out is still the one its
-                // application has: the application is not then one
-                // with none.
-                run_omitted |= matches!(item, Item::Run(_));
-                continue;
-            }
+        for item in items(store, header) {
             match item {
-                Item::Use(import) => {
+                FileItem::Import(import) => {
                     if declaration_seen {
                         walk.diagnostics.emit(
                             error(
                                 Category::Module,
                                 codes::IMPORT_MISPLACED,
-                                Location::new(file.file, first_token_span(import.syntax())),
+                                Location::new(file.file, import.first_token),
                                 "an import stands after a declaration".to_string(),
                                 "UNIT-2",
                             )
@@ -66,11 +73,18 @@ pub(crate) fn declare(module: &mut Module, inputs: &[&ParsedFile], diagnostics: 
                     }
                     // It is bound all the same, so that what uses it is
                     // not reported as well.
-                    read_import(&import, file.file, &mut file.imports);
+                    read_import(header, import, file.file, &mut file.imports);
                 }
-                item => {
+                // TST-13: what is left out is no part of the program. A
+                // run statement left out is still the one its
+                // application has: the application is not then one with
+                // none.
+                FileItem::Owner(owner) if store.owner(owner).declaration.omitted => {
+                    run_omitted |= store.owner(owner).declaration.role == OwnerRole::RunItem;
+                }
+                FileItem::Owner(owner) => {
                     declaration_seen = true;
-                    walk.item(index, file.file, item, false, omit);
+                    walk.item(index, file.file, owner, false);
                 }
             }
         }
@@ -114,13 +128,58 @@ pub(crate) fn declare(module: &mut Module, inputs: &[&ParsedFile], diagnostics: 
     module.declarations = walk.declarations;
     module.declarations.extend(walk.test_declarations);
     module.tests = walk.tests;
-    module.instantiations = walk.instantiations;
-    module.error_blocks = walk.error_blocks;
+    // The records keep each owner's syntax handle for the passes not yet
+    // converted to the store (#1254); this pass reads none of them.
+    module.instantiations = walk
+        .instantiations
+        .iter()
+        .map(|&(file, owner)| (file, bridge.handle(owner)))
+        .collect();
+    module.instantiation_owners = walk
+        .instantiations
+        .iter()
+        .map(|&(_, owner)| owner)
+        .collect();
+    module.error_blocks = walk
+        .error_blocks
+        .iter()
+        .filter_map(|&(file, owner)| Some((file, bridge.error_codes_handle(owner)?)))
+        .collect();
     check_reserved_names(module, diagnostics);
     bind_declarations(module, diagnostics);
     bind_native_implementations(module, diagnostics);
     bind_native_candidates(module, diagnostics);
     check_tests(module, diagnostics);
+}
+
+/// One item of a file: a `use` line or a top-level owner.
+enum FileItem<'a> {
+    Import(&'a ImportDescriptor),
+    Owner(OwnerId),
+}
+
+/// A file's `use` lines and top-level owners, in source order; those the
+/// caller left out (`ParsedFile::omit`) are owners still, marked omitted,
+/// and are no `use` lines.
+fn items<'a>(store: &BodyStore, header: &'a FileHeader) -> Vec<FileItem<'a>> {
+    let mut items: Vec<(u32, FileItem<'a>)> = header
+        .imports
+        .iter()
+        .filter(|import| !import.omitted)
+        .map(|import| {
+            (
+                header.origin(import.at).span.start,
+                FileItem::Import(import),
+            )
+        })
+        .collect();
+    items.extend(header.items.iter().map(|&owner| {
+        let body = store.owner(owner);
+        (body.origin(body.at).span.start, FileItem::Owner(owner))
+    }));
+    // A stable sort keeps the store's order for what starts together.
+    items.sort_by_key(|(start, _)| *start);
+    items.into_iter().map(|(_, item)| item).collect()
 }
 
 /// UNIT-10 reserves activation function names; TYPE-18 reserves the descriptor
@@ -156,40 +215,75 @@ fn check_reserved_names(module: &Module, diagnostics: &mut Diagnostics) {
     }
 }
 
-/// The declaration label in a documentation test selector.
-fn documented_name(owner: &SyntaxNode, part: Option<&str>) -> String {
-    let member = match owner.kind() {
-        SyntaxKind::ModuleDecl | SyntaxKind::ApplicationDecl => {
-            return match part {
-                None => "[module]".to_string(),
-                Some(part) => format!("[part {part}]"),
-            };
+/// The declaration label in a documentation test selector: what the
+/// comment that holds the example documents.
+fn documented_name(
+    store: &BodyStore,
+    header: &FileHeader,
+    documents: Documented,
+    part: Option<&str>,
+) -> String {
+    let (origin, owner) = match documents {
+        Documented::Header(origin) => {
+            let origin = header.origin(origin);
+            if matches!(
+                origin.form,
+                WrittenForm::ModuleDecl | WrittenForm::ApplicationDecl
+            ) {
+                return match part {
+                    None => "[module]".to_string(),
+                    Some(part) => format!("[part {part}]"),
+                };
+            }
+            return first_identifier(&origin.tokens)
+                .map_or_else(|| "[declaration]".to_string(), |name| name.text.to_string());
         }
-        // A member's name is its first token: a struct field, enum member
-        // or native property may be named by a reserved word (LEX-9).
-        SyntaxKind::StructMember | SyntaxKind::EnumMember | SyntaxKind::NativeProperty => {
-            syntax::tokens(owner).next()
-        }
-        _ => None,
+        Documented::Owner(owner, origin) => (origin, store.owner(owner)),
     };
-    if let (Some(parent), Some(member)) = (owner.parent(), member) {
-        return format!("{}.{}", documented_name(&parent, part), member.text());
+    let written = owner.origin(origin);
+    // A member's name is its first token: a struct field, enum member or
+    // native property may be named by a reserved word (LEX-9).
+    if matches!(
+        written.form,
+        WrittenForm::StructMember | WrittenForm::EnumMember | WrittenForm::NativeProperty
+    ) && let Some((_, member)) = written.tokens.first()
+    {
+        let parent = owner_name(owner, owner.at);
+        return format!("{parent}.{}", member.text);
     }
-    let name = match Item::cast(owner.clone()) {
-        Some(Item::Function(item)) => item.name(),
-        Some(Item::Struct(item)) => item.name(),
-        Some(Item::Enum(item)) => item.name(),
-        Some(Item::Operator(item)) => item.name(),
-        Some(Item::NativeType(item)) => item.name(),
-        Some(Item::Constant(item)) => item.name(),
-        Some(Item::NativeFunction(item)) => item.name(),
-        Some(Item::Test(item)) => item.name(),
-        _ => syntax::name_token(owner),
+    owner_name(owner, origin)
+}
+
+/// The name a documentation selector gives origin `origin` of `owner`:
+/// a declaration's or a test's name, or else the first name written
+/// directly in it, or `[declaration]`.
+fn owner_name(owner: &OwnerBody, origin: crate::body::OriginId) -> String {
+    let named = origin == owner.at
+        && matches!(
+            owner.declaration.role,
+            OwnerRole::Function
+                | OwnerRole::Struct
+                | OwnerRole::Enum
+                | OwnerRole::Operator
+                | OwnerRole::NativeType
+                | OwnerRole::Constant
+                | OwnerRole::NativeFunction
+                | OwnerRole::Test
+        );
+    let name = if named {
+        owner.declaration.name.as_ref()
+    } else {
+        first_identifier(&owner.origin(origin).tokens)
     };
-    name.map_or_else(
-        || "[declaration]".to_string(),
-        |name| name.text().to_string(),
-    )
+    name.map_or_else(|| "[declaration]".to_string(), |name| name.text.to_string())
+}
+
+/// The first identifier among an origin's tokens.
+fn first_identifier(tokens: &[(crate::body::TokenRole, TokenSite)]) -> Option<&TokenSite> {
+    tokens
+        .iter()
+        .map(|(_, token)| token)
+        .find(|token| token.is_identifier())
 }
 
 /// UNIT-14: an application holds "one run statement (RUN-1), which
@@ -263,54 +357,57 @@ fn check_runs(
     }
 }
 
-/// The bytes of a node's first token: the keyword a declaration starts
-/// with. An empty span at the node's start when it has no token.
-fn first_token_span(node: &SyntaxNode) -> Span {
-    match node.first_token() {
-        Some(token) => token.span(),
-        None => Span::empty(node.span().start),
-    }
-}
-
 /// Records the names one `use` line binds.
-fn read_import(import: &UseDecl, file: FileId, imports: &mut Vec<Import>) {
+fn read_import(
+    header: &FileHeader,
+    import: &ImportDescriptor,
+    file: FileId,
+    imports: &mut Vec<Import>,
+) {
     // A `use` line the parser could not read whole binds what it can.
-    let Some(path) = import.path() else {
+    let Some(path_at) = import.path_at else {
         return;
     };
-    let from = path.dotted();
-    let from_at = Location::new(file, path.syntax().span());
+    let from = import
+        .path
+        .iter()
+        .filter(|word| word.is_identifier())
+        .map(|word| &*word.text)
+        .collect::<Vec<_>>()
+        .join(".");
+    let from_at = Location::new(file, header.origin(path_at).span);
     // `|token, kind|` is a closure, a function written in place, which
     // can use `from` and `from_at` from around it.
-    let mut bind = |token: SyntaxToken, kind: ImportKind| {
+    let mut bind = |token: &TokenSite, kind: ImportKind| {
         imports.push(Import {
-            name: token.text().to_string(),
-            at: Location::new(file, token.span()),
+            name: token.text.to_string(),
+            at: Location::new(file, token.span),
             kind,
             from: from.clone(),
             from_at,
             module: None,
         });
     };
-    if let Some(set) = import.import_set() {
-        for name in set.names() {
-            bind(name, ImportKind::Selective);
-        }
+    for name in &import.names {
+        bind(name, ImportKind::Selective);
     }
-    if let Some(alias) = import.alias() {
+    if let Some(alias) = &import.alias {
         bind(alias, ImportKind::Alias);
     }
 }
 
-/// Walks a module's items and lists its declarations and tests.
+/// Walks a module's owners and lists its declarations and tests.
 struct Walk<'a> {
+    store: &'a BodyStore,
+    bridge: &'a Bridge,
     declarations: Vec<Declaration>,
     /// Kept after ordinary declarations so a test cannot change their identities (TST-2).
     test_declarations: Vec<Declaration>,
     tests: Vec<Test>,
-    instantiations: Vec<(usize, SyntaxNode)>,
+    /// Each `instantiate` item, with the position of its file (GEN-8).
+    instantiations: Vec<(usize, OwnerId)>,
     /// Each `errors` block, with the position of its file (ERR-16).
-    error_blocks: Vec<(usize, hgl_parser::ast::ErrorCodesDecl)>,
+    error_blocks: Vec<(usize, OwnerId)>,
     /// True when the unit walked is an application (UNIT-14).
     application: bool,
     /// Each run statement, in file order and then source order.
@@ -339,40 +436,47 @@ struct WalkedRun {
 }
 
 impl Walk<'_> {
-    /// Records a named test and the declarations private to its block (TST-1).
-    fn test(&mut self, test: Test, syntax: &TestDecl, omit: &[Span]) {
+    /// Records a named test and the declarations private to its block
+    /// (TST-1): the owners its block holds, but those `left_out` says
+    /// the caller left out.
+    fn test(&mut self, test: Test, left_out: impl Fn(&OwnerBody) -> bool) {
         let owner = self.tests.len();
-        for item in syntax.declarations() {
-            let syntax = item.syntax().clone();
-            if omit.contains(&syntax.span()) {
+        let store = self.store;
+        for &child in &store.owner(test.owner).children {
+            let body = store.owner(child);
+            if left_out(body) {
                 continue;
             }
-            let Some((name, kind, _)) = declaration(item) else {
+            let Some((name, kind, _)) = declaration(body) else {
                 continue;
             };
             self.test_declarations.push(Declaration {
-                name: name.text().to_string(),
-                at: Location::new(test.at.file, name.span()),
+                name: name.text.to_string(),
+                at: Location::new(test.at.file, name.span),
                 kind,
                 exported: false,
                 test_only: true,
                 test_owner: Some(owner),
                 file: test.file,
-                syntax,
+                syntax: self.bridge.handle(child),
+                owner: child,
             });
         }
         self.tests.push(test);
     }
 
     /// Adds SDOC-9 tests after authored tests, preserving their indices.
-    fn examples(&mut self, module: &Module, inputs: &[&ParsedFile]) {
+    fn examples(&mut self, module: &Module, inputs: &[ParsedFile]) {
+        let store = self.store;
         let mut owners = HashMap::new();
-        for (index, input) in inputs.iter().enumerate() {
-            let part = module.files[index].part.as_deref();
+        for (index, file) in module.files.iter().enumerate() {
+            let header = &store.files[file.header];
+            let input = &inputs[file.header];
+            let part = file.part.as_deref();
             let mut previous = None;
             let mut label = String::new();
-            for example in &input.examples {
-                let span = example.owner.span();
+            for &(owner, target) in &header.example_targets {
+                let span = target.span;
                 if input
                     .omit
                     .iter()
@@ -380,11 +484,8 @@ impl Walk<'_> {
                 {
                     continue;
                 }
-                let Some(test) = TestDecl::cast(example.test.clone()) else {
-                    continue;
-                };
                 if previous != Some(span) {
-                    label = documented_name(&example.owner, part);
+                    label = documented_name(store, header, target.documents, part);
                     let occurrence = owners.entry(label.clone()).or_insert(0);
                     *occurrence += 1;
                     if *occurrence > 1 {
@@ -393,31 +494,34 @@ impl Walk<'_> {
                     }
                     previous = Some(span);
                 }
+                let position = store.owner(owner).key.ordinal;
                 self.test(
                     Test {
-                        name: format!("{label}#example-{}", example.position),
+                        name: format!("{label}#example-{position}"),
                         documentation_example: true,
                         integration: false,
                         timeout: None,
-                        at: Location::new(input.file, example.at),
+                        at: Location::new(input.file, target.fence),
                         file: index,
-                        syntax: example.test.clone(),
+                        syntax: self.bridge.handle(owner),
+                        owner,
                         scope: HashMap::new(),
                     },
-                    &test,
-                    &input.omit,
+                    |helper| input.omit.contains(&helper.origin(helper.at).span),
                 );
             }
         }
     }
 
-    /// Records one item of file number `index`. `in_test` is true for an
-    /// item of an unnamed test context.
-    fn item(&mut self, index: usize, file: FileId, item: Item, in_test: bool, omit: &[Span]) {
-        let syntax = item.syntax().clone();
+    /// Records one owner of file number `index`. `in_test` is true for
+    /// an owner of an unnamed test context.
+    fn item(&mut self, index: usize, file: FileId, owner: OwnerId, in_test: bool) {
+        let store = self.store;
+        let body = store.owner(owner);
+        let role = body.declaration.role;
         // UNIT-14: the run statement "follows its declarations". A
         // declaration of the file after one is marked against it.
-        if !in_test && !matches!(item, Item::Run(_) | Item::Store(_)) {
+        if !in_test && !matches!(role, OwnerRole::RunItem | OwnerRole::StoreItem) {
             for run in &mut self.runs {
                 run.followed = true;
             }
@@ -428,23 +532,19 @@ impl Walk<'_> {
         // Each arm gives the item's name, what it is, and its `export`
         // token when it has one. An item without a name is one the
         // parser could not read and has reported; it declares nothing.
-        let (name, kind, export) = match item {
-            // TST-1: a context holds no import. The parser has said so.
-            Item::Use(_) => return,
+        let (name, kind, export) = match role {
             // RUN-1: a run statement declares nothing. Its word is kept
             // for the count of them (UNIT-14). One in a test context
             // has been rejected by the parser (TST-1).
-            Item::Run(run) => {
+            OwnerRole::RunItem => {
                 if !in_test {
-                    let span = match run.word() {
-                        Some(word) => word.span(),
-                        None => first_token_span(&syntax),
-                    };
+                    let span = run_word(body).unwrap_or(body.first_token);
                     self.runs.push(WalkedRun {
                         statement: RunStatement {
                             at: Location::new(file, span),
                             file: index,
-                            syntax,
+                            syntax: self.bridge.handle(owner),
+                            owner,
                         },
                         followed: false,
                     });
@@ -454,13 +554,14 @@ impl Walk<'_> {
             // UNIT-14: a statement that sets the run's store declares
             // nothing. One in a test context has been rejected by the
             // parser (TST-1).
-            Item::Store(_) => {
+            OwnerRole::StoreItem => {
                 if !in_test {
                     self.stores.push(WalkedStore {
                         statement: StoreStatement {
-                            at: Location::new(file, first_token_span(&syntax)),
+                            at: Location::new(file, body.first_token),
                             file: index,
-                            syntax,
+                            syntax: self.bridge.handle(owner),
+                            owner,
                         },
                         followed: false,
                         late: !self.runs.is_empty(),
@@ -471,60 +572,60 @@ impl Walk<'_> {
             // GEN-8: `instantiate` requests candidates and declares
             // nothing. It is kept for the names it uses. One in a test
             // context has been rejected by the parser (TST-1).
-            Item::Instantiate(_) => {
+            OwnerRole::Instantiate => {
                 if !in_test {
-                    self.instantiations.push((index, syntax));
+                    self.instantiations.push((index, owner));
                 }
                 return;
             }
             // ERR-16: a block declares codes, which are no names. One in
             // a test context has been rejected by the parser (TST-1).
-            Item::ErrorCodes(block) => {
+            OwnerRole::ErrorCodes => {
                 if !in_test {
-                    self.error_blocks.push((index, block));
+                    self.error_blocks.push((index, owner));
                 }
                 return;
             }
-            Item::TestContext(context) => {
+            OwnerRole::TestContext => {
                 // TST-1: contexts make no namespace of their own, so one
                 // inside another, which the parser has reported, adds to
                 // the same test scope.
-                for inner in context.items() {
-                    if !omit.contains(&inner.syntax().span()) {
-                        self.item(index, file, inner, true, omit);
+                for &inner in &body.children {
+                    if !store.owner(inner).declaration.omitted {
+                        self.item(index, file, inner, true);
                     }
                 }
                 return;
             }
-            Item::Test(test) => {
-                if let Some(name) = test.name() {
+            OwnerRole::Test | OwnerRole::Example => {
+                if let Some(name) = &body.declaration.name {
                     self.test(
                         Test {
-                            name: name.text().to_string(),
+                            name: name.text.to_string(),
                             documentation_example: false,
-                            integration: test.is_integration(),
-                            timeout: test.timeout().and_then(|written| {
-                                hgl_lexer::literal::decode_duration(written.text()).ok()
+                            integration: body.declaration.integration,
+                            timeout: body.declaration.timeout.as_ref().and_then(|written| {
+                                hgl_lexer::literal::decode_duration(&written.text).ok()
                             }),
-                            at: Location::new(file, name.span()),
+                            at: Location::new(file, name.span),
                             file: index,
-                            syntax,
+                            syntax: self.bridge.handle(owner),
+                            owner,
                             scope: HashMap::new(),
                         },
-                        &test,
-                        omit,
+                        |helper| helper.declaration.omitted,
                     );
                 }
                 return;
             }
-            item => {
-                let Some(declaration) = declaration(item) else {
+            _ => {
+                let Some(declaration) = declaration(body) else {
                     return;
                 };
                 declaration
             }
         };
-        let at = Location::new(file, name.span());
+        let at = Location::new(file, name.span);
 
         if in_test {
             // TST-1: a context contributes private helpers and
@@ -533,10 +634,10 @@ impl Walk<'_> {
                 self.diagnostics.emit(error(
                     Category::Module,
                     codes::TEST_EXPORT,
-                    Location::new(file, export.span()),
+                    Location::new(file, export.span),
                     format!(
                         "`{}` is declared for tests and cannot be exported",
-                        name.text()
+                        name.text
                     ),
                     "TST-1",
                 ));
@@ -548,7 +649,7 @@ impl Walk<'_> {
                     at,
                     format!(
                         "an implementation of operator `{}` stands in a test context",
-                        name.text()
+                        name.text
                     ),
                     "TST-1",
                 ));
@@ -563,86 +664,92 @@ impl Walk<'_> {
             self.diagnostics.emit(error(
                 Category::Module,
                 codes::APPLICATION_EXPORT,
-                Location::new(file, export.span()),
+                Location::new(file, export.span),
                 format!(
                     "`{}` is declared in an application, which exports nothing",
-                    name.text()
+                    name.text
                 ),
                 "UNIT-14",
             ));
         }
         self.declarations.push(Declaration {
-            name: name.text().to_string(),
+            name: name.text.to_string(),
             at,
             kind,
             exported: export.is_some() && !in_test && !self.application,
             test_only: in_test,
             test_owner: None,
             file: index,
-            syntax,
+            syntax: self.bridge.handle(owner),
+            owner,
         });
     }
 }
 
-/// Reads a declaration's name, kind and export mark. The caller places it
-/// in the module or in a test's own scope.
-fn declaration(item: Item) -> Option<(SyntaxToken, DeclarationKind, Option<SyntaxToken>)> {
-    let (name, kind, export) = match item {
-        Item::Function(function) => {
-            let role = if function.is_const() {
-                Role::Value
-            } else {
-                Role::Temporal
-            };
-            // GEN-4: "An `impl fn` is a temporal candidate of the
-            // operator it names and an `impl const fn` a value
-            // candidate."
-            let kind = if function.is_impl() {
-                DeclarationKind::Implementation(role, None)
-            } else {
-                DeclarationKind::Function(role)
-            };
-            (function.name(), kind, function.export())
+/// The word of a run statement, `run` or `eval`: the first token of the
+/// form it holds (RUN-3). `None` where it holds none.
+fn run_word(body: &OwnerBody) -> Option<hgl_source::Span> {
+    let form = body.root(Slot::Body)?;
+    let mut origin = body.origin(form.at);
+    // A form the parser could not read whole is under a recovered
+    // origin, which stands around its written one.
+    if origin.form == WrittenForm::Recovered
+        && let Some(wrapped) = origin.wrapped
+    {
+        origin = body.origin(wrapped);
+    }
+    origin.tokens.first().map(|(_, token)| token.span)
+}
+
+/// Reads a declaration's name, kind and export mark from its descriptor.
+/// The caller places it in the module or in a test's own scope.
+fn declaration(body: &OwnerBody) -> Option<(&TokenSite, DeclarationKind, Option<&TokenSite>)> {
+    let descriptor = &body.declaration;
+    let role = || {
+        if descriptor.constant {
+            Role::Value
+        } else {
+            Role::Temporal
         }
-        Item::NativeFunction(function) => {
-            let role = if function.is_const() {
-                Role::Value
-            } else {
-                Role::Temporal
-            };
-            // NATIVE-3: a body makes an implementation; none, a
-            // declaration. NATIVE-1: with `impl`, the declaration
-            // is a candidate of an operator. NATIVE-7: "Checking an
-            // interface needs no executable provider loading." The
-            // role is the one written here, and every later pass
-            // checks a call against what the declaration says:
-            // nothing a provider supplies is read, and a declaration
-            // with no implementation part keeps its role.
-            let kind = match (function.is_impl(), function.body().is_some()) {
-                (false, false) => DeclarationKind::NativeFunction(role),
-                (false, true) => DeclarationKind::NativeImplementation(role),
-                (true, false) => DeclarationKind::NativeCandidate(role, None),
-                (true, true) => DeclarationKind::NativeCandidateImplementation(role),
-            };
-            // NATIVE-1: a native function that is no candidate "is
-            // private unless exported, as a function is".
-            (function.name(), kind, function.export())
+    };
+    let kind = match descriptor.role {
+        // GEN-4: "An `impl fn` is a temporal candidate of the operator
+        // it names and an `impl const fn` a value candidate."
+        OwnerRole::Function if descriptor.implementation => {
+            DeclarationKind::Implementation(role(), None)
+        }
+        OwnerRole::Function => DeclarationKind::Function(role()),
+        // NATIVE-3: a body makes an implementation; none, a
+        // declaration. NATIVE-1: with `impl`, the declaration is a
+        // candidate of an operator. NATIVE-7: "Checking an interface
+        // needs no executable provider loading." The role is the one
+        // written here, and every later pass checks a call against what
+        // the declaration says: nothing a provider supplies is read, and
+        // a declaration with no implementation part keeps its role.
+        // NATIVE-1: a native function that is no candidate "is private
+        // unless exported, as a function is".
+        OwnerRole::NativeFunction => {
+            match (
+                descriptor.implementation,
+                body.root(Slot::Contract).is_some(),
+            ) {
+                (false, false) => DeclarationKind::NativeFunction(role()),
+                (false, true) => DeclarationKind::NativeImplementation(role()),
+                (true, false) => DeclarationKind::NativeCandidate(role(), None),
+                (true, true) => DeclarationKind::NativeCandidateImplementation(role()),
+            }
         }
         // UNIT-3, GEN-4: record an operator's export mark.
-        Item::Operator(operator) => (
-            operator.name(),
-            DeclarationKind::Operator,
-            operator.export(),
-        ),
-        Item::Struct(decl) => (decl.name(), DeclarationKind::Struct, decl.export()),
-        Item::Enum(decl) => (decl.name(), DeclarationKind::Enum, decl.export()),
-        Item::NativeType(decl) => (decl.name(), DeclarationKind::NativeType, decl.export()),
+        OwnerRole::Operator => DeclarationKind::Operator,
+        OwnerRole::Struct => DeclarationKind::Struct,
+        OwnerRole::Enum => DeclarationKind::Enum,
+        OwnerRole::NativeType => DeclarationKind::NativeType,
         // UNIT-13: a constant is a declaration of its module, private
         // unless exported (UNIT-3).
-        Item::Constant(decl) => (decl.name(), DeclarationKind::Constant, decl.export()),
+        OwnerRole::Constant => DeclarationKind::Constant,
         _ => return None,
     };
-    Some((name?, kind, export))
+    Some((descriptor.name.as_ref()?, kind, descriptor.export.as_ref()))
 }
 
 /// Builds the module's scope from its declarations and rejects a name

@@ -5,6 +5,7 @@ mod common;
 mod admission_and_scheduling;
 mod any_and_laws;
 mod applications;
+mod assembly;
 mod atomic_field_constructors;
 mod atomic_twin_candidates;
 mod bracket_bases;
