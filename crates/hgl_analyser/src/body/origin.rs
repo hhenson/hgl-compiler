@@ -311,6 +311,32 @@ impl TokenSite {
             span: token.span(),
         }
     }
+
+    /// True for an identifier: a name, or a word the language reads in
+    /// context only (LEX-10), which the lexer gives as a name.
+    pub(crate) fn is_identifier(&self) -> bool {
+        self.kind == SyntaxKind::Ident
+    }
+
+    /// True for the `::` of a qualified name.
+    pub(crate) fn is_qualifier(&self) -> bool {
+        self.kind == SyntaxKind::ColonColon
+    }
+
+    /// True for a string literal.
+    pub(crate) fn is_string(&self) -> bool {
+        self.kind == SyntaxKind::Str
+    }
+
+    /// True for the `var` keyword.
+    pub(crate) fn is_var(&self) -> bool {
+        self.kind == SyntaxKind::KwVar
+    }
+
+    /// True for the `<` of a comparison or a generic application.
+    pub(crate) fn is_less_than(&self) -> bool {
+        self.kind == SyntaxKind::Lt
+    }
 }
 
 /// An origin's position in its owner's origin table. Local to the owner

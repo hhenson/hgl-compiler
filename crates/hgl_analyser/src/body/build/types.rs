@@ -162,7 +162,7 @@ impl Lower<'_> {
             .collect();
         let mut inputs = Vec::new();
         for (slot, name) in [Operand::Base, Operand::Key].into_iter().zip(&names) {
-            let reference = self.leaf(Term::Ref(NameKey::Lexical(vec![name.text().into()])), site);
+            let reference = self.leaf(Term::Ref(NameKey::Lexical(vec![TokenSite::of(name)])), site);
             inputs.push(operand(slot, ReadMode::Type, reference));
         }
         if names.len() < 2 {
@@ -217,7 +217,7 @@ impl Lower<'_> {
         }
         match words.first() {
             Some(callable) => self.leaf(
-                Term::Ref(NameKey::Lexical(vec![callable.text().into()])),
+                Term::Ref(NameKey::Lexical(vec![TokenSite::of(callable)])),
                 site,
             ),
             None => self.missing(node, node.span().end),
@@ -400,12 +400,23 @@ impl Lower<'_> {
     fn constraint_call(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
         let id = self.reserve(site);
-        let callee = match tokens(node).find(|token| token.kind() == SyntaxKind::Ident) {
-            Some(name) => self.leaf(Term::Ref(NameKey::Lexical(vec![name.text().into()])), site),
-            None => self.missing(node, node.span().start),
+        let mut kids = Kids::of(node);
+        // `pc::comparable(T)`: the qualified name is the callee, at its
+        // own origin, as a construction's is.
+        let callee = if let Some(qualified) = kids.kind(SyntaxKind::QualifiedName) {
+            let path = self.path(node);
+            let at = self.origin(&qualified);
+            self.leaf(Term::Ref(NameKey::Lexical(path)), at)
+        } else {
+            match tokens(node).find(|token| token.kind() == SyntaxKind::Ident) {
+                Some(name) => self.leaf(
+                    Term::Ref(NameKey::Lexical(vec![TokenSite::of(&name)])),
+                    site,
+                ),
+                None => self.missing(node, node.span().start),
+            }
         };
         let mut inputs = vec![operand(Operand::Callee, ReadMode::Value, callee)];
-        let mut kids = Kids::of(node);
         let arguments = kids.all(|kid| kid.kind() != SyntaxKind::ReturnType);
         for argument in arguments {
             let mode = mode_of(&argument);

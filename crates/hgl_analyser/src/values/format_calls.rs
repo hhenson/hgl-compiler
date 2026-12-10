@@ -141,8 +141,14 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
         }
         let mut tests = Vec::new();
         for (position, test) in module.tests.iter().enumerate() {
-            let mut owner =
-                crate::Declaration::stand_in(&test.name, test.at, test.file, &test.syntax, true);
+            let mut owner = crate::Declaration::stand_in(
+                &test.name,
+                test.at,
+                test.file,
+                &test.syntax,
+                Some(test.owner),
+                true,
+            );
             owner.test_owner = Some(position);
             if let Some(body) = &module.test_bodies[position]
                 && let Some(body) = retry(body, &owner, &empty)
@@ -156,13 +162,20 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 source.at,
                 source.file,
                 &source.syntax,
+                Some(source.owner),
                 false,
             );
             retry(module.store_body.as_ref()?, &owner, &empty)
         });
         let run = module.run.as_ref().and_then(|source| {
-            let owner =
-                crate::Declaration::stand_in("run", source.at, source.file, &source.syntax, false);
+            let owner = crate::Declaration::stand_in(
+                "run",
+                source.at,
+                source.file,
+                &source.syntax,
+                Some(source.owner),
+                false,
+            );
             let run = module.run_body.as_ref()?;
             let body = Body {
                 locals: run.locals.clone(),

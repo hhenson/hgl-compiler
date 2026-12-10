@@ -50,11 +50,23 @@ Before the passes, `body` builds the body tree of the
 [design](../design/body-tree.md) (#1254): a file header per file, and per
 source owner a descriptor, roots and immutable untyped core terms, with an
 origin for every syntax node. It is the analyser's one reader of `rowan`.
-In slice 1 (#1437) no pass reads it: debug builds check on every analysis
-that each node has one origin of its span, form and descendant count, and
-that each owner's site index answers as `Typer::node_at` does. The hidden
-`hgl dump-body-tree ROOT...` prints it, and `hgl dump-typed-bodies ROOT...`
-prints the typed program for comparing two revisions.
+Debug builds check on every analysis that each node has one origin of its
+span, form and descendant count, and that each owner's site index answers
+as `Typer::node_at` does. The hidden `hgl dump-body-tree ROOT...` prints
+it, and `hgl dump-typed-bodies ROOT...` prints the typed program for
+comparing two revisions.
+
+Since slice 2 (#1438), `assemble`, `declare`, `imports`, `documentation`'s
+check and `resolve` read the store: file headers, owner descriptors, core
+terms and origins. Resolution publishes each binding and each GEN-14
+decision by the key of its term (`TermKey`: owner and term;
+`Module::bindings`, `Module::decided`) beside the
+by-location `Module::uses` and `Module::decisions` the other passes read.
+Each record still carries its owner's syntax handle for those passes; the
+converted ones attach it and never read it. `body::boundary` lists the
+converted files and fails a test when one names a syntax type, rowan, the
+parser's AST or the shared syntax helpers. The SDOC-4 views `hgl_doc` calls
+after analysis (`documentation::view`) read the handle still (#1043).
 
 ## Resolution
 

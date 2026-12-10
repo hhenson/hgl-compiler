@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use hgl_parser::{HasSpan, SyntaxElement, SyntaxKind, SyntaxNode};
 use hgl_source::Span;
 
-use super::line_endings;
+use super::view::line_endings;
 
 /// A written signature, with binding sites already excluded from linking.
 pub type WrittenSignature = Vec<SignaturePart>;

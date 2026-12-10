@@ -151,9 +151,10 @@ pub(crate) enum NameKey {
     /// A reserved word that names a builtin type or type operation:
     /// `i64`, `signal`, `delta`, `error`, `str`.
     Builtin(Box<str>),
-    /// A name as written, with its qualification: `["pc", "curve"]` for
-    /// `pc::curve`.
-    Lexical(Vec<Box<str>>),
+    /// A name as written, with its qualification: the sites of `pc`, `::`
+    /// and `curve` for `pc::curve`. Each token keeps its spelling and its
+    /// bytes, so resolution reports a fault at the segment written.
+    Lexical(Vec<TokenSite>),
 }
 
 /// What an [`Term::Apply`] applies.

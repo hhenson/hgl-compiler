@@ -406,3 +406,109 @@ fn deep_nesting_builds_on_a_small_stack() {
         .expect("a thread");
     assert!(thread.join().expect("no overflow") > 300);
 }
+
+/// Resolution publishes what each reference is bound to, and what each
+/// undecided `<…>` run was decided to be, by term as well as by
+/// location (#1438): the two agree, use for use and decision for
+/// decision, both GEN-14 decisions and an unresolved name included.
+#[test]
+fn resolution_publishes_bindings_and_decisions_by_use_site() {
+    let text = concat!(
+        "module demo\n",
+        "struct Box<T> { value: T }\n",
+        "const fn same<T>(value: T) -> T => value\n",
+        "const fn less(a: bool, b: bool) -> bool => a\n",
+        "const fn boxed(x: i64) -> Box<i64> {\n",
+        "    let y = same<i64>(x)\n",
+        "    return Box<i64>(value: y)\n",
+        "}\n",
+        "const fn compared(a: i64, b: i64, c: i64) -> bool => less(a<b, c>(a))\n",
+        "const fn chosen(a: i64, b: i64) -> bool => less(same<a, b>(a))\n",
+        "const fn constructed(a: i64) -> i64 => same<Box<i64>>(Box(value: a)).value\n",
+        "const fn unknown() -> i64 => missing\n",
+        "const fn grouped(a: i64) -> i64 => (a)\n",
+    );
+    let mut sources = SourceMap::new();
+    let files = vec![parsed(&mut sources, "fixture.hgl", text)];
+    let mut diagnostics = Diagnostics::new();
+    let program = crate::analyse(&files, &mut diagnostics);
+    // The store is built the same way every time: its sites are the
+    // ones the analysis keyed by.
+    let built = build(&files);
+    let module = program.module("demo").expect("the module");
+
+    // Each use by location is one use by site, of the same binding, at
+    // a reference whose name is written there.
+    assert_eq!(module.uses.len(), module.bindings.len());
+    for used in &module.uses {
+        let found = module.bindings.iter().find(|(key, binding)| {
+            let body = &built.store.owners[key.owner().index()];
+            let Term::Ref(super::terms::NameKey::Lexical(path)) = &body.terms[key.term().index()]
+            else {
+                return false;
+            };
+            *binding == &used.binding
+                && path
+                    .iter()
+                    .any(|token| Location::new(files[0].file, token.span) == used.at)
+        });
+        assert!(found.is_some(), "no term key for `{}`", used.name);
+    }
+    // Nothing binds `missing`: it is in neither table.
+    assert!(module.uses.iter().all(|used| used.name != "missing"));
+    assert!(
+        module
+            .prelude_names
+            .iter()
+            .any(|name| name.name == "missing")
+    );
+
+    // Each decision by location is one by site, at its selection.
+    assert_eq!(module.decisions.len(), module.decided.len());
+    for decision in &module.decisions {
+        let found = module.decided.iter().find(|(key, constructor)| {
+            let body = &built.store.owners[key.owner().index()];
+            let site = body.term_site(key.term());
+            matches!(body.terms[key.term().index()], Term::Select { .. })
+                && Location::new(files[0].file, body.origin(site).span) == decision.at
+                && **constructor == decision.constructor
+        });
+        assert!(
+            found.is_some(),
+            "no term key for the decision at {:?}",
+            decision.at
+        );
+    }
+    let decided: Vec<Option<bool>> = module.decisions.iter().map(|d| d.constructor).collect();
+
+    // A reader that holds a use through a wrapper keys by its term, and
+    // finds what the reference is bound to: `(a)` is the term of `a`.
+    let (owner, body) = built
+        .store
+        .owners
+        .iter()
+        .enumerate()
+        .find(|(_, body)| {
+            body.declaration
+                .name
+                .as_ref()
+                .is_some_and(|name| &*name.text == "grouped")
+        })
+        .expect("the owner of `grouped`");
+    let Some(Term::Region {
+        tail: Some(tail), ..
+    }) = body
+        .root(super::owner::Slot::Body)
+        .map(|root| body.term(root.term))
+    else {
+        panic!("an arrow body");
+    };
+    assert_eq!(body.origin(tail.at).form, WrittenForm::Paren);
+    let key = super::TermKey::new(super::owner::OwnerId(owner as u32), tail.term);
+    assert!(matches!(
+        module.bindings.get(&key),
+        Some(crate::Binding::Local { .. })
+    ));
+    assert!(decided.contains(&Some(true)), "{decided:?}");
+    assert!(decided.contains(&Some(false)), "{decided:?}");
+}

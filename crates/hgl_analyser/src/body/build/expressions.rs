@@ -160,20 +160,22 @@ impl Lower<'_> {
         self.atom(literal, site)
     }
 
-    /// The path a name or a qualified name writes, `["pc", "curve"]`.
-    pub(super) fn path(&self, node: &SyntaxNode) -> Vec<Box<str>> {
-        let words = |node: &SyntaxNode| {
-            tokens(node)
-                .filter(|token| token.kind() != SyntaxKind::ColonColon)
-                .map(|token| Box::<str>::from(token.text()))
-                .collect::<Vec<_>>()
-        };
+    /// The path a name or a qualified name writes: `pc`, `::`, `curve`.
+    /// A qualified path keeps its `::`, so that one the parser could not
+    /// read whole (`pc::`) is still a qualified one.
+    pub(super) fn path(&self, node: &SyntaxNode) -> Vec<TokenSite> {
         match node
             .children()
             .find(|child| child.kind() == SyntaxKind::QualifiedName)
         {
-            Some(qualified) => words(&qualified),
-            None => words(node).into_iter().take(1).collect(),
+            Some(qualified) => tokens(&qualified)
+                .map(|token| TokenSite::of(&token))
+                .collect(),
+            None => tokens(node)
+                .filter(|token| token.kind() != SyntaxKind::ColonColon)
+                .take(1)
+                .map(|token| TokenSite::of(&token))
+                .collect(),
         }
     }
 
@@ -362,7 +364,7 @@ impl Lower<'_> {
         let head = match callee {
             Some(callee) => {
                 let reference = self.leaf(
-                    Term::Ref(NameKey::Lexical(vec![callee.text().into()])),
+                    Term::Ref(NameKey::Lexical(vec![TokenSite::of(&callee)])),
                     site,
                 );
                 Head::Callable(reference)
@@ -435,16 +437,16 @@ impl Lower<'_> {
         let site = self.origin(node);
         if let Some(qualified) = kids.kind(SyntaxKind::QualifiedName) {
             let path = tokens(&qualified)
-                .filter(|token| token.kind() != SyntaxKind::ColonColon)
-                .map(|token| token.text().into())
+                .map(|token| TokenSite::of(&token))
                 .collect();
             let at = self.origin(&qualified);
             return self.leaf(Term::Ref(NameKey::Lexical(path)), at);
         }
         match tokens(node).next() {
-            Some(token) if token.kind() == SyntaxKind::Ident => {
-                self.leaf(Term::Ref(NameKey::Lexical(vec![token.text().into()])), site)
-            }
+            Some(token) if token.kind() == SyntaxKind::Ident => self.leaf(
+                Term::Ref(NameKey::Lexical(vec![TokenSite::of(&token)])),
+                site,
+            ),
             Some(token) => self.leaf(Term::Ref(NameKey::Builtin(token.text().into())), site),
             None => self.missing(node, node.span().start),
         }

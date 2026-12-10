@@ -11,6 +11,7 @@ use hgl_parser::ast::{AstNode, SourceFile};
 use hgl_parser::{HasSpan, SyntaxNode};
 use hgl_source::{FileId, Span};
 
+use crate::body::{OwnerId, TermKey};
 use crate::declared::names_one_of;
 use crate::hir::{Body, DefaultExpr, Run};
 use crate::types::{
@@ -300,6 +301,15 @@ pub struct Module {
     /// What each `name<...>(...)` the parser left undecided was decided
     /// to be (GEN-14).
     pub decisions: Vec<Decision>,
+    /// What each resolved reference is bound to (UNIT-10), by the key of
+    /// its `Ref` term in the body store: the published form of
+    /// [`Module::uses`] that converted readers key by (#1254).
+    pub(crate) bindings: HashMap<TermKey, Binding>,
+    /// What each undecided `name<...>(...)` was decided to be (GEN-14),
+    /// by the key of its static selection's term: `Some(true)` for the
+    /// construction, `Some(false)` for the comparison, `None` for an
+    /// unresolved name. The published form of [`Module::decisions`].
+    pub(crate) decided: HashMap<TermKey, Option<bool>>,
     /// What the types of each declaration are: its signature, or its
     /// fields. One for each of `declarations`, in the same order.
     pub details: Vec<Detail>,
@@ -373,6 +383,8 @@ pub struct Module {
     /// The module's `instantiate` items, each with the position of its
     /// file in `files`. They declare nothing, and name what they request.
     pub(crate) instantiations: Vec<(usize, SyntaxNode)>,
+    /// The owner of each of `instantiations`, in the same order (#1254).
+    pub(crate) instantiation_owners: Vec<OwnerId>,
     /// The module's `errors` blocks, each with the position of its file
     /// in `files`, in file and source order (ERR-16).
     pub(crate) error_blocks: Vec<(usize, hgl_parser::ast::ErrorCodesDecl)>,
@@ -474,6 +486,9 @@ pub struct ModuleFile {
     pub imports: Vec<Import>,
     /// The file's syntax tree.
     pub(crate) syntax: SourceFile,
+    /// The position of the file's header in the body store
+    /// (`crate::body::BodyStore::files`).
+    pub(crate) header: usize,
 }
 
 /// One name bound by a `use` line.
@@ -704,6 +719,9 @@ pub struct Declaration {
     pub file: usize,
     /// The declaration's syntax tree.
     pub(crate) syntax: SyntaxNode,
+    /// The declaration's owner in the body store (#1254). `None` for a
+    /// stand-in for a written query outside every owner.
+    pub(crate) owner: Option<OwnerId>,
 }
 
 impl Declaration {
@@ -735,6 +753,7 @@ impl Declaration {
         at: Location,
         file: usize,
         syntax: &SyntaxNode,
+        owner: Option<OwnerId>,
         test_only: bool,
     ) -> Declaration {
         Declaration {
@@ -746,6 +765,7 @@ impl Declaration {
             test_owner: None,
             file,
             syntax: syntax.clone(),
+            owner,
         }
     }
 }
@@ -772,6 +792,8 @@ pub struct Test {
     pub file: usize,
     /// The test's syntax tree.
     pub(crate) syntax: SyntaxNode,
+    /// The test's owner in the body store (#1254).
+    pub(crate) owner: OwnerId,
     /// Names private to this test, as positions in the module's declarations.
     pub(crate) scope: HashMap<String, Vec<usize>>,
 }
@@ -793,6 +815,8 @@ pub struct StoreStatement {
     pub file: usize,
     /// The statement's syntax tree: a `StoreStmt`.
     pub(crate) syntax: SyntaxNode,
+    /// The statement's owner in the body store (#1254).
+    pub(crate) owner: OwnerId,
 }
 
 impl StoreStatement {
@@ -816,6 +840,8 @@ pub struct RunStatement {
     pub file: usize,
     /// The statement's syntax tree: a `RunStmt`.
     pub(crate) syntax: SyntaxNode,
+    /// The statement's owner in the body store (#1254).
+    pub(crate) owner: OwnerId,
 }
 
 impl RunStatement {

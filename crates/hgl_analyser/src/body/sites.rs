@@ -97,6 +97,44 @@ impl SiteIndex {
     }
 }
 
+/// The key of a fact about one core term: its owner and the term. What
+/// a reference is bound to, what an undecided `<…>` run was decided to
+/// be, a written type's meaning and a call's selection are each keyed by
+/// it (#1254).
+///
+/// A term has one key, whichever of its uses a reader holds: `(x)` and
+/// `x`, or an expression statement and its call, are two uses of one
+/// term. An origin is no key: `x += 1` makes a `store` and an `add_` at
+/// one origin, and an undecided run a `Select` and its construction. A
+/// [`super::terms::Use`] stays the key of what a rule asks of one
+/// written occurrence. The fields are private: a key is made only from
+/// an owner and a term.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct TermKey {
+    owner: OwnerId,
+    term: super::terms::TermId,
+}
+
+impl TermKey {
+    /// The key of term `term` of owner `owner`.
+    pub(crate) fn new(owner: OwnerId, term: super::terms::TermId) -> TermKey {
+        TermKey { owner, term }
+    }
+
+    /// The owner whose terms hold the term. Only tests read a key back
+    /// until the readers of slice 3 key by it.
+    #[cfg(test)]
+    pub(crate) fn owner(self) -> OwnerId {
+        self.owner
+    }
+
+    /// The term.
+    #[cfg(test)]
+    pub(crate) fn term(self) -> super::terms::TermId {
+        self.term
+    }
+}
+
 /// The owner-local bridge between written origins and rowan nodes.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Bridge {
@@ -107,6 +145,30 @@ pub(crate) struct Bridge {
 }
 
 impl Bridge {
+    /// The syntax handle of an owner's own node, which the records of
+    /// the program keep for the readers not yet converted. A converted
+    /// pass attaches it to the record it makes and never reads it.
+    pub(crate) fn handle(&self, owner: OwnerId) -> SyntaxNode {
+        self.owners[owner.index()][0].clone()
+    }
+
+    /// The syntax handle of a file's root, as the module file record
+    /// keeps it. `None` for a tree that is no source file.
+    pub(crate) fn file_handle(&self, header: usize) -> Option<hgl_parser::ast::SourceFile> {
+        use hgl_parser::ast::AstNode;
+        hgl_parser::ast::SourceFile::cast(self.files[header].first()?.clone())
+    }
+
+    /// The syntax handle of an `errors` block, as its module keeps it
+    /// for the registry check (ERR-16).
+    pub(crate) fn error_codes_handle(
+        &self,
+        owner: OwnerId,
+    ) -> Option<hgl_parser::ast::ErrorCodesDecl> {
+        use hgl_parser::ast::AstNode;
+        hgl_parser::ast::ErrorCodesDecl::cast(self.handle(owner))
+    }
+
     /// The rowan node of a written site. Panics for a synthetic origin,
     /// which has none.
     pub(crate) fn node(&self, site: Site) -> &SyntaxNode {

@@ -27,22 +27,31 @@
 //! 1). It resolves no name and decides no type. The store is frozen once
 //! built: [`BodyStore`] is `Send + Sync`, and IDs are local to their owner.
 //!
-//! This is slice 1 (#1437): the store is built beside the current readers
-//! and no reader reads it yet. Debug builds check it against the parser's
-//! tree on every analysis (`verify`), and `dump` prints it for goldens.
+//! Assembly, declaration, imports, the documentation check and resolution
+//! read it (slice 2, #1438); the passes after them read the parser's tree
+//! still, through the records' syntax handles and the bridge, until their
+//! slices convert them. `boundary` lists the converted files and checks
+//! them. Debug builds check the store against the parser's tree on every
+//! analysis (`verify`), and `dump` prints it for goldens.
 
+#[cfg(test)]
+mod boundary;
 mod build;
 pub(crate) mod dump;
-mod origin;
-mod owner;
+pub(crate) mod origin;
+pub(crate) mod owner;
 mod sites;
-mod terms;
+pub(crate) mod terms;
 #[cfg(test)]
 mod tests;
 mod verify;
 
-pub(crate) use owner::{FileHeader, OwnerBody};
-pub(crate) use sites::Bridge;
+pub(crate) use origin::{OriginId, TokenRole, TokenSite, WrittenForm};
+pub(crate) use owner::{
+    Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
+};
+pub(crate) use sites::{Bridge, TermKey};
+pub(crate) use terms::{Policy, Term, TermId, Use};
 pub(crate) use verify::Stats;
 
 use crate::ParsedFile;
@@ -55,6 +64,13 @@ pub(crate) struct BodyStore {
     pub(crate) files: Vec<FileHeader>,
     /// Every owner. An [`owner::OwnerId`] is a position here.
     pub(crate) owners: Vec<OwnerBody>,
+}
+
+impl BodyStore {
+    /// The owner `id`.
+    pub(crate) fn owner(&self, id: OwnerId) -> &OwnerBody {
+        &self.owners[id.index()]
+    }
 }
 
 /// What the builder makes: the frozen store and the bridge beside it.
