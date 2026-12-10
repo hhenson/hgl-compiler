@@ -6,10 +6,11 @@
 //!
 //! The corpus is every piece of HGL of the pinned specification and core
 //! (each fenced block and each `.hgl` file, the conformance cases
-//! included), Core itself, and the workspace's examples. A whole file is
-//! read as one; a run of declarations as a fragment; a run of statements
-//! as the body of a function. Every file must parse cleanly; a fragment
-//! that does not is no clean parse, and must be one of [`UNPARSED`].
+//! included), Core itself, and the workspace's examples. A file is read
+//! as a source file only, and must parse cleanly. A fenced block is read
+//! as a file, else as a run of declarations, else as a run of statements
+//! in a function's body; one that parses cleanly none of those ways must
+//! be one of [`UNPARSED`].
 
 use crate::common;
 
@@ -42,8 +43,9 @@ fn clean(name: &str, text: &str, entry: Entry) -> Option<ParsedFile> {
     diagnostics.is_empty().then_some(parsed)
 }
 
-/// `text` as a clean parse: a file, a run of declarations, or a run of
-/// statements as a function's body, whichever parses cleanly first.
+/// A fenced block as a clean parse: a file, a run of declarations, or a
+/// run of statements as a function's body, whichever parses cleanly
+/// first. Files are not read this way.
 fn clean_parse(name: &str, text: &str) -> Option<ParsedFile> {
     clean(name, text, Entry::SourceFile)
         .or_else(|| clean(name, text, Entry::Declarations))
@@ -165,8 +167,19 @@ fn every_clean_parse_of_the_corpus_lowers_without_gaps() {
 
     let mut faults = Vec::new();
     let mut unparsed_files = Vec::new();
+    // A file is a source file: it is never retried as a fragment, so a
+    // file-level fault (a missing `module` line, UNIT-1) fails here.
+    assert!(
+        clean(
+            "headerless.hgl",
+            "const fn f() -> i64 => 1\n",
+            Entry::SourceFile
+        )
+        .is_none(),
+        "a file with no `module` line is no clean parse"
+    );
     for sample in &files {
-        match clean_parse(&sample.origin, &sample.text) {
+        match clean(&sample.origin, &sample.text, Entry::SourceFile) {
             Some(parsed) => faults.extend(hgl_analyser::body_tree_lowering_faults(&[parsed])),
             None => unparsed_files.push(sample.origin.clone()),
         }
