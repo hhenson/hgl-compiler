@@ -1440,31 +1440,25 @@ impl Resolver<'_> {
         // TST-17: an integration test injects it "before its other
         // statements"; an application anywhere before its run statement.
         let placed = self.configures && (!self.in_test || leads);
-        let names: Vec<&TokenSite> = inputs
-            .iter()
-            .filter(|input| input.role == InputRole::Binder)
-            .filter_map(|input| match body.term(input.value.term) {
-                Term::Bind { binder, .. } => binder.name.as_ref(),
-                _ => None,
-            })
-            .collect();
-        let configuration: Vec<&Input> = inputs
-            .iter()
-            .filter(|input| input.role != InputRole::Binder)
-            .collect();
-        // The braces follow the name written before them.
-        let after = configuration.first().and_then(|first| {
-            let start = body.origin(first.at).span.start;
-            names
-                .iter()
-                .rev()
-                .find(|name| name.span.end <= start)
-                .copied()
-        });
-        if placed && after.is_some_and(|name| &*name.text == RUN_CONFIG) {
-            for input in configuration {
-                self.input(input, within);
+        let mut names: Vec<&TokenSite> = Vec::new();
+        // Each configuration follows the binder of the name it was written
+        // after, and is read or not by that name.
+        let mut after_run_config = false;
+        for input in inputs {
+            if input.role != InputRole::Binder {
+                if placed && after_run_config {
+                    self.input(input, within);
+                }
+                continue;
             }
+            let Term::Bind { binder, .. } = body.term(input.value.term) else {
+                continue;
+            };
+            after_run_config = binder
+                .name
+                .as_ref()
+                .is_some_and(|name| &*name.text == RUN_CONFIG);
+            names.extend(binder.name.as_ref());
         }
         for name in names {
             // TIME-8: "`inject` names no other."

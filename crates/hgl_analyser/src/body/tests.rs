@@ -15,7 +15,7 @@ use hgl_source::{SourceMap, Span};
 use super::dump::{View, store as dump_store};
 use super::origin::WrittenForm;
 use super::owner::OwnerRole;
-use super::terms::{Head, Match, Operand, Primitive, Role, StaticChoice, Term};
+use super::terms::{Head, Match, Operand, Primitive, ReadMode, Role, StaticChoice, Term};
 use super::{BodyStore, Built, build, verify};
 use crate::ParsedFile;
 
@@ -842,4 +842,145 @@ fn a_qualified_callee_is_the_use_of_its_name() {
         };
         assert_eq!(named, callee, "{kind:?}");
     }
+}
+
+/// The `in` that ends a loop's names is told by where it stands, so a
+/// bound name can be spelled `in` (LEX-10): its use finds the binder, in
+/// a comprehension, a statement loop and a quantifier.
+#[test]
+fn a_binder_named_in_is_bound() {
+    // Each line binds the first `in` it writes and ends in a use of it.
+    let forms = [
+        "const fn comprehended(xs: list<i64>) -> list<i64> => [for in in xs: in]",
+        "const fn looped(xs: list<i64>) { for key, in in xs { assert in == key } }",
+        "const fn quantified<...Ts>(...values: Ts) -> i64 requires each in in Ts { in is Shape } => 1",
+    ];
+    let words = |line: &str| -> Vec<usize> {
+        line.match_indices("in")
+            .map(|(at, _)| at)
+            .filter(|&at| {
+                let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+                let bytes = line.as_bytes();
+                (at == 0 || !word(bytes[at - 1])) && !bytes.get(at + 2).copied().is_some_and(word)
+            })
+            .collect()
+    };
+    for line in forms {
+        let text = format!("module demo\n{line}\n");
+        let mut sources = SourceMap::new();
+        let files = vec![parsed(&mut sources, "fixture.hgl", &text)];
+        let mut diagnostics = Diagnostics::new();
+        let program = crate::analyse(&files, &mut diagnostics);
+        let module = program.module("demo").expect("the module");
+        let start = "module demo\n".len();
+        let found = words(line);
+        let at = |offset: usize| {
+            let from = (start + offset) as u32;
+            Location::new(files[0].file, Span::new(from, from + 2))
+        };
+        // The last `in` written is the use; the first is the binder.
+        let used = at(*found.last().expect("a use"));
+        let binding = module
+            .uses
+            .iter()
+            .find(|each| each.at == used)
+            .map(|each| &each.binding);
+        assert!(
+            matches!(binding, Some(crate::Binding::Local { at: bound, .. }) if *bound == at(found[0])),
+            "{line}: {binding:?}"
+        );
+    }
+}
+
+/// The operands of a function type's result and of a logical predicate
+/// keep their own edges: a `ref` stays at the result's edge (FN-16), and
+/// a missing operand leaves the other in its place and mode (GEN-15).
+#[test]
+fn edges_keep_their_sites_places_and_modes() {
+    let (_, built_types) =
+        built("module m\nconst fn apply(f: const fn() -> ref i64) -> i64 => 1\n");
+    let body = &built_types.store.owners[0];
+    let result = body
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(super::terms::TypeConstructor::Function(_))),
+                inputs,
+            } => inputs
+                .iter()
+                .find(|input| input.role == Role::Operand(Operand::Result)),
+            _ => None,
+        })
+        .expect("the result edge");
+    let edge = body.origin(result.at);
+    assert_eq!(edge.form, WrittenForm::ReturnType);
+    assert!(edge.tokens.iter().any(|(_, site)| &*site.text == "ref"));
+    assert_eq!(body.origin(result.value.at).form, WrittenForm::ScalarType);
+
+    // Each requirement, with which of its operands is missing.
+    let cases = [
+        ("Flag &&", [false, true]),
+        ("Flag ||", [false, true]),
+        ("&& Flag", [true, false]),
+    ];
+    for (requirement, missing) in cases {
+        let (_, built) = built(&format!(
+            "module m\nconst fn f<const Flag: bool>() -> i64 requires {requirement} => 1\n"
+        ));
+        let body = &built.store.owners[0];
+        let inputs = body
+            .terms
+            .iter()
+            .find_map(|term| match term {
+                Term::Apply {
+                    head:
+                        Head::Primitive(Primitive::Predicate(
+                            super::terms::Predicate::And | super::terms::Predicate::Or,
+                        )),
+                    inputs,
+                } => Some(inputs),
+                _ => None,
+            })
+            .expect("a logical predicate");
+        let places: Vec<(Role, ReadMode, bool)> = inputs
+            .iter()
+            .map(|input| {
+                let absent = body.origin(input.value.at).form == WrittenForm::Missing;
+                (input.role.clone(), input.mode, absent)
+            })
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (Role::Operand(Operand::Left), ReadMode::Value, missing[0]),
+                (
+                    Role::Operand(Operand::Right),
+                    ReadMode::Conditional,
+                    missing[1]
+                ),
+            ],
+            "{requirement}"
+        );
+    }
+}
+
+/// Two files can hold clones of one syntax tree, whose nodes compare
+/// equal: each file's nodes are checked for themselves.
+#[test]
+fn files_that_share_a_syntax_tree_verify() {
+    let mut sources = SourceMap::new();
+    // The documentation fixture: a declaration with a runnable example.
+    let text = GOLDENS[7].1;
+    let first = parsed(&mut sources, "first.hgl", text);
+    let mut second = ParsedFile::new(
+        sources.add("second.hgl", text).expect("a source file"),
+        first.root.clone(),
+    );
+    second.examples = first.examples.clone();
+    assert!(!first.examples.is_empty());
+    let files = vec![first, second];
+    let built = build(&files);
+    let stats = verify(&built, &files);
+    assert_eq!(stats.files, 2);
 }

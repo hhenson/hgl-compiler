@@ -273,8 +273,14 @@ impl Lower<'_> {
             }
         }
         if let Some(result) = kids.kind(SyntaxKind::ReturnType) {
+            // The edge stands at the whole `-> ref T`, which holds the
+            // `ref`; its value is the type written there (FN-16).
+            let at = self.origin(&result);
             let result = self.lower(&result);
-            inputs.push(operand(Operand::Result, ReadMode::Type, result));
+            inputs.push(Input {
+                at,
+                ..operand(Operand::Result, ReadMode::Type, result)
+            });
         }
         self.set(
             id,
@@ -326,43 +332,37 @@ impl Lower<'_> {
         self.predicate(node, predicate)
     }
 
-    /// A predicate over the node's children, in order: the last operand
-    /// of `&&` and `||` conditional.
+    /// `!a`, `a && b` or `a || b` over the node's children. An operand's
+    /// place is told by the side of the operator it stands on, so a
+    /// missing one leaves the other in its own place. The right operand
+    /// of `&&` and `||` is conditional (GEN-15).
     fn predicate(&mut self, node: &SyntaxNode, predicate: Predicate) -> Use {
         let site = self.origin(node);
         let id = self.reserve(site);
-        let operands: Vec<SyntaxNode> = node.children().collect();
-        let count = operands.len();
-        let mut inputs: Vec<Input> = operands
-            .iter()
-            .enumerate()
-            .map(|(index, kid)| {
-                let value = self.lower(kid);
-                let mode =
-                    if index + 1 == count && matches!(predicate, Predicate::And | Predicate::Or) {
-                        ReadMode::Conditional
-                    } else {
-                        mode_of(kid)
-                    };
-                Input {
-                    role: Role::Operand(if index == 0 && count > 1 {
-                        Operand::Left
-                    } else if count > 1 {
-                        Operand::Right
-                    } else {
-                        Operand::Sole
-                    }),
-                    mode,
-                    value,
-                    at: value.at,
-                }
-            })
-            .collect();
-        let wanted = if predicate == Predicate::Not { 1 } else { 2 };
-        while inputs.len() < wanted {
-            let missing = self.missing(node, node.span().end);
-            inputs.push(operand(Operand::Right, ReadMode::Value, missing));
-        }
+        let mut kids = Kids::of(node);
+        let inputs = if predicate == Predicate::Not {
+            let sole = match kids.take(|_| true) {
+                Some(sole) => (self.lower(&sole), mode_of(&sole)),
+                None => (self.missing(node, node.span().end), ReadMode::Value),
+            };
+            vec![operand(Operand::Sole, sole.1, sole.0)]
+        } else {
+            let operator = tokens(node)
+                .find(|token| matches!(token.kind(), SyntaxKind::AmpAmp | SyntaxKind::PipePipe))
+                .map_or(node.span().end, |token| token.span().start);
+            let left = match kids.take(|kid| kid.span().end <= operator) {
+                Some(left) => (self.lower(&left), mode_of(&left)),
+                None => (self.missing(node, node.span().start), ReadMode::Value),
+            };
+            let right = match kids.take(|_| true) {
+                Some(right) => self.lower(&right),
+                None => self.missing(node, node.span().end),
+            };
+            vec![
+                operand(Operand::Left, left.1, left.0),
+                operand(Operand::Right, ReadMode::Conditional, right),
+            ]
+        };
         self.set(
             id,
             Term::Apply {
@@ -370,7 +370,7 @@ impl Lower<'_> {
                 inputs,
             },
         );
-        Use { term: id, at: site }
+        self.finish(node, Use { term: id, at: site }, kids)
     }
 
     /// `T in {i64, f64}`, `N == 3`, `T is Shape` (GEN-3, GEN-15).

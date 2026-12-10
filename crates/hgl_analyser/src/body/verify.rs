@@ -4,8 +4,9 @@
 //! Debug builds run [`verify`] on every analysis, so the workspace's test
 //! suite and the corpus check every program they analyse:
 //!
-//! * every rowan node has exactly one written origin, of its form and
-//!   span, whose `written_node_count` is its `descendants().count()`;
+//! * every rowan node of each input file has exactly one written origin,
+//!   of its form and span, whose `written_node_count` is its
+//!   `descendants().count()`;
 //! * every owner's site index answers as `Typer::node_at` does, for every
 //!   node span, every token span, the empty span at every token boundary,
 //!   a span past the owner, and a location in another file: the outermost
@@ -16,7 +17,10 @@
 //!   node it gives a use for to a use at its origin, or at the origin it
 //!   stands around (a wrapper's) or recovers;
 //! * each owner node opens exactly one owner, no two owners have one
-//!   key, and every term is reached from its owner's roots.
+//!   key, and every term is reached from its owner's roots;
+//! * each input edge stands at its value's origin or around it, a function
+//!   type's result at its `->` annotation, and the operands of `!`, `&&`
+//!   and `||` have their own places and modes.
 //!
 //! A difference panics. With `HGL_BODY_TREE_STATS` set to a file, each
 //! run appends one line of counts to it, for the acceptance evidence,
@@ -32,10 +36,12 @@ use hgl_source::{FileId, Span};
 
 use super::Built;
 use super::build::{form_of, is_owner_node};
-use super::origin::OriginId;
+use super::origin::{OriginId, WrittenForm};
 use super::owner::OwnerId;
 use super::sites::Site;
-use super::terms::{Head, Match, Term, TermId, Use};
+use super::terms::{
+    Head, Match, Operand, Predicate, Primitive, ReadMode, Role, Term, TermId, TypeConstructor, Use,
+};
 use crate::ParsedFile;
 
 /// The counts of one verification.
@@ -86,8 +92,10 @@ pub(crate) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
     };
     assert_eq!(store.files.len(), files.len(), "one header per file");
 
-    // Every rowan node has exactly one written origin.
-    let mut seen: HashSet<SyntaxNode> = HashSet::new();
+    // Every rowan node has exactly one written origin. A node is counted
+    // with its input file: two files may hold clones of one tree, whose
+    // nodes compare equal.
+    let mut seen: HashSet<(usize, SyntaxNode)> = HashSet::new();
     let mut expected = 0usize;
     let mut owner_nodes = 0usize;
     for parsed in files {
@@ -106,28 +114,29 @@ pub(crate) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
         }
     }
     // `at` names the table: `("file", 0)` or `("owner", 3)`.
-    let mut check = |node: &SyntaxNode, origin: &super::origin::Origin, at: (&str, usize)| {
-        let (table, index) = at;
-        let at = format_args!("{table} {index}");
-        assert!(origin.written, "{at}: a node's origin is written");
-        assert_eq!(origin.span, node.span(), "{at}: span");
-        assert_eq!(origin.form, form_of(node), "{at}: form");
-        assert_eq!(
-            origin.written_node_count as usize,
-            node.descendants().count(),
-            "{at}: written node count of {:?}",
-            node.kind()
-        );
-        assert!(
-            seen.insert(node.clone()),
-            "{at}: node {node:?} has one origin"
-        );
-    };
+    let mut check =
+        |node: &SyntaxNode, origin: &super::origin::Origin, file: usize, at: (&str, usize)| {
+            let (table, index) = at;
+            let at = format_args!("{table} {index}");
+            assert!(origin.written, "{at}: a node's origin is written");
+            assert_eq!(origin.span, node.span(), "{at}: span");
+            assert_eq!(origin.form, form_of(node), "{at}: form");
+            assert_eq!(
+                origin.written_node_count as usize,
+                node.descendants().count(),
+                "{at}: written node count of {:?}",
+                node.kind()
+            );
+            assert!(
+                seen.insert((file, node.clone())),
+                "{at}: node {node:?} has one origin"
+            );
+        };
     for (index, header) in store.files.iter().enumerate() {
         let nodes = &bridge.files[index];
         assert_eq!(nodes.len(), header.origins.len(), "file {index}: bridge");
         for (origin, node) in header.origins.iter().zip(nodes) {
-            check(node, origin, ("file", index));
+            check(node, origin, index, ("file", index));
         }
     }
     for (index, body) in store.owners.iter().enumerate() {
@@ -145,7 +154,7 @@ pub(crate) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
         stats.synthetic += body.origins.len() - written;
         stats.terms += body.terms.len();
         for (origin, node) in body.origins.iter().zip(nodes) {
-            check(node, origin, ("owner", index));
+            check(node, origin, body.key.file as usize, ("owner", index));
         }
     }
     stats.nodes = seen.len();
@@ -170,6 +179,7 @@ pub(crate) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
         let file = store.files[body.key.file as usize].file;
         sites(built, owner, file, &mut stats);
         reached(body, index);
+        edges(body, index);
     }
     let counts = super::clean::counts(store);
     stats.recovered = counts.recovered;
@@ -365,6 +375,63 @@ fn reached(body: &super::OwnerBody, index: usize) {
     }
     if let Some(lost) = reached.iter().position(|reached| !reached) {
         panic!("owner {index}: term n{lost} is reached from no root");
+    }
+}
+
+/// Where each input edge of an owner stands, and the places and modes of
+/// the logical predicates' operands (GEN-15).
+fn edges(body: &super::OwnerBody, index: usize) {
+    for term in &body.terms {
+        let Term::Apply { head, inputs } = term else {
+            continue;
+        };
+        for input in inputs {
+            assert!(
+                input.at.index() < body.origins.len(),
+                "owner {index}: edge at origin {}",
+                input.at.0
+            );
+            let (edge, value) = (body.origin(input.at), body.origin(input.value.at));
+            assert!(
+                edge.span.start <= value.span.start && value.span.end <= edge.span.end,
+                "owner {index}: edge at {:?} does not hold its value at {:?}",
+                edge.span,
+                value.span
+            );
+        }
+        let Head::Primitive(primitive) = head else {
+            continue;
+        };
+        match primitive {
+            Primitive::Type(TypeConstructor::Function(_)) => {
+                for input in inputs
+                    .iter()
+                    .filter(|input| input.role == Role::Operand(Operand::Result))
+                {
+                    assert_eq!(
+                        body.origin(input.at).form,
+                        WrittenForm::ReturnType,
+                        "owner {index}: a function type's result edge is at its annotation"
+                    );
+                }
+            }
+            Primitive::Predicate(predicate @ (Predicate::And | Predicate::Or | Predicate::Not)) => {
+                let places: Vec<(&Role, bool)> = inputs
+                    .iter()
+                    .map(|input| (&input.role, input.mode == ReadMode::Conditional))
+                    .collect();
+                let expected: &[(&Role, bool)] = if *predicate == Predicate::Not {
+                    &[(&Role::Operand(Operand::Sole), false)]
+                } else {
+                    &[
+                        (&Role::Operand(Operand::Left), false),
+                        (&Role::Operand(Operand::Right), true),
+                    ]
+                };
+                assert_eq!(places, expected, "owner {index}: operands of {predicate:?}");
+            }
+            _ => {}
+        }
     }
 }
 
