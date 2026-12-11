@@ -157,9 +157,17 @@ impl Token {
 }
 
 /// The tokens of a file's code, as Rust lexes them. `proc-macro2` does
-/// the lexing; this flattens its token trees, joins a `::` and drops
-/// literals and lifetimes. A file that does not lex fails the test.
+/// the lexing. A file that does not lex fails the test.
 fn tokens(text: &str) -> Vec<Token> {
+    let stream: proc_macro2::TokenStream = text
+        .parse()
+        .unwrap_or_else(|error| panic!("the file does not lex as Rust: {error:?}"));
+    stream_tokens(stream)
+}
+
+/// The tokens of a lexed stream: its token trees flattened, a `::`
+/// joined, literals and lifetimes dropped.
+fn stream_tokens(stream: proc_macro2::TokenStream) -> Vec<Token> {
     use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 
     // Appends the tokens of `stream`, a group's delimiters around its
@@ -217,9 +225,6 @@ fn tokens(text: &str) -> Vec<Token> {
         }
     }
 
-    let stream: TokenStream = text
-        .parse()
-        .unwrap_or_else(|error| panic!("the file does not lex as Rust: {error:?}"));
     let mut found = Vec::new();
     flatten(stream, &mut found);
     found
@@ -239,11 +244,14 @@ fn written_forms(text: &str) -> usize {
 /// without the counted path, with their line numbers: a `use` that
 /// imports a tag (`WrittenForm::Paren`, `WrittenForm::*`,
 /// `WrittenForm::{…}`), a rename (`WrittenForm as F`), a type alias of
-/// the type, a constant or static whose type names it, and an `impl`
-/// whose self type is it, where `Self::` would name a tag. `syn` parses
-/// the file, so these are its items as Rust reads them, nested ones
-/// included; an item a macro makes is not seen. A file that does not
-/// parse fails the test.
+/// the type (an associated type and a trait's default included), a
+/// constant or static whose type names it (a trait's constant with a
+/// default included), and an `impl` whose self type is it, where
+/// `Self::` would name a tag. `syn` parses the file, so these are its
+/// items as Rust reads them, nested ones included. A macro's body is
+/// tokens to `syn`: its literal imports, renames and aliases are found
+/// by [`macro_forms`]; an item a macro assembles from its inputs is not
+/// seen. A file that does not parse fails the test.
 fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
     use syn::ext::IdentExt;
     use syn::visit::{self, Visit};
@@ -308,6 +316,12 @@ fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
             }
         }
 
+        fn alias(&mut self, ty: &Type) {
+            if let Some(ident) = written_form_type(ty) {
+                self.0.push((line(ident), "an alias of `WrittenForm`"));
+            }
+        }
+
         fn constant(&mut self, ty: &Type) {
             let mut named = Named::default();
             named.visit_type(ty);
@@ -322,10 +336,37 @@ fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
         }
 
         fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
-            if let Some(ident) = written_form_type(&item.ty) {
-                self.0.push((line(ident), "an alias of `WrittenForm`"));
-            }
+            self.alias(&item.ty);
             visit::visit_item_type(self, item);
+        }
+
+        // An associated type is an alias too: `<T as Tags>::Form::Paren`.
+        fn visit_impl_item_type(&mut self, item: &'ast syn::ImplItemType) {
+            self.alias(&item.ty);
+            visit::visit_impl_item_type(self, item);
+        }
+
+        fn visit_trait_item_type(&mut self, item: &'ast syn::TraitItemType) {
+            if let Some((_, ty)) = &item.default {
+                self.alias(ty);
+            }
+            visit::visit_trait_item_type(self, item);
+        }
+
+        // A trait's constant with a default holds a tag, read as `T::P`.
+        fn visit_trait_item_const(&mut self, item: &'ast syn::TraitItemConst) {
+            if item.default.is_some() {
+                self.constant(&item.ty);
+            }
+            visit::visit_trait_item_const(self, item);
+        }
+
+        // A macro's body is tokens to `syn`; its literal imports, renames
+        // and aliases are found in them.
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            self.0
+                .extend(macro_forms(&stream_tokens(mac.tokens.clone())));
+            visit::visit_macro(self, mac);
         }
 
         fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
@@ -357,6 +398,33 @@ fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
     finder.visit_file(&file);
     finder.0.sort();
     finder.0
+}
+
+/// The hidden reads written literally in a macro's tokens, which `syn`
+/// does not parse: `WrittenForm` followed by `as` (a rename), by `::`
+/// inside a `use` (an import of a tag), or by `;` inside a `type` (an
+/// alias).
+fn macro_forms(tokens: &[Token]) -> Vec<(usize, &'static str)> {
+    let mut found = Vec::new();
+    let mut item: Option<&str> = None;
+    for (index, token) in tokens.iter().enumerate() {
+        let next = tokens.get(index + 1).map(|token| token.text.as_str());
+        match token.text.as_str() {
+            ";" => item = None,
+            kind @ ("use" | "type") => item = Some(kind),
+            _ if token.is_written_form() => {
+                let what = match (item, next) {
+                    (_, Some("as")) => Some("a rename of `WrittenForm`"),
+                    (Some("use"), Some("::")) => Some("an import of a `WrittenForm` tag"),
+                    (Some("type"), Some(";")) => Some("an alias of `WrittenForm`"),
+                    _ => None,
+                };
+                found.extend(what.map(|what| (token.line, what)));
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// Every Rust file of the crate outside the builder module, relative to
@@ -629,6 +697,39 @@ mod tests {
             [(1, "an `impl` of `WrittenForm`")]
         );
         assert!(hidden_forms("impl Marker for (WrittenForm,) {}").is_empty());
+        // An associated type, a trait constant with a default and a
+        // macro's literal import or rename hide a tag too (#1561 review).
+        assert_eq!(
+            hidden_forms("impl Tags for T {\n    type Form = WrittenForm;\n}"),
+            [(2, "an alias of `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("trait Tags {\n    type Form = WrittenForm;\n}"),
+            [(2, "an alias of `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("trait Tags {\n    const P: WrittenForm = WrittenForm::Paren;\n}"),
+            [(2, "a constant naming `WrittenForm`")]
+        );
+        assert!(hidden_forms("trait Tags { const P: WrittenForm; }").is_empty());
+        assert_eq!(
+            hidden_forms(
+                "macro_rules! tags {\n    () => { use crate::body::WrittenForm as F; };\n}"
+            ),
+            [(2, "a rename of `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("macro_rules! tags {\n    () => { use crate::body::WrittenForm::*; };\n}"),
+            [(2, "an import of a `WrittenForm` tag")]
+        );
+        assert_eq!(
+            hidden_forms("tags! {\n    type F = crate::body::WrittenForm;\n}"),
+            [(2, "an alias of `WrittenForm`")]
+        );
+        assert!(
+            hidden_forms("fn f(x: WrittenForm) -> bool { matches!(x, WrittenForm::Paren) }")
+                .is_empty()
+        );
         assert_eq!(
             hidden_forms("fn f() {\n    impl Trait for (WrittenForm) {}\n}"),
             [(2, "an `impl` of `WrittenForm`")]
