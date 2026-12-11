@@ -93,37 +93,7 @@ fn wiring_switch_in_a_temporal_arm_runs_on_selection() {
     let file = write(
         &root,
         "audit.wiring_switch_in_temporal_arm.hgl",
-        r#"module audit.wiring_switch_in_temporal_arm
-fn partial(open: bool, const choice: i64) -> i64 {
-    if open {
-        switch choice { case 1: return 10 }
-    }
-    return 0
-}
-
-fn with_default(open: bool, const choice: i64) -> i64 {
-    if open {
-        switch choice {
-            case 1: return 10
-            default: return 20
-        }
-    }
-    return 0
-}
-
-test unselected_miss {
-    assert eval partial(open: [false], choice: 2) == [0]
-}
-
-test selected_arm {
-    assert eval partial(open: [false, true, false], choice: 1) == [0, 10, 0]
-    assert raises("switch.unmatched") { eval partial(open: [false, true], choice: 2) }
-}
-
-test selected_default {
-    assert eval with_default(open: [false, true, false], choice: 2) == [0, 20, 0]
-}
-"#,
+        include_str!("../../../hgl_hgraph/tests/fixtures/audit.wiring_switch_in_temporal_arm.hgl"),
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
@@ -134,7 +104,7 @@ test selected_default {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

@@ -97,7 +97,8 @@ lowering, transpiler: partial
   unmatched selector takes `default` if there is one, or fails with `switch.unmatched`
   in value code, hooks and both forms of composition.
 - A wiring-time switch with a possible miss and no default defers its enclosing
-  temporal arm until selection (#1501, CTRL-2, FN-9, ERR-5).
+  temporal arm until selection. Enclosing composition still checks the temporal
+  selector and labels for fallible work (#1501, CTRL-2, FN-9, ERR-5).
 - A case binding read after an ordinary or wiring-time switch is declared around
   the `switch` and given its value where the continuing case binds it (UNIT-12);
   one of a case of a `switch` nested in a case is declared by the outer `switch`

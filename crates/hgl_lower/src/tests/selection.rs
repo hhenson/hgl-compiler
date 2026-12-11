@@ -438,6 +438,45 @@ fn temporal(open: bool, choice: i64) -> i64 {
     }
 }
 
+/// CTRL-2, CTRL-6, FN-9, ERR-5: a nested temporal selection composes its
+/// condition or selector now and defers fallible work within its arms.
+#[test]
+fn a_temporal_selection_checks_its_key_during_enclosing_composition() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn key(open: bool, const choice: i64) -> bool {
+    switch choice { case 1: return open }
+}
+fn if_key(open: bool, const choice: i64) -> i64 {
+    return if key(open, choice) { 1 } else { 0 }
+}
+fn switch_key(open: bool, const choice: i64) -> i64 {
+    switch key(open, choice) {
+        case true: return 1
+        default: return 0
+    }
+}
+fn switch_arm(open: bool, const choice: i64) {
+    switch open {
+        case true:
+            switch choice { case 1: let accepted = 1 }
+    }
+}
+"#,
+    )]);
+    for (name, eager_failure) in [
+        ("if_key", true),
+        ("switch_key", true),
+        ("switch_arm", false),
+    ] {
+        let at = At::new(&program, name, 0);
+        let fallible =
+            crate::graphs::computed_while_built(&program, &at.instances, &at.body.statements, &[]);
+        assert_eq!(fallible.is_some(), eager_failure, "{name}");
+    }
+}
+
 /// CTRL-10, CTRL-14: a `let` of an `if` a branch of which returns is a
 /// selection the graph returns, the `let` given the other's value.
 #[test]
