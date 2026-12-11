@@ -100,10 +100,11 @@ impl<'a> Typer<'a> {
     /// integration test "may inject `run_config`, before its other
     /// statements ... Its value code may read `run_config` then".
     pub(super) fn test(mut self) -> Option<Body> {
-        child(&self.env.declaration.syntax, SyntaxKind::Block)?;
+        child(self.env.declaration.syntax.syntax_node(), SyntaxKind::Block)?;
         self.modes.graph = false;
         self.modes.value_code = true;
-        let statements = self.read_statements(test_statements(&self.env.declaration.syntax));
+        let statements =
+            self.read_statements(test_statements(self.env.declaration.syntax.syntax_node()));
         Some(Body {
             locals: self.flow.locals,
             statements,
@@ -165,7 +166,7 @@ impl<'a> Typer<'a> {
 
     /// One statement of an application's store, read under its owner.
     fn store_statement(&mut self, store: &StoreStatement, statements: &mut Vec<Stmt>) {
-        let Some(node) = store.syntax.children().next() else {
+        let Some(node) = store.syntax.syntax_node().children().next() else {
             return;
         };
         if node.kind() == SyntaxKind::InjectDecl {
@@ -808,7 +809,13 @@ impl<'a> Typer<'a> {
                 true,
             );
         }
-        let form = self.env.declaration.syntax.children().next()?;
+        let form = self
+            .env
+            .declaration
+            .syntax
+            .syntax_node()
+            .children()
+            .next()?;
         let at = self.at(&form);
         let real_time = form.kind() == SyntaxKind::RunExpr;
         if let Some(braces) = child(&form, SyntaxKind::OperatorConfig) {

@@ -598,7 +598,7 @@ impl<'a> Typer<'a> {
             ) {
                 // The resolver already reports the malformed generic application (GEN-14).
                 let rejected_application = declared.kind == DeclarationKind::Struct
-                    && child(&declared.syntax, SyntaxKind::GenericParams).is_some()
+                    && child(declared.syntax.syntax_node(), SyntaxKind::GenericParams).is_some()
                     && node
                         .parent()
                         .and_then(|parent| name_before_less_than(&parent))
@@ -617,7 +617,7 @@ impl<'a> Typer<'a> {
             // GEN-14: a generic one before an adjacent `<` is already
             // rejected as a malformed application.
             let declared = &self.env.program.modules[module].declarations[first];
-            let applied = child(&declared.syntax, SyntaxKind::GenericParams).is_some()
+            let applied = child(declared.syntax.syntax_node(), SyntaxKind::GenericParams).is_some()
                 && node.parent().is_some_and(|parent| {
                     name_before_less_than(&parent).as_ref() == Some(node)
                         && tokens(&parent).any(|token| {
@@ -1097,7 +1097,8 @@ impl<'a> Typer<'a> {
             .record_capture_key(self.at(node), schema.is_some());
         if let Some((module, declaration, arguments)) = schema {
             let declared = &self.env.program.modules[*module].declarations[*declaration];
-            if let Some(name) = tokens(&declared.syntax).find(|token| token.text() == declared.name)
+            if let Some(name) =
+                tokens(declared.syntax.syntax_node()).find(|token| token.text() == declared.name)
             {
                 return self.construct(
                     &name,

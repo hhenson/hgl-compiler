@@ -57,7 +57,7 @@ impl Categories {
                 let declared = &program.modules[*module].declarations[*declaration];
                 Some(Some(
                     if declared.kind == DeclarationKind::Struct
-                        && has_token(&declared.syntax, SyntaxKind::KwAbstract)
+                        && has_token(declared.syntax.syntax_node(), SyntaxKind::KwAbstract)
                     {
                         Self::ABSTRACT_STRUCT
                     } else {

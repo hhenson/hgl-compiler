@@ -218,7 +218,7 @@ fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
     let bridge = &built.bridge;
     let body = &store.owners[owner.index()];
     let root = bridge
-        .node(Site {
+        .node_of_site(Site {
             owner,
             origin: body.at,
         })
@@ -264,7 +264,7 @@ fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
         let found = body
             .sites
             .at(at)
-            .and_then(|site| bridge.node(site).cloned());
+            .and_then(|site| bridge.node_of_site(site).cloned());
         let expected = first.get(span).cloned();
         assert_eq!(found, expected, "owner {}: site at {span:?}", owner.0);
         if index % literal_every == 0 {
@@ -299,7 +299,7 @@ fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
             owner,
             origin: OriginId(index as u32),
         };
-        let Some(node) = bridge.node(site) else {
+        let Some(node) = bridge.node_of_site(site) else {
             assert!(
                 !origin.written,
                 "owner {}: a written origin has a node",

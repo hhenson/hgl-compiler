@@ -295,7 +295,7 @@ impl TokenRole {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TokenSite {
     /// The token's kind.
-    pub(crate) kind: SyntaxKind,
+    kind: SyntaxKind,
     /// Its text as written.
     pub(crate) text: Box<str>,
     /// Its bytes in the original file, a documentation comment included.

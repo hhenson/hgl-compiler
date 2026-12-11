@@ -20,9 +20,11 @@ impl Typer<'_> {
     /// The finite choices that hold throughout this declaration's requirements.
     pub(in crate::values) fn finite_domains(&self) -> FiniteDomains {
         let mut domains = FiniteDomains::default();
-        let Some(condition) = child(&self.env.declaration.syntax, SyntaxKind::RequiresClause)
-            .and_then(|clause| clause.children().next())
-        else {
+        let Some(condition) = child(
+            self.env.declaration.syntax.syntax_node(),
+            SyntaxKind::RequiresClause,
+        )
+        .and_then(|clause| clause.children().next()) else {
             return domains;
         };
         let own: Vec<_> = self

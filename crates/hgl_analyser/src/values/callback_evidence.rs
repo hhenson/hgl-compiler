@@ -172,7 +172,7 @@ impl CallbackEvidence {
             let Some(target) = &template.named_pack else {
                 continue;
             };
-            let Some(condition) = child(&declared.syntax, SyntaxKind::RequiresClause)
+            let Some(condition) = child(declared.syntax.syntax_node(), SyntaxKind::RequiresClause)
                 .and_then(|clause| clause.children().next())
             else {
                 continue;
@@ -276,9 +276,10 @@ impl CallbackEvidence {
                 node.kind() == SyntaxKind::ConstraintCall
                     && crate::syntax::law_query(program, unit, &node).is_some()
             }) || defaulted.iter().any(|&index| {
-                generic_default(&declared.syntax, &signature.generics[index]).is_some_and(|node| {
-                    crate::syntax::law_default_parameter(program, signature, &node).is_some()
-                })
+                generic_default(declared.syntax.syntax_node(), &signature.generics[index])
+                    .is_some_and(|node| {
+                        crate::syntax::law_default_parameter(program, signature, &node).is_some()
+                    })
             });
             if laws
                 || !equalities.is_empty()

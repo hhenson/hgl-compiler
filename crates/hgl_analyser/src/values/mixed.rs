@@ -30,7 +30,7 @@ impl Typer<'_> {
         self.env
             .tree()
             .bridge
-            .node(site)
+            .node_of_site(site)
             .expect("a written site has a node")
     }
 

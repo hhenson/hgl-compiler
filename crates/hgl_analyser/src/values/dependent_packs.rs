@@ -218,8 +218,11 @@ impl<'p> PackTypes<'p> {
         let contains = |outer: hgl_source::Span, inner: hgl_source::Span| {
             outer.start <= inner.start && inner.end <= outer.end
         };
-        let span = declared.syntax.span();
-        let requires = child(&declared.syntax, hgl_parser::SyntaxKind::RequiresClause);
+        let span = declared.syntax.syntax_node().span();
+        let requires = child(
+            declared.syntax.syntax_node(),
+            hgl_parser::SyntaxKind::RequiresClause,
+        );
         let branches = OnceCell::<Vec<_>>::new();
         let in_body = |at: Location| {
             at.file == declared.at.file
@@ -250,7 +253,7 @@ impl<'p> PackTypes<'p> {
             })
             .find_map(|(at, ty)| {
                 let branches = branches.get_or_init(|| {
-                    pack_key_branches(&declared.syntax)
+                    pack_key_branches(declared.syntax.syntax_node())
                         .map(|branch| branch.span())
                         .collect()
                 });

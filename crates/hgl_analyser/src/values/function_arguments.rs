@@ -736,7 +736,7 @@ impl<'a> Typer<'a> {
                 {
                     CallbackOptionSource::Written(node)
                 } else if explicit.defaulted.contains(&index)
-                    && let Some(node) = generic_default(&declared.syntax, parameter)
+                    && let Some(node) = generic_default(declared.syntax.syntax_node(), parameter)
                 {
                     CallbackOptionSource::Default {
                         file: declared.at.file,

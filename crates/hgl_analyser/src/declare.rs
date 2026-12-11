@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_source::FileId;
+use hgl_source::{FileId, Span};
 
 use crate::body::{
     BodyStore, Bridge, Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole,
@@ -25,16 +25,18 @@ use crate::program::{
     Declaration, DeclarationKind, Import, ImportKind, Module, Program, Role, RunStatement,
     StoreStatement, Test,
 };
-use crate::{ParsedFile, codes, error};
+use crate::{codes, error};
 
 /// Fills in a module's imports, declarations, tests and scope from its
-/// files' headers and owners. `inputs` are the parsed files, in the order
-/// of the store's headers: they give each file's omissions (TST-13).
+/// files' headers and owners. `omitted` gives each file's omissions
+/// (`ParsedFile::omit`, TST-13), in the order of the store's headers; the
+/// pass takes the spans and not the parsed files, whose roots it may not
+/// read (#1554).
 pub(crate) fn declare(
     module: &mut Module,
     store: &BodyStore,
     bridge: &Bridge,
-    inputs: &[ParsedFile],
+    omitted: &[&[Span]],
     diagnostics: &mut Diagnostics,
 ) {
     let mut walk = Walk {
@@ -89,7 +91,7 @@ pub(crate) fn declare(
             }
         }
     }
-    walk.examples(module, inputs);
+    walk.examples(module, omitted);
     let places: Vec<(Location, bool)> = walk
         .runs
         .iter()
@@ -467,21 +469,20 @@ impl Walk<'_> {
     }
 
     /// Adds SDOC-9 tests after authored tests, preserving their indices.
-    fn examples(&mut self, module: &Module, inputs: &[ParsedFile]) {
+    fn examples(&mut self, module: &Module, omitted: &[&[Span]]) {
         let store = self.store;
         let mut owners = HashMap::new();
         for (index, file) in module.files.iter().enumerate() {
             let header = &store.files[file.header];
-            let input = &inputs[file.header];
+            let omit = omitted[file.header];
             let part = file.part.as_deref();
             let mut previous = None;
             let mut label = String::new();
             for &(owner, target) in &header.example_targets {
                 let span = target.span;
-                if input
-                    .omit
+                if omit
                     .iter()
-                    .any(|omit| omit.start <= span.start && span.end <= omit.end)
+                    .any(|left| left.start <= span.start && span.end <= left.end)
                 {
                     continue;
                 }
@@ -502,13 +503,13 @@ impl Walk<'_> {
                         documentation_example: true,
                         integration: false,
                         timeout: None,
-                        at: Location::new(input.file, target.fence),
+                        at: Location::new(header.file, target.fence),
                         file: index,
                         syntax: self.bridge.handle(owner),
                         owner,
                         scope: HashMap::new(),
                     },
-                    |helper| input.omit.contains(&helper.origin(helper.at).span),
+                    |helper| omit.contains(&helper.origin(helper.at).span),
                 );
             }
         }

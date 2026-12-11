@@ -45,7 +45,7 @@ pub(crate) fn defer_pack_branch_reports(
         .flat_map(|module| &module.files)
         .filter(|file| files.contains(&file.file))
     {
-        let found: Vec<_> = pack_key_branches(file.syntax.syntax())
+        let found: Vec<_> = pack_key_branches(file.syntax.syntax_node().syntax())
             .map(|branch| branch.span())
             .collect();
         if !found.is_empty() {
