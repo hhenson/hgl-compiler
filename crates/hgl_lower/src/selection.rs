@@ -469,8 +469,16 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
 /// writes what follows `statement`, where they reach their end; `None`
 /// where what follows is written once, after it. This follows the cases
 /// of [`statement`] in its order, so that pass expansion can count the
-/// copies a continuation makes before it is written (#1503).
-pub(crate) fn continuation_arms(program: &Program, statement: &Stmt) -> Option<Vec<Vec<Stmt>>> {
+/// copies a continuation makes before it is written (#1503). `passes` names
+/// a loop that stands for passes it was not expanded into.
+pub(crate) fn continuation_arms(
+    program: &Program,
+    statement: &Stmt,
+    passes: &dyn Fn(&Stmt) -> bool,
+) -> Option<Vec<Vec<Stmt>>> {
+    // A loop left to stand for its passes puts their returning selections
+    // directly in the arm, as `nested_return` sees them once expanded.
+    let nested = |arm: &Vec<Stmt>| nested_return(arm) || arm.iter().any(passes);
     match statement {
         Stmt::Expr(Expr {
             kind:
@@ -488,7 +496,7 @@ pub(crate) fn continuation_arms(program: &Program, statement: &Stmt) -> Option<V
             ];
             let takes = match condition.is_connection() {
                 true => arms.iter().any(|arm| may_return(arm)),
-                false => arms.iter().any(|arm| nested_return(arm)),
+                false => arms.iter().any(nested),
             };
             takes.then_some(arms)
         }
@@ -507,7 +515,7 @@ pub(crate) fn continuation_arms(program: &Program, statement: &Stmt) -> Option<V
                 .collect();
             let takes = match selector.is_connection() {
                 true => arms.iter().any(|arm| may_return(arm)),
-                false => arms.iter().any(|arm| nested_return(arm)),
+                false => arms.iter().any(nested),
             };
             takes.then_some(arms)
         }

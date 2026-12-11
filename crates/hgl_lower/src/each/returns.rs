@@ -43,26 +43,31 @@ pub fn expand_returning_loops<'a>(
         remaining: pass_budget,
         loops: Vec::new(),
         passes: HashMap::new(),
+        refused: HashMap::new(),
         unexpanded: None,
     };
     expansion.run(&mut body.statements);
     let Expansion {
         loops,
         passes,
+        refused,
         unexpanded,
         ..
     } = expansion;
     // A pass in a continuing arm is written again in each arm that reaches
     // its end, so guarded passes can double what follows them (#1503).
     // Charge each pass for every copy written, adding the loops in the
-    // order they were expanded to name the first that exceeds the budget.
+    // order they were met to name the first that exceeds the budget. A
+    // refused loop counts as the passes it stands for.
     let fits = |upto: &usize| {
         Written {
             program,
             passes: &passes,
+            refused: &refused,
             upto: *upto,
         }
-        .run(&body.statements, 0)
+        .run(&body.statements)
+        .fixed
             <= pass_budget
     };
     let copied = (!fits(&loops.len())).then(|| {
@@ -90,9 +95,58 @@ struct Expansion<'a> {
     loops: Vec<Location>,
     /// The item local that starts each pass, and the index of its loop.
     passes: HashMap<LocalId, usize>,
-    /// The first loop whose range alone was past the remaining budget. It is
-    /// left unexpanded, so no pass of it is allocated or counted.
+    /// Each loop whose range alone was past the remaining budget, by its
+    /// item: its index and pass count. It is left unexpanded, so no pass of
+    /// it is allocated, and is counted as the passes it stands for.
+    refused: HashMap<LocalId, (usize, usize)>,
+    /// The first of those loops.
     unexpanded: Option<usize>,
+}
+
+/// Passes written by a run of statements as a function of those written by
+/// what follows it: `fixed + per * after`. The count is affine because each
+/// arm that reaches its end holds one copy of the continuation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Affine {
+    fixed: usize,
+    per: usize,
+}
+
+impl Affine {
+    /// What follows is written once, after nothing of its own.
+    const AFTER: Self = Self { fixed: 0, per: 1 };
+
+    /// `self` written before `next`.
+    fn then(self, next: Self) -> Self {
+        Self {
+            fixed: self
+                .fixed
+                .saturating_add(self.per.saturating_mul(next.fixed)),
+            per: self.per.saturating_mul(next.per),
+        }
+    }
+
+    /// Two arms, each with its own copy of what follows.
+    fn plus(self, other: Self) -> Self {
+        Self {
+            fixed: self.fixed.saturating_add(other.fixed),
+            per: self.per.saturating_add(other.per),
+        }
+    }
+
+    /// `count` copies of `self`, one after another, by repeated squaring:
+    /// a refused range can be as long as `i64` allows.
+    fn repeated(mut self, mut count: usize) -> Self {
+        let mut all = Self::AFTER;
+        while count > 0 {
+            if count & 1 == 1 {
+                all = all.then(self);
+            }
+            self = self.then(self);
+            count >>= 1;
+        }
+        all
+    }
 }
 
 /// How many passes selection lowering writes for a run of statements,
@@ -101,29 +155,60 @@ struct Expansion<'a> {
 struct Written<'a> {
     program: &'a Program,
     passes: &'a HashMap<LocalId, usize>,
+    /// Each loop left unexpanded, by its item: its index and pass count.
+    refused: &'a HashMap<LocalId, (usize, usize)>,
     upto: usize,
 }
 
 impl Written<'_> {
-    /// `statements`, followed by a continuation that writes `after` passes.
-    fn run(&self, statements: &[Stmt], after: usize) -> usize {
+    /// `statements`, followed by what follows them.
+    fn run(&self, statements: &[Stmt]) -> Affine {
         statements
             .iter()
             .rev()
-            .fold(after, |after, statement| self.statement(statement, after))
+            .fold(Affine::AFTER, |after, statement| {
+                self.statement(statement).then(after)
+            })
     }
 
-    fn statement(&self, statement: &Stmt, after: usize) -> usize {
-        if let Some(arms) = continuation_arms(self.program, statement) {
-            return arms.iter().fold(0, |sum, arm| {
-                let reached = !always_returns(self.program, arm);
-                sum.saturating_add(self.run(arm, if reached { after } else { 0 }))
+    /// A loop left to stand for its passes, and how many they are.
+    fn refused<'s>(&self, statement: &'s Stmt) -> Option<(&'s [Stmt], usize, usize)> {
+        match statement {
+            Stmt::For { names, body, .. } => {
+                let [item] = names.as_slice() else {
+                    return None;
+                };
+                let &(index, count) = self.refused.get(item)?;
+                Some((body, index, count))
+            }
+            _ => None,
+        }
+    }
+
+    fn statement(&self, statement: &Stmt) -> Affine {
+        let passes = |statement: &Stmt| self.refused(statement).is_some();
+        if let Some(arms) = continuation_arms(self.program, statement, &passes) {
+            return arms.iter().fold(Affine { fixed: 0, per: 0 }, |sum, arm| {
+                let mut arm_written = self.run(arm);
+                if always_returns(self.program, arm) {
+                    arm_written.per = 0;
+                }
+                sum.plus(arm_written)
             });
+        }
+        // A refused range is counted as the passes it stands for, without
+        // allocating them: each pass is its item and a copy of the body.
+        if let Some((body, index, count)) = self.refused(statement) {
+            let item = Affine {
+                fixed: usize::from(index < self.upto),
+                per: 1,
+            };
+            return item.then(self.run(body)).repeated(count);
         }
         let own = self.within(statement);
         match statement {
-            Stmt::Return { .. } => own,
-            _ => own.saturating_add(after),
+            Stmt::Return { .. } => Affine { fixed: own, per: 0 },
+            _ => Affine { fixed: own, per: 1 },
         }
     }
 
@@ -148,7 +233,7 @@ impl Written<'_> {
             _ => Vec::new(),
         };
         for list in lists {
-            count = count.saturating_add(self.run(list, 0));
+            count = count.saturating_add(self.run(list).fixed);
         }
         count.saturating_add(self.blocks(std::slice::from_ref(statement), None))
     }
@@ -165,7 +250,7 @@ impl Written<'_> {
                 ..
             }) => {
                 count = count
-                    .saturating_add(self.run(statements, 0))
+                    .saturating_add(self.run(statements).fixed)
                     .saturating_add(self.blocks(&[], value.as_deref()));
                 false
             }
@@ -273,8 +358,10 @@ impl Expansion<'_> {
         // Charge the complete range before allocating or visiting its first pass.
         // A range past the budget stays a loop; the caller reports it unless an
         // earlier loop already writes too many copies.
-        let Some(remaining) = self.remaining.checked_sub(values.size_hint().0) else {
+        let count = values.size_hint().0;
+        let Some(remaining) = self.remaining.checked_sub(count) else {
             self.unexpanded.get_or_insert(self.loops.len());
+            self.refused.insert(item, (self.loops.len(), count));
             self.loops.push(at);
             return false;
         };

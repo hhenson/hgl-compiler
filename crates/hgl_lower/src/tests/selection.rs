@@ -999,6 +999,11 @@ fn mixed(key: bool, other: bool) -> i64 {
     for second in 0..<121 { if key { return second } }
     return 0
 }
+fn nested(const gate: bool, key: bool) -> i64 {
+    if gate { for inner in 0..<7 { if key { return inner } } }
+    for tail in 0..<122 { if key { return tail } }
+    return 0
+}
 "#;
     let program = program(&[("m.hgl", source)]);
     let expand = |name| expand_returning_loops(&program, body(&program, "m", name), 128);
@@ -1006,10 +1011,14 @@ fn mixed(key: bool, other: bool) -> i64 {
     assert!(expand("once").is_ok());
     // `mixed`: 8 + 121 original passes exceed 128 at the second loop, but
     // the first already writes 255 copies, so it is the one reported.
+    // `nested`: `tail` is expanded first and leaves 6 passes, so `inner` is
+    // refused, but its passes would make the `if gate` arms both continue:
+    // `tail` alone is written twice (244), so it is the one reported.
     for (name, range) in [
         ("eight", "item in 0..<8"),
         ("sixty_four", "item in 0..<64"),
         ("mixed", "first in 0..<8"),
+        ("nested", "tail in 0..<122"),
     ] {
         let refused = expand(name).unwrap_err();
         assert_eq!(refused.reason, &reasons::PASS_EXPANSION_LIMIT);
