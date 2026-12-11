@@ -12,7 +12,7 @@ use hgl_analyser::{LocalKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 
 use super::{Over, classify};
-use crate::graphs::{always_returns, temporal_return};
+use crate::graphs::{always_returns, nested_return, temporal_return};
 use crate::reasons;
 use crate::selection::{Unwritten, continuation_arms};
 
@@ -171,6 +171,16 @@ impl Written<'_> {
             })
     }
 
+    /// CTRL-5, CTRL-14: a loop left to stand for its passes whose expanded
+    /// passes would put a returning selection directly in the enclosing arm,
+    /// as `nested_return` sees it there. Its body is already expanded, so a
+    /// nested range with no passes contributes nothing.
+    fn returning_passes(&self, statement: &Stmt) -> bool {
+        self.refused(statement).is_some_and(|(body, _, _)| {
+            nested_return(body) || body.iter().any(|inner| self.returning_passes(inner))
+        })
+    }
+
     /// A loop left to stand for its passes, and how many they are.
     fn refused<'s>(&self, statement: &'s Stmt) -> Option<(&'s [Stmt], usize, usize)> {
         match statement {
@@ -186,8 +196,8 @@ impl Written<'_> {
     }
 
     fn statement(&self, statement: &Stmt) -> Affine {
-        let passes = |statement: &Stmt| self.refused(statement).is_some();
-        if let Some(arms) = continuation_arms(self.program, statement, &passes) {
+        let returning = |statement: &Stmt| self.returning_passes(statement);
+        if let Some(arms) = continuation_arms(self.program, statement, &returning) {
             return arms.iter().fold(Affine { fixed: 0, per: 0 }, |sum, arm| {
                 let mut arm_written = self.run(arm);
                 if always_returns(self.program, arm) {

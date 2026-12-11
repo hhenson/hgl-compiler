@@ -1004,6 +1004,15 @@ fn nested(const gate: bool, key: bool) -> i64 {
     for tail in 0..<122 { if key { return tail } }
     return 0
 }
+fn nested_empty(const gate: bool, key: bool) -> i64 {
+    if gate {
+        for inner in 0..<7 {
+            for empty in 0..<0 { if key { return empty } }
+        }
+    }
+    for tail in 0..<122 { if key { return tail } }
+    return 0
+}
 "#;
     let program = program(&[("m.hgl", source)]);
     let expand = |name| expand_returning_loops(&program, body(&program, "m", name), 128);
@@ -1014,15 +1023,21 @@ fn nested(const gate: bool, key: bool) -> i64 {
     // `nested`: `tail` is expanded first and leaves 6 passes, so `inner` is
     // refused, but its passes would make the `if gate` arms both continue:
     // `tail` alone is written twice (244), so it is the one reported.
+    // `nested_empty`: `inner`'s only return is in a range with no passes,
+    // so its passes do not return, `tail` is written once (122), and the
+    // refused `inner` is the one reported.
     for (name, range) in [
         ("eight", "item in 0..<8"),
         ("sixty_four", "item in 0..<64"),
         ("mixed", "first in 0..<8"),
         ("nested", "tail in 0..<122"),
+        ("nested_empty", "inner in 0..<7"),
     ] {
         let refused = expand(name).unwrap_err();
         assert_eq!(refused.reason, &reasons::PASS_EXPANSION_LIMIT);
         // Reported at the loop's item, as the existing local limit is.
-        assert_eq!(refused.at.span.start as usize, source.find(range).unwrap());
+        let declared = source.find(&format!("fn {name}(")).unwrap();
+        let expected = declared + source[declared..].find(range).unwrap();
+        assert_eq!(refused.at.span.start as usize, expected);
     }
 }

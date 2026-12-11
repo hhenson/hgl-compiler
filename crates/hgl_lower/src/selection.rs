@@ -470,14 +470,15 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
 /// where what follows is written once, after it. This follows the cases
 /// of [`statement`] in its order, so that pass expansion can count the
 /// copies a continuation makes before it is written (#1503). `passes` names
-/// a loop that stands for passes it was not expanded into.
+/// a loop that stands for passes it was not expanded into, where those
+/// passes would return.
 pub(crate) fn continuation_arms(
     program: &Program,
     statement: &Stmt,
     passes: &dyn Fn(&Stmt) -> bool,
 ) -> Option<Vec<Vec<Stmt>>> {
-    // A loop left to stand for its passes puts their returning selections
-    // directly in the arm, as `nested_return` sees them once expanded.
+    // A loop left to stand for returning passes puts their returning
+    // selections directly in the arm, as `nested_return` sees them once expanded.
     let nested = |arm: &Vec<Stmt>| nested_return(arm) || arm.iter().any(passes);
     match statement {
         Stmt::Expr(Expr {
