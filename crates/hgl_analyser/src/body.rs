@@ -38,6 +38,7 @@
 //! site index of the owner its read is under (#1469); `dump` prints the
 //! store for goldens.
 
+mod accessors;
 #[cfg(test)]
 mod boundary;
 mod build;

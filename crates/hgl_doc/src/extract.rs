@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use hgl_analyser::documentation::{ItemDocumentation, SignaturePart, WrittenParameter};
 use hgl_analyser::{
     DeclarationKind, Detail, GenericKind, GenericParameter, ModuleFile, Pack, Program, Signature,
 };
@@ -14,6 +13,7 @@ use crate::model::{
     Bounds, Declaration, Generic, Interface, Model, Module, Parameter, Part, ResultType,
     SCHEMA_VERSION, Source,
 };
+use crate::view::{self, ItemDocumentation, SignaturePart, WrittenParameter};
 
 /// An analysed declaration's module and declaration indices.
 type Id = (usize, usize);
@@ -76,7 +76,7 @@ pub(crate) fn build<'a>(
                 if private {
                     for test in data.tests.iter().filter(|test| !test.documentation_example) {
                         let part = &data.files[test.file];
-                        let written = test.documentation();
+                        let written = view::test(test);
                         declarations.push((
                             (test.file, test.at.span.start),
                             Declaration {
@@ -132,7 +132,7 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
     }
 
     fn part(&self, module: &'a str, part: &'a ModuleFile) -> Part<'a> {
-        let (at, comment) = part.documentation();
+        let (at, comment) = view::module_file(part);
         Part {
             name: part.part.as_deref(),
             source: self.source(module, part, at),
@@ -145,7 +145,7 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
         let declaration = &data.declarations[index];
         let part = &data.files[declaration.file];
         let detail = data.details.get(index);
-        let mut written = declaration.documentation(detail);
+        let mut written = view::declaration(declaration, detail);
         // GEN-4: a candidate's canonical name belongs to the operator,
         // whereas its file and text belong to the implementing module.
         let owner = declaration

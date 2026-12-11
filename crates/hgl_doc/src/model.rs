@@ -1,8 +1,9 @@
 //! The documentation model. Its serialized fields are the versioned JSON API.
 
-use hgl_analyser::documentation::{self, Markdown, WrittenSignature};
 use hgl_diagnostics::Location;
 use serde::{Serialize, Serializer};
+
+use crate::view::{self, Markdown, WrittenSignature};
 
 /// The current version of the API documentation model.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
@@ -169,8 +170,8 @@ fn markdown_text<S: Serializer>(markdown: &Markdown, serializer: S) -> Result<S:
     serializer.serialize_str(&markdown.text)
 }
 
-impl From<documentation::CommentDocumentation> for Documentation {
-    fn from(comment: documentation::CommentDocumentation) -> Self {
+impl From<view::CommentDocumentation> for Documentation {
+    fn from(comment: view::CommentDocumentation) -> Self {
         Self {
             text: comment.text,
             summary: comment.summary,

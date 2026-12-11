@@ -86,7 +86,7 @@ mod constant;
 mod cycles;
 mod declare;
 mod declared;
-pub mod documentation;
+mod documentation;
 mod error_codes;
 pub mod formatting;
 mod forms;
