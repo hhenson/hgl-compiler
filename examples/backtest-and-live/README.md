@@ -26,6 +26,8 @@ editing the application file.
   `put`, and read by a node in `start` ([FN-9][functions],
   [TIME-8][temporal], [CAP-6][core-capabilities],
   [CRUN-7][core-execution]).
+- A source with an unbounded `while`, which beats until the run ends
+  ([SOURCE-4][sources]).
 - `inject clock` for the cycle's evaluation time
   ([CAP-3][core-capabilities], [CAP-8][core-capabilities]).
 - Formatting blotter lines with `format` ([FMT-1][core-formatting],
@@ -114,7 +116,7 @@ export fn session(const prices: list<f64>, const skew_bps: f64 = 0.0, const ever
 }
 ```
 
-`strategy.hgl` tests the strategy in four pieces. First, `shifted` is
+`strategy.hgl` tests the strategy in pieces. First, `shifted` is
 tested directly in value code ([TST-3][tests]):
 
 ```hgl
@@ -163,6 +165,29 @@ test a_run_length_cuts_off_ticks_at_the_end {
         1s: "SIM 1970-01-01T00:00:01.000001Z 100.0",
         2s: "SIM 1970-01-01T00:00:02.000001Z 101.0",
     ]
+}
+```
+
+A live desk also wants a sign of life while no price ticks. `heartbeat`
+does not know how long the run is, so it never returns: a source's `while`
+with no condition repeats until the run ends ([SOURCE-4][sources]):
+
+```hgl
+fn heartbeat(const every: duration) -> i64 {
+    state beats: i64 = 0
+    while {
+        beats += 1
+        yield every: beats
+    }
+}
+```
+
+With no length, a simulation of it would not end, since a next beat is
+always scheduled ([CRUN-4][core-execution]), so its test gives one:
+
+```hgl
+test a_heartbeat_lasts_as_long_as_the_run {
+    assert eval{length: 4s} heartbeat(every: 1s) == [1s: 1, 2s: 2, 3s: 3]
 }
 ```
 
@@ -224,10 +249,11 @@ $ hgl test . --target hgraph
 passed   executable  examples.backtest_and_live::a_skew_moves_a_price
 passed   executable  examples.backtest_and_live::the_blotter_stamps_each_price_with_venue_and_time
 passed   executable  examples.backtest_and_live::a_run_length_cuts_off_ticks_at_the_end
+passed   executable  examples.backtest_and_live::a_heartbeat_lasts_as_long_as_the_run
 passed   executable  examples.backtest_and_live::an_empty_store_fails_at_start
 passed   executable  examples.backtest_and_live::a_selected_quote_reads_the_run_store
 rejection cases: 0 passed, 0 failed
-executable cases: 5 passed, 0 failed, 0 not run
+executable cases: 6 passed, 0 failed, 0 not run
 ```
 
 Because this directory contains two applications, pass `--application` to
