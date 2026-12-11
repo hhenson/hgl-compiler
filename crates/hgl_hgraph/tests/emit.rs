@@ -3441,6 +3441,70 @@ fn a_sources_value_block_is_written() {
     assert_eq!(emitted.blocked("counts"), None);
 }
 
+/// SOURCE-4: "While repeats while its condition holds; omitted condition is
+/// unbounded": a source's `while` with no condition is written as a loop
+/// the body leaves only at a `return`, a failure or the run's end, in its
+/// statements and in a value's block there.
+#[test]
+fn a_sources_unbounded_while_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn beat(const every: duration) -> i64 {\n",
+                "    while {\n",
+                "        yield every: 1\n",
+                "    }\n",
+                "}\n",
+                "\n",
+                "fn spent(const run_down: bool) -> i64 {\n",
+                "    state left: i64 = 2\n",
+                "    {\n",
+                "        let given = if run_down {\n",
+                "            while {\n",
+                "                left -= 1 // left\n",
+                "            }\n",
+                "            0\n",
+                "        } else { 1 }\n",
+                "        yield 1us: given\n",
+                "    }\n",
+                "}\n",
+                "\n",
+                "test beats {\n",
+                "    assert eval{length: 3s} beat(every: 1s) == [1s: 1, 2s: 1]\n",
+                "}\n",
+                "\n",
+                "test spends {\n",
+                "    assert eval spent(run_down: false) == [_, 1]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("beats"), None);
+    assert_eq!(emitted.blocked("spends"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .expect("the module's unit")
+        .text;
+    assert!(
+        unit.contains(concat!(
+            "        while (true)\n",
+            "        {\n",
+            "            co_yield yielded_type_{every_hgl, 1};\n",
+            "        }\n",
+        )),
+        "{unit}"
+    );
+    assert_eq!(unit.matches("while (true)").count(), 2, "{unit}");
+}
+
 /// TIME-6, TIME-8: a node's capability is made in `start` before a
 /// `cache` initializer that reads it.
 #[test]
