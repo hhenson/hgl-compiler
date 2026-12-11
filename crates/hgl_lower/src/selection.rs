@@ -29,7 +29,8 @@ use hgl_diagnostics::Location;
 
 use crate::graphs::{
     alternative_statements, always_returns, assigned_outside, composes_store, computed_while_built,
-    configured, continued, may_return, named_in, nested_return, parts, returning, taken,
+    configured, continued, may_return, named_in, nested_return, parts, returning_temporal_if,
+    taken, temporal_return,
 };
 
 /// Where a selection is written: what lowering needs of the graph
@@ -221,10 +222,8 @@ pub enum Lowered {
         /// Whether the statements after it are its.
         ends: bool,
     },
-    /// An `if` or a `switch` over an ordinary value with a returning one
-    /// over a connection in a branch, written again with the statements
-    /// after it in each branch, so that the one inside has its other path
-    /// (CTRL-5). It is written instead, and nothing after it.
+    /// A block or wiring-time alternative containing a returning selection,
+    /// rewritten with its continuation. It consumes the rest of the run (CTRL-5).
     Continued(Stmt),
     /// A form lowering does not express yet. `ends` as for
     /// [`Lowered::Step`].
@@ -346,33 +345,40 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
         Stmt::Declare {
             local,
             value:
-                Some(Expr {
-                    kind:
-                        ExprKind::If {
-                            condition,
-                            then,
-                            otherwise,
-                            ..
-                        },
-                    at,
-                    ..
-                }),
-        } if condition.is_connection() && {
-            let (statements, value) = parts(then);
-            may_return(statements)
-                || returning(value)
-                || otherwise.as_deref().is_some_and(|other| {
-                    let (statements, value) = parts(other);
-                    may_return(statements) || returning(value)
-                })
-        } =>
-        {
-            ended(returned_value(
-                site,
-                (condition, *local, *at),
-                [Some(parts(then)), otherwise.as_deref().map(parts)],
+                Some(
+                    value @ Expr {
+                        kind:
+                            ExprKind::If {
+                                condition,
+                                then,
+                                otherwise,
+                                ..
+                            },
+                        at,
+                        ..
+                    },
+                ),
+        } if returning_temporal_if(value) => ended(returned_value(
+            site,
+            (condition, *local, *at),
+            [Some(parts(then)), otherwise.as_deref().map(parts)],
+            rest,
+        )),
+        // CTRL-5, CTRL-14: a returning selection inside a statement block
+        // needs its dropped tail and the statements reached after the block.
+        Stmt::Expr(
+            block @ Expr {
+                kind: ExprKind::Block { .. },
+                ..
+            },
+        ) if !rest.is_empty() && temporal_return(std::slice::from_ref(statement)) => {
+            let statements = continue_block(
+                site.program,
+                alternative_statements(Some(block)),
                 rest,
-            ))
+                block.at,
+            );
+            Lowered::Continued(statement_block(statements, block.at))
         }
         // An `if` over an ordinary value that stands as a statement, with
         // a returning `if` or `switch` in a branch: what follows it is
@@ -404,11 +410,17 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                     category: ValueCategory::Value,
                 })
             };
-            let then = continued(site.program, &alternative_statements(Some(then)), rest);
-            let other = continued(
+            let then = continue_block(
                 site.program,
-                &alternative_statements(otherwise.as_deref()),
+                alternative_statements(Some(then)),
                 rest,
+                whole.at,
+            );
+            let other = continue_block(
+                site.program,
+                alternative_statements(otherwise.as_deref()),
+                rest,
+                whole.at,
             );
             Lowered::Continued(Stmt::Expr(Expr {
                 kind: ExprKind::If {
@@ -453,6 +465,45 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
     }
 }
 
+/// CTRL-5, UNIT-12: a continuing arm can capture a block local. Put the
+/// outer statements in their own scope so they can reuse that local's name.
+fn continue_block(
+    program: &Program,
+    mut statements: Vec<Stmt>,
+    rest: &[Stmt],
+    at: Location,
+) -> Vec<Stmt> {
+    if !rest.is_empty() && !always_returns(program, &statements) {
+        match rest {
+            // A lone return binds no names. An existing block already scopes its names.
+            [
+                Stmt::Return { .. }
+                | Stmt::Expr(Expr {
+                    kind: ExprKind::Block { .. },
+                    ..
+                }),
+            ] => {
+                statements.extend_from_slice(rest);
+            }
+            _ => statements.push(statement_block(rest.to_vec(), at)),
+        }
+    }
+    statements
+}
+
+/// A statement block whose statements produce no trailing value (UNIT-12).
+fn statement_block(statements: Vec<Stmt>, at: Location) -> Stmt {
+    Stmt::Expr(Expr {
+        kind: ExprKind::Block {
+            statements,
+            value: None,
+        },
+        ty: Type::Unknown,
+        category: ValueCategory::Value,
+        at,
+    })
+}
+
 /// The `if` `value` over a connection, whose value is used (CTRL-13):
 /// "It is a connection when its condition is one ... With no `else`,
 /// under a temporal condition it is a connection of `T` that never ticks
@@ -471,17 +522,14 @@ pub fn value(site: &Site, value: &Expr) -> Option<Result<Selection, Unwritten>> 
     if !condition.is_connection() {
         return None;
     }
-    let (then_statements, then_value) = parts(then);
-    let other = otherwise.as_deref().map(parts);
-    let returns = may_return(then_statements)
-        || returning(then_value)
-        || other.is_some_and(|(statements, value)| may_return(statements) || returning(value));
-    if returns {
+    if returning_temporal_if(value) {
         return Some(Err(Unwritten {
             at: value.at,
             reason: &reasons::VALUE_RETURN,
         }));
     }
+    let (then_statements, then_value) = parts(then);
+    let other = otherwise.as_deref().map(parts);
     let branches = vec![
         Pending {
             key: Key::Condition(true),
@@ -574,6 +622,7 @@ fn returned(
         .map(|(key, statements)| Pending {
             statements: match key {
                 Key::Unmatched => Vec::new(),
+                Key::Condition(_) => continue_block(site.program, statements, rest, at),
                 _ => continued(site.program, &statements, rest),
             },
             key,
@@ -611,7 +660,7 @@ fn returned_value(
                     local,
                     value: Some(value.clone()),
                 });
-                continued(site.program, &all, rest)
+                continue_block(site.program, all, rest, at)
             }
             None => {
                 return Err(Unwritten {

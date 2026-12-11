@@ -4,11 +4,12 @@
 
 use std::ops::Range;
 
-use hgl_analyser::documentation::{Fence, Markdown};
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::TokenKind;
 use hgl_source::SourceMap;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
+
+use crate::view::{Fence, Markdown};
 
 /// The page text and which optional renderers its Markdown actually uses.
 pub(crate) struct Markup {

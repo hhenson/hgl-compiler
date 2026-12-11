@@ -138,3 +138,27 @@ export fn first_short(opening: i64, trades: list<i64, 2>) -> i64 {
 test the_first_short_position_ends_the_search {
     assert eval first_short([5, 5, 5], [[-8, -4], [-3, -4], [-1, -2]]) == [-3, -2, 0]
 }
+
+/** An end-of-period position snapshot supplied as one event. */
+export struct PositionSnapshot { quantities: dict<str, i64> }
+
+/** An instrument absent from the snapshot has no position. */
+const fn snapshot_quantity(snapshot: PositionSnapshot, instrument: str) -> i64 {
+    let quantity = get(snapshot.quantities, instrument)
+    if quantity == null { return 0 }
+    return quantity
+}
+
+/** Read one instrument from each complete snapshot. */
+export fn quantity_at(snapshot: atomic<PositionSnapshot>, const instrument: str) -> i64 =>
+    snapshot_quantity(snapshot, instrument)
+
+test a_snapshot_arrives_whole {
+    assert eval quantity_at(
+        snapshot: [
+            PositionSnapshot(quantities: ["AAPL": 60, "MSFT": 50]),
+            PositionSnapshot(quantities: ["MSFT": 50]),
+        ],
+        instrument: "AAPL",
+    ) == [60, 0]
+}

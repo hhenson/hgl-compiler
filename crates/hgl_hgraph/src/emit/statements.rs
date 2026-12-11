@@ -629,22 +629,15 @@ impl Emitter<'_> {
     /// Writes the statements of `branch`, a block or the `if` of an
     /// `else if`, `depth` levels in, its value dropped.
     fn branch(&mut self, scope: &mut Scope, branch: &Expr, depth: usize, text: &mut String) {
-        let tail = match &branch.kind {
-            ExprKind::Block { statements, value } => {
-                self.statements(scope, statements, depth, text);
-                value.as_deref()
-            }
-            _ => Some(branch),
-        };
-        if let Some(tail) = tail {
-            let statement = Stmt::Expr(tail.clone());
-            if self.kind() == Some(Kind::Graph)
-                && matches!(&tail.kind, ExprKind::If { condition, .. } if condition.is_connection())
-            {
-                self.statements(scope, &[statement], depth, text);
-            } else {
-                self.statement(scope, &statement, depth, text);
-            }
+        if let ExprKind::Block {
+            statements,
+            value: None,
+        } = &branch.kind
+        {
+            self.statements(scope, statements, depth, text);
+        } else {
+            // CTRL-5, CTRL-14: the dropped tail is part of the same run.
+            self.statements(scope, &alternative_statements(Some(branch)), depth, text);
         }
     }
 

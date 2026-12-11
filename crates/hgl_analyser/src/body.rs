@@ -37,6 +37,7 @@
 //! builds verify the store against the parser's tree on every analysis.
 //! `dump` prints the store for goldens.
 
+mod accessors;
 #[cfg(test)]
 mod boundary;
 mod build;

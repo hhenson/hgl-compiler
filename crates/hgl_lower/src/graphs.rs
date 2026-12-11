@@ -140,18 +140,65 @@ pub fn may_return(statements: &[Stmt]) -> bool {
     found
 }
 
+/// CTRL-14: the selection needs a graph continuation if either arm can return.
+pub(crate) fn returning_temporal_if(expr: &Expr) -> bool {
+    let ExprKind::If {
+        condition,
+        then,
+        otherwise,
+        ..
+    } = &expr.kind
+    else {
+        return false;
+    };
+    condition.is_connection()
+        && [Some(then.as_ref()), otherwise.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|arm| {
+                let (statements, tail) = parts(arm);
+                may_return(statements) || returning(tail)
+            })
+}
+
+/// CTRL-5, CTRL-14: a selection over a connection can return from inside this body.
+pub(crate) fn temporal_return(body: &[Stmt]) -> bool {
+    let mut found = false;
+    walk_statement_nodes(body, &mut |node| match node {
+        Node::Expression(expr) => found |= returning_temporal_if(expr),
+        Node::Statement(Stmt::Switch {
+            selector,
+            cases,
+            default,
+            ..
+        }) if selector.is_connection() => {
+            found |= cases.iter().any(|case| may_return(&case.body))
+                || default.as_deref().is_some_and(may_return);
+        }
+        _ => {}
+    });
+    found
+}
+
 /// True where an `if` or a `switch` among `statements` has a `return`
 /// in it: it needs what follows it to lower its other paths.
 pub fn nested_return(statements: &[Stmt]) -> bool {
-    statements.iter().any(|statement| {
-        matches!(
-            statement,
-            Stmt::Switch { .. }
-                | Stmt::Expr(Expr {
-                    kind: ExprKind::If { .. },
-                    ..
-                })
-        ) && may_return(std::slice::from_ref(statement))
+    statements.iter().any(|statement| match statement {
+        // CTRL-14: a directly bound temporal selection can return just as
+        // one standing as a statement can.
+        Stmt::Declare {
+            value: Some(value), ..
+        } => returning_temporal_if(value),
+        Stmt::Expr(Expr {
+            kind: ExprKind::Block { .. },
+            ..
+        }) => temporal_return(std::slice::from_ref(statement)),
+        Stmt::Switch { .. }
+        | Stmt::Expr(Expr {
+            kind: ExprKind::If { .. },
+            ..
+        }) => may_return(std::slice::from_ref(statement)),
+        _ => false,
     })
 }
 
@@ -223,26 +270,15 @@ pub fn named_in(node: hgl_analyser::hir::Node, read: &mut Vec<usize>, declared: 
     }
 }
 
-/// True where every path through `statements` ends in a `return`: the
-/// last is one, or an `if` with an `else` or a `switch` each branch of
-/// which always returns. CTRL-5, CTRL-6: a `switch` with no `default`
-/// qualifies where its resolved labels cover the selector's type
-/// ([`switch_cases_cover`]), since no other value can reach its end.
+/// CTRL-5: a graph path is complete when its final statement returns or
+/// each path through its final block or selection returns. CTRL-6: a
+/// `switch` with no `default` qualifies where its resolved labels cover
+/// the selector's type ([`switch_cases_cover`]) and every case returns,
+/// since no other value can reach its end.
 pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
     match statements.last() {
         Some(Stmt::Return { .. }) => true,
-        Some(Stmt::Expr(Expr {
-            kind:
-                ExprKind::If {
-                    then,
-                    otherwise: Some(otherwise),
-                    ..
-                },
-            ..
-        })) => {
-            always_returns(program, &alternative_statements(Some(then)))
-                && always_returns(program, &alternative_statements(Some(otherwise)))
-        }
+        Some(Stmt::Expr(expr)) => expression_always_returns(program, expr),
         Some(Stmt::Switch {
             selector,
             cases,
@@ -254,6 +290,25 @@ pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
                     Some(default) => always_returns(program, default),
                     None => switch_cases_cover(program, &selector.ty, cases),
                 }
+        }
+        _ => false,
+    }
+}
+
+/// The last expression of a statement block can itself be a block or an `if`.
+fn expression_always_returns(program: &Program, expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Block { statements, value } => match value {
+            Some(tail) => expression_always_returns(program, tail),
+            None => always_returns(program, statements),
+        },
+        ExprKind::If {
+            then,
+            otherwise: Some(otherwise),
+            ..
+        } => {
+            expression_always_returns(program, then)
+                && expression_always_returns(program, otherwise)
         }
         _ => false,
     }

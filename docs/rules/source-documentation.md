@@ -33,12 +33,9 @@ docs: partial
 
 ## SDOC-4
 
-analyser: done
-
-- Projects written signatures, reference sites, interface annotations and attached comments from the analysed declarations
-
 docs: done
 
+- Projects written signatures, reference sites, interface annotations and attached comments from the analysed declarations
 - JSON and HTML keep interfaces, candidates and members distinct, with their own signatures, comments and source parts
 - HTML signatures include block initializers of constants and fields
 - HTML parameter tables show argument modes and pack marks
@@ -90,7 +87,6 @@ parser: done
 analyser: done
 
 - Example tests use the containing module's ordinary named-test scope
-- Documentation views supply the written HGL fences and classify them as runnable or shown
 
 runner: done
 
@@ -99,6 +95,7 @@ runner: done
 
 docs: done
 
+- Documentation views supply the written HGL fences and classify them as runnable or shown
 - The JSON model and HTML mark runnable and shown HGL fences
 
 ## SDOC-10
