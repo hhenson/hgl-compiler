@@ -1,0 +1,24 @@
+module notes.atomic_deltas
+
+struct Book {
+    venue: str
+    levels: atomic<list<i64>>
+}
+
+const fn top(book: Book) -> i64 => book.levels[0]
+
+const fn changed(change: delta<dict<str, atomic<list<i64>>>>) -> dict<str, list<i64>> => change.updated
+
+test atomic_members_take_ordinary_values {
+    let book = Book(venue: "XLON", levels: [101, 100])
+    assert top(book) == 101
+    let change = delta<dict<str, atomic<list<i64>>>>(updated: ["XLON": [101, 100]], removed: ["XPAR"])
+    assert changed(change)["XLON"] == [101, 100]
+    assert change.removed == ["XPAR"]
+    assert convert<str>(change)
+        == "delta<dict<str, atomic<list<i64>>>>(updated: [\"XLON\": [101, 100]], removed: [\"XPAR\"])"
+    let resized = delta<list<atomic<list<i64>>>>(updated: [0: [101, 100]], size_modified: 1)
+    assert resized.updated[0] == [101, 100]
+    assert resized == delta<list<atomic<list<i64>>>>(updated: [0: [101, 100]], size_modified: 1)
+    assert resized != delta<list<atomic<list<i64>>>>(updated: [0: [101]], size_modified: 1)
+}

@@ -1,0 +1,20 @@
+module notes.error_codes
+
+errors { "order.lot", "order.limit" }
+
+const fn lots(quantity: i64) -> result<i64, error> {
+    if quantity % 100 != 0 {
+        return err(error(message: "quantity must be whole lots", code: "order.lot"))
+    }
+    return ok(quantity // 100)
+}
+
+fn accepted(quantity: i64) -> i64 => lots(quantity)
+
+test a_declared_code_is_raised_and_tested {
+    assert eval accepted(quantity: [200, 300]) == [2, 3]
+    assert raises("order.lot") { eval accepted(quantity: [150]) }
+}
+
+# expect-error(name, "error_code.unknown")
+const fn misspelt() -> error => error(message: "bad lot", code: "order.lott")
