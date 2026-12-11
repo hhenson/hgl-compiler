@@ -752,10 +752,13 @@ impl<'a> Reader<'a> {
                     )),
                 ..
             } => Holds::Relation,
+            // GEN-3 judges a constraint's `{…}` domain as written: an
+            // ordinary set literal lowers to the same braces, and its
+            // members are values, not types.
             Term::Apply {
                 head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
                 ..
-            } => Holds::Set,
+            } if body.origin(body.term_site(term)).form == WrittenForm::ConstraintSet => Holds::Set,
             Term::Apply {
                 head: Head::Primitive(Primitive::Type(TypeConstructor::Pack)),
                 ..
