@@ -51,7 +51,7 @@ petgraph = { version = "0.8", default-features = false, features = ["std"] }
 stacker = "0.1"
 rowan = "0.17"
 tempfile = "3.27"
-walkdir = "2.5"
+walkdir = "3.0"
 # The user's cache directory, where the hgraph target's builds are kept.
 dirs = "7"
 # Programs on the PATH: the C++ compiler, `ninja`, `cmake`, `ld.lld`.
