@@ -17,4 +17,8 @@ test atomic_members_take_ordinary_values {
     assert change.removed == ["XPAR"]
     assert convert<str>(change)
         == "delta<dict<str, atomic<list<i64>>>>(updated: [\"XLON\": [101, 100]], removed: [\"XPAR\"])"
+    let resized = delta<list<atomic<list<i64>>>>(updated: [0: [101, 100]], size_modified: 1)
+    assert resized.updated[0] == [101, 100]
+    assert resized == delta<list<atomic<list<i64>>>>(updated: [0: [101, 100]], size_modified: 1)
+    assert resized != delta<list<atomic<list<i64>>>>(updated: [0: [101]], size_modified: 1)
 }

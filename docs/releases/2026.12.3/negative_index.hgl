@@ -1,0 +1,21 @@
+module notes.negative_index
+
+const fn last(prices: list<i64>) -> i64 => prices[-1]
+
+const fn with_last(prices: list<i64>, price: i64) -> list<i64> {
+    var changed = prices
+    changed[-1] = price
+    return changed
+}
+
+fn latest_mark(marks: list<f64, 2>) -> f64 => marks[-1]
+
+fn latest_trade(trades: list<i64>) -> i64 => trades[-1]
+
+test a_negative_index_counts_from_the_end {
+    assert last([10, 11, 12]) == 12
+    assert with_last([10, 11, 12], 15) == [10, 11, 15]
+    assert raises("value.index_out_of_range") { last([]) }
+    assert eval latest_mark(marks: [[1.5, 2.5]]) == [2.5]
+    assert eval latest_trade(trades: [[], [3], [3, 8]]) == [_, 3, 8]
+}
