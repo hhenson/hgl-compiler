@@ -156,9 +156,9 @@ pub fn nested_return(statements: &[Stmt]) -> bool {
 }
 
 /// `statements`, and after them `rest` where they can reach their end.
-pub fn continued(statements: &[Stmt], rest: &[Stmt]) -> Vec<Stmt> {
+pub fn continued(program: &Program, statements: &[Stmt], rest: &[Stmt]) -> Vec<Stmt> {
     let mut all = statements.to_vec();
-    if !always_returns(statements) {
+    if !always_returns(program, statements) {
         all.extend_from_slice(rest);
     }
     all
@@ -224,9 +224,11 @@ pub fn named_in(node: hgl_analyser::hir::Node, read: &mut Vec<usize>, declared: 
 }
 
 /// True where every path through `statements` ends in a `return`: the
-/// last is one, or an `if` with an `else` or a `switch` with a
-/// `default` each branch of which always returns.
-pub fn always_returns(statements: &[Stmt]) -> bool {
+/// last is one, or an `if` with an `else` or a `switch` each branch of
+/// which always returns. CTRL-5, CTRL-6: a `switch` with no `default`
+/// qualifies where its resolved labels cover the selector's type
+/// ([`switch_cases_cover`]), since no other value can reach its end.
+pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
     match statements.last() {
         Some(Stmt::Return { .. }) => true,
         Some(Stmt::Expr(Expr {
@@ -238,14 +240,21 @@ pub fn always_returns(statements: &[Stmt]) -> bool {
                 },
             ..
         })) => {
-            always_returns(&alternative_statements(Some(then)))
-                && always_returns(&alternative_statements(Some(otherwise)))
+            always_returns(program, &alternative_statements(Some(then)))
+                && always_returns(program, &alternative_statements(Some(otherwise)))
         }
         Some(Stmt::Switch {
+            selector,
             cases,
-            default: Some(default),
+            default,
             ..
-        }) => cases.iter().all(|case| always_returns(&case.body)) && always_returns(default),
+        }) => {
+            cases.iter().all(|case| always_returns(program, &case.body))
+                && match default {
+                    Some(default) => always_returns(program, default),
+                    None => switch_cases_cover(program, &selector.ty, cases),
+                }
+        }
         _ => false,
     }
 }

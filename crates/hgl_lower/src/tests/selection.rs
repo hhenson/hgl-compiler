@@ -310,6 +310,73 @@ fn a_returning_branch_takes_what_follows() {
     assert_eq!(selection.captures.inputs, at.locals(&["divisor"]));
 }
 
+/// CTRL-5, CTRL-6, CTRL-14 (#1502): a `switch` with no `default` whose
+/// resolved labels cover its enum returns on every path. As the tail a
+/// returning branch continues with, it closes that branch; as a branch's
+/// own end, nothing after it is copied in.
+#[test]
+fn a_covering_switch_with_no_default_always_returns() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+enum Side { buy, sell }
+fn tail(open: bool, side: Side, value: i64) -> i64 {
+    if open { return value }
+    switch side {
+        case .buy: return 1
+        case .sell: return 2
+    }
+}
+fn early(open: bool, side: Side, value: i64) -> i64 {
+    if open {
+        switch side {
+            case .buy: return 1
+            case .sell: return 2
+        }
+    }
+    return value
+}
+fn partial(open: bool, side: Side, value: i64) -> i64 {
+    if open { return value }
+    switch side { case .buy: return 1 }
+    return 0
+}
+"#,
+    )]);
+    // The fallthrough: the `false` branch is the covering switch.
+    let at = At::new(&program, "tail", 0);
+    let (tail, ends) = selection(at.lower(0));
+    assert!(ends);
+    assert!(
+        matches!(tail.branches[1].body.steps.as_slice(), [Step::Hir(stmt)] if *stmt == at.body.statements[1])
+    );
+    assert!(crate::graphs::always_returns(
+        &program,
+        &at.body.statements[1..]
+    ));
+    // The early return: the `true` branch ends with the switch alone.
+    let at = At::new(&program, "early", 0);
+    let (early, _) = selection(at.lower(0));
+    assert!(matches!(
+        early.branches[0].body.steps.as_slice(),
+        [Step::Hir(Stmt::Switch { default: None, .. })]
+    ));
+    // A label short of the enum can reach what follows.
+    let at = At::new(&program, "partial", 0);
+    assert!(!crate::graphs::always_returns(
+        &program,
+        &at.body.statements[1..2]
+    ));
+    assert_eq!(
+        crate::graphs::continued(
+            &program,
+            &at.body.statements[1..2],
+            &at.body.statements[2..]
+        ),
+        at.body.statements[1..]
+    );
+}
+
 /// CTRL-3, CTRL-13: an `if` over a connection with no `else` whose value
 /// is used gives, while false, a connection that never ticks.
 #[test]

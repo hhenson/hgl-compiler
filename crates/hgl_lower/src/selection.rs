@@ -404,8 +404,12 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                     category: ValueCategory::Value,
                 })
             };
-            let then = continued(&alternative_statements(Some(then)), rest);
-            let other = continued(&alternative_statements(otherwise.as_deref()), rest);
+            let then = continued(site.program, &alternative_statements(Some(then)), rest);
+            let other = continued(
+                site.program,
+                &alternative_statements(otherwise.as_deref()),
+                rest,
+            );
             Lowered::Continued(Stmt::Expr(Expr {
                 kind: ExprKind::If {
                     condition: condition.clone(),
@@ -434,14 +438,14 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                     .map(|case| Case {
                         label: case.label.clone(),
                         value: case.value.clone(),
-                        body: continued(&case.body, rest),
+                        body: continued(site.program, &case.body, rest),
                     })
                     .collect(),
                 // CTRL-6: with no `default`, a selector no case has fails,
                 // and nothing follows.
                 default: default
                     .as_deref()
-                    .map(|statements| continued(statements, rest)),
+                    .map(|statements| continued(site.program, statements, rest)),
                 at: *at,
             })
         }
@@ -570,7 +574,7 @@ fn returned(
         .map(|(key, statements)| Pending {
             statements: match key {
                 Key::Unmatched => Vec::new(),
-                _ => continued(&statements, rest),
+                _ => continued(site.program, &statements, rest),
             },
             key,
             value: None,
@@ -600,14 +604,14 @@ fn returned_value(
     for (key, branch) in [true, false].into_iter().zip(branches) {
         let (statements, value) = branch.unwrap_or((&[], None));
         let statements = match value {
-            _ if always_returns(statements) => statements.to_vec(),
+            _ if always_returns(site.program, statements) => statements.to_vec(),
             Some(value) => {
                 let mut all = statements.to_vec();
                 all.push(Stmt::Declare {
                     local,
                     value: Some(value.clone()),
                 });
-                continued(&all, rest)
+                continued(site.program, &all, rest)
             }
             None => {
                 return Err(Unwritten {
@@ -809,7 +813,7 @@ fn selection(
                 live_store,
                 fallible: computed_while_built(program, site.instances, &body, &tails),
             };
-            if returns && !matches!(branch.key, Key::Unmatched) && !always_returns(&body) {
+            if returns && !matches!(branch.key, Key::Unmatched) && !always_returns(program, &body) {
                 return Err(Unwritten {
                     at,
                     reason: &reasons::OPEN_RETURN,
