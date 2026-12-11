@@ -328,6 +328,7 @@ enum SlotUpdate {
     StructGeneric(usize, usize, usize, Type),
     StructParent(usize, usize, usize, Type),
     StructField(usize, usize, usize, Type),
+    NativeProperty(usize, usize, usize, Type),
     CallableGeneric(usize, usize, usize, Type),
     CallableParam(usize, usize, usize, Type),
     CallableResult(usize, usize, Type),
@@ -361,7 +362,11 @@ fn has_any_declared_deferred(program: &Program) -> bool {
                             .as_ref()
                             .is_some_and(type_has_deferred_query)
                 }
-                Detail::Enum(_) | Detail::Native(_) | Detail::Plain => false,
+                Detail::Native(native) => native
+                    .properties
+                    .iter()
+                    .any(|property| type_has_deferred_query(&property.ty)),
+                Detail::Enum(_) | Detail::Plain => false,
             };
             if has {
                 return true;
@@ -525,6 +530,29 @@ fn resolve_pass(
                         }
                     }
                 }
+                Detail::Native(native) => {
+                    // NATIVE-6 and TYPE-18: member reads use these property
+                    // types, so settle their queries along with written types.
+                    for (slot, property) in native.properties.iter().enumerate() {
+                        if type_has_deferred_query(&property.ty) {
+                            let next = resolve_type_declared(
+                                program,
+                                &everywhere,
+                                &property.ty,
+                                sink.as_deref_mut(),
+                                pass,
+                            );
+                            if next != property.ty {
+                                updates.push(SlotUpdate::NativeProperty(
+                                    module_index,
+                                    decl_index,
+                                    slot,
+                                    next,
+                                ));
+                            }
+                        }
+                    }
+                }
                 Detail::Callable(signature) => {
                     for (slot, generic) in signature.generics.iter().enumerate() {
                         if let GenericKind::Value(ty) = &generic.kind
@@ -647,6 +675,11 @@ fn apply_updates(program: &mut Program, updates: Vec<SlotUpdate>) {
             SlotUpdate::StructField(module, decl, slot, ty) => {
                 if let Detail::Struct(read) = &mut program.modules[module].details[decl] {
                     read.fields[slot].ty = Some(ty);
+                }
+            }
+            SlotUpdate::NativeProperty(module, decl, slot, ty) => {
+                if let Detail::Native(native) = &mut program.modules[module].details[decl] {
+                    native.properties[slot].ty = ty;
                 }
             }
             SlotUpdate::CallableGeneric(module, decl, slot, ty) => {
