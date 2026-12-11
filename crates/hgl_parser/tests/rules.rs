@@ -2557,6 +2557,50 @@ fn a_constraint_follows_the_line_rules_of_an_expression() {
     );
 }
 
+#[test]
+fn a_blank_line_after_in_separates_a_constraint_category() {
+    // LEX-5, GEN-3: a category operand cannot follow `in` across a blank line.
+    for category in ["abstract struct", "struct", "enum"] {
+        let text = format!("fn f<T>() requires T in\n\n{category} {{}}");
+        assert_eq!(
+            rejected(Entry::Declarations, &text)[0],
+            "- 1:24: expected a type or a value, found end of line"
+        );
+    }
+}
+
+#[test]
+fn a_blank_line_between_abstract_and_struct_separates_the_keywords() {
+    // LEX-5, GEN-3: both keywords must belong to the same constraint.
+    let text = "fn f<T>() requires T in abstract\n\nstruct {}";
+    let outcome = run(Entry::Declarations, text);
+    assert!(!outcome.findings.is_empty(), "`{text}` should be rejected");
+    assert!(
+        !outcome
+            .tree
+            .descendants()
+            .any(|node| node.kind() == SyntaxKind::ConstraintCategory)
+    );
+}
+
+#[test]
+fn an_abstract_struct_constraint_continues_where_line_breaks_are_ignored() {
+    // LEX-5, GEN-3: one break continues an incomplete constraint, and
+    // parentheses ignore even blank lines.
+    let plain = "fn f<T>() requires T in abstract struct {}";
+    for text in [
+        "fn f<T>() requires T in\nabstract struct {}",
+        "fn f<T>() requires T in abstract\nstruct {}",
+    ] {
+        same_tree(Entry::Declarations, text, plain);
+    }
+    same_tree(
+        Entry::Declarations,
+        "fn f<T>() requires (T in\n\nabstract\n\nstruct) {}",
+        "fn f<T>() requires (T in abstract struct) {}",
+    );
+}
+
 // ---- CTRL-9 ----
 
 #[test]
