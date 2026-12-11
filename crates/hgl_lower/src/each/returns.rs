@@ -2,23 +2,25 @@
 //! (CTRL-5, CTRL-14, CTRL-15). Pass-local names are fresh in each copy,
 //! while every pass reads and rebinds the same enclosing locals.
 
-use std::{borrow::Cow, rc::Rc};
+use std::{borrow::Cow, collections::HashMap, rc::Rc};
 
 use hgl_analyser::hir::{
     Body, Expr, ExprKind, Local, LocalId, Node, NodeMut, Stmt, Value, ValueCategory, remap_locals,
-    walk_statement_nodes, walk_statement_nodes_mut,
+    walk_block_nodes_if, walk_statement_nodes, walk_statement_nodes_mut,
 };
 use hgl_analyser::{LocalKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 
 use super::{Over, classify};
-use crate::graphs::temporal_return;
-use crate::{reasons, selection::Unwritten};
+use crate::graphs::{always_returns, temporal_return};
+use crate::reasons;
+use crate::selection::{Unwritten, continuation_arms};
 
 /// CTRL-5: put each enumerable pass in source order before the loop's tail.
 /// Selection lowering can then take everything following a return into the
 /// arm that continues. A graph without such loops stays borrowed. The target
-/// supplies a budget for the passes its nested selection writer can print.
+/// supplies a budget for the passes its nested selection writer can print,
+/// a pass counting once for each continuation that writes it (#1503).
 pub fn expand_returning_loops<'a>(
     program: &Program,
     body: &'a Body,
@@ -39,8 +41,32 @@ pub fn expand_returning_loops<'a>(
         locals: &mut body.locals,
         known: Vec::new(),
         remaining: pass_budget,
+        loops: Vec::new(),
+        passes: HashMap::new(),
     };
     expansion.run(&mut body.statements)?;
+    let Expansion { loops, passes, .. } = expansion;
+    // A pass in a continuing arm is written again in each arm that reaches
+    // its end, so guarded passes can double what follows them (#1503).
+    // Charge each pass for every copy written, adding the loops in the
+    // order they were expanded to name the first that exceeds the budget.
+    let fits = |upto: &usize| {
+        Written {
+            program,
+            passes: &passes,
+            upto: *upto,
+        }
+        .run(&body.statements, 0)
+            <= pass_budget
+    };
+    if !fits(&loops.len()) {
+        // The count only grows with `upto`, so a binary search finds the loop.
+        let counted: Vec<usize> = (1..=loops.len()).collect();
+        return Err(Unwritten {
+            at: loops[counted.partition_point(fits)],
+            reason: &reasons::PASS_EXPANSION_LIMIT,
+        });
+    }
     Ok(Cow::Owned(body))
 }
 
@@ -49,6 +75,90 @@ struct Expansion<'a> {
     locals: &'a mut Vec<Local>,
     known: Vec<(LocalId, Rc<Expr>)>,
     remaining: usize,
+    /// Where each expanded loop is, in the order it was expanded.
+    loops: Vec<Location>,
+    /// The item local that starts each pass, and the index of its loop.
+    passes: HashMap<LocalId, usize>,
+}
+
+/// How many passes selection lowering writes for a run of statements,
+/// counting a pass once for each continuation copy that holds it
+/// (CTRL-5, CTRL-14). Only passes of the first `upto` loops count.
+struct Written<'a> {
+    program: &'a Program,
+    passes: &'a HashMap<LocalId, usize>,
+    upto: usize,
+}
+
+impl Written<'_> {
+    /// `statements`, followed by a continuation that writes `after` passes.
+    fn run(&self, statements: &[Stmt], after: usize) -> usize {
+        statements
+            .iter()
+            .rev()
+            .fold(after, |after, statement| self.statement(statement, after))
+    }
+
+    fn statement(&self, statement: &Stmt, after: usize) -> usize {
+        if let Some(arms) = continuation_arms(self.program, statement) {
+            return arms.iter().fold(0, |sum, arm| {
+                let reached = !always_returns(self.program, arm);
+                sum.saturating_add(self.run(arm, if reached { after } else { 0 }))
+            });
+        }
+        let own = self.within(statement);
+        match statement {
+            Stmt::Return { .. } => own,
+            _ => own.saturating_add(after),
+        }
+    }
+
+    /// The passes `statement` holds, each statement list in it written once.
+    fn within(&self, statement: &Stmt) -> usize {
+        let mut count = match statement {
+            Stmt::Declare { local, .. } => {
+                usize::from(self.passes.get(local).is_some_and(|&at| at < self.upto))
+            }
+            _ => 0,
+        };
+        let lists: Vec<&[Stmt]> = match statement {
+            Stmt::For { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::Hook { body, .. }
+            | Stmt::AssertRaises { body, .. } => vec![body],
+            Stmt::Switch { cases, default, .. } => cases
+                .iter()
+                .map(|case| case.body.as_slice())
+                .chain(default.as_deref())
+                .collect(),
+            _ => Vec::new(),
+        };
+        for list in lists {
+            count = count.saturating_add(self.run(list, 0));
+        }
+        count.saturating_add(self.blocks(std::slice::from_ref(statement), None))
+    }
+
+    /// The passes in the statement blocks of the expressions of `statements`
+    /// and of `tail`. The statement lists of `statements` themselves are runs.
+    fn blocks(&self, statements: &[Stmt], tail: Option<&Expr>) -> usize {
+        let mut count = 0usize;
+        walk_block_nodes_if(statements, tail, &mut |node| match node {
+            // Only the root's own expressions: its statement lists are counted as runs.
+            Node::Statement(statement) => statements.iter().any(|own| std::ptr::eq(own, statement)),
+            Node::Expression(Expr {
+                kind: ExprKind::Block { statements, value },
+                ..
+            }) => {
+                count = count
+                    .saturating_add(self.run(statements, 0))
+                    .saturating_add(self.blocks(&[], value.as_deref()));
+                false
+            }
+            _ => true,
+        });
+        count
+    }
 }
 
 impl Expansion<'_> {
@@ -180,11 +290,14 @@ impl Expansion<'_> {
             }) => declared.push(*binding),
             _ => {}
         });
+        let expanded = self.loops.len();
+        self.loops.push(at);
         let mut slots: Vec<_> = (0..self.locals.len()).collect();
         for value in values {
             for &id in &declared {
                 slots[id] = self.fresh(self.locals[id].clone());
             }
+            self.passes.insert(slots[item], expanded);
             let mut pass = body.to_vec();
             remap_locals(&mut pass, &slots);
             pass.insert(

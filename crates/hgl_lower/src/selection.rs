@@ -465,6 +465,93 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
     }
 }
 
+/// CTRL-5, CTRL-14: the statement lists into each of which [`statement`]
+/// writes what follows `statement`, where they reach their end; `None`
+/// where what follows is written once, after it. This follows the cases
+/// of [`statement`] in its order, so that pass expansion can count the
+/// copies a continuation makes before it is written (#1503).
+pub(crate) fn continuation_arms(program: &Program, statement: &Stmt) -> Option<Vec<Vec<Stmt>>> {
+    match statement {
+        Stmt::Expr(Expr {
+            kind:
+                ExprKind::If {
+                    condition,
+                    then,
+                    otherwise,
+                    ..
+                },
+            ..
+        }) => {
+            let arms = vec![
+                alternative_statements(Some(then)),
+                alternative_statements(otherwise.as_deref()),
+            ];
+            let takes = match condition.is_connection() {
+                true => arms.iter().any(|arm| may_return(arm)),
+                false => arms.iter().any(|arm| nested_return(arm)),
+            };
+            takes.then_some(arms)
+        }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+            ..
+        } => {
+            // CTRL-6: with no `default`, an unmatched selector fails and
+            // continues nowhere.
+            let arms: Vec<_> = cases
+                .iter()
+                .map(|case| case.body.clone())
+                .chain(default.iter().cloned())
+                .collect();
+            let takes = match selector.is_connection() {
+                true => arms.iter().any(|arm| may_return(arm)),
+                false => arms.iter().any(|arm| nested_return(arm)),
+            };
+            takes.then_some(arms)
+        }
+        Stmt::Declare {
+            local,
+            value:
+                Some(
+                    value @ Expr {
+                        kind:
+                            ExprKind::If {
+                                then, otherwise, ..
+                            },
+                        ..
+                    },
+                ),
+        } if returning_temporal_if(value) => Some(
+            [Some(then.as_ref()), otherwise.as_deref()]
+                .into_iter()
+                .map(|branch| {
+                    let (statements, value) = branch.map_or((&[][..], None), parts);
+                    let mut arm = statements.to_vec();
+                    if always_returns(program, statements) {
+                        return arm;
+                    }
+                    arm.extend(value.map(|value| Stmt::Declare {
+                        local: *local,
+                        value: Some(value.clone()),
+                    }));
+                    arm
+                })
+                .collect(),
+        ),
+        Stmt::Expr(
+            block @ Expr {
+                kind: ExprKind::Block { .. },
+                ..
+            },
+        ) if temporal_return(std::slice::from_ref(statement)) => {
+            Some(vec![alternative_statements(Some(block))])
+        }
+        _ => None,
+    }
+}
+
 /// CTRL-5, UNIT-12: a continuing arm can capture a block local. Put the
 /// outer statements in their own scope so they can reuse that local's name.
 fn continue_block(

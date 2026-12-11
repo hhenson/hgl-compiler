@@ -733,6 +733,41 @@ fn control_flow_not_written_yet_is_reported() {
     assert_eq!(emitted.blocked("two_vars"), None);
 }
 
+/// CTRL-5, CTRL-14, CTRL-15 (#1503): each guarded pass writes the passes
+/// after it in both arms. Forty passes would write 2^40 - 1 copies; the
+/// writer's budget counts copies and reports the loop instead, while
+/// seven passes (127 copies) are written.
+#[test]
+fn guarded_pass_copies_are_budgeted() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn forty(key: bool, other: bool) -> i64 {\n",
+                "    for item in 0..<40 { if key { if other { return item } } }\n",
+                "    return -1\n",
+                "}\n",
+                "test many { assert eval forty([true], [true]) == [0] }\n",
+                "fn seven(key: bool, other: bool) -> i64 {\n",
+                "    for item in 0..<7 { if key { if other { return item } } }\n",
+                "    return -1\n",
+                "}\n",
+                "test few { assert eval seven([true], [true]) == [0] }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(
+        emitted.blocked("many").as_deref(),
+        Some(
+            "m.hgl:4:9 the hgraph target does not write a graph exceeding the pass expansion limit for temporal loop returns yet"
+        )
+    );
+    assert_eq!(emitted.blocked("few"), None);
+}
+
 /// ERR-5, CTRL-2, FN-9: an ordinary fallible read is evaluated when its
 /// temporal child is selected. A failure escapes that phase, and a child
 /// that is never selected does not evaluate it (#896).

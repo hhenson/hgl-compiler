@@ -966,3 +966,43 @@ fn huge(key: bool) -> i64 {
         &reasons::PASS_EXPANSION_LIMIT
     );
 }
+
+/// CTRL-5, CTRL-14, CTRL-15 (#1503): both arms of a guarded pass continue,
+/// so selection lowering writes every later pass twice: passes `0..<n`
+/// are written `2^n - 1` times. The budget counts written copies, so 7
+/// passes (127) fit 128, 8 passes (255) do not, though 8 < 128, and a
+/// loop whose passes are written once still fits at 128 passes.
+#[test]
+fn guarded_passes_charge_every_written_copy() {
+    use crate::each::expand_returning_loops;
+
+    let source = r#"module m
+fn seven(key: bool, other: bool) -> i64 {
+    for item in 0..<7 { if key { if other { return item } } }
+    return 0
+}
+fn eight(key: bool, other: bool) -> i64 {
+    var total = 0
+    for item in 0..<8 { if key { if other { return item } } }
+    return total
+}
+fn once(key: bool) -> i64 {
+    for item in 0..<128 { if key { return item } }
+    return 0
+}
+fn sixty_four(key: bool, other: bool) -> i64 {
+    for item in 0..<64 { if key { if other { return item } } }
+    return 0
+}
+"#;
+    let program = program(&[("m.hgl", source)]);
+    let expand = |name| expand_returning_loops(&program, body(&program, "m", name), 128);
+    assert!(expand("seven").is_ok());
+    assert!(expand("once").is_ok());
+    for (name, range) in [("eight", "item in 0..<8"), ("sixty_four", "item in 0..<64")] {
+        let refused = expand(name).unwrap_err();
+        assert_eq!(refused.reason, &reasons::PASS_EXPANSION_LIMIT);
+        // Reported at the loop's item, as the existing local limit is.
+        assert_eq!(refused.at.span.start as usize, source.find(range).unwrap());
+    }
+}
