@@ -10,6 +10,7 @@ This is the implementation specification for #1254. It replaces the analyser’s
 4. **The early constant reader is ported.** `constant.rs` reads the core. #1041 later replaces the port with its evaluator over typed HIR.
 5. **Nothing observable changes.** Each slice preserves the accepted and rejected programs, the typed HIR, every diagnostic (order, category, code, message, notes, primary and related spans) and both reading budgets. This is a change of representation. It implements no rule and changes no entry in the [rule ledger](../rules.md).
 6. **The store is frozen.** After building it is immutable and `Send + Sync`. IDs are local to their owner.
+7. **A reader selects on the term.** A reader selects on the term and its head. It reads `WrittenForm` only for a rule that judges the written form (EXPR-1 grouping, GEN-14, TYPE-18 and the rest of the “Rule and origin evidence” inventory below), and cites the rule in a comment there. `body/boundary.rs` counts each converted file’s `WrittenForm::` reads, and a count may only fall (#1552).
 
 ## The body tree
 
@@ -229,24 +230,28 @@ Slices 2–7 follow Chain A’s W3 window, with one author at a time editing sha
 | 2. Files, declarations and bindings (#1438) | `assemble`, `declare`, `imports`, `documentation` and `resolve` read file and owner records. Bindings and GEN-14 decisions are published by use site. | Module and test order, `ParsedFile.omit`, fallback source text and prelude lookup are unchanged. These files join the checked list. |
 | 3. Header and phase passes (#1439) | `forms`, `phases` (classify and check), `laws` and `signatures` with its native contracts read descriptor slots, core edges and origins. | The diagnostic schedule is unchanged where a converted pass meets an unconverted one. These files join the checked list. |
 | 4. Written types and early constants (#1440) | `read` with its scan, forms and applications, `types.rs` and `constant.rs` move together. The scan enumerates written-type roots in source order, nested body annotations included. | Forward references, enum values, sizes, defaults, deferred cold queries, cycles and faults are unchanged. No caller hands the constant reader a syntax node. These files join the checked list. |
-| 5. Lexical typing (#1441) | `values.rs` and `values/` move one reader family at a time, each family its own pull request, in the order below. A family’s reader serves a lexical and a concrete environment alike. | Each pull request meets the acceptance evidence. Trial order, rollback, `keep_flow`, single publication and both reading budgets are unchanged. Each family’s files join the checked list. |
-| 6. Instances and remaining readers (#1442) | #1040’s obligations carry owner and use IDs. `values/graph_instance.rs`, `const_inputs.rs`, `declared`, `key_types`, `type_values`, `cycles` and late materialization read the core. | Full and regional instance reads, root reports, test scopes and GEN-7’s path are unchanged. These files join the checked list. |
-| 7. Remove the migration joins (#1443) | Delete the offset joins, the bridge and `syntax.rs`. `Env`’s tables key by owner and use site. `program.rs` and `lib.rs` hold only the opaque handle: the public `ModuleFile.syntax` field becomes a builder-defined accessor, and `hgl_doc` calls it. Unit-test fixtures, those of `const_inputs.rs` included, enter through the builder. | The mechanical boundary below holds for the whole analyser. Outside callers still work through the builder’s four accessors. |
+| 5. Lexical typing (#1441) | `values.rs` and `values/` move one reader family at a time, each family its own pull request, in the order below. A family’s reader serves a lexical and a concrete environment alike. Family 2 starts after #1552, #1553 and #1554 have landed. | Each pull request meets the acceptance evidence. Trial order, rollback, `keep_flow`, single publication and both reading budgets are unchanged. Each family’s files join the checked list and meet three checks: their readers select on the term (rule 7), and each file gets a row in the `WrittenForm::` count table; they look bindings, written types and calls up by owner and `Use` and hold no source offset (#1553); the pull request removes from `values/mixed.rs` (#1546) each method its files were the last to call, and family 12 deletes the file unless slice 6 still needs it. |
+| 6. Instances and remaining readers (#1442) | Three parts, in order. Re-key `Env`’s `bindings`, `written` and `calls`, and the `Module` tables they come from, by owner and use site. Carry owner and use IDs in #1040’s obligations, the instance site tables and the obligation keys, and move obligations and late materialization to store roots. Convert `values/graph_instance.rs`, `const_inputs.rs`, `declared`, `key_types`, `type_values`, `cycles`, helper scans and `error_codes.rs`. | Full and regional instance reads, root reports, test scopes and GEN-7’s path are unchanged. `Env`, `InstanceSites` and `Deferred` hold no key made from a source offset or a `Location`. These files join the checked list and meet slice 5’s three checks. |
+| 7. Remove the migration joins (#1443) | Deletion and enforcement only. Delete the offset joins and by-location tables slice 6 left unread, the bridge, `syntax.rs` and `values/mixed.rs`. `Program` holds the frozen store as an `Arc<BodyStore>`. `program.rs` and `lib.rs` hold only the opaque parse handle of #1554; the builder module defines it and the four outside accessors. Fixtures in `src/` and `tests/` enter through the builder; one file of `tests/analyser` parses. Starts after #1557 has moved the documentation views to `hgl_doc`. | The mechanical boundary below holds for the whole analyser. `Program`’s store is `Send + Sync` without the bridge. Outside callers still work through the builder’s four accessors. |
 
 **Order within slice 5.** The families call one another through expression dispatch, so no order avoids the bridge. This one converts callees before most of their callers:
 
 1. shared infrastructure (`values.rs`, `modes`, `fit`), where ordinary fuel moves to stored counts and `node_at` and `syntax_of` switch to the slice 1 site index;
 2. literals (`braces`, `constants`, `deltas`, `collection_constants`);
 3. results (`results`);
-4. aggregates (`sizes`, `members`, `children`, `candidates/sequence_readings`);
-5. calls (`calls`, `arguments`, `function_arguments`, `candidates`, `candidate_contracts`, `inference`, `forwarded_packs`, `dependent_packs`, `format_calls`, `law_calls`, `type_queries`, `instantiations`, `call_checks`);
+4. aggregates (`sizes`, `members`, `attribute_reads`, `children`, `candidates/sequence_readings`);
+5. calls (`calls`, `arguments`, `function_arguments`, `candidates`, `readings`, `candidate_contracts`, `candidate_contracts/ties`, `inference`, `forwarded_packs`, `dependent_packs`, `format_calls`, `law_calls`, `type_queries`, `instantiations`, `call_checks`);
 6. operators (`symbols`, `operators`);
-7. requirements (`requirements`, `quantifiers`, `requirement_solver`);
+7. requirements (`requirements`, `requirements/categories`, `requirements/fields`, `requirements/finite`, `requirements/solving`, `quantifiers`, `requirement_solver`);
 8. callbacks (`anonymous`, `callback_evidence`, `callback_phases`), where the capture search moves to stored counts;
 9. statements and places (`statements`), then control (`control`);
 10. hooks and time (`node`, `capabilities`, `endpoints`, `lifting`);
 11. tests and run (`evals`);
 12. expression dispatch (`expressions`).
+
+`values/graph_instance.rs` moves in slice 6. A file of `values/` that no family names joins the checked list with the first family that edits it, and with family 12 at the latest.
+
+**Beside slices 5 and 6.** #1557 moves the SDOC-4 documentation views (`documentation/view.rs`, `signature.rs`, `comment.rs`) to `hgl_doc`, before slice 7. #1558 brings the slice 3 and 4 passes (`phases.rs`, `forms.rs`, `read.rs`’s `parent_form`, `read/forms.rs`) under rule 7 and lowers their rows; `constant.rs` is left for #1041.
 
 ### Slice 1 record
 
@@ -298,6 +303,8 @@ Fixed by #1440:
 ### Acceptance evidence
 
 **Mechanical boundary.** A check lists the converted files and grows with each slice. It fails if a listed file names `SyntaxNode` or `SyntaxKind`, uses rowan, the parser’s AST or its tokens directly, or reaches them through a renamed import or a re-export. After slice 7 the list is **all Rust in `crates/hgl_analyser`, tests included, except the builder module**, and the check requires zero matches. Test fixtures enter through the builder. Slice 7 also runs analysis with the parse handles unreachable from every pass after building, and verifies that outside callers can still use them until #1043.
+
+**Written-form count (rule 7).** `body/boundary.rs` holds `WRITTEN_FORMS`, a row for each converted file: the number of `WrittenForm::` in its code, comments left out as the syntax-access check leaves them out. A count above its row fails, and so does one below it until the row is lowered, so the table stays exact. Raising a row is a visible table edit, and its pull request names the rule that judges the written form there, from the “Rule and origin evidence” column of the lowering tables. A converted file may not import `WrittenForm`’s tags or rename the type. Each family of slice 5 and each part of slice 6 reports its files’ counts. The rows were set on main `a416baf4`: 315 reads in the 18 files of slices 2 to 4.
 
 **Comparison with the parent.** Compare the immediate parent and the candidate at identical toolchain and spec/Core pins.
 

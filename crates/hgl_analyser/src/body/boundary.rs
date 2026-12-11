@@ -11,6 +11,11 @@
 //! (`Bridge::handle`) for the readers not yet converted; it never reads
 //! one. Slice 7 (#1443) makes the list every Rust file of the analyser
 //! but this module's builder.
+//!
+//! A converted reader selects on the term and its head, and reads the
+//! written form only for a rule that judges it (body-tree design, rule 7;
+//! #1552). [`WRITTEN_FORMS`] counts each converted file's `WrittenForm::`
+//! reads, and its test holds every file to its row exactly.
 
 /// The converted files, relative to the crate's `src`.
 pub(crate) const CONVERTED: &[&str] = &[
@@ -37,9 +42,48 @@ pub(crate) const CONVERTED: &[&str] = &[
     "constant.rs",
 ];
 
+/// The `WrittenForm::` reads of each converted file's code, comments left
+/// out as [`violations`] leaves them out (body-tree design, rule 7;
+/// #1552). The test fails on a count above its row, and on one below it
+/// until the row is lowered, so the table stays exact. A change that
+/// lowers a count lowers its row. A change that raises one raises its row
+/// in view of the reviewer, and its pull request names the rule that
+/// judges the written form there (the design's "Rule and origin evidence"
+/// column). Every converted file has a row, and every row is a converted
+/// file. The counts were set on main `a416baf4`, before the rule; #1558
+/// lowers those of `phases.rs`, `forms.rs`, `read.rs` and `read/forms.rs`,
+/// and #1041 replaces `constant.rs`.
+pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
+    // Slice 2 (#1438).
+    ("assemble.rs", 1),
+    ("declare.rs", 6),
+    ("imports.rs", 0),
+    ("documentation.rs", 1),
+    ("resolve.rs", 37),
+    // Slice 3 (#1439).
+    ("forms.rs", 12),
+    ("phases.rs", 50),
+    ("laws.rs", 11),
+    ("signatures.rs", 7),
+    ("signatures/native.rs", 2),
+    // Slice 4 (#1440).
+    ("read.rs", 31),
+    ("read/applications.rs", 15),
+    ("read/declarations.rs", 9),
+    ("read/forms.rs", 44),
+    ("read/packs.rs", 8),
+    ("read/scan.rs", 33),
+    ("types.rs", 0),
+    ("constant.rs", 48),
+];
+
+/// What [`WRITTEN_FORMS`] counts.
+const WRITTEN_FORM: &str = "WrittenForm::";
+
 /// What a converted file's code may not write: the parser's syntax types
 /// and AST, rowan, the shared syntax helpers, a record's syntax handle
-/// and the bridge's readers.
+/// and the bridge's readers. Nor may it import the written form's tags or
+/// rename the type, which would read a tag without the counted path.
 const FORBIDDEN: &[&str] = &[
     "SyntaxNode",
     "SyntaxKind",
@@ -60,6 +104,9 @@ const FORBIDDEN: &[&str] = &[
     ".use_of(",
     "bridge.files",
     "bridge.owners",
+    "WrittenForm::*",
+    "WrittenForm::{",
+    "WrittenForm as",
 ];
 
 /// The one use of the parser a converted file may make: its reader of a
@@ -67,12 +114,24 @@ const FORBIDDEN: &[&str] = &[
 /// text and no tree.
 const ALLOWED: &[&str] = &["use hgl_parser::documentation::Comment;"];
 
+/// A line's code: what stands before a comment.
+fn code(line: &str) -> &str {
+    line.split("//").next().unwrap_or("").trim()
+}
+
+/// The number of `WrittenForm::` reads in one file's code.
+fn written_forms(text: &str) -> usize {
+    text.lines()
+        .map(|line| code(line).matches(WRITTEN_FORM).count())
+        .sum()
+}
+
 /// The forbidden words of one file's code, with their line numbers.
 /// Comments are left out: a comment may name what the code does not use.
 fn violations(text: &str) -> Vec<(usize, &'static str)> {
     let mut found = Vec::new();
     for (number, line) in text.lines().enumerate() {
-        let code = line.split("//").next().unwrap_or("").trim();
+        let code = code(line);
         if ALLOWED.contains(&code) {
             continue;
         }
@@ -114,6 +173,68 @@ mod tests {
             }
         }
         assert!(report.is_empty(), "{}", report.join("\n"));
+    }
+
+    /// Every converted file reads the written form exactly as often as
+    /// its row says (rule 7, #1552).
+    #[test]
+    fn written_form_counts_match_their_rows() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/src/");
+        let mut report = Vec::new();
+        for file in CONVERTED {
+            if !WRITTEN_FORMS.iter().any(|(row, _)| row == file) {
+                report.push(format!("{file}: converted, and has no row"));
+            }
+        }
+        for (file, row) in WRITTEN_FORMS {
+            if !CONVERTED.contains(file) {
+                report.push(format!("{file}: has a row, and is not converted"));
+                continue;
+            }
+            let text = std::fs::read_to_string(format!("{root}{file}"))
+                .unwrap_or_else(|error| panic!("{file} has a row and cannot be read: {error}"));
+            let count = written_forms(&text);
+            if count > *row {
+                report.push(format!(
+                    "{file}: {count} `{WRITTEN_FORM}` reads, above its row of {row}; \
+                     select on the term, or raise the row and name the rule that \
+                     judges the written form"
+                ));
+            } else if count < *row {
+                report.push(format!(
+                    "{file}: {count} `{WRITTEN_FORM}` reads, below its row of {row}; \
+                     lower the row"
+                ));
+            }
+        }
+        assert!(report.is_empty(), "{}", report.join("\n"));
+    }
+
+    /// The count reads code and leaves comments out.
+    #[test]
+    fn the_count_reads_code_only() {
+        assert_eq!(
+            written_forms("WrittenForm::Paren | WrittenForm::Call => x,"),
+            2
+        );
+        assert_eq!(
+            written_forms("let f = WrittenForm::Paren; // WrittenForm::Call"),
+            1
+        );
+        assert_eq!(written_forms("// WrittenForm::Paren"), 0);
+        assert_eq!(written_forms("form: WrittenForm,"), 0);
+        assert_eq!(
+            violations("use crate::body::WrittenForm::*;"),
+            [(1, "WrittenForm::*")]
+        );
+        assert_eq!(
+            violations("use crate::body::WrittenForm::{Paren, Call};"),
+            [(1, "WrittenForm::{")]
+        );
+        assert_eq!(
+            violations("use crate::body::WrittenForm as Form;"),
+            [(1, "WrittenForm as")]
+        );
     }
 
     /// The check finds what it looks for: a name, a path and a renamed
