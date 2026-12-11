@@ -21,7 +21,8 @@
 //!   own (`origin`): its written form, span, tokens and written node count;
 //! * a **site index** per owner, which answers as `Typer::node_at` does,
 //!   and the temporary **bridge** between origins and rowan nodes for the
-//!   readers not yet converted (`sites`).
+//!   readers not yet converted (`sites`), which gives a record an opaque
+//!   **parse handle** (`handle`) in place of a node.
 //!
 //! The builder is the one module of the analyser that reads rowan (rule
 //! 1). It resolves no name and decides no type. The store is frozen once
@@ -43,6 +44,7 @@ mod boundary;
 mod build;
 pub(crate) mod clean;
 pub(crate) mod dump;
+mod handle;
 pub(crate) mod origin;
 pub(crate) mod owner;
 mod sites;

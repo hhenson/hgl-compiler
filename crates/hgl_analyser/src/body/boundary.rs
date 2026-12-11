@@ -6,11 +6,17 @@
 //! name the parser's syntax types, use rowan, the parser's AST or its
 //! tokens, or reach them through a renamed import, the analyser's shared
 //! syntax helpers (`crate::syntax`, which hold the node readers the
-//! unconverted passes share), a record's syntax handle or the bridge's
-//! readers. It may attach a handle to a record it makes
-//! (`Bridge::handle`) for the readers not yet converted; it never reads
-//! one. Slice 7 (#1443) makes the list every Rust file of the analyser
-//! but this module's builder.
+//! unconverted passes share), a record's syntax handle, the bridge's
+//! readers or a parsed file, whose root is the parser's tree. It may
+//! attach a handle to a record it makes (`Bridge::handle`) for the
+//! readers not yet converted; it never reads one. The compiler holds it
+//! to that, not this list (#1554): the bridge gives an opaque
+//! `ParseHandle` with no method a pass can call, whose one way out is a
+//! `From` into a parser type the list forbids naming; the bridge's
+//! tables are private to the builder module; and a written token's kind
+//! is private to it, read through its `is_*` questions. Slice 7 (#1443)
+//! makes the list every Rust file of the analyser but this module's
+//! builder.
 //!
 //! A converted reader selects on the term and its head, and reads the
 //! written form only for a rule that judges it (body-tree design, rule 7;
@@ -98,8 +104,10 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
 const WRITTEN_FORM: &str = "WrittenForm";
 
 /// What a converted file's code may not write: the parser's syntax types
-/// and AST, rowan, the shared syntax helpers, a record's syntax handle
-/// and the bridge's readers.
+/// and AST, rowan, the shared syntax helpers, a record's syntax handle,
+/// the bridge's readers and a parsed file, whose `root` is a node: a pass
+/// takes what it needs of one, as `declare` takes the omitted spans
+/// (#1554).
 const FORBIDDEN: &[&str] = &[
     "SyntaxNode",
     "SyntaxKind",
@@ -126,6 +134,7 @@ const FORBIDDEN: &[&str] = &[
     ".use_of(",
     "bridge.files",
     "bridge.owners",
+    "ParsedFile",
 ];
 
 /// The one use of the parser a converted file may make: its reader of a
@@ -821,6 +830,10 @@ mod tests {
         assert_eq!(
             violations("let used = tree.bridge.use_of(owner, &node);"),
             [(1, ".use_of(")]
+        );
+        assert_eq!(
+            violations("fn declare(inputs: &[crate::ParsedFile]) {}"),
+            [(1, "ParsedFile")]
         );
         assert!(violations("let syntax_free = MySyntaxNodes;").is_empty());
         assert!(violations("// SyntaxNode in a comment").is_empty());

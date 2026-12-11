@@ -21,6 +21,7 @@ use hgl_source::{FileId, Span};
 use std::collections::HashMap;
 
 use super::BodyStore;
+use super::handle::ParseHandle;
 use super::origin::OriginId;
 use super::owner::OwnerId;
 use super::terms::Use;
@@ -138,45 +139,58 @@ impl TermKey {
 }
 
 /// The owner-local bridge between written origins and rowan nodes.
+/// Its tables are private to the builder module: a pass outside it
+/// reaches a node only through a reader the syntax-access check names,
+/// or holds an opaque [`ParseHandle`] (#1554).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Bridge {
     /// For each owner, the node of each written origin, by origin.
-    pub(crate) owners: Vec<Vec<SyntaxNode>>,
+    pub(super) owners: Vec<Vec<SyntaxNode>>,
     /// For each file header, the node of each origin, by origin.
-    pub(crate) files: Vec<Vec<SyntaxNode>>,
+    pub(super) files: Vec<Vec<SyntaxNode>>,
     /// For each owner, the written origin of each of its nodes.
-    pub(crate) origins: Vec<HashMap<SyntaxNode, OriginId>>,
+    pub(super) origins: Vec<HashMap<SyntaxNode, OriginId>>,
     /// For each owner, the use each written node lowered to, by origin:
     /// `None` for a node that is no term's use (an argument list, a
     /// binder, the owner's own node).
-    pub(crate) uses: Vec<Vec<Option<Use>>>,
+    pub(super) uses: Vec<Vec<Option<Use>>>,
     /// The owner each owner's own node opens.
-    pub(crate) owner_nodes: HashMap<SyntaxNode, OwnerId>,
+    pub(super) owner_nodes: HashMap<SyntaxNode, OwnerId>,
 }
 
 impl Bridge {
-    /// The syntax handle of an owner's own node, which the records of
+    /// The parse handle of an owner's own node, which the records of
     /// the program keep for the readers not yet converted. A converted
-    /// pass attaches it to the record it makes and never reads it.
-    pub(crate) fn handle(&self, owner: OwnerId) -> SyntaxNode {
-        self.owners[owner.index()][0].clone()
+    /// pass attaches it to the record it makes and cannot read it
+    /// (#1554).
+    pub(crate) fn handle(&self, owner: OwnerId) -> ParseHandle {
+        ParseHandle::new(self.owner_node(owner).clone())
     }
 
-    /// The syntax handle of a file's root, as the module file record
+    /// The parse handle of a file's root, as the module file record
     /// keeps it. `None` for a tree that is no source file.
-    pub(crate) fn file_handle(&self, header: usize) -> Option<hgl_parser::ast::SourceFile> {
+    pub(crate) fn file_handle(
+        &self,
+        header: usize,
+    ) -> Option<ParseHandle<hgl_parser::ast::SourceFile>> {
         use hgl_parser::ast::AstNode;
-        hgl_parser::ast::SourceFile::cast(self.files[header].first()?.clone())
+        hgl_parser::ast::SourceFile::cast(self.files[header].first()?.clone()).map(ParseHandle::new)
     }
 
-    /// The syntax handle of an `errors` block, as its module keeps it
-    /// for the registry check (ERR-16).
+    /// The parse handle of an `errors` block, as its module keeps it
+    /// for the registry check (ERR-16). `None` for an owner that is no
+    /// `errors` block.
     pub(crate) fn error_codes_handle(
         &self,
         owner: OwnerId,
-    ) -> Option<hgl_parser::ast::ErrorCodesDecl> {
+    ) -> Option<ParseHandle<hgl_parser::ast::ErrorCodesDecl>> {
         use hgl_parser::ast::AstNode;
-        hgl_parser::ast::ErrorCodesDecl::cast(self.handle(owner))
+        hgl_parser::ast::ErrorCodesDecl::cast(self.owner_node(owner).clone()).map(ParseHandle::new)
+    }
+
+    /// An owner's own node: the first of its written origins.
+    fn owner_node(&self, owner: OwnerId) -> &SyntaxNode {
+        &self.owners[owner.index()][0]
     }
 
     /// The rowan node of a written site; `None` for a synthetic origin

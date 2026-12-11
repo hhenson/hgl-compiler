@@ -1058,7 +1058,7 @@ fn files_that_share_a_syntax_tree_verify() {
     assert_eq!(stats.files, 2);
     // TYPE-18: a query with no declaration still uses the current file's
     // origin, even when the bridge recognizes the same node in both files.
-    let shared = built.bridge.handle(super::OwnerId(0));
+    let shared = hgl_parser::SyntaxNode::from(built.bridge.handle(super::OwnerId(0)));
     for (header, file) in files.iter().enumerate() {
         let site = built
             .bridge
@@ -1440,4 +1440,49 @@ fn an_empty_configuration_stays_among_its_operations_nodes() {
     assert!(configured("A"));
     // The configuration inside the operand is the operand's own.
     assert!(!configured("B"));
+}
+
+/// The bridge gives a converted pass opaque parse handles, not the
+/// parser's nodes (#1554): the typed bindings below do not compile
+/// against a bridge that returns a node, and a handle has no method, so
+/// `bridge.handle(owner).descendants()` does not compile either. Each
+/// handle still opens, in the builder, to the node the record keeps.
+#[test]
+fn the_bridge_gives_opaque_parse_handles() {
+    use super::handle::ParseHandle;
+    use super::owner::OwnerId;
+    use hgl_parser::ast::{AstNode, ErrorCodesDecl, SourceFile};
+
+    let (files, built) = built(GOLDENS[1].1);
+    let file: ParseHandle<SourceFile> = built.bridge.file_handle(0).expect("a source file");
+    assert_eq!(SourceFile::from(file).syntax(), &files[0].root);
+    let (index, body) = built
+        .store
+        .owners
+        .iter()
+        .enumerate()
+        .find(|(_, body)| body.declaration.role == OwnerRole::ErrorCodes)
+        .expect("an `errors` block");
+    let owner = OwnerId(index as u32);
+    let node: ParseHandle = built.bridge.handle(owner);
+    let node = hgl_parser::SyntaxNode::from(node);
+    assert_eq!(node.span(), body.origin(body.at).span);
+    let block: ParseHandle<ErrorCodesDecl> = built
+        .bridge
+        .error_codes_handle(owner)
+        .expect("the block's handle");
+    assert_eq!(ErrorCodesDecl::from(block).syntax(), &node);
+    let (function, _) = built
+        .store
+        .owners
+        .iter()
+        .enumerate()
+        .find(|(_, body)| body.declaration.role == OwnerRole::Function)
+        .expect("a function");
+    assert!(
+        built
+            .bridge
+            .error_codes_handle(OwnerId(function as u32))
+            .is_none()
+    );
 }

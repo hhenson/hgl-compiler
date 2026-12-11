@@ -925,7 +925,7 @@ fn stand_in(
         name,
         at,
         file,
-        &tree.bridge.handle(owner),
+        &tree.bridge.handle(owner).into(),
         Some(owner),
         test_only,
     )

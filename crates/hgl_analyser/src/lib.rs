@@ -832,6 +832,8 @@ fn analyse_with_test_candidates(
     // The typing reads reach the tree through the program, during and
     // after analysis, including when a target asks for an instance.
     program.body_tree = Some(std::rc::Rc::clone(&bodies));
+    // Declaration reads each file's omissions, not its tree (#1554).
+    let omitted: Vec<&[Span]> = files.iter().map(|file| file.omit.as_slice()).collect();
     for (module, headers) in program.modules.iter_mut().zip(&module_files) {
         debug_assert!(
             module
@@ -840,7 +842,7 @@ fn analyse_with_test_candidates(
                 .map(|file| file.header)
                 .eq(headers.iter().copied())
         );
-        declare::declare(module, &bodies.store, &bodies.bridge, files, diagnostics);
+        declare::declare(module, &bodies.store, &bodies.bridge, &omitted, diagnostics);
     }
     imports::resolve(&mut program, diagnostics);
     // ERR-16: each module's registry, once the modules it imports are known.
