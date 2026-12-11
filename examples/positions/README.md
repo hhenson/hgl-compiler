@@ -383,7 +383,7 @@ passed   executable  examples.positions::buys_and_sales_reconcile_to_the_close
 passed   executable  examples.positions::the_first_short_position_ends_the_search
 passed   executable  examples.positions::a_snapshot_arrives_whole
 rejection cases: 0 passed, 0 failed
-executable cases: 8 passed, 0 failed, 0 not run
+executable cases: 9 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
