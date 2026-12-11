@@ -12,6 +12,7 @@ blake3.workspace = true
 hgl_source.workspace = true
 hgl_diagnostics.workspace = true
 hgl_lexer.workspace = true
+hgl_parser.workspace = true
 pulldown-cmark = { workspace = true, features = ["html"] }
 hgl_analyser.workspace = true
 serde.workspace = true

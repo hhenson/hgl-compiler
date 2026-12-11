@@ -165,7 +165,7 @@ struct NestedScale_hgl
 // struct TaggedScale (TYPE-3), module demo.configurations, line 33
 struct TaggedScale_hgl
 {
-    ::hglrt::set<::hgraph::Int> tags_hgl;
+    ::hglrt::set<::hglrt::list<::hgraph::Int>> tags_hgl;
     ::hgraph::Float factor_hgl;
 
     friend bool operator==(const struct TaggedScale_hgl&, const struct TaggedScale_hgl&) = default;
@@ -176,7 +176,7 @@ namespace d_
 // delta<TaggedScale> (TYPE-16)
 struct TaggedScale_hgl
 {
-    ::std::optional<::hglrt::set_delta<::hgraph::Int>> tags_hgl;
+    ::std::optional<::hglrt::set_delta<::hglrt::list<::hgraph::Int>>> tags_hgl;
     ::std::optional<::hgraph::Float> factor_hgl;
 
     friend bool operator==(const struct TaggedScale_hgl&, const struct TaggedScale_hgl&) = default;
@@ -245,6 +245,27 @@ template <>
 struct std::hash<::hgl::demo_hgl::configurations_hgl::m_::d_::Tagged_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::configurations_hgl::m_::d_::Tagged_hgl& value_) const { return ::hglrt::hash_of(value_); }
+};
+// TYPE-9: `Tagged` as hgraph's nominal bundle, its fields as `fields` names them.
+template <>
+struct hgraph::native_bundle<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>
+{
+    using schema = ::hgraph::NominalBundle<"demo.configurations", "Tagged", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"tags", ::hgraph::Set<::hgraph::Int>>, ::hgraph::Field<"n", ::hgraph::Int>>;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>::members;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>
+{
+    static constexpr ::std::string_view name = "demo.configurations::Tagged";
+    static constexpr ::std::array<::std::string_view, 2> fields{"tags", "n"};
+    static constexpr bool delta = false;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::configurations_hgl::m_::d_::Tagged_hgl>
+{
+    static constexpr ::std::string_view name = "delta<demo.configurations::Tagged>";
+    static constexpr ::std::array<::std::string_view, 2> fields{"tags", "n"};
+    static constexpr bool delta = true;
 };
 template <>
 struct hglrt::fields<::hgl::demo_hgl::configurations_hgl::m_::Noted_hgl>

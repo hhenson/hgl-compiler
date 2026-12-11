@@ -74,9 +74,16 @@ lowering and transpiler: partial
 
 - A temporal return in a fixed-position or resolved constant-range loop selects the
   enclosing graph result. Only its continuing arm runs the rest of that pass,
-  later passes and the graph tail. Ordinary collections and unresolved ranges
+  later passes and the graph tail. A return inside a statement block has the same
+  continuation, with block-local names scoped under UNIT-12. This includes a temporal
+  `if` that initializes a binding in a wiring-time arm. Ordinary collections and unresolved ranges
   retain the lowering refusal. The hgraph writer budgets 128 expanded passes per
   graph for the nested selections. Outputless graphs remain under #1042.
+- A `switch` with no `default` whose resolved labels cover its `bool` or enum
+  selector, and every case body of which returns, returns on every path: it
+  completes a returning branch's continuation, after a loop pass or inside one
+  (#1502, CTRL-6, CTRL-14, CTRL-15). A covered `switch` with a case that can
+  reach its end does not.
 
 ## CTRL-6
 

@@ -76,7 +76,30 @@ fn temporal_loop_returns_run_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// CTRL-5, CTRL-6, CTRL-14, CTRL-15 (#1502): a covering enum `switch`
+/// with no `default` after a loop's early return, and inside a pass.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn covering_switch_loop_returns_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("covered-switch-loop-return");
+    let file = write(
+        &root,
+        "audit.covered_switch_loop_return.hgl",
+        include_str!("../../../hgl_hgraph/tests/fixtures/audit.covered_switch_loop_return.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

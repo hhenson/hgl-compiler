@@ -6,6 +6,8 @@
 //! Run these ignored tests as CI does with `cargo test -p hgl_cli --test hgraph -- --ignored`.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
+#[path = "hgraph/atomic_collection_fields.rs"]
+mod atomic_collection_fields;
 #[path = "hgraph/atomic_field_constructors.rs"]
 mod atomic_field_constructors;
 #[path = "hgraph/bool_keys.rs"]

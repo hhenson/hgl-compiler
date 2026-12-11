@@ -65,8 +65,9 @@ by-location `Module::uses` and `Module::decisions` the other passes read.
 Each record still carries its owner's syntax handle for those passes; the
 converted ones attach it and never read it. `body::boundary` lists the
 converted files and fails a test when one names a syntax type, rowan, the
-parser's AST or the shared syntax helpers. The SDOC-4 views `hgl_doc` calls
-after analysis (`documentation::view`) read the handle still (#1043).
+parser's AST or the shared syntax helpers. The SDOC-4 views are `hgl_doc`'s
+(#1557); they read the handle through the builder module's `syntax_node`
+accessors (#1043).
 
 Since slice 3 (#1439), `forms`, `phases` (classification and checks),
 `laws` and `signatures` with its native contracts read descriptor

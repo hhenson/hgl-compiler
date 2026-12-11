@@ -303,6 +303,27 @@ test the_first_short_position_ends_the_search {
 }
 ```
 
+A position snapshot can arrive as one event. With [TYPE-9][types], the
+lifted lookup gets the whole snapshot and reads its ordinary dictionary.
+Each event replaces the snapshot, so an instrument omitted from the next
+snapshot has quantity zero.
+
+```hgl
+/** An end-of-period position snapshot supplied as one event. */
+export struct PositionSnapshot { quantities: dict<str, i64> }
+
+/** An instrument absent from the snapshot has no position. */
+const fn snapshot_quantity(snapshot: PositionSnapshot, instrument: str) -> i64 {
+    let quantity = get(snapshot.quantities, instrument)
+    if quantity == null { return 0 }
+    return quantity
+}
+
+/** Read one instrument from each complete snapshot. */
+export fn quantity_at(snapshot: atomic<PositionSnapshot>, const instrument: str) -> i64 =>
+    snapshot_quantity(snapshot, instrument)
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -316,8 +337,9 @@ passed   executable  examples.positions::an_instrument_without_a_price_leaves_th
 passed   executable  examples.positions::the_instruments_change_only_when_one_arrives
 passed   executable  examples.positions::buys_and_sales_reconcile_to_the_close
 passed   executable  examples.positions::the_first_short_position_ends_the_search
+passed   executable  examples.positions::a_snapshot_arrives_whole
 rejection cases: 0 passed, 0 failed
-executable cases: 7 passed, 0 failed, 0 not run
+executable cases: 8 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

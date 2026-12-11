@@ -1361,7 +1361,7 @@ impl<'a> Typer<'a> {
         self.index_instance_locals();
         let selected = self.with_position(
             |modes| &mut modes.callable,
-            callable,
+            callable.as_ref().map(|node| self.written_site(node)),
             |typer| {
                 typer.call_operator_with(
                     &name,

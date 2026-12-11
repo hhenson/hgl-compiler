@@ -269,7 +269,7 @@ Fixed by #1438:
 - **Published by term.** `Module::bindings` keys each resolved reference by the `TermKey` of its `Ref`: its owner and term. `Module::decided` keys each GEN-14 decision by its `Select`'s. A `TermKey` has private fields and is made from an owner and a term only, so every use of a term, `(x)` or `x`, finds it (#1458 review, finding 1). The by-location `uses` and `decisions` stay for unconverted readers.
 - **Records.** `Declaration`, `Test`, `RunStatement` and `StoreStatement` carry their `OwnerId`; `ModuleFile` its header index; `Module::instantiation_owners` parallels `instantiations`. Each still carries its syntax handle for unconverted readers. A converted pass attaches it with `Bridge::handle` and never reads it. A stand-in for a written query outside every owner has no owner: `Declaration::owner` is an `Option`.
 - **Builder additions.** A `NameKey::Lexical` path holds token sites, `::` included, so a fault is reported at the segment written and `a::` stays qualified. Descriptor words (name, `export`, `const`, `impl`, integration, timeout) come from the parser's item accessors. Owners and headers keep attached documentation comments and their first token. Headers keep the module-path and import-path origins, the fallback source text and each example's documented site and fence. A struct's `requires` is a `Requires` root, and a qualified constraint call's callee is a reference at its `QualifiedName`. A second `properties<T>` clause stayed under a `Recovered` root until #1468.
-- **Outside analysis.** The SDOC-4 views `hgl_doc` calls after analysis moved to `documentation/view.rs`, which reads the syntax handle until #1043. `Comment::of_text` reads a comment from its text.
+- **Outside analysis.** The SDOC-4 views are `hgl_doc`'s (`view`, #1557). They read the handle through `syntax_node` on `Declaration`, `Test` and `ModuleFile`, in the builder module, until #1043. `Comment::of_text` reads a comment from its text.
 
 ### Clean-parse record
 
@@ -299,6 +299,16 @@ Fixed by #1440:
 - **What holds a type.** `walk::Parents` records for each term the root slot or the parent edge that first reaches it. The reader turns that into the node the parser's tree had around it: a slot's binder or clause, a generic argument list for the generic inputs of a specialization, a construction or an instantiation, an input's own node (`Arg`, `FunctionTypeParam`, `ReturnType`) where the input has one, and a wrapper (`(e)`) by its `wrapped` origin.
 - **Written form.** `walk::name` gives the name a node writes, its reference's or its callee's; `walk::text` a node's text from its descendants' tokens, a space where trivia stood. An empty `{}` of configuration has no term: the constant reader finds its origin among the operation's descendants (`walk::written_within`).
 - **Constants.** The reader takes an owner and a use. Bindings are looked up by the name token's offset, as every caller's table keys them. A constant's type and expression are the first of its type and value roots that is, and that is not, a written type. Typing still asks for a cold `type(e)` by node: `values::query_type_of` finds it from the use. Typing readers that hold a node hand the reader the use it lowered to (`crate::syntax::constant_read`, `constant_typed`).
+
+### Slice 5, family 1 record
+
+Shared lexical and instance typing, modes and type fitting read the store (#1441).
+Ordinary budgets use the count of the exact declaration or statement origin. HIR
+location lookups use the outermost exact-span site under the current owner, or
+under the query itself for a cold query outside a declaration or instantiation.
+The capture callable in a reader mode keeps its exact site. The unconverted
+families translate between sites and nodes in `values/mixed.rs`. The callback
+capture search keeps its written scope reader until family 8.
 
 ### Acceptance evidence
 

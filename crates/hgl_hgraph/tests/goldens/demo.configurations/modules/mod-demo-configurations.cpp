@@ -347,13 +347,13 @@ struct impl_
 {
     static constexpr auto name = "demo.configurations::tagged_or";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"t", ::hglrt::configured<::std::optional<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>>> t_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"t", ::std::optional<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>> t_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
         // when, line 87 (TIME-3)
         {
-            if (t_hgl.value().held.has_value())
+            if (t_hgl.value().has_value())
             {
-                out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), ((*t_hgl.value().held)).n_hgl));
+                out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), ((*t_hgl.value())).n_hgl));
                 return;
             }
             out_.set(::hglrt::checked_value(x_hgl));
@@ -367,7 +367,7 @@ namespace w_
 // tagged_or(x: i64, const t: Tagged?) -> i64 (node), module demo.configurations, line 86
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> tagged_or_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, const ::std::optional<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>& t_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_or_hgl::impl_>(wiring_, x_hgl, ::hglrt::configured<::std::optional<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>>{t_hgl});
+    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_or_hgl::impl_>(wiring_, x_hgl, t_hgl);
 }
 }  // namespace w_
 
@@ -378,11 +378,11 @@ struct impl_
 {
     static constexpr auto name = "demo.configurations::tagged_value";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"t", ::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>> t_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"t", ::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl> t_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
         // when, line 94 (TIME-3)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), (t_hgl.value().held).n_hgl));
+            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), (t_hgl.value()).n_hgl));
             return;
         }
     }
@@ -393,7 +393,7 @@ namespace w_
 // tagged_value(x: i64, const t: Tagged) -> i64 (node), module demo.configurations, line 93
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> tagged_value_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, const ::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl& t_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_value_hgl::impl_>(wiring_, x_hgl, ::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>{t_hgl});
+    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_value_hgl::impl_>(wiring_, x_hgl, t_hgl);
 }
 }  // namespace w_
 
@@ -404,11 +404,11 @@ struct impl_
 {
     static constexpr auto name = "demo.configurations::tagged_first";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"tagged", ::hglrt::configured<::hglrt::list<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>>> tagged_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"tagged", ::hglrt::list<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>> tagged_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
         // when, line 98 (TIME-3)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), (::hglrt::item(tagged_hgl.value().held, 0)).n_hgl));
+            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), (::hglrt::item(tagged_hgl.value(), 0)).n_hgl));
             return;
         }
     }
@@ -419,7 +419,7 @@ namespace w_
 // tagged_first(x: i64, const tagged: list<Tagged>) -> i64 (node), module demo.configurations, line 97
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> tagged_first_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, const ::hglrt::list<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>& tagged_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_first_hgl::impl_>(wiring_, x_hgl, ::hglrt::configured<::hglrt::list<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>>{tagged_hgl});
+    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_first_hgl::impl_>(wiring_, x_hgl, tagged_hgl);
 }
 }  // namespace w_
 
@@ -1042,7 +1042,7 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl)
     {
-        return [&] { const auto argument_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::tagged_scaled_hgl(wiring_, x_hgl, ::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl{::hglrt::set<::hgraph::Int>{1}, 0.0}); const auto argument_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::tagged_scaled_hgl(wiring_, x_hgl, ::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl{::hglrt::set<::hgraph::Int>{1}, ::hglrt::neg__f64(0.0)}); return ::hgl::demo_hgl::configurations_hgl::m_::w_::differ_hgl(wiring_, argument_00_, argument_01_); }();
+        return [&] { const auto argument_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::tagged_scaled_hgl(wiring_, x_hgl, ::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl{::hglrt::set<::hglrt::list<::hgraph::Int>>{::hglrt::list<::hgraph::Int>{1}}, 0.0}); const auto argument_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::tagged_scaled_hgl(wiring_, x_hgl, ::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl{::hglrt::set<::hglrt::list<::hgraph::Int>>{::hglrt::list<::hgraph::Int>{1}}, ::hglrt::neg__f64(0.0)}); return ::hgl::demo_hgl::configurations_hgl::m_::w_::differ_hgl(wiring_, argument_00_, argument_01_); }();
     }
 };
 }  // namespace n_::tagged_signs_hgl
