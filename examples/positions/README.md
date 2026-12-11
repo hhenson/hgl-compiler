@@ -28,6 +28,9 @@ and not the whole book each time.
   is in the result only while both have it ([FN-6][functions],
   [FN-17][functions], [MAP-5][core-mapping], [MAP-10][core-mapping]).
 - The set of a dictionary's keys with `keys` ([SET-1][core-mapping]).
+- A dictionary of whole events, `dict<str, atomic<Fill>>`, each entry
+  given whole to its child of `map` ([TYPE-9][types], [TYPE-16][types],
+  [MAP-2][core-mapping]).
 - Tests that compare whole values and the deltas a reader sees
   ([TST-5][tests], [TST-6][tests]).
 - Sources that replay fills and price changes, and an application that
@@ -209,6 +212,46 @@ test the_instruments_change_only_when_one_arrives {
 }
 ```
 
+A dictionary's entry can be a whole event too. `last_fills` keeps the
+last fill of each instrument: its value is `atomic<Fill>`, so an entry is
+one endpoint of the whole fill, not one for each field ([TYPE-9][types]),
+and the delta of an entry is the fill ([TYPE-16][types]):
+
+```hgl
+export fn last_fills(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {
+    when { return delta<dict<str, atomic<Fill>>>(updated: [fill.instrument: fill]) }
+}
+```
+
+`map` gives each child the whole fill of its key ([MAP-2][core-mapping]),
+here to read its quantity:
+
+```hgl
+fn quantity_of(fill: atomic<Fill>) -> i64 {
+    when { return fill.quantity }
+}
+```
+
+```hgl
+export fn last_quantities(fill: atomic<Fill>) -> dict<str, i64> => map(quantity_of, last_fills(fill))
+```
+
+A later fill of AAPL replaces the earlier one; it is not added to it:
+
+```hgl
+test the_last_fill_of_each_instrument_is_kept_whole {
+    assert eval last_quantities(fill: [
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: 50),
+        Fill(instrument: "AAPL", quantity: -40),
+    ]) == [
+        ["AAPL": 100],
+        ["AAPL": 100, "MSFT": 50],
+        ["AAPL": -40, "MSFT": 50],
+    ]
+}
+```
+
 The book has no total. Summing a dictionary's entries is
 `reduce(add_, exposures, 0.0)`, which the hgraph target does not write
 yet (hgl-compiler#370).
@@ -335,11 +378,12 @@ passed   executable  examples.positions::a_fill_changes_one_entry
 passed   executable  examples.positions::exposure_needs_a_position_and_a_price
 passed   executable  examples.positions::an_instrument_without_a_price_leaves_the_book
 passed   executable  examples.positions::the_instruments_change_only_when_one_arrives
+passed   executable  examples.positions::the_last_fill_of_each_instrument_is_kept_whole
 passed   executable  examples.positions::buys_and_sales_reconcile_to_the_close
 passed   executable  examples.positions::the_first_short_position_ends_the_search
 passed   executable  examples.positions::a_snapshot_arrives_whole
 rejection cases: 0 passed, 0 failed
-executable cases: 8 passed, 0 failed, 0 not run
+executable cases: 9 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

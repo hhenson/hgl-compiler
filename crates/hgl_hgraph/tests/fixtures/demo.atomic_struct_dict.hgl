@@ -1,0 +1,170 @@
+module demo.atomic_struct_dict
+
+# A temporal dictionary of atomic structs, `dict<K, atomic<S>>`
+# (hgl-compiler#1224): each entry one endpoint of the whole struct (TYPE-9:
+# "`atomic<V>` stops expansion at a complete ordinary V"), whose delta is
+# the whole struct (TYPE-16: "`atomic<V>`: V"). A trace of one is not
+# written yet (hgl-compiler#1429): each case observes it through a scalar.
+
+struct Fill {
+    instrument: str
+    quantity: i64
+}
+
+# The latest fill of each instrument (TIME-7: a delta, published as that change).
+fn by_instrument(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {
+    when { return delta<dict<str, atomic<Fill>>>(updated: [fill.instrument: fill]) }
+}
+
+fn seen(fills: dict<str, atomic<Fill>>) -> bool {
+    when { return true }
+}
+
+fn keyed(fill: atomic<Fill>) -> bool => seen(by_instrument(fill))
+
+# The issue's case.
+test a_dictionary_of_atomic_structs {
+    assert eval keyed(fill: [Fill(instrument: "a", quantity: 1)]) == [true]
+}
+
+# TIME-1, TIME-9: an entry's validity and its field, read in a hook.
+fn quantity_of(fills: dict<str, atomic<Fill>>, key: str) -> i64 {
+    when { if valid(fills[key]) { return fills[key].quantity } }
+}
+
+fn keyed_quantity(fill: atomic<Fill>) -> i64 => quantity_of(by_instrument(fill), "a")
+
+test an_entry_is_read_by_key {
+    assert eval keyed_quantity(fill: [
+        Fill(instrument: "a", quantity: 1),
+        Fill(instrument: "b", quantity: 2),
+        Fill(instrument: "a", quantity: 5),
+    ]) == [1, 1, 5]
+}
+
+# END-3, TYPE-16: an entry's `modified` and `delta_value`, the whole struct.
+fn entry_change(fills: dict<str, atomic<Fill>>) -> i64 {
+    when modified(fills["a"]) { return delta_value(fills["a"]).quantity * 10 + fills["a"].quantity }
+}
+
+fn keyed_entry_change(fill: atomic<Fill>) -> i64 => entry_change(by_instrument(fill))
+
+test an_entry_changes_whole {
+    assert eval keyed_entry_change(fill: [
+        Fill(instrument: "a", quantity: 1),
+        Fill(instrument: "b", quantity: 2),
+        Fill(instrument: "a", quantity: 4),
+    ]) == [11, _, 44]
+}
+
+# The dictionary read whole and its delta (TIME-1, END-3), as text: the
+# whole quantity held, then each key the cycle updated and each it removed.
+fn book(fills: dict<str, atomic<Fill>>) -> str {
+    when modified(fills) {
+        var total = 0
+        for key, entry in fills { total = total + entry.quantity }
+        var changed = 0
+        for key, entry in delta_value(fills).updated { changed = changed + entry.quantity }
+        var text = convert<str>(total) + "/" + convert<str>(changed)
+        for key in delta_value(fills).removed { text = text + " -" + key }
+        return text
+    }
+}
+
+# A zero quantity closes the instrument (TYPE-16: `removed`).
+fn open_fills(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {
+    when {
+        if fill.quantity == 0 { return delta<dict<str, atomic<Fill>>>(removed: [fill.instrument]) }
+        return delta<dict<str, atomic<Fill>>>(updated: [fill.instrument: fill])
+    }
+}
+
+# TIME-7: a dictionary given whole is published as its change.
+fn copied(fills: dict<str, atomic<Fill>>) -> dict<str, atomic<Fill>> {
+    when { return fills }
+}
+
+fn open_book(fill: atomic<Fill>) -> str => book(open_fills(fill))
+fn copied_book(fill: atomic<Fill>) -> str => book(copied(open_fills(fill)))
+
+test entries_are_updated_and_removed {
+    assert eval open_book(fill: [
+        Fill(instrument: "a", quantity: 1),
+        Fill(instrument: "b", quantity: 2),
+        Fill(instrument: "a", quantity: 0),
+    ]) == ["1/1", "3/2", "2/0 -a"]
+}
+
+test a_dictionary_is_published_whole {
+    assert eval copied_book(fill: [
+        Fill(instrument: "a", quantity: 1),
+        Fill(instrument: "b", quantity: 2),
+        Fill(instrument: "a", quantity: 0),
+    ]) == ["1/1", "3/3", "2/2 -a"]
+}
+
+# TIME-7: "two deltas written in one evaluation are one change": an entry
+# added and removed again is no change, and the last write of a key wins.
+fn netted(fill: atomic<Fill>, other: atomic<Fill>) -> dict<str, atomic<Fill>> {
+    inject out
+    when {
+        out = delta<dict<str, atomic<Fill>>>(updated: ["x": other])
+        out = delta<dict<str, atomic<Fill>>>(removed: ["x"])
+        if fill.quantity > 0 {
+            out = delta<dict<str, atomic<Fill>>>(updated: [fill.instrument: other])
+            out = delta<dict<str, atomic<Fill>>>(updated: [fill.instrument: fill])
+        }
+    }
+}
+
+fn netted_book(fill: atomic<Fill>, other: atomic<Fill>) -> str => book(netted(fill, other))
+
+test writes_in_one_evaluation_are_one_change {
+    assert eval netted_book(
+        fill: [Fill(instrument: "a", quantity: 1), Fill(instrument: "a", quantity: 0)],
+        other: [Fill(instrument: "a", quantity: 9), _],
+    ) == ["1/1", _]
+}
+
+# TYPE-9: a dictionary of dictionaries of atomic structs.
+fn by_desk(fill: atomic<Fill>) -> dict<str, dict<str, atomic<Fill>>> {
+    when {
+        return delta<dict<str, dict<str, atomic<Fill>>>>(
+            updated: ["desk": delta<dict<str, atomic<Fill>>>(updated: [fill.instrument: fill])],
+        )
+    }
+}
+
+fn desk_total(desks: dict<str, dict<str, atomic<Fill>>>) -> i64 {
+    when {
+        var total = 0
+        for desk, fills in desks { for key, entry in fills { total = total + entry.quantity } }
+        return total
+    }
+}
+
+fn keyed_desks(fill: atomic<Fill>) -> i64 => desk_total(by_desk(fill))
+
+test a_nested_dictionary_holds_atomic_structs {
+    assert eval keyed_desks(fill: [Fill(instrument: "a", quantity: 1), Fill(instrument: "b", quantity: 2)]) == [1, 3]
+}
+
+# A source's yield of a delta (TIME-7), and `map` given each whole event.
+fn feed(const changes: list<delta<dict<str, atomic<Fill>>>>) -> dict<str, atomic<Fill>> {
+    for change in changes {
+        yield 1s: change
+    }
+}
+
+fn size(fill: atomic<Fill>) -> i64 {
+    when { return fill.quantity }
+}
+
+fn fed() -> dict<str, i64> => map(size, feed([
+    delta<dict<str, atomic<Fill>>>(updated: ["a": Fill(instrument: "a", quantity: 1)]),
+    delta<dict<str, atomic<Fill>>>(updated: ["b": Fill(instrument: "b", quantity: 2)]),
+]))
+
+test a_source_feeds_a_map {
+    assert eval fed() == [1s: ["a": 1], 2s: ["a": 1, "b": 2]]
+}
