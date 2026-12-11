@@ -1,0 +1,59 @@
+module demo.generic_window_fields
+
+# TYPE-9, TYPE-11 (hgl-compiler#1504): a generic struct's window field
+# whose value type and tick count are the struct's own parameters, held
+# as a field of a concrete struct and read through it.
+struct Held<T, N> {
+    prices: rolling_window<T, N>
+}
+
+struct Outer {
+    last: i64
+    inner: Held<i64, 3>
+}
+
+fn hold(price: i64) -> Outer {
+    when modified(price) {
+        return delta<Outer>(last: price, inner: delta<Held<i64, 3>>(prices: price))
+    }
+}
+
+fn read(outer: Outer) -> list<i64> {
+    when modified(outer) {
+        if all_valid(outer.inner.prices) { return outer.inner.prices }
+    }
+}
+
+fn nested(price: i64) -> list<i64> => read(hold(price))
+
+test nested_count_window {
+    assert eval nested(price: [1, 2, 3, 4]) == [_, _, [1, 2, 3], [2, 3, 4]]
+}
+
+# TYPE-11: a duration window whose value type is the struct's parameter.
+struct Timed<T> {
+    prices: rolling_window<T, 2us, 0us>
+}
+
+struct Shell {
+    inner: Timed<i64>
+}
+
+fn timed(price: i64) -> Shell {
+    when modified(price) {
+        return delta<Shell>(inner: delta<Timed<i64>>(prices: price))
+    }
+}
+
+fn timed_read(shell: Shell) -> list<i64> {
+    when modified(shell) {
+        if all_valid(shell.inner.prices) { return shell.inner.prices }
+    }
+}
+
+fn nested_timed(price: i64) -> list<i64> => timed_read(timed(price))
+
+test nested_duration_window {
+    assert eval nested_timed(price: [1us: 1, 2us: 2, 3us: 3]) ==
+        [1us: [1], 2us: [1, 2], 3us: [1, 2, 3], 4us: [2, 3], 5us: [3]]
+}

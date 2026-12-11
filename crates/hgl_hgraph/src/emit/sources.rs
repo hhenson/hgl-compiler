@@ -8,6 +8,7 @@
 //! | The body, its statements and `yield` among them | a static member `body_` of the node's struct, an `::hglrt::generator` of `::hglrt::Yielded<T>` or `Yielded<delta<T>>`, with a variant as its payload where the body yields both forms (TIME-7). The source's `const` parameters are given by value: no hgraph view is held across a `yield` |
 //! | `yield time: value` (SOURCE-2) | `co_yield yielded_type_{time, value};`, the time evaluated first, then the payload, tagged for a mixed source; a `delta<S>` yielded by a source of `S?` is the nullable's delta, `nullable_delta<S, delta<S>>{value}` (TYPE-16) |
 //! | A bare `return`, the body's end (SOURCE-4) | `co_return;`, the coroutine's end |
+//! | A `while` with no condition (SOURCE-4) | `while (true) { ... }`, left at a `return`, a failure, or the frame's end with the run |
 //! | Its node | `start` makes the body, held in the node's state with where it is; `eval` steps it with `::hglrt::resume`, which publishes what is due and asks the node's scheduler for the next target (SOURCE-2, SOURCE-3); `stop` destroys it, and the locals in its frame |
 //!
 //! What a source's declarations and hooks (`inject`, `cache`, `state`,
@@ -29,7 +30,8 @@ use super::store;
 use super::values::INDENT;
 use crate::runtime;
 
-/// The sources' family: `yield` and `return` in a source's body.
+/// The sources' family: `yield`, `return` and the unbounded `while` in a
+/// source's body.
 pub(super) struct Sources;
 
 impl Family for Sources {
@@ -41,12 +43,28 @@ impl Family for Sources {
         depth: usize,
         text: &mut String,
     ) -> bool {
-        // A `return` written inside a value, the block a lambda gives
-        // (`expressions`), is the value's own: `conditional` marks it.
-        if emitter.kind() != Some(Kind::Source) || scope.conditional > 0 {
+        if emitter.kind() != Some(Kind::Source) {
             return false;
         }
         let indent = INDENT.repeat(depth);
+        // SOURCE-4: "While repeats while its condition holds; omitted
+        // condition is unbounded."
+        if let Stmt::While {
+            condition: None,
+            body,
+            ..
+        } = statement
+        {
+            text.push_str(&format!("{indent}while (true)\n{indent}{{\n"));
+            emitter.statements(scope, body, depth + 1, text);
+            text.push_str(&format!("{indent}}}\n"));
+            return true;
+        }
+        // A `return` written inside a value, the block a lambda gives
+        // (`expressions`), is the value's own: `conditional` marks it.
+        if scope.conditional > 0 {
+            return false;
+        }
         match statement {
             // SOURCE-2: "Yield evaluates its time once, then payload once,
             // before target validation": a braced list is evaluated in the

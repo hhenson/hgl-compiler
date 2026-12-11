@@ -45,7 +45,8 @@
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Stmt, Value};
 use hgl_analyser::{
-    Argument, ConstantValue, DeclarationKind, Detail, GenericKind, NamedKind, Program, Scalar, Type,
+    Argument, Constant, ConstantValue, DeclarationKind, Detail, GenericKind, NamedKind, Program,
+    Scalar, Type,
 };
 use hgl_lower::types::{fields_of, fixed_list_size, inherited};
 
@@ -214,6 +215,35 @@ fn bundle_field(
         }
         _ => None,
     }
+}
+
+/// TYPE-11, TYPE-9: the held schema of a window field of a generic
+/// struct, written in the struct's template where its value type or its
+/// maximum may be the struct's own parameter (hgl-compiler#1504): a list
+/// of the element's value schema, of the window's tick count, or growing
+/// for a duration (`hglrt::window_positions` where the maximum is a
+/// parameter). Each concrete instance holds the schema [`bundle_field`]
+/// writes for the same window.
+fn generic_window_field(
+    program: &Program,
+    value: &Type,
+    maximum: &Constant,
+    queries: &[ConstantValue],
+) -> Option<String> {
+    let ns = runtime::NAMESPACE;
+    let element = cpp_type_in(program, value, Some(queries))?;
+    let positions = match &maximum.value {
+        ConstantValue::Int(count) if *count > 0 => count.to_string(),
+        ConstantValue::Duration(_) => "0".to_string(),
+        ConstantValue::Parameter { name, .. } => format!(
+            "::{ns}::window_positions<{}>",
+            names::template_parameter(name)
+        ),
+        _ => return None,
+    };
+    Some(format!(
+        "::{ns}::list_value<::{ns}::bundle_value<{element}>, {positions}>"
+    ))
 }
 
 /// Native collection keys with scalar storage. TYPE-1 excludes float keys.
@@ -840,10 +870,12 @@ impl Emitter<'_> {
         let mut fields = Vec::new();
         let mut checked = Vec::new();
         for member in &read.members {
-            let field = if generic && !matches!(member.ty, Type::RollingWindow { .. }) {
-                cpp_type_in(program, &member.ty, Some(queries)).map(|ty| schema_of(&ty))
-            } else {
-                bundle_field(program, &member.ty, 0, &mut checked)
+            let field = match &member.ty {
+                Type::RollingWindow { value, maximum, .. } if generic => {
+                    generic_window_field(program, value, maximum, queries)
+                }
+                ty if generic => cpp_type_in(program, ty, Some(queries)).map(|ty| schema_of(&ty)),
+                ty => bundle_field(program, ty, 0, &mut checked),
             };
             let Some(field) = field else {
                 return String::new();
