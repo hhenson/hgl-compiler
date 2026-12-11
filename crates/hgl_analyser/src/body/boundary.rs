@@ -63,9 +63,11 @@ pub(crate) const CONVERTED: &[&str] = &[
 /// form there (the design's "Rule and origin evidence" column). Every
 /// converted file has a row, and every row is a converted file. The
 /// counts of slices 2 to 4 were set on main `a416baf4`, and family 1's
-/// when #1546 landed, both before the rule. #1558 lowers those of
-/// `phases.rs`, `forms.rs`, `read.rs` and `read/forms.rs`, and #1041
-/// replaces `constant.rs`.
+/// when #1546 landed, both before the rule. #1558 lowered those of
+/// `phases.rs`, `forms.rs`, `read.rs` and `read/forms.rs`, and with them
+/// the rows of the `read/` files that asked `read.rs` what held a node.
+/// Each read that stays in those files names, in a comment, the rule that
+/// judges the written form. #1041 replaces `constant.rs`.
 pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 2 (#1438).
     ("assemble.rs", 1),
@@ -74,18 +76,18 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("documentation.rs", 1),
     ("resolve.rs", 37),
     // Slice 3 (#1439).
-    ("forms.rs", 12),
-    ("phases.rs", 50),
+    ("forms.rs", 1),
+    ("phases.rs", 3),
     ("laws.rs", 11),
     ("signatures.rs", 7),
     ("signatures/native.rs", 2),
     // Slice 4 (#1440).
-    ("read.rs", 31),
-    ("read/applications.rs", 15),
+    ("read.rs", 17),
+    ("read/applications.rs", 11),
     ("read/declarations.rs", 9),
-    ("read/forms.rs", 44),
-    ("read/packs.rs", 8),
-    ("read/scan.rs", 33),
+    ("read/forms.rs", 8),
+    ("read/packs.rs", 6),
+    ("read/scan.rs", 23),
     ("types.rs", 0),
     ("constant.rs", 48),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).

@@ -3,9 +3,9 @@
 use hgl_diagnostics::Category;
 use hgl_source::Span;
 
-use crate::body::terms::{NameKey, Term};
+use crate::body::terms::{Head, Literal, NameKey, Primitive, Term, TypeConstructor};
 use crate::body::walk;
-use crate::body::{OwnerRole, Slot, Use, WrittenForm};
+use crate::body::{OwnerRole, Policy, Slot, Use, WrittenForm};
 use crate::constant::{Fault, Typed};
 use crate::types::{
     Constant, ConstantValue, DeltaInput, KeyTypeInput, Member, NativeType, Scalar, Type,
@@ -13,7 +13,7 @@ use crate::types::{
 };
 use crate::{codes, error};
 
-use super::{Around, Position, Reader, binder_has, binder_tokens, is_const, is_type_form};
+use super::{Around, Holds, Position, Reader, binder_has, binder_tokens, is_const, is_type_form};
 
 impl Reader<'_> {
     /// Reads a type that stands in no other type, once.
@@ -40,11 +40,8 @@ impl Reader<'_> {
     /// it.
     fn position(&self, used: Use) -> Position {
         let body = self.body();
-        let Some(parent) = self.parent_form(used) else {
-            return Position::OPEN;
-        };
-        match parent {
-            WrittenForm::Param => {
+        match self.holds(used) {
+            Holds::Parameter => {
                 let Some(parameter) = self.parameter_of(used) else {
                     return Position::INPUT;
                 };
@@ -75,8 +72,8 @@ impl Reader<'_> {
                     Position::INPUT
                 }
             }
-            WrittenForm::PackType => Position::PACK,
-            WrittenForm::ReturnType => {
+            Holds::Pack => Position::PACK,
+            Holds::Result => {
                 // The result of the declaration itself, not of an
                 // anonymous function inside it.
                 let of_declaration = matches!(self.around(used), Around::Root(Slot::Result))
@@ -90,27 +87,25 @@ impl Reader<'_> {
                     Position::PLAIN
                 }
             }
-            WrittenForm::StructMember => Position::FIELD,
+            Holds::Field => Position::FIELD,
             // UNIT-13: a constant "names one ordinary value of the type
             // T".
-            WrittenForm::ConstantDecl => Position::value("the type of a constant", "UNIT-13"),
+            Holds::Constant => Position::value("the type of a constant", "UNIT-13"),
             // NATIVE-6: a property is "a name and an ordinary value
             // type".
-            WrittenForm::NativeProperty => {
-                Position::value("a property of a native type", "NATIVE-6")
-            }
-            WrittenForm::StructBases => Position::PLAIN,
+            Holds::Property => Position::value("a property of a native type", "NATIVE-6"),
+            Holds::Bases => Position::PLAIN,
             // GEN-13: "An explicit `const N: V` declares a value
             // parameter of ordinary type V."
-            WrittenForm::GenericParam => Position::value("a generic value parameter", "GEN-13"),
+            Holds::GenericParameter => Position::value("a generic value parameter", "GEN-13"),
             // GEN-9: "Property clauses apply to explicit concrete
             // domains", written `properties<value_type, ...>`.
-            WrittenForm::OperatorProperties => {
+            Holds::OperatorProperties => {
                 Position::value("the domain of an operator's properties", "GEN-9")
             }
             // GEN-3 and GEN-13: a category determines the left operand's
             // kind even where the generic occurs nowhere in a signature.
-            WrittenForm::ConstraintRelation
+            Holds::Relation
                 if self
                     .parent_use(used)
                     .is_some_and(|relation| super::has_category(body, relation.term)) =>
@@ -121,10 +116,7 @@ impl Reader<'_> {
             // temporal parameter, and neither a local's annotation nor
             // an anonymous function's parameter. Which other types
             // those may have is for the pass that knows the phase.
-            WrittenForm::LocalDecl
-            | WrittenForm::StateDecl
-            | WrittenForm::CacheDecl
-            | WrittenForm::LambdaParam => Position::PLAIN,
+            Holds::Local | Holds::LambdaParameter => Position::PLAIN,
             _ => Position::OPEN,
         }
     }
@@ -148,6 +140,7 @@ impl Reader<'_> {
             .into_iter()
             .filter(|part| {
                 let form = walk::form(body, *part);
+                // A token the parser could not place is no size.
                 !is_type_form(form) && form != WrittenForm::Error
             })
             .collect()
@@ -159,6 +152,97 @@ impl Reader<'_> {
     pub(super) fn type_(&mut self, used: Use, position: Position) -> Type {
         let body = self.body();
         let used = walk::own(body, used);
+        // A type constructor is read by its head. A wrapper of the
+        // term, `(T)`, is no constructor's own node.
+        if body.term_site(used.term) == used.at
+            && let Term::Apply {
+                head: Head::Primitive(Primitive::Type(constructor)),
+                ..
+            } = body.term(used.term)
+        {
+            return match constructor {
+                TypeConstructor::Nullable => self.nullable(used, position),
+                TypeConstructor::PackMember => self.pack_member(used),
+                TypeConstructor::StripNull => self.strip_null(used),
+                TypeConstructor::Tuple => Type::Tuple(
+                    self.type_parts(used)
+                        .into_iter()
+                        // GEN-10: a tuple's element list expands type
+                        // packs. Its nested element types still require
+                        // one type.
+                        .map(|element| {
+                            // GEN-10 judges a bare name written as a
+                            // type: the element a pack may stand in for.
+                            let pack = self.form(element) == WrittenForm::NamedType;
+                            self.type_(
+                                element,
+                                Position {
+                                    pack,
+                                    ..position.part()
+                                },
+                            )
+                        })
+                        .collect(),
+                ),
+                TypeConstructor::List => self.list(used, position),
+                // The grammar: `set_type = "set", "<", value_type, ">"`.
+                TypeConstructor::Set => {
+                    let element_node = super::type_input(body, used);
+                    if let Some(element) = element_node {
+                        self.key(element, "a set's element");
+                    }
+                    let element = self.inner(used, Position::value("a set's element", "TYPE-9"));
+                    if let Some(element_node) = element_node {
+                        self.key_type_inputs.push(KeyTypeInput {
+                            at: self.location(element_node),
+                            ty: element.clone(),
+                            dict: false,
+                        });
+                    }
+                    Type::Set(Box::new(element))
+                }
+                TypeConstructor::Dict => self.dict(used, position),
+                TypeConstructor::RollingWindow => self.rolling_window(used, position),
+                TypeConstructor::Endpoint => {
+                    self.endpoint(used);
+                    // FN-8: only a direct pack parameter can bind a
+                    // sequence of payload types through this borrow.
+                    let payload = if position.pack {
+                        Position::PACK
+                    } else {
+                        Position::PLAIN
+                    };
+                    Type::Endpoint(Box::new(self.inner(used, payload)))
+                }
+                TypeConstructor::Atomic => {
+                    self.ordinary(used, position, false);
+                    // TYPE-9: "`atomic<V>` stops expansion at a complete
+                    // ordinary V. For non-composite S, `atomic<S>`
+                    // normalizes to S".
+                    Type::atomic(self.inner(used, Position::value("an atomic payload", "TYPE-9")))
+                }
+                TypeConstructor::Result => self.result(used),
+                TypeConstructor::Delta => self.delta(used),
+                // A pack's element and a function type are read where
+                // their rules are (FN-8, FN-17).
+                TypeConstructor::Pack | TypeConstructor::Function(_) => Type::Unknown,
+            };
+        }
+        // An index in a type position is a pack's member (GEN-17).
+        if body.term_site(used.term) == used.at
+            && matches!(
+                body.term(used.term),
+                Term::Apply {
+                    head: Head::Identity("getitem_"),
+                    ..
+                }
+            )
+        {
+            return self.pack_member(used);
+        }
+        // TYPE-1 to TYPE-3, GEN-3: a name written as a type is a type,
+        // the same name written as an expression is not; the term is
+        // the same, so only the written form tells them apart.
         match self.form(used) {
             WrittenForm::ScalarType => match body.term(used.term) {
                 Term::Ref(NameKey::Builtin(word)) => {
@@ -171,72 +255,45 @@ impl Reader<'_> {
                 self.signal(used, position);
                 Type::Signal
             }
-            WrittenForm::NullableType => self.nullable(used, position),
             WrittenForm::NamedType => {
                 let ty = self.named(used, position);
                 self.capability_position(used, &ty);
                 ty
             }
-            WrittenForm::PackMemberType | WrittenForm::Index => self.pack_member(used),
-            WrittenForm::StripNullType => self.strip_null(used),
-            WrittenForm::TupleType => Type::Tuple(
-                self.type_parts(used)
-                    .into_iter()
-                    // GEN-10: a tuple's element list expands type packs.
-                    // Its nested element types still require one type.
-                    .map(|element| {
-                        let pack = self.form(element) == WrittenForm::NamedType;
-                        self.type_(
-                            element,
-                            Position {
-                                pack,
-                                ..position.part()
-                            },
-                        )
-                    })
-                    .collect(),
-            ),
-            WrittenForm::ListType => self.list(used, position),
-            // The grammar: `set_type = "set", "<", value_type, ">"`.
-            WrittenForm::SetType => {
-                let element_node = super::type_input(body, used);
-                if let Some(element) = element_node {
-                    self.key(element, "a set's element");
-                }
-                let element = self.inner(used, Position::value("a set's element", "TYPE-9"));
-                if let Some(element_node) = element_node {
-                    self.key_type_inputs.push(KeyTypeInput {
-                        at: self.location(element_node),
-                        ty: element.clone(),
-                        dict: false,
-                    });
-                }
-                Type::Set(Box::new(element))
-            }
-            WrittenForm::DictType => self.dict(used, position),
-            WrittenForm::RollingWindowType => self.rolling_window(used, position),
-            WrittenForm::EndpointType => {
-                self.endpoint(used);
-                // FN-8: only a direct pack parameter can bind a sequence
-                // of payload types through this borrow.
-                let payload = if position.pack {
-                    Position::PACK
-                } else {
-                    Position::PLAIN
-                };
-                Type::Endpoint(Box::new(self.inner(used, payload)))
-            }
-            WrittenForm::AtomicType => {
-                self.ordinary(used, position, false);
-                // TYPE-9: "`atomic<V>` stops expansion at a complete
-                // ordinary V. For non-composite S, `atomic<S>`
-                // normalizes to S".
-                Type::atomic(self.inner(used, Position::value("an atomic payload", "TYPE-9")))
-            }
-            WrittenForm::ResultType => self.result(used),
-            WrittenForm::DeltaType => self.delta(used),
             _ => Type::Unknown,
         }
+    }
+
+    /// True where `used` is the application of the type constructor
+    /// `constructor`, written as its own node.
+    fn is_constructor(&self, used: Use, constructor: TypeConstructor) -> bool {
+        let body = self.body();
+        let used = walk::own(body, used);
+        body.term_site(used.term) == used.at
+            && matches!(
+                body.term(used.term),
+                Term::Apply { head: Head::Primitive(Primitive::Type(found)), .. }
+                    if *found == constructor
+            )
+    }
+
+    /// True where `used` is the size `unbounded` (TYPE-10).
+    fn is_unbounded(&self, used: Use) -> bool {
+        let body = self.body();
+        let used = walk::own(body, used);
+        body.term_site(used.term) == used.at
+            && matches!(body.term(used.term), Term::Atom(Literal::Unbounded))
+    }
+
+    /// True where `used` is the type `signal` (TYPE-12).
+    fn is_signal(&self, used: Use) -> bool {
+        let body = self.body();
+        let used = walk::own(body, used);
+        body.term_site(used.term) == used.at
+            && matches!(
+                body.term(used.term),
+                Term::Ref(NameKey::Builtin(word)) if &**word == "signal"
+            )
     }
 
     /// The one type inside `used`, read for `position`.
@@ -321,7 +378,7 @@ impl Reader<'_> {
         if !self.program.is_capability_type(ty) {
             return;
         }
-        let parameter = self.parent_form(used) == Some(WrittenForm::Param);
+        let parameter = self.holds(used) == Holds::Parameter;
         if (parameter && self.value_function) || self.operator_type_member(used) {
             return;
         }
@@ -351,7 +408,7 @@ impl Reader<'_> {
             .declaration
             .members
             .iter()
-            .filter(|property| body.origin(property.at).form == WrittenForm::NativeProperty)
+            .filter(|property| property.policy == Policy::Property)
         {
             // A property's name is its first token. It may be a reserved
             // word (LEX-9).
@@ -393,11 +450,11 @@ impl Reader<'_> {
     /// exception to a value function's ordinary value types.
     fn endpoint(&mut self, used: Use) {
         // The parameter whose whole type it is, or whose pack's type.
-        let parameter = match self.parent_form(used) {
-            Some(WrittenForm::Param) => true,
-            Some(WrittenForm::PackType) => self
+        let parameter = match self.holds(used) {
+            Holds::Parameter => true,
+            Holds::Pack => self
                 .parent_use(used)
-                .is_some_and(|pack| self.parent_form(pack) == Some(WrittenForm::Param)),
+                .is_some_and(|pack| self.holds(pack) == Holds::Parameter),
             _ => false,
         };
         let native = parameter && self.body().declaration.role == OwnerRole::NativeFunction;
@@ -421,7 +478,7 @@ impl Reader<'_> {
     /// TYPE-14: a set's element and a dictionary's key are never null
     /// and take no `?`.
     fn key(&mut self, used: Use, what: &str) {
-        if self.form(used) == WrittenForm::NullableType {
+        if self.is_constructor(used, TypeConstructor::Nullable) {
             self.diagnostics.emit(
                 error(
                     Category::Type,
@@ -481,7 +538,7 @@ impl Reader<'_> {
     /// TYPE-10: "fixed sizes are nonnegative constants. `unbounded` is
     /// the size sentinel."
     fn list_size(&mut self, used: Use) -> Constant {
-        if self.form(used) == WrittenForm::UnboundedSize {
+        if self.is_unbounded(used) {
             return Constant {
                 text: "unbounded".to_string(),
                 value: ConstantValue::Unbounded,
@@ -551,6 +608,8 @@ impl Reader<'_> {
         }
         // A lone name: a generic value parameter, or a constant of a
         // module (UNIT-13).
+        // UNIT-13: a name written as a name or as a type; a constant is
+        // read by its name wherever an ordinary value is.
         if matches!(self.form(used), WrittenForm::Name | WrittenForm::NamedType)
             && let Some(name) = self.name_of(used)
         {
@@ -762,10 +821,11 @@ impl Reader<'_> {
         let body = self.body();
         // What the delta is of, under a `?`.
         let mut of = super::type_input(body, used);
-        while let Some(inner) = of.filter(|of| self.form(*of) == WrittenForm::NullableType) {
+        while let Some(inner) = of.filter(|of| self.is_constructor(*of, TypeConstructor::Nullable))
+        {
             of = super::type_input(body, inner);
         }
-        let none = of.filter(|of| self.form(*of) == WrittenForm::SignalType);
+        let none = of.filter(|of| self.is_signal(*of));
         if let Some(of) = none {
             self.diagnostics.emit(
                 error(

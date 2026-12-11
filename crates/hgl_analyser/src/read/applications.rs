@@ -14,7 +14,7 @@ use crate::{codes, error};
 
 use super::declarations::{Form, Kind, generic_forms};
 use super::scan::{GenericList, generic_list};
-use super::{Id, Position, Reader, default_of, is_type_form, written_type};
+use super::{Holds, Id, Position, Reader, default_of, is_type_form, written_type};
 
 /// `1 argument`, `2 arguments`.
 fn arguments(count: u64) -> String {
@@ -298,7 +298,7 @@ impl Reader<'_> {
             } => {
                 // `...{Fields<i64>}` names no type pack, and has been
                 // reported as that (FN-8).
-                let in_named_pack = self.parent_form(node) == Some(WrittenForm::PackType);
+                let in_named_pack = self.holds(node) == Holds::Pack;
                 self.generic(name, *at, list.is_some() && !in_named_pack, position)
             }
             Binding::Local { at, kind } => {
@@ -306,10 +306,7 @@ impl Reader<'_> {
                 // const option (see `names_an_option`): the report says
                 // what a constraint may name.
                 let in_constraint = *kind == LocalKind::Parameter
-                    && matches!(
-                        self.parent_form(node),
-                        Some(WrittenForm::ConstraintRelation | WrittenForm::ConstraintSet)
-                    );
+                    && matches!(self.holds(node), Holds::Relation | Holds::Set);
                 self.not_a_type(name, kind.describe(), *at, in_constraint);
                 Type::Unknown
             }
@@ -1253,7 +1250,7 @@ impl Reader<'_> {
     /// acquire a constant field name when the body types its iterable.
     /// Check binding locations so a shadowing ordinary local stays ordinary.
     fn may_read_field_name_at_call(&self, node: Use) -> bool {
-        if self.parent_form(node) != Some(WrittenForm::GenericArgs) {
+        if self.holds(node) != Holds::GenericArguments {
             return false;
         }
         let Some((module, declaration)) = self
