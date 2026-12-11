@@ -16,7 +16,7 @@ use crate::hir::{
     ValueCategory,
 };
 use crate::program::{LocalKind, Program};
-use crate::syntax::{arg_keys_callee, child, has_token, tokens, ungrouped};
+use crate::syntax::{child, has_token, tokens, ungrouped};
 use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -863,13 +863,9 @@ impl<'a> Typer<'a> {
         else {
             return self.unread(node);
         };
-        // UNIT-10, GEN-17: an unbound `arg_keys` is the pack-key form.
-        // A resolved callee uses ordinary call and iteration typing.
-        let iterable = ungrouped(sequence.clone());
-        if let Some(callee) = arg_keys_callee(&iterable)
-            && self.binding_at(at.file, callee.span().start).is_none()
-        {
-            return self.pack_key_loop(node, &iterable);
+        // GEN-17: use the resolver's classification of the loop domain.
+        if self.env.module.pack_key_loops.contains(&at) {
+            return self.pack_key_loop(node, &ungrouped(sequence));
         }
         // The pattern's names: the identifiers directly inside the
         // statement, but the `in` that ends them (LEX-10).

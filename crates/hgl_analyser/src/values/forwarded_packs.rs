@@ -18,7 +18,7 @@ use crate::hir::{
 };
 use crate::program::{Binding, LocalKind};
 use crate::syntax::{
-    arg_keys_callee, child, has_token, is_pack_key_if, name_token, pack_key_branches,
+    child, has_token, is_arg_keys_call, is_pack_key_if, name_token, pack_key_branches,
     pack_member_names, tokens, ungrouped,
 };
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Pack, Parameter, Scalar, Type};
@@ -447,7 +447,7 @@ impl<'a> Typer<'a> {
             return;
         };
         // The resolver checks the required iterable syntax (FN-19).
-        if arg_keys_callee(&iterable).is_none() {
+        if !is_arg_keys_call(&iterable) {
             return;
         }
         let operand = pack_view(iterable.clone()).filter(|(view, _)| {

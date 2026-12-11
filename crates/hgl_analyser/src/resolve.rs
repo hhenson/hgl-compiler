@@ -77,6 +77,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             diagnostics,
             uses: Vec::new(),
             bindings: HashMap::new(),
+            pack_key_loops: HashSet::new(),
             decided: HashMap::new(),
             contextual_type_reports: HashMap::new(),
             default_type_reports: HashMap::new(),
@@ -90,6 +91,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             prelude,
             decisions,
             bindings,
+            pack_key_loops,
             decided,
             hidden_callables,
             contextual_type_reports,
@@ -109,6 +111,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
         module.uses = uses;
         module.decisions = decisions;
         module.bindings = bindings;
+        module.pack_key_loops = pack_key_loops;
         module.decided = decided;
         module.hidden_callables = hidden_callables;
         module.contextual_type_reports = contextual_type_reports;
@@ -291,6 +294,8 @@ struct Resolver<'a> {
     uses: Vec<NameUse>,
     /// What each resolved reference is bound to, by its `Ref` term.
     bindings: HashMap<TermKey, Binding>,
+    /// Statement loops whose domain resolved as the GEN-17 pack form.
+    pack_key_loops: HashSet<Location>,
     /// What each undecided `<…>` run was decided to be, by its `Select`.
     decided: HashMap<TermKey, Option<bool>>,
     /// Value-only reports wait for the GEN-14 argument kind to be known.
@@ -375,6 +380,8 @@ enum MissingName {
     Form,
     /// Record an unbound pack-view callee and defer to its checks (GEN-10).
     PackView,
+    /// Classify this statement loop as a pack loop if the name is absent (GEN-17).
+    PackKeyLoop(Location),
 }
 
 /// How a reference was written, and where.
@@ -1716,7 +1723,7 @@ impl Resolver<'_> {
                 self.walk(domain, Parent::Other, within);
                 self.walk(body, Parent::Other, within);
             }
-            (_, CollectionMode::Nothing) => self.for_statement(domain, binders, body, within),
+            (_, CollectionMode::Nothing) => self.for_statement(term, domain, binders, body, within),
             (_, CollectionMode::List | CollectionMode::Pack) => {
                 self.comprehension(term, domain, binders, body, collect, parent, within);
             }
@@ -1728,22 +1735,30 @@ impl Resolver<'_> {
 
     /// `for a, b in items { ... }`: the pattern's names are bound for the
     /// body, not for `items`.
-    fn for_statement(&mut self, domain: Use, binders: &[Binder], body: Use, within: Within) {
+    fn for_statement(
+        &mut self,
+        term: TermId,
+        domain: Use,
+        binders: &[Binder],
+        body: Use,
+        within: Within,
+    ) {
         let owner = self.store.owner(self.owner());
         let mut kind = LocalKind::Iteration;
         if let Some((callee, name, inputs)) = arg_keys_call(owner, domain, true) {
-            // UNIT-10, GEN-17: a binding makes this an ordinary call.
-            // With no binding, the pack form accounts for the callee.
-            let before = self.diagnostics.len();
-            if self
-                .lookup_name(name, Some(self.term_key(callee)), MissingName::Form)
-                .is_some()
-            {
-                self.arguments(inputs, within);
-            } else {
-                self.diagnostics.truncate(before);
+            // UNIT-10, UNIT-2, GEN-17: only an absent name selects the
+            // pack form. Publish that decision for the typing pass.
+            let at = Location::new(self.file_id, owner.origin(owner.term_site(term)).span);
+            self.lookup_name(
+                name,
+                Some(self.term_key(callee)),
+                MissingName::PackKeyLoop(at),
+            );
+            if self.pack_key_loops.contains(&at) {
                 kind = LocalKind::PackIterationKey;
                 self.pack_key_arguments(inputs, within);
+            } else {
+                self.arguments(inputs, within);
             }
         } else {
             self.walk(domain, Parent::Other, within);
@@ -2450,6 +2465,11 @@ impl Resolver<'_> {
         // No declaration binds one, the prelude's included, so its name
         // is not one the prelude is waited on for.
         if EndpointOperation::language_form(name).is_some() {
+            return None;
+        }
+
+        if let MissingName::PackKeyLoop(at) = missing {
+            self.pack_key_loops.insert(at);
             return None;
         }
 
