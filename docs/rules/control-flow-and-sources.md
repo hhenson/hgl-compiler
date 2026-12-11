@@ -20,7 +20,7 @@ transpiler: partial
   delta omits the child's arrival (hgl_spec#362, #1325). The child's own
   checked delta gives `value.unset_read`.
 - A child with fallible ordinary composition work is built when selected, and an
-  unselected child does not evaluate that work (#896, FN-9, ERR-5). Pass-through,
+  unselected child does not evaluate that work (#896, #1501, FN-9, ERR-5). Pass-through,
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
   requires of deferred children.
 - Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
@@ -74,9 +74,16 @@ lowering and transpiler: partial
 
 - A temporal return in a fixed-position or resolved constant-range loop selects the
   enclosing graph result. Only its continuing arm runs the rest of that pass,
-  later passes and the graph tail. Ordinary collections and unresolved ranges
+  later passes and the graph tail. A return inside a statement block has the same
+  continuation, with block-local names scoped under UNIT-12. This includes a temporal
+  `if` that initializes a binding in a wiring-time arm. Ordinary collections and unresolved ranges
   retain the lowering refusal. The hgraph writer budgets 128 expanded passes per
   graph for the nested selections. Outputless graphs remain under #1042.
+- A `switch` with no `default` whose resolved labels cover its `bool` or enum
+  selector, and every case body of which returns, returns on every path: it
+  completes a returning branch's continuation, after a loop pass or inside one
+  (#1502, CTRL-6, CTRL-14, CTRL-15). A covered `switch` with a case that can
+  reach its end does not.
 
 ## CTRL-6
 
@@ -91,11 +98,14 @@ analyser: partial
 - Left: Labels using module constants computed by calls still depend on
   constant evaluation (#240).
 
-transpiler: partial
+lowering, transpiler: partial
 
 - Value and temporal switches select by typed label value, with no fallthrough. An
   unmatched selector takes `default` if there is one, or fails with `switch.unmatched`
   in value code, hooks and both forms of composition.
+- A wiring-time switch with a possible miss and no default defers its enclosing
+  temporal arm until selection. Enclosing composition still checks the temporal
+  selector and labels for fallible work (#1501, CTRL-2, FN-9, ERR-5).
 - A case binding read after an ordinary or wiring-time switch is declared around
   the `switch` and given its value where the continuing case binds it (UNIT-12);
   one of a case of a `switch` nested in a case is declared by the outer `switch`

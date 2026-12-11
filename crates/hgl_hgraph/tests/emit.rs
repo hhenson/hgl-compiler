@@ -392,6 +392,42 @@ fn a_form_not_written_yet_blocks_what_reaches_it() {
     assert!(!unit.contains("reaches_a_division"), "{unit}");
 }
 
+/// TYPE-9: a whole atomic struct can carry supported set, map and growing
+/// list fields to lifted helpers. The unsupported shape is reported at
+/// the declaration and the trace that uses it.
+#[test]
+fn atomic_struct_collection_fields_are_emitted_independently() {
+    let emitted = emit_with(
+        &[(
+            "demo.atomic_collection_fields.hgl",
+            include_str!("fixtures/demo.atomic_collection_fields.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    let trace_diagnostic = "demo.atomic_collection_fields.hgl:39:36 the hgraph target does not write a temporal value of `atomic<WithPairs>` yet";
+    assert_eq!(
+        emitted.reported,
+        [
+            "demo.atomic_collection_fields.hgl:22:16 the hgraph target does not write a temporal value of `atomic<WithPairs>` yet",
+            trace_diagnostic,
+        ]
+    );
+    assert_eq!(
+        emitted
+            .blocked("an_atomic_struct_with_an_unsupported_dictionary")
+            .as_deref(),
+        Some(trace_diagnostic)
+    );
+    for name in [
+        "an_atomic_struct_with_a_set",
+        "an_atomic_struct_with_a_dictionary",
+        "an_atomic_struct_with_a_list",
+        "a_scalar_in_the_same_module",
+    ] {
+        assert_eq!(emitted.blocked(name), None, "{name}");
+    }
+}
+
 /// FN-1: "a `const` parameter takes what is fixed when the graph is
 /// built. In composition that is any ordinary value." A value hgraph has
 /// no scalar or nominal bundle of its own type for, a tuple, a fixed list,
@@ -444,14 +480,14 @@ fn configurations_are_written() {
         "::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::nested_scaled_hgl::impl_>(wiring_, x_hgl, s_hgl);",
         "::hgraph::Scalar<\"h\", ::std::optional<::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl>> h_hgl",
         "::hgraph::Scalar<\"hs\", ::hglrt::list<::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl>> hs_hgl",
+        "::hgraph::Scalar<\"t\", ::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl> t_hgl",
+        "::hgraph::Scalar<\"t\", ::std::optional<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>> t_hgl",
+        "::hgraph::Scalar<\"tagged\", ::hglrt::list<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>> tagged_hgl",
         // Non-bundled structs stay `configured<T>`, and keep unique wiring
         // when holding an `f64` (NUM-2).
-        "::hgraph::Scalar<\"t\", ::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>> t_hgl",
         "::hgraph::Scalar<\"s\", ::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl>> s_hgl",
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_scaled_hgl::impl_)",
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::above_hgl::impl_)",
-        "::hgraph::Scalar<\"t\", ::hglrt::configured<::std::optional<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>>> t_hgl",
-        "::hgraph::Scalar<\"tagged\", ::hglrt::configured<::hglrt::list<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>>> tagged_hgl",
         "::hgraph::Scalar<\"ts\", ::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Int>>> ts_hgl",
         // `error` (`hgraph::CanonicalError`) is a direct hgraph scalar
         // (hgraph#1880), and so are `error?` and `list<error>`.
@@ -711,6 +747,42 @@ fn a_fallible_read_in_a_selected_temporal_child_is_written() {
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
     assert_goldens("audit.raise_temporal_branch", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+}
+
+/// CTRL-2, CTRL-6, FN-9, ERR-5: a call in a mapping child can install a
+/// temporal arm without evaluating that arm's wiring-time switch.
+#[test]
+fn a_wiring_switch_in_a_temporal_arm_is_written_through_a_mapping_child() {
+    let emitted = emit_with(
+        &[(
+            "audit.wiring_switch_in_temporal_arm.hgl",
+            include_str!("fixtures/audit.wiring_switch_in_temporal_arm.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.output.tests.len(), 4);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+}
+
+/// CTRL-5, CTRL-6, CTRL-14, CTRL-15 (#1502): a covering enum `switch`
+/// with no `default` ends a loop's continuation and a selected pass.
+#[test]
+fn a_covering_switch_is_written_as_a_loop_return_continuation() {
+    let emitted = emit_with(
+        &[(
+            "audit.covered_switch_loop_return.hgl",
+            include_str!("fixtures/audit.covered_switch_loop_return.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.output.tests.len(), 2);
     for test in &emitted.output.tests {
         assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
     }

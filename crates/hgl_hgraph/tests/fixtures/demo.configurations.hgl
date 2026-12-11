@@ -31,7 +31,7 @@ struct NestedScale {
 }
 
 struct TaggedScale {
-    tags: set<i64>
+    tags: set<list<i64>>
     factor: f64
 }
 
@@ -73,9 +73,9 @@ fn nudged(x: i64, const by: i64?) -> i64 {
     }
 }
 
-# Nullables of a struct hgraph holds as a bundle (one that holds a list,
-# TYPE-9), of one it does not (one that holds a set) and of a tuple, a
-# list of each such struct, a list of tuples and a fixed list.
+# Nullable and list configurations of bundled structs (TYPE-9): one
+# with a list and one with a set. A nullable tuple, a list of tuples
+# and a fixed list are configured below as well.
 fn held_or(x: i64, const h: Holder?) -> i64 {
     when {
         if h != null { return x + h.n }
@@ -211,8 +211,8 @@ fn tagged_scaled(x: f64, const s: TaggedScale) -> bool {
 
 fn tagged_signs(x: f64) -> bool =>
     differ(
-        tagged_scaled(x, TaggedScale(tags: [1], factor: 0.0)),
-        tagged_scaled(x, TaggedScale(tags: [1], factor: -0.0)),
+        tagged_scaled(x, TaggedScale(tags: [[1]], factor: 0.0)),
+        tagged_scaled(x, TaggedScale(tags: [[1]], factor: -0.0)),
     )
 
 const fn over_value(x: f64, by: f64) -> bool => x /{zero: .ieee} by > 0.0

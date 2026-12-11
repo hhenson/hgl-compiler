@@ -86,7 +86,7 @@ mod constant;
 mod cycles;
 mod declare;
 mod declared;
-pub mod documentation;
+mod documentation;
 mod error_codes;
 pub mod formatting;
 mod forms;
@@ -819,9 +819,9 @@ fn analyse_with_test_candidates(
     // The body tree (#1254), built once per owner. Assembly, declaration
     // and resolution read it (slice 2, #1438), and so do the header and
     // phase passes, `forms` to `signatures` (slice 3, #1439), and the type
-    // and early constant readers (slice 4, #1440); the passes after them
-    // read the parser's trees still. Debug builds check it against the
-    // parser's trees on every analysis.
+    // and early constant readers (slice 4, #1440). Typing uses it for
+    // ordinary fuel and site lookup (slice 5, #1441). Debug builds check it against
+    // the parser's trees on every analysis.
     // `Rc` shares one tree between this function and the program.
     let bodies = std::rc::Rc::new(body::build(files));
     if cfg!(debug_assertions) {
@@ -830,8 +830,7 @@ fn analyse_with_test_candidates(
     let (mut program, module_files) =
         assemble::assemble(&bodies.store, &bodies.bridge, diagnostics);
     // The typing reads reach the tree through the program, during and
-    // after analysis: debug builds check each `node_at` answer against
-    // the owner's site index.
+    // after analysis, including when a target asks for an instance.
     program.body_tree = Some(std::rc::Rc::clone(&bodies));
     for (module, headers) in program.modules.iter_mut().zip(&module_files) {
         debug_assert!(
@@ -872,8 +871,7 @@ fn analyse_with_test_candidates(
     diagnostics.publish_warnings();
     // Both representations stay live to here, as they will while readers
     // move to the store. The program keeps the tree: a target's
-    // monomorphisation and layout queries type bodies after this, and
-    // debug builds check their `node_at` answers too.
+    // monomorphisation and layout queries type bodies after this.
     drop(bodies);
     program
 }

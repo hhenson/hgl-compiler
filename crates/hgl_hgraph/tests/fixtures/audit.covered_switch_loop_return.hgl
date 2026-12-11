@@ -1,0 +1,50 @@
+module audit.covered_switch_loop_return
+
+# CTRL-5, CTRL-6, CTRL-14, CTRL-15 (#1502): a `switch` with no `default`
+# whose labels cover its enum returns on every path.
+enum Side { buy, sell }
+
+# The fallthrough: the passes return early, and the graph tail is a
+# covering temporal switch.
+fn after_loop(open: bool, side: Side, value: i64, items: list<i64, 2>) -> i64 {
+    for item in items {
+        if open { return value + item }
+    }
+    switch side {
+        case .buy: return value
+        case .sell: return -value
+    }
+}
+
+# The same tail over a configured enum.
+fn after_loop_const(open: bool, value: i64, items: list<i64, 2>, const side: Side) -> i64 {
+    for item in items {
+        if open { return value + item }
+    }
+    switch side {
+        case .buy: return value
+        case .sell: return -value
+    }
+}
+
+test fallthrough_switch {
+    assert eval after_loop([true, false, false], [.buy, .buy, .sell], [1, 2, 3], [[10, 20], _, _]) == [11, 2, -3]
+    assert eval after_loop_const([true, false], [1, 2], [[10, 20], _], .sell) == [11, -2]
+}
+
+# The early return: a covering switch ends the selected pass.
+fn in_loop(open: bool, side: Side, value: i64, items: list<i64, 2>) -> i64 {
+    for item in items {
+        if open {
+            switch side {
+                case .buy: return value + item
+                case .sell: return value - item
+            }
+        }
+    }
+    return value
+}
+
+test early_return_switch {
+    assert eval in_loop([true, false, true], [.buy, .buy, .sell], [1, 2, 3], [[10, 20], _, _]) == [11, 2, -7]
+}

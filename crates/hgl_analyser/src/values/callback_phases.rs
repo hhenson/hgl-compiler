@@ -102,9 +102,10 @@ impl Typer<'_> {
                 // Charge a distinct alternative to the statement that needs
                 // it. Independent statements keep their own reading allowance.
                 let (left, cost) = budgets.entry(scope.clone()).or_insert_with(|| {
+                    let count = scope.descendants().count();
                     (
-                        super::allowance(scope) as usize,
-                        scope.descendants().count().max(1),
+                        super::allowance(u32::try_from(count).unwrap_or(u32::MAX)) as usize,
+                        count.max(1),
                     )
                 });
                 let Some(rest) = left.checked_sub(*cost) else {

@@ -8,9 +8,10 @@
 use crate::calls::{LeftOut, left_out, may_fail};
 use crate::instances::Instances;
 use hgl_analyser::hir::{
-    Body, Callee, Expr, ExprKind, Local, Node, Stmt, ValueCategory, walk_statement_nodes,
+    Body, Callee, Case, Expr, ExprKind, LabelValue, Local, Node, Stmt, ValueCategory,
+    walk_block_nodes_if, walk_statement_nodes,
 };
-use hgl_analyser::{Detail, Phase, Program, Role};
+use hgl_analyser::{Detail, Phase, Program, Role, Scalar, Type};
 use hgl_diagnostics::Location;
 
 /// EXPR-6: a scalar binary expression evaluates its right operand on every
@@ -139,25 +140,72 @@ pub fn may_return(statements: &[Stmt]) -> bool {
     found
 }
 
+/// CTRL-14: the selection needs a graph continuation if either arm can return.
+pub(crate) fn returning_temporal_if(expr: &Expr) -> bool {
+    let ExprKind::If {
+        condition,
+        then,
+        otherwise,
+        ..
+    } = &expr.kind
+    else {
+        return false;
+    };
+    condition.is_connection()
+        && [Some(then.as_ref()), otherwise.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|arm| {
+                let (statements, tail) = parts(arm);
+                may_return(statements) || returning(tail)
+            })
+}
+
+/// CTRL-5, CTRL-14: a selection over a connection can return from inside this body.
+pub(crate) fn temporal_return(body: &[Stmt]) -> bool {
+    let mut found = false;
+    walk_statement_nodes(body, &mut |node| match node {
+        Node::Expression(expr) => found |= returning_temporal_if(expr),
+        Node::Statement(Stmt::Switch {
+            selector,
+            cases,
+            default,
+            ..
+        }) if selector.is_connection() => {
+            found |= cases.iter().any(|case| may_return(&case.body))
+                || default.as_deref().is_some_and(may_return);
+        }
+        _ => {}
+    });
+    found
+}
+
 /// True where an `if` or a `switch` among `statements` has a `return`
 /// in it: it needs what follows it to lower its other paths.
 pub fn nested_return(statements: &[Stmt]) -> bool {
-    statements.iter().any(|statement| {
-        matches!(
-            statement,
-            Stmt::Switch { .. }
-                | Stmt::Expr(Expr {
-                    kind: ExprKind::If { .. },
-                    ..
-                })
-        ) && may_return(std::slice::from_ref(statement))
+    statements.iter().any(|statement| match statement {
+        // CTRL-14: a directly bound temporal selection can return just as
+        // one standing as a statement can.
+        Stmt::Declare {
+            value: Some(value), ..
+        } => returning_temporal_if(value),
+        Stmt::Expr(Expr {
+            kind: ExprKind::Block { .. },
+            ..
+        }) => temporal_return(std::slice::from_ref(statement)),
+        Stmt::Switch { .. }
+        | Stmt::Expr(Expr {
+            kind: ExprKind::If { .. },
+            ..
+        }) => may_return(std::slice::from_ref(statement)),
+        _ => false,
     })
 }
 
 /// `statements`, and after them `rest` where they can reach their end.
-pub fn continued(statements: &[Stmt], rest: &[Stmt]) -> Vec<Stmt> {
+pub fn continued(program: &Program, statements: &[Stmt], rest: &[Stmt]) -> Vec<Stmt> {
     let mut all = statements.to_vec();
-    if !always_returns(statements) {
+    if !always_returns(program, statements) {
         all.extend_from_slice(rest);
     }
     all
@@ -222,29 +270,46 @@ pub fn named_in(node: hgl_analyser::hir::Node, read: &mut Vec<usize>, declared: 
     }
 }
 
-/// True where every path through `statements` ends in a `return`: the
-/// last is one, or an `if` with an `else` or a `switch` with a
-/// `default` each branch of which always returns.
-pub fn always_returns(statements: &[Stmt]) -> bool {
+/// CTRL-5: a graph path is complete when its final statement returns or
+/// each path through its final block or selection returns. CTRL-6: a
+/// `switch` with no `default` qualifies where its resolved labels cover
+/// the selector's type ([`switch_cases_cover`]) and every case returns,
+/// since no other value can reach its end.
+pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
     match statements.last() {
         Some(Stmt::Return { .. }) => true,
-        Some(Stmt::Expr(Expr {
-            kind:
-                ExprKind::If {
-                    then,
-                    otherwise: Some(otherwise),
-                    ..
-                },
-            ..
-        })) => {
-            always_returns(&alternative_statements(Some(then)))
-                && always_returns(&alternative_statements(Some(otherwise)))
-        }
+        Some(Stmt::Expr(expr)) => expression_always_returns(program, expr),
         Some(Stmt::Switch {
+            selector,
             cases,
-            default: Some(default),
+            default,
             ..
-        }) => cases.iter().all(|case| always_returns(&case.body)) && always_returns(default),
+        }) => {
+            cases.iter().all(|case| always_returns(program, &case.body))
+                && match default {
+                    Some(default) => always_returns(program, default),
+                    None => switch_cases_cover(program, &selector.ty, cases),
+                }
+        }
+        _ => false,
+    }
+}
+
+/// The last expression of a statement block can itself be a block or an `if`.
+fn expression_always_returns(program: &Program, expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Block { statements, value } => match value {
+            Some(tail) => expression_always_returns(program, tail),
+            None => always_returns(program, statements),
+        },
+        ExprKind::If {
+            then,
+            otherwise: Some(otherwise),
+            ..
+        } => {
+            expression_always_returns(program, then)
+                && expression_always_returns(program, otherwise)
+        }
         _ => false,
     }
 }
@@ -317,6 +382,31 @@ pub fn computed_while_built(
     tails: &[&Expr],
 ) -> Option<Location> {
     computed_in(program, instances, statements, tails, &mut Vec::new())
+}
+
+/// CTRL-6: whether the resolved case labels cover both booleans or every
+/// member of the selector's enum, so a missing default cannot fail.
+pub fn switch_cases_cover(program: &Program, ty: &Type, cases: &[Case]) -> bool {
+    if cases.is_empty() {
+        return false;
+    }
+    let has_label = |value| cases.iter().any(|case| case.value.as_ref() == Some(&value));
+    match ty {
+        Type::Scalar(Scalar::Bool) => {
+            has_label(LabelValue::Bool(true)) && has_label(LabelValue::Bool(false))
+        }
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } => match program.modules[*module].details.get(*declaration) {
+            Some(Detail::Enum(read)) => {
+                (0..read.members.len()).all(|member| has_label(LabelValue::Member(member)))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// A named graph specialization visited while following composition.
@@ -418,9 +508,42 @@ fn composes_store_in(
     false
 }
 
-/// FN-9, ERR-5: ordinary fallible composition in a graph called at any
-/// depth must happen when the selected child is built. Follow each lowered
-/// specialization once; a node's hook runs later and is not traversed.
+/// CTRL-2, CTRL-6, FN-9: composing a temporal selection wires its key and
+/// evaluates its labels. Its arms are scanned separately so each can defer
+/// its own fallible work until activation.
+fn walk_built_nodes<'a>(
+    statements: &'a [Stmt],
+    tail: Option<&'a Expr>,
+    visit: &mut dyn FnMut(Node<'a>) -> bool,
+) {
+    walk_block_nodes_if(statements, tail, &mut |node| {
+        if !visit(node) {
+            return false;
+        }
+        match node {
+            Node::Expression(Expr {
+                kind: ExprKind::If { condition, .. },
+                ..
+            }) if condition.is_connection() => {
+                walk_built_nodes(&[], Some(condition), visit);
+            }
+            Node::Statement(Stmt::Switch {
+                selector, cases, ..
+            }) if selector.is_connection() => {
+                walk_built_nodes(&[], Some(selector), visit);
+                for case in cases {
+                    walk_built_nodes(&[], Some(&case.label), visit);
+                }
+            }
+            _ => return true,
+        }
+        false
+    });
+}
+
+/// FN-9, ERR-5: follow ordinary fallible composition through graphs called
+/// at build time, visiting each lowered specialization once. A node's hook
+/// runs later and is not traversed.
 fn computed_in(
     program: &Program,
     instances: &Instances,
@@ -431,22 +554,37 @@ fn computed_in(
     let mut found = None;
     let mut graphs = Vec::new();
     let mut visit = |node: Node| {
-        let Node::Expression(value) = node else {
-            return;
-        };
         if found.is_some() {
-            return;
+            return false;
         }
+        let value = match node {
+            // CTRL-2, CTRL-6: defer a wiring-time switch that can raise
+            // switch.unmatched until this child is selected. A temporal
+            // selector can miss only when it ticks.
+            Node::Statement(Stmt::Switch {
+                selector,
+                cases,
+                default: None,
+                at,
+            }) if !selector.is_connection()
+                && !switch_cases_cover(program, &selector.ty, cases) =>
+            {
+                found = Some(*at);
+                return false;
+            }
+            Node::Expression(value) => value,
+            _ => return true,
+        };
         if default_may_fail(program, value) {
             found = Some(value.at);
-            return;
+            return false;
         }
         if composed_graph(program, instances, value).is_some() {
             graphs.push(value.clone());
-            return;
+            return true;
         }
         if value.is_connection() {
-            return;
+            return true;
         }
         let computed = match &value.kind {
             ExprKind::Call { callee, .. } => {
@@ -463,10 +601,11 @@ fn computed_in(
         if computed && may_fail(value) {
             found = Some(value.at);
         }
+        found.is_none()
     };
-    walk_statement_nodes(statements, &mut visit);
+    walk_built_nodes(statements, None, &mut visit);
     for tail in tails {
-        tail.walk_nodes(&mut visit);
+        walk_built_nodes(&[], Some(tail), &mut visit);
     }
     if found.is_some() {
         return found;

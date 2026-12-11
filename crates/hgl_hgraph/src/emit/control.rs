@@ -768,7 +768,7 @@ impl Emitter<'_> {
                 });
             }
             emitter.statements(scope, &all, 2, text);
-            if given.is_none() && !always_returns(&all) {
+            if given.is_none() && !always_returns(emitter.program, &all) {
                 text.push_str(&format!(
                     "{INDENT}{INDENT}return ::{}::never<{schema}>({WIRING});\n",
                     runtime::NAMESPACE

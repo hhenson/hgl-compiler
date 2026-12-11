@@ -17,11 +17,11 @@
 //! Contextual reads are written at their expressions (`expressions`).
 
 use hgl_analyser::hir::{
-    Body, Case, Expr, ExprKind, LabelValue, Local, LocalId, Node, Stmt, walk_statement_nodes,
+    Body, Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
 };
 use hgl_analyser::{LocalKind, Program, Type};
 use hgl_lower::copies::Copies;
-use hgl_lower::graphs::{alternative_statements, always_returns};
+use hgl_lower::graphs::{alternative_statements, always_returns, switch_cases_cover};
 use hgl_lower::optimise::Optimisations;
 
 use super::Emitter;
@@ -348,7 +348,13 @@ impl Emitter<'_> {
                         let yields = scope.value_lambda;
                         bindings.arm(
                             emitter,
-                            || yields || !always_returns(&alternative_statements(Some(expr))),
+                            || {
+                                yields
+                                    || !always_returns(
+                                        self.program,
+                                        &alternative_statements(Some(expr)),
+                                    )
+                            },
                             |emitter| {
                                 emitter.branch(scope, expr, depth + 1, text);
                             },
@@ -540,7 +546,7 @@ impl Emitter<'_> {
                     let rewritten = hoisted_body(statements, &scope.hoisted, &scope.body.locals);
                     bindings.arm(
                         self,
-                        || !always_returns(&rewritten),
+                        || !always_returns(self.program, &rewritten),
                         |emitter| {
                             emitter.statements(scope, &rewritten, depth + 2, text);
                         },
@@ -556,13 +562,13 @@ impl Emitter<'_> {
                     let rewritten = hoisted_body(statements, &scope.hoisted, &scope.body.locals);
                     bindings.arm(
                         self,
-                        || !always_returns(&rewritten),
+                        || !always_returns(self.program, &rewritten),
                         |emitter| {
                             emitter.statements(scope, &rewritten, depth + 2, text);
                         },
                     );
                     text.push_str(&format!("{inner}}}\n"));
-                } else if !first && self.every_value(&selector.ty, cases) {
+                } else if switch_cases_cover(self.program, &selector.ty, cases) {
                     // The labels name every value the selector can hold,
                     // so no other is reached: C++ is told so.
                     text.push_str(&format!("{inner}else\n{inner}{{\n"));
@@ -623,47 +629,15 @@ impl Emitter<'_> {
     /// Writes the statements of `branch`, a block or the `if` of an
     /// `else if`, `depth` levels in, its value dropped.
     fn branch(&mut self, scope: &mut Scope, branch: &Expr, depth: usize, text: &mut String) {
-        let tail = match &branch.kind {
-            ExprKind::Block { statements, value } => {
-                self.statements(scope, statements, depth, text);
-                value.as_deref()
-            }
-            _ => Some(branch),
-        };
-        if let Some(tail) = tail {
-            let statement = Stmt::Expr(tail.clone());
-            if self.kind() == Some(Kind::Graph)
-                && matches!(&tail.kind, ExprKind::If { condition, .. } if condition.is_connection())
-            {
-                self.statements(scope, &[statement], depth, text);
-            } else {
-                self.statement(scope, &statement, depth, text);
-            }
-        }
-    }
-
-    /// True where the labels of `cases` name every value of `ty`: each
-    /// member of an enum, or both of `bool`'s (CTRL-6).
-    fn every_value(&self, ty: &Type, cases: &[Case]) -> bool {
-        let values: Vec<&LabelValue> = cases
-            .iter()
-            .filter_map(|case| case.value.as_ref())
-            .collect();
-        match ty {
-            Type::Scalar(hgl_analyser::Scalar::Bool) => {
-                values.contains(&&LabelValue::Bool(true))
-                    && values.contains(&&LabelValue::Bool(false))
-            }
-            Type::Named {
-                module,
-                declaration,
-                ..
-            } => match self.program.modules[*module].details.get(*declaration) {
-                Some(hgl_analyser::Detail::Enum(read)) => (0..read.members.len())
-                    .all(|member| values.contains(&&LabelValue::Member(member))),
-                _ => false,
-            },
-            _ => false,
+        if let ExprKind::Block {
+            statements,
+            value: None,
+        } = &branch.kind
+        {
+            self.statements(scope, statements, depth, text);
+        } else {
+            // CTRL-5, CTRL-14: the dropped tail is part of the same run.
+            self.statements(scope, &alternative_statements(Some(branch)), depth, text);
         }
     }
 

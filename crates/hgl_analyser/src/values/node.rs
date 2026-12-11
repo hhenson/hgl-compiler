@@ -25,13 +25,13 @@ impl<'a> Typer<'a> {
     /// The body of a node: its declarations and then its hooks (FN-2).
     /// A statement that is neither has been reported by `phases`, and
     /// is not read.
-    pub(super) fn node(mut self) -> Option<Body> {
+    pub(super) fn node_body(mut self) -> Option<Body> {
         let block = child(&self.env.declaration.syntax, SyntaxKind::Block)?;
         let mut statements = Vec::new();
         for statement in block.children() {
             // Each declaration and hook has its own allowance of rereads
             // (`Typer::begin_construct`).
-            self.begin_construct(&statement);
+            self.begin_written_construct(&statement);
             match statement.kind() {
                 SyntaxKind::StateDecl | SyntaxKind::CacheDecl => {
                     // TIME-5: "State initializers cannot read current
@@ -106,7 +106,7 @@ impl<'a> Typer<'a> {
         let block = child(&self.env.declaration.syntax, SyntaxKind::Block)?;
         let mut statements = Vec::new();
         for statement in block.children() {
-            self.begin_construct(&statement);
+            self.begin_written_construct(&statement);
             match statement.kind() {
                 SyntaxKind::StateDecl | SyntaxKind::CacheDecl => {
                     let initializer =
