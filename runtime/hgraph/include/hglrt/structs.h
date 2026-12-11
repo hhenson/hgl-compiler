@@ -760,6 +760,19 @@ namespace hglrt {
 template <class E, std::size_t N = 0>
 struct list_value {};
 
+/// TYPE-11: the positions of the list a window of maximum `Max` is held as
+/// in a bundle: its tick count, or none (a growing list) for a duration.
+/// Written where a generic struct's window maximum is its own parameter.
+template <auto Max>
+inline constexpr std::size_t window_positions = [] {
+    if constexpr (std::is_integral_v<decltype(Max)>) {
+        static_assert(Max > 0, "TYPE-11: a window's tick count is positive");
+        return static_cast<std::size_t>(Max);
+    } else {
+        return std::size_t{0};
+    }
+}();
+
 namespace detail {
 /// A concrete C++ member type as the value schema of a generic bundle
 /// field. These are the same shapes the compiler checks for a named field.

@@ -340,7 +340,9 @@ analyser: done
 
 transpiler: done
 
-- Completes on a bare return or body end, retaining locals across suspension. A source
-  can loop without a condition. A valued return has a defensive target report.
+- Completes on a bare return or body end, retaining locals across suspension. A
+  source's `while` with no condition is `while (true)`: the body suspends at each
+  `yield`, and `stop` runs when the run ends with it suspended there (SOURCE-1).
+  A valued return has a defensive target report.
 - A source instance with an empty field layout or with every yield removed by a
   constant field guard completes without publishing.
