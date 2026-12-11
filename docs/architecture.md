@@ -176,6 +176,8 @@ the job the way the design needs is dropped.
 | `dirs` | `hgl_hgraph_driver` | the user's cache directory, where the hgraph target's builds are kept |
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
 | `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them |
+| `proc-macro2` | `hgl_analyser`'s tests | lexes the analyser's own Rust files for the body-tree boundary check's `WrittenForm::` count (#1552) |
+| `syn` | `hgl_analyser`'s tests | parses the analyser's own Rust files for the same check's items that would hide a `WrittenForm` tag: imports, renames, aliases, constants and `impl`s (#1552) |
 
 The hgraph target's build driver runs programs, not crates: GCC 15 or
 later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`

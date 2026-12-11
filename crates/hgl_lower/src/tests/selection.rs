@@ -966,3 +966,106 @@ fn huge(key: bool) -> i64 {
         &reasons::PASS_EXPANSION_LIMIT
     );
 }
+
+/// CTRL-5, CTRL-14, CTRL-15 (#1503): both arms of a guarded pass continue,
+/// so selection lowering writes every later pass twice: passes `0..<n`
+/// are written `2^n - 1` times. The budget counts written copies, so 7
+/// passes (127) fit 128, 8 passes (255) do not, though 8 < 128, and a
+/// loop whose passes are written once still fits at 128 passes.
+#[test]
+fn guarded_passes_charge_every_written_copy() {
+    use crate::each::expand_returning_loops;
+
+    let source = r#"module m
+fn seven(key: bool, other: bool) -> i64 {
+    for item in 0..<7 { if key { if other { return item } } }
+    return 0
+}
+fn eight(key: bool, other: bool) -> i64 {
+    var total = 0
+    for item in 0..<8 { if key { if other { return item } } }
+    return total
+}
+fn once(key: bool) -> i64 {
+    for item in 0..<128 { if key { return item } }
+    return 0
+}
+fn sixty_four(key: bool, other: bool) -> i64 {
+    for item in 0..<64 { if key { if other { return item } } }
+    return 0
+}
+fn mixed(key: bool, other: bool) -> i64 {
+    for first in 0..<8 { if key { if other { return first } } }
+    for second in 0..<121 { if key { return second } }
+    return 0
+}
+fn nested(const gate: bool, key: bool) -> i64 {
+    if gate { for inner in 0..<7 { if key { return inner } } }
+    for tail in 0..<122 { if key { return tail } }
+    return 0
+}
+fn nested_empty(const gate: bool, key: bool) -> i64 {
+    if gate {
+        for inner in 0..<7 {
+            for empty in 0..<0 { if key { return empty } }
+        }
+    }
+    for tail in 0..<122 { if key { return tail } }
+    return 0
+}
+fn nested_bound(const gate: bool, key: bool) -> i64 {
+    if gate {
+        for outer in 1..<8 {
+            for inner in 0..<outer { if key { return inner } }
+        }
+    }
+    for tail in 0..<122 { if key { return tail } }
+    return 0
+}
+fn early(key: bool, other: bool) -> i64 {
+    return 0
+    for item in 0..<8 { if key { if other { return item } } }
+    return 1
+}
+fn exposed(key: bool, other: bool) -> i64 {
+    for item in 0..<8 {
+        if key { if other { return item } }
+        return item
+    }
+    return 1
+}
+"#;
+    let program = program(&[("m.hgl", source)]);
+    let expand = |name| expand_returning_loops(&program, body(&program, "m", name), 128);
+    assert!(expand("seven").is_ok());
+    assert!(expand("once").is_ok());
+    // `mixed`: 8 + 121 original passes exceed 128 at the second loop, but
+    // the first already writes 255 copies, so it is the one reported.
+    // `nested`: `tail` is expanded first and leaves 6 passes, so `inner` is
+    // refused, but its passes would make the `if gate` arms both continue:
+    // `tail` alone is written twice (244), so it is the one reported.
+    // `nested_empty`: `inner`'s only return is in a range with no passes,
+    // so its passes do not return, `tail` is written once (122), and the
+    // refused `inner` is the one reported. `nested_bound`: `outer` is
+    // refused, so `inner`, bounded by its item, stays a loop; each pass of
+    // `outer` would expand it and return, so `tail` (244) is reported.
+    for (name, range) in [
+        ("eight", "item in 0..<8"),
+        ("sixty_four", "item in 0..<64"),
+        ("mixed", "first in 0..<8"),
+        ("nested", "tail in 0..<122"),
+        ("nested_empty", "inner in 0..<7"),
+        ("nested_bound", "tail in 0..<122"),
+        // The writer goes on past a direct `return`, before the loop or
+        // exposed in an expanded pass, so its 255 copies still count.
+        ("early", "item in 0..<8"),
+        ("exposed", "item in 0..<8"),
+    ] {
+        let refused = expand(name).unwrap_err();
+        assert_eq!(refused.reason, &reasons::PASS_EXPANSION_LIMIT);
+        // Reported at the loop's item, as the existing local limit is.
+        let declared = source.find(&format!("fn {name}(")).unwrap();
+        let expected = declared + source[declared..].find(range).unwrap();
+        assert_eq!(refused.at.span.start as usize, expected);
+    }
+}
