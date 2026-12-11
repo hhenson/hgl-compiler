@@ -23,10 +23,11 @@ crates/hgl_cli/tests/fixtures/demo.window_children.hgl	9	compiler	Hgraph child s
 crates/hgl_cli/tests/fixtures/demo.window_withdrawal.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_cli/tests/fixtures/test_local_declarations.hgl	10	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/audit.capture_keys.hgl	3	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/audit.covered_switch_loop_return.hgl	2	compiler	Covering enum switch as a loop return continuation and early return #1502
 crates/hgl_hgraph/tests/fixtures/audit.loop_nonlocal.hgl	3	compiler	A held producer port, stable local source and ordered fitted arguments in fixed-position loop emission #1405
 crates/hgl_hgraph/tests/fixtures/audit.multiple_bindings.hgl	9	compiler	Independent selection outputs, eager child terminals and definite captures after wiring-time loops #1386
 crates/hgl_hgraph/tests/fixtures/audit.raise_temporal_branch.hgl	2	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/audit.temporal_loop_return.hgl	5	compiler	Early return, carried bindings and continuation lifetime in enumerable graph passes #1406
+crates/hgl_hgraph/tests/fixtures/audit.temporal_loop_return.hgl	7	compiler	Early return, carried bindings and continuation lifetime in enumerable graph passes #1406
 crates/hgl_hgraph/tests/fixtures/audit.var_and_value.hgl	9	compiler	Consumed selection outputs, nested reference bundles and wiring-time expression bindings #1386
 crates/hgl_hgraph/tests/fixtures/audit.wiring_switch_in_temporal_arm.hgl	4	compiler	Selection-time switch failures and enclosing mapping composition #1501
 crates/hgl_hgraph/tests/fixtures/core_conformance.named_test_helpers.hgl	2	compiler	baseline 2026-12-06
@@ -34,6 +35,7 @@ crates/hgl_hgraph/tests/fixtures/demo.activity.hgl	4	compiler	baseline 2026-12-0
 crates/hgl_hgraph/tests/fixtures/demo.apps.backtest.hgl	0	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.apps.hgl	1	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.apps.live.hgl	0	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.atomic_collection_fields.hgl	5	compiler	TYPE-9 native bundle emission and same-module diagnostic isolation (#1226)
 crates/hgl_hgraph/tests/fixtures/demo.atomic_list_fields.hgl	7	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.atomic_struct_dict.hgl	8	compiler	Hgraph TSD of TS<S> entries, entry delta and staged keyed writes for dict<K, atomic<S>> #1224
 crates/hgl_hgraph/tests/fixtures/demo.bare_callback_templates.hgl	4	compiler	baseline 2026-12-06

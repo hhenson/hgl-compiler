@@ -154,7 +154,7 @@ struct PairScope {
     anonymous: Option<Anonymous>,
     immediate_values: Option<ImmediateBindings>,
     hook: Option<Hook>,
-    callable: Option<SyntaxNode>,
+    callable: Option<crate::body::Site>,
     naming: Option<Location>,
     binding_child: Option<Location>,
     designating: Option<Location>,
@@ -224,7 +224,7 @@ impl PairScope {
                 .as_ref()
                 .and_then(|scope| scope.immediate_values.clone()),
             hook: typer.modes.hook,
-            callable: typer.modes.callable.clone(),
+            callable: typer.modes.callable,
             naming: typer.modes.naming,
             binding_child: typer.modes.binding_child,
             designating: typer.modes.designating,
@@ -922,7 +922,12 @@ impl<'a> Typer<'a> {
     ) -> Vec<(Option<SyntaxToken>, SyntaxNode)> {
         arguments_of(list)
             .into_iter()
-            .filter(|(_, value)| Some(value) != self.modes.callable.as_ref())
+            .filter(|(_, value)| {
+                !self
+                    .modes
+                    .callable
+                    .is_some_and(|site| self.written_node(site) == value)
+            })
             .collect()
     }
 

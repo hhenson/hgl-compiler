@@ -895,7 +895,9 @@ pub(crate) fn reread_parameter_default(
         fallback = InstanceSites::new(owner);
         &fallback
     };
-    let bindings = sites_in(&sites.bindings, declared)
+    let body = program.body_tree.as_ref()?.store.owner(declared.owner?);
+    let at = Location::new(declared.at.file, body.origin(body.at).span);
+    let bindings = sites_in(&sites.bindings, at)
         .iter()
         .map(|&(at, index)| (at, &owner.uses[index].binding))
         .collect();
@@ -919,7 +921,7 @@ pub(crate) fn reread_parameter_default(
         }
         project(ty)
     };
-    let types: Vec<_> = sites_in(&sites.written, declared)
+    let types: Vec<_> = sites_in(&sites.written, at)
         .iter()
         .filter(|&&(at, _)| within(at))
         .map(|&(key, index)| {
@@ -928,7 +930,7 @@ pub(crate) fn reread_parameter_default(
         })
         .collect();
     let written = types.iter().map(|(at, ty)| (*at, ty)).collect();
-    let applied_calls: Vec<_> = sites_in(&sites.calls, declared)
+    let applied_calls: Vec<_> = sites_in(&sites.calls, at)
         .iter()
         .filter(|&&(at, _)| within(at))
         .map(|&(at, index)| {

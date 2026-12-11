@@ -35,6 +35,10 @@ pub(crate) const CONVERTED: &[&str] = &[
     "read/scan.rs",
     "types.rs",
     "constant.rs",
+    // Slice 5 (#1441), family 1: shared typing infrastructure.
+    "values.rs",
+    "values/modes.rs",
+    "values/fit.rs",
 ];
 
 /// What a converted file's code may not write: the parser's syntax types
@@ -54,9 +58,15 @@ const FORBIDDEN: &[&str] = &[
     ".syntax",
     "syntax_node",
     ".node(",
-    "site_of(&",
+    ".site_of(",
+    ".site_in_file(",
     "locate_node",
+    "locate_site",
     "node_of_use",
+    ".written_node(",
+    ".written_site(",
+    ".node_at(",
+    ".syntax_of(",
     ".use_of(",
     "bridge.files",
     "bridge.owners",

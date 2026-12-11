@@ -6,13 +6,13 @@ use std::collections::HashSet;
 use hgl_parser::{HasSpan, SyntaxElement, SyntaxKind, SyntaxNode};
 use hgl_source::Span;
 
-use super::view::line_endings;
+use super::line_endings;
 
 /// A written signature, with binding sites already excluded from linking.
-pub type WrittenSignature = Vec<SignaturePart>;
+pub(crate) type WrittenSignature = Vec<SignaturePart>;
 
 /// One plain stretch of a signature or a name that can link (SDOC-4).
-pub enum SignaturePart {
+pub(crate) enum SignaturePart {
     /// Text to show as written.
     Text(String),
     /// A name that may resolve in the declaration's source scope.

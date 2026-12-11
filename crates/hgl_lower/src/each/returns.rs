@@ -12,7 +12,7 @@ use hgl_analyser::{LocalKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 
 use super::{Over, classify};
-use crate::graphs::{may_return, parts, returning};
+use crate::graphs::temporal_return;
 use crate::{reasons, selection::Unwritten};
 
 /// CTRL-5: put each enumerable pass in source order before the loop's tail.
@@ -42,41 +42,6 @@ pub fn expand_returning_loops<'a>(
     };
     expansion.run(&mut body.statements)?;
     Ok(Cow::Owned(body))
-}
-
-fn temporal_return(body: &[Stmt]) -> bool {
-    let mut found = false;
-    walk_statement_nodes(body, &mut |node| match node {
-        Node::Expression(Expr {
-            kind:
-                ExprKind::If {
-                    condition,
-                    then,
-                    otherwise,
-                    ..
-                },
-            ..
-        }) if condition.is_connection() => {
-            found |= [Some(then.as_ref()), otherwise.as_deref()]
-                .into_iter()
-                .flatten()
-                .any(|arm| {
-                    let (stmts, tail) = parts(arm);
-                    may_return(stmts) || returning(tail)
-                });
-        }
-        Node::Statement(Stmt::Switch {
-            selector,
-            cases,
-            default,
-            ..
-        }) if selector.is_connection() => {
-            found |= cases.iter().any(|case| may_return(&case.body))
-                || default.as_deref().is_some_and(may_return);
-        }
-        _ => {}
-    });
-    found
 }
 
 struct Expansion<'a> {

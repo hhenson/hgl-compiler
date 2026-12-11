@@ -82,7 +82,7 @@ fn window(emitter: &Emitter, ty: &Type) -> Option<Window> {
     // (TYPE-11), and is not written yet: a scalar's, an enum's and a
     // bundled struct's are, each held whole as hgraph's value of its C++
     // type, as a scalar's `TS` holds it. A struct whose TYPE-9 bundle is
-    // declined (a set or a tuple field, say) is not written.
+    // declined (a tuple field, for example) is not written.
     let element = match value.as_ref() {
         Type::Scalar(Scalar::Any) => return None,
         Type::Scalar(_) => cpp_type(emitter.program, value)?,

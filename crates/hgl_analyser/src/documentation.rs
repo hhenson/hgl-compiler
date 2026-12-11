@@ -1,5 +1,4 @@
-//! Checks documentation keys (SDOC-3) after signatures are read and
-//! projects the checked interface for documentation (SDOC-4, SDOC-9).
+//! Checks documentation keys (SDOC-3) after signatures are read.
 //!
 //! The parser attaches each `/** ... */` to the declaration after it
 //! (SDOC-1): the comment is that declaration's first token. This pass
@@ -8,18 +7,13 @@
 //! section names a parameter or a generic parameter of the declaration.
 //!
 //! SDOC-6: "Documentation-only changes do not affect execution,
-//! overload resolution, or provider semantics." The documentation views
-//! are built on demand by the documentation stage.
-
+//! overload resolution, or provider semantics." This pass records
+//! nothing; the documentation stage (`hgl_doc`) makes the views it
+//! publishes.
 //!
 //! The check reads the body store (`crate::body`): each owner's
 //! descriptor and the comment the parser attached to it, its members,
-//! each error code and each file's module line. The views the
-//! documentation stage publishes are in `view`, outside analysis.
-
-mod comment;
-mod signature;
-mod view;
+//! each error code and each file's module line.
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_parser::documentation::Comment;
@@ -29,10 +23,6 @@ use crate::body::{BodyStore, OriginId, OwnerBody, Policy, TokenSite, WrittenForm
 use crate::program::Program;
 use crate::types::Detail;
 use crate::{codes, error};
-
-pub use comment::{CommentDocumentation, Entry, Example, Fence, Markdown, Section};
-pub use signature::{SignaturePart, WrittenSignature};
-pub use view::{DeclarationDocumentation, ItemDocumentation, WrittenParameter};
 
 /// The names a declaration's documentation may key its sections by.
 /// `None` where this pass does not check that section.

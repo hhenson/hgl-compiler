@@ -5,7 +5,7 @@ use hgl_parser::documentation::{Comment, attached, fenced_lines, markdown_exampl
 use hgl_parser::{SyntaxKind, SyntaxNode};
 
 /// A comment's normalized text and SDOC-2, SDOC-3 and SDOC-9 layout.
-pub struct CommentDocumentation {
+pub(crate) struct CommentDocumentation {
     /// The complete normalized comment.
     pub text: String,
     /// Its first paragraph.
@@ -17,7 +17,7 @@ pub struct CommentDocumentation {
 }
 
 /// A recognized SDOC heading, authored heading or unheaded prose.
-pub struct Section {
+pub(crate) struct Section {
     /// The heading, if present, including its final colon.
     pub heading: Option<String>,
     /// Whether SDOC-3 defines the heading.
@@ -31,7 +31,7 @@ pub struct Section {
 }
 
 /// A key and description from a structured section (SDOC-3).
-pub struct Entry {
+pub(crate) struct Entry {
     /// The written key.
     pub key: String,
     /// The Markdown description.
@@ -39,7 +39,7 @@ pub struct Entry {
 }
 
 /// A CommonMark HGL fence (SDOC-7, SDOC-9).
-pub struct Example {
+pub(crate) struct Example {
     /// The code inside its delimiters.
     pub code: String,
     /// Its position in Examples, or none outside Examples.
@@ -50,7 +50,7 @@ pub struct Example {
 
 /// Normalized comment Markdown and its HGL fences.
 #[derive(Default)]
-pub struct Markdown {
+pub(crate) struct Markdown {
     /// The fragment's text.
     pub text: String,
     /// HGL fences by byte offset within the fragment.
@@ -72,7 +72,7 @@ impl Markdown {
 }
 
 /// An HGL fence in a document fragment (SDOC-7, SDOC-9).
-pub struct Fence {
+pub(crate) struct Fence {
     /// The byte offset of the CommonMark fence.
     pub offset: usize,
     /// The code inside its delimiters.

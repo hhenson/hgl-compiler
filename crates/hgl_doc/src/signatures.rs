@@ -1,9 +1,8 @@
-//! Renders the analyser's signature text and links the supplied SDOC-4
+//! Renders a view's signature text and links the supplied SDOC-4
 //! reference sites in the same source scope as comment references.
 
-use hgl_analyser::documentation::{SignaturePart, WrittenSignature};
-
 use crate::markdown::escaped;
+use crate::view::{SignaturePart, WrittenSignature};
 
 /// Renders a checked header, preserving its spelling and whitespace.
 pub(crate) fn render(
