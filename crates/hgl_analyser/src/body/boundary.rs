@@ -11,6 +11,19 @@
 //! (`Bridge::handle`) for the readers not yet converted; it never reads
 //! one. Slice 7 (#1443) makes the list every Rust file of the analyser
 //! but this module's builder.
+//!
+//! A converted reader selects on the term and its head, and reads the
+//! written form only for a rule that judges it (body-tree design, rule 7;
+//! #1552). [`WRITTEN_FORMS`] counts each converted file's `WrittenForm::`
+//! reads, and its test holds every file to its row exactly. The count
+//! reads the file's tokens (`proc-macro2`), so spacing, line breaks and
+//! comments do not move it, and no file outside the builder may hide a
+//! tag from it: by importing a tag, renaming or aliasing the type,
+//! holding a tag in a constant or implementing the type. That check
+//! reads the file's items as `syn` parses them ([`hidden_forms`]).
+//! The count is a measure, not a proof: a predicate the builder defines
+//! on `WrittenForm` is outside it, and review still holds each read to
+//! rule 7.
 
 /// The converted files, relative to the crate's `src`.
 pub(crate) const CONVERTED: &[&str] = &[
@@ -40,6 +53,49 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/modes.rs",
     "values/fit.rs",
 ];
+
+/// The `WrittenForm::` reads of each converted file's code, counted by
+/// [`written_forms`] over its tokens (body-tree design, rule 7; #1552).
+/// The test fails on a count above its row, and on one below it until the
+/// row is lowered, so the table stays exact. A change that lowers a count
+/// lowers its row. A change that raises one raises its row in view of the
+/// reviewer, and its pull request names the rule that judges the written
+/// form there (the design's "Rule and origin evidence" column). Every
+/// converted file has a row, and every row is a converted file. The
+/// counts of slices 2 to 4 were set on main `a416baf4`, and family 1's
+/// when #1546 landed, both before the rule. #1558 lowers those of
+/// `phases.rs`, `forms.rs`, `read.rs` and `read/forms.rs`, and #1041
+/// replaces `constant.rs`.
+pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
+    // Slice 2 (#1438).
+    ("assemble.rs", 1),
+    ("declare.rs", 6),
+    ("imports.rs", 0),
+    ("documentation.rs", 1),
+    ("resolve.rs", 37),
+    // Slice 3 (#1439).
+    ("forms.rs", 12),
+    ("phases.rs", 50),
+    ("laws.rs", 11),
+    ("signatures.rs", 7),
+    ("signatures/native.rs", 2),
+    // Slice 4 (#1440).
+    ("read.rs", 31),
+    ("read/applications.rs", 15),
+    ("read/declarations.rs", 9),
+    ("read/forms.rs", 44),
+    ("read/packs.rs", 8),
+    ("read/scan.rs", 33),
+    ("types.rs", 0),
+    ("constant.rs", 48),
+    // Slice 5 (#1441), family 1 (#1546, landed before the rule).
+    ("values.rs", 2),
+    ("values/modes.rs", 0),
+    ("values/fit.rs", 0),
+];
+
+/// The type whose paths [`WRITTEN_FORMS`] counts.
+const WRITTEN_FORM: &str = "WrittenForm";
 
 /// What a converted file's code may not write: the parser's syntax types
 /// and AST, rowan, the shared syntax helpers, a record's syntax handle
@@ -77,12 +133,367 @@ const FORBIDDEN: &[&str] = &[
 /// text and no tree.
 const ALLOWED: &[&str] = &["use hgl_parser::documentation::Comment;"];
 
+/// A line's code: what stands before a comment.
+fn code(line: &str) -> &str {
+    line.split("//").next().unwrap_or("").trim()
+}
+
+/// One token of Rust code and the line it starts on: an identifier or
+/// keyword, a `::`, or one other punctuation character. Comments,
+/// literals, lifetimes and whitespace make no token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Token {
+    text: String,
+    line: usize,
+}
+
+impl Token {
+    /// True for the name `WrittenForm`, written raw (`r#WrittenForm`) or
+    /// not. A keyword is matched on the text as written: `r#use` is no
+    /// keyword.
+    fn is_written_form(&self) -> bool {
+        self.text.strip_prefix("r#").unwrap_or(&self.text) == WRITTEN_FORM
+    }
+}
+
+/// The tokens of a file's code, as Rust lexes them. `proc-macro2` does
+/// the lexing. A file that does not lex fails the test.
+fn tokens(text: &str) -> Vec<Token> {
+    let stream: proc_macro2::TokenStream = text
+        .parse()
+        .unwrap_or_else(|error| panic!("the file does not lex as Rust: {error:?}"));
+    stream_tokens(stream)
+}
+
+/// The tokens of a lexed stream: its token trees flattened, a `::`
+/// joined, literals and lifetimes dropped.
+fn stream_tokens(stream: proc_macro2::TokenStream) -> Vec<Token> {
+    use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
+
+    // Appends the tokens of `stream`, a group's delimiters around its
+    // own tokens.
+    fn flatten(stream: TokenStream, found: &mut Vec<Token>) {
+        let mut trees = stream.into_iter().peekable();
+        while let Some(tree) = trees.next() {
+            let line = tree.span().start().line;
+            match tree {
+                TokenTree::Group(group) => {
+                    let (open, close) = match group.delimiter() {
+                        Delimiter::Parenthesis => ("(", ")"),
+                        Delimiter::Brace => ("{", "}"),
+                        Delimiter::Bracket => ("[", "]"),
+                        Delimiter::None => ("", ""),
+                    };
+                    let push = |found: &mut Vec<Token>, text: &str, line| {
+                        if !text.is_empty() {
+                            found.push(Token {
+                                text: text.to_owned(),
+                                line,
+                            });
+                        }
+                    };
+                    push(found, open, line);
+                    flatten(group.stream(), found);
+                    push(found, close, group.span_close().start().line);
+                }
+                TokenTree::Ident(ident) => found.push(Token {
+                    text: ident.to_string(),
+                    line,
+                }),
+                TokenTree::Punct(punct) => {
+                    let joined = |next: &Option<&TokenTree>, c| matches!(next, Some(TokenTree::Punct(p)) if p.as_char() == c);
+                    match punct.as_char() {
+                        // A lifetime or label: its name is no keyword.
+                        '\'' if punct.spacing() == Spacing::Joint => {
+                            trees.next();
+                        }
+                        ':' if punct.spacing() == Spacing::Joint && joined(&trees.peek(), ':') => {
+                            trees.next();
+                            found.push(Token {
+                                text: "::".to_owned(),
+                                line,
+                            });
+                        }
+                        c => found.push(Token {
+                            text: c.to_string(),
+                            line,
+                        }),
+                    }
+                }
+                TokenTree::Literal(_) => {}
+            }
+        }
+    }
+
+    let mut found = Vec::new();
+    flatten(stream, &mut found);
+    found
+}
+
+/// The number of `WrittenForm::` reads in one file's code: the type's
+/// name followed by a path separator, whatever the spacing between them.
+fn written_forms(text: &str) -> usize {
+    let tokens = tokens(text);
+    tokens
+        .windows(2)
+        .filter(|pair| pair[0].is_written_form() && pair[1].text == "::")
+        .count()
+}
+
+/// The places in a file's code that would let it read a written-form tag
+/// without the counted path, with their line numbers: a `use` that
+/// imports a tag (`WrittenForm::Paren`, `WrittenForm::*`,
+/// `WrittenForm::{…}`), a rename (`WrittenForm as F`), a type alias of
+/// the type (an associated type and a trait's default included), a
+/// constant or static whose type names it (a trait's constant with a
+/// default included), and an `impl` whose self type is it, where
+/// `Self::` would name a tag. `syn` parses the file, so these are its
+/// items as Rust reads them, nested ones included. A macro's body is
+/// tokens to `syn`: its literal imports and renames are found by
+/// [`macro_forms`], and the right side of each literal `type … = …;` is
+/// parsed and judged as an alias's type; an item a macro assembles from
+/// its inputs is not seen. A file that does not parse fails the test.
+fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
+    use syn::ext::IdentExt;
+    use syn::visit::{self, Visit};
+    use syn::{Ident, Type, UseTree};
+
+    fn is_written_form(ident: &Ident) -> bool {
+        ident.unraw() == WRITTEN_FORM
+    }
+
+    fn line(ident: &Ident) -> usize {
+        ident.span().start().line
+    }
+
+    /// The `WrittenForm` a type is, through parentheses: a path that
+    /// ends in it. A type that only holds it, `(WrittenForm,)` or
+    /// `Vec<WrittenForm>`, is not it.
+    fn written_form_type(ty: &Type) -> Option<&Ident> {
+        match ty {
+            Type::Paren(inner) => written_form_type(&inner.elem),
+            Type::Group(inner) => written_form_type(&inner.elem),
+            Type::Path(path) if path.qself.is_none() => path
+                .path
+                .segments
+                .last()
+                .map(|segment| &segment.ident)
+                .filter(|ident| is_written_form(ident)),
+            _ => None,
+        }
+    }
+
+    /// Every `WrittenForm` a type names, at any depth.
+    #[derive(Default)]
+    struct Named(Vec<usize>);
+
+    impl<'ast> Visit<'ast> for Named {
+        fn visit_path_segment(&mut self, segment: &'ast syn::PathSegment) {
+            if is_written_form(&segment.ident) {
+                self.0.push(line(&segment.ident));
+            }
+            visit::visit_path_segment(self, segment);
+        }
+    }
+
+    /// The hidden reads found in the items visited.
+    #[derive(Default)]
+    struct Finder(Vec<(usize, &'static str)>);
+
+    impl Finder {
+        fn import(&mut self, tree: &UseTree) {
+            match tree {
+                UseTree::Path(path) if is_written_form(&path.ident) => {
+                    self.0
+                        .push((line(&path.ident), "an import of a `WrittenForm` tag"));
+                }
+                UseTree::Path(path) => self.import(&path.tree),
+                UseTree::Rename(rename) if is_written_form(&rename.ident) => {
+                    self.0
+                        .push((line(&rename.ident), "a rename of `WrittenForm`"));
+                }
+                UseTree::Group(group) => group.items.iter().for_each(|tree| self.import(tree)),
+                UseTree::Name(_) | UseTree::Rename(_) | UseTree::Glob(_) => {}
+            }
+        }
+
+        /// The literal aliases in a macro's tokens, at any depth: the
+        /// tokens between a `type`'s `=` and its `;`, parsed as a type and
+        /// judged as an alias item's type is. A right side that does not
+        /// parse, one made from the macro's inputs, is not seen.
+        fn macro_aliases(&mut self, stream: proc_macro2::TokenStream) {
+            use proc_macro2::{Spacing, TokenTree};
+
+            let trees: Vec<TokenTree> = stream.into_iter().collect();
+            let punct = |tree: &TokenTree, c| matches!(tree, TokenTree::Punct(p) if p.as_char() == c && p.spacing() == Spacing::Alone);
+            let mut index = 0;
+            while index < trees.len() {
+                match &trees[index] {
+                    TokenTree::Group(group) => self.macro_aliases(group.stream()),
+                    TokenTree::Ident(ident) if ident == "type" => {
+                        let end = (index..trees.len())
+                            .find(|&at| punct(&trees[at], ';'))
+                            .unwrap_or(trees.len());
+                        if let Some(equals) = (index..end).find(|&at| punct(&trees[at], '=')) {
+                            let right: proc_macro2::TokenStream =
+                                trees[equals + 1..end].iter().cloned().collect();
+                            if let Ok(ty) = syn::parse2::<Type>(right) {
+                                self.alias(&ty);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                index += 1;
+            }
+        }
+
+        fn alias(&mut self, ty: &Type) {
+            if let Some(ident) = written_form_type(ty) {
+                self.0.push((line(ident), "an alias of `WrittenForm`"));
+            }
+        }
+
+        fn constant(&mut self, ty: &Type) {
+            let mut named = Named::default();
+            named.visit_type(ty);
+            let what = "a constant naming `WrittenForm`";
+            self.0.extend(named.0.into_iter().map(|line| (line, what)));
+        }
+    }
+
+    impl<'ast> Visit<'ast> for Finder {
+        fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+            self.import(&item.tree);
+        }
+
+        fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+            self.alias(&item.ty);
+            visit::visit_item_type(self, item);
+        }
+
+        // An associated type is an alias too: `<T as Tags>::Form::Paren`.
+        fn visit_impl_item_type(&mut self, item: &'ast syn::ImplItemType) {
+            self.alias(&item.ty);
+            visit::visit_impl_item_type(self, item);
+        }
+
+        fn visit_trait_item_type(&mut self, item: &'ast syn::TraitItemType) {
+            if let Some((_, ty)) = &item.default {
+                self.alias(ty);
+            }
+            visit::visit_trait_item_type(self, item);
+        }
+
+        // A trait's constant with a default holds a tag, read as `T::P`.
+        fn visit_trait_item_const(&mut self, item: &'ast syn::TraitItemConst) {
+            if item.default.is_some() {
+                self.constant(&item.ty);
+            }
+            visit::visit_trait_item_const(self, item);
+        }
+
+        // A macro's body is tokens to `syn`; its literal imports, renames
+        // and aliases are found in them.
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            self.0
+                .extend(macro_forms(&stream_tokens(mac.tokens.clone())));
+            self.macro_aliases(mac.tokens.clone());
+            visit::visit_macro(self, mac);
+        }
+
+        fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+            self.constant(&item.ty);
+            visit::visit_item_const(self, item);
+        }
+
+        fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+            self.constant(&item.ty);
+            visit::visit_item_static(self, item);
+        }
+
+        fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
+            self.constant(&item.ty);
+            visit::visit_impl_item_const(self, item);
+        }
+
+        fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+            if let Some(ident) = written_form_type(&item.self_ty) {
+                self.0.push((line(ident), "an `impl` of `WrittenForm`"));
+            }
+            visit::visit_item_impl(self, item);
+        }
+    }
+
+    let file = syn::parse_file(text)
+        .unwrap_or_else(|error| panic!("the file does not parse as Rust: {error}"));
+    let mut finder = Finder::default();
+    finder.visit_file(&file);
+    finder.0.sort();
+    finder.0
+}
+
+/// The imports and renames written literally in a macro's tokens, which
+/// `syn` does not parse: `WrittenForm` followed by `as` (a rename), or by
+/// `::` inside a `use` (an import of a tag). A macro's literal aliases
+/// are parsed instead (`hidden_forms`).
+fn macro_forms(tokens: &[Token]) -> Vec<(usize, &'static str)> {
+    let mut found = Vec::new();
+    let mut item: Option<&str> = None;
+    for (index, token) in tokens.iter().enumerate() {
+        let next = tokens.get(index + 1).map(|token| token.text.as_str());
+        match token.text.as_str() {
+            ";" => item = None,
+            "use" => item = Some("use"),
+            _ if token.is_written_form() => {
+                let what = match (item, next) {
+                    (_, Some("as")) => Some("a rename of `WrittenForm`"),
+                    (Some("use"), Some("::")) => Some("an import of a `WrittenForm` tag"),
+                    _ => None,
+                };
+                found.extend(what.map(|what| (token.line, what)));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Every Rust file of the crate outside the builder module, relative to
+/// its `src`: the files [`hidden_forms`] reads.
+fn outside_builder(root: &std::path::Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        let entries = std::fs::read_dir(&directory)
+            .unwrap_or_else(|error| panic!("{} cannot be read: {error}", directory.display()));
+        for entry in entries {
+            let path = entry.expect("a directory entry").path();
+            let relative = path
+                .strip_prefix(root)
+                .expect("under the root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if relative == "body" || relative == "body.rs" {
+                continue;
+            }
+            if path.is_dir() {
+                pending.push(path);
+            } else if relative.ends_with(".rs") {
+                files.push(relative);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
 /// The forbidden words of one file's code, with their line numbers.
 /// Comments are left out: a comment may name what the code does not use.
 fn violations(text: &str) -> Vec<(usize, &'static str)> {
     let mut found = Vec::new();
     for (number, line) in text.lines().enumerate() {
-        let code = line.split("//").next().unwrap_or("").trim();
+        let code = code(line);
         if ALLOWED.contains(&code) {
             continue;
         }
@@ -124,6 +535,270 @@ mod tests {
             }
         }
         assert!(report.is_empty(), "{}", report.join("\n"));
+    }
+
+    /// Every converted file reads the written form exactly as often as
+    /// its row says (rule 7, #1552).
+    #[test]
+    fn written_form_counts_match_their_rows() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/src/");
+        let mut report = Vec::new();
+        for file in CONVERTED {
+            if !WRITTEN_FORMS.iter().any(|(row, _)| row == file) {
+                report.push(format!("{file}: converted, and has no row"));
+            }
+        }
+        for (file, row) in WRITTEN_FORMS {
+            if !CONVERTED.contains(file) {
+                report.push(format!("{file}: has a row, and is not converted"));
+                continue;
+            }
+            let text = std::fs::read_to_string(format!("{root}{file}"))
+                .unwrap_or_else(|error| panic!("{file} has a row and cannot be read: {error}"));
+            let count = written_forms(&text);
+            if count > *row {
+                report.push(format!(
+                    "{file}: {count} `{WRITTEN_FORM}::` reads, above its row of {row}; \
+                     select on the term, or raise the row and name the rule that \
+                     judges the written form"
+                ));
+            } else if count < *row {
+                report.push(format!(
+                    "{file}: {count} `{WRITTEN_FORM}::` reads, below its row of {row}; \
+                     lower the row"
+                ));
+            }
+        }
+        assert!(report.is_empty(), "{}", report.join("\n"));
+    }
+
+    /// No file outside the builder hides a written-form tag from the
+    /// count (rule 7, #1552).
+    #[test]
+    fn no_file_hides_a_written_form() {
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let mut report = Vec::new();
+        for file in outside_builder(root) {
+            let text = std::fs::read_to_string(root.join(&file))
+                .unwrap_or_else(|error| panic!("{file} cannot be read: {error}"));
+            for (line, what) in hidden_forms(&text) {
+                report.push(format!("{file}:{line}: {what}"));
+            }
+        }
+        assert!(report.is_empty(), "{}", report.join("\n"));
+    }
+
+    /// The count reads code and leaves comments out.
+    #[test]
+    fn the_count_reads_code_only() {
+        assert_eq!(
+            written_forms("WrittenForm::Paren | WrittenForm::Call => x,"),
+            2
+        );
+        assert_eq!(
+            written_forms("let f = WrittenForm::Paren; // WrittenForm::Call"),
+            1
+        );
+        assert_eq!(written_forms("// WrittenForm::Paren"), 0);
+        assert_eq!(written_forms("form: WrittenForm,"), 0);
+        assert_eq!(written_forms("/* WrittenForm::Paren /* nested */ */ x"), 0);
+        assert_eq!(written_forms(r#"let s = "WrittenForm::Paren";"#), 0);
+        assert_eq!(
+            written_forms(r#"let s = (b"WrittenForm::Paren", b'"'); WrittenForm::Call"#),
+            1
+        );
+        assert_eq!(written_forms(r##"let s = r#"WrittenForm::Paren"#;"##), 0);
+        assert_eq!(written_forms("let c = '\"'; WrittenForm::Paren"), 1);
+        assert_eq!(
+            written_forms("fn f<'a>(x: &'a WrittenForm) { WrittenForm::Paren }"),
+            1
+        );
+    }
+
+    /// A raw identifier and a Unicode comment are read as Rust reads
+    /// them: neither hides the code after it (#1561 review).
+    #[test]
+    fn the_count_reads_raw_identifiers_and_unicode() {
+        let text = "fn f() { let r#type = 0; }\nconst r#match: u8 = { WrittenForm::Paren; 0 };\nuse crate::body::WrittenForm as Form;";
+        assert_eq!(written_forms(text), 1);
+        assert_eq!(hidden_forms(text), [(3, "a rename of `WrittenForm`")]);
+        let text =
+            "/* café — naïve */ fn f() { WrittenForm::Paren; }\n// ünïcode\ntype F = WrittenForm;";
+        assert_eq!(written_forms(text), 1);
+        assert_eq!(hidden_forms(text), [(3, "an alias of `WrittenForm`")]);
+        assert_eq!(
+            written_forms("let s = \"é\"; let c = 'é'; WrittenForm::Paren"),
+            1
+        );
+    }
+
+    /// A raw identifier names the type as its plain name does, so
+    /// `r#WrittenForm` is counted and guarded; a raw keyword is no
+    /// keyword (#1561 review).
+    #[test]
+    fn the_count_reads_a_raw_written_form() {
+        assert_eq!(written_forms("let f = r#WrittenForm::Paren;"), 1);
+        assert_eq!(written_forms("crate::body::r#WrittenForm :: Paren"), 1);
+        assert_eq!(
+            hidden_forms("use crate::body::r#WrittenForm as Form;"),
+            [(1, "a rename of `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("use crate::body::r#WrittenForm::Paren;"),
+            [(1, "an import of a `WrittenForm` tag")]
+        );
+        assert!(hidden_forms("fn f() { let r#use = r#WrittenForm::Paren; }").is_empty());
+    }
+
+    /// Spacing and line breaks do not hide a read from the count.
+    #[test]
+    fn the_count_reads_paths_across_spacing() {
+        assert_eq!(written_forms("WrittenForm :: Paren"), 1);
+        assert_eq!(written_forms("WrittenForm\n    ::Paren"), 1);
+        assert_eq!(written_forms("WrittenForm:: /* tag */ Paren"), 1);
+        assert_eq!(written_forms("crate::body::WrittenForm::Paren"), 1);
+        assert_eq!(written_forms("MyWrittenForm::Paren"), 0);
+    }
+
+    /// An import of a tag, a rename, an alias, a constant or an `impl`
+    /// is found however it is spaced or grouped.
+    #[test]
+    fn the_check_finds_a_hidden_written_form() {
+        let tag = "an import of a `WrittenForm` tag";
+        let rename = "a rename of `WrittenForm`";
+        assert_eq!(hidden_forms("use crate::body::WrittenForm::*;"), [(1, tag)]);
+        assert_eq!(
+            hidden_forms("use crate::body::WrittenForm::{Paren, Call};"),
+            [(1, tag)]
+        );
+        assert_eq!(
+            hidden_forms("use crate::body::WrittenForm::Paren;"),
+            [(1, tag)]
+        );
+        assert_eq!(
+            hidden_forms("use crate::body::{\n    Term,\n    WrittenForm :: Paren,\n};"),
+            [(3, tag)]
+        );
+        assert_eq!(
+            hidden_forms("use crate::body::WrittenForm as Form;"),
+            [(1, rename)]
+        );
+        assert_eq!(
+            hidden_forms("use crate::body::WrittenForm\n    as Form;"),
+            [(1, rename)]
+        );
+        assert_eq!(
+            hidden_forms("use crate::body::{Term, WrittenForm as Form};"),
+            [(1, rename)]
+        );
+        assert_eq!(
+            hidden_forms("type Form = crate::body::WrittenForm;"),
+            [(1, "an alias of `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("const PAREN: WrittenForm = WrittenForm::Paren;"),
+            [(1, "a constant naming `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("impl Trait for\nWrittenForm {}"),
+            [(2, "an `impl` of `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("impl crate::body::WrittenForm { fn f(self) {} }"),
+            [(1, "an `impl` of `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("#[allow(x)]\nimpl<T: Into<u8>> From<T> for r#WrittenForm {}"),
+            [(2, "an `impl` of `WrittenForm`")]
+        );
+        // `impl Trait` and `*const T` in a type mention the type and
+        // read no tag; nor does an impl for another type (#1561 review).
+        assert!(hidden_forms("fn consume(_: impl Iterator<Item = WrittenForm>) {}").is_empty());
+        assert!(hidden_forms("fn make() -> impl Fn(WrittenForm) -> WrittenForm { f }").is_empty());
+        assert!(hidden_forms("impl From<WrittenForm> for Tag {}").is_empty());
+        assert!(hidden_forms("impl Trait for Vec<WrittenForm> {}").is_empty());
+        assert!(hidden_forms("fn f(p: *const WrittenForm) {}").is_empty());
+        assert!(hidden_forms("struct S<const N: usize>(WrittenForm);").is_empty());
+        // The self type is parsed: a `;` in a trait's arguments does not
+        // end the header, and a tuple holding the type is not the type
+        // (#1561 review).
+        assert_eq!(
+            hidden_forms(
+                "impl From<[u8; 4]> for WrittenForm {\n    fn from(_: [u8; 4]) -> Self { Self::Paren }\n}"
+            ),
+            [(1, "an `impl` of `WrittenForm`")]
+        );
+        assert!(hidden_forms("impl Marker for (WrittenForm,) {}").is_empty());
+        // An associated type, a trait constant with a default and a
+        // macro's literal import or rename hide a tag too (#1561 review).
+        assert_eq!(
+            hidden_forms("impl Tags for T {\n    type Form = WrittenForm;\n}"),
+            [(2, "an alias of `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("trait Tags {\n    type Form = WrittenForm;\n}"),
+            [(2, "an alias of `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("trait Tags {\n    const P: WrittenForm = WrittenForm::Paren;\n}"),
+            [(2, "a constant naming `WrittenForm`")]
+        );
+        assert!(hidden_forms("trait Tags { const P: WrittenForm; }").is_empty());
+        assert_eq!(
+            hidden_forms(
+                "macro_rules! tags {\n    () => { use crate::body::WrittenForm as F; };\n}"
+            ),
+            [(2, "a rename of `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("macro_rules! tags {\n    () => { use crate::body::WrittenForm::*; };\n}"),
+            [(2, "an import of a `WrittenForm` tag")]
+        );
+        assert_eq!(
+            hidden_forms("tags! {\n    type F = crate::body::WrittenForm;\n}"),
+            [(2, "an alias of `WrittenForm`")]
+        );
+        // A macro's literal alias is judged on its parsed type: a
+        // parenthesised `WrittenForm` is the type, a function pointer
+        // returning it is not (#1561 review).
+        assert_eq!(
+            hidden_forms(
+                "macro_rules! tags {\n    () => { type F = (WrittenForm); };\n}\ntags!();"
+            ),
+            [(2, "an alias of `WrittenForm`")]
+        );
+        assert!(
+            hidden_forms(
+                "macro_rules! tags {\n    () => { type Factory = fn() -> WrittenForm; };\n}"
+            )
+            .is_empty()
+        );
+        assert!(
+            hidden_forms("macro_rules! tags {\n    ($t:ty) => { type F = $t; };\n}").is_empty()
+        );
+        assert!(
+            hidden_forms("fn f(x: WrittenForm) -> bool { matches!(x, WrittenForm::Paren) }")
+                .is_empty()
+        );
+        assert_eq!(
+            hidden_forms("fn f() {\n    impl Trait for (WrittenForm) {}\n}"),
+            [(2, "an `impl` of `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("impl T { const P: &[WrittenForm] = &[]; }"),
+            [(1, "a constant naming `WrittenForm`")]
+        );
+        assert!(hidden_forms("use crate::body::{Term, WrittenForm};").is_empty());
+        assert!(
+            hidden_forms("fn f(form: WrittenForm) -> bool { form == WrittenForm::Paren }")
+                .is_empty()
+        );
+        assert!(hidden_forms("const fn f() -> WrittenForm { WrittenForm::Paren }").is_empty());
+        assert!(hidden_forms("// use crate::body::WrittenForm::*;").is_empty());
+        assert!(
+            hidden_forms("fn name(self) -> &'static str { x }\nfn f() -> WrittenForm { y }")
+                .is_empty()
+        );
     }
 
     /// The check finds what it looks for: a name, a path and a renamed
