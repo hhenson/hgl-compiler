@@ -16,10 +16,11 @@
 //! written form only for a rule that judges it (body-tree design, rule 7;
 //! #1552). [`WRITTEN_FORMS`] counts each converted file's `WrittenForm::`
 //! reads, and its test holds every file to its row exactly. The count
-//! reads the file's tokens, so spacing, line breaks and comments do not
-//! move it, and no file outside the builder may hide a tag from it: by
-//! importing a tag, renaming or aliasing the type, holding a tag in a
-//! constant or implementing a method on the type ([`hidden_forms`]).
+//! reads the file's tokens (`proc-macro2`), so spacing, line breaks and
+//! comments do not move it, and no file outside the builder may hide a
+//! tag from it: by importing a tag, renaming or aliasing the type,
+//! holding a tag in a constant or implementing the type. That check
+//! reads the file's items as `syn` parses them ([`hidden_forms`]).
 //! The count is a measure, not a proof: a predicate the builder defines
 //! on `WrittenForm` is outside it, and review still holds each read to
 //! rule 7.
@@ -237,113 +238,125 @@ fn written_forms(text: &str) -> usize {
 /// The places in a file's code that would let it read a written-form tag
 /// without the counted path, with their line numbers: a `use` that
 /// imports a tag (`WrittenForm::Paren`, `WrittenForm::*`,
-/// `WrittenForm::{…}`), a rename (`WrittenForm as F`), a type alias, a
-/// constant or static item that names the type, and an `impl` item whose
-/// implemented type is `WrittenForm`, where `Self::` would name a tag.
-/// Grouped imports and line breaks do not hide one. An `impl Trait` or
-/// `*const T` in a type only mentions the type, and is no item.
+/// `WrittenForm::{…}`), a rename (`WrittenForm as F`), a type alias of
+/// the type, a constant or static whose type names it, and an `impl`
+/// whose self type is it, where `Self::` would name a tag. `syn` parses
+/// the file, so these are its items as Rust reads them, nested ones
+/// included; an item a macro makes is not seen. A file that does not
+/// parse fails the test.
 fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
-    let tokens = tokens(text);
-    let mut found = Vec::new();
-    // The item being read and where it ends: a `use`, `type`, `const`
-    // or `static` runs to its `;`.
-    let mut item: Option<&str> = None;
-    for (index, token) in tokens.iter().enumerate() {
-        let next = tokens.get(index + 1).map(|token| token.text.as_str());
-        let at_item = starts_item(&tokens, index);
-        match (item, token.text.as_str()) {
-            (Some(_), ";") => item = None,
-            (None, kind @ ("use" | "type")) => item = Some(kind),
-            (None, kind @ ("const" | "static"))
-                if at_item && !matches!(next, Some("fn" | "{" | "unsafe")) =>
-            {
-                item = Some(kind)
+    use syn::ext::IdentExt;
+    use syn::visit::{self, Visit};
+    use syn::{Ident, Type, UseTree};
+
+    fn is_written_form(ident: &Ident) -> bool {
+        ident.unraw() == WRITTEN_FORM
+    }
+
+    fn line(ident: &Ident) -> usize {
+        ident.span().start().line
+    }
+
+    /// The `WrittenForm` a type is, through parentheses: a path that
+    /// ends in it. A type that only holds it, `(WrittenForm,)` or
+    /// `Vec<WrittenForm>`, is not it.
+    fn written_form_type(ty: &Type) -> Option<&Ident> {
+        match ty {
+            Type::Paren(inner) => written_form_type(&inner.elem),
+            Type::Group(inner) => written_form_type(&inner.elem),
+            Type::Path(path) if path.qself.is_none() => path
+                .path
+                .segments
+                .last()
+                .map(|segment| &segment.ident)
+                .filter(|ident| is_written_form(ident)),
+            _ => None,
+        }
+    }
+
+    /// Every `WrittenForm` a type names, at any depth.
+    #[derive(Default)]
+    struct Named(Vec<usize>);
+
+    impl<'ast> Visit<'ast> for Named {
+        fn visit_path_segment(&mut self, segment: &'ast syn::PathSegment) {
+            if is_written_form(&segment.ident) {
+                self.0.push(line(&segment.ident));
             }
-            (None, "impl") if at_item => {
-                if let Some(line) = implemented_written_form(&tokens[index + 1..]) {
-                    found.push((line, "an `impl` of `WrittenForm`"));
+            visit::visit_path_segment(self, segment);
+        }
+    }
+
+    /// The hidden reads found in the items visited.
+    #[derive(Default)]
+    struct Finder(Vec<(usize, &'static str)>);
+
+    impl Finder {
+        fn import(&mut self, tree: &UseTree) {
+            match tree {
+                UseTree::Path(path) if is_written_form(&path.ident) => {
+                    self.0
+                        .push((line(&path.ident), "an import of a `WrittenForm` tag"));
                 }
+                UseTree::Path(path) => self.import(&path.tree),
+                UseTree::Rename(rename) if is_written_form(&rename.ident) => {
+                    self.0
+                        .push((line(&rename.ident), "a rename of `WrittenForm`"));
+                }
+                UseTree::Group(group) => group.items.iter().for_each(|tree| self.import(tree)),
+                UseTree::Name(_) | UseTree::Rename(_) | UseTree::Glob(_) => {}
             }
-            _ if token.is_written_form() => {
-                let what = match (item, next) {
-                    (_, Some("as")) => Some("a rename of `WrittenForm`"),
-                    (Some("use"), Some("::")) => Some("an import of a `WrittenForm` tag"),
-                    (Some("type"), _) => Some("an alias of `WrittenForm`"),
-                    (Some("const" | "static"), _) => Some("a constant naming `WrittenForm`"),
-                    _ => None,
-                };
-                found.extend(what.map(|what| (token.line, what)));
-            }
-            _ => {}
+        }
+
+        fn constant(&mut self, ty: &Type) {
+            let mut named = Named::default();
+            named.visit_type(ty);
+            let what = "a constant naming `WrittenForm`";
+            self.0.extend(named.0.into_iter().map(|line| (line, what)));
         }
     }
-    found
-}
 
-/// True when the token at `index` can begin an item: it starts the file
-/// or follows the end of an item or attribute, a block's opening brace,
-/// a visibility or an item qualifier. `impl` and `const` in a type
-/// (`impl Trait`, `*const T`, `<const N: usize>`) follow none of these.
-fn starts_item(tokens: &[Token], index: usize) -> bool {
-    index
-        .checked_sub(1)
-        .and_then(|before| tokens.get(before))
-        .is_none_or(|before| {
-            matches!(
-                before.text.as_str(),
-                "}" | ";" | "]" | "{" | ")" | "pub" | "unsafe" | "default"
-            )
-        })
-}
+    impl<'ast> Visit<'ast> for Finder {
+        fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+            self.import(&item.tree);
+        }
 
-/// The line of `WrittenForm` when the `impl` header in `header` (the
-/// tokens after `impl`) implements that type: the type after a `for`
-/// outside angle brackets, or the type after the generics when there is
-/// none. `WrittenForm` inside the type's own brackets, or in the trait,
-/// is no `impl` of it.
-fn implemented_written_form(header: &[Token]) -> Option<usize> {
-    let end = header
-        .iter()
-        .position(|token| matches!(token.text.as_str(), "{" | ";" | "where"))
-        .unwrap_or(header.len());
-    let header = &header[..end];
-    // Each token with its depth inside angle brackets; the `>` of an
-    // arrow (`->`) closes none.
-    let mut depth = 0usize;
-    let mut depths = Vec::with_capacity(header.len());
-    for (index, token) in header.iter().enumerate() {
-        let arrow = index > 0 && header[index - 1].text == "-";
-        match token.text.as_str() {
-            "<" => {
-                depths.push(depth);
-                depth += 1;
+        fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+            if let Some(ident) = written_form_type(&item.ty) {
+                self.0.push((line(ident), "an alias of `WrittenForm`"));
             }
-            ">" if !arrow => {
-                depth = depth.saturating_sub(1);
-                depths.push(depth);
+            visit::visit_item_type(self, item);
+        }
+
+        fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+            self.constant(&item.ty);
+            visit::visit_item_const(self, item);
+        }
+
+        fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+            self.constant(&item.ty);
+            visit::visit_item_static(self, item);
+        }
+
+        fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
+            self.constant(&item.ty);
+            visit::visit_impl_item_const(self, item);
+        }
+
+        fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+            if let Some(ident) = written_form_type(&item.self_ty) {
+                self.0.push((line(ident), "an `impl` of `WrittenForm`"));
             }
-            _ => depths.push(depth),
+            visit::visit_item_impl(self, item);
         }
     }
-    // The impl's own generics, `impl<T>`, come first.
-    let generics = if header.first().is_some_and(|token| token.text == "<") {
-        (1..header.len())
-            .find(|&index| depths[index] == 0)
-            .map_or(header.len(), |index| index + 1)
-    } else {
-        0
-    };
-    // A `for` of a higher-ranked bound (`for<'a>`) is no trait's `for`.
-    let start = (generics..header.len())
-        .find(|&index| {
-            depths[index] == 0
-                && header[index].text == "for"
-                && header.get(index + 1).is_none_or(|next| next.text != "<")
-        })
-        .map_or(generics, |index| index + 1);
-    (start..header.len())
-        .find(|&index| depths[index] == 0 && header[index].is_written_form())
-        .map(|index| header[index].line)
+
+    let file = syn::parse_file(text)
+        .unwrap_or_else(|error| panic!("the file does not parse as Rust: {error}"));
+    let mut finder = Finder::default();
+    finder.visit_file(&file);
+    finder.0.sort();
+    finder.0
 }
 
 /// Every Rust file of the crate outside the builder module, relative to
@@ -506,11 +519,11 @@ mod tests {
     /// them: neither hides the code after it (#1561 review).
     #[test]
     fn the_count_reads_raw_identifiers_and_unicode() {
-        let text = "let r#type = 0;\nlet r#match = WrittenForm::Paren;\nuse crate::body::WrittenForm as Form;";
+        let text = "fn f() { let r#type = 0; }\nconst r#match: u8 = { WrittenForm::Paren; 0 };\nuse crate::body::WrittenForm as Form;";
         assert_eq!(written_forms(text), 1);
         assert_eq!(hidden_forms(text), [(3, "a rename of `WrittenForm`")]);
         let text =
-            "/* café — naïve */ let f = WrittenForm::Paren;\n// ünïcode\ntype F = WrittenForm;";
+            "/* café — naïve */ fn f() { WrittenForm::Paren; }\n// ünïcode\ntype F = WrittenForm;";
         assert_eq!(written_forms(text), 1);
         assert_eq!(hidden_forms(text), [(3, "an alias of `WrittenForm`")]);
         assert_eq!(
@@ -534,7 +547,7 @@ mod tests {
             hidden_forms("use crate::body::r#WrittenForm::Paren;"),
             [(1, "an import of a `WrittenForm` tag")]
         );
-        assert!(hidden_forms("let r#use = r#WrittenForm::Paren;").is_empty());
+        assert!(hidden_forms("fn f() { let r#use = r#WrittenForm::Paren; }").is_empty());
     }
 
     /// Spacing and line breaks do not hide a read from the count.
@@ -584,10 +597,7 @@ mod tests {
         );
         assert_eq!(
             hidden_forms("const PAREN: WrittenForm = WrittenForm::Paren;"),
-            [
-                (1, "a constant naming `WrittenForm`"),
-                (1, "a constant naming `WrittenForm`")
-            ]
+            [(1, "a constant naming `WrittenForm`")]
         );
         assert_eq!(
             hidden_forms("impl Trait for\nWrittenForm {}"),
@@ -609,6 +619,24 @@ mod tests {
         assert!(hidden_forms("impl Trait for Vec<WrittenForm> {}").is_empty());
         assert!(hidden_forms("fn f(p: *const WrittenForm) {}").is_empty());
         assert!(hidden_forms("struct S<const N: usize>(WrittenForm);").is_empty());
+        // The self type is parsed: a `;` in a trait's arguments does not
+        // end the header, and a tuple holding the type is not the type
+        // (#1561 review).
+        assert_eq!(
+            hidden_forms(
+                "impl From<[u8; 4]> for WrittenForm {\n    fn from(_: [u8; 4]) -> Self { Self::Paren }\n}"
+            ),
+            [(1, "an `impl` of `WrittenForm`")]
+        );
+        assert!(hidden_forms("impl Marker for (WrittenForm,) {}").is_empty());
+        assert_eq!(
+            hidden_forms("fn f() {\n    impl Trait for (WrittenForm) {}\n}"),
+            [(2, "an `impl` of `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("impl T { const P: &[WrittenForm] = &[]; }"),
+            [(1, "a constant naming `WrittenForm`")]
+        );
         assert!(hidden_forms("use crate::body::{Term, WrittenForm};").is_empty());
         assert!(
             hidden_forms("fn f(form: WrittenForm) -> bool { form == WrittenForm::Paren }")
