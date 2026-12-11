@@ -20,7 +20,7 @@ transpiler: done
 
 analyser: done
 
-- Imports precede declarations and bind in their file; they and `alias::name` reach public declarations only
+- Imports precede declarations and bind in their file; they and `alias::name` reach public declarations only. A loop domain such as `arg_keys::rows()` uses the same qualified lookup (CTRL-12, GEN-17).
 
 transpiler: done
 
@@ -100,7 +100,7 @@ analyser: planned
 analyser: partial
 
 - Names resolve to their nearest binding. Signature types see generic parameters and the enclosing scope. An unbound name is `name.unknown`. A lexical binding that hides an import alias is reported at a qualified use as `alias.unknown`.
-- Clock properties resolve on the capability, and `types(Ts)` supplies the selections in an `each` constraint (GEN-10).
+- Clock properties resolve on the capability. Unbound `types` in an `each` or `any` view call and unbound `schemas` in a runtime call are checked as language forms (GEN-10). Bare uses of either name require a binding.
 - An unqualified `scheduled()` keeps its wake selector meaning (TIME-9).
 - A function named `scheduled` reports `name.reserved` at the declaration. Reserving the name for other declaration kinds remains proposed.
 

@@ -716,8 +716,11 @@ pub mod codes {
         /// rejects the dynamic sequence instead. See issue #373.
         pub const LOOP_CARRIED: &str = "loop.carried";
 
+        /// `schemas` is supplied something other than one pack operand (GEN-10).
+        pub const SCHEMAS_FORM: &str = "schemas.form";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 1] = [LOOP_CARRIED];
+        pub const ALL: [&str; 2] = [LOOP_CARRIED, SCHEMAS_FORM];
     }
 }
 

@@ -15,7 +15,6 @@ use std::cell::RefCell;
 use hgl_diagnostics::{Diagnostics, Location, Severity};
 use hgl_parser::{HasSpan, SyntaxNode};
 
-use crate::constant::QueryType;
 use crate::declared::substitute_within;
 use crate::hir;
 use crate::program::{Declaration, DeclarationKind, Module, OperatorRef, Program};
@@ -84,13 +83,12 @@ fn materialize_module(
         );
         let mut silent = Diagnostics::new();
         let mut typer = Typer::bare(program, module, &stand_in, &empty, found, &mut silent);
-        let arguments = resolve_arguments(&mut typer, module, check.at, &check.arguments);
-
         let callee_module = &program.modules[check.callee.0];
         let callee_decl = &callee_module.declarations[check.callee.1];
         let Some(Detail::Callable(signature)) = callee_module.details.get(check.callee.1) else {
             continue;
         };
+        let arguments = resolve_arguments(&mut typer, check.at, signature, &check.arguments);
 
         match callee_decl.kind {
             DeclarationKind::Function(_) => {
@@ -149,51 +147,46 @@ pub(super) fn instantiation_syntax(
         })
 }
 
-/// Resolves any deferred `type(...)` queries inside written `instantiate`
-/// arguments so materialized instances carry concrete types (TYPE-18).
+/// Resolves written `instantiate` arguments in the request owner's scope.
+/// A deferred span names the entire value argument, which is evaluated after
+/// its cold operands are checked (TYPE-18, GEN-8).
 fn resolve_arguments(
     typer: &mut Typer<'_>,
-    module: &Module,
     at: Location,
+    signature: &Signature,
     arguments: &[Argument],
 ) -> Vec<Argument> {
     arguments
         .iter()
-        .map(|argument| match argument {
+        .enumerate()
+        .map(|(slot, argument)| match argument {
             Argument::Type(ty) => Argument::Type(typer.resolve_deferred_in_type(at, ty)),
-            Argument::Constant(constant) => match &constant.value {
-                ConstantValue::DeferredTypeQuery(query_at) => {
-                    let resolved = find_node_at(module, *query_at)
-                        .and_then(|node| {
-                            match super::query_type(typer.env.program, query_at.file, &node) {
-                                QueryType::Resolved(ty) => Some(ConstantValue::Type(Box::new(ty))),
-                                _ => None,
-                            }
-                        })
-                        .unwrap_or_else(|| constant.value.clone());
-                    Argument::Constant(Constant {
-                        text: constant.text.clone(),
-                        value: resolved,
-                    })
-                }
-                _ => argument.clone(),
-            },
-            Argument::NoResult => Argument::NoResult,
+            Argument::Constant(Constant {
+                text,
+                value: ConstantValue::DeferredTypeQuery(expr_at),
+            }) => {
+                let expected = match signature.generics.get(slot).map(|generic| &generic.kind) {
+                    Some(GenericKind::Value(pattern)) => {
+                        // The argument is read in the owner's scope, with the
+                        // type its callee's slot expects (GEN-8, EXPR-5).
+                        let map: Vec<_> = signature
+                            .generics
+                            .iter()
+                            .map(|generic| generic.at)
+                            .zip(arguments)
+                            .collect();
+                        Some(substitute_within(pattern, &map))
+                    }
+                    _ => None,
+                };
+                Argument::Constant(Constant {
+                    text: text.clone(),
+                    value: typer.resolve_deferred_constant(*expr_at, expected.as_ref(), None),
+                })
+            }
+            Argument::Constant(_) | Argument::NoResult => argument.clone(),
         })
         .collect()
-}
-
-/// Finds a syntax node at `target` inside `module`'s `instantiate` items.
-fn find_node_at(module: &Module, target: Location) -> Option<SyntaxNode> {
-    for (file_index, root) in &module.instantiations {
-        if module.files.get(*file_index)?.file != target.file {
-            continue;
-        }
-        if let Some(found) = root.descendants().find(|node| node.span() == target.span) {
-            return Some(found);
-        }
-    }
-    None
 }
 
 /// True when `ty` is fully concrete and can identify a lowered instance:

@@ -39,7 +39,7 @@ use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionType, GenericKind, NamedKind,
     Parameter, Scalar, Signature, Type,
 };
-use crate::{codes, error};
+use crate::{codes, error, local_error};
 
 /// Maximum cached scope variants per pair call site.
 const PAIR_SCOPE_CACHE_LIMIT: usize = 16;
@@ -467,25 +467,20 @@ impl<'a> Typer<'a> {
                 .bindings
                 .contains_key(&(self.env.file, name.span().start))
         {
-            if used {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    self.at(node),
-                    "a borrowed schema view cannot be used as an ordinary value".to_string(),
-                    "GEN-10",
-                ));
-            }
+            let entries = self.call_entries(&list);
+            let one_positional = matches!(entries.as_slice(), [(false, None, _)])
+                && child(&list, SyntaxKind::PackSpreadArg).is_none()
+                && child(node, SyntaxKind::OperatorConfig).is_none();
             // Its pack operand names schema slots, so it is not a read
             // of the pack as an ordinary value (FN-19).
-            let arguments = self
-                .call_entries(&list)
+            let arguments: Vec<_> = entries
                 .into_iter()
                 .filter_map(|(_, _, argument)| {
                     let operand = ungrouped(argument.clone());
-                    if self
-                        .local_of(&operand)
-                        .is_some_and(|local| self.parameter_pack(local).is_some())
+                    if operand.kind() == SyntaxKind::NameExpr
+                        && self
+                            .local_of(&operand)
+                            .is_some_and(|local| self.names_pack(local))
                     {
                         return None;
                     }
@@ -496,6 +491,23 @@ impl<'a> Typer<'a> {
                     })
                 })
                 .collect();
+            if !one_positional || !arguments.is_empty() {
+                self.results.diagnostics.emit(local_error(
+                    Category::Type,
+                    codes::local::SCHEMAS_FORM,
+                    Location::new(self.env.file, name.span()),
+                    "`schemas` takes exactly one pack operand".to_string(),
+                    "GEN-10",
+                ));
+            } else if used {
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::TYPE_MISMATCH,
+                    self.at(node),
+                    "a borrowed schema view cannot be used as an ordinary value".to_string(),
+                    "GEN-10",
+                ));
+            }
             return (unread_call_kind(arguments), Type::Unknown);
         }
         // ERR-13: "as the callee of a call each is the form this

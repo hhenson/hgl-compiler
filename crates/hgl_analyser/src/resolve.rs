@@ -314,6 +314,8 @@ enum Parent {
     /// as a call `call`. `view` is true where the call is what an `each`
     /// or an `any` iterates, through parentheses (GEN-10).
     Callee { call: TermId, view: bool },
+    /// The parenthesized callee of a call, as in `(schemas)(pack)`.
+    GroupedCallee,
     /// What an `each` or an `any` iterates, through parentheses.
     QuantifierDomain,
     /// A generic argument, written in `<…>`.
@@ -362,6 +364,17 @@ enum Named {
     ConstraintValue,
     /// The name an `instantiate` item asks for.
     Instantiation,
+}
+
+/// How lookup treats a name after ordinary scope and prelude checks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MissingName {
+    /// Record the name and report `name.unknown` when core is present (UNIT-10).
+    Unknown,
+    /// Defer to the checks of a contextual language form.
+    Form,
+    /// Record an unbound pack-view callee and defer to its checks (GEN-10).
+    PackView,
 }
 
 /// How a reference was written, and where.
@@ -1083,7 +1096,7 @@ impl Resolver<'_> {
             WrittenForm::Paren | WrittenForm::ConstraintParen
         ) {
             match parent {
-                Parent::QuantifierDomain | Parent::PackPlace => parent,
+                Parent::GroupedCallee | Parent::QuantifierDomain | Parent::PackPlace => parent,
                 _ => Parent::Other,
             }
         } else {
@@ -1200,10 +1213,14 @@ impl Resolver<'_> {
                 match form {
                     WrittenForm::Call => {
                         let view = parent == Parent::QuantifierDomain;
-                        let callee_parent = if self.form(*callee) == WrittenForm::Name {
-                            Parent::Callee { call: term, view }
-                        } else {
-                            Parent::Other
+                        let callee_parent = match self.form(*callee) {
+                            WrittenForm::Name => Parent::Callee { call: term, view },
+                            WrittenForm::Paren
+                                if self.term_form(callee.term) == WrittenForm::Name =>
+                            {
+                                Parent::GroupedCallee
+                            }
+                            _ => Parent::Other,
                         };
                         self.walk(*callee, callee_parent, within);
                     }
@@ -2147,7 +2164,7 @@ impl Resolver<'_> {
             if node.parent == Parent::GenericArgument && !arguments {
                 let name = node.identifiers().next()?;
                 let before = self.diagnostics.len();
-                let binding = self.lookup_or_form(name, key, true);
+                let binding = self.lookup_name(name, key, MissingName::Form);
                 let reports = self.diagnostics.as_slice()[before..].to_vec();
                 self.diagnostics.truncate(before);
                 if !reports.is_empty() {
@@ -2195,13 +2212,27 @@ impl Resolver<'_> {
         };
         if predicate.is_some() {
             if node.within.requires {
-                return self.lookup_or_form(name, key, true);
+                return self.lookup_name(name, key, MissingName::Form);
             }
             if node.within.generic_parameter {
                 return None;
             }
         }
-        self.lookup(name, key)
+        // GEN-10: `types(Ts)` is a quantifier view and `schemas(pack)` is a
+        // runtime-only borrowed view. UNIT-10 resolves ordinary bindings first
+        // and requires them for bare uses of either name.
+        let missing = match (&*name.text, node.parent) {
+            ("types", Parent::Callee { view: true, .. }) if node.within.requires => {
+                MissingName::PackView
+            }
+            ("schemas", Parent::Callee { .. } | Parent::GroupedCallee)
+                if !node.within.requires && !node.within.generic_parameter =>
+            {
+                MissingName::PackView
+            }
+            _ => MissingName::Unknown,
+        };
+        self.lookup_name(name, key, missing)
     }
 
     /// A GEN-18 predicate of one bare function parameter, `associative(f)`
@@ -2224,16 +2255,15 @@ impl Resolver<'_> {
 
     /// UNIT-10: resolves a name to its nearest binding in scope.
     fn lookup(&mut self, token: &TokenSite, key: Option<TermKey>) -> Option<Binding> {
-        self.lookup_or_form(token, key, false)
+        self.lookup_name(token, key, MissingName::Unknown)
     }
 
-    /// A contextual law form is used only after ordinary bindings have
-    /// had their turn (GEN-16, GEN-18).
-    fn lookup_or_form(
+    /// Resolve ordinary bindings before considering a contextual form.
+    fn lookup_name(
         &mut self,
         token: &TokenSite,
         key: Option<TermKey>,
-        fallback_form: bool,
+        missing: MissingName,
     ) -> Option<Binding> {
         let name = &*token.text;
         let at = self.at(token);
@@ -2409,7 +2439,7 @@ impl Resolver<'_> {
             return None;
         }
 
-        if fallback_form {
+        if missing == MissingName::Form {
             return None;
         }
 
@@ -2425,12 +2455,7 @@ impl Resolver<'_> {
         // (`name.unknown`)." The prelude is core's module (UNIT-11): a
         // program that has none is no whole program, and what its
         // prelude would bind is not known.
-        //
-        // GEN-9, GEN-10: `types(Ts)` and `schemas(pack)` are forms of
-        // the language. Leave these names for the passes that check
-        // what each form supplies or where it is used.
-        let form = matches!(name, "types" | "schemas");
-        if self.program.core().is_some() && !form {
+        if self.program.core().is_some() && missing == MissingName::Unknown {
             self.diagnostics.emit(error(
                 Category::Name,
                 codes::NAME_UNKNOWN,
@@ -2700,8 +2725,12 @@ fn arg_keys_call(body: &OwnerBody, domain: Use, grouped: bool) -> Option<Vec<&In
     let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
         return None;
     };
-    // The callee's first word, qualified or not.
-    if !path.first().is_some_and(|word| &*word.text == "arg_keys") {
+    // GEN-17 uses an unqualified callee. A qualified path includes its
+    // `::` token and follows UNIT-2 lookup.
+    let [name] = path.as_slice() else {
+        return None;
+    };
+    if &*name.text != "arg_keys" {
         return None;
     }
     Some(
