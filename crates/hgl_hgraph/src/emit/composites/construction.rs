@@ -217,12 +217,13 @@ impl Emitter<'_> {
         )
     }
 
-    /// `base.member`: a field of a struct (TYPE-3), of an abstract one
-    /// through the function of its name, or a property of a delta that
-    /// is a type of its own (TYPE-16): a set's `added` and `removed`, a
-    /// dictionary's `updated` and `removed`, a list's `updated`,
-    /// `removed` and `size_modified`, a nullable's `value`, which is the
-    /// optional itself, and a struct's of the field's name.
+    /// `base.member`: a field of a struct (TYPE-3) or of an atomic one
+    /// (TYPE-9), of an abstract one through the function of its name, or
+    /// a property of a delta that is a type of its own (TYPE-16): a set's
+    /// `added` and `removed`, a dictionary's `updated` and `removed`, a
+    /// list's `updated`, `removed` and `size_modified`, a nullable's
+    /// `value`, which is the optional itself, and a struct's of the
+    /// field's name.
     pub(in crate::emit) fn field(
         &mut self,
         scope: &mut Scope,
@@ -231,14 +232,20 @@ impl Emitter<'_> {
         member: usize,
     ) -> String {
         let program = self.program;
-        match &base.ty {
+        // TYPE-9: an atomic struct's value is the struct it holds, whose
+        // C++ value is the struct's own: a field of it is the struct's.
+        let held = match &base.ty {
+            Type::Atomic(payload) => &**payload,
+            other => other,
+        };
+        match held {
             Type::Named {
                 module,
                 declaration,
                 kind: NamedKind::Struct,
                 ..
             } => {
-                let Some(field) = hgl_lower::types::field_of(program, &base.ty, member) else {
+                let Some(field) = hgl_lower::types::field_of(program, held, member) else {
                     return self.missing_reason(value.at, &reasons::STRUCT_FIELD);
                 };
                 let name = identifier(&field.name);

@@ -111,6 +111,31 @@ test the_instruments_change_only_when_one_arrives {
     ]) == [["AAPL"], ["AAPL", "MSFT"], _]
 }
 
+/** The last fill of each instrument, each entry the whole fill. */
+export fn last_fills(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {
+    when { return delta<dict<str, atomic<Fill>>>(updated: [fill.instrument: fill]) }
+}
+
+/** The quantity of each fill as it arrives. */
+fn quantity_of(fill: atomic<Fill>) -> i64 {
+    when { return fill.quantity }
+}
+
+/** The quantity of the last fill of each instrument. */
+export fn last_quantities(fill: atomic<Fill>) -> dict<str, i64> => map(quantity_of, last_fills(fill))
+
+test the_last_fill_of_each_instrument_is_kept_whole {
+    assert eval last_quantities(fill: [
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: 50),
+        Fill(instrument: "AAPL", quantity: -40),
+    ]) == [
+        ["AAPL": 100],
+        ["AAPL": 100, "MSFT": 50],
+        ["AAPL": -40, "MSFT": 50],
+    ]
+}
+
 /** Bought and sold quantities as signed changes to one position. */
 fn signed_changes(bought: i64, sold: i64) -> list<i64, 2> => [bought, -sold]
 

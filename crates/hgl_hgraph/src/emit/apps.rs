@@ -245,6 +245,11 @@ impl Emitter<'_> {
         };
         let ran = match run_result(program, run) {
             Some(result) => {
+                // CRUN-8: the run's output is a recording of the result,
+                // a trace of it, which a family may not write yet.
+                if !self.traced(&result, run.call.at) {
+                    return;
+                }
                 let Some(record) = self.core_instance("record", &result, run.call.at) else {
                     return;
                 };
