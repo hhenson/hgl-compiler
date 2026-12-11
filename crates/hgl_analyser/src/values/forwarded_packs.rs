@@ -256,7 +256,7 @@ impl<'a> Typer<'a> {
         let Some(name) = tokens(declaration).find(|token| token.kind() == SyntaxKind::Ident) else {
             return false;
         };
-        let outer = self.begin_construct(declaration);
+        let outer = self.begin_written_construct(declaration);
         if let Some(annotation) = declaration
             .children()
             .find(|part| crate::syntax::is_type(part.kind()))

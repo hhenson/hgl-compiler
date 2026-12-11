@@ -11,15 +11,27 @@ use hgl_source::FileId;
 use super::env::Env;
 use super::expressions::written_null;
 use super::fit::{open, whole};
-use super::{BOOL, Called, Typer};
+use super::{BOOL, Typer};
 use crate::declared::names_parameter;
 use crate::hir::{
     self, BinaryOperator, Body, Expr, ExprKind, Hook, LocalId, Run, Stmt, Value, ValueCategory,
 };
 use crate::program::{Declaration, DeclarationKind, LocalKind, RUN_CONFIG, Role, StoreStatement};
 use crate::syntax::{child, name_token, test_statements, tokens, ungrouped};
-use crate::types::{ConstantValue, Detail, NamedKind, Scalar, TraceStyle, Type};
+use crate::types::{CallArguments, ConstantValue, Detail, NamedKind, Scalar, TraceStyle, Type};
 use crate::{codes, error};
+
+/// The call an eval or a run statement takes (TST-5, RUN-1).
+#[derive(Clone)]
+struct Called<'a> {
+    /// The name of what is called.
+    name: SyntaxToken,
+    /// The call's argument list.
+    arguments: SyntaxNode,
+    /// The generic arguments it writes after the name, when it writes
+    /// them (GEN-8).
+    generics: Option<&'a CallArguments>,
+}
 
 /// TST-5: an eval gives the publications of its input. A type that
 /// still names a generic parameter stands for its cells during inference.

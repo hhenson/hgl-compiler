@@ -295,6 +295,16 @@ Fixed by #1440:
 - **Written form.** `walk::name` gives the name a node writes, its reference's or its callee's; `walk::text` a node's text from its descendants' tokens, a space where trivia stood. An empty `{}` of configuration has no term: the constant reader finds its origin among the operation's descendants (`walk::written_within`).
 - **Constants.** The reader takes an owner and a use. Bindings are looked up by the name token's offset, as every caller's table keys them. A constant's type and expression are the first of its type and value roots that is, and that is not, a written type. Typing still asks for a cold `type(e)` by node: `values::query_type_of` finds it from the use. Typing readers that hold a node hand the reader the use it lowered to (`crate::syntax::constant_read`, `constant_typed`).
 
+### Slice 5, family 1 record
+
+Shared lexical and instance typing, modes and type fitting read the store (#1441).
+Ordinary budgets use the count of the exact declaration or statement origin. HIR
+location lookups use the outermost exact-span site under the current owner, or
+under the query itself for a cold query outside a declaration or instantiation.
+The capture callable in a reader mode keeps its exact site. The unconverted
+families translate between sites and nodes in `values/mixed.rs`. The callback
+capture search keeps its written scope reader until family 8.
+
 ### Acceptance evidence
 
 **Mechanical boundary.** A check lists the converted files and grows with each slice. It fails if a listed file names `SyntaxNode` or `SyntaxKind`, uses rowan, the parser’s AST or its tokens directly, or reaches them through a renamed import or a re-export. After slice 7 the list is **all Rust in `crates/hgl_analyser`, tests included, except the builder module**, and the check requires zero matches. Test fixtures enter through the builder. Slice 7 also runs analysis with the parse handles unreachable from every pass after building, and verifies that outside callers can still use them until #1043.

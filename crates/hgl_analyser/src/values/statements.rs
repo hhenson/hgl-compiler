@@ -216,7 +216,7 @@ impl<'a> Typer<'a> {
     /// once, and has its own allowance of rereads
     /// (`Typer::begin_construct`).
     pub(super) fn statement(&mut self, node: &SyntaxNode) -> Stmt {
-        let outer = self.begin_construct(node);
+        let outer = self.begin_written_construct(node);
         let statement = self.statement_read(node);
         self.end_construct(outer);
         statement

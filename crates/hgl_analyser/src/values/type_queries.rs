@@ -197,7 +197,20 @@ fn query_type_with_bindings_inner(
         calls: &calls,
         selecting: &selecting,
     };
+    let query_root = if declaration.owner.is_none() {
+        let tree = program.body_tree.as_ref().expect("typing has a body store");
+        let Some(site) =
+            tree.bridge
+                .site_in_file(&tree.store, module.files[file_index].header, query)
+        else {
+            return QueryType::Unresolved;
+        };
+        Some(site)
+    } else {
+        None
+    };
     let env = super::Env {
+        query_root,
         inputs: super::InstanceInputs {
             arguments: Some(instance.iter().cloned().collect()),
             ..Default::default()

@@ -58,6 +58,8 @@ pub(super) struct Env<'a> {
     pub(super) file: FileId,
     /// The enclosing named declaration, also for reads of its anonymous bodies.
     pub(super) declaration: &'a Declaration,
+    /// The exact scope of a cold query outside any declaration or instantiation.
+    pub(super) query_root: Option<crate::body::Site>,
     /// The enclosing declaration's signature.
     pub(super) signature: &'a Signature,
     /// The kind of enclosing body.
@@ -77,6 +79,25 @@ pub(super) struct Env<'a> {
 }
 
 impl<'a> Env<'a> {
+    /// The immutable tree shared by lexical and instance reads.
+    pub(super) fn tree(&self) -> &'a crate::body::Built {
+        self.program
+            .body_tree
+            .as_deref()
+            .expect("typing has a body store")
+    }
+
+    /// The declaration, statement, or cold-query occurrence being read.
+    pub(super) fn read_root(&self) -> crate::body::Site {
+        self.query_root.unwrap_or_else(|| {
+            let owner = self.declaration.owner.expect("a declaration has an owner");
+            crate::body::Site {
+                owner,
+                origin: self.tree().store.owner(owner).at,
+            }
+        })
+    }
+
     /// Creates the lexical environment of a declaration.
     pub(super) fn new(
         program: &'a Program,
@@ -90,6 +111,7 @@ impl<'a> Env<'a> {
             module,
             file: module.files[declaration.file].file,
             declaration,
+            query_root: None,
             signature,
             body: BodyKind::Ordinary,
             anonymous: None,

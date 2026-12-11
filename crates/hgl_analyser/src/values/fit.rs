@@ -8,7 +8,6 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Location};
-use hgl_parser::SyntaxKind;
 
 use super::Typer;
 use super::arguments::Takes;
@@ -20,7 +19,6 @@ use crate::hir::{
     Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program};
-use crate::syntax::has_token;
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -326,8 +324,15 @@ impl<'a> Typer<'a> {
             return false;
         };
         let declared = &self.env.program.modules[*module].declarations[*declaration];
+        let Some(owner) = declared.owner else {
+            return false;
+        };
+        let descriptor = &self.env.tree().store.owner(owner).declaration;
         declared.kind == DeclarationKind::Struct
-            && has_token(&declared.syntax, SyntaxKind::KwAbstract)
+            && descriptor
+                .modifiers
+                .iter()
+                .any(|word| word.text.as_ref() == "abstract")
             && whole(decided)
             && !agree(later, decided)
             && self.inherits(decided, later)
