@@ -20,7 +20,7 @@ transpiler: partial
   delta omits the child's arrival (hgl_spec#362, #1325). The child's own
   checked delta gives `value.unset_read`.
 - A child with fallible ordinary composition work is built when selected, and an
-  unselected child does not evaluate that work (#896, FN-9, ERR-5). Pass-through,
+  unselected child does not evaluate that work (#896, #1501, FN-9, ERR-5). Pass-through,
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
   requires of deferred children.
 - Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
@@ -91,11 +91,13 @@ analyser: partial
 - Left: Labels using module constants computed by calls still depend on
   constant evaluation (#240).
 
-transpiler: partial
+lowering, transpiler: partial
 
 - Value and temporal switches select by typed label value, with no fallthrough. An
   unmatched selector takes `default` if there is one, or fails with `switch.unmatched`
   in value code, hooks and both forms of composition.
+- A wiring-time switch with a possible miss and no default defers its enclosing
+  temporal arm until selection (#1501, CTRL-2, FN-9, ERR-5).
 - A case binding read after an ordinary or wiring-time switch is declared around
   the `switch` and given its value where the continuing case binds it (UNIT-12);
   one of a case of a `switch` nested in a case is declared by the outer `switch`

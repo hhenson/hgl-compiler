@@ -142,7 +142,8 @@ transpiler: partial
 - Composes a selected switch branch on the live run store before its nodes
   start, including on re-entry; captured aliases share that store (CRUN-7).
 - Composes a selected branch with fallible ordinary work at selection, including
-  fallible work in a graph it calls and in an omitted parameter default (ERR-5, CTRL-2).
+  fallible work in a graph it calls, an omitted parameter default, and a wiring-time
+  switch that can fail with `switch.unmatched` (CTRL-2, CTRL-6, ERR-5).
   Its result passes through a child-owned node where it would otherwise be a boundary
   pass-through or an unpreserved forwarding terminal.
 - Left: Store operations in graph loops are declined (hgraph#2007). Store timing for a member of a mapping operator remains proposed under FN-9.
