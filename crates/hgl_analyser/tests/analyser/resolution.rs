@@ -462,6 +462,54 @@ fn production_names_no_test_only_declaration() {
     );
 }
 
+/// UNIT-10 and CTRL-12: both statement loops call the parameter and bind
+/// the returned list's elements as ordinary iteration names.
+#[test]
+fn arg_keys_parameter_resolves_in_statement_loop_domains() {
+    let checked = module(concat!(
+        "const fn first(arg_keys: const fn(i64) -> list<i64>) -> i64 {\n",
+        "    for row in arg_keys(1) {\n",
+        "        return row\n",
+        "    }\n",
+        "    for row in (arg_keys(1)) {\n",
+        "        return row\n",
+        "    }\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    assert_eq!(
+        uses(&checked, "m"),
+        [
+            "arg_keys 3:16 -> Parameter",
+            "row 4:16 -> Iteration",
+            "arg_keys 6:17 -> Parameter",
+            "row 7:16 -> Iteration",
+        ]
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// UNIT-10, FN-17 and EXPR-5: a bound call checks its argument
+/// against the callback parameter, including when the domain is grouped.
+#[test]
+fn arg_keys_parameter_checks_statement_loop_call_arguments() {
+    let checked = module(concat!(
+        "const fn probe(arg_keys: const fn(i64) -> list<i64>) {\n",
+        "    for row in arg_keys(\"wrong\") {}\n",
+        "    for row in (arg_keys(\"wrong\")) {}\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:25 type/type.mismatch EXPR-5",
+            "m.hgl:4:26 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 // ---- UNIT-2: aliases ----
 
 /// UNIT-2: "an alias qualifies a public interface with `alias::name`."
@@ -549,10 +597,10 @@ fn arg_keys_alias_resolves_exported_loop_domain() {
     );
 }
 
-/// UNIT-2, CTRL-12, GEN-17: a qualified loop domain checks that the
-/// named function exists and is public.
+/// UNIT-2, CTRL-12, GEN-17: a qualified loop domain checks the alias
+/// and requires a public declaration for the named function.
 #[test]
-fn arg_keys_alias_rejects_private_and_missing_loop_domains() {
+fn arg_keys_alias_reports_qualified_lookup_errors_in_loop_domains() {
     let checked = check(&[
         (
             "feeds.hgl",
@@ -565,16 +613,21 @@ fn arg_keys_alias_rejects_private_and_missing_loop_domains() {
                 "use feeds as arg_keys\n",
                 "const fn probe() {\n",
                 "    for row in arg_keys::rows() {}\n",
-                "    for row in arg_keys::missing() {}\n",
+                "    for row in (arg_keys::missing()) {}\n",
                 "}\n",
             ),
+        ),
+        (
+            "unknown.hgl",
+            "module unknown\nconst fn probe() {\n    for row in (arg_keys::rows()) {}\n}\n",
         ),
     ]);
     assert_eq!(
         checked.summary(),
         [
             "m.hgl:4:26 module/import.private UNIT-2",
-            "m.hgl:5:26 name/import.unknown_name UNIT-2",
+            "m.hgl:5:27 name/import.unknown_name UNIT-2",
+            "unknown.hgl:3:17 name/alias.unknown UNIT-2",
         ],
         "{}",
         checked.report

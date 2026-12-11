@@ -32,6 +32,24 @@ pub(crate) fn outermost_type_queries(node: &SyntaxNode, found: &mut Vec<SyntaxNo
     }
 }
 
+/// [`query_type`] of the query `used`, written in `owner`, as the
+/// converted constant reader holds it (body-tree design, "Mixed
+/// readers"): the node the use was made at is read. A use with no node
+/// has been reported by the parser.
+pub(crate) fn query_type_of(
+    program: &Program,
+    file: FileId,
+    (owner, used): (crate::body::OwnerId, crate::body::Use),
+) -> QueryType {
+    let Some(tree) = program.body_tree.as_ref() else {
+        return QueryType::Unresolved;
+    };
+    match tree.bridge.node_of_use(&tree.store, owner, used) {
+        Some(node) => query_type(program, file, node),
+        None => QueryType::Unresolved,
+    }
+}
+
 /// Read a query in its declaration's lexical environment without emitting
 /// diagnostics. Used when `crate::constant` evaluates a module constant
 /// whose expression contains `type(...)` (TYPE-18).
@@ -328,6 +346,7 @@ enum SlotUpdate {
     StructGeneric(usize, usize, usize, Type),
     StructParent(usize, usize, usize, Type),
     StructField(usize, usize, usize, Type),
+    NativeProperty(usize, usize, usize, Type),
     CallableGeneric(usize, usize, usize, Type),
     CallableParam(usize, usize, usize, Type),
     CallableResult(usize, usize, Type),
@@ -361,7 +380,11 @@ fn has_any_declared_deferred(program: &Program) -> bool {
                             .as_ref()
                             .is_some_and(type_has_deferred_query)
                 }
-                Detail::Enum(_) | Detail::Native(_) | Detail::Plain => false,
+                Detail::Native(native) => native
+                    .properties
+                    .iter()
+                    .any(|property| type_has_deferred_query(&property.ty)),
+                Detail::Enum(_) | Detail::Plain => false,
             };
             if has {
                 return true;
@@ -418,7 +441,7 @@ fn is_declaration_level(program: &Program, module_index: usize, at: Location) ->
                 parent.kind(),
                 SyntaxKind::Param | SyntaxKind::StructMember | SyntaxKind::ConstantDecl
             )
-            && !crate::read::is_type(node.kind())
+            && !crate::syntax::is_type(node.kind())
         {
             return false;
         }
@@ -516,6 +539,29 @@ fn resolve_pass(
                             if &next != ty {
                                 struct_changed = true;
                                 updates.push(SlotUpdate::StructField(
+                                    module_index,
+                                    decl_index,
+                                    slot,
+                                    next,
+                                ));
+                            }
+                        }
+                    }
+                }
+                Detail::Native(native) => {
+                    // NATIVE-6 and TYPE-18: member reads use these property
+                    // types, so settle their queries along with written types.
+                    for (slot, property) in native.properties.iter().enumerate() {
+                        if type_has_deferred_query(&property.ty) {
+                            let next = resolve_type_declared(
+                                program,
+                                &everywhere,
+                                &property.ty,
+                                sink.as_deref_mut(),
+                                pass,
+                            );
+                            if next != property.ty {
+                                updates.push(SlotUpdate::NativeProperty(
                                     module_index,
                                     decl_index,
                                     slot,
@@ -647,6 +693,11 @@ fn apply_updates(program: &mut Program, updates: Vec<SlotUpdate>) {
             SlotUpdate::StructField(module, decl, slot, ty) => {
                 if let Detail::Struct(read) = &mut program.modules[module].details[decl] {
                     read.fields[slot].ty = Some(ty);
+                }
+            }
+            SlotUpdate::NativeProperty(module, decl, slot, ty) => {
+                if let Detail::Native(native) = &mut program.modules[module].details[decl] {
+                    native.properties[slot].ty = ty;
                 }
             }
             SlotUpdate::CallableGeneric(module, decl, slot, ty) => {
@@ -1039,7 +1090,7 @@ fn evaluate_deferred_declared(
         type_packs: &[],
         constants: &constants,
     };
-    let read = crate::constant::read(&node, expected, &scope);
+    let read = crate::syntax::constant_read(&node, expected, &scope);
     match read {
         Ok(value) if crate::constant::worked_out(&value) && !has_deferred_type_query(&value) => {
             pass.instance_dependent |= depends_on_instance;

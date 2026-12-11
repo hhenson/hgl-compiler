@@ -44,7 +44,7 @@ transpiler: partial
 
 parser: done
 
-- Category keywords `struct`, `abstract struct` and `enum` occur only after a membership's `in`.
+- Category keywords `struct`, `abstract struct` and `enum` occur only after a membership's `in`. LEX-5 governs continuation after `in` and between `abstract` and `struct`.
 
 analyser: partial
 
@@ -191,6 +191,7 @@ analyser: partial
 
 - A call's generic arguments, all or the first of them, for a value function and for the output requested of an operator's candidates; a call that leaves a parameter unresolved rejected
 - An `instantiate` request must name a callable (or a value/temporal pair, FN-4). Written generic argument kinds, arity (including bounded positional pack cardinalities and rejecting written named packs, GEN-10), and dependent value-parameter types (including nested `list<T>`, `list<T, N>`, `tuple<...>`, `T?`, and later-declared parameters, GEN-13, EXPR-5) are checked; `_` and omitted trailing slots (including omitted zero-minimum trailing packs) remain open. Valid concrete requests materialize matching generic functions (without runtime parameter packs or static function parameters) and non-test operator candidates (without generic packs, runtime parameter packs, or static function parameters) in lowering and C++ without emitting calls or exports.
+- A standalone `instantiate` evaluates the complete deferred value argument in the scope where it was written, using the checked types of its cold operands (TYPE-18). Grouped and ungrouped `type(e)` give the same descriptor and deduplicate the specialization request (EXPR-1, GEN-13).
 - When a written generic argument fixes an ordinary public input type, the call checks the argument in that type before trying candidates. A mismatch is reported at the argument (`type.mismatch`, EXPR-5 or FN-17). Candidate-only options and inferred arguments still take part in the normal candidate selection.
 - A checked child used in a result input, directly or as a component of a compound argument, keeps its fixed list extent when the public pattern omits it (ERR-14, TYPE-10).
 - A generic value parameter given by name or after the callee's name, and one a type gives, read as a value of the parameter's type (EXPR-5, `type.mismatch`): a literal, an enum member however it is written (TYPE-7), a constant, a generic value parameter in scope, and a constant expression of those, of numbers, durations, tenors, strings, bools, lists and tuples (`constant`); one that is no compile-time constant, and one whose value this compiler does not work out, is `generic.argument_constant`. Its declared type can come from a later written or inferred type argument (GEN-8, GEN-13).
@@ -368,7 +369,7 @@ parser: done
 analyser: done
 
 - `associative(f)` and `commutative(f)` query a supplied function's public operator and concrete domain, in requirements and bool generic defaults. Explicit options override defaults.
-- A law-predicate default uses the plain one-argument form. Calls with braced configuration, including empty braces recovered after EXPR-10, resolve in the ordinary UNIT-7 default scope.
+- A law-predicate default uses the plain one-argument form. Calls with braced configuration, including empty braces recovered after EXPR-10, resolve in the ordinary UNIT-7 default scope. Their configuration and positional argument types are checked at the arguments through grouping (EXPR-5), with the generic value parameter's declared type supplying result inference (GEN-2).
 - A built-in law requirement must name a formal parameter that takes a function; other operands reject at declaration. An operator bound to the same callee name retains ordinary GEN-16 callability checking, including through a selective import, independently of its bool result.
 - A wrapper is checked at declaration under its own stated positive or negative law (GEN-7). With no guarantee it rejects even if two candidates cover both values. A bool generic explicitly given onward under a membership in `{true, false}` selects its candidate in each instance (GEN-3). The corrected #367 ruling is tested.
 

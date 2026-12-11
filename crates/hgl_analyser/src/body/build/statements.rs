@@ -44,7 +44,6 @@ impl Lower<'_> {
             K::WhileStmt => self.while_loop(node),
             K::YieldStmt => self.yield_statement(node),
             K::SwitchStmt => self.switch(node),
-            K::SwitchCase | K::SwitchDefault => self.case_region(node),
             K::AssertStmt => self.assert(node),
             K::RaisesAssertion => self.raises(node),
             _ => self.gap(node),
@@ -415,24 +414,7 @@ impl Lower<'_> {
                 SyntaxKind::SwitchCase | SyntaxKind::SwitchDefault
             )
         });
-        let mut arms = Vec::new();
-        for case in cases {
-            let at = self.origin(&case);
-            if let Some(word) = tokens(&case).next() {
-                self.retag(at, word.span(), TokenRole::Keyword);
-            }
-            let colon = self.insertion(&case, &[SyntaxKind::Colon]);
-            let test = if case.kind() == SyntaxKind::SwitchCase {
-                match case.children().find(|kid| kid.span().end <= colon) {
-                    Some(label) => Match::Label(self.lower(&label)),
-                    None => Match::Label(self.missing(&case, colon)),
-                }
-            } else {
-                Match::Default
-            };
-            let body = self.lower(&case);
-            arms.push(Arm { test, body, at });
-        }
+        let arms = cases.iter().map(|case| self.switch_arm(case)).collect();
         self.set(
             id,
             Term::Select {
@@ -443,22 +425,55 @@ impl Lower<'_> {
         self.finish(node, Use { term: id, at: site }, kids)
     }
 
-    /// The statements under a `case` or `default` label: a region at the
-    /// label's origin.
-    fn case_region(&mut self, case: &SyntaxNode) -> Use {
-        let site = self.origin(case);
-        let id = self.reserve(site);
-        let colon = self.insertion(case, &[SyntaxKind::Colon]);
-        let statements: Vec<SyntaxNode> = case
-            .children()
-            .filter(|kid| kid.span().start >= colon)
-            .collect();
-        let steps = statements
-            .iter()
-            .map(|statement| self.lower(statement))
-            .collect();
+    /// Lower a `case` or `default` as a label test and a region (CTRL-6,
+    /// UNIT-12). The parser leaves any recovered statements as children.
+    fn switch_arm(&mut self, case: &SyntaxNode) -> Arm {
+        use SyntaxKind as K;
+        let at = self.origin(case);
+        let mut words = tokens(case);
+        if let Some(word) = words.next() {
+            self.retag(at, word.span(), TokenRole::Keyword);
+        }
+        let mut children = case.children().peekable();
+        let test = if case.kind() == K::SwitchCase {
+            let colon = words.find(|token| token.kind() == K::Colon);
+            let label = children.next_if(|child| {
+                if let Some(colon) = &colon {
+                    return child.span().end <= colon.span().start;
+                }
+                // A recovered case without a colon can also lack its label.
+                // The parser wraps each statement, including expression statements.
+                !matches!(
+                    child.kind(),
+                    K::LocalDecl
+                        | K::AssignStmt
+                        | K::ReturnStmt
+                        | K::ExprStmt
+                        | K::StateDecl
+                        | K::CacheDecl
+                        | K::InjectDecl
+                        | K::LifecycleBlock
+                        | K::WhenStmt
+                        | K::ForStmt
+                        | K::WhileStmt
+                        | K::YieldStmt
+                        | K::SwitchStmt
+                        | K::AssertStmt
+                )
+            });
+            Match::Label(match label {
+                Some(label) => self.lower(&label),
+                None => self.missing(case, self.insertion(case, &[K::Colon])),
+            })
+        } else {
+            Match::Default
+        };
+        let id = self.reserve(at);
+        let steps = children.map(|statement| self.lower(&statement)).collect();
         self.set(id, Term::Region { steps, tail: None });
-        Use { term: id, at: site }
+        let body = Use { term: id, at };
+        self.record(case, body);
+        Arm { test, body, at }
     }
 
     /// `assert e` or `assert raises("code") { … }` (TST-4, TST-10).

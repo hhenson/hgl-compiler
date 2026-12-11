@@ -95,4 +95,5 @@ mod window_generics;
 mod window_reads;
 mod window_values;
 mod windows;
+mod written_types;
 mod zoned_comparisons;

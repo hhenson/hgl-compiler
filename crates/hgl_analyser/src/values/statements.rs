@@ -16,7 +16,7 @@ use crate::hir::{
     BinaryOperator, Body, ErrorPart, Expr, ExprKind, Hook, Local, Stmt, ValueCategory,
 };
 use crate::program::{DeclarationKind, LocalKind, RUN_CONFIG};
-use crate::read::is_type;
+use crate::syntax::is_type;
 use crate::syntax::{child, tokens, ungrouped};
 use crate::types::{NamedKind, Type};
 use crate::{codes, error, local_error};

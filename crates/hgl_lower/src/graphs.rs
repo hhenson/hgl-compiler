@@ -8,9 +8,10 @@
 use crate::calls::{LeftOut, left_out, may_fail};
 use crate::instances::Instances;
 use hgl_analyser::hir::{
-    Body, Callee, Expr, ExprKind, Local, Node, Stmt, ValueCategory, walk_statement_nodes,
+    Body, Callee, Case, Expr, ExprKind, LabelValue, Local, Node, Stmt, ValueCategory,
+    walk_block_nodes_if, walk_statement_nodes,
 };
-use hgl_analyser::{Detail, Phase, Program, Role};
+use hgl_analyser::{Detail, Phase, Program, Role, Scalar, Type};
 use hgl_diagnostics::Location;
 
 /// EXPR-6: a scalar binary expression evaluates its right operand on every
@@ -370,6 +371,31 @@ pub fn computed_while_built(
     computed_in(program, instances, statements, tails, &mut Vec::new())
 }
 
+/// CTRL-6: whether the resolved case labels cover both booleans or every
+/// member of the selector's enum, so a missing default cannot fail.
+pub fn switch_cases_cover(program: &Program, ty: &Type, cases: &[Case]) -> bool {
+    if cases.is_empty() {
+        return false;
+    }
+    let has_label = |value| cases.iter().any(|case| case.value.as_ref() == Some(&value));
+    match ty {
+        Type::Scalar(Scalar::Bool) => {
+            has_label(LabelValue::Bool(true)) && has_label(LabelValue::Bool(false))
+        }
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } => match program.modules[*module].details.get(*declaration) {
+            Some(Detail::Enum(read)) => {
+                (0..read.members.len()).all(|member| has_label(LabelValue::Member(member)))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// A named graph specialization visited while following composition.
 type GraphIdentity = (usize, usize, Option<String>);
 /// A graph body together with its optional named specialization.
@@ -469,9 +495,42 @@ fn composes_store_in(
     false
 }
 
-/// FN-9, ERR-5: ordinary fallible composition in a graph called at any
-/// depth must happen when the selected child is built. Follow each lowered
-/// specialization once; a node's hook runs later and is not traversed.
+/// CTRL-2, CTRL-6, FN-9: composing a temporal selection wires its key and
+/// evaluates its labels. Its arms are scanned separately so each can defer
+/// its own fallible work until activation.
+fn walk_built_nodes<'a>(
+    statements: &'a [Stmt],
+    tail: Option<&'a Expr>,
+    visit: &mut dyn FnMut(Node<'a>) -> bool,
+) {
+    walk_block_nodes_if(statements, tail, &mut |node| {
+        if !visit(node) {
+            return false;
+        }
+        match node {
+            Node::Expression(Expr {
+                kind: ExprKind::If { condition, .. },
+                ..
+            }) if condition.is_connection() => {
+                walk_built_nodes(&[], Some(condition), visit);
+            }
+            Node::Statement(Stmt::Switch {
+                selector, cases, ..
+            }) if selector.is_connection() => {
+                walk_built_nodes(&[], Some(selector), visit);
+                for case in cases {
+                    walk_built_nodes(&[], Some(&case.label), visit);
+                }
+            }
+            _ => return true,
+        }
+        false
+    });
+}
+
+/// FN-9, ERR-5: follow ordinary fallible composition through graphs called
+/// at build time, visiting each lowered specialization once. A node's hook
+/// runs later and is not traversed.
 fn computed_in(
     program: &Program,
     instances: &Instances,
@@ -482,22 +541,37 @@ fn computed_in(
     let mut found = None;
     let mut graphs = Vec::new();
     let mut visit = |node: Node| {
-        let Node::Expression(value) = node else {
-            return;
-        };
         if found.is_some() {
-            return;
+            return false;
         }
+        let value = match node {
+            // CTRL-2, CTRL-6: defer a wiring-time switch that can raise
+            // switch.unmatched until this child is selected. A temporal
+            // selector can miss only when it ticks.
+            Node::Statement(Stmt::Switch {
+                selector,
+                cases,
+                default: None,
+                at,
+            }) if !selector.is_connection()
+                && !switch_cases_cover(program, &selector.ty, cases) =>
+            {
+                found = Some(*at);
+                return false;
+            }
+            Node::Expression(value) => value,
+            _ => return true,
+        };
         if default_may_fail(program, value) {
             found = Some(value.at);
-            return;
+            return false;
         }
         if composed_graph(program, instances, value).is_some() {
             graphs.push(value.clone());
-            return;
+            return true;
         }
         if value.is_connection() {
-            return;
+            return true;
         }
         let computed = match &value.kind {
             ExprKind::Call { callee, .. } => {
@@ -514,10 +588,11 @@ fn computed_in(
         if computed && may_fail(value) {
             found = Some(value.at);
         }
+        found.is_none()
     };
-    walk_statement_nodes(statements, &mut visit);
+    walk_built_nodes(statements, None, &mut visit);
     for tail in tails {
-        tail.walk_nodes(&mut visit);
+        walk_built_nodes(&[], Some(tail), &mut visit);
     }
     if found.is_some() {
         return found;

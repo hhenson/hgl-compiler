@@ -260,15 +260,20 @@ impl Parser<'_> {
         } else if self.is_relation() {
             self.start(ConstraintRelation);
             self.constraint_operand();
-            let membership = self.at_word("in");
+            // LEX-5: a category follows the same continuation rule as an operand.
+            let category_allowed = self.at_word("in") && !self.cut_at(1);
             self.bump();
-            if membership && matches!(self.current(), KwStruct | KwEnum) {
+            if category_allowed && matches!(self.current(), KwStruct | KwEnum) {
                 // GEN-3: category keywords are no types or values, and
                 // are admitted only on this side of a membership.
                 self.leaf(ConstraintCategory);
-            } else if membership && self.at(KwAbstract) && self.nth(1) == KwStruct {
+            } else if category_allowed
+                && self.at(KwAbstract)
+                && self.nth(1) == KwStruct
+                && !self.cut_at(1)
+            {
                 // GEN-3: `abstract struct` is the category of the
-                // abstract structs, written as two keywords.
+                // abstract structs. Both keywords must be joined under LEX-5.
                 self.start(ConstraintCategory);
                 self.bump();
                 self.bump();

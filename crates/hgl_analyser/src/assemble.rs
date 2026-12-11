@@ -134,6 +134,7 @@ pub(crate) fn assemble(
             hidden_callables: Default::default(),
             decisions: Vec::new(),
             bindings: Default::default(),
+            pack_key_loops: Default::default(),
             decided: Default::default(),
             details: Vec::new(),
             dependent_packs: Default::default(),

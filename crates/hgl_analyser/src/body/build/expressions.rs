@@ -117,9 +117,7 @@ impl Lower<'_> {
             | K::AssertStmt
             | K::RaisesAssertion
             | K::NativeContractBody
-            | K::NativeHook
-            | K::SwitchCase
-            | K::SwitchDefault => self.statement(node),
+            | K::NativeHook => self.statement(node),
             kind if is_type(kind) => self.type_term(node),
             K::ReturnType | K::RequiresClause => self.annotation(node),
             K::ConstraintBinary
@@ -287,13 +285,15 @@ impl Lower<'_> {
         let id = self.reserve(site);
         let binders = self.iteration_binders(node);
         let mut kids = Kids::of(node);
-        let domain = match kids.take(|_| true) {
+        // The parser can keep the entry after `:` when the iterable is missing.
+        let colon = self.insertion(node, &[SyntaxKind::Colon]);
+        let domain = match kids.take(|kid| kid.span().end <= colon) {
             Some(domain) => self.lower(&domain),
             None => self.missing(node, self.insertion(node, &[SyntaxKind::Ident])),
         };
-        let body = match kids.take(|_| true) {
+        let body = match kids.after(colon, |_| true) {
             Some(body) => self.lower(&body),
-            None => self.missing(node, self.insertion(node, &[SyntaxKind::Colon])),
+            None => self.missing(node, colon),
         };
         self.set(
             id,

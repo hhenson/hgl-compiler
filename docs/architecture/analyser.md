@@ -79,6 +79,22 @@ query of the use the node lowered to (`Bridge::locate_node`, through
 `crate::syntax`), and a converted pass hands the constant reader a use,
 whose node it finds (`Bridge::node_of_use`), until slice 4 converts it.
 
+Since slice 4 (#1440), the type reader (`read` with its scan, forms,
+applications and packs), `types` and the early constant reader
+(`constant`) read the store too. The scan enumerates each owner's written
+types, constructions and instantiations in written order from its roots.
+Where a rule asks what holds a type, a parameter, a generic argument or a
+constraint's operand, the reader asks the owner's `walk::Parents`, which
+records for each term the root slot or the parent edge that reaches it.
+How a type or a constant is written comes from its origin: its form, its
+tokens, the name it writes (`walk::name`) and its text (`walk::text`). The
+constant reader takes an owner and a use; a typing reader that still holds
+a node hands it the use the node lowered to through `crate::syntax`
+(`constant_read`, `constant_typed`), and the constant reader asks typing
+for a cold `type(e)` by its use (`values::query_type_of`). Bindings are
+still looked up by the offset of the name's token, as every reader's
+binding table keys them, until slice 7 keys them by term.
+
 ## Resolution
 
 Scopes nest as the source does: a declaration (its generic parameters and

@@ -22,8 +22,8 @@ use crate::hir::{
     Body, Callee, DefaultExpr, Expr, ExprKind, TypePackArgument, Value, walk_statements_mut,
 };
 use crate::program::{Declaration, DeclarationKind, Program, Role};
-use crate::read::{default_of, field_initializer, parameters};
-use crate::syntax::{child, name_token, pack_key_branches, tokens};
+use crate::syntax::{child, name_token, pack_key_branches, tokens, ungrouped};
+use crate::syntax::{default_of, field_initializer, parameters};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, FieldRef, GenericKind,
     GenericParameter, Parameter, Signature, StructType, Type,
@@ -31,6 +31,56 @@ use crate::types::{
 use crate::{codes, error};
 
 impl<'a> Typer<'a> {
+    /// GEN-18: a configured call with a law's name is an ordinary call,
+    /// so its configuration and positional arguments are checked in the
+    /// default's defining scope (UNIT-7, EXPR-5). GEN-2 gives the call its
+    /// declared result type.
+    pub(super) fn check_configured_law_defaults(&mut self) {
+        let syntax = self.env.declaration.syntax.clone();
+        let defaults: Vec<_> = self
+            .env
+            .signature
+            .generics
+            .iter()
+            .filter_map(|generic| {
+                let GenericKind::Value(expected) = &generic.kind else {
+                    return None;
+                };
+                let default = generic_default(&syntax, generic)?;
+                Some((default, expected))
+            })
+            .filter(|(default, _)| {
+                let span = default.span();
+                let call = ungrouped(default.clone());
+                call.kind() == SyntaxKind::CallExpr
+                    && child(&call, SyntaxKind::OperatorConfig).is_some_and(|config| {
+                        config
+                            .children()
+                            .any(|entry| entry.kind() == SyntaxKind::ConfigArg)
+                    })
+                    && child(&call, SyntaxKind::NameExpr)
+                        .and_then(|callee| name_token(&callee))
+                        .is_some_and(|name| matches!(name.text(), "associative" | "commutative"))
+                    && !self
+                        .results
+                        .diagnostics
+                        .as_slice()
+                        .iter()
+                        .any(|diagnostic| {
+                            diagnostic.primary.file == self.env.file
+                                && diagnostic.primary.span.start >= span.start
+                                && diagnostic.primary.span.end <= span.end
+                        })
+            })
+            .collect();
+        for (default, expected) in defaults {
+            let mut mark = self.mark();
+            self.expression(&default, Some(expected));
+            self.results.discard_selections(&mark.results);
+            self.restore_read(&mut mark, false);
+        }
+    }
+
     /// GEN-9: the identity is read independently against every concrete
     /// domain named by its clause, allowing the usual EXPR-5 widening.
     pub(super) fn property_identities(mut self) {
@@ -74,7 +124,7 @@ impl<'a> Typer<'a> {
         let syntax = self.env.declaration.syntax.clone();
         // The expression is what follows the type: the one child that
         // is no type.
-        let ty = crate::read::type_child(&syntax);
+        let ty = crate::syntax::type_child(&syntax);
         let written = syntax.children().find(|child| Some(child) != ty.as_ref())?;
         // A type that is no ordinary value type has been reported
         // (TYPE-12), and the expression is then held to none.
@@ -347,7 +397,7 @@ impl<'a> Typer<'a> {
             type_packs: &[],
             constants: &self.constants,
         };
-        crate::constant::typed(node, expected, &scope)
+        crate::syntax::constant_typed(node, expected, &scope)
     }
 
     /// UNIT-8: a generic argument can make an omitted default's evaluation
@@ -1244,5 +1294,5 @@ fn property_clauses(declaration: &SyntaxNode) -> impl Iterator<Item = SyntaxNode
 fn property_domains(clause: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
     clause
         .children()
-        .filter(|node| crate::read::is_type(node.kind()))
+        .filter(|node| crate::syntax::is_type(node.kind()))
 }
