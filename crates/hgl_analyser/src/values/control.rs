@@ -16,7 +16,7 @@ use crate::hir::{
     ValueCategory,
 };
 use crate::program::{LocalKind, Program};
-use crate::syntax::{child, has_token, is_arg_keys_call, tokens, ungrouped};
+use crate::syntax::{child, has_token, tokens, ungrouped};
 use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -480,38 +480,15 @@ impl<'a> Typer<'a> {
                 ExprKind::Literal(hir::Value::Bool(selected)) => Some(selected),
                 kind => {
                     // An unresolved guard leaves both alternatives to its instance.
-                    self.flow.unsure = true;
-                    for assignment in then
-                        .descendants()
-                        .chain(otherwise.iter().flat_map(SyntaxNode::descendants))
-                        .filter(|part| part.kind() == SyntaxKind::AssignStmt)
-                    {
-                        if let Some(place) = assignment.children().next().map(ungrouped)
-                            && place.kind() == SyntaxKind::NameExpr
-                            && let Some(local) = self.local_of(&place)
-                        {
-                            // Recheck the continuation with actual assignments
-                            // once the branch is known (CTRL-11, CTRL-16).
-                            self.flow.assigned[local] = true;
-                        }
-                    }
-                    let ty = expected.cloned().unwrap_or(Type::Unknown);
-                    let outcome = if value_use.is_used() {
-                        Outcome::Value(ty.clone())
-                    } else {
-                        Outcome::Nothing
-                    };
-                    return (
-                        Expr {
-                            kind,
-                            ty,
-                            at,
-                            category: ValueCategory::Unsettled,
-                        },
-                        outcome,
-                    );
+                    let branches = (&then, otherwise.as_ref());
+                    return self.instance_branches(kind, branches, expected, value_use, at);
                 }
             }
+        } else if self.instance_field_condition(&guard) {
+            // CTRL-16: "such an `if` ... has its branch selected and
+            // checked in each instance where its loop ... names one".
+            let branches = (&then, otherwise.as_ref());
+            return self.instance_branches(ExprKind::Unread, branches, expected, value_use, at);
         } else {
             self.active_field_condition(&condition)
                 .or_else(|| self.active_pack_condition(&condition))
@@ -886,11 +863,9 @@ impl<'a> Typer<'a> {
         else {
             return self.unread(node);
         };
-        // GEN-7, GEN-17: a loop over the keys of a pack has one pass per
-        // key, and only in the instance that supplies the pack.
-        let iterable = ungrouped(sequence.clone());
-        if is_arg_keys_call(&iterable) {
-            return self.pack_key_loop(node, &iterable);
+        // GEN-17: use the resolver's classification of the loop domain.
+        if self.env.module.pack_key_loops.contains(&at) {
+            return self.pack_key_loop(node, &ungrouped(sequence));
         }
         // The pattern's names: the identifiers directly inside the
         // statement, but the `in` that ends them (LEX-10).
@@ -917,7 +892,7 @@ impl<'a> Typer<'a> {
         // CTRL-12, GEN-7: check a category-bound loop without assuming any
         // field type. The instance reads this syntax with its nominal layout.
         let mut field_item = None;
-        let types = if !self.modes.graph
+        let generic_fields = !self.modes.graph
             && matches!(names.len(), 1 | 2)
             && matches!(
                 sequence.ty,
@@ -926,9 +901,9 @@ impl<'a> Typer<'a> {
             && super::requirements::category_holds(
                 self.env.program,
                 &sequence.ty,
-                SyntaxKind::KwStruct,
-            ) == Some(true)
-        {
+                super::requirements::Categories::ANY_STRUCT,
+            ) == Some(true);
+        let types = if generic_fields {
             self.results.defer_field_loop();
             let mut types = vec![Type::Scalar(Scalar::Str)];
             if let Some(value) = names.get(1) {
@@ -976,7 +951,18 @@ impl<'a> Typer<'a> {
         // its operations known for the field value in the body.
         let field_items = self.flow.field_items.len();
         self.flow.field_items.extend(field_item);
+        // GEN-19: the field name reads that field of another value.
+        let field_names = self.flow.field_names.len();
+        if generic_fields {
+            let value = names
+                .get(1)
+                .map(|&local| self.flow.locals[local].ty.clone());
+            self.flow
+                .field_names
+                .push((names[0], sequence.ty.clone(), value));
+        }
         let body = self.loop_body(child(node, SyntaxKind::Block).as_ref());
+        self.flow.field_names.truncate(field_names);
         self.flow.field_items.truncate(field_items);
         self.flow.unrolled_range_bindings.truncate(range_scope);
         self.flow.dynamic = outer;
@@ -1159,6 +1145,80 @@ impl<'a> Typer<'a> {
         }
         self.results.resolved_written = outer_written;
         pass_block(statements, at)
+    }
+
+    /// An `if` whose branch only an instance selects: neither branch is
+    /// read here, and a `var` either assigns is taken as assigned, for
+    /// the instance to check again with the branch it selects (CTRL-11,
+    /// CTRL-16).
+    fn instance_branches(
+        &mut self,
+        kind: ExprKind,
+        (then, otherwise): (&SyntaxNode, Option<&SyntaxNode>),
+        expected: Option<&Type>,
+        value_use: ValueUse,
+        at: Location,
+    ) -> (Expr, Outcome) {
+        self.flow.unsure = true;
+        for assignment in then
+            .descendants()
+            .chain(otherwise.into_iter().flat_map(SyntaxNode::descendants))
+            .filter(|part| part.kind() == SyntaxKind::AssignStmt)
+        {
+            if let Some(place) = assignment.children().next().map(ungrouped)
+                && place.kind() == SyntaxKind::NameExpr
+                && let Some(local) = self.local_of(&place)
+            {
+                self.flow.assigned[local] = true;
+            }
+        }
+        let ty = expected.cloned().unwrap_or(Type::Unknown);
+        let outcome = if value_use.is_used() {
+            Outcome::Value(ty.clone())
+        } else {
+            Outcome::Nothing
+        };
+        let read = Expr {
+            kind,
+            ty,
+            at,
+            category: ValueCategory::Unsettled,
+        };
+        (read, outcome)
+    }
+
+    /// CTRL-16: in a generic body, a condition that is a constant once
+    /// the field loops around it have their passes. It reads the name of
+    /// such a loop, no other local and no call; the instance selects its
+    /// branch.
+    fn instance_field_condition(&self, condition: &SyntaxNode) -> bool {
+        if self.flow.field_names.is_empty() || !self.flow.field_passes.is_empty() {
+            return false;
+        }
+        let mut names = false;
+        for part in condition.descendants() {
+            match part.kind() {
+                SyntaxKind::CallExpr | SyntaxKind::IndexExpr | SyntaxKind::MemberExpr => {
+                    return false;
+                }
+                SyntaxKind::NameExpr => {
+                    let Some(local) = self.local_of(&part) else {
+                        continue;
+                    };
+                    if !self
+                        .flow
+                        .field_names
+                        .iter()
+                        .any(|(name, ..)| *name == local)
+                    {
+                        return false;
+                    }
+                    names = true;
+                }
+                _ => {}
+            }
+        }
+        names
     }
 
     /// CTRL-16: a constant branch in a struct pass is checked only where

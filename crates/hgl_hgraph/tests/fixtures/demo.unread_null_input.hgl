@@ -79,3 +79,5 @@ test result_then_nullable {
         [error(message: "a null value was read", code: "value.null"),
          error(message: "other failed", code: "other.failed"), _, _]
 }
+
+errors { "other.failed" }

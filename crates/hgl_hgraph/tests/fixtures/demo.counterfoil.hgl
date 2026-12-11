@@ -1,0 +1,23 @@
+module demo.counterfoil
+
+# GEN-8 (Spec #390 P1): the first entry of the `instantiate` declaration
+# requests the candidates of `countermark` with R = i64 and S left open; the
+# second requests them with R = str and S = bool. Both candidates are already
+# concrete, so the declaration materializes nothing new. It calls nothing and
+# exports nothing: the only calls are the two written in `posting` and
+# `caption`, and the module has no public declaration.
+
+# The two concrete implementations below are the only candidates for countermark.
+operator countermark<R, S>(entry: S) -> R
+impl const fn countermark(entry: str) -> i64 => 41
+impl const fn countermark(entry: bool) -> str => "filed"
+
+instantiate countermark<i64, _>, countermark<str, bool>
+
+const fn posting() -> i64 => countermark<i64>("east") + 1
+const fn caption() -> str => countermark<str>(false)
+
+test counterfoil_values {
+    assert posting() == 42
+    assert caption() == "filed"
+}

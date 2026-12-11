@@ -44,7 +44,7 @@ pub(super) struct Selector<'a, P> {
 }
 
 /// Observations that a tentative read can undo without copying the caches.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct SelectionMark {
     unsettled_callback_pair: bool,
     probe_saw_temporal: bool,

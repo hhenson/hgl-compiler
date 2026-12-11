@@ -1,0 +1,221 @@
+//! Projects SDOC comments for publication using the parser's shared layout
+//! and fence reader. Each Markdown fragment retains the fences it will display.
+
+use hgl_parser::documentation::{Comment, attached, fenced_lines, markdown_examples};
+use hgl_parser::{SyntaxKind, SyntaxNode};
+
+/// A comment's normalized text and SDOC-2, SDOC-3 and SDOC-9 layout.
+pub struct CommentDocumentation {
+    /// The complete normalized comment.
+    pub text: String,
+    /// Its first paragraph.
+    pub summary: Markdown,
+    /// Sections in source order.
+    pub sections: Vec<Section>,
+    /// HGL fences in source order, with their original Examples ordinals.
+    pub examples: Vec<Example>,
+}
+
+/// A recognized SDOC heading, authored heading or unheaded prose.
+pub struct Section {
+    /// The heading, if present, including its final colon.
+    pub heading: Option<String>,
+    /// Whether SDOC-3 defines the heading.
+    pub recognized: bool,
+    /// The full Markdown, including any structured entries as written.
+    pub text: Markdown,
+    /// The Markdown outside structured entries.
+    pub prose: Markdown,
+    /// Named entries of the section, in source order.
+    pub entries: Vec<Entry>,
+}
+
+/// A key and description from a structured section (SDOC-3).
+pub struct Entry {
+    /// The written key.
+    pub key: String,
+    /// The Markdown description.
+    pub text: Markdown,
+}
+
+/// A CommonMark HGL fence (SDOC-7, SDOC-9).
+pub struct Example {
+    /// The code inside its delimiters.
+    pub code: String,
+    /// Its position in Examples, or none outside Examples.
+    pub position: Option<usize>,
+    /// Whether the fence is a test.
+    pub runnable: bool,
+}
+
+/// Normalized comment Markdown and its HGL fences.
+#[derive(Default)]
+pub struct Markdown {
+    /// The fragment's text.
+    pub text: String,
+    /// HGL fences by byte offset within the fragment.
+    pub fences: Vec<Fence>,
+}
+
+impl Markdown {
+    fn read(text: String, in_examples: bool) -> Self {
+        let fences = markdown_examples(&text, in_examples)
+            .into_iter()
+            .map(|example| Fence {
+                offset: example.fence.start as usize,
+                code: example.code,
+                runnable: example.runnable,
+            })
+            .collect();
+        Self { text, fences }
+    }
+}
+
+/// An HGL fence in a document fragment (SDOC-7, SDOC-9).
+pub struct Fence {
+    /// The byte offset of the CommonMark fence.
+    pub offset: usize,
+    /// The code inside its delimiters.
+    pub code: String,
+    /// Whether the fence is a test.
+    pub runnable: bool,
+}
+
+pub(super) fn read(syntax: &SyntaxNode) -> Option<CommentDocumentation> {
+    let token = attached(syntax)?;
+    let comment = Comment::read(&token);
+    let mut summary = String::new();
+    let mut sections = Vec::new();
+    prose_sections(&comment.summary(), &mut sections, Some(&mut summary));
+    for section in comment.sections() {
+        let text = section.text();
+        let Some(heading) = section.heading() else {
+            prose_sections(&text, &mut sections, None);
+            continue;
+        };
+        let entries: Vec<_> = section
+            .entries()
+            // SDOC-3 does not give a spelling for struct field keys.
+            .filter(|_| syntax.kind() != SyntaxKind::StructDecl || heading != "Args:")
+            .map(|entry| Entry {
+                key: entry.name.to_string(),
+                text: Markdown::read(entry.text(), false),
+            })
+            .collect();
+        sections.push(Section {
+            heading: Some(heading.to_string()),
+            recognized: true,
+            prose: Markdown::read(
+                if entries.is_empty() {
+                    text.clone()
+                } else {
+                    section.prose()
+                },
+                false,
+            ),
+            text: Markdown::read(text, heading == "Examples:"),
+            entries,
+        });
+    }
+    Some(CommentDocumentation {
+        text: comment.text(),
+        summary: Markdown::read(summary, false),
+        sections,
+        examples: comment
+            .examples()
+            .into_iter()
+            .map(|example| Example {
+                code: example.code,
+                position: example.position,
+                runnable: example.runnable,
+            })
+            .collect(),
+    })
+}
+
+/// Splits the prose left by SDOC-3 into a first-paragraph summary, plain
+/// prose, and authored headings. Code fences protect literal text
+/// (SDOC-7). Only the parser's recognized sections
+/// above can carry entries for the declaration.
+fn prose_sections(text: &str, sections: &mut Vec<Section>, summary: Option<&mut String>) {
+    let lines: Vec<_> = text.lines().collect();
+    let literal: Vec<_> = fenced_lines(text).collect();
+    let heading_at = |at: usize| {
+        if literal[at] {
+            None
+        } else {
+            authored_heading(&lines[at..])
+        }
+    };
+    let mut at = 0;
+    if let Some(summary) = summary {
+        while at < lines.len() && !blank(lines[at]) && !literal[at] && heading_at(at).is_none() {
+            at += 1;
+        }
+        *summary = lines[..at].join("\n");
+    }
+
+    while let Some(&line) = lines.get(at) {
+        if blank(line) {
+            at += 1;
+            continue;
+        }
+        let heading = heading_at(at);
+        let start = at + usize::from(heading.is_some());
+        at = start + 1;
+        while at < lines.len() {
+            let next = lines[at];
+            let in_section = match heading {
+                Some(_) => blank(next) || next.starts_with("    "),
+                None => heading_at(at).is_none(),
+            };
+            if !in_section {
+                break;
+            }
+            at += 1;
+        }
+        let contents = &lines[start..at];
+        let first = contents
+            .iter()
+            .position(|line| !blank(line))
+            .unwrap_or(contents.len());
+        let end = contents
+            .iter()
+            .rposition(|line| !blank(line))
+            .map_or(first, |last| last + 1);
+        let text = contents[first..end]
+            .iter()
+            .map(|line| {
+                if heading.is_some() {
+                    line.strip_prefix("    ").unwrap_or(line)
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        sections.push(Section {
+            heading: heading.map(str::to_string),
+            recognized: false,
+            text: Markdown::read(text, false),
+            entries: Vec::new(),
+            prose: Markdown::default(),
+        });
+    }
+}
+
+fn authored_heading<'a>(lines: &[&'a str]) -> Option<&'a str> {
+    let (line, remaining) = lines.split_first()?;
+    let heading = line.trim_end();
+    (!line.starts_with([' ', '\t'])
+        && heading.ends_with(':')
+        && remaining
+            .iter()
+            .find(|line| !blank(line))
+            .is_some_and(|line| line.starts_with("    ")))
+    .then_some(heading)
+}
+
+fn blank(line: &str) -> bool {
+    line.trim().is_empty()
+}

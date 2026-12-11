@@ -78,21 +78,31 @@
 //! and the rest is analysed.
 
 mod assemble;
+mod body;
+pub mod call_inputs;
+pub mod canonical;
 mod const_inputs;
 mod constant;
 mod cycles;
 mod declare;
 mod declared;
-mod documentation;
+pub mod documentation;
+mod error_codes;
 pub mod formatting;
 mod forms;
 pub mod hir;
 mod imports;
 mod instance;
+pub mod instance_set;
 mod key_types;
 pub use const_inputs::{ConstInput, ConstInputFault};
 pub use instance::InstanceInputs;
+pub use instance_set::{Instance, InstanceId, InstanceKey, InstanceSet, InstanceState};
+pub use monomorphise::{CallableLimit, CallableLimits, Monomorphised, monomorphise};
 mod laws;
+pub mod monomorphise;
+pub mod obligations;
+pub mod pack_slots;
 mod phases;
 mod program;
 mod read;
@@ -107,6 +117,56 @@ mod layout_queries;
 pub use layout_queries::LayoutApplications;
 mod type_values;
 pub use type_values::TypeStorageLimit;
+mod typed_dump;
+/// Test instrumentation: the body tree of `files` as text (#1437). The
+/// full view adds every origin record.
+#[doc(hidden)]
+pub fn dump_body_tree(files: &[ParsedFile], full: bool) -> String {
+    let built = body::build(files);
+    let view = if full {
+        body::dump::View::Full
+    } else {
+        body::dump::View::Compact
+    };
+    body::dump::store(&built.store, view)
+}
+/// Test instrumentation: what `files` lower to that a clean parse must
+/// not (#1468): each `Recovered` origin, `Missing` origin, gap at a
+/// written node, and name token no term or binder holds, one line each,
+/// as `file:line:column form fault: "text"`.
+#[doc(hidden)]
+pub fn body_tree_lowering_faults(files: &[ParsedFile]) -> Vec<String> {
+    let built = body::build(files);
+    body::clean::faults(&built.store)
+        .into_iter()
+        .map(|fault| {
+            let body = built.store.owner(fault.owner);
+            let source = &built.store.files[body.key.file as usize].source;
+            let what = match &fault.kind {
+                body::clean::FaultKind::Recovered => "recovered".to_string(),
+                body::clean::FaultKind::Missing => "missing".to_string(),
+                body::clean::FaultKind::Gap => "gap".to_string(),
+                body::clean::FaultKind::Unheld(name) => format!("unheld name `{name}`"),
+            };
+            let text: String = source
+                .slice(fault.span)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(60)
+                .collect();
+            format!(
+                "{}:{} {} {what}: {text:?}",
+                source.name(),
+                source.line_col(fault.span.start),
+                fault.form.name(),
+            )
+        })
+        .collect()
+}
+/// Test instrumentation: the typed program as text for `diff -u` (#1437).
+pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod types;
 mod values;
 
@@ -296,6 +356,13 @@ pub mod codes {
     /// `assert raises(...)` given what is no literal catalogued
     /// execution code (TST-10).
     pub const TEST_RAISES_CODE: &str = "test.raises_code";
+    /// A second `errors` block, a code written twice in one, a code of the
+    /// catalogue's execution codes, or a code a module it imports
+    /// declares (ERR-16).
+    pub const ERROR_CODE_DUPLICATE: &str = "error_code.duplicate";
+    /// A string-literal `code` of `error(...)` that is no accepted code of
+    /// its module (ERR-4, ERR-16).
+    pub const ERROR_CODE_UNKNOWN: &str = "error_code.unknown";
     /// Eval's call is of no function of a module (TST-5).
     pub const EVAL_TARGET: &str = "eval.target";
     /// The value of an eval of an outputless target is bound or
@@ -609,59 +676,51 @@ pub mod codes {
     /// A function argument must name a known callable (FN-17).
     pub const FUNCTION_ARGUMENT: &str = "function.argument";
 
+    /// A statement whose judging reads its expressions again more
+    /// often than this compiler does for one: an expression that
+    /// takes its type from its place is tried for each candidate
+    /// (EXPR-5, GEN-5), and those nest. What is past that many is not
+    /// judged, and the statement is rejected (`reading.limit`).
+    pub const READING_LIMIT: &str = "reading.limit";
+
+    /// A compile-time function used as a runtime value (FN-17).
+    pub const FUNCTION_VALUE: &str = "function.value";
+
+    /// A function type writes a positional pack (FN-17, GEN-17).
+    pub const PACK_FUNCTION_TYPE: &str = "pack.function_type";
+
+    /// A configuration parameter has a mode FN-18 forbids.
+    pub const PARAMETER_CONFIGURATION: &str = "parameter.configuration";
+
+    /// A candidate does not declare one of its operator's configuration parameters (GEN-6).
+    pub const IMPL_CONFIGURATION: &str = "impl.configuration";
+
+    /// A property clause names an unresolved generic domain (GEN-9).
+    pub const PROPERTY_DOMAIN: &str = "property.domain";
+
+    /// `field_types` given no argument, more than one, or one that
+    /// is no name of a type (GEN-10).
+    pub const FIELD_TYPES_FORM: &str = "field_types.form";
+
+    /// A named operator requirement is supplied a value or a set
+    /// where it supplies types (GEN-16).
+    pub const REQUIREMENT_OPERAND: &str = "requirement.operand";
+
     /// Codes local to this compiler: the specification rejects what
     /// they report and its catalogue has no row for it. Each is
     /// proposed to the specification, and is replaced by the catalogued
     /// code when one is agreed.
     pub mod local {
-        /// A statement whose judging reads its expressions again more
-        /// often than this compiler does for one: an expression that
-        /// takes its type from its place is tried for each candidate
-        /// (EXPR-5, GEN-5), and those nest. What is past that many is not
-        /// judged, and the statement is rejected. Local: the language
-        /// sets no limit.
-        pub const READING_LIMIT: &str = "reading.limit";
-
         /// A return or an assignment to an outer `var` in a graph
         /// loop that still makes a child per member. The pinned CTRL-15
         /// rejects the dynamic sequence instead. See issue #373.
         pub const LOOP_CARRIED: &str = "loop.carried";
 
-        /// A compile-time function used as a runtime value (FN-17).
-        pub const FUNCTION_VALUE: &str = "function.value";
-
-        /// A function type writes a positional pack (FN-17, GEN-17).
-        pub const PACK_FUNCTION_TYPE: &str = "pack.function_type";
-
-        /// A configuration parameter has a mode FN-18 forbids.
-        pub const PARAMETER_CONFIGURATION: &str = "parameter.configuration";
-
-        /// A candidate does not declare one of its operator's configuration parameters (GEN-6).
-        pub const IMPL_CONFIGURATION: &str = "impl.configuration";
-
-        /// A property clause names an unresolved generic domain (GEN-9).
-        pub const PROPERTY_DOMAIN: &str = "property.domain";
-
-        /// `field_types` given no argument, more than one, or one that
-        /// is no name of a type (GEN-10).
-        pub const FIELD_TYPES_FORM: &str = "field_types.form";
-
-        /// A named operator requirement is supplied a value or a set
-        /// where it supplies types (GEN-16).
-        pub const REQUIREMENT_OPERAND: &str = "requirement.operand";
+        /// `schemas` is supplied something other than one pack operand (GEN-10).
+        pub const SCHEMAS_FORM: &str = "schemas.form";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 9] = [
-            READING_LIMIT,
-            LOOP_CARRIED,
-            FUNCTION_VALUE,
-            PACK_FUNCTION_TYPE,
-            PARAMETER_CONFIGURATION,
-            IMPL_CONFIGURATION,
-            PROPERTY_DOMAIN,
-            FIELD_TYPES_FORM,
-            REQUIREMENT_OPERAND,
-        ];
+        pub const ALL: [&str; 2] = [LOOP_CARRIED, SCHEMAS_FORM];
     }
 }
 
@@ -757,32 +816,65 @@ fn analyse_with_test_candidates(
     diagnostics: &mut Diagnostics,
     tests: bool,
 ) -> Program {
-    let (mut program, module_files) = assemble::assemble(files, diagnostics);
-    for (module, files) in program.modules.iter_mut().zip(&module_files) {
-        declare::declare(module, files, diagnostics);
+    // The body tree (#1254), built once per owner. Assembly, declaration
+    // and resolution read it (slice 2, #1438), and so do the header and
+    // phase passes, `forms` to `signatures` (slice 3, #1439), and the type
+    // and early constant readers (slice 4, #1440); the passes after them
+    // read the parser's trees still. Debug builds check it against the
+    // parser's trees on every analysis.
+    // `Rc` shares one tree between this function and the program.
+    let bodies = std::rc::Rc::new(body::build(files));
+    if cfg!(debug_assertions) {
+        body::verify(&bodies, files);
+    }
+    let (mut program, module_files) =
+        assemble::assemble(&bodies.store, &bodies.bridge, diagnostics);
+    // The typing reads reach the tree through the program, during and
+    // after analysis: debug builds check each `node_at` answer against
+    // the owner's site index.
+    program.body_tree = Some(std::rc::Rc::clone(&bodies));
+    for (module, headers) in program.modules.iter_mut().zip(&module_files) {
+        debug_assert!(
+            module
+                .files
+                .iter()
+                .map(|file| file.header)
+                .eq(headers.iter().copied())
+        );
+        declare::declare(module, &bodies.store, &bodies.bridge, files, diagnostics);
     }
     imports::resolve(&mut program, diagnostics);
+    // ERR-16: each module's registry, once the modules it imports are known.
+    error_codes::check(&mut program, diagnostics);
     let before_bodies = diagnostics.len();
-    resolve::resolve(&mut program, diagnostics);
-    forms::check(&program, diagnostics);
-    phases::classify(&mut program);
+    resolve::resolve(&mut program, &bodies.store, diagnostics);
+    forms::check(&program, &bodies.store, diagnostics);
+    phases::classify(&mut program, &bodies.store);
     read::read(&mut program, diagnostics);
-    phases::check(&program, diagnostics);
+    phases::check(&program, &bodies.store, diagnostics);
     declared::check(&mut program, diagnostics);
-    signatures::check(&program, diagnostics, tests);
-    documentation::check(&program, diagnostics);
+    signatures::check(&program, &bodies.store, diagnostics, tests);
+    documentation::check(&program, &bodies.store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics);
     key_types::check_instantiations(&program, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
-    resolve::warn_hidden_callables(&program, diagnostics);
+    resolve::warn_hidden_callables(&program, &bodies.store, diagnostics);
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.
     cycles::check(&program, diagnostics);
     // TIME-8: "a use of another type in one program rejects", asked of
     // every typed body of the program at once.
     store_keys::key_types(&program, store_key_uses, diagnostics);
+    // GEN-2: the instances analysis made; the monomorphisation pass
+    // makes the rest a target asks for ([`monomorphise`]).
+    program.close_instances();
     diagnostics.publish_warnings();
+    // Both representations stay live to here, as they will while readers
+    // move to the store. The program keeps the tree: a target's
+    // monomorphisation and layout queries type bodies after this, and
+    // debug builds check their `node_at` answers too.
+    drop(bodies);
     program
 }
 
@@ -912,6 +1004,10 @@ pub const CORE_FILES: [(&str, &str); 16] = [
 /// else is in scope. No declaration, import alias, parameter, or local
 /// takes one of them".
 pub const RESULT_FORMS: [&str; 5] = ["ok", "err", "is_ok", "is_err", "capture"];
+
+/// The name of the view of a struct's field types, a form of the
+/// language (GEN-10).
+pub(crate) const FIELD_TYPES: &str = "field_types";
 
 /// The names `inject` may name (TIME-8): "The injectables are `out`,
 /// `logger`, `clock`, `scheduler`, `alarm`, `global_state`, and

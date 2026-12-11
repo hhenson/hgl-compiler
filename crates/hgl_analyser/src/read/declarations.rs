@@ -4,21 +4,26 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_integer;
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::FileId;
 
+use crate::body::terms::{Binder, Operand, Role, Term};
+use crate::body::walk;
+use crate::body::{
+    BodyStore, OriginId, OwnerBody, OwnerId, OwnerRole, Slot, TokenSite, Use, WrittenForm,
+};
 use crate::declared::names_one_of;
-use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Program, Role};
-use crate::syntax::{child, has_token, name_token, tokens, ungrouped};
+use crate::program::{
+    Binding, Declaration, DeclarationKind, LocalKind, Program, Role as BindingRole,
+};
 use crate::types::{
     Detail, Field, FunctionParameter, FunctionType, GenericKind, GenericParameter, Pack, Parameter,
     Signature, StructType, Type,
 };
-use crate::{codes, error, local_error};
+use crate::{codes, error};
 
 use super::{
-    Id, Position, Reader, default_of, is_const, is_empty_collection, is_null, is_type,
-    names_before_colon, type_child,
+    Id, Position, Reader, binder_has, binder_tokens, default_of, is_const, is_empty_collection,
+    is_null, missing, names_before_colon, type_input, written_type,
 };
 
 /// What a generic parameter is, as far as is known (GEN-13).
@@ -59,7 +64,7 @@ pub(super) type Kinds = HashMap<Id, Vec<Kind>>;
 /// can choose the contextual Type spelling before a body is read.
 /// What these readings report is thrown
 /// away: `read` reports it once, reading with every kind known.
-pub(super) fn declaration_kinds(program: &Program) -> Kinds {
+pub(super) fn declaration_kinds(program: &Program, store: &BodyStore) -> Kinds {
     let mut kinds = Kinds::new();
     for (module, declared) in program.modules.iter().enumerate() {
         for (index, declaration) in declared.declarations.iter().enumerate() {
@@ -67,7 +72,10 @@ pub(super) fn declaration_kinds(program: &Program) -> Kinds {
                 || declaration.kind == DeclarationKind::Operator
                 || declaration.kind.role().is_some()
             {
-                let written = generic_forms(&declaration.syntax)
+                let Some(owner) = declaration.owner else {
+                    continue;
+                };
+                let written = generic_forms(store.owner(owner))
                     .iter()
                     .map(|(_, _, form)| match form {
                         Form::Plain => Kind::Unknown,
@@ -85,7 +93,8 @@ pub(super) fn declaration_kinds(program: &Program) -> Kinds {
         let mut settled: Vec<(Id, usize, Kind)> = Vec::new();
         for (module, declared) in program.modules.iter().enumerate() {
             let mut unheard = Diagnostics::new();
-            let Some(mut reader) = Reader::new(program, declared, &kinds, &mut unheard) else {
+            let Some(mut reader) = Reader::new(program, store, declared, &kinds, &mut unheard)
+            else {
                 continue;
             };
             for (index, declaration) in declared.declarations.iter().enumerate() {
@@ -140,13 +149,6 @@ pub(super) struct Evidence {
     dependent: bool,
 }
 
-/// FN-18: a parameter declared in the braces before the parentheses.
-pub(super) fn is_configuration_parameter(parameter: &SyntaxNode) -> bool {
-    parameter
-        .parent()
-        .is_some_and(|list| list.kind() == SyntaxKind::ConfigParamList)
-}
-
 /// What a generic parameter is written as.
 pub(super) enum Form {
     /// `T`
@@ -157,16 +159,16 @@ pub(super) enum Form {
     Value,
 }
 
-/// The name and form of a generic parameter.
-fn generic_form(parameter: &SyntaxNode) -> Option<(SyntaxToken, Form)> {
-    let name = tokens(parameter)
-        .take_while(|token| token.kind() != SyntaxKind::Colon)
-        .filter(|token| token.kind() == SyntaxKind::Ident)
-        .last()?;
-    let form = if has_token(parameter, SyntaxKind::Ellipsis) {
-        let (minimum, maximum) = cardinality(child(parameter, SyntaxKind::Cardinality));
+/// The name and form of a generic parameter: its last name before its
+/// `:`, and its `...` or its `:`.
+fn generic_form<'b>(body: &'b OwnerBody, parameter: &Binder) -> Option<(&'b TokenSite, Form)> {
+    let name = names_before_colon(binder_tokens(body, parameter))
+        .last()
+        .copied()?;
+    let form = if binder_has(body, parameter, TokenSite::is_ellipsis) {
+        let (minimum, maximum) = cardinality(body, parameter.cardinality);
         Form::Pack(minimum, maximum)
-    } else if has_token(parameter, SyntaxKind::Colon) {
+    } else if binder_has(body, parameter, TokenSite::is_colon) {
         Form::Value
     } else {
         Form::Plain
@@ -176,18 +178,22 @@ fn generic_form(parameter: &SyntaxNode) -> Option<(SyntaxToken, Form)> {
 
 /// The fewest and the most a pack holds (GEN-10): `{n}` is exactly n,
 /// `{n:*}` n or more, `{n:m}` from n to m, and no cardinality any
-/// number.
-pub(super) fn cardinality(node: Option<SyntaxNode>) -> (u64, Option<u64>) {
-    let Some(node) = node else {
+/// number. `written` is the cardinality's node, when one is written.
+pub(super) fn cardinality(body: &OwnerBody, written: Option<OriginId>) -> (u64, Option<u64>) {
+    let Some(written) = written else {
         return (0, None);
     };
-    let bounds: Vec<u64> = tokens(&node)
-        .filter(|token| token.kind() == SyntaxKind::Int)
-        .filter_map(|token| decode_integer(token.text()).ok())
+    let tokens = &body.origin(written).tokens;
+    let bounds: Vec<u64> = tokens
+        .iter()
+        .map(|(_, token)| token)
+        .filter(|token| token.is_integer())
+        .filter_map(|token| decode_integer(&token.text).ok())
         .collect();
+    let colon = tokens.iter().any(|(_, token)| token.is_colon());
     // `as_slice` lets the `match` look at how many there are and what
     // they are in one step.
-    match (bounds.as_slice(), has_token(&node, SyntaxKind::Colon)) {
+    match (bounds.as_slice(), colon) {
         ([exact], false) => (*exact, Some(*exact)),
         ([minimum], true) => (*minimum, None),
         ([minimum, maximum], _) => (*minimum, Some(*maximum)),
@@ -195,26 +201,64 @@ pub(super) fn cardinality(node: Option<SyntaxNode>) -> (u64, Option<u64>) {
     }
 }
 
-/// The generic parameters of a declaration, as written.
-pub(super) fn generic_forms(declaration: &SyntaxNode) -> Vec<(SyntaxNode, SyntaxToken, Form)> {
-    child(declaration, SyntaxKind::GenericParams)
-        .into_iter()
-        .flat_map(|generics| generics.children())
-        .filter(|parameter| parameter.kind() == SyntaxKind::GenericParam)
+/// The generic parameters of a declaration, as written: each binder,
+/// its name and its form. One whose name recovery lost is left out.
+pub(crate) fn generic_forms(body: &OwnerBody) -> Vec<(&Binder, &TokenSite, Form)> {
+    body.declaration
+        .generics
+        .iter()
         .filter_map(|parameter| {
-            let (name, form) = generic_form(&parameter)?;
+            let (name, form) = generic_form(body, parameter)?;
             Some((parameter, name, form))
         })
         .collect()
 }
 
+/// The parameters a function, an operator or a native function
+/// declares, as written: its configuration parameters (FN-18), then its
+/// own, each with whether it is one of configuration.
+pub(super) fn parameters(body: &OwnerBody) -> impl Iterator<Item = (&Binder, bool)> {
+    body.declaration
+        .configuration
+        .iter()
+        .map(|parameter| (parameter, true))
+        .chain(
+            body.declaration
+                .parameters
+                .iter()
+                .map(|parameter| (parameter, false)),
+        )
+}
+
+/// The pack a parameter's type is written in, `...{T}`: its annotation,
+/// where that is a pack type.
+fn named_pack(body: &OwnerBody, parameter: &Binder) -> Option<Use> {
+    parameter
+        .annotation
+        .filter(|annotation| walk::form(body, *annotation) == WrittenForm::PackType)
+}
+
+/// The `for f without key` clause of the pack type `pack`: its
+/// callable's input, when one is written.
+fn pack_clause(body: &OwnerBody, pack: Use) -> Option<Use> {
+    let pack = walk::own(body, pack);
+    match body.term(pack.term) {
+        Term::Apply { inputs, .. } => inputs
+            .iter()
+            .any(|input| input.role == Role::Operand(Operand::For))
+            .then_some(pack),
+        _ => None,
+    }
+}
+
 impl Reader<'_> {
     // ---- Declarations ----
 
-    /// Points the reader at a file, outside any declaration with generic
-    /// parameters.
-    pub(super) fn enter(&mut self, file: FileId) {
+    /// Points the reader at the owner `owner`, written in `file`, outside
+    /// any declaration with generic parameters.
+    pub(super) fn enter(&mut self, file: FileId, owner: OwnerId) {
         self.file = file;
+        self.owner = owner;
         self.generics.clear();
         self.evidence.clear();
         self.in_signature = false;
@@ -228,40 +272,47 @@ impl Reader<'_> {
         let detail = self.declaration_signature(declaration);
         // Everything else the declaration writes: its constraints and
         // its body.
-        self.scan(&declaration.syntax);
+        if declaration.owner.is_some() {
+            let roots: Vec<Use> = walk::roots(self.body()).collect();
+            self.scan(roots);
+        }
         detail
     }
 
     fn declaration_signature(&mut self, declaration: &Declaration) -> Detail {
-        self.enter(self.module.files[declaration.file].file);
-        let node = &declaration.syntax;
+        // Every declaration of a module has an owner; a stand-in is none.
+        let Some(owner) = declaration.owner else {
+            return Detail::Plain;
+        };
+        self.enter(self.module.files[declaration.file].file, owner);
+        let body = self.body();
         self.in_signature = true;
         self.reading_struct = declaration.kind == DeclarationKind::Struct;
         // FN-1: a `const fn` of any form, a value candidate of an
         // operator included (GEN-4).
-        self.value_function = declaration.kind.role() == Some(Role::Value);
+        self.value_function = declaration.kind.role() == Some(BindingRole::Value);
         self.option_owner = match declaration.kind.candidate() {
-            Some((Role::Value, operator)) => operator,
+            Some((BindingRole::Value, operator)) => operator,
             _ => None,
         };
-        self.generic_parameters(node);
-        let mut detail = match node.kind() {
-            SyntaxKind::FnDecl | SyntaxKind::OperatorDecl | SyntaxKind::NativeFnDecl => {
-                Detail::Callable(self.signature(node))
+        self.generic_parameters();
+        let mut detail = match body.declaration.role {
+            OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction => {
+                Detail::Callable(self.signature())
             }
-            SyntaxKind::StructDecl => Detail::Struct(self.structure(node)),
-            SyntaxKind::NativeTypeDecl => Detail::Native(self.native_type(node, &declaration.name)),
+            OwnerRole::Struct => Detail::Struct(self.structure()),
+            OwnerRole::NativeType => Detail::Native(self.native_type(&declaration.name)),
             // UNIT-13: "A constant, `const name: T = expression`, names
             // one ordinary value of the type T."
-            SyntaxKind::ConstantDecl => Detail::Constant(
-                type_child(node).map_or(Type::Unknown, |written| self.outermost(&written)),
+            OwnerRole::Constant => Detail::Constant(
+                super::constant_type(body).map_or(Type::Unknown, |written| self.outermost(written)),
             ),
             _ => Detail::Plain,
         };
         self.in_signature = false;
         // GEN-13: what the signature and the constraints say each plain
         // generic parameter is.
-        self.constrained(node);
+        self.constrained();
         self.settle_kinds(declaration);
         // TYPE-18 applies to the GEN-13 kind, not merely its unmarked
         // spelling: an inferred value parameter named Type remains legal.
@@ -280,7 +331,7 @@ impl Reader<'_> {
         match &mut detail {
             Detail::Callable(signature) => {
                 signature.generics = self.generics.clone();
-                self.result_only_parameters(node, signature);
+                self.result_only_parameters(signature);
             }
             Detail::Struct(read) => read.generics = self.generics.clone(),
             _ => {}
@@ -288,18 +339,19 @@ impl Reader<'_> {
         detail
     }
 
-    /// Reads the generic parameters of a declaration into
+    /// Reads the generic parameters of the declaration being read into
     /// `self.generics`.
-    fn generic_parameters(&mut self, declaration: &SyntaxNode) {
-        let forms = generic_forms(declaration);
+    fn generic_parameters(&mut self) {
+        let body = self.body();
+        let forms = generic_forms(body);
         // TYPE-18: a type pack introduces type names; a value parameter
         // named Type remains an ordinary value and is not reserved.
         for (_, name, form) in &forms {
-            if name.text() == "Type" && matches!(form, Form::Pack(..)) {
+            if &*name.text == "Type" && matches!(form, Form::Pack(..)) {
                 self.diagnostics.emit(error(
                     Category::Name,
                     codes::NAME_RESERVED,
-                    self.at(name.span()),
+                    self.at(name.span),
                     "the type parameter name `Type` is reserved for the descriptor type"
                         .to_string(),
                     "TYPE-18",
@@ -312,8 +364,8 @@ impl Reader<'_> {
         self.generics = forms
             .iter()
             .map(|(_, name, form)| GenericParameter {
-                name: name.text().to_string(),
-                at: self.at(name.span()),
+                name: name.text.to_string(),
+                at: self.at(name.span),
                 kind: match form {
                     Form::Plain => GenericKind::Plain,
                     Form::Pack(minimum, maximum) => GenericKind::Pack {
@@ -348,86 +400,88 @@ impl Reader<'_> {
 
     /// Reads the type of each `const N: V` among `forms` into
     /// `self.generics`.
-    fn value_parameter_types(&mut self, forms: &[(SyntaxNode, SyntaxToken, Form)]) {
+    fn value_parameter_types(&mut self, forms: &[(&Binder, &TokenSite, Form)]) {
+        let body = self.body();
         for (index, (parameter, _, form)) in forms.iter().enumerate() {
-            if let (Form::Value, Some(written)) = (form, type_child(parameter)) {
-                self.generics[index].kind = GenericKind::Value(self.outermost(&written));
+            if let (Form::Value, Some(written)) = (form, written_type(body, parameter.annotation)) {
+                self.generics[index].kind = GenericKind::Value(self.outermost(written));
             }
         }
     }
 
     /// The parameters and result of a function, an operator or a native
     /// function.
-    fn signature(&mut self, node: &SyntaxNode) -> Signature {
+    fn signature(&mut self) -> Signature {
+        let body = self.body();
         let mut parameters = Vec::new();
         let mut dependent = Vec::new();
-        for parameter in crate::read::parameters(node) {
-            let Some(name) = names_before_colon(&parameter).pop() else {
+        for (parameter, configuration) in super::declarations::parameters(body) {
+            let Some(name) = names_before_colon(binder_tokens(body, parameter)).pop() else {
                 continue;
             };
-            let named_pack = child(&parameter, SyntaxKind::PackType);
-            let at = self.at(name.span());
-            if let Some(clause) = named_pack
-                .as_ref()
-                .and_then(|pack| child(pack, SyntaxKind::PackFor))
-            {
+            let named_pack = named_pack(body, parameter);
+            let at = self.at(name.span);
+            if let Some(clause) = named_pack.and_then(|pack| pack_clause(body, pack)) {
                 dependent.push((at, clause));
             }
             let pack = if named_pack.is_some() {
                 Some(Pack::Named)
-            } else if has_token(&parameter, SyntaxKind::Ellipsis) {
+            } else if binder_has(body, parameter, TokenSite::is_ellipsis) {
                 Some(Pack::Positional)
             } else {
                 None
             };
             // `...{T}` holds its type inside the braces.
-            let ty = match child(&parameter, SyntaxKind::FunctionType) {
-                Some(template) => self.function_type(&template),
-                None => type_child(named_pack.as_ref().unwrap_or(&parameter))
-                    .map_or(Type::Unknown, |written| self.outermost(&written)),
+            let template = parameter
+                .annotation
+                .filter(|annotation| walk::form(body, *annotation) == WrittenForm::FunctionType);
+            let ty = match template {
+                Some(template) => self.function_type(template),
+                None => match named_pack {
+                    Some(pack) => type_input(body, pack),
+                    None => written_type(body, parameter.annotation),
+                }
+                .map_or(Type::Unknown, |written| self.outermost(written)),
             };
-            let constant = is_const(&parameter);
-            let has_default = has_token(&parameter, SyntaxKind::Eq);
-            if let Some(default) = default_of(&parameter) {
-                self.note_values_in(&default);
+            let constant = is_const(body, parameter);
+            let has_default = binder_has(body, parameter, TokenSite::is_equals);
+            if let Some(default) = default_of(body, parameter) {
+                self.note_values_in(default);
             }
 
             parameters.push(Parameter {
-                name: name.text().to_string(),
+                name: name.text.to_string(),
                 at,
-                configuration: is_configuration_parameter(&parameter),
+                configuration,
                 constant,
-                var: has_token(&parameter, SyntaxKind::KwVar),
+                var: binder_has(body, parameter, TokenSite::is_var),
                 // FN-16: "`ref low: f64` ... The mark is a mode".
-                reference: has_token(&parameter, SyntaxKind::KwRef),
+                reference: binder_has(body, parameter, TokenSite::is_ref),
                 ty,
                 pack,
-                pack_bounds: cardinality(child(&parameter, SyntaxKind::Cardinality)),
+                pack_bounds: cardinality(body, parameter.cardinality),
                 has_default,
             });
         }
         for (at, clause) in dependent {
-            if let Some(pack) = self.dependent_pack(&clause, &parameters) {
+            if let Some(pack) = self.dependent_pack(clause, &parameters) {
                 self.dependent_packs.insert(at, pack);
             }
         }
-        let written = child(node, SyntaxKind::ReturnType);
-        let result = written
-            .as_ref()
-            .and_then(type_child)
-            .map(|written| self.outermost(&written));
+        let result =
+            written_type(body, body.root(Slot::Result)).map(|written| self.outermost(written));
         Signature {
             generics: self.generics.clone(),
             parameters,
             result,
             // FN-16: "and its result, `-> ref f64`".
-            reference: written.is_some_and(|written| has_token(&written, SyntaxKind::KwRef)),
+            reference: body.declaration.reference_result,
         }
     }
 
     /// GEN-1: identify each generic that appears only as a complete,
     /// ordinary result in the signature.
-    fn result_only_parameters(&self, declaration: &SyntaxNode, signature: &mut Signature) {
+    fn result_only_parameters(&self, signature: &mut Signature) {
         if !signature
             .generics
             .iter()
@@ -435,21 +489,22 @@ impl Reader<'_> {
         {
             return;
         }
-        let expressions = child(declaration, SyntaxKind::RequiresClause)
+        let body = self.body();
+        let expressions = body
+            .root(Slot::Requires)
             .into_iter()
             .chain(
-                crate::read::parameters(declaration)
-                    .into_iter()
-                    .filter_map(|parameter| default_of(&parameter)),
+                super::declarations::parameters(body)
+                    .filter_map(|(parameter, _)| default_of(body, parameter)),
             )
             .chain(
-                generic_forms(declaration)
+                generic_forms(body)
                     .into_iter()
-                    .filter_map(|(parameter, _, _)| default_of(&parameter)),
+                    .filter_map(|(parameter, _, _)| default_of(body, parameter)),
             );
         let mut mentioned = Vec::new();
         for expression in expressions {
-            mentioned.extend(self.named_generics(&expression));
+            mentioned.extend(self.named_generics(expression));
         }
         let results = signature
             .result
@@ -505,10 +560,11 @@ impl Reader<'_> {
     }
 
     /// The input and result types a callable argument must have (FN-17).
-    fn function_type(&mut self, template: &SyntaxNode) -> Type {
-        let value = tokens(template)
+    fn function_type(&mut self, template: Use) -> Type {
+        let body = self.body();
+        let value = walk::tokens(body, template)
             .next()
-            .is_some_and(|token| token.text() == "const");
+            .is_some_and(|token| &*token.text == "const");
         let position = if value {
             Position::value("an input of a value function type", "FN-1")
         } else {
@@ -517,20 +573,31 @@ impl Reader<'_> {
         let mut parameters = Vec::new();
         let mut named_pack = None;
         let mut positional_pack = false;
-        let inputs = child(template, SyntaxKind::ParamList)
-            .into_iter()
-            .flat_map(|list| list.children())
-            .filter(|input| input.kind() == SyntaxKind::FunctionTypeParam);
+        let template = walk::own(body, template);
+        let Term::Apply { inputs, .. } = body.term(template.term) else {
+            return Type::Unknown;
+        };
+        let mut result_input = None;
         for input in inputs {
-            let pack = child(&input, SyntaxKind::PackType);
+            match &input.role {
+                Role::Param(_) => {}
+                Role::Operand(Operand::Result) => {
+                    result_input = Some(input);
+                    continue;
+                }
+                _ => continue,
+            }
+            // The input's own node: `T`, `name: T` or `...{T}`.
+            let at = body.origin(input.at);
+            let written = Some(input.value).filter(|value| !missing(body, *value));
+            let pack = written.filter(|value| walk::form(body, *value) == WrittenForm::PackType);
             if pack.is_none()
-                && let Some(ellipsis) =
-                    tokens(&input).find(|token| token.kind() == SyntaxKind::Ellipsis)
+                && let Some((_, ellipsis)) = at.tokens.iter().find(|(_, token)| token.is_ellipsis())
             {
-                self.diagnostics.emit(local_error(
+                self.diagnostics.emit(error(
                     Category::Type,
-                    codes::local::PACK_FUNCTION_TYPE,
-                    self.at(ellipsis.span()),
+                    codes::PACK_FUNCTION_TYPE,
+                    self.at(ellipsis.span),
                     "a function type cannot take a positional pack".to_string(),
                     "FN-17",
                 ));
@@ -538,33 +605,39 @@ impl Reader<'_> {
                 continue;
             }
             if let Some(pack) = pack
-                && child(&pack, SyntaxKind::PackFor).is_none()
+                && pack_clause(body, pack).is_none()
             {
-                if let Some(reflected) = self.reflected_pack(&input, &pack) {
+                if let Some(reflected) = self.reflected_pack(input, pack) {
                     named_pack.get_or_insert(reflected);
                 }
                 continue;
             }
-            let name = names_before_colon(&input)
+            let name = names_before_colon(&at.tokens)
                 .pop()
-                .map(|name| name.text().to_string());
-            let ty = type_child(&input).map_or(Type::Unknown, |written| {
-                let ty = self.type_(&written, position);
-                self.record(written.span(), ty)
+                .map(|name| name.text.to_string());
+            let ty = written_type(body, written).map_or(Type::Unknown, |written| {
+                let ty = self.type_(written, position);
+                self.record(self.span(written), ty)
             });
             parameters.push(FunctionParameter::Fixed { name, ty });
         }
-        let annotation = child(template, SyntaxKind::ReturnType);
-        let result = annotation.as_ref().and_then(type_child).map(|written| {
-            let position = if value {
-                Position::value("the result of a value function type", "FN-1")
-            } else {
-                Position::PLAIN
-            };
-            let ty = self.type_(&written, position);
-            self.record(written.span(), ty)
+        let result = result_input
+            .and_then(|input| written_type(body, Some(input.value)))
+            .map(|written| {
+                let position = if value {
+                    Position::value("the result of a value function type", "FN-1")
+                } else {
+                    Position::PLAIN
+                };
+                let ty = self.type_(written, position);
+                self.record(self.span(written), ty)
+            });
+        let reference = result_input.is_some_and(|input| {
+            body.origin(input.at)
+                .tokens
+                .iter()
+                .any(|(_, token)| token.is_ref())
         });
-        let reference = annotation.is_some_and(|written| has_token(&written, SyntaxKind::KwRef));
         if positional_pack {
             // The rejected template has no known arity for later calls.
             return Type::Unknown;
@@ -580,46 +653,60 @@ impl Reader<'_> {
     }
 
     /// The parents and members of a struct.
-    fn structure(&mut self, node: &SyntaxNode) -> StructType {
-        let parents: Vec<Type> = child(node, SyntaxKind::StructBases)
+    fn structure(&mut self) -> StructType {
+        let body = self.body();
+        let bases: Vec<Use> = body
+            .roots
+            .iter()
+            .filter(|(slot, _)| matches!(slot, Slot::Base(_)))
+            .filter_map(|(_, base)| written_type(body, Some(*base)))
+            .collect();
+        let parents: Vec<Type> = bases
             .into_iter()
-            .flat_map(|bases| bases.children())
-            .filter(|parent| is_type(parent.kind()))
-            .map(|parent| self.outermost(&parent))
+            .map(|parent| self.outermost(parent))
             .collect();
         let mut fields = Vec::new();
-        for member in node
-            .children()
-            .filter(|member| member.kind() == SyntaxKind::StructMember)
+        for member in body
+            .declaration
+            .members
+            .iter()
+            .filter(|member| body.origin(member.at).form == WrittenForm::StructMember)
         {
             // A member's name is its first token. It may be a reserved
             // word (LEX-9).
-            let Some(name) = tokens(&member).next() else {
+            let Some((_, name)) = binder_tokens(body, member).first() else {
                 continue;
             };
             // `name = value` has no `:` and no type: it overrides the
             // default of a field a parent declares (TYPE-4).
-            let ty = if has_token(&member, SyntaxKind::Colon) {
-                Some(type_child(&member).map_or(Type::Unknown, |written| self.outermost(&written)))
+            let ty = if binder_has(body, member, TokenSite::is_colon) {
+                Some(
+                    written_type(body, member.annotation)
+                        .map_or(Type::Unknown, |written| self.outermost(written)),
+                )
             } else {
                 None
             };
-            let default = default_of(&member);
-            if let Some(default) = &default {
+            let default = default_of(body, member);
+            if let Some(default) = default {
                 self.note_values_in(default);
             }
             // The default is the member's child that is no type.
-            let written = member.children().find(|part| !is_type(part.kind()));
-            let null_default = written.as_ref().is_some_and(is_null);
-            let empty_default = written.as_ref().is_some_and(is_empty_collection);
+            let written = [member.annotation, member.default]
+                .into_iter()
+                .flatten()
+                .filter(|part| !missing(body, *part))
+                .find(|part| !super::is_type_form(walk::form(body, *part)));
+            let null_default = written.is_some_and(|written| is_null(body, written));
+            let empty_default = written.is_some_and(|written| is_empty_collection(body, written));
             fields.push(Field {
-                name: name.text().to_string(),
-                at: self.at(name.span()),
+                name: name.text.to_string(),
+                at: self.at(name.span),
                 ty,
-                has_default: has_token(&member, SyntaxKind::Eq),
+                has_default: binder_has(body, member, TokenSite::is_equals),
                 null_default,
                 empty_default,
-                default_at: default.map(|default| self.at(default.span())),
+                default_at: default.map(|default| self.location(default)),
             });
         }
         StructType {
@@ -632,17 +719,24 @@ impl Reader<'_> {
 
     /// GEN-13: a generic parameter named in an expression of the
     /// signature, a size or a default, is used as a value.
-    pub(super) fn note_values_in(&mut self, expression: &SyntaxNode) {
-        let named: Vec<(Location, Location)> = expression
-            .descendants()
-            .filter(|used| used.kind() == SyntaxKind::NameExpr)
+    pub(super) fn note_values_in(&mut self, expression: Use) {
+        let body = self.body();
+        let named: Vec<(Location, Location)> = walk::written(body, [expression])
+            .into_iter()
+            .filter(|used| body.origin(used.site).form == WrittenForm::Name)
             .filter_map(|used| {
-                let name = name_token(&used)?;
-                match self.bindings.get(&(self.file, name.span().start)) {
+                let name = walk::name(
+                    body,
+                    Use {
+                        term: used.term,
+                        at: used.site,
+                    },
+                )?;
+                match self.bindings.get(&(self.file, name.span.start)) {
                     Some(Binding::Local {
                         at,
                         kind: LocalKind::GenericParameter,
-                    }) => Some((*at, self.at(name.span()))),
+                    }) => Some((*at, self.at(name.span))),
                     _ => None,
                 }
             })
@@ -721,47 +815,48 @@ impl Reader<'_> {
     /// Notes each generic parameter a constraint of `declaration`
     /// names. Which kind a constraint makes it is for the pass that
     /// reads constraints.
-    fn constrained(&mut self, declaration: &SyntaxNode) {
-        let Some(clause) = child(declaration, SyntaxKind::RequiresClause) else {
+    fn constrained(&mut self) {
+        let body = self.body();
+        let Some(clause) = body.root(Slot::Requires) else {
             return;
         };
+        let written = walk::written(body, [clause]);
         // GEN-3 and GEN-13: read category operands before kinds settle.
         // This also follows a named type's argument kinds in Box<T>.
         let before = std::mem::replace(&mut self.in_signature, true);
-        for relation in clause.descendants().filter(|node| {
-            node.kind() == SyntaxKind::ConstraintRelation
-                && node
-                    .children()
-                    .any(|child| child.kind() == SyntaxKind::ConstraintCategory)
+        for relation in written.iter().filter(|written| {
+            body.origin(written.site).form == WrittenForm::ConstraintRelation
+                && super::has_category(body, written.term)
         }) {
-            if let Some(left) = relation.children().next()
-                && (is_type(left.kind())
-                    || left.kind() == SyntaxKind::IndexExpr && self.indexed_pack(&left))
+            if let Some(left) = super::first_operand(body, relation.term)
+                && (super::is_type_form(walk::form(body, left))
+                    || walk::form(body, left) == WrittenForm::Index && self.indexed_pack(left))
             {
-                self.outermost(&left);
+                self.outermost(left);
             }
         }
         // GEN-13: "`type(N) in {i64, f64}` constrains the ordinary type
         // of a value parameter N": `N` is a value, whatever else the
         // signature says of it.
-        for query in clause
-            .descendants()
-            .filter(|node| node.kind() == SyntaxKind::TypeOfExpr)
+        for query in written
+            .iter()
+            .filter(|written| body.origin(written.site).form == WrittenForm::TypeOf)
         {
-            if let Some(subject) = query.children().next().map(ungrouped)
-                && subject.kind() == SyntaxKind::NameExpr
-                && let Some(name) = name_token(&subject)
+            if let Some(subject) =
+                super::first_operand(body, query.term).map(|subject| walk::ungrouped(body, subject))
+                && body.origin(subject.at).form == WrittenForm::Name
+                && let Some(name) = walk::name(body, subject)
                 && let Some(Binding::Local {
                     at,
                     kind: LocalKind::GenericParameter,
-                }) = self.bindings.get(&(self.file, name.span().start)).copied()
+                }) = self.bindings.get(&(self.file, name.span.start)).copied()
             {
-                let used = self.at(name.span());
+                let used = self.at(name.span);
                 self.note_value(*at, used);
             }
         }
         self.in_signature = before;
-        let named: Vec<Location> = self.named_generics(&clause).collect();
+        let named: Vec<Location> = self.named_generics(clause).collect();
         for declared in named {
             if let Some(evidence) = self.evidence_of(declared) {
                 evidence.open = true;
@@ -769,14 +864,14 @@ impl Reader<'_> {
         }
     }
 
-    /// The generic parameters named by uses inside this syntax.
-    fn named_generics<'a>(&'a self, syntax: &'a SyntaxNode) -> impl Iterator<Item = Location> + 'a {
-        syntax
-            .descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .filter(|token| token.kind() == SyntaxKind::Ident)
+    /// The generic parameters named by uses inside the node `used` was
+    /// made at.
+    fn named_generics(&self, used: Use) -> impl Iterator<Item = Location> + '_ {
+        walk::subtree_tokens(self.body(), used)
+            .into_iter()
+            .filter(|token| token.is_identifier())
             .filter_map(
-                move |token| match self.bindings.get(&(self.file, token.span().start)) {
+                move |token| match self.bindings.get(&(self.file, token.span.start)) {
                     Some(Binding::Local {
                         at,
                         kind: LocalKind::GenericParameter,

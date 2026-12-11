@@ -2887,10 +2887,14 @@ fn a_graph_answers_a_temporal_candidates_requirement() {
             panic!("a call of identity_sum");
         };
         assert_eq!(answers(&checked, caller), [expected]);
-        let (_, instance) = checked
-            .program
-            .instance(*module, *declaration, generics, requirements)
-            .expect("identity_sum has a body");
+        let (_, instance) = crate::common::instance(
+            &checked.program,
+            (*module, *declaration),
+            generics,
+            requirements,
+            hgl_analyser::InstanceInputs::default(),
+        )
+        .expect("identity_sum has a body");
         assert_eq!(answers_in(&checked, &instance), [expected]);
     }
 }
@@ -4967,7 +4971,7 @@ fn a_named_requirement_operand_supplies_a_type_not_a_value() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:4:41 local:constraint/requirement.operand GEN-16"],
+        ["m.hgl:4:41 constraint/requirement.operand GEN-16"],
         "{}",
         checked.report
     );
@@ -4991,7 +4995,7 @@ fn a_named_requirement_operand_supplies_a_type_not_a_set() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:4:41 local:constraint/requirement.operand GEN-16"],
+        ["m.hgl:4:41 constraint/requirement.operand GEN-16"],
         "{}",
         checked.report
     );
@@ -5058,7 +5062,7 @@ fn a_named_requirement_operand_that_indexes_a_known_value_is_rejected() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:41 local:constraint/requirement.operand GEN-16"],
+        ["m.hgl:6:41 constraint/requirement.operand GEN-16"],
         "{}",
         checked.report
     );

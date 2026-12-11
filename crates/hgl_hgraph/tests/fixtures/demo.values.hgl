@@ -425,3 +425,5 @@ test a_list_fails_before_its_index {
         let element = grown(1)[1 // zero]
     }
 }
+
+errors { "demo.too_large" }

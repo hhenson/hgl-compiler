@@ -39,6 +39,15 @@ pub(super) struct Results<'a> {
     changes: RefCell<Vec<Change>>,
 }
 
+/// Which of a read's optional sinks are collecting, with the flags a
+/// reading sets ([`Results::sinks`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Sinks {
+    collecting: [bool; 8],
+    unsettled_list_size: bool,
+    nested_query_selects: bool,
+}
+
 // The typed sinks retain the values for their readers. The journal stores
 // which sink changed and the previous value of metadata edited in place.
 enum Change {
@@ -74,6 +83,8 @@ impl Change {
 }
 
 /// The shared journal position and the two diagnostic sink offsets for a read.
+/// Two equal marks taken around one reading say it recorded nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ResultsMark {
     changes: usize,
     /// Number of ordered diagnostic reports before the read.
@@ -113,6 +124,25 @@ impl<'a> Results<'a> {
         }
     }
 
+    /// Which optional sinks are collecting, and the two flags a reading
+    /// sets: what a reading records depends on them (`super::readings`).
+    pub(super) fn sinks(&self) -> Sinks {
+        Sinks {
+            collecting: [
+                self.selected_pack_branches.is_some(),
+                self.generic_field_loop.is_some(),
+                self.deferred_type_fit.is_some(),
+                self.resolved_written.is_some(),
+                self.inferred_key_exprs.is_some(),
+                self.direct_anonymous.is_some(),
+                self.default_name_visits.is_some(),
+                self.capture_key_reads.is_some(),
+            ],
+            unsettled_list_size: self.unsettled_list_size,
+            nested_query_selects: self.nested_query_selects,
+        }
+    }
+
     /// Discards a tentative reading, keeping spent reading-limit reports (EXPR-5).
     pub(super) fn take_back(&mut self, mark: &ResultsMark) -> bool {
         while self.changes.get_mut().len() > mark.changes {
@@ -123,7 +153,7 @@ impl<'a> Results<'a> {
         let clean = self.diagnostics.len() == mark.diagnostics;
         let spent: Vec<_> = self.diagnostics.as_slice()[mark.diagnostics..]
             .iter()
-            .filter(|diagnostic| diagnostic.code == Code::Local(crate::codes::local::READING_LIMIT))
+            .filter(|diagnostic| diagnostic.code == Code::Catalogued(crate::codes::READING_LIMIT))
             .cloned()
             .collect();
         self.diagnostics.truncate(mark.diagnostics);
@@ -419,7 +449,7 @@ impl ResultsState {
             .iter()
             .skip(expected_diagnostics.len())
         {
-            if diagnostic.code == hgl_diagnostics::Code::Local(crate::codes::local::READING_LIMIT) {
+            if diagnostic.code == hgl_diagnostics::Code::Catalogued(crate::codes::READING_LIMIT) {
                 expected_diagnostics.emit(diagnostic.clone());
             }
         }
@@ -508,7 +538,7 @@ mod tests {
         // EXPR-5: the construct's spent reread allowance survives rollback.
         results.diagnostics.emit(Diagnostic::error(
             Category::Type,
-            Code::Local(crate::codes::local::READING_LIMIT),
+            Code::Catalogued(crate::codes::READING_LIMIT),
             at,
             "reading limit",
         ));

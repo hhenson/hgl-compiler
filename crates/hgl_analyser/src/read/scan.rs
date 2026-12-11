@@ -1,91 +1,157 @@
-//! Finds written types in syntax trees and distinguishes constructor uses.
+//! Finds written types in the core and distinguishes constructor uses.
 
 use hgl_diagnostics::{Category, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::Span;
 
-use crate::program::{Binding, DeclarationKind, LocalKind, Role};
-use crate::syntax::{child, name_token, tokens};
+use crate::body::terms::{Head, NameKey, Operand, Primitive, Role, Term};
+use crate::body::walk;
+use crate::body::{OwnerBody, TermKey, TokenSite, Use, WrittenForm};
+use crate::program::{Binding, DeclarationKind, LocalKind, Role as BindingRole};
 use crate::types::{Argument, CallArguments, DeltaInput, InstantiationCheck, Type};
 use crate::{codes, error};
 
-use super::declarations::{Form, Kind, generic_forms, is_configuration_parameter};
-use super::{Id, Position, Reader, is_const, is_type, names_before_colon, parameters};
+use super::declarations::{Form, Kind, generic_forms, parameters};
+use super::{
+    Around, Id, Position, Reader, binder_tokens, is_const, is_type_form, names_before_colon,
+};
+
+/// The generic arguments written in the list of the application `used`:
+/// each `<…>` entry, in written order, the tokens the parser could not
+/// place included.
+pub(super) struct GenericList {
+    /// Where the list is written, `<` to `>`.
+    pub(super) span: Span,
+    /// Its entries.
+    pub(super) entries: Vec<Use>,
+}
+
+/// The generic argument list written in the node of `used`: a named
+/// type's, a construction's, a function reference's or an
+/// instantiation's. `None` where it writes none. The list has no term of
+/// its own: its entries are the application's generic inputs, and its
+/// written node the first argument list inside the node, which stands
+/// before any other part of it that holds one.
+pub(super) fn generic_list(body: &OwnerBody, used: Use) -> Option<GenericList> {
+    let used = walk::own(body, used);
+    let used = match body.term(used.term) {
+        // An undecided run: its constructor reading.
+        Term::Select { arms, .. } => walk::own(body, arms.first()?.body),
+        _ => used,
+    };
+    let Term::Apply { head, inputs } = body.term(used.term) else {
+        return None;
+    };
+    if !matches!(
+        head,
+        Head::Primitive(Primitive::Specialize | Primitive::Instantiate) | Head::Callable(_)
+    ) {
+        return None;
+    }
+    // The list ends before the first input that is no generic argument
+    // and has a node of its own: a construction's configuration and
+    // arguments. A callee is written before the list.
+    let before = inputs
+        .iter()
+        .filter(|input| {
+            input.role != Role::Generic
+                && !matches!(input.role, Role::Operand(Operand::Callee | Operand::Target))
+        })
+        .map(|input| body.origin(input.at))
+        .filter(|origin| origin.written)
+        .map(|origin| origin.span.start)
+        .min()
+        .unwrap_or(u32::MAX);
+    let at = body.origin(used.at);
+    let list = walk::written_within(body, used, at.span.start, before)
+        .find(|origin| origin.form == WrittenForm::GenericArgs)?;
+    Some(GenericList {
+        span: list.span,
+        entries: inputs
+            .iter()
+            .filter(|input| input.role == Role::Generic)
+            .map(|input| input.value)
+            .collect(),
+    })
+}
 
 impl Reader<'_> {
     // ---- Finding the types ----
 
-    /// Reads every type written in `root` that has not been read.
+    /// Reads every type written under `roots` that has not been read,
+    /// in written order.
     ///
-    /// `descendants` walks the whole tree under `root` without calling
-    /// itself, so a deep tree costs no call stack here.
-    pub(super) fn scan(&mut self, root: &SyntaxNode) {
-        for node in root.descendants() {
-            match node.kind() {
-                kind if is_type(kind) => {
+    /// The walk keeps a stack of what is left to visit, so a deep body
+    /// costs no call stack here.
+    pub(super) fn scan(&mut self, roots: impl IntoIterator<Item = Use>) {
+        let body = self.body();
+        for written in walk::written(body, roots) {
+            let node = Use {
+                term: written.term,
+                at: written.site,
+            };
+            match body.origin(written.site).form {
+                form if is_type_form(form) => {
                     // A type inside another is read with it, and the
                     // arguments of a constructor with the constructor.
-                    let inside = node.parent().is_some_and(|parent| {
-                        is_type(parent.kind()) || parent.kind() == SyntaxKind::GenericArgs
-                    });
+                    let inside = self.inside_type(node);
                     // A const option compared in a constraint is a
                     // value: no type is written there. So is a constant
                     // compared with one (UNIT-13).
-                    let category = node.parent().is_some_and(|parent| {
-                        parent.kind() == SyntaxKind::ConstraintRelation
-                            && parent
-                                .children()
-                                .any(|child| child.kind() == SyntaxKind::ConstraintCategory)
-                    });
+                    let category = self.parent_form(node) == Some(WrittenForm::ConstraintRelation)
+                        && self
+                            .parent_use(node)
+                            .is_some_and(|relation| super::has_category(body, relation.term));
                     if !inside
-                        && (category || !self.names_an_option(&node))
-                        && !self.compared_constant(&node)
-                        && !self.constraint_pack_key(&node)
+                        && (category || !self.names_an_option(node))
+                        && !self.compared_constant(node)
+                        && !self.constraint_pack_key(node)
                         // GEN-18: this operand names a formal function,
                         // rather than writing a type.
-                        && !node.parent().is_some_and(|parent| {
-                            crate::laws::requirement(self.module, self.file, &parent).is_some()
+                        && !self.parent_use(node).is_some_and(|parent| {
+                            crate::laws::requirement(self.module, (self.owner, body), parent)
+                                .is_some()
                         })
                     {
-                        self.outermost(&node);
+                        self.outermost(node);
                     }
                 }
-                SyntaxKind::IndexExpr
-                    if node.parent().is_some_and(|parent| {
-                        matches!(
-                            parent.kind(),
-                            SyntaxKind::ConstraintRelation
-                                | SyntaxKind::ConstraintSet
-                                | SyntaxKind::ConstraintCall
+                WrittenForm::Index
+                    if matches!(
+                        self.parent_form(node),
+                        Some(
+                            WrittenForm::ConstraintRelation
+                                | WrittenForm::ConstraintSet
+                                | WrittenForm::ConstraintCall
                         )
-                    }) && self.indexed_pack(&node) =>
+                    ) && self.indexed_pack(node) =>
                 {
-                    self.outermost(&node);
+                    self.outermost(node);
                 }
-                SyntaxKind::TypedConstructor | SyntaxKind::FunctionReference => {
-                    self.constructor(&node);
+                WrittenForm::TypedConstructor | WrittenForm::FunctionReference => {
+                    self.constructor(node);
                 }
-                SyntaxKind::UndecidedConstructor => {
+                WrittenForm::UndecidedConstructor => {
                     // GEN-14: the resolver decided what the node is.
-                    if self.constructors.contains(&(self.file, node.span().start)) {
-                        self.constructor(&node);
+                    if self
+                        .module
+                        .decided
+                        .get(&TermKey::new(self.owner, node.term))
+                        == Some(&Some(true))
+                    {
+                        self.constructor(node);
                     }
                 }
-                SyntaxKind::DeltaConstructor => self.delta_constructor(&node),
-                SyntaxKind::Instantiation => self.instantiation(&node),
-                SyntaxKind::ConstraintRelation
-                    if node
-                        .children()
-                        .any(|child| child.kind() == SyntaxKind::ConstraintCategory) =>
-                {
-                    if let Some(left) = node.children().next()
-                        && !is_type(left.kind())
-                        && !(left.kind() == SyntaxKind::IndexExpr && self.indexed_pack(&left))
+                WrittenForm::DeltaConstructor => self.delta_constructor(node),
+                WrittenForm::Instantiation => self.instantiation(node),
+                WrittenForm::ConstraintRelation if super::has_category(body, node.term) => {
+                    if let Some(left) = super::first_operand(body, node.term)
+                        && !is_type_form(self.form(left))
+                        && !(self.form(left) == WrittenForm::Index && self.indexed_pack(left))
                     {
                         self.diagnostics.emit(crate::error(
                             hgl_diagnostics::Category::Type,
                             crate::codes::TYPE_NOT_A_TYPE,
-                            self.at(left.span()),
+                            self.location(left),
                             "a category membership needs a type".to_string(),
                             "GEN-3",
                         ));
@@ -96,32 +162,53 @@ impl Reader<'_> {
         }
     }
 
+    /// True when the type `used` stands inside another type, or in a
+    /// generic argument list, where it is read with what holds it.
+    fn inside_type(&self, used: Use) -> bool {
+        let body = self.body();
+        match self.around(used) {
+            Around::Input { parent, input } if input.at == input.value.at => {
+                match body.term(parent.term) {
+                    Term::Apply {
+                        head: Head::Primitive(Primitive::Type(_)),
+                        ..
+                    } => is_type_form(body.origin(body.term_site(parent.term)).form),
+                    Term::Apply {
+                        head:
+                            Head::Primitive(Primitive::Specialize | Primitive::Instantiate)
+                            | Head::Callable(_),
+                        ..
+                    } => input.role == Role::Generic,
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// GEN-8, GEN-10, GEN-14: an instance request names a callable (or a
     /// value/temporal pair). Check its target, arity (including bounded
     /// positional packs and rejecting written named packs), argument kinds,
     /// and dependent value types without filling open `_` arguments.
-    fn instantiation(&mut self, node: &SyntaxNode) {
-        let Some(list) = child(node, SyntaxKind::GenericArgs) else {
+    fn instantiation(&mut self, node: Use) {
+        let Some(list) = generic_list(self.body(), node) else {
             return;
         };
-        let Some(name) = name_token(node) else {
+        let Some(name) = self.name_of(node) else {
             return;
         };
-        let at = self.at(name.span());
+        let at = self.at(name.span);
         let targets = self.callables_named(node);
         if targets.is_empty() {
             if matches!(
-                self.bindings.get(&(self.file, name.span().start)).copied(),
+                self.bindings.get(&(self.file, name.span.start)).copied(),
                 Some(Binding::Declarations { .. })
             ) {
                 self.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_INVALID_APPLICATION,
                     at,
-                    format!(
-                        "`{}` does not name a callable for this request",
-                        name.text()
-                    ),
+                    format!("`{}` does not name a callable for this request", name.text),
                     "GEN-8",
                 ));
             }
@@ -133,7 +220,7 @@ impl Reader<'_> {
             let callee = targets[0];
             let arguments = self.check_instantiation_target(&list, at, callee);
             self.instantiation_checks.push(InstantiationCheck {
-                at: self.at(node.span()),
+                at: self.location(node),
                 callee,
                 arguments,
             });
@@ -187,7 +274,7 @@ impl Reader<'_> {
             self.check_instantiation_target(&list, at, chosen);
             for (callee, arguments, _) in admitting {
                 self.instantiation_checks.push(InstantiationCheck {
-                    at: self.at(node.span()),
+                    at: self.location(node),
                     callee,
                     arguments,
                 });
@@ -221,29 +308,32 @@ impl Reader<'_> {
     /// kinds (GEN-14), and dependent value types (GEN-8, GEN-13).
     fn check_instantiation_target(
         &mut self,
-        list: &SyntaxNode,
+        list: &GenericList,
         at: Location,
         callee: Id,
     ) -> Vec<Argument> {
         let (module, index) = callee;
         let declaration = &self.program.modules[module].declarations[index];
-        let forms = generic_forms(&declaration.syntax);
-        let named_packs = named_pack_names(&declaration.syntax);
+        let declared = self.body_of(callee).map(|(_, body)| body);
+        let forms = declared.map(generic_forms).unwrap_or_default();
+        let named_packs = declared.map(named_pack_names).unwrap_or_default();
         let fixed_count = forms
             .iter()
             .take_while(|(_, _, form)| !matches!(form, Form::Pack(..)))
             .count();
         let positional_pack = forms.iter().find_map(|(_, name, form)| match form {
             Form::Pack(minimum, maximum)
-                if !named_packs.iter().any(|named| named == name.text()) =>
+                if !named_packs.iter().any(|named| *named == *name.text) =>
             {
-                Some((name.text().to_string(), *minimum, *maximum))
+                Some((name.text.to_string(), *minimum, *maximum))
             }
             _ => None,
         });
-        let args: Vec<SyntaxNode> = list
-            .children()
-            .filter(|argument| argument.kind() != SyntaxKind::Error)
+        let args: Vec<Use> = list
+            .entries
+            .iter()
+            .copied()
+            .filter(|argument| self.form(*argument) != WrittenForm::Error)
             .collect();
         let given = args.len();
         match positional_pack {
@@ -275,7 +365,7 @@ impl Reader<'_> {
                 let pack_given = pack_args.len() as u64;
                 let has_hole = pack_args
                     .iter()
-                    .any(|argument| argument.kind() == SyntaxKind::Hole);
+                    .any(|argument| self.form(*argument) == WrittenForm::Hole);
                 let retains_pack = pack_given == 1 && has_hole;
                 if !retains_pack {
                     if let Some(max) = maximum
@@ -332,12 +422,12 @@ impl Reader<'_> {
 
     /// Fixed written argument limit for `callee`, when it has no positional
     /// pack. Used to select the clearest count diagnostic across a pair.
-    fn instantiation_fixed_limit(&self, (module, index): Id) -> Option<usize> {
-        let declaration = &self.program.modules[module].declarations[index];
-        let forms = generic_forms(&declaration.syntax);
-        let named_packs = named_pack_names(&declaration.syntax);
+    fn instantiation_fixed_limit(&self, callee: Id) -> Option<usize> {
+        let declared = self.body_of(callee).map(|(_, body)| body);
+        let forms = declared.map(generic_forms).unwrap_or_default();
+        let named_packs = declared.map(named_pack_names).unwrap_or_default();
         let has_positional = forms.iter().any(|(_, name, form)| {
-            matches!(form, Form::Pack(..)) && !named_packs.iter().any(|named| named == name.text())
+            matches!(form, Form::Pack(..)) && !named_packs.iter().any(|named| *named == *name.text)
         });
         (!has_positional).then(|| {
             forms
@@ -372,14 +462,14 @@ impl Reader<'_> {
 
     /// Every callable declaration (function, native function, or operator)
     /// that `node`'s name binds to, in declaration order (FN-4).
-    fn callables_named(&self, node: &SyntaxNode) -> Vec<Id> {
-        let Some(name) = name_token(node) else {
+    fn callables_named(&self, node: Use) -> Vec<Id> {
+        let Some(name) = self.name_of(node) else {
             return Vec::new();
         };
         let Some(Binding::Declarations {
             module,
             declarations,
-        }) = self.bindings.get(&(self.file, name.span().start)).copied()
+        }) = self.bindings.get(&(self.file, name.span.start)).copied()
         else {
             return Vec::new();
         };
@@ -398,40 +488,80 @@ impl Reader<'_> {
             .collect()
     }
 
+    /// The relation `node` is an operand of, its use, where it is one:
+    /// directly, or as a member of the set on one side of it.
+    fn relation_of(&self, node: Use) -> Option<(Use, Option<Use>)> {
+        let parent = self.parent_use(node)?;
+        match self.parent_form(node)? {
+            WrittenForm::ConstraintRelation => Some((parent, None)),
+            WrittenForm::ConstraintSet => {
+                let relation = self.parent_use(parent)?;
+                (self.parent_form(parent)? == WrittenForm::ConstraintRelation)
+                    .then_some((relation, Some(parent)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The operands of the relation `relation`, as written: each input
+    /// the parser's tree holds a node for.
+    fn relation_operands(&self, relation: Use) -> Vec<Use> {
+        let body = self.body();
+        match body.term(relation.term) {
+            Term::Apply { inputs, .. } => inputs
+                .iter()
+                .map(|input| input.value)
+                .filter(|value| !super::missing(body, *value))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The members of the set `set`, as written.
+    fn set_members(&self, set: Use) -> Vec<Use> {
+        self.relation_operands(set)
+    }
+
+    /// True when the relation `relation` holds a token `wanted` accepts.
+    fn relation_has(&self, relation: Use, wanted: impl Fn(&TokenSite) -> bool) -> bool {
+        walk::tokens(self.body(), relation).any(wanted)
+    }
+
     /// TIME-8 admits a capability type listed directly in the type set
     /// of an operator declaration's membership (GEN-3).
-    pub(super) fn operator_type_member(&self, node: &SyntaxNode) -> bool {
-        let Some(set) = node
-            .parent()
-            .filter(|parent| parent.kind() == SyntaxKind::ConstraintSet)
-        else {
+    pub(super) fn operator_type_member(&self, node: Use) -> bool {
+        if self.parent_form(node) != Some(WrittenForm::ConstraintSet) {
+            return false;
+        }
+        let Some(set) = self.parent_use(node) else {
             return false;
         };
-        let Some(relation) = set
-            .parent()
-            .filter(|parent| parent.kind() == SyntaxKind::ConstraintRelation)
-        else {
+        if self.parent_form(set) != Some(WrittenForm::ConstraintRelation) {
+            return false;
+        }
+        let Some(relation) = self.parent_use(set) else {
             return false;
         };
-        let mut operands = relation.children();
-        let (Some(left), Some(right)) = (operands.next(), operands.next()) else {
+        let operands = self.relation_operands(relation);
+        let (Some(left), Some(right)) = (operands.first(), operands.get(1)) else {
             return false;
         };
-        right == set
-            && tokens(&relation)
-                .any(|token| token.kind() == SyntaxKind::Ident && token.text() == "in")
-            && relation
-                .ancestors()
-                .find(|ancestor| ancestor.kind() == SyntaxKind::RequiresClause)
-                .and_then(|clause| clause.parent())
-                .is_some_and(|declaration| declaration.kind() == SyntaxKind::OperatorDecl)
-            && self.constraint_type(&left)
-            && set.children().all(|member| self.constraint_type(&member))
+        right.term == set.term
+            && self.relation_has(relation, |token| {
+                token.is_identifier() && &*token.text == "in"
+            })
+            && self.body().parents.root(relation.term) == Some(crate::body::Slot::Requires)
+            && self.body().declaration.role == crate::body::OwnerRole::Operator
+            && self.constraint_type(*left)
+            && self
+                .set_members(set)
+                .into_iter()
+                .all(|member| self.constraint_type(member))
     }
 
     /// Constraint operands share a parser form for type and value names.
-    fn constraint_type(&self, operand: &SyntaxNode) -> bool {
-        (is_type(operand.kind()) || self.indexed_pack(operand))
+    fn constraint_type(&self, operand: Use) -> bool {
+        (is_type_form(self.form(operand)) || self.indexed_pack(operand))
             && !self.names_a_generic_value(operand)
             && !self.names_a_constant(operand)
             && !self.names_an_option(operand)
@@ -454,12 +584,9 @@ impl Reader<'_> {
     ///
     /// Any other parameter is left to be read as the type it is not,
     /// and is reported: GEN-3, "It cannot inspect temporal values".
-    fn names_an_option(&self, node: &SyntaxNode) -> bool {
+    fn names_an_option(&self, node: Use) -> bool {
         // `zero`, and neither `pc::zero` nor `zero<i64>`.
-        if node.kind() != SyntaxKind::NamedType
-            || child(node, SyntaxKind::GenericArgs).is_some()
-            || child(node, SyntaxKind::QualifiedName).is_some()
-        {
+        if self.form(node) != WrittenForm::NamedType || !self.bare_named_type(node) {
             return false;
         }
         // An operand of `==` or `in`; `is` compares types. What it is
@@ -468,58 +595,57 @@ impl Reader<'_> {
         // A constant of a module is a value there too (UNIT-13: "A
         // constant is read by its name wherever an ordinary value is").
         let value =
-            |operand: &SyntaxNode| !is_type(operand.kind()) || self.names_a_constant(operand);
-        let compared = node.parent().is_some_and(|relation| {
-            relation.kind() == SyntaxKind::ConstraintRelation
-                && tokens(&relation).any(|token| {
-                    token.kind() == SyntaxKind::EqEq
-                        || (token.kind() == SyntaxKind::Ident && token.text() == "in")
-                })
-                && relation.children().filter(|operand| operand != node).all(
-                    |operand| match operand.kind() {
-                        SyntaxKind::ConstraintSet => {
-                            operand.children().all(|member| value(&member))
+            |operand: Use| !is_type_form(self.form(operand)) || self.names_a_constant(operand);
+        let compared = self.parent_form(node) == Some(WrittenForm::ConstraintRelation)
+            && self.parent_use(node).is_some_and(|relation| {
+                self.relation_has(relation, |token| {
+                    token.is_equal_equal() || (token.is_identifier() && &*token.text == "in")
+                }) && self
+                    .relation_operands(relation)
+                    .into_iter()
+                    .filter(|operand| operand.term != node.term)
+                    .all(|operand| match self.form(operand) {
+                        WrittenForm::ConstraintSet => {
+                            self.set_members(operand).into_iter().all(value)
                         }
-                        _ => value(&operand),
-                    },
-                )
-        });
+                        _ => value(operand),
+                    })
+            });
         if !compared {
             return false;
         }
-        let Some(name) = name_token(node) else {
+        let Some(name) = self.name_of(node) else {
             return false;
         };
         let Some(Binding::Local {
             at,
             kind: LocalKind::Parameter,
-        }) = self.bindings.get(&(self.file, name.span().start)).copied()
+        }) = self.bindings.get(&(self.file, name.span.start)).copied()
         else {
             return false;
         };
         // The declaration the constraint belongs to, and the parameter
         // of it the name is bound to.
-        let Some(declaration) = node.ancestors().find(|ancestor| {
-            matches!(
-                ancestor.kind(),
-                SyntaxKind::FnDecl | SyntaxKind::NativeFnDecl | SyntaxKind::OperatorDecl
-            )
-        }) else {
+        let body = self.body();
+        if !matches!(
+            body.origin(body.at).form,
+            WrittenForm::FnDecl | WrittenForm::NativeFnDecl | WrittenForm::OperatorDecl
+        ) {
             return false;
-        };
-        let Some(parameter) = parameters(&declaration).into_iter().find(|parameter| {
-            names_before_colon(parameter)
+        }
+        let Some((parameter, configuration)) = parameters(body).find(|(parameter, _)| {
+            names_before_colon(binder_tokens(body, parameter))
                 .last()
-                .is_some_and(|declared| declared.span().start == at.span.start)
+                .is_some_and(|declared| declared.span.start == at.span.start)
         }) else {
             return false;
         };
         // FN-18: a configuration parameter, including a `const` one,
         // is only read by the body. Requirements read generic values.
-        if is_configuration_parameter(&parameter) {
+        if configuration {
             return false;
         }
-        if is_const(&parameter) {
+        if is_const(body, parameter) {
             return true;
         }
         // A value candidate. GEN-6: "Every parameter of a value
@@ -531,29 +657,36 @@ impl Reader<'_> {
         let Some(operator) = self.option_owner else {
             return false;
         };
-        let operator = &self.program.modules[operator.module].declarations[operator.declaration];
-        let declared = parameters(&operator.syntax).into_iter().find(|parameter| {
-            names_before_colon(parameter)
+        let Some((_, operator)) = self.body_of((operator.module, operator.declaration)) else {
+            return false;
+        };
+        let declared = parameters(operator).find(|(parameter, _)| {
+            names_before_colon(binder_tokens(operator, parameter))
                 .last()
-                .is_some_and(|declared| declared.text() == name.text())
+                .is_some_and(|declared| *declared.text == *name.text)
         });
         match declared {
-            Some(parameter) => !is_configuration_parameter(&parameter) && is_const(&parameter),
+            Some((parameter, configuration)) => !configuration && is_const(operator, parameter),
             None => true,
         }
     }
 
     /// True when `node`, which the parser read as a type, names a
     /// constant of a module (UNIT-13).
-    fn names_a_constant(&self, node: &SyntaxNode) -> bool {
-        if node.kind() != SyntaxKind::NamedType || child(node, SyntaxKind::GenericArgs).is_some() {
+    fn names_a_constant(&self, node: Use) -> bool {
+        if self.form(node) != WrittenForm::NamedType
+            || !matches!(
+                self.body().term(walk::own(self.body(), node).term),
+                Term::Ref(_)
+            )
+        {
             return false;
         }
-        let Some(name) = name_token(node) else {
+        let Some(name) = self.name_of(node) else {
             return false;
         };
         matches!(
-            self.bindings.get(&(self.file, name.span().start)).copied(),
+            self.bindings.get(&(self.file, name.span.start)).copied(),
             Some(Binding::Declarations { module, declarations })
                 if declarations.iter().any(|&declaration| {
                     self.program.modules[*module].declarations[declaration].kind
@@ -573,55 +706,41 @@ impl Reader<'_> {
     /// constant's value, which is read where the condition is told
     /// (`crate::constant`). Beside a type, `T == C`, it is left to be
     /// read as the type it is not, and is reported.
-    fn compared_constant(&self, node: &SyntaxNode) -> bool {
+    fn compared_constant(&self, node: Use) -> bool {
         if !self.names_a_constant(node) {
             return false;
         }
         // The relation, and the operand on the other side of it.
-        let Some(parent) = node.parent() else {
+        let Some((relation, set)) = self.relation_of(node) else {
             return false;
         };
-        let (relation, others): (SyntaxNode, Vec<SyntaxNode>) = match parent.kind() {
-            SyntaxKind::ConstraintRelation => {
-                let others = parent
-                    .children()
-                    .filter(|operand| operand != node)
-                    .collect();
-                (parent, others)
-            }
-            SyntaxKind::ConstraintSet => {
-                let Some(relation) = parent.parent() else {
-                    return false;
-                };
-                let others = relation
-                    .children()
-                    .filter(|operand| *operand != parent)
-                    .collect();
-                (relation, others)
-            }
-            _ => return false,
-        };
-        let compares = relation.kind() == SyntaxKind::ConstraintRelation
-            && tokens(&relation).any(|token| {
-                matches!(token.kind(), SyntaxKind::EqEq | SyntaxKind::BangEq)
-                    || (token.kind() == SyntaxKind::Ident && token.text() == "in")
-            });
+        let inside = set.unwrap_or(node);
+        let others: Vec<Use> = self
+            .relation_operands(relation)
+            .into_iter()
+            .filter(|operand| operand.term != inside.term)
+            .collect();
+        let compares = self.relation_has(relation, |token| {
+            token.is_equal_equal()
+                || token.is_bang_equal()
+                || (token.is_identifier() && &*token.text == "in")
+        });
         compares
             && !others.is_empty()
             && others.iter().all(|other| {
-                !is_type(other.kind())
-                    || self.names_a_generic_value(other)
-                    || self.names_an_option(other)
-                    || self.names_a_constant(other)
+                !is_type_form(self.form(*other))
+                    || self.names_a_generic_value(*other)
+                    || self.names_an_option(*other)
+                    || self.names_a_constant(*other)
             })
     }
 
     /// A generic value parameter of the declaration, by its settled kind.
-    fn names_a_generic_value(&self, operand: &SyntaxNode) -> bool {
-        operand.kind() == SyntaxKind::NamedType
-            && name_token(operand).is_some_and(|name| {
+    fn names_a_generic_value(&self, operand: Use) -> bool {
+        self.form(operand) == WrittenForm::NamedType
+            && self.name_of(operand).is_some_and(|name| {
                 matches!(
-                    self.bindings.get(&(self.file, name.span().start)).copied(),
+                    self.bindings.get(&(self.file, name.span.start)).copied(),
                     Some(Binding::Local {
                         at,
                         kind: LocalKind::GenericParameter,
@@ -635,9 +754,10 @@ impl Reader<'_> {
     // ---- Constructors ----
 
     /// `Box<i64>(value: 7)`: the type a constructor names.
-    fn constructor(&mut self, node: &SyntaxNode) {
-        let span = match (used_start(node), child(node, SyntaxKind::GenericArgs)) {
-            (Some(start), Some(list)) => Span::new(start, list.span().end),
+    fn constructor(&mut self, node: Use) {
+        let body = self.body();
+        let span = match (used_start(body, node), generic_list(body, node)) {
+            (Some(start), Some(list)) => Span::new(start, list.span.end),
             _ => return,
         };
         if self.read.contains_key(&span.start) {
@@ -649,12 +769,13 @@ impl Reader<'_> {
         // arguments are kept for the pass that reads the call, which
         // knows what the callee's parameters are.
         if self.names_callable(node)
-            && let Some(list) = child(node, SyntaxKind::GenericArgs)
+            && let Some(list) = generic_list(body, node)
         {
             let places: Vec<Location> = list
-                .children()
-                .filter(|argument| argument.kind() != SyntaxKind::Error)
-                .map(|argument| self.at(argument.span()))
+                .entries
+                .iter()
+                .filter(|argument| self.form(**argument) != WrittenForm::Error)
+                .map(|argument| self.location(*argument))
                 .collect();
             let callee = self.callable_named(node);
             let paired = self.callable_has_pair(node);
@@ -673,12 +794,12 @@ impl Reader<'_> {
     /// The function or operator the name `node` uses is bound to: the
     /// first of a pair (FN-4). A contextual Type argument of a pair is
     /// deferred until the expression reader selects a role.
-    pub(super) fn callable_named(&self, node: &SyntaxNode) -> Option<Id> {
-        let name = name_token(node)?;
+    pub(super) fn callable_named(&self, node: Use) -> Option<Id> {
+        let name = self.name_of(node)?;
         let Some(Binding::Declarations {
             module,
             declarations,
-        }) = self.bindings.get(&(self.file, name.span().start)).copied()
+        }) = self.bindings.get(&(self.file, name.span.start)).copied()
         else {
             return None;
         };
@@ -697,14 +818,14 @@ impl Reader<'_> {
     }
 
     /// FN-4/6: generic kinds belong to the selected definition of a pair.
-    fn callable_has_pair(&self, node: &SyntaxNode) -> bool {
-        let Some(name) = name_token(node) else {
+    fn callable_has_pair(&self, node: Use) -> bool {
+        let Some(name) = self.name_of(node) else {
             return false;
         };
         let Some(Binding::Declarations {
             module,
             declarations,
-        }) = self.bindings.get(&(self.file, name.span().start)).copied()
+        }) = self.bindings.get(&(self.file, name.span.start)).copied()
         else {
             return false;
         };
@@ -716,19 +837,19 @@ impl Reader<'_> {
                     == Some(role)
             })
         };
-        has(Role::Value) && has(Role::Temporal)
+        has(BindingRole::Value) && has(BindingRole::Temporal)
     }
 
     /// True when the name `node` uses is bound to a function or an
     /// operator, and to no type.
-    fn names_callable(&self, node: &SyntaxNode) -> bool {
-        let Some(name) = name_token(node) else {
+    fn names_callable(&self, node: Use) -> bool {
+        let Some(name) = self.name_of(node) else {
             return false;
         };
         let Some(Binding::Declarations {
             module,
             declarations,
-        }) = self.bindings.get(&(self.file, name.span().start)).copied()
+        }) = self.bindings.get(&(self.file, name.span.start)).copied()
         else {
             return false;
         };
@@ -751,15 +872,15 @@ impl Reader<'_> {
     }
 
     /// `delta<list<f64>>(added: values)`: the shape a delta is of.
-    fn delta_constructor(&mut self, node: &SyntaxNode) {
-        let Some(list) = child(node, SyntaxKind::GenericArgs) else {
+    fn delta_constructor(&mut self, node: Use) {
+        let Some(list) = generic_list(self.body(), node) else {
             return;
         };
-        let span = Span::new(node.span().start, list.span().end);
+        let span = Span::new(self.span(node).start, list.span.end);
         if self.read.contains_key(&span.start) {
             return;
         }
-        let shape = self.inner(&list, Position::PLAIN);
+        let shape = self.list_inner(&list, Position::PLAIN);
         // TYPE-16/18: retain the same operand evidence as a written
         // delta type before normalizing the constructor's result type.
         self.delta_inputs.push(DeltaInput {
@@ -767,6 +888,15 @@ impl Reader<'_> {
             payload: shape.clone(),
         });
         self.record(span, Type::delta(shape));
+    }
+
+    /// The one type in a generic argument list, read for `position`.
+    fn list_inner(&mut self, list: &GenericList, position: Position) -> Type {
+        list.entries
+            .iter()
+            .copied()
+            .find(|entry| is_type_form(self.form(*entry)))
+            .map_or(Type::Unknown, |inner| self.type_(inner, position))
     }
 }
 
@@ -801,41 +931,59 @@ fn is_instantiation_signature_error(diagnostic: &hgl_diagnostics::Diagnostic) ->
 }
 
 /// Names of generic type packs used as named packs (`...{Fields}` or
-/// `...{endpoint<Fields>}`) in `declaration`'s parameter list (FN-8, GEN-8).
-pub(super) fn named_pack_names(declaration: &SyntaxNode) -> Vec<String> {
+/// `...{endpoint<Fields>}`) in a declaration's parameter list (FN-8,
+/// GEN-8): its own parameters, its configuration's left out.
+pub(super) fn named_pack_names(body: &OwnerBody) -> Vec<String> {
     let mut names = Vec::new();
-    let Some(param_list) = child(declaration, SyntaxKind::ParamList) else {
-        return names;
-    };
-    for parameter in param_list
-        .children()
-        .filter(|part| part.kind() == SyntaxKind::Param)
-    {
-        let Some(pack_type) = child(&parameter, SyntaxKind::PackType) else {
+    for parameter in &body.declaration.parameters {
+        let Some(pack) = parameter
+            .annotation
+            .filter(|annotation| walk::form(body, *annotation) == WrittenForm::PackType)
+        else {
             continue;
         };
-        let inner = pack_type.children().next();
-        let payload = inner.as_ref().and_then(|ty| {
-            (ty.kind() == SyntaxKind::EndpointType)
-                .then(|| ty.children().next())
-                .flatten()
-        });
+        // The pack's first part, and an endpoint's payload under it.
+        let first = |used: Use| -> Option<Use> {
+            match body.term(walk::own(body, used).term) {
+                Term::Apply { inputs, .. } => inputs
+                    .first()
+                    .map(|input| input.value)
+                    .filter(|value| !super::missing(body, *value)),
+                _ => None,
+            }
+        };
+        let inner = first(pack);
+        let payload = inner
+            .filter(|ty| walk::form(body, *ty) == WrittenForm::EndpointType)
+            .and_then(first);
+        let bare = |ty: &Use| {
+            walk::form(body, *ty) == WrittenForm::NamedType
+                && matches!(
+                    body.term(walk::own(body, *ty).term),
+                    Term::Ref(NameKey::Lexical(path)) if !path.iter().any(TokenSite::is_qualifier)
+                )
+        };
         if let Some(name) = payload
-            .as_ref()
-            .or(inner.as_ref())
-            .filter(|ty| ty.kind() == SyntaxKind::NamedType && ty.children().next().is_none())
-            .and_then(|ty| tokens(ty).find(|token| token.kind() == SyntaxKind::Ident))
+            .or(inner)
+            .filter(bare)
+            .and_then(|ty| walk::tokens(body, ty).find(|token| token.is_identifier()))
         {
-            names.push(name.text().to_string());
+            names.push(name.text.to_string());
         }
     }
     names
 }
 
 /// Where the name of a constructor starts: its alias, when it has one.
-fn used_start(node: &SyntaxNode) -> Option<u32> {
-    match child(node, SyntaxKind::QualifiedName) {
-        Some(qualified) => Some(qualified.span().start),
-        None => name_token(node).map(|name| name.span().start),
+fn used_start(body: &OwnerBody, node: Use) -> Option<u32> {
+    let callee = walk::written_callee(body, walk::own(body, node))?;
+    // A qualified name is a node of its own, the callee made at it.
+    let at = body.origin(callee.at);
+    if at.form == WrittenForm::QualifiedName {
+        return Some(at.span.start);
+    }
+    match body.term(callee.term) {
+        Term::Ref(NameKey::Lexical(path)) => walk::path_name(path).map(|name| name.span.start),
+        _ => None,
     }
 }

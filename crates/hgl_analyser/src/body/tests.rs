@@ -1,0 +1,1413 @@
+//! Goldens and checks of the body tree (#1437).
+//!
+//! Each fixture under `goldens/` is built alone and printed in the full
+//! view; the text must equal its `.txt` golden. Set `HGL_BLESS=1` to
+//! rewrite the goldens after a deliberate change, and review the diff.
+
+use std::sync::Arc;
+
+use hgl_diagnostics::{Code, Diagnostics, Location};
+use hgl_lexer::{lex, literal};
+use hgl_parser::documentation::parse_examples;
+use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind, parse};
+use hgl_source::{SourceMap, Span};
+
+use super::dump::{View, store as dump_store};
+use super::origin::WrittenForm;
+use super::owner::OwnerRole;
+use super::terms::{
+    CollectionMode, Head, Match, Operand, Primitive, ReadMode, Role, StaticChoice, Term,
+};
+use super::{BodyStore, Built, build, verify};
+use crate::{ParsedFile, codes};
+
+/// The fixtures, each `goldens/NAME.hgl` with its golden `goldens/NAME.txt`.
+const GOLDENS: [(&str, &str); 8] = [
+    ("worked_example", include_str!("goldens/worked_example.hgl")),
+    ("declarations", include_str!("goldens/declarations.hgl")),
+    ("expressions", include_str!("goldens/expressions.hgl")),
+    ("statements", include_str!("goldens/statements.hgl")),
+    ("types", include_str!("goldens/types.hgl")),
+    ("application", include_str!("goldens/application.hgl")),
+    ("recovery", include_str!("goldens/recovery.hgl")),
+    ("documentation", include_str!("goldens/documentation.hgl")),
+];
+
+/// Parses `text` as one file with its runnable examples (SDOC-9), as the
+/// driver does for analysis with tests.
+fn parsed(sources: &mut SourceMap, name: &str, text: &str) -> ParsedFile {
+    let file = sources.add(name, text).expect("a source file");
+    let mut diagnostics = Diagnostics::new();
+    let tokens = lex(sources, file, &mut diagnostics);
+    literal::validate_literals(sources, file, &tokens, &mut diagnostics);
+    let tree = parse(
+        sources,
+        file,
+        &tokens,
+        Entry::SourceFile,
+        Limits::default(),
+        &mut diagnostics,
+    );
+    let root = tree.syntax();
+    let mut parsed = ParsedFile::new(file, root.clone());
+    parsed.examples = parse_examples(sources, file, &root, Limits::default(), &mut diagnostics);
+    parsed
+}
+
+/// Builds `text` alone, and verifies it.
+fn built(text: &str) -> (Vec<ParsedFile>, Built) {
+    let mut sources = SourceMap::new();
+    let files = vec![parsed(&mut sources, "fixture.hgl", text)];
+    let built = build(&files);
+    verify(&built, &files);
+    (files, built)
+}
+
+fn golden_path(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/body/goldens")
+        .join(format!("{name}.txt"))
+}
+
+#[test]
+fn every_fixture_prints_its_golden() {
+    let bless = std::env::var_os("HGL_BLESS").is_some();
+    let mut stale = Vec::new();
+    for (name, text) in GOLDENS {
+        let (_, built) = built(text);
+        let printed = dump_store(&built.store, View::Full);
+        let path = golden_path(name);
+        if bless {
+            std::fs::write(&path, &printed).expect("the golden is written");
+            continue;
+        }
+        let golden = std::fs::read_to_string(&path).unwrap_or_default();
+        if golden != printed {
+            stale.push(name);
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "goldens differ, rebuild with HGL_BLESS=1 and review: {stale:?}"
+    );
+}
+
+#[test]
+fn every_node_kind_has_one_tag() {
+    // `SyntaxKind::ALL` lists the token kinds, `Eof`, then the node kinds.
+    let nodes = SyntaxKind::ALL
+        .iter()
+        .skip_while(|kind| **kind != SyntaxKind::Eof)
+        .skip(1);
+    let mut tags = Vec::new();
+    for kind in nodes {
+        if *kind == SyntaxKind::Literal {
+            continue;
+        }
+        let tag = WrittenForm::of_kind(*kind)
+            .unwrap_or_else(|| panic!("node kind {kind:?} has no WrittenForm tag"));
+        tags.push(tag);
+    }
+    let count = tags.len();
+    tags.sort();
+    tags.dedup();
+    assert_eq!(tags.len(), count, "each node kind has a tag of its own");
+    // The run item and store item do not collide with `RunExpr`'s tag.
+    assert_eq!(
+        WrittenForm::of_kind(SyntaxKind::RunStmt),
+        Some(WrittenForm::RunItem)
+    );
+    assert_eq!(
+        WrittenForm::of_kind(SyntaxKind::StoreStmt),
+        Some(WrittenForm::StoreItem)
+    );
+    assert_eq!(
+        WrittenForm::of_kind(SyntaxKind::RunExpr),
+        Some(WrittenForm::Run)
+    );
+}
+
+#[test]
+fn every_tag_has_a_golden() {
+    let goldens: String = GOLDENS
+        .iter()
+        .map(|(name, _)| std::fs::read_to_string(golden_path(name)).unwrap_or_default())
+        .collect();
+    let missing: Vec<&str> = WrittenForm::ALL
+        .iter()
+        .map(|tag| tag.name())
+        .filter(|name| {
+            !goldens.contains(&format!(" {name}@")) && !goldens.contains(&format!("({name}@"))
+        })
+        .collect();
+    assert!(missing.is_empty(), "tags no golden prints: {missing:?}");
+}
+
+#[test]
+fn the_worked_example_lowers_as_the_design_prints_it() {
+    let (_, built) = built(GOLDENS[0].1);
+    let printed = dump_store(&built.store, View::Compact);
+    let owner = printed
+        .split_once("owner o0")
+        .map(|(_, owner)| format!("owner o0{owner}"))
+        .expect("the owner");
+    // The design's golden, with the owner's role and modifier, and the
+    // tuple's parentheses, which the compact view prints as delimiters.
+    let expected = "\
+owner o0 demo.apply function file=0 FnDecl@12..86/20 name=\"apply\"@21..26 modifier=\"const\"@12..17
+  param[0] \"f\"@27..28 type=n0
+  result=n3 body=n4
+n0 Apply type(Function) FunctionType@30..57/6 mode=const
+  param \"value\"@39..44 -> n1   result -> n2
+n1 Ref builtin(i64) ScalarType@46..49/1
+n2 Ref builtin(i64) ScalarType@54..57/1
+n3 Ref builtin(i64) ScalarType@62..65/1
+n4 Region ArrowBody@66..86/9 arrow=\"=>\"@66..68 steps=[] tail=n5
+n5 Apply callable(n6) Call@69..86/8
+  labelled \"value\"@71..76 -> n7 Arg@71..85/5
+n6 Ref lexical(f) Name@69..70/1
+n7 Apply identity(getitem_) Index@78..85/4 open=\"[\"@82..83 close=\"]\"@84..85
+  base -> n8   key -> n10
+n8 Apply aggregate(product) Tuple@78..82/2 open=\"(\"@78..79 comma=\",\"@80..81 close=\")\"@81..82
+  positional -> n9
+n9 Atom integer(\"1\") Integer@79..80/1
+n10 Atom integer(\"0\") Integer@83..84/1
+";
+    assert_eq!(owner, expected);
+}
+
+#[test]
+fn an_undecided_run_is_a_static_selection_with_every_recorded_site() {
+    // GEN-14: `a<b, c>(d)` reads as a construction and as comparisons.
+    // In `g(a<b, c>(d))` both readings parse: the comparisons give `g`
+    // two arguments.
+    let text = "module m\nconst fn f() -> bool => g(a<b, c>(d))\n";
+    let (_, built) = built(text);
+    let start = text.find("a<").expect("the run") as u32;
+    let body = &built.store.owners[0];
+    let select = body
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Select {
+                subject: None,
+                arms,
+            } => Some(arms),
+            _ => None,
+        })
+        .expect("a static selection");
+    assert_eq!(select.len(), 2);
+    assert_eq!(select[0].test, Match::Static(StaticChoice::Constructor));
+    assert!(matches!(
+        body.terms[select[0].body.term.index()],
+        Term::Apply {
+            head: Head::Callable(_),
+            ..
+        }
+    ));
+    assert_eq!(select[1].test, Match::Static(StaticChoice::Comparison));
+    assert!(matches!(
+        &body.terms[select[1].body.term.index()],
+        Term::Gap { surviving } if surviving.is_empty()
+    ));
+    let unread = body.origin(select[1].body.at);
+    assert_eq!(unread.form, WrittenForm::UnreadComparison);
+    assert_eq!(unread.span, Span::new(start, start + 10));
+    assert_eq!(unread.written_node_count, 0);
+    let sites: Vec<&str> = unread.tokens.iter().map(|(_, site)| &*site.text).collect();
+    assert_eq!(sites, ["a", "<", ",", ">", "(", ")"]);
+}
+
+#[test]
+fn a_group_and_its_operand_are_one_term_at_two_origins() {
+    // EXPR-1: `(x)` reuses its operand; the group's origin links to it.
+    let (_, built) = built("module m\nconst fn f(x: i64) -> i64 => (x)\n");
+    let body = &built.store.owners[0];
+    let Term::Region {
+        tail: Some(tail), ..
+    } = &body.terms[body.roots.last().expect("a body").1.term.index()]
+    else {
+        panic!("an arrow region");
+    };
+    let group = body.origin(tail.at);
+    assert_eq!(group.form, WrittenForm::Paren);
+    let inner = group.wrapped.expect("the group wraps its operand");
+    assert_eq!(body.origin(inner).form, WrittenForm::Name);
+    assert_eq!(body.term_sites[tail.term.index()], inner);
+}
+
+#[test]
+fn a_compound_update_reads_its_place_once() {
+    // EXPR-15: `x += 1` is `store` of `add_` over one place term.
+    let (_, built) =
+        built("module m\nconst fn f() -> i64 {\n    var x = 1\n    x += 1\n    return x\n}\n");
+    let body = &built.store.owners[0];
+    let (place, value) = body
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Store),
+                inputs,
+            } => Some((inputs[0].value, inputs[1].value)),
+            _ => None,
+        })
+        .expect("a store");
+    let Term::Apply {
+        head: Head::Identity("add_"),
+        inputs,
+    } = &body.terms[value.term.index()]
+    else {
+        panic!("the update applies add_");
+    };
+    assert_eq!(inputs[0].role, Role::Operand(Operand::Left));
+    assert_eq!(inputs[0].value.term, place.term, "one place term");
+    assert_eq!(body.origin(value.at).form, WrittenForm::Assign);
+}
+
+#[test]
+fn the_site_index_answers_as_node_at_for_equal_spans_and_misses() {
+    // An expression statement and its call cover the same bytes: the
+    // outermost, the statement, answers, as `node_at`'s scan finds it.
+    let text = "module m\ntest t {\n    f(x)\n}\n";
+    let (files, built) = built(text);
+    let body = &built.store.owners[0];
+    let file = files[0].file;
+    let call = Span::new(22, 26);
+    let site = body.sites.at(Location::new(file, call)).expect("a site");
+    assert_eq!(body.origin(site.origin).form, WrittenForm::Expr);
+    let all: Vec<WrittenForm> = body
+        .sites
+        .all_at(call)
+        .map(|site| body.origin(site.origin).form)
+        .collect();
+    assert_eq!(all, [WrittenForm::Expr, WrittenForm::Call]);
+    let node = built.bridge.node(site).expect("a written site");
+    assert_eq!(node.kind(), SyntaxKind::ExprStmt);
+    assert_eq!(node.span(), call);
+    // No node covers exactly `(x`.
+    assert_eq!(body.sites.at(Location::new(file, Span::new(23, 25))), None);
+}
+
+#[test]
+fn a_test_indexes_its_helpers_as_node_at_scans_them() {
+    // TST-1: a helper is an owner of its own, written inside the test.
+    let text = "module m\ntest t {\n    fn h() -> i64 => 1\n    assert h() == 1\n}\n";
+    let (files, built) = built(text);
+    let store = &built.store;
+    assert_eq!(store.owners.len(), 2);
+    let test = &store.owners[0];
+    let helper = &store.owners[1];
+    assert_eq!(test.declaration.role, OwnerRole::Test);
+    assert_eq!(helper.key.parent, Some(super::owner::OwnerId(0)));
+    assert_eq!(test.children, [super::owner::OwnerId(1)]);
+    // The helper's literal `1`, found from the test's index.
+    let one = Span::new(39, 40);
+    let site = test
+        .sites
+        .at(Location::new(files[0].file, one))
+        .expect("the helper's literal");
+    assert_eq!(site.owner, super::owner::OwnerId(1));
+    assert_eq!(helper.origin(site.origin).form, WrittenForm::Integer);
+}
+
+#[test]
+fn a_documentation_example_is_an_owner_in_the_original_comment() {
+    let (files, built) = built(GOLDENS[7].1);
+    let store = &built.store;
+    let example = store.files[0].examples[0];
+    let body = &store.owners[example.index()];
+    assert_eq!(body.declaration.role, OwnerRole::Example);
+    assert_eq!(body.key.parent, Some(store.files[0].items[0]));
+    // The file's first example, its comment's first fence.
+    assert_eq!(body.key.ordinal, 0);
+    assert!(body.key.example);
+    assert_eq!(store.files[0].example_targets[0].1.position, 1);
+    // Its literal `2` is at its place in the comment.
+    let text = GOLDENS[7].1;
+    let two = text.find("=> 2").expect("the helper") as u32 + 3;
+    assert!(store.owners.iter().any(|owner| {
+        owner
+            .sites
+            .at(Location::new(files[0].file, Span::new(two, two + 1)))
+            .is_some()
+    }));
+    assert!(store.files[0].fence_root.is_some());
+    // The comment is a token of the declaration: `node_at` over it finds
+    // no node of the example, and neither does its index.
+    let documented = &store.owners[body.key.parent.expect("a parent").index()];
+    assert!(documented.children.is_empty());
+    let example_span = built
+        .bridge
+        .node(super::sites::Site {
+            owner: example,
+            origin: body.at,
+        })
+        .expect("a written site");
+    assert_eq!(
+        documented
+            .sites
+            .at(Location::new(files[0].file, example_span.span())),
+        None
+    );
+}
+
+#[test]
+fn recovery_keeps_missing_children_and_readable_siblings() {
+    let (_, built) = built(GOLDENS[6].1);
+    let forms: Vec<WrittenForm> = built
+        .store
+        .owners
+        .iter()
+        .flat_map(|owner| owner.origins.iter().map(|origin| origin.form))
+        .collect();
+    assert!(forms.contains(&WrittenForm::Missing));
+    assert!(forms.contains(&WrittenForm::Error));
+    assert!(forms.contains(&WrittenForm::Recovered));
+    let body = &built.store.owners[0];
+    let missing = body
+        .origins
+        .iter()
+        .find(|origin| origin.form == WrittenForm::Missing)
+        .expect("a missing operand");
+    assert!(missing.span.is_empty());
+    assert_eq!(missing.written_node_count, 0);
+}
+
+/// EXPR-17: the surviving entry of a list comprehension is in the iterator's scope.
+#[test]
+fn a_missing_comprehension_domain_keeps_the_entry_bound() {
+    let text = "module demo\nconst fn f() -> list<i64> => [for item in : item]\n";
+    let mut sources = SourceMap::new();
+    let demo = parsed(&mut sources, "demo.hgl", text);
+    let file = demo.file;
+    let mut files = vec![demo];
+    files.extend(
+        crate::CORE_FILES
+            .iter()
+            .map(|(name, text)| parsed(&mut sources, name, text)),
+    );
+    let mut diagnostics = Diagnostics::new();
+    let program = crate::analyse(&files, &mut diagnostics);
+    assert!(program.core().is_some());
+    let store = &program.body_tree.as_ref().expect("the body tree").store;
+    let owner = store.files[0].items[0];
+    let body = store.owner(owner);
+    let (domain, binders, entry) = body
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Iterate {
+                domain,
+                binders,
+                body,
+                collect: CollectionMode::List,
+                ..
+            } => Some((domain, binders, body)),
+            _ => None,
+        })
+        .expect("the list comprehension");
+    assert_eq!(
+        body.origin(domain.at).form,
+        WrittenForm::Missing,
+        "{diagnostics:?}"
+    );
+    let start = text.rfind("item").expect("the entry") as u32;
+    assert_eq!(body.origin(entry.at).span, Span::new(start, start + 4));
+    let binder = binders[0].name.as_ref().expect("the iteration name");
+    let module = program.module("demo").expect("the module");
+    assert_eq!(
+        module.bindings.get(&super::TermKey::new(owner, entry.term)),
+        Some(&crate::Binding::Local {
+            at: Location::new(file, binder.span),
+            kind: crate::LocalKind::Iteration,
+        })
+    );
+    assert!(
+        diagnostics.as_slice().iter().all(|diagnostic| {
+            diagnostic.primary.file != file
+                || diagnostic.code != Code::Catalogued(codes::NAME_UNKNOWN)
+        }),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn core_builds_and_verifies() {
+    let mut sources = SourceMap::new();
+    let files: Vec<ParsedFile> = crate::CORE_FILES
+        .iter()
+        .map(|(name, text)| parsed(&mut sources, name, text))
+        .collect();
+    let built = build(&files);
+    let stats = verify(&built, &files);
+    assert!(stats.owners > 300 && stats.nodes > 10_000, "{stats:?}");
+    assert!(stats.equal_spans > 0, "core has equal-span wrappers");
+}
+
+#[test]
+fn the_store_is_shared_across_threads() {
+    let (_, built) = built(GOLDENS[2].1);
+    let store: Arc<BodyStore> = Arc::new(built.store);
+    let shared = Arc::clone(&store);
+    let owners = std::thread::spawn(move || shared.owners.len())
+        .join()
+        .expect("the thread reads the store");
+    assert_eq!(owners, store.owners.len());
+}
+
+#[test]
+fn deep_nesting_builds_on_a_small_stack() {
+    // The builder asks for more stack as it nests (`stacker`), as deep as
+    // the parser's default limits let source nest.
+    let operand = "(".repeat(90) + "1" + &")".repeat(90);
+    let chain = vec!["x"; 300].join(" + ");
+    let text = format!("module m\nconst fn f(x: i64) -> i64 => {operand} + {chain}\n");
+    let thread = std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let (_, built) = built(&text);
+            built.store.owners[0].terms.len()
+        })
+        .expect("a thread");
+    assert!(thread.join().expect("no overflow") > 300);
+}
+
+/// Resolution publishes what each reference is bound to, and what each
+/// undecided `<…>` run was decided to be, by term as well as by
+/// location (#1438): the two agree, use for use and decision for
+/// decision, both GEN-14 decisions and an unresolved name included.
+#[test]
+fn resolution_publishes_bindings_and_decisions_by_term_key() {
+    let text = concat!(
+        "module demo\n",
+        "struct Box<T> { value: T }\n",
+        "const fn same<T>(value: T) -> T => value\n",
+        "const fn less(a: bool, b: bool) -> bool => a\n",
+        "const fn boxed(x: i64) -> Box<i64> {\n",
+        "    let y = same<i64>(x)\n",
+        "    return Box<i64>(value: y)\n",
+        "}\n",
+        "const fn compared(a: i64, b: i64, c: i64) -> bool => less(a<b, c>(a))\n",
+        "const fn chosen(a: i64, b: i64) -> bool => less(same<a, b>(a))\n",
+        "const fn constructed(a: i64) -> i64 => same<Box<i64>>(Box(value: a)).value\n",
+        "const fn unknown() -> i64 => missing\n",
+        "const fn grouped(a: i64) -> i64 => (a)\n",
+    );
+    let mut sources = SourceMap::new();
+    let files = vec![parsed(&mut sources, "fixture.hgl", text)];
+    let mut diagnostics = Diagnostics::new();
+    let program = crate::analyse(&files, &mut diagnostics);
+    // The store is built the same way every time: its sites are the
+    // ones the analysis keyed by.
+    let built = build(&files);
+    let module = program.module("demo").expect("the module");
+
+    // Each use by location is one use by site, of the same binding, at
+    // a reference whose name is written there.
+    assert_eq!(module.uses.len(), module.bindings.len());
+    for used in &module.uses {
+        let found = module.bindings.iter().find(|(key, binding)| {
+            let body = &built.store.owners[key.owner().index()];
+            let Term::Ref(super::terms::NameKey::Lexical(path)) = &body.terms[key.term().index()]
+            else {
+                return false;
+            };
+            *binding == &used.binding
+                && path
+                    .iter()
+                    .any(|token| Location::new(files[0].file, token.span) == used.at)
+        });
+        assert!(found.is_some(), "no term key for `{}`", used.name);
+    }
+    // Nothing binds `missing`: it is in neither table.
+    assert!(module.uses.iter().all(|used| used.name != "missing"));
+    assert!(
+        module
+            .prelude_names
+            .iter()
+            .any(|name| name.name == "missing")
+    );
+
+    // Each decision by location is one by site, at its selection.
+    assert_eq!(module.decisions.len(), module.decided.len());
+    for decision in &module.decisions {
+        let found = module.decided.iter().find(|(key, constructor)| {
+            let body = &built.store.owners[key.owner().index()];
+            let site = body.term_site(key.term());
+            matches!(body.terms[key.term().index()], Term::Select { .. })
+                && Location::new(files[0].file, body.origin(site).span) == decision.at
+                && **constructor == decision.constructor
+        });
+        assert!(
+            found.is_some(),
+            "no term key for the decision at {:?}",
+            decision.at
+        );
+    }
+    let decided: Vec<Option<bool>> = module.decisions.iter().map(|d| d.constructor).collect();
+
+    // A reader that holds a use through a wrapper keys by its term, and
+    // finds what the reference is bound to: `(a)` is the term of `a`.
+    let (owner, body) = built
+        .store
+        .owners
+        .iter()
+        .enumerate()
+        .find(|(_, body)| {
+            body.declaration
+                .name
+                .as_ref()
+                .is_some_and(|name| &*name.text == "grouped")
+        })
+        .expect("the owner of `grouped`");
+    let Some(Term::Region {
+        tail: Some(tail), ..
+    }) = body
+        .root(super::owner::Slot::Body)
+        .map(|root| body.term(root.term))
+    else {
+        panic!("an arrow body");
+    };
+    assert_eq!(body.origin(tail.at).form, WrittenForm::Paren);
+    let key = super::TermKey::new(super::owner::OwnerId(owner as u32), tail.term);
+    assert!(matches!(
+        module.bindings.get(&key),
+        Some(crate::Binding::Local { .. })
+    ));
+    assert!(decided.contains(&Some(true)), "{decided:?}");
+    assert!(decided.contains(&Some(false)), "{decided:?}");
+}
+
+/// The clean-parse check (#1468) finds each fault the recovery fixture
+/// lowers to, and none in a fixture that parses cleanly.
+#[test]
+fn the_clean_parse_check_finds_recovery_and_nothing_else() {
+    use super::clean::{FaultKind, counts, faults};
+    let (_, recovered) = built(GOLDENS[6].1);
+    let found = faults(&recovered.store);
+    let kinds: Vec<&FaultKind> = found.iter().map(|fault| &fault.kind).collect();
+    assert!(kinds.contains(&&FaultKind::Recovered), "{found:?}");
+    assert!(kinds.contains(&&FaultKind::Missing), "{found:?}");
+    assert!(kinds.contains(&&FaultKind::Gap), "{found:?}");
+    let total = counts(&recovered.store);
+    let count = |kind: &FaultKind| kinds.iter().filter(|each| **each == kind).count();
+    assert_eq!(total.recovered, count(&FaultKind::Recovered));
+    assert_eq!(total.missing, count(&FaultKind::Missing));
+    assert_eq!(total.gaps, count(&FaultKind::Gap));
+    let stats = verify(&recovered, &parsed_alone(GOLDENS[6].1));
+    assert_eq!(
+        (stats.recovered, stats.missing, stats.gaps),
+        (total.recovered, total.missing, total.gaps)
+    );
+
+    for (name, text) in GOLDENS {
+        if name == "recovery" {
+            continue;
+        }
+        let (_, built) = built(text);
+        assert_eq!(faults(&built.store), Vec::new(), "{name}");
+    }
+}
+
+/// The files of `text` alone, for a second verification.
+fn parsed_alone(text: &str) -> Vec<ParsedFile> {
+    let mut sources = SourceMap::new();
+    vec![parsed(&mut sources, "fixture.hgl", text)]
+}
+
+/// A clause reference resolution binds: its name, its token's start
+/// and its binding.
+type Bound = (String, u32, crate::Binding);
+
+/// Builds and analyses an operator whose callable parameter is
+/// `callable` and whose pack has the clause `clause`. Gives the names of
+/// the references made at the clause, the roles of the pack's inputs,
+/// each clause reference resolution binds, and the text.
+fn pack_clause(callable: &str, clause: &str) -> (Vec<String>, Vec<Role>, Vec<Bound>, String) {
+    let text = format!(
+        concat!(
+            "module m\n",
+            "operator each_slot<R, ...Ps, ...As, const key: str = \"key\", const index: str = \"index\">(\n",
+            "    {callable}: fn(...{{Ps}}) -> R,\n",
+            "    args: ...{{As {clause}}},\n",
+            ") -> list<R>\n",
+        ),
+        callable = callable,
+        clause = clause
+    );
+    let (_, built) = built(&text);
+    let body = &built.store.owners[0];
+    assert_eq!(super::clean::faults(&built.store), Vec::new(), "{clause}");
+    let names: Vec<String> = body
+        .terms
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| body.origin(body.term_sites[*index]).form == WrittenForm::PackFor)
+        .filter_map(|(_, term)| match term {
+            Term::Ref(super::terms::NameKey::Lexical(path)) => Some(path[0].text.to_string()),
+            _ => None,
+        })
+        .collect();
+    let pack = body
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(super::terms::TypeConstructor::Pack)),
+                inputs,
+            } if inputs.len() > 1 => Some(inputs.clone()),
+            _ => None,
+        })
+        .expect("a pack type with a clause");
+    let roles: Vec<Role> = pack.iter().map(|input| input.role.clone()).collect();
+
+    let mut sources = SourceMap::new();
+    let files = vec![parsed(&mut sources, "fixture.hgl", &text)];
+    let mut diagnostics = Diagnostics::new();
+    let program = crate::analyse(&files, &mut diagnostics);
+    let module = program.module("m").expect("the module");
+    let mut bound: Vec<Bound> = module
+        .bindings
+        .iter()
+        .filter(|(key, _)| key.owner() == super::owner::OwnerId(0))
+        .filter(|(key, _)| body.origin(body.term_site(key.term())).form == WrittenForm::PackFor)
+        .filter_map(|(key, binding)| match body.term(key.term()) {
+            Term::Ref(super::terms::NameKey::Lexical(path)) => Some((
+                path[0].text.to_string(),
+                path[0].span.start,
+                binding.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    bound.sort_by_key(|(_, start, _)| *start);
+    (names, roles, bound, text)
+}
+
+#[test]
+fn a_pack_clause_lowers_its_callable_and_each_key_to_a_reference() {
+    use Operand::{ElementType, Excluded, For};
+    // FN-8, FN-19: the callable and each excluded key are references
+    // made at the clause (designer finding 6 on #1437), and resolution
+    // binds each by its term: the callable to the parameter, the keys to
+    // the generic value parameters.
+    let (names, roles, bound, text) = pack_clause("f", "for f without key, index");
+    assert_eq!(names, ["f", "key", "index"]);
+    assert_eq!(
+        roles,
+        [ElementType, For, Excluded, Excluded].map(Role::Operand)
+    );
+    let clause = text.find("for f").expect("the clause") as u32;
+    let starts: Vec<(&str, u32)> = bound
+        .iter()
+        .map(|(name, start, _)| (name.as_str(), *start))
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            ("f", clause + 4),
+            ("key", clause + 14),
+            ("index", clause + 19)
+        ]
+    );
+    assert!(matches!(
+        bound[0].2,
+        crate::Binding::Local {
+            kind: crate::LocalKind::Parameter,
+            ..
+        }
+    ));
+
+    // LEX-10: `without` is a contextual word. The name after `for` is the
+    // callable whatever its spelling; only the word after the callable
+    // separates the keys.
+    let (names, roles, bound, text) = pack_clause("without", "for without without key, index");
+    assert_eq!(names, ["without", "key", "index"]);
+    assert_eq!(
+        roles,
+        [ElementType, For, Excluded, Excluded].map(Role::Operand)
+    );
+    let callable = text.find("for without").expect("the clause") as u32 + 4;
+    assert_eq!(bound[0].0, "without");
+    assert_eq!(bound[0].1, callable);
+    let parameter = text.find("without: fn").expect("the parameter") as u32;
+    assert!(
+        matches!(
+            &bound[0].2,
+            crate::Binding::Local {
+                kind: crate::LocalKind::Parameter,
+                at,
+            } if at.span.start == parameter
+        ),
+        "{bound:?}"
+    );
+    assert_eq!(bound.len(), 3, "{bound:?}");
+
+    let (names, roles, bound, _) = pack_clause("without", "for without");
+    assert_eq!(names, ["without"]);
+    assert_eq!(roles, [ElementType, For].map(Role::Operand));
+    assert_eq!(bound.len(), 1, "{bound:?}");
+}
+
+/// The bridge gives the use a node lowered to (designer finding 3 on
+/// #1437): a group's is its operand's term at the group, an assignment's
+/// its `store`, and a list or a synthetic origin has none.
+#[test]
+fn the_bridge_gives_the_use_of_a_node() {
+    let text =
+        "module m\nconst fn f(x: i64) -> i64 {\n    var y = (x)\n    y += 1\n    return g(y)\n}\n";
+    let (_, built) = built(text);
+    let owner = super::owner::OwnerId(0);
+    let body = &built.store.owners[0];
+    let nodes = &built.bridge.owners[0];
+    let node = |kind: SyntaxKind| {
+        nodes
+            .iter()
+            .find(|node| node.kind() == kind)
+            .unwrap_or_else(|| panic!("a {kind:?}"))
+    };
+    let group = built
+        .bridge
+        .use_of(owner, node(SyntaxKind::ParenExpr))
+        .expect("a group's use");
+    assert_eq!(body.origin(group.at).form, WrittenForm::Paren);
+    let inner = node(SyntaxKind::ParenExpr)
+        .children()
+        .next()
+        .expect("an operand");
+    let operand = built
+        .bridge
+        .use_of(owner, &inner)
+        .expect("an operand's use");
+    assert_eq!(group.term, operand.term);
+    assert_ne!(group.at, operand.at);
+
+    let store = built
+        .bridge
+        .use_of(owner, node(SyntaxKind::AssignStmt))
+        .expect("an assignment's use");
+    assert!(matches!(
+        body.term(store.term),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Store),
+            ..
+        }
+    ));
+    // The result type's use is its type's, at the type: `-> T` stands
+    // around it.
+    let result = built
+        .bridge
+        .use_of(owner, node(SyntaxKind::ReturnType))
+        .expect("a result's use");
+    assert_eq!(body.origin(result.at).form, WrittenForm::ScalarType);
+    // An argument list and the owner's own node are no term's use.
+    assert_eq!(built.bridge.use_of(owner, node(SyntaxKind::ArgList)), None);
+    assert_eq!(built.bridge.use_of(owner, &nodes[0]), None);
+
+    // A synthetic origin has no node.
+    let (_, recovered) = super::tests::built(GOLDENS[6].1);
+    let (owner, origin) = recovered
+        .store
+        .owners
+        .iter()
+        .enumerate()
+        .find_map(|(index, body)| {
+            body.origins
+                .iter()
+                .position(|origin| !origin.written)
+                .map(|origin| (index, origin))
+        })
+        .expect("a synthetic origin");
+    assert_eq!(
+        recovered.bridge.node(super::sites::Site {
+            owner: super::owner::OwnerId(owner as u32),
+            origin: super::origin::OriginId(origin as u32),
+        }),
+        None
+    );
+}
+
+/// Two members of one declaration, each with a first example, are two
+/// owners with two keys (designer finding 5 on #1437).
+#[test]
+fn each_example_has_a_key_of_its_own() {
+    let (_, built) = built(GOLDENS[7].1);
+    let store = &built.store;
+    let examples: Vec<&super::OwnerBody> = store.files[0]
+        .example_targets
+        .iter()
+        .map(|(owner, _)| store.owner(*owner))
+        .collect();
+    let positions: Vec<u32> = store.files[0]
+        .example_targets
+        .iter()
+        .map(|(_, target)| target.position)
+        .collect();
+    assert_eq!(positions, [1, 1, 1]);
+    assert_eq!(examples[1].key.parent, examples[2].key.parent);
+    assert_ne!(examples[1].key, examples[2].key);
+    let mut keys: Vec<_> = store.owners.iter().map(|owner| owner.key).collect();
+    let count = keys.len();
+    keys.sort_by_key(|key| (key.file, key.parent, key.ordinal, key.example));
+    keys.dedup();
+    assert_eq!(keys.len(), count, "every owner has a key of its own");
+}
+
+/// A qualified callee is a reference at its `QualifiedName`, and the
+/// bridge gives that node the callee edge's use: a construction's and a
+/// constraint call's (designer finding 3 on #1437).
+#[test]
+fn a_qualified_callee_is_the_use_of_its_name() {
+    let text = concat!(
+        "module m\n",
+        "const fn f() -> i64 => pc::Box<i64>(value: 1).value\n",
+        "const fn g<T>(x: T) -> T requires pc::comparable(T) => x\n",
+    );
+    let (_, built) = built(text);
+    for (index, kind) in [
+        (0, SyntaxKind::TypedConstructor),
+        (1, SyntaxKind::ConstraintCall),
+    ] {
+        let owner = super::owner::OwnerId(index);
+        let body = &built.store.owners[index as usize];
+        let nodes = &built.bridge.owners[index as usize];
+        let call = nodes
+            .iter()
+            .find(|node| node.kind() == kind)
+            .unwrap_or_else(|| panic!("a {kind:?}"));
+        let qualified = call
+            .children()
+            .find(|kid| kid.kind() == SyntaxKind::QualifiedName)
+            .expect("a qualified name");
+        let named = built
+            .bridge
+            .use_of(owner, &qualified)
+            .expect("the name's use");
+        assert_eq!(body.origin(named.at).form, WrittenForm::QualifiedName);
+        let applied = built.bridge.use_of(owner, call).expect("the call's use");
+        let callee = match body.term(applied.term) {
+            Term::Apply {
+                head: Head::Callable(callee),
+                ..
+            } => *callee,
+            Term::Apply { inputs, .. } => {
+                inputs
+                    .iter()
+                    .find(|input| input.role == Role::Operand(Operand::Callee))
+                    .expect("a callee input")
+                    .value
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(named, callee, "{kind:?}");
+    }
+}
+
+/// The `in` that ends a loop's names is told by where it stands, so a
+/// bound name can be spelled `in` (LEX-10): its use finds the binder, in
+/// a comprehension, a statement loop and a quantifier.
+#[test]
+fn a_binder_named_in_is_bound() {
+    // Each line binds the first `in` it writes and ends in a use of it.
+    let forms = [
+        "const fn comprehended(xs: list<i64>) -> list<i64> => [for in in xs: in]",
+        "const fn looped(xs: list<i64>) { for key, in in xs { assert in == key } }",
+        "const fn quantified<...Ts>(...values: Ts) -> i64 requires each in in Ts { in is Shape } => 1",
+    ];
+    let words = |line: &str| -> Vec<usize> {
+        line.match_indices("in")
+            .map(|(at, _)| at)
+            .filter(|&at| {
+                let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+                let bytes = line.as_bytes();
+                (at == 0 || !word(bytes[at - 1])) && !bytes.get(at + 2).copied().is_some_and(word)
+            })
+            .collect()
+    };
+    for line in forms {
+        let text = format!("module demo\n{line}\n");
+        let mut sources = SourceMap::new();
+        let files = vec![parsed(&mut sources, "fixture.hgl", &text)];
+        let mut diagnostics = Diagnostics::new();
+        let program = crate::analyse(&files, &mut diagnostics);
+        let module = program.module("demo").expect("the module");
+        let start = "module demo\n".len();
+        let found = words(line);
+        let at = |offset: usize| {
+            let from = (start + offset) as u32;
+            Location::new(files[0].file, Span::new(from, from + 2))
+        };
+        // The last `in` written is the use; the first is the binder.
+        let used = at(*found.last().expect("a use"));
+        let binding = module
+            .uses
+            .iter()
+            .find(|each| each.at == used)
+            .map(|each| &each.binding);
+        assert!(
+            matches!(binding, Some(crate::Binding::Local { at: bound, .. }) if *bound == at(found[0])),
+            "{line}: {binding:?}"
+        );
+    }
+}
+
+/// The operands of a function type's result and of a logical predicate
+/// keep their own edges: a `ref` stays at the result's edge (FN-16), and
+/// a missing operand leaves the other in its place and mode (GEN-15).
+#[test]
+fn edges_keep_their_sites_places_and_modes() {
+    let (_, built_types) =
+        built("module m\nconst fn apply(f: const fn() -> ref i64) -> i64 => 1\n");
+    let body = &built_types.store.owners[0];
+    let result = body
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(super::terms::TypeConstructor::Function(_))),
+                inputs,
+            } => inputs
+                .iter()
+                .find(|input| input.role == Role::Operand(Operand::Result)),
+            _ => None,
+        })
+        .expect("the result edge");
+    let edge = body.origin(result.at);
+    assert_eq!(edge.form, WrittenForm::ReturnType);
+    assert!(edge.tokens.iter().any(|(_, site)| &*site.text == "ref"));
+    assert_eq!(body.origin(result.value.at).form, WrittenForm::ScalarType);
+
+    // Each requirement, with which of its operands is missing.
+    let cases = [
+        ("Flag &&", [false, true]),
+        ("Flag ||", [false, true]),
+        ("&& Flag", [true, false]),
+    ];
+    for (requirement, missing) in cases {
+        let (_, built) = built(&format!(
+            "module m\nconst fn f<const Flag: bool>() -> i64 requires {requirement} => 1\n"
+        ));
+        let body = &built.store.owners[0];
+        let inputs = body
+            .terms
+            .iter()
+            .find_map(|term| match term {
+                Term::Apply {
+                    head:
+                        Head::Primitive(Primitive::Predicate(
+                            super::terms::Predicate::And | super::terms::Predicate::Or,
+                        )),
+                    inputs,
+                } => Some(inputs),
+                _ => None,
+            })
+            .expect("a logical predicate");
+        let places: Vec<(Role, ReadMode, bool)> = inputs
+            .iter()
+            .map(|input| {
+                let absent = body.origin(input.value.at).form == WrittenForm::Missing;
+                (input.role.clone(), input.mode, absent)
+            })
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (Role::Operand(Operand::Left), ReadMode::Value, missing[0]),
+                (
+                    Role::Operand(Operand::Right),
+                    ReadMode::Conditional,
+                    missing[1]
+                ),
+            ],
+            "{requirement}"
+        );
+    }
+}
+
+/// Two files can hold clones of one syntax tree, whose nodes compare
+/// equal: each file's nodes are checked for themselves.
+#[test]
+fn files_that_share_a_syntax_tree_verify() {
+    let mut sources = SourceMap::new();
+    // The documentation fixture: a declaration with a runnable example.
+    let text = GOLDENS[7].1;
+    let first = parsed(&mut sources, "first.hgl", text);
+    let mut second = ParsedFile::new(
+        sources.add("second.hgl", text).expect("a source file"),
+        first.root.clone(),
+    );
+    second.examples = first.examples.clone();
+    assert!(!first.examples.is_empty());
+    let files = vec![first, second];
+    let built = build(&files);
+    let stats = verify(&built, &files);
+    assert_eq!(stats.files, 2);
+}
+
+/// Debug builds check every `Typer::node_at` answer against the site
+/// index of the owner the read is under (#1469). Each of an
+/// application's store statements is read under its own owner, so the
+/// second statement's written nodes are found, in its own index, where
+/// a read under the first statement's owner finds none. A `type(...)`
+/// query in an `instantiate` item is read under the item's owner.
+// Release builds check nothing, so record nothing.
+#[cfg(debug_assertions)]
+#[test]
+fn node_at_is_checked_under_the_owner_of_what_it_reads() {
+    let module = concat!(
+        "module demo\n",
+        "export fn beats(const every: duration = 1s) -> i64 {\n",
+        "    state count: i64 = 0\n",
+        "    while {\n",
+        "        count += 1\n",
+        "        yield every: count\n",
+        "    }\n",
+        "}\n",
+        "export const fn pick<T>() -> i64 => 3\n",
+        "const fn tagged<const K: Type>() -> i64 => 3\n",
+        "instantiate tagged<type(pick<i64>())>\n",
+    );
+    let application = concat!(
+        "application demo.app\n",
+        "use demo::{beats, pick}\n",
+        "const base: i64 = 2\n",
+        "inject global_state\n",
+        "put(global_state, \"limit\", base + 1)\n",
+        // A generic call: `node_at` reads its written arguments.
+        "put(global_state, \"picked\", pick<i64>())\n",
+        "eval beats()\n",
+    );
+    let mut sources = SourceMap::new();
+    let mut files: Vec<ParsedFile> = crate::CORE_FILES
+        .iter()
+        .map(|(name, text)| parsed(&mut sources, name, text))
+        .collect();
+    files.push(parsed(&mut sources, "demo.hgl", module));
+    files.push(parsed(&mut sources, "app.hgl", application));
+    let mut diagnostics = Diagnostics::new();
+    crate::values::NODE_AT_CHECKS.set(Some(Vec::new()));
+    crate::analyse(&files, &mut diagnostics);
+    let checks = crate::values::NODE_AT_CHECKS
+        .take()
+        .expect("the checks are recorded");
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    // The store is built the same way every time: its owners are the
+    // ones the analysis read under.
+    let built = build(&files);
+    let owners = |role: OwnerRole| {
+        built
+            .store
+            .owners
+            .iter()
+            .enumerate()
+            .filter(move |(_, body)| body.declaration.role == role)
+            .map(|(index, body)| (super::OwnerId(index as u32), body))
+    };
+    let found_under = |owner: super::OwnerId, body: &super::OwnerBody| {
+        let span = body.origin(body.at).span;
+        checks.iter().any(|(checked, at, found)| {
+            *checked == owner && *found && span.start <= at.span.start && at.span.end <= span.end
+        })
+    };
+    let statements: Vec<_> = owners(OwnerRole::StoreItem).collect();
+    assert_eq!(statements.len(), 3, "an inject and two puts");
+    let (picked, body) = statements[2];
+    assert!(found_under(picked, body), "the last store statement");
+    let (item, body) = owners(OwnerRole::Instantiate)
+        .next()
+        .expect("an instantiate item");
+    assert!(found_under(item, body), "the `type(...)` query's item");
+}
+
+/// The program keeps the body tree after analysis (#1469): a target's
+/// layout queries and monomorphisation type bodies on the program
+/// analysis returned, and debug builds check their `node_at` answers
+/// against the site index too. A cold `type(...)` query, as a layout
+/// query reads one, is such a read.
+// Release builds check nothing, so record nothing.
+#[cfg(debug_assertions)]
+#[test]
+fn node_at_is_checked_after_analysis() {
+    let text = concat!(
+        "module demo\n",
+        "const fn pick<T>() -> i64 => 3\n",
+        "const fn tagged<const K: Type>() -> i64 => 3\n",
+        "instantiate tagged<type(pick<i64>())>\n",
+    );
+    let mut sources = SourceMap::new();
+    let mut files: Vec<ParsedFile> = crate::CORE_FILES
+        .iter()
+        .map(|(name, text)| parsed(&mut sources, name, text))
+        .collect();
+    files.push(parsed(&mut sources, "demo.hgl", text));
+    let mut diagnostics = Diagnostics::new();
+    let program = crate::analyse(&files, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    assert!(program.body_tree.is_some(), "the program keeps the tree");
+
+    // After analysis: the query read cold, under its item's owner.
+    let demo = files.last().expect("the module");
+    let query = demo
+        .root
+        .descendants()
+        .find(|node| node.kind() == SyntaxKind::TypeOfExpr)
+        .expect("a `type(...)` query");
+    crate::values::NODE_AT_CHECKS.set(Some(Vec::new()));
+    let _ = crate::values::query_type(&program, demo.file, &query);
+    let checks = crate::values::NODE_AT_CHECKS
+        .take()
+        .expect("the checks are recorded");
+    let built = build(&files);
+    let (item, _) = built
+        .store
+        .owners
+        .iter()
+        .enumerate()
+        .find(|(_, body)| body.declaration.role == OwnerRole::Instantiate)
+        .expect("an instantiate item");
+    let item = super::OwnerId(item as u32);
+    assert!(
+        checks
+            .iter()
+            .any(|(owner, _, found)| *owner == item && *found),
+        "no `node_at` checked after analysis: {checks:?}"
+    );
+}
+
+/// The walk the phase passes read a body by (#1439): each term once,
+/// a compound assignment's shared place included; what a lambda holds
+/// marked so; written nodes in source order.
+#[test]
+fn the_walk_reaches_each_term_once_in_written_order() {
+    let text = concat!(
+        "module m\n",
+        "fn node(x: i64) -> i64 {\n",
+        "    state total: i64 = 0\n",
+        "    when x {\n",
+        "        total += 1\n",
+        "        let f = fn(v: i64) => { state inner: i64 = 0\n v }\n",
+        "    }\n",
+        "}\n",
+    );
+    let (_, built) = built(text);
+    let body = &built.store.owners[0];
+    let roots: Vec<_> = super::walk::roots(body).collect();
+    let reached = super::walk::reached(body, roots.iter().copied());
+    let mut terms: Vec<_> = reached.iter().map(|reached| reached.term).collect();
+    terms.sort();
+    terms.dedup();
+    assert_eq!(terms.len(), reached.len(), "each term once");
+    assert_eq!(reached.len(), body.terms.len(), "every term is reached");
+
+    let written = super::walk::written(body, roots);
+    let orders: Vec<u32> = written
+        .iter()
+        .map(|node| body.origin(node.site).source_order)
+        .collect();
+    assert!(
+        orders.windows(2).all(|pair| pair[0] < pair[1]),
+        "{orders:?}"
+    );
+    let states: Vec<bool> = written
+        .iter()
+        .filter(|node| body.origin(node.site).form == WrittenForm::StateDecl)
+        .map(|node| node.in_lambda)
+        .collect();
+    assert_eq!(states, [false, true]);
+    // The `+=` is one written node, however many terms it lowered to.
+    let assignments = written
+        .iter()
+        .filter(|node| body.origin(node.site).form == WrittenForm::Assign)
+        .count();
+    assert_eq!(assignments, 1);
+}
+
+/// A reader holding a node finds its owner and use, the innermost owner
+/// holding it; a converted pass holding a use finds its node, through a
+/// recovered node's gap too (#1439).
+#[test]
+fn the_bridge_locates_a_node_and_the_node_of_a_use() {
+    let text = concat!(
+        "module m\n",
+        "test outer {\n",
+        "    fn helper(x: i64) -> i64 => (x)\n",
+        "    assert helper(1) == 1\n",
+        "}\n",
+    );
+    let (_, built) = built(text);
+    let store = &built.store;
+    let helper = store
+        .owners
+        .iter()
+        .position(|body| {
+            body.declaration
+                .name
+                .as_ref()
+                .is_some_and(|name| &*name.text == "helper")
+        })
+        .map(|index| super::owner::OwnerId(index as u32))
+        .expect("the helper is an owner");
+    let group = built.bridge.owners[helper.index()]
+        .iter()
+        .find(|node| node.kind() == SyntaxKind::ParenExpr)
+        .expect("a group");
+    let (owner, used) = built.bridge.locate_node(group).expect("the group's use");
+    assert_eq!(owner, helper, "the innermost owner");
+    assert_eq!(built.bridge.use_of(helper, group), Some(used));
+    assert_eq!(built.bridge.node_of_use(store, owner, used), Some(group));
+    // The owner's own node is no term's use.
+    assert_eq!(
+        built
+            .bridge
+            .locate_node(&built.bridge.owners[helper.index()][0]),
+        None
+    );
+
+    // A recovered node's gap gives the node; a missing child has none.
+    let (_, recovered) = super::tests::built(GOLDENS[6].1);
+    let mut gaps = 0;
+    for (index, body) in recovered.store.owners.iter().enumerate() {
+        let owner = super::owner::OwnerId(index as u32);
+        for (term, site) in body.term_sites.iter().enumerate() {
+            let used = super::Use {
+                term: super::TermId(term as u32),
+                at: *site,
+            };
+            let origin = body.origin(*site);
+            let node = recovered.bridge.node_of_use(&recovered.store, owner, used);
+            match origin.form {
+                WrittenForm::Recovered if origin.wrapped.is_some() => {
+                    gaps += 1;
+                    assert_eq!(node.map(|node| node.span()), Some(origin.span));
+                }
+                WrittenForm::Missing => assert_eq!(node, None),
+                _ => {}
+            }
+        }
+    }
+    assert!(gaps > 0, "the recovery golden has a recovered node");
+}
+
+/// What the type and constant readers ask of a use (#1440): what holds
+/// it, by slot or by parent edge; the name it writes, a wrapper writing
+/// none; its text, a space where trivia stood; and a node with no term
+/// of its own, found among its operation's descendants.
+#[test]
+fn a_use_answers_what_holds_it_and_how_it_is_written() {
+    use super::owner::Slot;
+    use super::walk::{Edge, Holder};
+    let text = concat!(
+        "module m\n",
+        "struct Box<T> { value: T }\n",
+        "const fn f(a: list<i64,  2 /* two */ + 1>, b: Box<pc::Curve>) -> i64 => (a)[0]\n",
+    );
+    let (_, built) = built(text);
+    let body = built
+        .store
+        .owners
+        .iter()
+        .find(|owner| owner.declaration.role == OwnerRole::Function)
+        .expect("the function");
+    let parents = &body.parents;
+    let list = body.root(Slot::ParamType(0)).expect("a's type");
+    assert_eq!(
+        parents.holder(list.term),
+        Some((Holder::Root(Slot::ParamType(0)), list.at))
+    );
+    assert_eq!(super::walk::text(body, list), "list<i64, 2 + 1>");
+    // The size, the list's second input, held by it.
+    let Term::Apply { inputs, .. } = body.term(list.term) else {
+        panic!("a list type is an application");
+    };
+    let size = inputs[1].value;
+    assert_eq!(
+        parents.holder(size.term),
+        Some((
+            Holder::Term {
+                parent: list,
+                edge: Edge::Input(1)
+            },
+            size.at
+        ))
+    );
+    assert_eq!(parents.root(size.term), Some(Slot::ParamType(0)));
+    assert_eq!(super::walk::text(body, size), "2 + 1");
+    // `Box<pc::Curve>`: the name the specialization writes, and its
+    // argument's qualified name.
+    let boxed = body.root(Slot::ParamType(1)).expect("b's type");
+    assert_eq!(
+        super::walk::name(body, boxed).map(|name| &*name.text),
+        Some("Box")
+    );
+    let Term::Apply { inputs, .. } = body.term(boxed.term) else {
+        panic!("a generic named type is a specialization");
+    };
+    let curve = inputs.last().expect("the argument").value;
+    assert_eq!(
+        super::walk::name(body, curve).map(|name| &*name.text),
+        Some("Curve")
+    );
+    assert_eq!(
+        parents.ancestors(curve.term).collect::<Vec<_>>(),
+        [boxed],
+        "the specialization holds its argument"
+    );
+    // `(a)[0]`: the group writes no name of its own; its operand does.
+    let reached = super::walk::written(body, super::walk::roots(body));
+    let index = reached
+        .iter()
+        .find(|node| body.origin(node.site).form == WrittenForm::Index)
+        .expect("the index");
+    let Term::Apply { inputs, .. } = body.term(index.term) else {
+        panic!("an index is an application");
+    };
+    // The index's base is the group's use of `a`'s term.
+    let group = inputs[0].value;
+    assert_eq!(body.origin(group.at).form, WrittenForm::Paren);
+    assert_eq!(super::walk::name(body, group), None);
+    let operand = super::walk::ungrouped(body, group);
+    assert_ne!(operand.at, group.at);
+    assert_eq!(parents.holder(operand.term).unwrap().1, group.at);
+    assert_eq!(
+        super::walk::name(body, operand).map(|name| &*name.text),
+        Some("a")
+    );
+}
+
+/// An empty `{}` of configuration has no term: the operation keeps it
+/// as a written node among its descendants, before its operand
+/// (#1440).
+#[test]
+fn an_empty_configuration_stays_among_its_operations_nodes() {
+    use super::owner::Slot;
+    let (_, built) = built("module m\nconst A: i64 = -{} 1\nconst B: i64 = -(1 +{x: 1} 2)\n");
+    let configured = |name: &str| {
+        let body = built
+            .store
+            .owners
+            .iter()
+            .find(|owner| owner.declaration.name.as_ref().map(|name| &*name.text) == Some(name))
+            .expect("the constant");
+        let value = body.root(Slot::Value).expect("its value");
+        let operator = body
+            .origin(value.at)
+            .tokens
+            .first()
+            .expect("the minus")
+            .1
+            .span;
+        let Term::Apply { inputs, .. } = body.term(value.term) else {
+            panic!("a negation is an application");
+        };
+        let before = body
+            .origin(inputs.last().expect("the operand").at)
+            .span
+            .start;
+        super::walk::written_within(body, value, operator.end, before)
+            .any(|origin| origin.form == WrittenForm::OperatorConfig)
+    };
+    assert!(configured("A"));
+    // The configuration inside the operand is the operand's own.
+    assert!(!configured("B"));
+}

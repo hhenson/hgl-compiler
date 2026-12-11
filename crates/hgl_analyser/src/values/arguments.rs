@@ -301,7 +301,14 @@ impl<'a> Typer<'a> {
             {
                 self.results.record_inferred_key(at);
             }
+            let checked_from = self.results.diagnostics.len();
             self.requires_met(at, (module, declaration), applied);
+            self.defer_provisional_use(
+                at,
+                ((module, declaration), applied),
+                &arguments,
+                checked_from,
+            );
         }
         // TST-3: a trace "is stored in no field", bare or inside a
         // value given to one.
@@ -811,7 +818,7 @@ impl<'a> Typer<'a> {
                     });
                     if let Some((_, read)) = forwarded {
                         let value = match expected {
-                            Some((slot, traced)) => self.fit_argument(read, slot, traced, takes),
+                            Some((slot, traced)) => self.fit_forwarded(read, slot, traced, takes),
                             None => read,
                         };
                         hir::Argument {
@@ -851,6 +858,14 @@ impl<'a> Typer<'a> {
                 },
                 _,
             )) => self.function_argument(node, template),
+            // FN-17: a parameter whose type was rejected may take a function.
+            Some((
+                Slot {
+                    ty: Type::Unknown, ..
+                },
+                _,
+            )) if self.function_name(node).is_some() => self.unknown_operand(node),
+            None => self.unknown_operand(node),
             Some((slot, traced)) => {
                 let value = if takes == Takes::Fields && is_atomic_field(&slot.ty) {
                     let ordinary = field_value_type(&slot.ty);
@@ -886,12 +901,35 @@ impl<'a> Typer<'a> {
                 };
                 self.fit_argument(value, slot, traced, takes)
             }
-            None => self.expression(node, Some(&Type::Unknown)),
         };
         hir::Argument {
             parameter,
             pack: None,
             value,
+        }
+    }
+
+    /// Fits a forwarded pack entry (FN-19). A function, given on to a
+    /// parameter that takes one, fits as the function it names does: by
+    /// that parameter's function type (FN-8, FN-17).
+    pub(super) fn fit_forwarded(
+        &mut self,
+        value: Expr,
+        slot: &Slot<'_>,
+        traced: bool,
+        takes: Takes,
+    ) -> Expr {
+        let (Type::Function(template), Type::Function(actual)) = (&slot.ty, &value.ty) else {
+            return self.fit_argument(value, slot, traced, takes);
+        };
+        if super::function_arguments::matches_template(template, actual) {
+            return value;
+        }
+        self.template_mismatch(value.at, template, actual);
+        Expr {
+            kind: ExprKind::Unread,
+            ty: Type::Unknown,
+            ..value
         }
     }
 

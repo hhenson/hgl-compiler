@@ -12,8 +12,10 @@ use crate::{
 };
 
 /// The local state a read owns. Modes and the requirement solver have separate state.
-#[derive(Clone, Default)]
-#[cfg_attr(debug_assertions, derive(Debug, PartialEq))]
+// `PartialEq` compares two readers' states: the rollback check, and the
+// context a memoised reading was read in (`super::readings`).
+#[derive(Clone, Default, PartialEq)]
+#[cfg_attr(debug_assertions, derive(Debug))]
 pub(super) struct Flow {
     /// The parameters and locals found so far.
     pub(super) locals: Vec<Local>,
@@ -87,6 +89,10 @@ pub(super) struct Flow {
     /// (CTRL-12, GEN-10): where each binds its field value, with the
     /// type it loops over.
     pub(super) field_items: Vec<(Location, String, Type)>,
+    /// The same loops' name bindings (CTRL-15), each with the type it
+    /// loops over and the type of its field value where it binds one:
+    /// `getattr_(other, name)` reads the field the pass names (GEN-19).
+    pub(super) field_names: Vec<(LocalId, Type, Option<Type>)>,
     /// Packs bound by `let`. Only their individual entries reach lowering.
     pub(super) bound_packs: HashMap<LocalId, BoundPack>,
     /// The generic value parameters of the declaration being read that

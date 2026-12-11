@@ -41,7 +41,7 @@ Rules for every stage:
 | `hgl_diagnostics` | Diagnostic model, sink, terminal rendering | implemented |
 | `hgl_lexer` | Source text to tokens; literal text to values | implemented; see [Lexer](architecture/lexer.md) |
 | `hgl_parser` | Tokens to a lossless syntax tree | implemented; see [Parser](architecture/parser.md) |
-| `hgl_analyser` | Syntax trees of a program to the analysed program | modules, declarations, imports, name resolution, written types, and the typed bodies of value functions, nodes, sources, graphs and tests: see [Analyser](architecture/analyser.md) |
+| `hgl_analyser` | Syntax trees of a program to the analysed program | modules, declarations, imports, name resolution, written types, and the typed bodies of value functions, nodes, sources, graphs and tests; the monomorphisation pass makes the instances a target writes, under its limits (`monomorphise`): see [Analyser](architecture/analyser.md) |
 | `hgl_doc` | Analysed interfaces and their attached SDOC comments to an HTML reference or JSON API model | [documentation.md](documentation.md) |
 | `hgl_runner` | The cases of a program and the outcome of each | rejection cases (`# expect-error`); executable cases handed to a target to run; see [Test runner](architecture/runner.md) |
 | `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl run`; see [CLI](architecture/cli.md) |
@@ -60,11 +60,12 @@ that implements it.
 
 ## Documentation
 
-`hgl_doc` reads the analysed program's interfaces and the lossless trees
-it retains. The parser's SDOC layout reader is shared with the analyser's
-key checks. It uses CommonMark fence ranges to preserve literal text in
-comment and section contents. The result is an [HTML reference or a
-JSON API model](documentation.md), a leaf of the pipeline (SDOC-6).
+`hgl_doc` reads the analysed program's interfaces and documentation views.
+The analyser projects written signatures and reference sites from the
+original syntax, and uses the parser's SDOC layout reader for comment
+sections and HGL fences. The documentation stage uses the lexer to
+highlight fenced code in the [HTML reference](documentation.md). It also
+writes the JSON API model. Both are leaves of the pipeline (SDOC-6).
 
 ## Diagnostics
 
@@ -165,8 +166,8 @@ the job the way the design needs is dropped.
 | `ctrlc` | `hgl_hgraph_driver` | handles stops during preparation, native builds and application execution |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS | passes the build lock to native jobs and sets the parent-death signal on Linux |
 | `petgraph` | `hgl_analyser` | the graph of imports and the groups of modules in a cycle |
-| `stacker` | `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low |
-| `rowan` | `hgl_parser` | the lossless syntax tree: nodes, tokens, byte ranges, traversal |
+| `stacker` | `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
+| `rowan` | `hgl_parser`, `hgl_analyser` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings and links of a checked document ([examples](examples.md)) |
 | `shlex` | `hgl_cli`'s tests | a checked document's `$ hgl ...` line split into arguments as a POSIX shell splits it |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |

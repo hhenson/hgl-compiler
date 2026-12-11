@@ -58,7 +58,7 @@ use requirement_solver::{Solver, SolverMark};
 use selection::{Candidate, SelectionMark, Selector};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
-pub(crate) use constants::{ParameterDefaultRead, generic_default, reread_parameter_default};
+pub(crate) use constants::{ParameterDefaultRead, reread_parameter_default};
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
 
@@ -67,6 +67,8 @@ mod anonymous;
 pub(crate) use anonymous::remap_locals;
 // Arguments given to parameters or fields, and a struct's construction (EXPR-2, TYPE-5).
 mod arguments;
+// `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
+mod attribute_reads;
 // What every call is held to once it is built (FN-1, FN-9, FN-15, TIME-8).
 mod call_checks;
 pub(crate) use call_checks::fixed_expression;
@@ -98,6 +100,7 @@ mod env;
 pub(crate) use endpoints::node_endpoint_reads;
 // A test's block, `assert`, `eval` and traces; a run statement and the store (TST-3, RUN-1).
 mod evals;
+pub(crate) use evals::report_run_position;
 // An expression, typed: literals, names, tuples and sequences (EXPR-3, EXPR-9).
 mod expressions;
 // What a place expects of a value, and the values that fit it (EXPR-5, TYPE-14).
@@ -134,11 +137,15 @@ pub(crate) use operator_defaults::{
 };
 // A call of an operator: its requested output, arguments and candidates (GEN-5, GEN-6).
 mod operators;
+// Core's private `at_position`, selected by the compiler (MAP-2, FN-17).
+mod position_selection;
 // `requires`, and what a generic body may call by it (GEN-3, GEN-7, GEN-16).
 mod provisional_types;
 mod quantifiers;
 mod read_flow;
 mod read_results;
+// Readings kept by node, expected type and context, to be used again (#1039; EXPR-5, FN-17).
+mod readings;
 mod requirement_solver;
 mod requirements;
 mod selection;
@@ -152,7 +159,9 @@ mod statements;
 // `-`, `!` and the operators with two operands, as calls of core's (NUM-1, EXPR-6).
 mod symbols;
 mod type_queries;
-pub(crate) use type_queries::{query_type, resolve_declared_type_queries};
+#[cfg(all(test, debug_assertions))]
+pub(crate) use type_queries::query_type;
+pub(crate) use type_queries::{query_type_of, resolve_declared_type_queries};
 
 /// Walk calls and constructions in a body, including static references
 /// and the independently scoped bodies of anonymous functions.
@@ -261,6 +270,7 @@ pub(crate) fn check(
                 );
                 header.flow.bound = header.bindings();
                 header.check_declaration_size_expressions();
+                header.check_configured_law_defaults();
             }
             let mut check_return = None;
             let deferred_fit = Cell::new(false);
@@ -306,7 +316,7 @@ pub(crate) fn check(
                     } else {
                         typer.results.inferred_key_exprs = Some(&body_inferred_keys);
                     }
-                    if crate::phases::is_source(declaration) {
+                    if crate::phases::is_source(program, declaration) {
                         typer.source()
                     } else {
                         typer.node()
@@ -382,13 +392,18 @@ pub(crate) fn check(
             selected.push(calls);
             graph_return_checks.push(check_return);
         }
-        for (file_index, node) in &module.instantiations {
+        for ((file_index, node), owner) in module
+            .instantiations
+            .iter()
+            .zip(&module.instantiation_owners)
+        {
             let file = module.files[*file_index].file;
             let stand_in = Declaration::stand_in(
                 "instantiate",
                 Location::new(file, node.span()),
                 *file_index,
                 node,
+                Some(*owner),
                 false,
             );
             let mut header = Typer::bare(program, module, &stand_in, &empty, found, diagnostics);
@@ -400,8 +415,14 @@ pub(crate) fn check(
         // empty signature.
         let mut test_bodies = Vec::with_capacity(module.tests.len());
         for (owner, test) in module.tests.iter().enumerate() {
-            let mut stand_in =
-                Declaration::stand_in(&test.name, test.at, test.file, &test.syntax, true);
+            let mut stand_in = Declaration::stand_in(
+                &test.name,
+                test.at,
+                test.file,
+                &test.syntax,
+                Some(test.owner),
+                true,
+            );
             stand_in.test_owner = Some(owner);
             let body_kind = if test.integration {
                 BodyKind::IntegrationTest
@@ -420,21 +441,21 @@ pub(crate) fn check(
         // UNIT-14: the statements an application sets its run's store
         // with are no declaration either. They are read together, as
         // the statements of one block are.
-        let mut store_body = module.store.first().and_then(|first| {
-            let stand_in =
-                Declaration::stand_in("store", first.at, first.file, &first.syntax, false);
+        let store_stand_ins = store_stand_ins(module);
+        let mut store_body = store_stand_ins.first().and_then(|first| {
             let env = Env {
                 body: BodyKind::ApplicationStore,
-                ..Env::new(program, module, &stand_in, &empty, found)
+                ..Env::new(program, module, first, &empty, found)
             };
             Typer::read(env, found.selecting, diagnostics)
                 .record_resolved_written(&resolved_written)
-                .store(&module.store)
+                .store(&module.store, &store_stand_ins)
         });
         // RUN-1, RUN-6: an application's run statement reads the
         // run configuration injected in the statements before it.
         let mut run_body = module.run.as_ref().and_then(|run| {
-            let stand_in = Declaration::stand_in("run", run.at, run.file, &run.syntax, false);
+            let stand_in =
+                Declaration::stand_in("run", run.at, run.file, &run.syntax, Some(run.owner), false);
             Typer::new(program, module, &stand_in, &empty, found, diagnostics)
                 .record_resolved_written(&resolved_written)
                 .run_statement(store_body.as_ref())
@@ -905,6 +926,39 @@ struct Selected<'e> {
     arguments: &'e [hir::Argument],
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Where a test asks for them, the `Typer::node_at` answers checked
+    /// against a site index on this thread: the owner, the location, and
+    /// whether a node was found (#1469). `None` records nothing.
+    pub(crate) static NODE_AT_CHECKS: RefCell<Option<Vec<(crate::body::OwnerId, Location, bool)>>> =
+        const { RefCell::new(None) };
+}
+
+/// The stand-ins an application's store statements are read under, one
+/// for each statement, in order (UNIT-14).
+///
+/// Each statement is an owner of its own, with its own site index, so
+/// each is read under its own owner, and `Typer::node_at` finds a
+/// statement's written nodes in that statement's syntax (#1469). The
+/// statements still share one block: one reader, one flow.
+fn store_stand_ins(module: &Module) -> Vec<Declaration> {
+    module
+        .store
+        .iter()
+        .map(|statement| {
+            Declaration::stand_in(
+                "store",
+                statement.at,
+                statement.file,
+                &statement.syntax,
+                Some(statement.owner),
+                false,
+            )
+        })
+        .collect()
+}
+
 /// What the earlier passes found of a module, each by the file and
 /// offset it is written at. It holds references only, so it is copied
 /// to each `Typer` (`Copy`).
@@ -954,6 +1008,9 @@ struct Typer<'a> {
     spent: bool,
     /// The active requirement tests and their rollback state.
     solver: Solver,
+    /// The readings of the construct being read, kept to be used again
+    /// where their node is read in the same context (#1039).
+    readings: readings::Readings<'a>,
     /// The values of the module constants this function's constants
     /// have named (UNIT-13): a constant named twice is read once.
     constants: crate::constant::Constants,
@@ -983,7 +1040,7 @@ struct PackInputs<'a> {
 /// statement holds; a node's declaration; a body written as one
 /// expression. Each has an allowance of its own, so what one is judged
 /// to be does not depend on what is read before it. One that needs more
-/// is reported (local `reading.limit`), and is never left unjudged.
+/// is reported (`reading.limit`), and is never left unjudged.
 const REREADS: u32 = 10_000;
 
 /// How many more expressions of a construct may be read a second time
@@ -1085,6 +1142,7 @@ impl<'a> Typer<'a> {
             modes: Modes::default(),
             flow: Flow::default(),
             solver: Solver::default(),
+            readings: readings::Readings::default(),
             selection: Selector::default(),
             constants: Default::default(),
             type_query_locations: Vec::new(),
@@ -1171,7 +1229,11 @@ impl<'a> Typer<'a> {
     fn body_at_phase(mut self, phase: Option<Phase>) -> Option<hir::Body> {
         match phase {
             Some(Phase::Graph) => self.graph().0,
-            Some(Phase::Node) if crate::phases::is_source(self.env.declaration) => self.source(),
+            Some(Phase::Node)
+                if crate::phases::is_source(self.env.program, self.env.declaration) =>
+            {
+                self.source()
+            }
             Some(Phase::Node) => self.node(),
             _ => self.body(),
         }
@@ -1197,15 +1259,39 @@ impl<'a> Typer<'a> {
     }
 
     /// The outermost node of the declaration being read written at `at`.
+    ///
+    /// Debug builds check the answer, at every call, against the site
+    /// index of the owner the read is under (#1469): slice 5.1 (#1441)
+    /// answers from that index, and must answer as this scan does.
     fn node_at(&self, at: Location) -> Option<SyntaxNode> {
-        if at.file != self.env.file {
-            return None;
+        // Another file has no node here; the index must agree.
+        let found = (at.file == self.env.file)
+            .then(|| {
+                self.env
+                    .declaration
+                    .syntax
+                    .descendants()
+                    .find(|node| node.span() == at.span)
+            })
+            .flatten();
+        if cfg!(debug_assertions)
+            && let Some(tree) = &self.env.program.body_tree
+            && let Some(owner) = self.env.declaration.owner
+        {
+            assert_eq!(
+                tree.node_at(owner, at),
+                found.as_ref(),
+                "owner {}: `node_at` at {at:?} answers otherwise than its site index",
+                owner.0
+            );
+            #[cfg(test)]
+            NODE_AT_CHECKS.with_borrow_mut(|checks| {
+                if let Some(checks) = checks {
+                    checks.push((owner, at, found.is_some()));
+                }
+            });
         }
-        self.env
-            .declaration
-            .syntax
-            .descendants()
-            .find(|node| node.span() == at.span)
+        found
     }
 
     /// Adds a local. `assigned` says whether it has a value from the
@@ -1335,7 +1421,7 @@ impl<'a> Typer<'a> {
     /// read a second time, which this counts.
     ///
     /// Where the construct's allowance is spent, it is reported once
-    /// (local `reading.limit`) and this is false. The last of the
+    /// (`reading.limit`) and this is false. The last of the
     /// allowance is not given, so `rereads` is 0 only once that report
     /// is made: a call a site then leaves unjudged for want of a reading
     /// is in a construct that is rejected (ERR-9).
@@ -1354,9 +1440,9 @@ impl<'a> Typer<'a> {
         if !self.spent && !self.solver.is_speculating() {
             self.spent = true;
             self.results.diagnostics.emit(
-                crate::local_error(
+                crate::error(
                     hgl_diagnostics::Category::Type,
-                    crate::codes::local::READING_LIMIT,
+                    crate::codes::READING_LIMIT,
                     self.construct,
                     "judging this reads its expressions again more often than this compiler \
                      does for one statement: an expression that takes its type from its place \
@@ -1388,6 +1474,7 @@ impl<'a> Typer<'a> {
         self.rereads = allowance(node);
         self.spent = false;
         self.construct = self.at(node);
+        self.readings.clear();
         Some(outer)
     }
 
@@ -1396,6 +1483,7 @@ impl<'a> Typer<'a> {
     /// spends none of the allowance of the one that holds it.
     fn end_construct(&mut self, outer: Option<Construct>) {
         if let Some(outer) = outer {
+            self.readings.clear();
             self.rereads = outer.rereads;
             self.spent = outer.spent;
             self.construct = outer.at;

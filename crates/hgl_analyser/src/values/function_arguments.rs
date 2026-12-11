@@ -31,7 +31,7 @@ use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, Pack, Parameter, Signature, Type,
 };
-use crate::{codes, error, local_error};
+use crate::{codes, error};
 
 impl<'a> Typer<'a> {
     /// Read an argument the callee expects to be a function known at compile time.
@@ -222,7 +222,7 @@ impl<'a> Typer<'a> {
         inputs: &CallbackInputs<'_>,
     ) -> Option<(Callee, FunctionType)> {
         if node.kind() == SyntaxKind::FnExpr {
-            return self.anonymous_target(node, template, false);
+            return self.memoised_callback(node, template);
         }
         if matches!(
             node.kind(),
@@ -1040,7 +1040,12 @@ impl<'a> Typer<'a> {
         );
     }
 
-    fn template_mismatch(&mut self, at: Location, expected: &FunctionType, actual: &FunctionType) {
+    pub(super) fn template_mismatch(
+        &mut self,
+        at: Location,
+        expected: &FunctionType,
+        actual: &FunctionType,
+    ) {
         self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
@@ -1142,7 +1147,7 @@ impl<'a> Typer<'a> {
     /// `inject` of its own body rejects. A nested anonymous function's
     /// body is its own (FN-14), and is not walked here.
     fn value_callback_injections(&mut self, function: &SyntaxNode) {
-        for node in crate::phases::own_nodes(function) {
+        for node in own_nodes(function) {
             if node.kind() != SyntaxKind::InjectDecl {
                 continue;
             }
@@ -1158,7 +1163,7 @@ impl<'a> Typer<'a> {
         }
     }
 
-    fn anonymous_target(
+    pub(super) fn anonymous_target(
         &mut self,
         node: &SyntaxNode,
         template: &FunctionType,
@@ -1574,7 +1579,7 @@ impl<'a> Typer<'a> {
                 let mut value = match argument.forwarded {
                     Some((_, value)) => {
                         let value = if let Some(slot) = &slot {
-                            self.fit_argument(value, slot, false, Takes::Parameters)
+                            self.fit_forwarded(value, slot, false, Takes::Parameters)
                         } else {
                             value
                         };
@@ -1622,9 +1627,9 @@ impl<'a> Typer<'a> {
         {
             return false;
         }
-        self.results.diagnostics.emit(local_error(
+        self.results.diagnostics.emit(error(
             Category::Type,
-            codes::local::FUNCTION_VALUE,
+            codes::FUNCTION_VALUE,
             at,
             "a function parameter can be invoked or passed to another function parameter"
                 .to_string(),
@@ -2335,4 +2340,23 @@ pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -
             (Some(_), None) => expected.result_admits_none,
             _ => false,
         }
+}
+
+/// The nodes of a function's own body, every node under `root` but those
+/// of an anonymous function written in it, which has a body of its own
+/// (FN-14). A reader of the parser's tree until slice 5 of #1254
+/// converts this family.
+fn own_nodes(root: &SyntaxNode) -> Vec<SyntaxNode> {
+    fn collect(node: &SyntaxNode, found: &mut Vec<SyntaxNode>) {
+        for child in node.children() {
+            if matches!(child.kind(), SyntaxKind::FnExpr | SyntaxKind::FnDecl) {
+                continue;
+            }
+            found.push(child.clone());
+            collect(&child, found);
+        }
+    }
+    let mut found = Vec::new();
+    collect(root, &mut found);
+    found
 }

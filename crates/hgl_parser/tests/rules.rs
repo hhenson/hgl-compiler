@@ -2557,6 +2557,50 @@ fn a_constraint_follows_the_line_rules_of_an_expression() {
     );
 }
 
+#[test]
+fn a_blank_line_after_in_separates_a_constraint_category() {
+    // LEX-5, GEN-3: a category operand cannot follow `in` across a blank line.
+    for category in ["abstract struct", "struct", "enum"] {
+        let text = format!("fn f<T>() requires T in\n\n{category} {{}}");
+        assert_eq!(
+            rejected(Entry::Declarations, &text)[0],
+            "- 1:24: expected a type or a value, found end of line"
+        );
+    }
+}
+
+#[test]
+fn a_blank_line_between_abstract_and_struct_separates_the_keywords() {
+    // LEX-5, GEN-3: both keywords must belong to the same constraint.
+    let text = "fn f<T>() requires T in abstract\n\nstruct {}";
+    let outcome = run(Entry::Declarations, text);
+    assert!(!outcome.findings.is_empty(), "`{text}` should be rejected");
+    assert!(
+        !outcome
+            .tree
+            .descendants()
+            .any(|node| node.kind() == SyntaxKind::ConstraintCategory)
+    );
+}
+
+#[test]
+fn an_abstract_struct_constraint_continues_where_line_breaks_are_ignored() {
+    // LEX-5, GEN-3: one break continues an incomplete constraint, and
+    // parentheses ignore even blank lines.
+    let plain = "fn f<T>() requires T in abstract struct {}";
+    for text in [
+        "fn f<T>() requires T in\nabstract struct {}",
+        "fn f<T>() requires T in abstract\nstruct {}",
+    ] {
+        same_tree(Entry::Declarations, text, plain);
+    }
+    same_tree(
+        Entry::Declarations,
+        "fn f<T>() requires (T in\n\nabstract\n\nstruct) {}",
+        "fn f<T>() requires (T in abstract struct) {}",
+    );
+}
+
 // ---- CTRL-9 ----
 
 #[test]
@@ -3416,4 +3460,64 @@ fn type_is_contextual_in_value_and_member_positions() {
     statements("let Type = Record(Type: Kind.Type)\nlet selected = Type.Type");
     statements("let t: Type = type(42)\nlet nested = type(type(t))");
     statements("let type = 1\nRecord(type: type)");
+}
+
+// ---- ERR-16 ----
+
+#[test]
+fn an_errors_block_holds_string_codes() {
+    // ERR-16: "one or more string literals, each a code". A comma may
+    // trail, and a line break may follow `{`, each comma and the last code.
+    assert_eq!(
+        declarations("errors { \"order.lot\", \"order.price\" }"),
+        "ErrorCodesDecl[\"errors\" \"{\" ErrorCode[\"\\\"order.lot\\\"\"] \",\" \
+         ErrorCode[\"\\\"order.price\\\"\"] \"}\"]"
+    );
+    same_tree(
+        Entry::Declarations,
+        "errors {\n    \"order.lot\",\n    \"order.price\",\n}",
+        "errors { \"order.lot\", \"order.price\", }",
+    );
+    // SDOC-1: a documentation comment documents the code it precedes,
+    // so it is not reported as documenting nothing (`doc.unattached`).
+    declarations("errors {\n    /** A lot. */\n    \"order.lot\",\n}");
+}
+
+#[test]
+fn an_errors_block_holds_a_code() {
+    // ERR-16: `errors { }` "rejects as syntax": a block holds a code.
+    let found = rejected(Entry::Declarations, "errors { }");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("ERR-16 1:10: expected an error code"),
+        "{found:?}"
+    );
+    // What is no string literal is no code.
+    rejected(Entry::Declarations, "errors { order }");
+    rejected(Entry::Declarations, "errors { \"a\" \"b\" }");
+    rejected(Entry::Declarations, "errors { , }");
+}
+
+#[test]
+fn errors_is_a_name_except_where_a_block_begins() {
+    // LEX-10, ERR-16: "`errors` ... begins this block where it begins a
+    // top-level item and `{` follows, and is an ordinary identifier
+    // everywhere else."
+    statements("let errors = quantity % 100");
+    statements("errors = errors + 1");
+    declarations("fn errors(value: i64) -> i64 => value");
+    declarations("const errors: i64 = 1");
+    declarations("struct Report { errors: i64 }");
+    declarations("errors(1)");
+}
+
+#[test]
+fn an_errors_block_stands_among_declarations_not_in_a_test() {
+    // ERR-16: "at any place among that file's declarations".
+    declarations("fn f() -> i64 => 1\nerrors { \"a.b\" }\nfn g() -> i64 => 2");
+    // ERR-16, TST-1: "a test declares none".
+    let found = rejected(Entry::Declarations, "test {\n    errors { \"a.b\" }\n}");
+    assert!(found[0].starts_with("TST-1 "), "{found:?}");
+    // It is not exported: `export` takes a declaration of a name.
+    rejected(Entry::Declarations, "export errors { \"a.b\" }");
 }

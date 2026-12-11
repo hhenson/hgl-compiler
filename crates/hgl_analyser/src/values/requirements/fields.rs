@@ -7,9 +7,10 @@ use hgl_parser::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 use hgl_diagnostics::Location;
 
+use crate::FIELD_TYPES;
 use crate::declared::{substitute_with_packs, weight};
 use crate::program::Program;
-use crate::syntax::{FIELD_TYPES, child, name_token, ungrouped};
+use crate::syntax::{child, name_token, ungrouped};
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Type};
 use crate::values::inference::fixed;
 

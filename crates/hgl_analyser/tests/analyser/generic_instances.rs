@@ -119,11 +119,15 @@ fn first_call(body: &Body) -> (usize, usize, Vec<Argument>, Vec<hgl_analyser::hi
 /// `caller` asks for.
 fn instance_called_by(checked: &Checked, caller: &Body) -> Body {
     let (module, declaration, generics, requirements) = first_call(caller);
-    checked
-        .program
-        .instance(module, declaration, &generics, &requirements)
-        .expect("the callee has a body")
-        .1
+    crate::common::instance(
+        &checked.program,
+        (module, declaration),
+        &generics,
+        &requirements,
+        hgl_analyser::InstanceInputs::default(),
+    )
+    .expect("the callee has a body")
+    .1
 }
 
 /// GEN-7, ERR-12 and ERR-15: the selected output is read by the
@@ -730,10 +734,14 @@ fn the_proposed_option_fragment_is_held_to_its_words() {
     );
     assert_eq!(called(&checked, body(&checked, "ratio_in")), ["none"]);
     let (module, declaration, generics, requirements) = first_call(body(&checked, "wired"));
-    let (_, instance) = checked
-        .program
-        .instance(module, declaration, &generics, &requirements)
-        .expect("`ratio_in` has a body");
+    let (_, instance) = crate::common::instance(
+        &checked.program,
+        (module, declaration),
+        &generics,
+        &requirements,
+        hgl_analyser::InstanceInputs::default(),
+    )
+    .expect("`ratio_in` has a body");
     assert_eq!(called(&checked, &instance), ["ratio(f64, f64) <z>"]);
 }
 
@@ -4350,7 +4358,9 @@ test constant { assert eval select_side(input:"x") == [.buy] }
 /// held in a typed local, `list<T, 1>`: each alternative reads it as the
 /// fixed list its candidate takes, and each instance selects its own
 /// candidate (GEN-5). An alternative with no candidate rejects the
-/// declaration, naming it (#1015).
+/// declaration, naming it (#1015). The readings of `[value]` are kept by
+/// the alternative being tried among the rest (#1039): one kept for `i64`
+/// does not stand for `f64`.
 #[test]
 fn a_membership_authorises_a_dependent_inline_list_argument() {
     let checked = module(concat!(
@@ -4386,4 +4396,60 @@ fn a_membership_authorises_a_dependent_inline_list_argument() {
     assert_eq!(called(&checked, &instance("c1")), ["score(list<i64, 1>)"]);
     assert_eq!(called(&checked, &instance("c2")), ["score(list<f64, 1>)"]);
     assert_eq!(called(&checked, &instance("c3")), ["score(list<f64, 1>)"]);
+}
+
+/// GEN-3, FN-17: the same inline list read in an anonymous function given
+/// to an operator. The callback's template, `fn(i64) -> i64`, is the same
+/// for each member of `T`; what its body reads is not. A callback's
+/// reading is kept by the alternative being tried among the rest (#1039),
+/// so each member selects its own candidate, and `str` none.
+#[test]
+fn a_membership_reads_a_callback_for_each_alternative() {
+    let checked = module(concat!(
+        "operator score<T>(value: T) -> i64\n",
+        "impl const fn score(value: list<i64, 1>) -> i64 => 1\n",
+        "impl const fn score(value: list<f64, 1>) -> i64 => 2\n",
+        "operator visit<R>(f: fn(i64) -> R, a: i64) -> R\n",
+        "impl fn visit<R>(f: fn(i64) -> R, a: i64) -> R => f(a)\n",
+        "fn inline<T>(value: T) -> i64 requires T in {i64, f64} =>\n",
+        "    visit(fn(x) => score([value]) + x, 1)\n",
+        "fn lacking<T>(value: T) -> i64 requires T in {i64, f64, str} =>\n",
+        "    visit(fn(x) => score([value]) + x, 1)\n",
+        "fn c1() -> i64 => inline(7)\n",
+        "fn c2() -> i64 => inline(8.0)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:20 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("for `T` = `str`"),
+        "{}",
+        checked.report
+    );
+    // Each instance's callback selects its own member's candidate.
+    let in_callback = |caller: &str| {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        callback_bodies(&instance)
+            .iter()
+            .flat_map(|callback| called(&checked, callback))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(in_callback("c1"), ["add_(i64, i64)", "score(list<i64, 1>)"]);
+    assert_eq!(in_callback("c2"), ["add_(i64, i64)", "score(list<f64, 1>)"]);
+}
+
+/// The bodies of the anonymous functions given as arguments in `body`.
+fn callback_bodies(body: &Body) -> Vec<Body> {
+    let mut found = Vec::new();
+    walk_statements(&body.statements, &mut |value: &Expr| {
+        if let ExprKind::StaticCallable(callee) = &value.kind
+            && let Callee::Anonymous(function) = callee.as_ref()
+        {
+            found.push(function.body.clone());
+        }
+    });
+    found
 }

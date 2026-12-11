@@ -55,7 +55,7 @@ impl<'p> At<'p> {
             .collect();
         Self {
             program,
-            instances: Instances::typed(
+            instances: crate::tests::typed(
                 program,
                 CallableLimits {
                     size: 128,
@@ -384,6 +384,97 @@ fn a_branch_that_composes_a_fallible_value_says_so() {
         .map(|branch| branch.body.built.fallible.is_some())
         .collect();
     assert_eq!(fallible, [true, false]);
+}
+
+/// CTRL-2, CTRL-6, FN-9, ERR-5: a wiring-time switch with a possible miss
+/// defers its temporal arm. A default, covering labels, or a temporal
+/// selector leaves the arm precompiled when its other work is infallible.
+#[test]
+fn a_wiring_switch_that_can_miss_defers_its_temporal_arm() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+enum Mode { on, off }
+fn partial(open: bool, const choice: bool) -> i64 {
+    if open { switch choice { case true: return 1 } }
+    return 0
+}
+fn with_default(open: bool, const choice: i64) -> i64 {
+    if open { switch choice { case 1: return 1
+        default: return 2 } }
+    return 0
+}
+fn both_bools(open: bool, const choice: bool) -> i64 {
+    if open { switch choice { case true: return 1
+        case false: return 2 } }
+    return 0
+}
+fn all_members(open: bool, const choice: Mode) -> i64 {
+    if open { switch choice { case .on: return 1
+        case .off: return 2 } }
+    return 0
+}
+fn temporal(open: bool, choice: i64) -> i64 {
+    if open { switch choice { case 1: return 1 } }
+    return 0
+}
+"#,
+    )]);
+    for (name, deferred) in [
+        ("partial", true),
+        ("with_default", false),
+        ("both_bools", false),
+        ("all_members", false),
+        ("temporal", false),
+    ] {
+        let at = At::new(&program, name, 0);
+        let (selection, _) = selection(at.lower(0));
+        assert_eq!(
+            selection.branches[0].body.built.on_activation(),
+            deferred,
+            "{name}"
+        );
+        assert!(!selection.branches[1].body.built.on_activation(), "{name}");
+    }
+}
+
+/// CTRL-2, CTRL-6, FN-9, ERR-5: a nested temporal selection composes its
+/// condition or selector now and defers fallible work within its arms.
+#[test]
+fn a_temporal_selection_checks_its_key_during_enclosing_composition() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn key(open: bool, const choice: i64) -> bool {
+    switch choice { case 1: return open }
+}
+fn if_key(open: bool, const choice: i64) -> i64 {
+    return if key(open, choice) { 1 } else { 0 }
+}
+fn switch_key(open: bool, const choice: i64) -> i64 {
+    switch key(open, choice) {
+        case true: return 1
+        default: return 0
+    }
+}
+fn switch_arm(open: bool, const choice: i64) {
+    switch open {
+        case true:
+            switch choice { case 1: let accepted = 1 }
+    }
+}
+"#,
+    )]);
+    for (name, eager_failure) in [
+        ("if_key", true),
+        ("switch_key", true),
+        ("switch_arm", false),
+    ] {
+        let at = At::new(&program, name, 0);
+        let fallible =
+            crate::graphs::computed_while_built(&program, &at.instances, &at.body.statements, &[]);
+        assert_eq!(fallible.is_some(), eager_failure, "{name}");
+    }
 }
 
 /// CTRL-10, CTRL-14: a `let` of an `if` a branch of which returns is a

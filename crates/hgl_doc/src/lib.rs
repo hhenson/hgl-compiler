@@ -1,7 +1,6 @@
-//! The documentation stage. It takes the analysed interfaces and the
-//! lossless syntax trees they retain (SDOC-4 and SDOC-6) and writes a
-//! versioned JSON model and a static HTML site from normalized text and
-//! structured sections (SDOC-2, SDOC-3).
+//! The documentation stage. It writes a versioned JSON model and static
+//! HTML site from analysed interfaces and their documentation views
+//! (SDOC-2, SDOC-3, SDOC-4, SDOC-6).
 
 mod extract;
 mod links;

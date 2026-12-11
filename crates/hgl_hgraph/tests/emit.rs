@@ -716,6 +716,24 @@ fn a_fallible_read_in_a_selected_temporal_child_is_written() {
     }
 }
 
+/// CTRL-2, CTRL-6, FN-9, ERR-5: a call in a mapping child can install a
+/// temporal arm without evaluating that arm's wiring-time switch.
+#[test]
+fn a_wiring_switch_in_a_temporal_arm_is_written_through_a_mapping_child() {
+    let emitted = emit_with(
+        &[(
+            "audit.wiring_switch_in_temporal_arm.hgl",
+            include_str!("fixtures/audit.wiring_switch_in_temporal_arm.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.output.tests.len(), 4);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+}
+
 /// FN-9: a child of a `switch` "is built then, and its calls are
 /// evaluated then". A branch with an ordinary value that may fail is
 /// composed when selected; one that is only a connection's work, a lifted
@@ -2825,6 +2843,93 @@ fn nested_dictionary_reads_of_out_are_reported() {
                 "}}\n",
             ),
             read = read,
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported.len(), 1, "{read}: {:?}", emitted.reported);
+        assert!(
+            emitted.reported[0].ends_with("the hgraph target does not write a read of `out` yet"),
+            "{read}: {:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// TIME-7: "`inject out` exposes that same result for reads". A
+/// dictionary result is read whole as a dictionary input is, and a list
+/// result as a list input is (TIME-1); neither is reported
+/// (hgl-compiler#1223).
+#[test]
+fn a_dictionary_or_list_out_is_read_whole() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "fn net(key: str, quantity: i64) -> dict<str, i64> {\n",
+                "    inject out\n",
+                "    when {\n",
+                "        var held: i64 = 0\n",
+                "        if valid(out) { held = get(out, key, 0) }\n",
+                "        return delta<dict<str, i64>>(updated: [key: held + quantity])\n",
+                "    }\n",
+                "}\n",
+                "fn grown(value: i64) -> list<i64> {\n",
+                "    inject out\n",
+                "    when {\n",
+                "        if !valid(out) { return [value] }\n",
+                "        var all: list<i64> = out\n",
+                "        append(all, value)\n",
+                "        return all\n",
+                "    }\n",
+                "}\n",
+                "test a_dictionary_out {\n",
+                "    assert eval net(key: [\"a\", \"a\"], quantity: [1, 2]) == [[\"a\": 1], [\"a\": 3]]\n",
+                "}\n",
+                "test a_list_out { assert eval grown(value: [1, 2]) == [[1], [1, 2]] }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("a_dictionary_out"), None);
+    assert_eq!(emitted.blocked("a_list_out"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(unit.contains("::hglrt::keyed_value(out_)"), "{unit}");
+    assert!(unit.contains("::hglrt::checked_whole(out_)"), "{unit}");
+}
+
+/// TIME-1: an entry or an element of `out` is a child endpoint, read
+/// under its own admission. It is not written as an index of `out` read
+/// whole, and stays reported.
+#[test]
+fn an_entry_or_element_of_a_collection_out_is_reported() {
+    for (result, read, value) in [
+        ("dict<str, i64>", "out[\"A\"]", "[\"A\": 1]"),
+        ("list<i64>", "out[0]", "[1]"),
+    ] {
+        let source = format!(
+            concat!(
+                "module m\n",
+                "fn output(key: str) -> {result} {{\n",
+                "    inject out\n",
+                "    when valid(key) {{\n",
+                "        if valid(out) && {read} == 2 {{ return {value} }}\n",
+                "        return {value}\n",
+                "    }}\n",
+                "}}\n",
+                "test output_read {{\n",
+                "    assert eval output(key: [\"B\"]) == [{value}]\n",
+                "}}\n",
+            ),
+            result = result,
+            read = read,
+            value = value,
         );
         let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
         assert_eq!(emitted.reported.len(), 1, "{read}: {:?}", emitted.reported);
@@ -5421,6 +5526,47 @@ fn instantiate_emits_materialized_candidates_without_calls_or_exports() {
             "open `{omitted}` must not materialize:\n{header}\n{unit}"
         );
     }
+}
+
+/// GEN-8 (Spec #390 P1): an `instantiate` declaration whose candidates are
+/// already concrete emits nothing. It adds no call and no export: without
+/// it, on the same lines, every file and test is written the same, `#line`
+/// directives included.
+#[test]
+fn instantiate_of_concrete_candidates_changes_no_emitted_code() {
+    let source = include_str!("fixtures/demo.counterfoil.hgl");
+    let request = "instantiate countermark<i64, _>, countermark<str, bool>\n";
+    assert!(source.contains(request));
+    let written = |source: &str| {
+        let emitted = emit_named(
+            &[("demo.counterfoil.hgl", source)],
+            &hgl_hgraph::runtime::provides,
+            true,
+        );
+        assert_eq!(emitted.reported, Vec::<String>::new());
+        let files: Vec<_> = emitted
+            .output
+            .files
+            .iter()
+            .map(|file| (file.path.clone(), file.text.clone()))
+            .collect();
+        let tests: Vec<_> = emitted
+            .output
+            .tests
+            .iter()
+            .map(|test| (test.name.clone(), test.blocked.is_some()))
+            .collect();
+        (files, tests)
+    };
+    let requested = written(source);
+    assert!(
+        requested
+            .0
+            .iter()
+            .any(|(_, text)| text.contains("demo.counterfoil.hgl")),
+        "the files are named, so a moved line would show"
+    );
+    assert_eq!(requested, written(&source.replace(request, "\n")));
 }
 
 /// TYPE-16: `delta<atomic<W?>>` emits `hglrt::nullable_delta<W, W>`, and

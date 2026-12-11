@@ -14,7 +14,7 @@ use crate::constant::{Fault, Scope};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
     BinaryOperator, Callee, Expr, ExprKind, Form, Local, LocalId, PACK_ENTRY_LOCAL_PREFIX,
-    PackInput, PackKey, Stmt, TypePackArgument, ValueCategory,
+    PackInput, PackKey, Stmt, TypePackArgument, ValueCategory, needs_pack_inputs,
 };
 use crate::program::{Binding, LocalKind};
 use crate::syntax::{
@@ -240,7 +240,7 @@ impl<'a> Typer<'a> {
         }
         let Some(pack) = declaration
             .children()
-            .find(|part| !crate::read::is_type(part.kind()))
+            .find(|part| !crate::syntax::is_type(part.kind()))
             .map(ungrouped)
         else {
             return false;
@@ -259,7 +259,7 @@ impl<'a> Typer<'a> {
         let outer = self.begin_construct(declaration);
         if let Some(annotation) = declaration
             .children()
-            .find(|part| crate::read::is_type(part.kind()))
+            .find(|part| crate::syntax::is_type(part.kind()))
         {
             self.results.diagnostics.emit(error(
                 Category::Type,
@@ -996,7 +996,7 @@ impl<'a> Typer<'a> {
             type_packs: inputs.types.bindings(),
             constants: &self.constants,
         };
-        let read = crate::constant::typed(node, Some(expected), &scope)?;
+        let read = crate::syntax::constant_typed(node, Some(expected), &scope)?;
         crate::constant::fit(read, Some(expected), self.env.program)
     }
 
@@ -1064,18 +1064,6 @@ pub(super) fn statements_need_pack_inputs(statements: &[crate::hir::Stmt]) -> bo
         pending |= needs_pack_inputs(value);
     });
     pending
-}
-
-fn needs_pack_inputs(value: &Expr) -> bool {
-    matches!(
-        &value.kind,
-        ExprKind::Call {
-            callee: Callee::DeferredPackCall,
-            ..
-        } | ExprKind::DeferredPackRead
-            | ExprKind::DeferredPackKeyLoop
-            | ExprKind::DeferredPackCondition
-    )
 }
 
 /// One concrete specialization reached by a call with a forwarding path.
@@ -1694,16 +1682,20 @@ pub(super) fn check_instances(
                 past_the_limit(&[at], instance.declaration, program, diagnostics);
                 break;
             }
-            let reports = std::cell::RefCell::new(hgl_diagnostics::Diagnostics::new());
-            let mut graph_reports = hgl_diagnostics::Diagnostics::new();
-            let checked = program.checked_instance(
-                instance.declaration,
-                &instance.generics,
-                &instance.requirements,
-                instance.inputs(),
-                &reports,
-                &mut graph_reports,
-            );
+            // GEN-2: the instance is made once, with what reading it
+            // reported; this walk reads the table's entry.
+            let made = program
+                .make_instance(
+                    instance.declaration,
+                    &instance.generics,
+                    &instance.requirements,
+                    instance.inputs(),
+                )
+                .map(|id| program.instance(id));
+            let checked = made.as_deref().map(|made| &made.checked);
+            let (reports, graph_reports) = made.as_deref().map_or_else(Default::default, |made| {
+                (made.faults().placing.clone(), made.faults().body.clone())
+            });
             if anonymous {
                 // A callback's computed value can feed a compile-time check
                 // in this body. Recheck it before reusing the source graph,
@@ -1712,9 +1704,7 @@ pub(super) fn check_instances(
                     .as_ref()
                     .map(|checked| checked_calls(program, &checked.body));
                 checking.body_reports = graph_reports.as_slice().to_vec();
-                checking
-                    .body_reports
-                    .extend_from_slice(reports.borrow().as_slice());
+                checking.body_reports.extend_from_slice(reports.as_slice());
                 if let Some(uses) = checked
                     .as_ref()
                     .and_then(|checked| checked.result_uses.as_ref())

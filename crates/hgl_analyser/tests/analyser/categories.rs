@@ -62,10 +62,14 @@ fn instance_called_by(checked: &Checked, caller: &str) -> Body {
         }
     });
     let (module, declaration, generics, requirements) = call.expect("the caller calls a function");
-    let (_, instance) = checked
-        .program
-        .instance(module, declaration, &generics, &requirements)
-        .expect("the function has a body");
+    let (_, instance) = crate::common::instance(
+        &checked.program,
+        (module, declaration),
+        &generics,
+        &requirements,
+        hgl_analyser::InstanceInputs::default(),
+    )
+    .expect("the function has a body");
     instance
 }
 

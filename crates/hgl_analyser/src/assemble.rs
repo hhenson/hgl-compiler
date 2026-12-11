@@ -3,79 +3,86 @@
 //! > A file names one module and optionally one part. An assembled module
 //! > has one declaration scope, at most one unnamed file, and unique part
 //! > names.
+//!
+//! It reads each file's header in the body store (`crate::body`): its
+//! module or application line, its path and its part name.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_parser::HasSpan;
-use hgl_parser::ast::{AstNode, SourceFile};
 
+use crate::body::{BodyStore, Bridge, WrittenForm};
 use crate::program::{Module, ModuleFile, Program};
-use crate::{ParsedFile, codes, error};
+use crate::{codes, error};
 
 /// A file on its way into a module.
-struct Entry<'a> {
+struct Entry {
     file: ModuleFile,
     /// Where the file's module path is written.
     path_at: Location,
     /// Where its part name is written, when it has one.
     part_at: Option<Location>,
-    parsed: &'a ParsedFile,
+    /// The position of the file's header in the store.
+    header: usize,
     /// True for the file of an application (UNIT-14).
     application: bool,
 }
 
 /// Builds the program's modules, each with its files and nothing else
-/// yet, and the corresponding parsed inputs in the same order.
-pub(crate) fn assemble<'a>(
-    files: &'a [ParsedFile],
+/// yet, and for each module the positions of its files' headers in the
+/// store, in the same order.
+pub(crate) fn assemble(
+    store: &BodyStore,
+    bridge: &Bridge,
     diagnostics: &mut Diagnostics,
-) -> (Program, Vec<Vec<&'a ParsedFile>>) {
+) -> (Program, Vec<Vec<usize>>) {
     // A `BTreeMap` keeps its keys in order, so the modules come out in
     // order of path whatever order the files came in.
-    let mut by_path: BTreeMap<String, Vec<Entry<'a>>> = BTreeMap::new();
+    let mut by_path: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
     let mut sources = BTreeMap::new();
-    for parsed in files {
-        let indexed = parsed.source.clone().unwrap_or_else(|| {
-            Arc::new(
-                hgl_source::SourceFile::from_verbatim("", parsed.root.text().to_string())
-                    .expect("parsed syntax tree text fits in u32"),
-            )
-        });
-        sources.insert(parsed.file, indexed);
-        let Some(source) = SourceFile::cast(parsed.root.clone()) else {
+    for (index, header) in store.files.iter().enumerate() {
+        sources.insert(header.file, header.source.clone());
+        if header.origin(header.root).form != WrittenForm::SourceFile {
             continue;
-        };
+        }
         // A file with no module line, or none the parser could read, is
         // in no module. The parser has reported it (UNIT-1). UNIT-14:
         // an application's file is headed `application name`, and has
         // no parts.
-        let (path, part, application) = match (source.module_decl(), source.application_decl()) {
-            (Some(header), _) => (header.path(), header.part(), false),
-            (None, Some(header)) => (header.path(), None, true),
-            (None, None) => continue,
-        };
-        let Some(path) = path else {
+        let Some(line) = &header.module else {
             continue;
         };
-        let dotted = path.dotted();
+        let Some(path_at) = line.path_at else {
+            continue;
+        };
+        let dotted = line
+            .path
+            .iter()
+            .filter(|word| word.is_identifier())
+            .map(|word| &*word.text)
+            .collect::<Vec<_>>()
+            .join(".");
         if dotted.is_empty() {
             continue;
         }
+        let Some(syntax) = bridge.file_handle(index) else {
+            continue;
+        };
         by_path.entry(dotted).or_default().push(Entry {
-            path_at: Location::new(parsed.file, path.syntax().span()),
-            part_at: part
+            path_at: Location::new(header.file, header.origin(path_at).span),
+            part_at: line
+                .part
                 .as_ref()
-                .map(|token| Location::new(parsed.file, token.span())),
+                .map(|token| Location::new(header.file, token.span)),
             file: ModuleFile {
-                file: parsed.file,
-                part: part.map(|token| token.text().to_string()),
+                file: header.file,
+                part: line.part.as_ref().map(|token| token.text.to_string()),
                 imports: Vec::new(),
-                syntax: source,
+                syntax,
+                header: index,
             },
-            parsed,
-            application,
+            header: index,
+            application: line.application,
         });
     }
 
@@ -110,7 +117,7 @@ pub(crate) fn assemble<'a>(
         } else {
             check_parts(&path, &entries, diagnostics);
         }
-        module_files.push(entries.iter().map(|entry| entry.parsed).collect());
+        module_files.push(entries.iter().map(|entry| entry.header).collect());
         let application = entries.first().is_some_and(|entry| entry.application);
         program.modules.push(Module {
             path,
@@ -126,6 +133,9 @@ pub(crate) fn assemble<'a>(
             field_name_arguments: Default::default(),
             hidden_callables: Default::default(),
             decisions: Vec::new(),
+            bindings: Default::default(),
+            pack_key_loops: Default::default(),
+            decided: Default::default(),
             details: Vec::new(),
             dependent_packs: Default::default(),
             bodies: Vec::new(),
@@ -137,6 +147,7 @@ pub(crate) fn assemble<'a>(
             store_body: None,
             defaults: Vec::new(),
             phases: Vec::new(),
+            sources: Vec::new(),
             written: Vec::new(),
             delta_inputs: Vec::new(),
             key_type_inputs: Vec::new(),
@@ -146,6 +157,11 @@ pub(crate) fn assemble<'a>(
             call_arguments: Vec::new(),
             scope: Default::default(),
             instantiations: Vec::new(),
+            instantiation_owners: Vec::new(),
+            error_blocks: Vec::new(),
+            error_block_owners: Vec::new(),
+            error_codes: Vec::new(),
+            accepted_codes: Default::default(),
             selecting: Vec::new(),
             direct_anonymous: Vec::new(),
             graph_return_checks: Vec::new(),
@@ -156,7 +172,7 @@ pub(crate) fn assemble<'a>(
 
 /// UNIT-1: at most one unnamed file, and unique part names. `entries` is
 /// sorted, so files that clash are next to one another.
-fn check_parts(path: &str, entries: &[Entry<'_>], diagnostics: &mut Diagnostics) {
+fn check_parts(path: &str, entries: &[Entry], diagnostics: &mut Diagnostics) {
     // `windows(2)` gives each pair of neighbours.
     for pair in entries.windows(2) {
         let (first, later) = (&pair[0], &pair[1]);
@@ -185,98 +201,5 @@ fn check_parts(path: &str, entries: &[Entry<'_>], diagnostics: &mut Diagnostics)
             )),
         };
         diagnostics.emit(diagnostic);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use hgl_diagnostics::{Diagnostics, Location};
-    use hgl_lexer::{lex, literal};
-    use hgl_parser::{Entry, Limits, parse};
-    use hgl_source::SourceMap;
-
-    use crate::{ParsedFile, analyse};
-
-    fn parse_one(sources: &mut SourceMap, name: &str, text: &str, attach: bool) -> ParsedFile {
-        let file = sources.add(name, text).unwrap();
-        let mut diagnostics = Diagnostics::new();
-        let tokens = lex(sources, file, &mut diagnostics);
-        literal::validate_literals(sources, file, &tokens, &mut diagnostics);
-        let tree = parse(
-            sources,
-            file,
-            &tokens,
-            Entry::SourceFile,
-            Limits::default(),
-            &mut diagnostics,
-        );
-        let parsed = ParsedFile::new(file, tree.syntax());
-        if attach {
-            parsed.with_source(sources.file(file).clone())
-        } else {
-            parsed
-        }
-    }
-
-    #[test]
-    fn program_exposes_attached_source_lines_and_text() {
-        // LEX-15, UNIT-14: mixed line breaks and declaration-free application files
-        // resolve lines and slices through `hgl_source`.
-        let mut sources = SourceMap::new();
-        let lib_text =
-            "module demo\r\n\rconst fn one() -> i64 => 1\ntest ok {\n    assert one() == 1\n}\n";
-        let app_text = "application demo.app\n\nuse demo::{one}\n\neval one()\n";
-        let parsed = [
-            parse_one(&mut sources, "demo.hgl", lib_text, true),
-            parse_one(&mut sources, "app.hgl", app_text, true),
-        ];
-        let mut diagnostics = Diagnostics::new();
-        let program = analyse(&parsed, &mut diagnostics);
-
-        let demo = program.module("demo").expect("demo module");
-        let decl = &demo.declarations[0];
-        let test = &demo.tests[0];
-        let lib_file = parsed[0].file;
-        assert_eq!(program.source(lib_file).unwrap().name(), "demo.hgl");
-        assert_eq!(program.source_text(lib_file), Some(lib_text));
-        assert_eq!(program.line_of(decl.at), Some(3));
-        assert_eq!(
-            program.slice(Location::new(lib_file, decl.span())),
-            Some("const fn one() -> i64 => 1")
-        );
-        assert_eq!(program.line_of(test.at), Some(4));
-        assert_eq!(
-            program.slice(Location::new(lib_file, test.span())),
-            Some("test ok {\n    assert one() == 1\n}")
-        );
-
-        let app = program.module("demo.app").expect("demo.app application");
-        let run = app.run.as_ref().expect("run statement");
-        assert!(app.declarations.is_empty());
-        assert_eq!(program.line_of(run.at), Some(5));
-        assert_eq!(
-            program.slice(Location::new(parsed[1].file, run.span())),
-            Some("eval one()")
-        );
-    }
-
-    #[test]
-    fn program_indexes_lines_without_attached_source() {
-        // LEX-15, LEX-16: callers that pass `ParsedFile::new` without `with_source`
-        // still get `hgl_source` line tables matching the parsed offsets.
-        let mut sources = SourceMap::new();
-        let text =
-            "\u{feff}module demo\r\nconst fn two() -> i64 => 2\rconst fn three() -> i64 => 3\n";
-        let parsed = [parse_one(&mut sources, "bom.hgl", text, false)];
-        let mut diagnostics = Diagnostics::new();
-        let program = analyse(&parsed, &mut diagnostics);
-
-        let demo = program.module("demo").expect("demo module");
-        assert_eq!(program.line_of(demo.declarations[0].at), Some(2));
-        assert_eq!(program.line_of(demo.declarations[1].at), Some(3));
-        assert_eq!(
-            program.source_text(parsed[0].file),
-            Some(sources.file(parsed[0].file).text())
-        );
     }
 }

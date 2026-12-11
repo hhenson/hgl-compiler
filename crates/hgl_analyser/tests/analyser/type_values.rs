@@ -3,8 +3,8 @@
 use crate::common;
 
 use common::check;
-use hgl_analyser::hir::{ExprKind, Value};
-use hgl_analyser::{Constant, ConstantValue, NamedKind, Scalar, Type};
+use hgl_analyser::hir::{ExprKind, Stmt, Value};
+use hgl_analyser::{Argument, Constant, ConstantValue, NamedKind, Scalar, Type};
 
 /// GEN-13: a generic or nominal type name does not denote an ordinary value.
 #[test]
@@ -361,6 +361,49 @@ const fn b() -> Token<type(a())> => Token<type(a())>(n: 2)
 "#,
     )]);
     assert!(!cycle.findings.is_empty());
+}
+
+/// NATIVE-6, TYPE-18, GEN-13: a property read carries the resolved
+/// generic argument of its declared type.
+#[test]
+fn native_property_reads_carry_resolved_type_arguments() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+struct Tagged<const Kind: Type> { value: i64 }
+native type Handle {
+    item: Tagged<type(one())>
+}
+const fn one() -> i64 => 1
+const fn read(handle: Handle) -> Tagged<type(1)> => handle.item
+"#,
+    )]);
+    let module = checked.program.module("m").unwrap();
+    let index = module
+        .declarations
+        .iter()
+        .position(|d| d.name == "read")
+        .unwrap();
+    let body = module.bodies[index].as_ref().unwrap();
+    let [
+        Stmt::Return {
+            value: Some(member),
+            ..
+        },
+    ] = body.statements.as_slice()
+    else {
+        panic!("expected a property return, got {:?}", body.statements);
+    };
+    assert!(matches!(member.kind, ExprKind::Field { member: 0, .. }));
+    assert!(
+        matches!(&member.ty, Type::Named { name, arguments, .. }
+            if name == "Tagged" && matches!(arguments.as_slice(),
+                [Argument::Constant(Constant { value: ConstantValue::Type(ty), .. })]
+                    if **ty == Type::Scalar(Scalar::I64))),
+        "unexpected property type: {:?}",
+        member.ty
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
 /// TYPE-18 and GEN-13: a field and its initializer agree when both describe
@@ -1259,10 +1302,14 @@ const fn generic() -> Type => kind(true)
             }
         });
         let (module, declaration, generics, requirements) = called.unwrap();
-        let (_, body) = checked
-            .program
-            .instance(module, declaration, &generics, &requirements)
-            .unwrap();
+        let (_, body) = crate::common::instance(
+            &checked.program,
+            (module, declaration),
+            &generics,
+            &requirements,
+            hgl_analyser::InstanceInputs::default(),
+        )
+        .unwrap();
         let mut queried = Vec::new();
         let mut calls = 0;
         walk_statements(&body.statements, &mut |value| match &value.kind {
@@ -2150,8 +2197,9 @@ const fn place<const N: i64>(arg: Tag<N>) -> i64 {
 
 /// TYPE-18 and UNIT-13: `type(L.items)` is the declared type of `items`, so a
 /// cold query of a field depends on the constants written in that field's
-/// type, and a cycle through one rejects. `type(L)` reads no field type and
-/// stays clean (#1415).
+/// type, and a cycle through one rejects, also after an index such as
+/// `type(L.boxes[0].items)`. `type(L)` reads no field type and stays clean
+/// (#1415, #1424).
 #[test]
 fn a_cold_field_query_reads_the_field_types_constants() {
     let program = |types: &str, constant: &str, query: &str| {
@@ -2169,6 +2217,11 @@ fn a_cold_field_query_reads_the_field_types_constants() {
     let plain_value = "Plain = Plain(items: [10, 20], n: 1)";
     let outer_value = "Outer = Outer(inner: Plain(items: [1, 2]))";
     let child_value = "Child = Child(items: [1, 2], n: 1)";
+    let boxes = "struct Plain { items: list<i64, SIZE> }\nstruct Outer { boxes: list<Plain, 2> }";
+    let boxes_value = "Outer = Outer(boxes: [Plain(items: [1]), Plain(items: [2])])";
+    let list_value = "list<Plain, 2> = [Plain(items: [1], n: 1), Plain(items: [2], n: 2)]";
+    let dict_value = "dict<str, Plain> = {\"a\": Plain(items: [1], n: 1)}";
+    let tuple_value = "tuple<i64, Plain> = (1, Plain(items: [1], n: 1))";
     let cases = [
         // The whole value and a field whose type names no constant.
         (plain, plain_value, "L", false),
@@ -2176,6 +2229,12 @@ fn a_cold_field_query_reads_the_field_types_constants() {
         (generic, "Box = Box(items: [1, 2])", "L", false),
         (nested, outer_value, "L.inner", false),
         (inherited, child_value, "L.n", false),
+        (boxes, boxes_value, "L.boxes[0]", false),
+        (plain, list_value, "L[0]", false),
+        (plain, list_value, "L[0].n", false),
+        (plain, dict_value, "L[\"a\"].n", false),
+        (plain, tuple_value, "L[1].n", false),
+        (plain, tuple_value, "L[0]", false),
         // The field whose type names `SIZE`.
         (plain, plain_value, "L.items", true),
         (plain, plain_value, "(L).items", true),
@@ -2189,6 +2248,12 @@ fn a_cold_field_query_reads_the_field_types_constants() {
             "L.value.items",
             true,
         ),
+        // An index then a field reads the field's type too (#1424).
+        (boxes, boxes_value, "L.boxes[0].items", true),
+        (boxes, boxes_value, "(L.boxes[1]).items", true),
+        (plain, list_value, "L[0].items", true),
+        (plain, dict_value, "L[\"a\"].items", true),
+        (plain, tuple_value, "L[1].items", true),
     ];
     for (types, constant, query, cyclic) in cases {
         let source = program(types, constant, query);

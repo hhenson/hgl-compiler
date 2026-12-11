@@ -69,14 +69,19 @@ pub struct Comment<'a> {
 impl<'a> Comment<'a> {
     /// Reads a documentation comment token, retaining spans for diagnostics.
     pub fn read(comment: &'a SyntaxToken) -> Self {
-        let text = comment.text();
+        Self::of_text(comment.text(), comment.span().start)
+    }
+
+    /// Reads a documentation comment from its text, `/** ... */`, written
+    /// at byte `start` of its file, retaining spans for diagnostics.
+    pub fn of_text(text: &'a str, start: u32) -> Self {
         let end = if text.len() >= 5 && text.ends_with("*/") {
             text.len() - 2
         } else {
             text.len()
         };
         let inner = text.get(3..end).unwrap_or("");
-        let mut lines = comment_lines(inner, comment.span().start + 3);
+        let mut lines = comment_lines(inner, start + 3);
         // Text beside the opening delimiter is a summary, independent
         // of the indentation and headings of the lines that follow.
         let (first, body) = lines.split_first_mut().expect("a comment has a first line");
@@ -217,6 +222,20 @@ fn read_examples(
             source,
         });
     }
+}
+
+/// Reads the HGL fences of a normalized Markdown fragment (SDOC-7, SDOC-9).
+/// The returned fence spans are relative to `text`.
+pub fn markdown_examples(text: &str, in_examples: bool) -> Vec<Example> {
+    let mut examples = Vec::new();
+    let mut ordinal = 0;
+    read_examples(
+        &comment_lines(text, 0),
+        in_examples,
+        &mut ordinal,
+        &mut examples,
+    );
+    examples
 }
 
 /// One recognized SDOC-3 section or a stretch of unheaded prose.

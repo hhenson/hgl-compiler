@@ -31,6 +31,7 @@
 #include <hglrt/values.h>
 
 #include <algorithm>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -315,9 +316,14 @@ list_delta<L, D> list_delta_of(const dict<i64, D>& updated, const set<i64>& remo
     return made;
 }
 
+/// The order of two values of the struct `S`, each held by a value of one
+/// abstract struct (core's OPS-14). Defined in parent_order.h.
+template <class S>
+std::partial_ordering held_order(const S& lhs, const S& rhs);
+
 /// The part of a value of an abstract struct (TYPE-3) that every one has,
-/// whatever struct it holds: HGL's `==` of two, and a hash alike where that
-/// holds. Its names, and those of `held_as`, end with
+/// whatever struct it holds: HGL's `==` of two, their order (core's
+/// OPS-14), and a hash alike where `==` holds. Its names, and those of `held_as`, end with
 /// `_`, which no name of a field the compiler writes does: the class of the
 /// abstract struct gives each field a function of the field's name.
 struct held_value {
@@ -329,6 +335,9 @@ struct held_value {
     /// `==` (OPS-2): "Two structs are equal when they are of one struct with
     /// the same generic arguments ... and each field is equal".
     [[nodiscard]] virtual bool equal_(const held_value& other) const = 0;
+    /// `<=>` (OPS-14): `unordered` where the two hold different structs, or
+    /// one generic struct with different arguments; otherwise `held_order`.
+    [[nodiscard]] virtual std::partial_ordering order_(const held_value& other) const = 0;
     /// The hash of the struct held, alike where `equal_` holds.
     [[nodiscard]] virtual std::size_t hash_() const = 0;
     /// A copy of the struct held, which no other value shares. The compiler's
@@ -349,6 +358,10 @@ struct held_as : Interface {
     [[nodiscard]] bool equal_(const held_value& other) const final {
         const auto* of = dynamic_cast<const held_as*>(&other);
         return of != nullptr && held_ == of->held_;
+    }
+    [[nodiscard]] std::partial_ordering order_(const held_value& other) const final {
+        const auto* of = dynamic_cast<const held_as*>(&other);
+        return of == nullptr ? std::partial_ordering::unordered : ::hglrt::held_order(held_, of->held_);
     }
     [[nodiscard]] std::size_t hash_() const final {
         return detail::combined(typeid(S).hash_code(), ::hglrt::hash_of(held_));

@@ -11,7 +11,7 @@ use crate::hir::{Callee, Expr, ExprKind, TypePackArgument};
 use crate::laws::Law;
 use crate::syntax::{child, ungrouped};
 use crate::types::{Argument, Constant, ConstantValue, Signature, Type};
-use hgl_parser::{SyntaxKind, SyntaxNode};
+use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
 /// A known static sibling of a reflected callback, by receiving declaration and slot.
 pub(super) struct CallbackLawInput {
@@ -59,13 +59,13 @@ impl Typer<'_> {
             .flat_map(|clause| clause.descendants())
             .filter(|node| node.kind() == SyntaxKind::ConstraintCall)
             .filter_map(|node| {
-                let (_, name) = crate::laws::query(unit, declared.at.file, &node)?;
+                let (_, name) = crate::syntax::law_query(self.env.program, unit, &node)?;
                 crate::laws::parameter(signature, &name)
             })
             .collect();
         needed.extend(defaulted.iter().filter_map(|&index| {
             let node = generic_default(&declared.syntax, &signature.generics[index])?;
-            crate::laws::default_parameter(signature, &node)
+            crate::syntax::law_default_parameter(self.env.program, signature, &node)
         }));
         if needed.is_empty() {
             return Vec::new();
@@ -222,8 +222,7 @@ impl Typer<'_> {
         argument: &dyn Fn(&Typer<'_>, usize, Law) -> Option<bool>,
     ) -> Option<Option<bool>> {
         let module = &self.env.program.modules[callee.0];
-        let declared = &module.declarations[callee.1];
-        let (law, name) = crate::laws::query(module, declared.at.file, node)?;
+        let (law, name) = crate::syntax::law_query(self.env.program, module, node)?;
         let parameter = crate::laws::parameter(signature, &name)?;
         Some(argument(self, parameter, law))
     }
@@ -234,14 +233,31 @@ impl Typer<'_> {
         if let ExprKind::StaticCallable(callback) = &expression.kind
             && let Callee::Parameter { parameter, .. } = callback.as_ref()
         {
+            let tree = self.env.program.body_tree.as_ref()?;
+            let owner = self.env.declaration.owner?;
             return crate::laws::stated(
-                (self.env.module, self.env.file),
+                self.env.module,
+                (owner, tree.store.owner(owner)),
                 self.env.signature,
-                &self.env.declaration.syntax,
                 *parameter,
                 law,
             );
         }
         crate::laws::value(self.env.program, law, expression)
     }
+}
+
+/// Collect this call's answers to the built-in law requirements: for
+/// each constraint call `condition` writes, by where it starts, what
+/// `query` answers. The query returns no entry for an ordinary
+/// named-operator requirement.
+pub(super) fn verdicts(
+    condition: &SyntaxNode,
+    query: &dyn Fn(&SyntaxNode) -> Option<Option<bool>>,
+) -> Vec<(u32, Option<bool>)> {
+    condition
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::ConstraintCall)
+        .filter_map(|node| Some((node.span().start, query(&node)?)))
+        .collect()
 }

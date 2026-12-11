@@ -17,7 +17,7 @@ use crate::hir::{
     walk_statement_nodes, walk_statements_mut,
 };
 use crate::program::LocalKind;
-use crate::read::is_type;
+use crate::syntax::is_type;
 use crate::syntax::{child, tokens, ungrouped};
 use crate::types::Type;
 

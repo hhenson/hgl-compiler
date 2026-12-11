@@ -1,0 +1,550 @@
+file 0 SourceFile@0..1365/261 module demo.expressions ModuleDecl@0..23/2
+  use demo.lib UseDecl@24..42/2 alias="pc"@40..42
+  items=[o0, o1, o2, o3, o4, o5, o6] examples=[]
+  #0 SourceFile@0..1365/261 order=0
+  #1 ModuleDecl@0..23/2 order=1 keyword="module"@0..6
+  #2 ModulePath@7..23/1 order=2 name="demo"@7..11 dot="."@11..12 name="expressions"@12..23
+  #3 UseDecl@24..42/2 order=3 keyword="use"@24..27 keyword="as"@37..39 name="pc"@40..42
+  #4 ModulePath@28..36/1 order=4 name="demo"@28..32 dot="."@32..33 name="lib"@33..36
+owner o0 demo.expressions.literals function file=0 FnDecl@44..163/16 name="literals"@53..61 modifier="const"@44..49
+  result=n0 body=n2
+n0 Apply type(List) ListType@67..76/2 open="<"@71..72 close=">"@75..76
+  generic -> n1
+n1 Ref builtin(any) ScalarType@72..75/1
+n2 Region ArrowBody@77..163/11 arrow="=>"@77..79 steps=[] tail=n3
+n3 Apply aggregate(sequence) Sequence@80..163/10 open="["@80..81 comma=","@88..89 comma=","@93..94 comma=","@101..102 comma=","@124..125 comma=","@130..131 comma=","@136..137 comma=","@143..144 comma=","@147..148 comma=","@160..161 close="]"@162..163
+  positional -> n4   positional -> n5   positional -> n6   positional -> n7   positional -> n8   positional -> n9   positional -> n10   positional -> n11   positional -> n12
+n4 Atom integer("42") Integer@86..88/1
+n5 Atom float("1.5") Float@90..93/1
+n6 Atom string("\"text\"") String@95..101/1
+n7 Atom string("\"\"\"\n    block\n    \"\"\"") TextBlock@103..124/1
+n8 Atom bool(true) Bool@126..130/1
+n9 Atom null Null@132..136/1
+n10 Atom duration("1h30m") Duration@138..143/1
+n11 Atom tenor("3M") Tenor@145..147/1
+n12 Atom temporal("@2026-09-03") Temporal@149..160/1
+  #0 FnDecl@44..163/16 order=5 scope=#0 modifier="const"@44..49 keyword="fn"@50..52 name="literals"@53..61
+  #1 ParamList@61..63/1 order=6 scope=#0 open="("@61..62 close=")"@62..63
+  #2 ReturnType@64..76/3 order=7 scope=#0 wrapped=#3 arrow="->"@64..66
+  #3 ListType@67..76/2 order=8 scope=#0 keyword="list"@67..71 open="<"@71..72 close=">"@75..76
+  #4 ScalarType@72..75/1 order=9 scope=#0 keyword="any"@72..75
+  #5 ArrowBody@77..163/11 order=10 scope=#5 arrow="=>"@77..79
+  #6 Sequence@80..163/10 order=11 scope=#5 open="["@80..81 comma=","@88..89 comma=","@93..94 comma=","@101..102 comma=","@124..125 comma=","@130..131 comma=","@136..137 comma=","@143..144 comma=","@147..148 comma=","@160..161 close="]"@162..163
+  #7 Integer@86..88/1 order=12 scope=#5 literal="42"@86..88
+  #8 Float@90..93/1 order=13 scope=#5 literal="1.5"@90..93
+  #9 String@95..101/1 order=14 scope=#5 literal="\"text\""@95..101
+  #10 TextBlock@103..124/1 order=15 scope=#5 literal="\"\"\"\n    block\n    \"\"\""@103..124
+  #11 Bool@126..130/1 order=16 scope=#5 literal="true"@126..130
+  #12 Null@132..136/1 order=17 scope=#5 literal="null"@132..136
+  #13 Duration@138..143/1 order=18 scope=#5 literal="1h30m"@138..143
+  #14 Tenor@145..147/1 order=19 scope=#5 literal="3M"@145..147
+  #15 Temporal@149..160/1 order=20 scope=#5 literal="@2026-09-03"@149..160
+owner o1 demo.expressions.names function file=0 FnDecl@165..228/16 name="names"@174..179 modifier="const"@165..170
+  param[0] "value"@180..185 type=n0
+  result=n1 body=n2
+n0 Ref builtin(i64) ScalarType@187..190/1
+n1 Ref builtin(i64) ScalarType@195..198/1
+n2 Region ArrowBody@199..228/10 arrow="=>"@199..201 steps=[] tail=n3
+n3 Apply identity(add_) Binary@202..228/9 operator="+"@219..220
+  left -> n4   right -> n7 via Paren@221..228/2
+n4 Apply callable(n5) Call@202..218/6
+  positional -> n6 Arg@212..217/2
+n5 Ref lexical(pc::scale) Name@202..211/2
+n6 Ref lexical(value) Name@212..217/1
+n7 Ref lexical(value) Name@222..227/1
+  #0 FnDecl@165..228/16 order=21 scope=#0 modifier="const"@165..170 keyword="fn"@171..173 name="names"@174..179
+  #1 ParamList@179..191/3 order=22 scope=#0 open="("@179..180 close=")"@190..191
+  #2 Param@180..190/2 order=23 scope=#0 name="value"@180..185 colon=":"@185..186
+  #3 ScalarType@187..190/1 order=24 scope=#0 keyword="i64"@187..190
+  #4 ReturnType@192..198/2 order=25 scope=#0 wrapped=#5 arrow="->"@192..194
+  #5 ScalarType@195..198/1 order=26 scope=#0 keyword="i64"@195..198
+  #6 ArrowBody@199..228/10 order=27 scope=#6 arrow="=>"@199..201
+  #7 Binary@202..228/9 order=28 scope=#6 operator="+"@219..220
+  #8 Call@202..218/6 order=29 scope=#6
+  #9 Name@202..211/2 order=30 scope=#6
+  #10 QualifiedName@202..211/1 order=31 scope=#6 name="pc"@202..204 qualifier="::"@204..206 name="scale"@206..211
+  #11 ArgList@211..218/3 order=32 scope=#6 open="("@211..212 close=")"@217..218
+  #12 Arg@212..217/2 order=33 scope=#6 wrapped=#13
+  #13 Name@212..217/1 order=34 scope=#6 name="value"@212..217
+  #14 Paren@221..228/2 order=35 scope=#6 wrapped=#15 open="("@221..222 close=")"@227..228
+  #15 Name@222..227/1 order=36 scope=#6 name="value"@222..227
+owner o2 demo.expressions.members function file=0 FnDecl@230..315/17 name="members"@239..246 modifier="const"@230..235
+  param[0] "side"@247..251 type=n0
+  param[1] "quote"@259..264 type=n1
+  result=n2 body=n3
+n0 Ref lexical(Side) NamedType@253..257/1
+n1 Ref lexical(Quote) NamedType@266..271/1
+n2 Ref builtin(bool) ScalarType@276..280/1
+n3 Region ArrowBody@281..315/9 arrow="=>"@281..283 steps=[] tail=n4
+n4 Apply identity(and_) Binary@284..315/8 operator="&&"@297..299
+  left -> n5   right:conditional -> n9
+n5 Apply identity(eq_) Binary@284..296/3 operator="=="@289..291
+  left -> n6   right -> n7
+n6 Ref lexical(side) Name@284..288/1
+n7 Apply identity(getattr_) ImpliedMember@292..296/1
+  key -> n8
+n8 Atom member("buy") ImpliedMember@292..296/1
+n9 Apply identity(gt_) Binary@300..315/4 operator=">"@310..311
+  left -> n10   right -> n13
+n10 Apply identity(getattr_) Member@300..309/2
+  base -> n11   key -> n12
+n11 Ref lexical(quote) Name@300..305/1
+n12 Atom member("bid") Member@300..309/2
+n13 Atom float("0.0") Float@312..315/1
+  #0 FnDecl@230..315/17 order=37 scope=#0 modifier="const"@230..235 keyword="fn"@236..238 name="members"@239..246
+  #1 ParamList@246..272/5 order=38 scope=#0 open="("@246..247 comma=","@257..258 close=")"@271..272
+  #2 Param@247..257/2 order=39 scope=#0 name="side"@247..251 colon=":"@251..252
+  #3 NamedType@253..257/1 order=40 scope=#0 name="Side"@253..257
+  #4 Param@259..271/2 order=41 scope=#0 name="quote"@259..264 colon=":"@264..265
+  #5 NamedType@266..271/1 order=42 scope=#0 name="Quote"@266..271
+  #6 ReturnType@273..280/2 order=43 scope=#0 wrapped=#7 arrow="->"@273..275
+  #7 ScalarType@276..280/1 order=44 scope=#0 keyword="bool"@276..280
+  #8 ArrowBody@281..315/9 order=45 scope=#8 arrow="=>"@281..283
+  #9 Binary@284..315/8 order=46 scope=#8 operator="&&"@297..299
+  #10 Binary@284..296/3 order=47 scope=#8 operator="=="@289..291
+  #11 Name@284..288/1 order=48 scope=#8 name="side"@284..288
+  #12 ImpliedMember@292..296/1 order=49 scope=#8 dot="."@292..293 name="buy"@293..296
+  #13 Binary@300..315/4 order=50 scope=#8 operator=">"@310..311
+  #14 Member@300..309/2 order=51 scope=#8 dot="."@305..306 name="bid"@306..309
+  #15 Name@300..305/1 order=52 scope=#8 name="quote"@300..305
+  #16 Float@312..315/1 order=53 scope=#8 literal="0.0"@312..315
+owner o3 demo.expressions.collections function file=0 FnDecl@317..657/55 name="collections"@326..337 modifier="const"@317..322
+  result=n0 body=n3
+n0 Apply type(Tuple) TupleType@343..358/3 open="<"@348..349 comma=","@352..353 close=">"@357..358
+  generic -> n1   generic -> n2
+n1 Ref builtin(i64) ScalarType@349..352/1
+n2 Ref builtin(i64) ScalarType@354..357/1
+n3 Region Block@359..657/49 open="{"@359..360 close="}"@656..657 steps=[n4, n8, n11, n13, n18, n26, n30, n32, n34, n42, n50]
+n4 Bind "pair"@369..373 let default=n5 LocalDecl@365..382/4
+n5 Apply aggregate(product) Tuple@376..382/3 open="("@376..377 comma=","@378..379 close=")"@381..382
+  positional -> n6   positional -> n7
+n6 Atom integer("1") Integer@377..378/1
+n7 Atom integer("2") Integer@380..381/1
+n8 Bind "single"@391..397 let default=n9 LocalDecl@387..404/3
+n9 Apply aggregate(product) Tuple@400..404/2 open="("@400..401 comma=","@402..403 close=")"@403..404
+  positional -> n10
+n10 Atom integer("1") Integer@401..402/1
+n11 Bind "empty"@413..418 let default=n12 LocalDecl@409..423/2
+n12 Apply aggregate(product) Tuple@421..423/1 open="("@421..422 close=")"@422..423
+n13 Bind "items"@432..437 let default=n14 LocalDecl@428..449/5
+n14 Apply aggregate(sequence) Sequence@440..449/4 open="["@440..441 comma=","@442..443 comma=","@445..446 close="]"@448..449
+  positional -> n15   positional -> n16   positional -> n17
+n15 Atom integer("1") Integer@441..442/1
+n16 Atom absent Hole@444..445/1
+n17 Atom integer("3") Integer@447..448/1
+n18 Bind "keyed"@458..463 let default=n19 LocalDecl@454..482/8
+n19 Apply aggregate(sequence) Sequence@466..482/7 open="["@466..467 comma=","@473..474 close="]"@481..482
+  positional -> n20   positional -> n23
+n20 Apply aggregate(product) SequencePair@467..473/3
+  key -> n21   value -> n22
+n21 Atom integer("1") Integer@467..468/1
+n22 Atom string("\"a\"") String@470..473/1
+n23 Apply aggregate(product) SequencePair@475..481/3
+  key -> n24   value -> n25
+n24 Atom integer("2") Integer@475..476/1
+n25 Atom string("\"b\"") String@478..481/1
+n26 Bind "members"@491..498 let default=n27 LocalDecl@487..508/4
+n27 Apply aggregate(braces) Set@501..508/3 open="{"@501..502 comma=","@503..504 comma=","@506..507 close="}"@507..508
+  positional -> n28   positional -> n29
+n28 Atom integer("1") Integer@502..503/1
+n29 Atom integer("2") Integer@505..506/1
+n30 Bind "empty_set"@517..526 let default=n31 LocalDecl@513..532/2
+n31 Apply aggregate(braces) Set@529..532/1 open="{"@529..530 comma=","@530..531 close="}"@531..532
+n32 Bind "empty_dict"@541..551 let default=n33 LocalDecl@537..557/2
+n33 Apply aggregate(braces) Keyed@554..557/1 open="{"@554..555 close="}"@556..557
+n34 Bind "fields"@566..572 let default=n35 LocalDecl@562..597/8
+n35 Apply aggregate(braces) Keyed@575..597/7 open="{"@575..576 comma=","@584..585 close="}"@596..597
+  positional -> n36   positional -> n39
+n36 Apply aggregate(product) SequencePair@576..584/3
+  key -> n37   value -> n38
+n37 Ref lexical(bid) Name@576..579/1
+n38 Atom float("1.0") Float@581..584/1
+n39 Apply aggregate(product) SequencePair@586..596/3
+  key -> n40   value -> n41
+n40 Atom string("\"ask\"") String@586..591/1
+n41 Atom float("2.0") Float@593..596/1
+n42 Bind "squares"@606..613 let default=n43 LocalDecl@602..639/8
+n43 Iterate each ListComprehension@616..639/7 open="["@616..617 close="]"@638..639 domain=n44 binders=["i"@621..622] body=n47 collect=list
+n44 Apply range Range@626..631/3 operator="..<"@627..630
+  lower -> n45   upper -> n46
+n45 Atom integer("0") Integer@626..627/1
+n46 Atom integer("3") Integer@630..631/1
+n47 Apply identity(mul_) Binary@633..638/3 operator="*"@635..636
+  left -> n48   right -> n49
+n48 Ref lexical(i) Name@633..634/1
+n49 Ref lexical(i) Name@637..638/1
+n50 Leave owner Return@644..655/2 value=n51
+n51 Ref lexical(pair) Name@651..655/1
+  #0 FnDecl@317..657/55 order=54 scope=#0 modifier="const"@317..322 keyword="fn"@323..325 name="collections"@326..337
+  #1 ParamList@337..339/1 order=55 scope=#0 open="("@337..338 close=")"@338..339
+  #2 ReturnType@340..358/4 order=56 scope=#0 wrapped=#3 arrow="->"@340..342
+  #3 TupleType@343..358/3 order=57 scope=#0 keyword="tuple"@343..348 open="<"@348..349 comma=","@352..353 close=">"@357..358
+  #4 ScalarType@349..352/1 order=58 scope=#0 keyword="i64"@349..352
+  #5 ScalarType@354..357/1 order=59 scope=#0 keyword="i64"@354..357
+  #6 Block@359..657/49 order=60 scope=#0 open="{"@359..360 close="}"@656..657
+  #7 LocalDecl@365..382/4 order=61 scope=#7 keyword="let"@365..368 name="pair"@369..373 equals="="@374..375
+  #8 Tuple@376..382/3 order=62 scope=#7 open="("@376..377 comma=","@378..379 close=")"@381..382
+  #9 Integer@377..378/1 order=63 scope=#7 literal="1"@377..378
+  #10 Integer@380..381/1 order=64 scope=#7 literal="2"@380..381
+  #11 LocalDecl@387..404/3 order=65 scope=#11 keyword="let"@387..390 name="single"@391..397 equals="="@398..399
+  #12 Tuple@400..404/2 order=66 scope=#11 open="("@400..401 comma=","@402..403 close=")"@403..404
+  #13 Integer@401..402/1 order=67 scope=#11 literal="1"@401..402
+  #14 LocalDecl@409..423/2 order=68 scope=#14 keyword="let"@409..412 name="empty"@413..418 equals="="@419..420
+  #15 Tuple@421..423/1 order=69 scope=#14 open="("@421..422 close=")"@422..423
+  #16 LocalDecl@428..449/5 order=70 scope=#16 keyword="let"@428..431 name="items"@432..437 equals="="@438..439
+  #17 Sequence@440..449/4 order=71 scope=#16 open="["@440..441 comma=","@442..443 comma=","@445..446 close="]"@448..449
+  #18 Integer@441..442/1 order=72 scope=#16 literal="1"@441..442
+  #19 Hole@444..445/1 order=73 scope=#16 placeholder="_"@444..445
+  #20 Integer@447..448/1 order=74 scope=#16 literal="3"@447..448
+  #21 LocalDecl@454..482/8 order=75 scope=#21 keyword="let"@454..457 name="keyed"@458..463 equals="="@464..465
+  #22 Sequence@466..482/7 order=76 scope=#21 open="["@466..467 comma=","@473..474 close="]"@481..482
+  #23 SequencePair@467..473/3 order=77 scope=#21 colon=":"@468..469
+  #24 Integer@467..468/1 order=78 scope=#21 literal="1"@467..468
+  #25 String@470..473/1 order=79 scope=#21 literal="\"a\""@470..473
+  #26 SequencePair@475..481/3 order=80 scope=#21 colon=":"@476..477
+  #27 Integer@475..476/1 order=81 scope=#21 literal="2"@475..476
+  #28 String@478..481/1 order=82 scope=#21 literal="\"b\""@478..481
+  #29 LocalDecl@487..508/4 order=83 scope=#29 keyword="let"@487..490 name="members"@491..498 equals="="@499..500
+  #30 Set@501..508/3 order=84 scope=#29 open="{"@501..502 comma=","@503..504 comma=","@506..507 close="}"@507..508
+  #31 Integer@502..503/1 order=85 scope=#29 literal="1"@502..503
+  #32 Integer@505..506/1 order=86 scope=#29 literal="2"@505..506
+  #33 LocalDecl@513..532/2 order=87 scope=#33 keyword="let"@513..516 name="empty_set"@517..526 equals="="@527..528
+  #34 Set@529..532/1 order=88 scope=#33 open="{"@529..530 comma=","@530..531 close="}"@531..532
+  #35 LocalDecl@537..557/2 order=89 scope=#35 keyword="let"@537..540 name="empty_dict"@541..551 equals="="@552..553
+  #36 Keyed@554..557/1 order=90 scope=#35 open="{"@554..555 colon=":"@555..556 close="}"@556..557
+  #37 LocalDecl@562..597/8 order=91 scope=#37 keyword="let"@562..565 name="fields"@566..572 equals="="@573..574
+  #38 Keyed@575..597/7 order=92 scope=#37 open="{"@575..576 comma=","@584..585 close="}"@596..597
+  #39 SequencePair@576..584/3 order=93 scope=#37 colon=":"@579..580
+  #40 Name@576..579/1 order=94 scope=#37 name="bid"@576..579
+  #41 Float@581..584/1 order=95 scope=#37 literal="1.0"@581..584
+  #42 SequencePair@586..596/3 order=96 scope=#37 colon=":"@591..592
+  #43 String@586..591/1 order=97 scope=#37 literal="\"ask\""@586..591
+  #44 Float@593..596/1 order=98 scope=#37 literal="2.0"@593..596
+  #45 LocalDecl@602..639/8 order=99 scope=#45 keyword="let"@602..605 name="squares"@606..613 equals="="@614..615
+  #46 ListComprehension@616..639/7 order=100 scope=#45 open="["@616..617 keyword="for"@617..620 name="i"@621..622 keyword="in"@623..625 colon=":"@631..632 close="]"@638..639
+  #47 Range@626..631/3 order=101 scope=#45 operator="..<"@627..630
+  #48 Integer@626..627/1 order=102 scope=#45 literal="0"@626..627
+  #49 Integer@630..631/1 order=103 scope=#45 literal="3"@630..631
+  #50 Binary@633..638/3 order=104 scope=#45 operator="*"@635..636
+  #51 Name@633..634/1 order=105 scope=#45 name="i"@633..634
+  #52 Name@637..638/1 order=106 scope=#45 name="i"@637..638
+  #53 Return@644..655/2 order=107 scope=#53 keyword="return"@644..650
+  #54 Name@651..655/1 order=108 scope=#53 name="pair"@651..655
+owner o4 demo.expressions.packs function file=0 FnDecl@659..792/26 name="packs"@662..667
+  generic[0] "Ps"@671..673 generic_pack
+  param[0] "values"@675..681 pack type=n0
+  result=n2 body=n3
+n0 Apply type(Pack) PackType@686..690/2 open="{"@686..687 close="}"@689..690
+  element_type -> n1
+n1 Ref lexical(Ps) NamedType@687..689/1
+n2 Ref builtin(i64) ScalarType@695..698/1
+n3 Region Block@699..792/17 open="{"@699..700 close="}"@791..792 steps=[n4, n14]
+n4 Bind "keys"@709..713 let default=n5 LocalDecl@705..762/10
+n5 Iterate each PackComprehension@716..762/9 open="{"@716..717 close="}"@761..762 domain=n6 binders=["key"@721..724] body=n9 collect=pack
+n6 Apply callable(n7) Call@728..740/5
+  positional -> n8 Arg@737..739/2
+n7 Ref lexical(arg_keys) Name@728..736/1
+n8 Ref lexical(Ps) Name@737..739/1
+n9 Apply predicate(membership) PackKeyMembership@742..761/3 open="("@757..758 close=")"@760..761
+  element -> n10   domain -> n11
+n10 Ref lexical(key) Name@742..745/1
+n11 Apply callable(n12) PackKeyMembership@742..761/3 open="("@757..758 close=")"@760..761
+  positional -> n13
+n12 Ref lexical(arg_keys) PackKeyMembership@742..761/3 open="("@757..758 close=")"@760..761
+n13 Ref lexical(Ps) Name@758..760/1
+n14 Leave owner Return@767..790/6 value=n15
+n15 Apply callable(n16) Call@774..790/5
+  spread -> n17 PackSpreadArg@780..789/2
+n16 Ref lexical(total) Name@774..779/1
+n17 Ref lexical(values) Name@783..789/1
+  #0 FnDecl@659..792/26 order=109 scope=#0 keyword="fn"@659..661 name="packs"@662..667
+  #1 GenericParams@667..674/2 order=110 scope=#0 open="<"@667..668 close=">"@673..674
+  #2 GenericParam@668..673/1 order=111 scope=#0 ellipsis="..."@668..671 name="Ps"@671..673
+  #3 ParamList@674..691/4 order=112 scope=#0 open="("@674..675 close=")"@690..691
+  #4 Param@675..690/3 order=113 scope=#0 name="values"@675..681 colon=":"@681..682 ellipsis="..."@683..686
+  #5 PackType@686..690/2 order=114 scope=#0 open="{"@686..687 close="}"@689..690
+  #6 NamedType@687..689/1 order=115 scope=#0 name="Ps"@687..689
+  #7 ReturnType@692..698/2 order=116 scope=#0 wrapped=#8 arrow="->"@692..694
+  #8 ScalarType@695..698/1 order=117 scope=#0 keyword="i64"@695..698
+  #9 Block@699..792/17 order=118 scope=#0 open="{"@699..700 close="}"@791..792
+  #10 LocalDecl@705..762/10 order=119 scope=#10 keyword="let"@705..708 name="keys"@709..713 equals="="@714..715
+  #11 PackComprehension@716..762/9 order=120 scope=#10 open="{"@716..717 keyword="for"@717..720 name="key"@721..724 keyword="in"@725..727 colon=":"@740..741 close="}"@761..762
+  #12 Call@728..740/5 order=121 scope=#10
+  #13 Name@728..736/1 order=122 scope=#10 name="arg_keys"@728..736
+  #14 ArgList@736..740/3 order=123 scope=#10 open="("@736..737 close=")"@739..740
+  #15 Arg@737..739/2 order=124 scope=#10 wrapped=#16
+  #16 Name@737..739/1 order=125 scope=#10 name="Ps"@737..739
+  #17 PackKeyMembership@742..761/3 order=126 scope=#10 keyword="in"@746..748 name="arg_keys"@749..757 open="("@757..758 close=")"@760..761
+  #18 Name@742..745/1 order=127 scope=#10 name="key"@742..745
+  #19 Name@758..760/1 order=128 scope=#10 name="Ps"@758..760
+  #20 Return@767..790/6 order=129 scope=#20 keyword="return"@767..773
+  #21 Call@774..790/5 order=130 scope=#20
+  #22 Name@774..779/1 order=131 scope=#20 name="total"@774..779
+  #23 ArgList@779..790/3 order=132 scope=#20 open="("@779..780 close=")"@789..790
+  #24 PackSpreadArg@780..789/2 order=133 scope=#20 wrapped=#25 ellipsis="..."@780..783
+  #25 Name@783..789/1 order=134 scope=#20 name="values"@783..789
+owner o5 demo.expressions.constructions function file=0 FnDecl@794..1267/103 name="constructions"@803..816 modifier="const"@794..799
+  param[0] "x"@817..818 type=n0
+  result=n1 body=n2
+n0 Ref builtin(i64) ScalarType@820..823/1
+n1 Ref builtin(bool) ScalarType@828..832/1
+n2 Region Block@833..1267/97 open="{"@833..834 close="}"@1266..1267 steps=[n3, n8, n15, n21, n28, n32, n36, n39, n47, n61]
+n3 Bind "boxed"@843..848 let default=n4 LocalDecl@839..869/7
+n4 Apply callable(n5) TypedConstructor@851..869/6
+  generic -> n6   labelled "value"@860..865 -> n7 Arg@860..868/2
+n5 Ref lexical(Box) TypedConstructor@851..869/6
+n6 Ref builtin(i64) ScalarType@855..858/1
+n7 Atom integer("7") Integer@867..868/1
+n8 Bind "compared"@878..886 let default=n9 LocalDecl@874..896/7
+n9 Select UndecidedConstructor@889..896/6
+  static(constructor) -> n10
+  static(comparison) -> n14
+n10 Apply callable(n11) UndecidedConstructor@889..896/6
+  generic -> n12   positional -> n13 Arg@894..895/2
+n11 Ref lexical(a) UndecidedConstructor@889..896/6
+n12 Ref lexical(b) NamedType@891..892/1
+n13 Ref lexical(c) Name@894..895/1
+n14 Gap UnreadComparison@889..896/0 open="<"@890..891 close=">"@892..893 open="("@893..894 close=")"@895..896 surviving=[]
+n15 Bind "reference"@905..914 let default=n16 LocalDecl@901..937/8
+n16 Apply callable(n17) Call@917..937/7
+  labelled "f"@923..924 -> n18 Arg@923..936/4
+n17 Ref lexical(apply) Name@917..922/1
+n18 Apply specialize FunctionReference@926..936/3
+  callee -> n19   generic -> n20
+n19 Ref lexical(twice) FunctionReference@926..936/3
+n20 Ref builtin(i64) ScalarType@932..935/1
+n21 Bind "change"@946..952 let default=n22 LocalDecl@942..985/9
+n22 Apply callable(n23) DeltaConstructor@955..985/8
+  generic -> n24   labelled "added"@972..977 -> n26 Arg@972..984/3
+n23 Ref builtin(delta) DeltaConstructor@955..985/8
+n24 Apply type(List) ListType@961..970/2 open="<"@965..966 close=">"@969..970
+  generic -> n25
+n25 Ref builtin(f64) ScalarType@966..969/1
+n26 Apply aggregate(sequence) Sequence@979..984/2 open="["@979..980 close="]"@983..984
+  positional -> n27
+n27 Atom float("1.0") Float@980..983/1
+n28 Bind "failure"@994..1001 let default=n29 LocalDecl@990..1025/5
+n29 Apply callable(n30) TypeCall@1004..1025/4
+  labelled "message"@1010..1017 -> n31 Arg@1010..1024/2
+n30 Ref builtin(error) TypeCall@1004..1025/4
+n31 Atom string("\"bad\"") String@1019..1024/1
+n32 Bind "text"@1034..1038 let default=n33 LocalDecl@1030..1047/5
+n33 Apply callable(n34) TypeCall@1041..1047/4
+  positional -> n35 Arg@1045..1046/2
+n34 Ref builtin(str) TypeCall@1041..1047/4
+n35 Ref lexical(x) Name@1045..1046/1
+n36 Bind "kind"@1056..1060 let default=n37 LocalDecl@1052..1070/3
+n37 Apply type_query TypeOf@1063..1070/2 open="("@1067..1068 close=")"@1069..1070
+  operand:cold -> n38
+n38 Ref lexical(x) Name@1068..1069/1
+n39 Bind "lambda"@1079..1085 let default=n40 LocalDecl@1075..1117/12
+n40 Lambda Fn@1088..1117/11 result=n42 body=n43
+  param[0] "y"@1091..1092
+  param[1] "z"@1094..1095 type=n41
+n41 Ref builtin(i64) ScalarType@1097..1100/1
+n42 Ref builtin(i64) ScalarType@1105..1108/1
+n43 Region ArrowBody@1109..1117/4 arrow="=>"@1109..1111 steps=[] tail=n44
+n44 Apply identity(add_) Binary@1112..1117/3 operator="+"@1114..1115
+  left -> n45   right -> n46
+n45 Ref lexical(y) Name@1112..1113/1
+n46 Ref lexical(z) Name@1116..1117/1
+n47 Bind "configured"@1126..1136 let default=n48 LocalDecl@1122..1196/20
+n48 Apply identity(add_) Binary@1139..1196/19 operator="+"@1163..1164
+  left -> n49   config "zero"@1165..1169 -> n55 ConfigArg@1165..1177/2   right -> n57
+n49 Apply callable(n50) Call@1139..1162/10
+  config "zero"@1143..1147 -> n51 ConfigArg@1143..1155/2   positional -> n53 Arg@1157..1158/2   positional -> n54 Arg@1160..1161/2
+n50 Ref lexical(add) Name@1139..1142/1
+n51 Apply identity(getattr_) ImpliedMember@1149..1155/1
+  key -> n52
+n52 Atom member("error") ImpliedMember@1149..1155/1
+n53 Ref lexical(x) Name@1157..1158/1
+n54 Atom integer("1") Integer@1160..1161/1
+n55 Apply identity(getattr_) ImpliedMember@1171..1177/1
+  key -> n56
+n56 Atom member("error") ImpliedMember@1171..1177/1
+n57 Apply identity(neg_) Unary@1179..1196/5 operator="-"@1179..1180
+  config "zero"@1181..1185 -> n58 ConfigArg@1181..1193/2   operand -> n60
+n58 Apply identity(getattr_) ImpliedMember@1187..1193/1
+  key -> n59
+n59 Atom member("error") ImpliedMember@1187..1193/1
+n60 Ref lexical(x) Name@1195..1196/1
+n61 Leave owner Return@1201..1265/20 value=n62
+n62 Select If@1208..1265/19
+  boolean(n63) -> n66
+  default -> n68
+n63 Apply identity(gt_) Binary@1211..1216/3 operator=">"@1213..1214
+  left -> n64   right -> n65
+n64 Ref lexical(x) Name@1211..1212/1
+n65 Atom integer("0") Integer@1215..1216/1
+n66 Region Block@1217..1225/3 open="{"@1217..1218 close="}"@1224..1225 steps=[] tail=n67 via Expr@1219..1223/2
+n67 Atom bool(true) Bool@1219..1223/1
+n68 Select If@1231..1265/12
+  boolean(n69) -> n72
+  default -> n74
+n69 Apply identity(lt_) Binary@1234..1239/3 operator="<"@1236..1237
+  left -> n70   right -> n71
+n70 Ref lexical(x) Name@1234..1235/1
+n71 Atom integer("0") Integer@1238..1239/1
+n72 Region Block@1240..1249/3 open="{"@1240..1241 close="}"@1248..1249 steps=[] tail=n73 via Expr@1242..1247/2
+n73 Atom bool(false) Bool@1242..1247/1
+n74 Region Block@1255..1265/5 open="{"@1255..1256 close="}"@1264..1265 steps=[] tail=n75 via Expr@1257..1263/4
+n75 Apply identity(eq_) Binary@1257..1263/3 operator="=="@1259..1261
+  left -> n76   right -> n77
+n76 Ref lexical(x) Name@1257..1258/1
+n77 Atom integer("0") Integer@1262..1263/1
+  #0 FnDecl@794..1267/103 order=135 scope=#0 modifier="const"@794..799 keyword="fn"@800..802 name="constructions"@803..816
+  #1 ParamList@816..824/3 order=136 scope=#0 open="("@816..817 close=")"@823..824
+  #2 Param@817..823/2 order=137 scope=#0 name="x"@817..818 colon=":"@818..819
+  #3 ScalarType@820..823/1 order=138 scope=#0 keyword="i64"@820..823
+  #4 ReturnType@825..832/2 order=139 scope=#0 wrapped=#5 arrow="->"@825..827
+  #5 ScalarType@828..832/1 order=140 scope=#0 keyword="bool"@828..832
+  #6 Block@833..1267/97 order=141 scope=#0 open="{"@833..834 close="}"@1266..1267
+  #7 LocalDecl@839..869/7 order=142 scope=#7 keyword="let"@839..842 name="boxed"@843..848 equals="="@849..850
+  #8 TypedConstructor@851..869/6 order=143 scope=#7 name="Box"@851..854
+  #9 GenericArgs@854..859/2 order=144 scope=#7 open="<"@854..855 close=">"@858..859
+  #10 ScalarType@855..858/1 order=145 scope=#7 keyword="i64"@855..858
+  #11 ArgList@859..869/3 order=146 scope=#7 open="("@859..860 close=")"@868..869
+  #12 Arg@860..868/2 order=147 scope=#7 wrapped=#13 label="value"@860..865 colon=":"@865..866
+  #13 Integer@867..868/1 order=148 scope=#7 literal="7"@867..868
+  #14 LocalDecl@874..896/7 order=149 scope=#14 keyword="let"@874..877 name="compared"@878..886 equals="="@887..888
+  #15 UndecidedConstructor@889..896/6 order=150 scope=#14 name="a"@889..890
+  #16 GenericArgs@890..893/2 order=151 scope=#14 open="<"@890..891 close=">"@892..893
+  #17 NamedType@891..892/1 order=152 scope=#14 name="b"@891..892
+  #18 ArgList@893..896/3 order=153 scope=#14 open="("@893..894 close=")"@895..896
+  #19 Arg@894..895/2 order=154 scope=#14 wrapped=#20
+  #20 Name@894..895/1 order=155 scope=#14 name="c"@894..895
+  #21 LocalDecl@901..937/8 order=156 scope=#21 keyword="let"@901..904 name="reference"@905..914 equals="="@915..916
+  #22 Call@917..937/7 order=157 scope=#21
+  #23 Name@917..922/1 order=158 scope=#21 name="apply"@917..922
+  #24 ArgList@922..937/5 order=159 scope=#21 open="("@922..923 close=")"@936..937
+  #25 Arg@923..936/4 order=160 scope=#21 wrapped=#26 label="f"@923..924 colon=":"@924..925
+  #26 FunctionReference@926..936/3 order=161 scope=#21 name="twice"@926..931
+  #27 GenericArgs@931..936/2 order=162 scope=#21 open="<"@931..932 close=">"@935..936
+  #28 ScalarType@932..935/1 order=163 scope=#21 keyword="i64"@932..935
+  #29 LocalDecl@942..985/9 order=164 scope=#29 keyword="let"@942..945 name="change"@946..952 equals="="@953..954
+  #30 DeltaConstructor@955..985/8 order=165 scope=#29 keyword="delta"@955..960
+  #31 GenericArgs@960..971/3 order=166 scope=#29 open="<"@960..961 close=">"@970..971
+  #32 ListType@961..970/2 order=167 scope=#29 keyword="list"@961..965 open="<"@965..966 close=">"@969..970
+  #33 ScalarType@966..969/1 order=168 scope=#29 keyword="f64"@966..969
+  #34 ArgList@971..985/4 order=169 scope=#29 open="("@971..972 close=")"@984..985
+  #35 Arg@972..984/3 order=170 scope=#29 wrapped=#36 label="added"@972..977 colon=":"@977..978
+  #36 Sequence@979..984/2 order=171 scope=#29 open="["@979..980 close="]"@983..984
+  #37 Float@980..983/1 order=172 scope=#29 literal="1.0"@980..983
+  #38 LocalDecl@990..1025/5 order=173 scope=#38 keyword="let"@990..993 name="failure"@994..1001 equals="="@1002..1003
+  #39 TypeCall@1004..1025/4 order=174 scope=#38 keyword="error"@1004..1009
+  #40 ArgList@1009..1025/3 order=175 scope=#38 open="("@1009..1010 close=")"@1024..1025
+  #41 Arg@1010..1024/2 order=176 scope=#38 wrapped=#42 label="message"@1010..1017 colon=":"@1017..1018
+  #42 String@1019..1024/1 order=177 scope=#38 literal="\"bad\""@1019..1024
+  #43 LocalDecl@1030..1047/5 order=178 scope=#43 keyword="let"@1030..1033 name="text"@1034..1038 equals="="@1039..1040
+  #44 TypeCall@1041..1047/4 order=179 scope=#43 keyword="str"@1041..1044
+  #45 ArgList@1044..1047/3 order=180 scope=#43 open="("@1044..1045 close=")"@1046..1047
+  #46 Arg@1045..1046/2 order=181 scope=#43 wrapped=#47
+  #47 Name@1045..1046/1 order=182 scope=#43 name="x"@1045..1046
+  #48 LocalDecl@1052..1070/3 order=183 scope=#48 keyword="let"@1052..1055 name="kind"@1056..1060 equals="="@1061..1062
+  #49 TypeOf@1063..1070/2 order=184 scope=#48 keyword="type"@1063..1067 open="("@1067..1068 close=")"@1069..1070
+  #50 Name@1068..1069/1 order=185 scope=#48 name="x"@1068..1069
+  #51 LocalDecl@1075..1117/12 order=186 scope=#51 keyword="let"@1075..1078 name="lambda"@1079..1085 equals="="@1086..1087
+  #52 Fn@1088..1117/11 order=187 scope=#51 keyword="fn"@1088..1090
+  #53 ParamList@1090..1101/4 order=188 scope=#51 open="("@1090..1091 comma=","@1092..1093 close=")"@1100..1101
+  #54 LambdaParam@1091..1092/1 order=189 scope=#51 name="y"@1091..1092
+  #55 LambdaParam@1094..1100/2 order=190 scope=#51 name="z"@1094..1095 colon=":"@1095..1096
+  #56 ScalarType@1097..1100/1 order=191 scope=#51 keyword="i64"@1097..1100
+  #57 ReturnType@1102..1108/2 order=192 scope=#51 wrapped=#58 arrow="->"@1102..1104
+  #58 ScalarType@1105..1108/1 order=193 scope=#51 keyword="i64"@1105..1108
+  #59 ArrowBody@1109..1117/4 order=194 scope=#51 arrow="=>"@1109..1111
+  #60 Binary@1112..1117/3 order=195 scope=#51 operator="+"@1114..1115
+  #61 Name@1112..1113/1 order=196 scope=#51 name="y"@1112..1113
+  #62 Name@1116..1117/1 order=197 scope=#51 name="z"@1116..1117
+  #63 LocalDecl@1122..1196/20 order=198 scope=#63 keyword="let"@1122..1125 name="configured"@1126..1136 equals="="@1137..1138
+  #64 Binary@1139..1196/19 order=199 scope=#63 operator="+"@1163..1164
+  #65 Call@1139..1162/10 order=200 scope=#63
+  #66 Name@1139..1142/1 order=201 scope=#63 name="add"@1139..1142
+  #67 OperatorConfig@1142..1156/3 order=202 scope=#63 open="{"@1142..1143 close="}"@1155..1156
+  #68 ConfigArg@1143..1155/2 order=203 scope=#63 wrapped=#69 label="zero"@1143..1147 colon=":"@1147..1148
+  #69 ImpliedMember@1149..1155/1 order=204 scope=#63 dot="."@1149..1150 keyword="error"@1150..1155
+  #70 ArgList@1156..1162/5 order=205 scope=#63 open="("@1156..1157 comma=","@1158..1159 close=")"@1161..1162
+  #71 Arg@1157..1158/2 order=206 scope=#63 wrapped=#72
+  #72 Name@1157..1158/1 order=207 scope=#63 name="x"@1157..1158
+  #73 Arg@1160..1161/2 order=208 scope=#63 wrapped=#74
+  #74 Integer@1160..1161/1 order=209 scope=#63 literal="1"@1160..1161
+  #75 OperatorConfig@1164..1178/3 order=210 scope=#63 open="{"@1164..1165 close="}"@1177..1178
+  #76 ConfigArg@1165..1177/2 order=211 scope=#63 wrapped=#77 label="zero"@1165..1169 colon=":"@1169..1170
+  #77 ImpliedMember@1171..1177/1 order=212 scope=#63 dot="."@1171..1172 keyword="error"@1172..1177
+  #78 Unary@1179..1196/5 order=213 scope=#63 operator="-"@1179..1180
+  #79 OperatorConfig@1180..1194/3 order=214 scope=#63 open="{"@1180..1181 close="}"@1193..1194
+  #80 ConfigArg@1181..1193/2 order=215 scope=#63 wrapped=#81 label="zero"@1181..1185 colon=":"@1185..1186
+  #81 ImpliedMember@1187..1193/1 order=216 scope=#63 dot="."@1187..1188 keyword="error"@1188..1193
+  #82 Name@1195..1196/1 order=217 scope=#63 name="x"@1195..1196
+  #83 Return@1201..1265/20 order=218 scope=#83 keyword="return"@1201..1207
+  #84 If@1208..1265/19 order=219 scope=#83 keyword="if"@1208..1210 keyword="else"@1226..1230
+  #85 Binary@1211..1216/3 order=220 scope=#83 operator=">"@1213..1214
+  #86 Name@1211..1212/1 order=221 scope=#83 name="x"@1211..1212
+  #87 Integer@1215..1216/1 order=222 scope=#83 literal="0"@1215..1216
+  #88 Block@1217..1225/3 order=223 scope=#83 open="{"@1217..1218 close="}"@1224..1225
+  #89 Expr@1219..1223/2 order=224 scope=#83 wrapped=#90
+  #90 Bool@1219..1223/1 order=225 scope=#83 literal="true"@1219..1223
+  #91 If@1231..1265/12 order=226 scope=#83 keyword="if"@1231..1233 keyword="else"@1250..1254
+  #92 Binary@1234..1239/3 order=227 scope=#83 operator="<"@1236..1237
+  #93 Name@1234..1235/1 order=228 scope=#83 name="x"@1234..1235
+  #94 Integer@1238..1239/1 order=229 scope=#83 literal="0"@1238..1239
+  #95 Block@1240..1249/3 order=230 scope=#83 open="{"@1240..1241 close="}"@1248..1249
+  #96 Expr@1242..1247/2 order=231 scope=#83 wrapped=#97
+  #97 Bool@1242..1247/1 order=232 scope=#83 literal="false"@1242..1247
+  #98 Block@1255..1265/5 order=233 scope=#83 open="{"@1255..1256 close="}"@1264..1265
+  #99 Expr@1257..1263/4 order=234 scope=#83 wrapped=#100
+  #100 Binary@1257..1263/3 order=235 scope=#83 operator="=="@1259..1261
+  #101 Name@1257..1258/1 order=236 scope=#83 name="x"@1257..1258
+  #102 Integer@1262..1263/1 order=237 scope=#83 literal="0"@1262..1263
+  #103 UnreadComparison@889..896/0 order=150 scope=#14 synthetic name="a"@889..890 open="<"@890..891 close=">"@892..893 open="("@893..894 close=")"@895..896
+owner o6 demo.expressions.evaluated test file=0 TestDecl@1269..1364/23 name="evaluated"@1274..1283
+  body=n0
+n0 Region Block@1284..1364/22 open="{"@1284..1285 close="}"@1363..1364 steps=[n1, n9]
+n1 Apply assert Assert@1290..1335/12
+  operand -> n2
+n2 Apply identity(eq_) Binary@1297..1335/11 operator="=="@1331..1333
+  left -> n3   right -> n8
+n3 Apply eval Eval@1297..1330/9
+  config "length"@1302..1308 -> n4 ConfigArg@1302..1312/2   target -> n5
+n4 Atom duration("4s") Duration@1310..1312/1
+n5 Apply callable(n6) Call@1314..1330/5
+  labelled "every"@1320..1325 -> n7 Arg@1320..1329/2
+n6 Ref lexical(beats) Name@1314..1319/1
+n7 Atom duration("1s") Duration@1327..1329/1
+n8 Atom integer("3") Integer@1334..1335/1
+n9 Apply assert Assert@1340..1362/9
+  operand -> n10
+n10 Apply identity(eq_) Binary@1347..1362/8 operator="=="@1358..1360
+  left -> n11   right -> n17
+n11 Apply identity(not_) Unary@1347..1357/6 operator="!"@1347..1348
+  operand -> n12
+n12 Apply identity(getitem_) Index@1348..1357/5 open="["@1354..1355 close="]"@1356..1357
+  base -> n13   key -> n16
+n13 Apply aggregate(sequence) Sequence@1348..1354/3 open="["@1348..1349 comma=","@1350..1351 close="]"@1353..1354
+  positional -> n14   positional -> n15
+n14 Atom integer("1") Integer@1349..1350/1
+n15 Atom integer("2") Integer@1352..1353/1
+n16 Atom integer("0") Integer@1355..1356/1
+n17 Atom integer("1") Integer@1361..1362/1
+  #0 TestDecl@1269..1364/23 order=238 scope=#0 keyword="test"@1269..1273 name="evaluated"@1274..1283
+  #1 Block@1284..1364/22 order=239 scope=#0 open="{"@1284..1285 close="}"@1363..1364
+  #2 Assert@1290..1335/12 order=240 scope=#0 keyword="assert"@1290..1296
+  #3 Binary@1297..1335/11 order=241 scope=#0 operator="=="@1331..1333
+  #4 Eval@1297..1330/9 order=242 scope=#0 keyword="eval"@1297..1301
+  #5 OperatorConfig@1301..1313/3 order=243 scope=#0 open="{"@1301..1302 close="}"@1312..1313
+  #6 ConfigArg@1302..1312/2 order=244 scope=#0 wrapped=#7 label="length"@1302..1308 colon=":"@1308..1309
+  #7 Duration@1310..1312/1 order=245 scope=#0 literal="4s"@1310..1312
+  #8 Call@1314..1330/5 order=246 scope=#0
+  #9 Name@1314..1319/1 order=247 scope=#0 name="beats"@1314..1319
+  #10 ArgList@1319..1330/3 order=248 scope=#0 open="("@1319..1320 close=")"@1329..1330
+  #11 Arg@1320..1329/2 order=249 scope=#0 wrapped=#12 label="every"@1320..1325 colon=":"@1325..1326
+  #12 Duration@1327..1329/1 order=250 scope=#0 literal="1s"@1327..1329
+  #13 Integer@1334..1335/1 order=251 scope=#0 literal="3"@1334..1335
+  #14 Assert@1340..1362/9 order=252 scope=#0 keyword="assert"@1340..1346
+  #15 Binary@1347..1362/8 order=253 scope=#0 operator="=="@1358..1360
+  #16 Unary@1347..1357/6 order=254 scope=#0 operator="!"@1347..1348
+  #17 Index@1348..1357/5 order=255 scope=#0 open="["@1354..1355 close="]"@1356..1357
+  #18 Sequence@1348..1354/3 order=256 scope=#0 open="["@1348..1349 comma=","@1350..1351 close="]"@1353..1354
+  #19 Integer@1349..1350/1 order=257 scope=#0 literal="1"@1349..1350
+  #20 Integer@1352..1353/1 order=258 scope=#0 literal="2"@1352..1353
+  #21 Integer@1355..1356/1 order=259 scope=#0 literal="0"@1355..1356
+  #22 Integer@1361..1362/1 order=260 scope=#0 literal="1"@1361..1362

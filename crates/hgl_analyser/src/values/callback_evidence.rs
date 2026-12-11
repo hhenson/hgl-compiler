@@ -274,10 +274,11 @@ impl CallbackEvidence {
                 }));
             let laws = condition.descendants().any(|node| {
                 node.kind() == SyntaxKind::ConstraintCall
-                    && crate::laws::query(unit, declared.at.file, &node).is_some()
+                    && crate::syntax::law_query(program, unit, &node).is_some()
             }) || defaulted.iter().any(|&index| {
-                generic_default(&declared.syntax, &signature.generics[index])
-                    .is_some_and(|node| crate::laws::default_parameter(signature, &node).is_some())
+                generic_default(&declared.syntax, &signature.generics[index]).is_some_and(|node| {
+                    crate::syntax::law_default_parameter(program, signature, &node).is_some()
+                })
             });
             if laws
                 || !equalities.is_empty()

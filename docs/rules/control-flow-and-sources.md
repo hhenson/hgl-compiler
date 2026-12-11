@@ -20,7 +20,7 @@ transpiler: partial
   delta omits the child's arrival (hgl_spec#362, #1325). The child's own
   checked delta gives `value.unset_read`.
 - A child with fallible ordinary composition work is built when selected, and an
-  unselected child does not evaluate that work (#896, FN-9, ERR-5). Pass-through,
+  unselected child does not evaluate that work (#896, #1501, FN-9, ERR-5). Pass-through,
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
   requires of deferred children.
 - Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
@@ -87,14 +87,18 @@ analyser: partial
 - A generic graph reads an implied enum label when its selector settles and checks repeats against that enum's resolved labels (TYPE-7, GEN-7).
 - An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the repeated label (`switch.duplicate_label`)
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
+- After a missing case colon, the analyser still resolves the recovered statements (UNIT-10) and checks their literals (LEX-7).
 - Left: Labels using module constants computed by calls still depend on
   constant evaluation (#240).
 
-transpiler: partial
+lowering, transpiler: partial
 
 - Value and temporal switches select by typed label value, with no fallthrough. An
   unmatched selector takes `default` if there is one, or fails with `switch.unmatched`
   in value code, hooks and both forms of composition.
+- A wiring-time switch with a possible miss and no default defers its enclosing
+  temporal arm until selection. Enclosing composition still checks the temporal
+  selector and labels for fallible work (#1501, CTRL-2, FN-9, ERR-5).
 - A case binding read after an ordinary or wiring-time switch is declared around
   the `switch` and given its value where the continuing case binds it (UNIT-12);
   one of a case of a `switch` nested in a case is declared by the outer `switch`
@@ -179,8 +183,11 @@ analyser: partial
 - A `T in struct` requirement admits ordinary field traversal. The name has
   type `str` and the generic body assumes no particular field type. Each
   concrete instance expands the loop using its own ordered layout (GEN-3/7).
-- Left: checks that need the specific field name or type to select a
-  branch or supply a constant argument in the generic body (#373).
+- In the generic body, a condition on the field names selects its branch
+  in each instance (CTRL-16), and `getattr_(other, name)` reads the same
+  field of another value (GEN-19).
+- Left: checks that need the specific field name or type to supply a
+  constant argument in the generic body (#373).
 
 transpiler: partial
 
@@ -261,6 +268,10 @@ analyser: partial
 - In an ordinary struct pass, a resolved constant condition checks its
   selected branch. Type queries in that condition read the current field
   bindings (TYPE-18). A switch label can read the constant field name.
+- In a generic body, an `if` whose condition reads only the names of field
+  loops over a generic struct parameter, constants and literals is
+  selected and checked in each instance: `if name == other` in nested
+  passes reads both fields only in the pass where they match (GEN-7).
 - Left: A module constant computed by a call can remain unresolved in a generic
   value argument within a computed spread or in a pack-key condition (#240). Ordinary
   graph ranges can unroll a bound supplied by such a constant.

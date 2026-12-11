@@ -25,7 +25,7 @@ use crate::syntax::{child, name_before_less_than, name_token, tokens, ungrouped}
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
 use crate::{codes, error};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExpressionFit {
     Value,
     InputPattern,
@@ -72,6 +72,22 @@ impl<'a> Typer<'a> {
     }
 
     pub(super) fn expression_with_fit(
+        &mut self,
+        node: &SyntaxNode,
+        expected: Option<&Type>,
+        value_use: ValueUse,
+        fit: ExpressionFit,
+    ) -> Expr {
+        // GEN-5, EXPR-5: a call whose result its place cannot shape is
+        // read once, whatever its place (#1039).
+        if let Some(result) = self.closed_result(node) {
+            return self.memoised_closed(node, expected, (value_use, fit), result);
+        }
+        self.expression_with_fit_read(node, expected, value_use, fit)
+    }
+
+    /// [`Typer::expression_with_fit`], read where it stands.
+    pub(super) fn expression_with_fit_read(
         &mut self,
         node: &SyntaxNode,
         expected: Option<&Type>,
@@ -125,9 +141,17 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> Expr {
+        // RUN-3 places an eval or run before TIME-9 reads an endpoint
+        // argument. A forbidden one falls through to the placement check.
+        let misplaced_run = matches!(
+            ungrouped(node.clone()).kind(),
+            SyntaxKind::EvalExpr | SyntaxKind::RunExpr
+        ) && (!self.env.testing() || self.env.anonymous.is_some());
         // TIME-9: a place that expects an endpoint is given one, and no
         // value: the argument of an `endpoint<T>` parameter.
-        if let Some(Type::Endpoint(_)) = expected {
+        if let Some(Type::Endpoint(_)) = expected
+            && !misplaced_run
+        {
             return self.endpoint_given(node);
         }
         // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
@@ -242,12 +266,16 @@ impl<'a> Typer<'a> {
                 }
                 SyntaxKind::ImpliedMember => self.implied_member(node, expected),
                 SyntaxKind::IndexExpr => self.index(node),
-                // TST-3: "Eval traces are test-local values." An `eval`
-                // anywhere but in a named test is not read.
-                SyntaxKind::EvalExpr if self.env.testing() => self.eval(node),
+                // TST-3: an eval stands among a named test's own
+                // statements, not in a helper or anonymous function.
                 // TST-17: "beside `eval` it writes `run call` (RUN-3),
                 // whose value is the run's output as an eval's is."
-                SyntaxKind::RunExpr if self.env.testing() => self.eval(node),
+                SyntaxKind::EvalExpr | SyntaxKind::RunExpr
+                    if self.env.testing() && self.env.anonymous.is_none() =>
+                {
+                    self.eval(node)
+                }
+                SyntaxKind::EvalExpr | SyntaxKind::RunExpr => self.run_outside_own_statements(node),
                 // A block or an `if` whose value is used.
                 SyntaxKind::Block | SyntaxKind::IfExpr => {
                     let (value, outcome) = self.flow_with_fit(node, expected, value_use, fit);
@@ -486,7 +514,7 @@ impl<'a> Typer<'a> {
                     }
                 };
             }
-            _ => crate::constant::literal(&token),
+            _ => crate::syntax::literal(&token),
         };
         match read {
             Some((value, scalar)) => (ExprKind::Literal(value), Type::Scalar(scalar)),
@@ -582,6 +610,27 @@ impl<'a> Typer<'a> {
                 return unread;
             }
         }
+        if let Some((module, first)) = self.function_name(node) {
+            // FN-17: a function or an operator is given by its name only
+            // as the argument of a parameter that takes a function; the
+            // reader of such an argument never reads it as a value here.
+            // GEN-14: a generic one before an adjacent `<` is already
+            // rejected as a malformed application.
+            let declared = &self.env.program.modules[module].declarations[first];
+            let applied = child(&declared.syntax, SyntaxKind::GenericParams).is_some()
+                && node.parent().is_some_and(|parent| {
+                    name_before_less_than(&parent).as_ref() == Some(node)
+                        && tokens(&parent).any(|token| {
+                            token.kind() == SyntaxKind::Lt
+                                && token.text_range().start() == name.text_range().end()
+                        })
+                });
+            if !applied {
+                let operator = declared.kind == DeclarationKind::Operator;
+                self.reject_function_name_value(name.text(), operator, at, declared.at);
+            }
+            return unread;
+        }
         let Some(Binding::Local { at: declared, kind }) =
             self.env.bindings.get(&(self.env.file, name.span().start))
         else {
@@ -666,6 +715,73 @@ impl<'a> Typer<'a> {
                 "GEN-13",
             )
             .with_related(declared, "type declared here"),
+        );
+    }
+
+    /// An operand whose place is not known, as in a call this pass does
+    /// not read or for a parameter whose type was rejected. A function
+    /// named there may be what a parameter takes (FN-17), so it is left
+    /// unread rather than reported as a value.
+    pub(super) fn unknown_operand(&mut self, node: &SyntaxNode) -> Expr {
+        if self.function_name(node).is_some() {
+            return Expr {
+                kind: ExprKind::Unread,
+                ty: Type::Unknown,
+                at: self.at(node),
+                category: ValueCategory::Unsettled,
+            };
+        }
+        self.expression(node, Some(&Type::Unknown))
+    }
+
+    /// The module and first declaration of a name that names only
+    /// functions or operators (FN-17), and so is no ordinary value.
+    pub(super) fn function_name(&self, node: &SyntaxNode) -> Option<(usize, usize)> {
+        if node.kind() != SyntaxKind::NameExpr || self.local_of(node).is_some() {
+            return None;
+        }
+        let (module, declarations) = self.declarations(&name_token(node)?)?;
+        let first = *declarations.first()?;
+        declarations
+            .iter()
+            .all(|&declaration| {
+                matches!(
+                    self.env.program.modules[module].declarations[declaration].kind,
+                    DeclarationKind::Function(_)
+                        | DeclarationKind::NativeFunction(_)
+                        | DeclarationKind::Operator
+                )
+            })
+            .then_some((module, first))
+    }
+
+    /// FN-17: a function or an operator named where an ordinary value
+    /// is read. It is called, or given to a parameter that takes a
+    /// function, and is never read, stored or returned.
+    fn reject_function_name_value(
+        &mut self,
+        name: &str,
+        operator: bool,
+        at: Location,
+        declared: Location,
+    ) {
+        let (what, kind) = if operator {
+            ("an operator", "operator")
+        } else {
+            ("a function", "function")
+        };
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::FUNCTION_VALUE,
+                at,
+                format!(
+                    "`{name}` names {what} and cannot be read as a value: call it, or give it \
+                     to a parameter that takes a function"
+                ),
+                "FN-17",
+            )
+            .with_related(declared, format!("{kind} declared here")),
         );
     }
 

@@ -17,11 +17,11 @@
 //! Contextual reads are written at their expressions (`expressions`).
 
 use hgl_analyser::hir::{
-    Body, Case, Expr, ExprKind, LabelValue, Local, LocalId, Node, Stmt, walk_statement_nodes,
+    Body, Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
 };
 use hgl_analyser::{LocalKind, Program, Type};
 use hgl_lower::copies::Copies;
-use hgl_lower::graphs::{alternative_statements, always_returns};
+use hgl_lower::graphs::{alternative_statements, always_returns, switch_cases_cover};
 use hgl_lower::optimise::Optimisations;
 
 use super::Emitter;
@@ -562,7 +562,7 @@ impl Emitter<'_> {
                         },
                     );
                     text.push_str(&format!("{inner}}}\n"));
-                } else if !first && self.every_value(&selector.ty, cases) {
+                } else if switch_cases_cover(self.program, &selector.ty, cases) {
                     // The labels name every value the selector can hold,
                     // so no other is reached: C++ is told so.
                     text.push_str(&format!("{inner}else\n{inner}{{\n"));
@@ -639,31 +639,6 @@ impl Emitter<'_> {
             } else {
                 self.statement(scope, &statement, depth, text);
             }
-        }
-    }
-
-    /// True where the labels of `cases` name every value of `ty`: each
-    /// member of an enum, or both of `bool`'s (CTRL-6).
-    fn every_value(&self, ty: &Type, cases: &[Case]) -> bool {
-        let values: Vec<&LabelValue> = cases
-            .iter()
-            .filter_map(|case| case.value.as_ref())
-            .collect();
-        match ty {
-            Type::Scalar(hgl_analyser::Scalar::Bool) => {
-                values.contains(&&LabelValue::Bool(true))
-                    && values.contains(&&LabelValue::Bool(false))
-            }
-            Type::Named {
-                module,
-                declaration,
-                ..
-            } => match self.program.modules[*module].details.get(*declaration) {
-                Some(hgl_analyser::Detail::Enum(read)) => (0..read.members.len())
-                    .all(|member| values.contains(&&LabelValue::Member(member))),
-                _ => false,
-            },
-            _ => false,
         }
     }
 

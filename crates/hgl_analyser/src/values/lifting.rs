@@ -838,7 +838,7 @@ fn lifts(program: &Program, callee: &Callee) -> bool {
 ///
 /// A local that is not settled waits for its first value (EXPR-3), or
 /// for the sequence of the `for` that binds it (CTRL-15). In an
-/// instance ([`Program::instance`]), each operation the declaration
+/// instance ([`Program::make_instance`]), each operation the declaration
 /// requires is the call of the candidate that answers it, a temporal
 /// one or a value one, so what it gives is known. A value may read a
 /// local declared inside it, `let s = { let t = add_(k, k); t }`, which
