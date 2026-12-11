@@ -53,6 +53,19 @@ test a_run_length_cuts_off_ticks_at_the_end {
     ]
 }
 
+/** A count that rises every `every`, for as long as the run lasts. */
+fn heartbeat(const every: duration) -> i64 {
+    state beats: i64 = 0
+    while {
+        beats += 1
+        yield every: beats
+    }
+}
+
+test a_heartbeat_lasts_as_long_as_the_run {
+    assert eval{length: 4s} heartbeat(every: 1s) == [1s: 1, 2s: 2, 3s: 3]
+}
+
 test an_empty_store_fails_at_start {
     assert raises("value.missing_key") {
         eval session(prices: [100.0])
