@@ -43,9 +43,15 @@ pub fn expand_returning_loops<'a>(
         remaining: pass_budget,
         loops: Vec::new(),
         passes: HashMap::new(),
+        unexpanded: None,
     };
-    expansion.run(&mut body.statements)?;
-    let Expansion { loops, passes, .. } = expansion;
+    expansion.run(&mut body.statements);
+    let Expansion {
+        loops,
+        passes,
+        unexpanded,
+        ..
+    } = expansion;
     // A pass in a continuing arm is written again in each arm that reaches
     // its end, so guarded passes can double what follows them (#1503).
     // Charge each pass for every copy written, adding the loops in the
@@ -59,11 +65,16 @@ pub fn expand_returning_loops<'a>(
         .run(&body.statements, 0)
             <= pass_budget
     };
-    if !fits(&loops.len()) {
+    let copied = (!fits(&loops.len())).then(|| {
         // The count only grows with `upto`, so a binary search finds the loop.
         let counted: Vec<usize> = (1..=loops.len()).collect();
+        counted.partition_point(fits)
+    });
+    // Whichever comes first: a loop whose range alone was past the budget,
+    // or the loop whose written copies first exceed it.
+    if let Some(first) = copied.into_iter().chain(unexpanded).min() {
         return Err(Unwritten {
-            at: loops[counted.partition_point(fits)],
+            at: loops[first],
             reason: &reasons::PASS_EXPANSION_LIMIT,
         });
     }
@@ -75,10 +86,13 @@ struct Expansion<'a> {
     locals: &'a mut Vec<Local>,
     known: Vec<(LocalId, Rc<Expr>)>,
     remaining: usize,
-    /// Where each expanded loop is, in the order it was expanded.
+    /// Where each loop that was expanded or refused is, in the order it was met.
     loops: Vec<Location>,
     /// The item local that starts each pass, and the index of its loop.
     passes: HashMap<LocalId, usize>,
+    /// The first loop whose range alone was past the remaining budget. It is
+    /// left unexpanded, so no pass of it is allocated or counted.
+    unexpanded: Option<usize>,
 }
 
 /// How many passes selection lowering writes for a run of statements,
@@ -162,38 +176,31 @@ impl Written<'_> {
 }
 
 impl Expansion<'_> {
-    fn run(&mut self, statements: &mut Vec<Stmt>) -> Result<(), Unwritten> {
-        self.expand_adjacent(statements)?;
-        let mut result = Ok(());
-        walk_statement_nodes_mut(statements, &mut |node| {
-            if result.is_err() {
-                return;
-            }
-            result = match node {
-                NodeMut::Expression(Expr {
-                    kind: ExprKind::Block { statements, .. },
-                    ..
-                })
-                | NodeMut::Statement(
-                    Stmt::For {
-                        body: statements, ..
-                    }
-                    | Stmt::While {
-                        body: statements, ..
-                    },
-                ) => self.expand_adjacent(statements),
-                NodeMut::Statement(Stmt::Switch { cases, default, .. }) => cases
-                    .iter_mut()
-                    .map(|case| &mut case.body)
-                    .chain(default.iter_mut())
-                    .try_for_each(|body| self.expand_adjacent(body)),
-                _ => Ok(()),
-            };
+    fn run(&mut self, statements: &mut Vec<Stmt>) {
+        self.expand_adjacent(statements);
+        walk_statement_nodes_mut(statements, &mut |node| match node {
+            NodeMut::Expression(Expr {
+                kind: ExprKind::Block { statements, .. },
+                ..
+            })
+            | NodeMut::Statement(
+                Stmt::For {
+                    body: statements, ..
+                }
+                | Stmt::While {
+                    body: statements, ..
+                },
+            ) => self.expand_adjacent(statements),
+            NodeMut::Statement(Stmt::Switch { cases, default, .. }) => cases
+                .iter_mut()
+                .map(|case| &mut case.body)
+                .chain(default.iter_mut())
+                .for_each(|body| self.expand_adjacent(body)),
+            _ => {}
         });
-        result
     }
 
-    fn expand_adjacent(&mut self, statements: &mut Vec<Stmt>) -> Result<(), Unwritten> {
+    fn expand_adjacent(&mut self, statements: &mut Vec<Stmt>) {
         let mut expanded = Vec::new();
         for statement in std::mem::take(statements) {
             if let Stmt::For {
@@ -205,7 +212,7 @@ impl Expansion<'_> {
                 && let [item] = names.as_slice()
                 && temporal_return(body)
                 && let Ok(Some(over)) = classify(names, sequence, *at)
-                && self.passes(*item, over, body, &mut expanded)?
+                && self.passes(*item, over, body, &mut expanded)
             {
                 continue;
             }
@@ -224,25 +231,18 @@ impl Expansion<'_> {
             expanded.push(statement);
         }
         *statements = expanded;
-        Ok(())
     }
 
-    fn passes(
-        &mut self,
-        item: LocalId,
-        over: Over,
-        body: &[Stmt],
-        out: &mut Vec<Stmt>,
-    ) -> Result<bool, Unwritten> {
+    fn passes(&mut self, item: LocalId, over: Over, body: &[Stmt], out: &mut Vec<Stmt>) -> bool {
         let at = self.locals[item].at;
         let values: Box<dyn Iterator<Item = Expr>> = match over {
-            Over::Values(_) => return Ok(false),
+            Over::Values(_) => return false,
             Over::Range { lower, upper } => {
                 let (Some(start), Some(end)) = (
                     self.program.range_bound(&lower, &self.known),
                     self.program.range_bound(&upper, &self.known),
                 ) else {
-                    return Ok(false);
+                    return false;
                 };
                 Box::new((start..end).map(move |index| integer(index, at)))
             }
@@ -271,13 +271,14 @@ impl Expansion<'_> {
         };
         // Each copy can put another selection on the continuation's call stack.
         // Charge the complete range before allocating or visiting its first pass.
-        self.remaining = self
-            .remaining
-            .checked_sub(values.size_hint().0)
-            .ok_or(Unwritten {
-                at,
-                reason: &reasons::PASS_EXPANSION_LIMIT,
-            })?;
+        // A range past the budget stays a loop; the caller reports it unless an
+        // earlier loop already writes too many copies.
+        let Some(remaining) = self.remaining.checked_sub(values.size_hint().0) else {
+            self.unexpanded.get_or_insert(self.loops.len());
+            self.loops.push(at);
+            return false;
+        };
+        self.remaining = remaining;
         let mut declared = vec![item];
         walk_statement_nodes(body, &mut |node| match node {
             Node::Statement(Stmt::Declare { local, .. } | Stmt::Inject { local, .. }) => {
@@ -307,10 +308,10 @@ impl Expansion<'_> {
                     value: Some(value),
                 },
             );
-            self.expand_adjacent(&mut pass)?;
+            self.expand_adjacent(&mut pass);
             out.extend(pass);
         }
-        Ok(true)
+        true
     }
 
     /// Evaluate the source before a pass can return or rebind its inputs.

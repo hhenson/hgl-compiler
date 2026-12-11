@@ -994,12 +994,23 @@ fn sixty_four(key: bool, other: bool) -> i64 {
     for item in 0..<64 { if key { if other { return item } } }
     return 0
 }
+fn mixed(key: bool, other: bool) -> i64 {
+    for first in 0..<8 { if key { if other { return first } } }
+    for second in 0..<121 { if key { return second } }
+    return 0
+}
 "#;
     let program = program(&[("m.hgl", source)]);
     let expand = |name| expand_returning_loops(&program, body(&program, "m", name), 128);
     assert!(expand("seven").is_ok());
     assert!(expand("once").is_ok());
-    for (name, range) in [("eight", "item in 0..<8"), ("sixty_four", "item in 0..<64")] {
+    // `mixed`: 8 + 121 original passes exceed 128 at the second loop, but
+    // the first already writes 255 copies, so it is the one reported.
+    for (name, range) in [
+        ("eight", "item in 0..<8"),
+        ("sixty_four", "item in 0..<64"),
+        ("mixed", "first in 0..<8"),
+    ] {
         let refused = expand(name).unwrap_err();
         assert_eq!(refused.reason, &reasons::PASS_EXPANSION_LIMIT);
         // Reported at the loop's item, as the existing local limit is.
