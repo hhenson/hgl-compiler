@@ -1,0 +1,41 @@
+module audit.wiring_switch_in_temporal_arm
+fn partial(open: bool, const choice: i64) -> i64 {
+    if open {
+        switch choice { case 1: return 10 }
+    }
+    return 0
+}
+
+fn with_default(open: bool, const choice: i64) -> i64 {
+    if open {
+        switch choice {
+            case 1: return 10
+            default: return 20
+        }
+    }
+    return 0
+}
+
+# CTRL-2, FN-9: composing this call installs the arm's callback.
+fn mapped(items: list<bool>, pulse: i64, const choice: i64) -> i64 {
+    for item in items { let kept = partial(item, choice) }
+    return pulse
+}
+
+# CTRL-2, CTRL-6, FN-9, ERR-5: only the selected arm can raise the miss.
+test unselected_miss {
+    assert eval partial(open: [false], choice: 2) == [0]
+}
+
+test selected_arm {
+    assert eval partial(open: [false, true, false], choice: 1) == [0, 10, 0]
+    assert raises("switch.unmatched") { eval partial(open: [false, true], choice: 2) }
+}
+
+test selected_default {
+    assert eval with_default(open: [false, true, false], choice: 2) == [0, 20, 0]
+}
+
+test deferred_work_inside_mapping_child {
+    assert eval mapped(items: [[true]], pulse: [7], choice: 1) == [7]
+}
