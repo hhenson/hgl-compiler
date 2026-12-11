@@ -270,6 +270,7 @@ pub(crate) fn check(
                 );
                 header.flow.bound = header.bindings();
                 header.check_declaration_size_expressions();
+                header.check_configured_law_defaults();
             }
             let mut check_return = None;
             let deferred_fit = Cell::new(false);

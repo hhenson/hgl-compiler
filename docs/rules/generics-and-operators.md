@@ -369,7 +369,7 @@ parser: done
 analyser: done
 
 - `associative(f)` and `commutative(f)` query a supplied function's public operator and concrete domain, in requirements and bool generic defaults. Explicit options override defaults.
-- A law-predicate default uses the plain one-argument form. Calls with braced configuration, including empty braces recovered after EXPR-10, resolve in the ordinary UNIT-7 default scope.
+- A law-predicate default uses the plain one-argument form. Calls with braced configuration, including empty braces recovered after EXPR-10, resolve in the ordinary UNIT-7 default scope. Their configuration and positional argument types are checked at the arguments through grouping (EXPR-5), with the generic value parameter's declared type supplying result inference (GEN-2).
 - A built-in law requirement must name a formal parameter that takes a function; other operands reject at declaration. An operator bound to the same callee name retains ordinary GEN-16 callability checking, including through a selective import, independently of its bool result.
 - A wrapper is checked at declaration under its own stated positive or negative law (GEN-7). With no guarantee it rejects even if two candidates cover both values. A bool generic explicitly given onward under a membership in `{true, false}` selects its candidate in each instance (GEN-3). The corrected #367 ruling is tested.
 
