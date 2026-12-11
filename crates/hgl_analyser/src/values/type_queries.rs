@@ -123,7 +123,7 @@ fn query_type_with_bindings_inner(
         .iter()
         .enumerate()
         .find(|(_, declaration)| {
-            let span = declaration.syntax.span();
+            let span = declaration.syntax.node().span();
             declaration.at.file == file
                 && span.start <= query.span().start
                 && query.span().end <= span.end
@@ -140,7 +140,10 @@ fn query_type_with_bindings_inner(
         Some((file_index, item, owner)) => {
             Declaration::stand_in("type query", at, file_index, &item, Some(owner), false)
         }
-        None => Declaration::stand_in("type query", at, file_index, query, None, false),
+        None => {
+            let query = crate::body::ParseHandle::new(query.clone());
+            Declaration::stand_in("type query", at, file_index, &query, None, false)
+        }
     };
     let declaration = found.map_or(&stand_in, |(_, declaration)| declaration);
     let empty = Signature {
@@ -426,13 +429,14 @@ fn has_any_declared_deferred(program: &Program) -> bool {
 fn is_declaration_level(program: &Program, module_index: usize, at: Location) -> bool {
     let module = &program.modules[module_index];
     let Some(declaration) = module.declarations.iter().find(|declaration| {
-        let span = declaration.syntax.span();
+        let span = declaration.syntax.node().span();
         declaration.at.file == at.file && span.start <= at.span.start && at.span.end <= span.end
     }) else {
         return false;
     };
     let Some(node) = declaration
         .syntax
+        .node()
         .descendants()
         .find(|node| node.span() == at.span)
     else {
@@ -440,7 +444,9 @@ fn is_declaration_level(program: &Program, module_index: usize, at: Location) ->
     };
     let mut current = Some(node);
     while let Some(node) = current {
-        if node.span() == declaration.syntax.span() && node.kind() == declaration.syntax.kind() {
+        if node.span() == declaration.syntax.node().span()
+            && node.kind() == declaration.syntax.node().kind()
+        {
             return true;
         }
         if matches!(
@@ -1168,13 +1174,14 @@ pub(crate) fn find_node(
             .iter()
             .enumerate()
             .find(|(_, declaration)| {
-                let span = declaration.syntax.span();
+                let span = declaration.syntax.node().span();
                 declaration.at.file == at.file
                     && span.start <= at.span.start
                     && at.span.end <= span.end
             })
         && let Some(node) = declaration
             .syntax
+            .node()
             .descendants()
             .find(|node| node.span() == at.span)
     {

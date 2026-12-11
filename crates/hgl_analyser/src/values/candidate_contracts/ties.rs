@@ -115,7 +115,7 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: boo
         for (candidate, others) in ties {
             let declaration = &program.modules[candidate.0].declarations[candidate.1];
             if crate::syntax::suppresses_warning(
-                &declaration.syntax,
+                declaration.syntax.node(),
                 codes::OPERATOR_CANDIDATES_TIE,
             ) {
                 continue;
@@ -169,7 +169,7 @@ fn test_body_uses(program: &Program, test_module: usize) -> BTreeSet<(usize, usi
     let unit = &program.modules[test_module];
     let mut pending = Vec::new();
     for test in &unit.tests {
-        let Some(block) = child(&test.syntax, SyntaxKind::Block) else {
+        let Some(block) = child(test.syntax.node(), SyntaxKind::Block) else {
             continue;
         };
         let Some(statement) = block
@@ -193,7 +193,7 @@ fn test_body_uses(program: &Program, test_module: usize) -> BTreeSet<(usize, usi
             pending.extend(declarations_used(
                 unit,
                 declaration.at.file,
-                declaration.syntax.span(),
+                declaration.syntax.node().span(),
             ));
         }
     }
@@ -369,7 +369,7 @@ fn witness_ties<'a>(
                         let prefix = &positional[..arity];
                         let shared = shared_configuration(
                             public,
-                            &declaration.syntax,
+                            declaration.syntax.node(),
                             left.2,
                             right.2,
                             prefix,
@@ -387,7 +387,7 @@ fn witness_ties<'a>(
                             &mut typer,
                             operator,
                             public,
-                            &declaration.syntax,
+                            declaration.syntax.node(),
                             &matching,
                             *left,
                             *right,
@@ -1161,7 +1161,7 @@ fn record_tied_call<'t>(
             };
             let mut input = Given::read(
                 position,
-                declaration.syntax.clone(),
+                declaration.syntax.node().clone(),
                 Expr {
                     kind: ExprKind::Local(position),
                     ty: ty.clone(),
@@ -1206,7 +1206,7 @@ fn record_tied_call<'t>(
             valid: Vec::new(),
         };
     }
-    if child(&declaration.syntax, SyntaxKind::RequiresClause).is_some() {
+    if child(declaration.syntax.node(), SyntaxKind::RequiresClause).is_some() {
         let supplied = public_inputs(public, &given);
         selected.retain(|candidate| {
             public_requirement_holds(

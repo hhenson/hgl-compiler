@@ -12,20 +12,20 @@ use crate::program::{Declaration, ModuleFile, Test};
 impl Declaration {
     /// The declaration's syntax tree.
     pub fn syntax_node(&self) -> &SyntaxNode {
-        &self.syntax
+        self.syntax.node()
     }
 }
 
 impl Test {
     /// The test's syntax tree.
     pub fn syntax_node(&self) -> &SyntaxNode {
-        &self.syntax
+        self.syntax.node()
     }
 }
 
 impl ModuleFile {
     /// The file's syntax tree: its root, a `SourceFile`.
     pub fn syntax_node(&self) -> &SyntaxNode {
-        self.syntax.syntax()
+        self.syntax.node().syntax()
     }
 }

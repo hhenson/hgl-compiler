@@ -637,6 +637,7 @@ pub(crate) fn instance_key_types(
     let declared = &unit.declarations[declaration.1];
     let body_start = declared
         .syntax
+        .node()
         .children()
         .find(|child| {
             matches!(
@@ -742,7 +743,7 @@ fn declaration_key_inputs(
 ) -> impl Iterator<Item = &KeyTypeInput> {
     let unit = &program.modules[module];
     let declared = &unit.declarations[declaration];
-    let span = declared.syntax.span();
+    let span = declared.syntax.node().span();
     unit.key_type_inputs.iter().filter(move |input| {
         input.at.file == declared.at.file
             && span.start <= input.at.span.start
@@ -756,7 +757,7 @@ fn declaration_struct_applications(
 ) -> impl Iterator<Item = &WrittenType> {
     let unit = &program.modules[module];
     let declared = &unit.declarations[declaration];
-    let span = declared.syntax.span();
+    let span = declared.syntax.node().span();
     unit.struct_applications.iter().filter(move |written| {
         written.at.file == declared.at.file
             && span.start <= written.at.span.start

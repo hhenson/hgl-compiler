@@ -1058,11 +1058,12 @@ fn files_that_share_a_syntax_tree_verify() {
     assert_eq!(stats.files, 2);
     // TYPE-18: a query with no declaration still uses the current file's
     // origin, even when the bridge recognizes the same node in both files.
-    let shared = hgl_parser::SyntaxNode::from(built.bridge.handle(super::OwnerId(0)));
+    let handle = built.bridge.handle(super::OwnerId(0));
+    let shared = handle.node();
     for (header, file) in files.iter().enumerate() {
         let site = built
             .bridge
-            .site_in_file(&built.store, header, &shared)
+            .site_in_file(&built.store, header, shared)
             .expect("a shared node");
         assert_eq!(built.store.owner(site.owner).key.file as usize, header);
         let other = files[1 - header].file;
@@ -1455,7 +1456,7 @@ fn the_bridge_gives_opaque_parse_handles() {
 
     let (files, built) = built(GOLDENS[1].1);
     let file: ParseHandle<SourceFile> = built.bridge.file_handle(0).expect("a source file");
-    assert_eq!(SourceFile::from(file).syntax(), &files[0].root);
+    assert_eq!(file.node().syntax(), &files[0].root);
     let (index, body) = built
         .store
         .owners
@@ -1465,13 +1466,13 @@ fn the_bridge_gives_opaque_parse_handles() {
         .expect("an `errors` block");
     let owner = OwnerId(index as u32);
     let node: ParseHandle = built.bridge.handle(owner);
-    let node = hgl_parser::SyntaxNode::from(node);
+    let node = node.node();
     assert_eq!(node.span(), body.origin(body.at).span);
     let block: ParseHandle<ErrorCodesDecl> = built
         .bridge
         .error_codes_handle(owner)
         .expect("the block's handle");
-    assert_eq!(ErrorCodesDecl::from(block).syntax(), &node);
+    assert_eq!(block.node().syntax(), node);
     let (function, _) = built
         .store
         .owners
@@ -1485,4 +1486,44 @@ fn the_bridge_gives_opaque_parse_handles() {
             .error_codes_handle(OwnerId(function as u32))
             .is_none()
     );
+}
+
+/// A record of the program keeps the parse handle itself, so a converted
+/// pass gets no node from a record by inference either (#1554 review): a
+/// `Module`'s `instantiations` and `error_blocks`, and the `syntax` field
+/// of a file, declaration and test, are handles, and the typed bindings
+/// below do not compile against records that hold the parser's types.
+/// Each opens, for a reader not yet converted, to its owner's node.
+#[test]
+fn records_keep_opaque_parse_handles() {
+    use super::handle::ParseHandle;
+    use hgl_parser::ast::{AstNode, ErrorCodesDecl, SourceFile};
+
+    let (files, built) = built(GOLDENS[1].1);
+    let mut diagnostics = Diagnostics::new();
+    let program = crate::analyse(&files, &mut diagnostics);
+    let module = &program.modules[0];
+    let owner_span = |owner: super::OwnerId| {
+        let body = built.store.owner(owner);
+        body.origin(body.at).span
+    };
+    let (_, item): &(usize, ParseHandle) = &module.instantiations[0];
+    assert_eq!(
+        item.node().span(),
+        owner_span(module.instantiation_owners[0])
+    );
+    let (_, block): &(usize, ParseHandle<ErrorCodesDecl>) = &module.error_blocks[0];
+    assert_eq!(
+        block.node().syntax().span(),
+        owner_span(module.error_block_owners[0])
+    );
+    let file: &ParseHandle<SourceFile> = &module.files[0].syntax;
+    assert_eq!(file.node().syntax(), &files[0].root);
+    let declaration = &module.declarations[0];
+    let syntax: &ParseHandle = &declaration.syntax;
+    let owner = declaration.owner.expect("a written declaration");
+    assert_eq!(syntax.node().span(), owner_span(owner));
+    let test = &module.tests[0];
+    let syntax: &ParseHandle = &test.syntax;
+    assert_eq!(syntax.node().span(), owner_span(test.owner));
 }

@@ -38,7 +38,7 @@ impl Typer<'_> {
     /// unsupported operator pairing (`duration // i64`, TYPE-11 / OPS-1), and
     /// checks the resulting type against TYPE-10 / TYPE-11.
     pub(super) fn check_declaration_size_expressions(&mut self) {
-        let syntax = self.env.declaration.syntax.clone();
+        let syntax = self.env.declaration.syntax.node().clone();
         let is_header_type = |node: &SyntaxNode| is_type_node(node.kind());
         match syntax.kind() {
             SyntaxKind::ConstantDecl => {
@@ -109,6 +109,7 @@ impl Typer<'_> {
             .env
             .declaration
             .syntax
+            .node()
             .descendants()
             .find(|node| is_type_node(node.kind()) && node.span().start == start)
         else {
@@ -560,6 +561,7 @@ fn body_types(
     let declared = unit.declarations.get(declaration)?;
     let body = declared
         .syntax
+        .node()
         .children()
         .find(|child| matches!(child.kind(), SyntaxKind::Block | SyntaxKind::ArrowBody))?
         .span();

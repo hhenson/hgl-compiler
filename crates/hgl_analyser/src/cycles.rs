@@ -563,7 +563,7 @@ fn named_constants(
         written
             .entry((module.files[declaration.file].file, in_example))
             .or_insert_with(Vec::new)
-            .push((declaration.syntax.span(), position));
+            .push((declaration.syntax.node().span(), position));
     }
     for declarations in written.values_mut() {
         declarations.sort_unstable();
@@ -573,7 +573,7 @@ fn named_constants(
         .declarations
         .iter()
         .map(|declaration| {
-            parameters(&declaration.syntax)
+            parameters(declaration.syntax.node())
                 .iter()
                 .map(|parameter| default_of(parameter).map(|default| default.span()))
                 .collect()
@@ -604,12 +604,13 @@ fn named_constants(
             }
             // A name in a field's written type is read by that field's
             // type, which the struct reads in turn.
-            let field = struct_members(&module.declarations[position].syntax).position(|member| {
-                type_child(&member).is_some_and(|written| {
-                    let span = written.span();
-                    span.start <= at && at < span.end
-                })
-            });
+            let field =
+                struct_members(module.declarations[position].syntax.node()).position(|member| {
+                    type_child(&member).is_some_and(|written| {
+                        let span = written.span();
+                        span.start <= at && at < span.end
+                    })
+                });
             return Some(match field {
                 Some(field) => Part::FieldType(declared, field),
                 None => Part::Struct(declared),
@@ -653,7 +654,7 @@ fn named_constants(
             continue;
         }
         if let Some(part) = owner(used.at.file, used.at.span.start, used.documentation_example) {
-            let declaration_syntax = &module.declarations[part.declaration().1].syntax;
+            let declaration_syntax = module.declarations[part.declaration().1].syntax.node();
             let in_constant_type = matches!(part, Part::Constant(_))
                 && type_child(declaration_syntax).is_some_and(|written| {
                     let span = written.span();
@@ -741,7 +742,7 @@ fn named_constants(
                 && packs.forwarding.contains(&declaration)
             {
                 let arms = branches.entry(position).or_insert_with(|| {
-                    pack_key_branches(&module.declarations[position].syntax)
+                    pack_key_branches(module.declarations[position].syntax.node())
                         .map(|arm| arm.span())
                         .collect()
                 });

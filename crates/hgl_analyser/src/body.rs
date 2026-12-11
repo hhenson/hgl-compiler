@@ -54,6 +54,7 @@ mod tests;
 mod verify;
 pub(crate) mod walk;
 
+pub(crate) use handle::ParseHandle;
 pub(crate) use origin::{OriginId, TokenRole, TokenSite, WrittenForm};
 pub(crate) use owner::{
     Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,

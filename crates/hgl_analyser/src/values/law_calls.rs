@@ -54,7 +54,7 @@ impl Typer<'_> {
     ) -> Vec<CallbackLawInput> {
         let unit = &self.env.program.modules[module];
         let declared = &unit.declarations[declaration];
-        let mut needed: Vec<_> = child(&declared.syntax, SyntaxKind::RequiresClause)
+        let mut needed: Vec<_> = child(declared.syntax.node(), SyntaxKind::RequiresClause)
             .into_iter()
             .flat_map(|clause| clause.descendants())
             .filter(|node| node.kind() == SyntaxKind::ConstraintCall)
@@ -64,7 +64,7 @@ impl Typer<'_> {
             })
             .collect();
         needed.extend(defaulted.iter().filter_map(|&index| {
-            let node = generic_default(&declared.syntax, &signature.generics[index])?;
+            let node = generic_default(declared.syntax.node(), &signature.generics[index])?;
             crate::syntax::law_default_parameter(self.env.program, signature, &node)
         }));
         if needed.is_empty() {
@@ -184,7 +184,8 @@ impl Typer<'_> {
     ) {
         let declaration = &self.env.program.modules[callee.0].declarations[callee.1];
         for &index in defaulted {
-            let Some(default) = generic_default(&declaration.syntax, &signature.generics[index])
+            let Some(default) =
+                generic_default(declaration.syntax.node(), &signature.generics[index])
             else {
                 continue;
             };

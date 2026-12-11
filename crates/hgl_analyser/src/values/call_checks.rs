@@ -258,6 +258,7 @@ impl<'a> Typer<'a> {
                 self.env
                     .declaration
                     .syntax
+                    .node()
                     .descendants()
                     .filter(|node| node.span() == at.span)
                     .last()

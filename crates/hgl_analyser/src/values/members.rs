@@ -120,7 +120,7 @@ pub(crate) fn has_dependent_index(
         unread_dependent_calls,
         dependent_locals,
     };
-    context.scan(&declared.syntax)
+    context.scan(declared.syntax.node())
 }
 
 fn contains_span(outer: Span, inner: Span) -> bool {
@@ -1289,6 +1289,7 @@ mod tests {
         let declared = &unit.declarations[position];
         let fn_span = declared
             .syntax
+            .node()
             .descendants()
             .find(|node| node.kind() == hgl_parser::SyntaxKind::FnExpr)
             .unwrap()

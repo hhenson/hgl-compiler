@@ -1,49 +1,37 @@
 //! The parse handle (#1554): what a record of the program keeps of the
-//! parser's tree, opaque outside this builder module (body-tree design,
+//! parser's tree, opaque to a converted pass (body-tree design,
 //! "Records"; #1443 names it the parse handle).
 //!
 //! The bridge gives one for an owner's own node, a file's root and an
 //! `errors` block ([`super::Bridge::handle`], `file_handle`,
-//! `error_codes_handle`). A converted pass attaches it to the record it
-//! makes and cannot read it: the handle has no method a pass can call,
-//! so `bridge.handle(owner).descendants()` does not compile. It becomes
-//! the record's syntax field by `From`, whose target is a parser type a
-//! converted file may not name (`boundary`). Slice 7 (#1443) makes the
-//! records' fields the handle itself.
+//! `error_codes_handle`), and a record keeps it as it is: `Declaration`,
+//! `Test`, `RunStatement`, `StoreStatement` and `ModuleFile` in their
+//! `syntax` field, and `Module` in `instantiations` and `error_blocks`.
+//! A converted pass attaches it and cannot read it. The handle converts
+//! into nothing, and its one reader, [`ParseHandle::node`], is a name the
+//! syntax-access check forbids (`boundary`), so neither
+//! `bridge.handle(owner).descendants()` nor a node taken by inference
+//! from a record compiles or passes the check. A reader not yet
+//! converted opens it with `node`.
 
 use hgl_parser::SyntaxNode;
-use hgl_parser::ast::{ErrorCodesDecl, SourceFile};
 
 /// A node of the parser's tree, held for the readers not yet converted.
-/// Its field is private: only this module opens it.
+/// Its field is private: [`ParseHandle::node`] is the one way in.
 #[derive(Debug, Clone)]
 pub(crate) struct ParseHandle<T = SyntaxNode>(T);
 
 impl<T> ParseHandle<T> {
-    /// The handle of `node`; made by the bridge.
-    pub(super) fn new(node: T) -> Self {
+    /// The handle of `node`. The bridge makes them; a reader not yet
+    /// converted makes one for a stand-in no owner holds (a written type
+    /// query). Making one reads nothing.
+    pub(crate) fn new(node: T) -> Self {
         ParseHandle(node)
     }
-}
 
-// A record's syntax field is still the parser's type, so each handle
-// converts into it. Rust's orphan rule allows `From<ParseHandle<…>>` for
-// a foreign type because the handle is this crate's, one impl per type.
-
-impl From<ParseHandle> for SyntaxNode {
-    fn from(handle: ParseHandle) -> Self {
-        handle.0
-    }
-}
-
-impl From<ParseHandle<SourceFile>> for SourceFile {
-    fn from(handle: ParseHandle<SourceFile>) -> Self {
-        handle.0
-    }
-}
-
-impl From<ParseHandle<ErrorCodesDecl>> for ErrorCodesDecl {
-    fn from(handle: ParseHandle<ErrorCodesDecl>) -> Self {
-        handle.0
+    /// The node, for a reader not yet converted to the store. A converted
+    /// file may not call it (`boundary::FORBIDDEN` names `.node(`).
+    pub(crate) fn node(&self) -> &T {
+        &self.0
     }
 }

@@ -72,7 +72,7 @@ pub(crate) fn number_enums(program: &mut Program, diagnostics: &mut Diagnostics)
                     type_packs: &[],
                     constants: &constants,
                 };
-                Detail::Enum(enum_members(&declaration.syntax, &scope, diagnostics))
+                Detail::Enum(enum_members(declaration.syntax.node(), &scope, diagnostics))
             })
             .collect();
         details.push(numbered);
@@ -945,7 +945,7 @@ impl Structs<'_> {
         };
         let Some(initializer) = self.struct_type(owner).and_then(|declaration| {
             crate::syntax::field_initializer(
-                &self.declaration(owner).syntax,
+                self.declaration(owner).syntax.node(),
                 declaration.fields.get(index)?,
             )
         }) else {
@@ -1002,12 +1002,13 @@ impl Structs<'_> {
         let file = self.file(id);
         // Where each parent is written, in the order `read.parents` has
         // them.
-        let written: Vec<Location> = child(&self.declaration(id).syntax, SyntaxKind::StructBases)
-            .into_iter()
-            .flat_map(|bases| bases.children())
-            .filter(|parent| is_type(parent.kind()))
-            .map(|parent| Location::new(file, parent.span()))
-            .collect();
+        let written: Vec<Location> =
+            child(self.declaration(id).syntax.node(), SyntaxKind::StructBases)
+                .into_iter()
+                .flat_map(|bases| bases.children())
+                .filter(|parent| is_type(parent.kind()))
+                .map(|parent| Location::new(file, parent.span()))
+                .collect();
 
         let mut parents = Vec::new();
         let mut problems = Vec::new();
@@ -1026,7 +1027,7 @@ impl Structs<'_> {
                     let declared = self.declaration(parent);
                     let what = match declared.kind {
                         DeclarationKind::Struct
-                            if has_token(&declared.syntax, SyntaxKind::KwAbstract) =>
+                            if has_token(declared.syntax.node(), SyntaxKind::KwAbstract) =>
                         {
                             // TYPE-3: a parent is listed once.
                             let listed =

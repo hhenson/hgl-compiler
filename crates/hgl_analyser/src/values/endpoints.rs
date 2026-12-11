@@ -29,7 +29,7 @@ impl<'a> Typer<'a> {
     /// read from its body, so that one written after the initialiser
     /// being read counts.
     fn injects_a_wake(&self) -> bool {
-        let Some(body) = child(&self.env.declaration.syntax, SyntaxKind::Block) else {
+        let Some(body) = child(self.env.declaration.syntax.node(), SyntaxKind::Block) else {
             return false;
         };
         body.children()

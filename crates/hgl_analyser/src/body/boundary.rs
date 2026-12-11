@@ -10,13 +10,14 @@
 //! readers or a parsed file, whose root is the parser's tree. It may
 //! attach a handle to a record it makes (`Bridge::handle`) for the
 //! readers not yet converted; it never reads one. The compiler holds it
-//! to that, not this list (#1554): the bridge gives an opaque
-//! `ParseHandle` with no method a pass can call, whose one way out is a
-//! `From` into a parser type the list forbids naming; the bridge's
-//! tables are private to the builder module; and a written token's kind
-//! is private to it, read through its `is_*` questions. Slice 7 (#1443)
-//! makes the list every Rust file of the analyser but this module's
-//! builder.
+//! to that, not this list alone (#1554): the bridge gives an opaque
+//! `ParseHandle`, which converts into nothing and whose one reader,
+//! `node`, this list forbids (`.node(`); every record of the program
+//! keeps the handle itself, so no record field gives a pass a node by
+//! inference; the bridge's tables are private to the builder module; and
+//! a written token's kind is private to it, read through its `is_*`
+//! questions. Slice 7 (#1443) makes the list every Rust file of the
+//! analyser but this module's builder.
 //!
 //! A converted reader selects on the term and its head, and reads the
 //! written form only for a rule that judges it (body-tree design, rule 7;
@@ -834,6 +835,16 @@ mod tests {
         assert_eq!(
             violations("fn declare(inputs: &[crate::ParsedFile]) {}"),
             [(1, "ParsedFile")]
+        );
+        // A handle taken from a record, by index or by a pattern, opens
+        // only through `node` (#1554 review).
+        assert_eq!(
+            violations("let node = entries.pop().unwrap().1.node();"),
+            [(1, ".node(")]
+        );
+        assert_eq!(
+            violations("let Declaration { syntax: handle, .. } = d; handle.node().descendants();"),
+            [(1, ".node(")]
         );
         assert!(violations("let syntax_free = MySyntaxNodes;").is_empty());
         assert!(violations("// SyntaxNode in a comment").is_empty());

@@ -36,7 +36,7 @@ impl<'a> Typer<'a> {
     /// default's defining scope (UNIT-7, EXPR-5). GEN-2 gives the call its
     /// declared result type.
     pub(super) fn check_configured_law_defaults(&mut self) {
-        let syntax = self.env.declaration.syntax.clone();
+        let syntax = self.env.declaration.syntax.node().clone();
         let defaults: Vec<_> = self
             .env
             .signature
@@ -84,7 +84,7 @@ impl<'a> Typer<'a> {
     /// GEN-9: the identity is read independently against every concrete
     /// domain named by its clause, allowing the usual EXPR-5 widening.
     pub(super) fn property_identities(mut self) {
-        for clause in property_clauses(&self.env.declaration.syntax) {
+        for clause in property_clauses(self.env.declaration.syntax.node()) {
             for property in clause
                 .children()
                 .filter(|part| part.kind() == SyntaxKind::OperatorProperty)
@@ -121,7 +121,7 @@ impl<'a> Typer<'a> {
     /// It reads no parameter, local, temporal value, or capability."
     /// The typer is made with no parameter, so none is in scope.
     pub(super) fn constant(mut self, expected: &Type) -> Option<DefaultExpr> {
-        let syntax = self.env.declaration.syntax.clone();
+        let syntax = self.env.declaration.syntax.node().clone();
         // The expression is what follows the type: the one child that
         // is no type.
         let ty = crate::syntax::type_child(&syntax);
@@ -151,7 +151,7 @@ impl<'a> Typer<'a> {
         self.flow.declared.clear();
         self.flow.assigned.clear();
         let signature = self.env.signature;
-        let syntax = self.env.declaration.syntax.clone();
+        let syntax = self.env.declaration.syntax.node().clone();
         signature
             .parameters
             .iter()
@@ -277,7 +277,7 @@ impl<'a> Typer<'a> {
     /// does: a window's arrival (TYPE-11) and an atomic's whole payload
     /// (TYPE-9).
     pub(super) fn field_defaults(mut self, read: &StructType) -> Vec<Option<DefaultExpr>> {
-        let syntax = self.env.declaration.syntax.clone();
+        let syntax = self.env.declaration.syntax.node().clone();
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         read.fields
             .iter()
@@ -790,7 +790,7 @@ impl<'a> Typer<'a> {
         declaration: &Declaration,
         generic: &GenericParameter,
     ) -> Option<Constant> {
-        let default = generic_default(&declaration.syntax, generic)?;
+        let default = generic_default(declaration.syntax.node(), generic)?;
         let file = declaration.at.file;
         let expected = match &generic.kind {
             GenericKind::Value(ty) if !names_parameter(ty) => Some(ty),
@@ -853,7 +853,7 @@ pub(crate) fn reread_parameter_default(
             .iter()
             .enumerate()
             .find_map(|(index, parameter)| {
-                let initialized = default_at(&declared.syntax, parameter)?;
+                let initialized = default_at(declared.syntax.node(), parameter)?;
                 let span = initialized.span();
                 (parameter.at.file == default.value.at.file
                     && span.start <= default.value.at.span.start
@@ -1000,7 +1000,7 @@ impl Program {
             return None;
         };
         let member = read.fields.get(field.field)?;
-        let initialized = field_initializer(&declared.syntax, member)?;
+        let initialized = field_initializer(declared.syntax.node(), member)?;
         let map: Vec<_> = read
             .generics
             .iter()
@@ -1114,7 +1114,7 @@ pub(super) fn check_default_names(
     diagnostics: &mut Diagnostics,
 ) {
     let declaration = &module.declarations[index];
-    let written = &declaration.syntax;
+    let written = declaration.syntax.node();
     let struct_signature;
     let mut defaults = Vec::new();
     let signature = match &module.details[index] {

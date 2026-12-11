@@ -11,7 +11,7 @@ use hgl_parser::ast::{AstNode, SourceFile};
 use hgl_parser::{HasSpan, SyntaxNode};
 use hgl_source::{FileId, Span};
 
-use crate::body::{OwnerId, TermKey};
+use crate::body::{OwnerId, ParseHandle, TermKey};
 use crate::declared::names_one_of;
 use crate::hir::{Body, DefaultExpr, Run};
 use crate::types::{
@@ -394,12 +394,12 @@ pub struct Module {
     pub(crate) scope: HashMap<String, Vec<usize>>,
     /// The module's `instantiate` items, each with the position of its
     /// file in `files`. They declare nothing, and name what they request.
-    pub(crate) instantiations: Vec<(usize, SyntaxNode)>,
+    pub(crate) instantiations: Vec<(usize, ParseHandle)>,
     /// The owner of each of `instantiations`, in the same order (#1254).
     pub(crate) instantiation_owners: Vec<OwnerId>,
     /// The module's `errors` blocks, each with the position of its file
     /// in `files`, in file and source order (ERR-16).
-    pub(crate) error_blocks: Vec<(usize, hgl_parser::ast::ErrorCodesDecl)>,
+    pub(crate) error_blocks: Vec<(usize, ParseHandle<hgl_parser::ast::ErrorCodesDecl>)>,
     /// The owner of each of `error_blocks`, in the same order (#1254).
     pub(crate) error_block_owners: Vec<OwnerId>,
     /// The codes the module's own `errors` block declares: the first
@@ -481,7 +481,7 @@ impl Module {
             return None;
         }
         let file = self.files.first()?;
-        let path = file.syntax.application_decl()?.path()?;
+        let path = file.syntax.node().application_decl()?.path()?;
         Some(Location::new(file.file, path.syntax().span()))
     }
 }
@@ -497,7 +497,7 @@ pub struct ModuleFile {
     /// (UNIT-2).
     pub imports: Vec<Import>,
     /// The file's syntax tree.
-    pub(crate) syntax: SourceFile,
+    pub(crate) syntax: ParseHandle<SourceFile>,
     /// The position of the file's header in the body store
     /// (`crate::body::BodyStore::files`).
     pub(crate) header: usize,
@@ -730,7 +730,7 @@ pub struct Declaration {
     /// The position of its file in [`Module::files`].
     pub file: usize,
     /// The declaration's syntax tree.
-    pub(crate) syntax: SyntaxNode,
+    pub(crate) syntax: ParseHandle,
     /// The declaration's owner in the body store (#1254), whose site
     /// index `Typer::node_at` answers as (#1469). A stand-in has the
     /// owner of what it reads: a test's, a store or run statement's, an
@@ -742,14 +742,14 @@ pub struct Declaration {
 impl Declaration {
     /// The byte span the whole declaration covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.span()
+        self.syntax.node().span()
     }
 
     /// An implementation inherits the public operator's configuration defaults
     /// (GEN-6). Only their defining declaration owns the open generic calls.
     pub fn declares_default(&self, default: &DefaultExpr) -> bool {
         let at = default.value.at;
-        let span = self.syntax.span();
+        let span = self.syntax.node().span();
         at.file == self.at.file && span.start <= at.span.start && at.span.end <= span.end
     }
 
@@ -767,7 +767,7 @@ impl Declaration {
         name: &str,
         at: Location,
         file: usize,
-        syntax: &SyntaxNode,
+        syntax: &ParseHandle,
         owner: Option<OwnerId>,
         test_only: bool,
     ) -> Declaration {
@@ -806,7 +806,7 @@ pub struct Test {
     /// The position of its file in [`Module::files`].
     pub file: usize,
     /// The test's syntax tree.
-    pub(crate) syntax: SyntaxNode,
+    pub(crate) syntax: ParseHandle,
     /// The test's owner in the body store (#1254).
     pub(crate) owner: OwnerId,
     /// Names private to this test, as positions in the module's declarations.
@@ -816,7 +816,7 @@ pub struct Test {
 impl Test {
     /// The byte span the whole test covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.span()
+        self.syntax.node().span()
     }
 }
 
@@ -829,7 +829,7 @@ pub struct StoreStatement {
     /// The position of its file in [`Module::files`].
     pub file: usize,
     /// The statement's syntax tree: a `StoreStmt`.
-    pub(crate) syntax: SyntaxNode,
+    pub(crate) syntax: ParseHandle,
     /// The statement's owner in the body store (#1254).
     pub(crate) owner: OwnerId,
 }
@@ -837,12 +837,12 @@ pub struct StoreStatement {
 impl StoreStatement {
     /// The byte span the statement covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.span()
+        self.syntax.node().span()
     }
 
     /// The statement's syntax tree, exposed for CLI configuration replacement.
     pub fn syntax_node(&self) -> &SyntaxNode {
-        &self.syntax
+        self.syntax.node()
     }
 }
 
@@ -854,7 +854,7 @@ pub struct RunStatement {
     /// The position of its file in [`Module::files`].
     pub file: usize,
     /// The statement's syntax tree: a `RunStmt`.
-    pub(crate) syntax: SyntaxNode,
+    pub(crate) syntax: ParseHandle,
     /// The statement's owner in the body store (#1254).
     pub(crate) owner: OwnerId,
 }
@@ -862,7 +862,7 @@ pub struct RunStatement {
 impl RunStatement {
     /// The byte span the statement covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.span()
+        self.syntax.node().span()
     }
 }
 

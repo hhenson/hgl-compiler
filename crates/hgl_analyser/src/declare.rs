@@ -135,7 +135,7 @@ pub(crate) fn declare(
     module.instantiations = walk
         .instantiations
         .iter()
-        .map(|&(file, owner)| (file, bridge.handle(owner).into()))
+        .map(|&(file, owner)| (file, bridge.handle(owner)))
         .collect();
     module.instantiation_owners = walk
         .instantiations
@@ -144,7 +144,7 @@ pub(crate) fn declare(
         .collect();
     for &(file, owner) in &walk.error_blocks {
         if let Some(block) = bridge.error_codes_handle(owner) {
-            module.error_blocks.push((file, block.into()));
+            module.error_blocks.push((file, block));
             module.error_block_owners.push(owner);
         }
     }
@@ -461,7 +461,7 @@ impl Walk<'_> {
                 test_only: true,
                 test_owner: Some(owner),
                 file: test.file,
-                syntax: self.bridge.handle(child).into(),
+                syntax: self.bridge.handle(child),
                 owner: Some(child),
             });
         }
@@ -505,7 +505,7 @@ impl Walk<'_> {
                         timeout: None,
                         at: Location::new(header.file, target.fence),
                         file: index,
-                        syntax: self.bridge.handle(owner).into(),
+                        syntax: self.bridge.handle(owner),
                         owner,
                         scope: HashMap::new(),
                     },
@@ -545,7 +545,7 @@ impl Walk<'_> {
                         statement: RunStatement {
                             at: Location::new(file, span),
                             file: index,
-                            syntax: self.bridge.handle(owner).into(),
+                            syntax: self.bridge.handle(owner),
                             owner,
                         },
                         followed: false,
@@ -562,7 +562,7 @@ impl Walk<'_> {
                         statement: StoreStatement {
                             at: Location::new(file, body.first_token),
                             file: index,
-                            syntax: self.bridge.handle(owner).into(),
+                            syntax: self.bridge.handle(owner),
                             owner,
                         },
                         followed: false,
@@ -611,7 +611,7 @@ impl Walk<'_> {
                             }),
                             at: Location::new(file, name.span),
                             file: index,
-                            syntax: self.bridge.handle(owner).into(),
+                            syntax: self.bridge.handle(owner),
                             owner,
                             scope: HashMap::new(),
                         },
@@ -682,7 +682,7 @@ impl Walk<'_> {
             test_only: in_test,
             test_owner: None,
             file: index,
-            syntax: self.bridge.handle(owner).into(),
+            syntax: self.bridge.handle(owner),
             owner: Some(owner),
         });
     }

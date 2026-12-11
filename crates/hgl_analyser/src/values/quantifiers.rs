@@ -24,7 +24,7 @@ pub(super) fn bind(
     packs: &[TypePackArgument],
     found: &mut [Option<Argument>],
 ) {
-    let Some(condition) = child(&declaration.syntax, SyntaxKind::RequiresClause)
+    let Some(condition) = child(declaration.syntax.node(), SyntaxKind::RequiresClause)
         .and_then(|clause| clause.children().next())
     else {
         return;

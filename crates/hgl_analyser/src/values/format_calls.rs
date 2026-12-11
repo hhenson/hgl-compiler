@@ -101,7 +101,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                     let owner = owners
                         .iter()
                         .find(|owner| {
-                            let span = owner.syntax.span();
+                            let span = owner.syntax.node().span();
                             owner.at.file == value.at.file
                                 && span.start <= value.at.span.start
                                 && value.at.span.end <= span.end
@@ -575,25 +575,27 @@ impl Typer<'_> {
                     && signature.parameters.is_empty()
                     && signature.result.as_ref() == Some(&text) =>
             {
-                let expression = if let Some(arrow) = child(&owner.syntax, SyntaxKind::ArrowBody) {
-                    arrow.children().next().ok_or(Unread)?
-                } else {
-                    let block = child(&owner.syntax, SyntaxKind::Block).ok_or(Unread)?;
-                    let mut statements = block.children();
-                    let only = statements.next().ok_or(Unread)?;
-                    if statements.next().is_some()
-                        || !matches!(only.kind(), SyntaxKind::ReturnStmt | SyntaxKind::ExprStmt)
-                    {
-                        return Err(Unread);
-                    }
-                    only.children().next().ok_or(Unread)?
-                };
+                let expression =
+                    if let Some(arrow) = child(owner.syntax.node(), SyntaxKind::ArrowBody) {
+                        arrow.children().next().ok_or(Unread)?
+                    } else {
+                        let block = child(owner.syntax.node(), SyntaxKind::Block).ok_or(Unread)?;
+                        let mut statements = block.children();
+                        let only = statements.next().ok_or(Unread)?;
+                        if statements.next().is_some()
+                            || !matches!(only.kind(), SyntaxKind::ReturnStmt | SyntaxKind::ExprStmt)
+                        {
+                            return Err(Unread);
+                        }
+                        only.children().next().ok_or(Unread)?
+                    };
                 (expression, signature)
             }
             Detail::Constant(ty) if ty == &text => {
-                let written = crate::syntax::type_child(&owner.syntax);
+                let written = crate::syntax::type_child(owner.syntax.node());
                 let expression = owner
                     .syntax
+                    .node()
                     .children()
                     .find(|node| Some(node) != written.as_ref())
                     .ok_or(Unread)?;

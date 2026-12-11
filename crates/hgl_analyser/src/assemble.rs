@@ -78,7 +78,7 @@ pub(crate) fn assemble(
                 file: header.file,
                 part: line.part.as_ref().map(|token| token.text.to_string()),
                 imports: Vec::new(),
-                syntax: syntax.into(),
+                syntax,
                 header: index,
             },
             header: index,

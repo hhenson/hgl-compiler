@@ -53,7 +53,7 @@ impl<'a> Typer<'a> {
     /// parameter has its default. An argument that is written is never
     /// taken for the default.
     pub(super) fn applications(&mut self) {
-        let within = self.env.declaration.syntax.span();
+        let within = self.env.declaration.syntax.node().span();
         let module = self.env.module;
         let file = self.env.file;
         let program = self.env.program;
@@ -114,7 +114,10 @@ impl<'a> Typer<'a> {
     /// one of the parameter's type; one under `!` or `||`, and a
     /// membership, binds nothing.
     pub(super) fn bindings(&self) -> Vec<(Location, Argument)> {
-        let Some(clause) = child(&self.env.declaration.syntax, SyntaxKind::RequiresClause) else {
+        let Some(clause) = child(
+            self.env.declaration.syntax.node(),
+            SyntaxKind::RequiresClause,
+        ) else {
             return Vec::new();
         };
         let mut relations = Vec::new();
@@ -240,7 +243,7 @@ impl<'a> Typer<'a> {
         found: &mut [Option<Argument>],
         fallback: &mut [bool],
     ) {
-        let Some(condition) = child(&declaration.syntax, SyntaxKind::RequiresClause)
+        let Some(condition) = child(declaration.syntax.node(), SyntaxKind::RequiresClause)
             .and_then(|clause| clause.children().next())
         else {
             return;
@@ -323,7 +326,10 @@ impl<'a> Typer<'a> {
     /// SOURCE-2 and GEN-7: the known type bound on a yield time's
     /// parameter, where its declaration states a finite set of types.
     pub(super) fn yield_time_types(&self, parameter: Location) -> Option<Vec<Type>> {
-        let clause = child(&self.env.declaration.syntax, SyntaxKind::RequiresClause)?;
+        let clause = child(
+            self.env.declaration.syntax.node(),
+            SyntaxKind::RequiresClause,
+        )?;
         let condition = clause.children().next()?;
         let own: Vec<Location> = self.env.generic_locations();
         self.type_bound(&condition, parameter, &own)
@@ -339,9 +345,12 @@ impl<'a> Typer<'a> {
         if !own.contains(at) {
             return None;
         }
-        let condition = child(&self.env.declaration.syntax, SyntaxKind::RequiresClause)?
-            .children()
-            .next()?;
+        let condition = child(
+            self.env.declaration.syntax.node(),
+            SyntaxKind::RequiresClause,
+        )?
+        .children()
+        .next()?;
         let bound = self.type_bound(&condition, *at, &own)?;
         let [only] = bound.as_slice() else {
             return None;
@@ -486,7 +495,7 @@ impl<'a> Typer<'a> {
         };
         let module = &self.env.program.modules[operator.module];
         let declaration = &module.declarations[operator.declaration];
-        let clause = child(&declaration.syntax, SyntaxKind::RequiresClause)?;
+        let clause = child(declaration.syntax.node(), SyntaxKind::RequiresClause)?;
         let mut sets = Vec::new();
         result_sets(&clause.children().next()?, name, &mut sets);
         let file = module.files[declaration.file].file;
@@ -1047,9 +1056,11 @@ impl<'a> Typer<'a> {
         {
             return Vec::new();
         }
-        let Some(condition) = child(&self.env.declaration.syntax, SyntaxKind::RequiresClause)
-            .and_then(|clause| clause.children().next())
-        else {
+        let Some(condition) = child(
+            self.env.declaration.syntax.node(),
+            SyntaxKind::RequiresClause,
+        )
+        .and_then(|clause| clause.children().next()) else {
             return Vec::new();
         };
         let mut terms = Vec::new();
@@ -1864,9 +1875,11 @@ impl<'a> Typer<'a> {
     /// type". The name is an operator when it is bound to one; a
     /// requirement supplied with what is no type is not read here.
     fn requirements(&self) -> Vec<Requirement> {
-        let Some(condition) = child(&self.env.declaration.syntax, SyntaxKind::RequiresClause)
-            .and_then(|clause| clause.children().next())
-        else {
+        let Some(condition) = child(
+            self.env.declaration.syntax.node(),
+            SyntaxKind::RequiresClause,
+        )
+        .and_then(|clause| clause.children().next()) else {
             return Vec::new();
         };
         let mut calls = Vec::new();
@@ -2488,7 +2501,7 @@ pub(super) fn read_requirement(
 pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         for declaration in &module.declarations {
-            let Some(clause) = child(&declaration.syntax, SyntaxKind::RequiresClause) else {
+            let Some(clause) = child(declaration.syntax.node(), SyntaxKind::RequiresClause) else {
                 continue;
             };
             let file = module.files[declaration.file].file;
@@ -2685,7 +2698,7 @@ pub(super) fn each_member_sets(
     module: usize,
     candidate: &Declaration,
 ) -> Vec<EachMemberSet> {
-    let Some(condition) = child(&candidate.syntax, SyntaxKind::RequiresClause)
+    let Some(condition) = child(candidate.syntax.node(), SyntaxKind::RequiresClause)
         .and_then(|clause| clause.children().next())
     else {
         return Vec::new();
@@ -3038,7 +3051,7 @@ pub(super) fn instances_hold(
                 .test_only
                 .then(|| crate::TestCandidateScope::of(program, module))
                 .flatten();
-            let span = module.declarations[position].syntax.span();
+            let span = module.declarations[position].syntax.node().span();
             let file = module.files[module.declarations[position].file].file;
             for written in &module.written {
                 if written.at.file == file
@@ -3147,7 +3160,7 @@ pub(super) fn instances_hold(
         // `Outer<T>?` is told for each instance.
         let scope = crate::TestCandidateScope::of(program, module);
         for (owner, test) in module.tests.iter().enumerate() {
-            let span = test.syntax.span();
+            let span = test.syntax.node().span();
             let file = module.files[test.file].file;
             let within = |at: Location, outer: hgl_source::Span| {
                 at.file == file && at.span.start >= outer.start && at.span.end <= outer.end
@@ -3158,7 +3171,7 @@ pub(super) fn instances_hold(
                 .declarations
                 .iter()
                 .filter(|declaration| declaration.test_owner == Some(owner))
-                .map(|declaration| declaration.syntax.span())
+                .map(|declaration| declaration.syntax.node().span())
                 .collect();
             for written in &module.written {
                 if within(written.at, span)
@@ -3353,7 +3366,7 @@ pub(super) fn instances_hold(
                 && diagnostics.as_slice()[..declared_reports]
                     .iter()
                     .any(|report| {
-                        let span = declaration.syntax.span();
+                        let span = declaration.syntax.node().span();
                         report.severity == Severity::Error
                             && report.primary.file == declaration.at.file
                             && (span.start..span.end).contains(&report.primary.span.start)
@@ -5886,7 +5899,7 @@ fn required(
         _ => return None,
     };
     let declared = &declared_in.declarations[declaration];
-    let clause = child(&declared.syntax, SyntaxKind::RequiresClause)?;
+    let clause = child(declared.syntax.node(), SyntaxKind::RequiresClause)?;
     Some((parameters, clause.children().next()?))
 }
 

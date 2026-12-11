@@ -81,13 +81,13 @@ fn registry(module: &Module, diagnostics: &mut Diagnostics) -> Vec<Declared> {
             diagnostics.emit(error(
                 Category::Name,
                 codes::ERROR_CODE_DUPLICATE,
-                Location::new(file, block.syntax().span()),
+                Location::new(file, block.node().syntax().span()),
                 "a module declares its error codes in one `errors` block".to_string(),
                 "ERR-16",
             ));
             continue;
         }
-        for token in block.codes() {
+        for token in block.node().codes() {
             // A literal the lexer could not read is reported there.
             let Ok(code) = decode_string(token.text()) else {
                 continue;
