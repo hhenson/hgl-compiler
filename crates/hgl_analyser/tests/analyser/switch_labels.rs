@@ -5,10 +5,75 @@
 
 use crate::common;
 
-use common::{check, module};
+use common::{check, check_broken, module};
+use hgl_analyser::{Binding, LocalKind};
+use hgl_diagnostics::Location;
+use hgl_source::Span;
 
 /// No lines.
 const NONE: [&str; 0] = [];
+
+/// UNIT-10: the return in a case recovered after a missing colon still
+/// resolves its name to the enclosing function's parameter.
+#[test]
+fn missing_case_colon_preserves_parameter_resolution() {
+    let text = concat!(
+        "module m\n",
+        "const fn pick(arg: i64) -> i64 {\n",
+        "    switch 1 {\n",
+        "        case 1\n",
+        "            return arg\n",
+        "        default: return 0\n",
+        "    }\n",
+        "}\n",
+    );
+    let checked = check_broken(&[("m.hgl", text)]);
+    assert_eq!(checked.front_end_errors, 1, "{}", checked.report);
+    let module = checked.program.module("m").expect("module m exists");
+    let returned = text.rfind("arg").unwrap() as u32;
+    let parameter = text.find("arg:").unwrap() as u32;
+    let used = module
+        .uses
+        .iter()
+        .find(|used| used.at.span == Span::new(returned, returned + 3))
+        .expect("the returned parameter is resolved at its use");
+    assert_eq!(used.name, "arg");
+    assert_eq!(
+        used.binding,
+        Binding::Local {
+            at: Location::new(used.at.file, Span::new(parameter, parameter + 3)),
+            kind: LocalKind::Parameter,
+        }
+    );
+}
+
+/// LEX-7: 2^63 is out of range without a direct unary minus, including
+/// in a return recovered after a missing case colon.
+#[test]
+fn missing_case_colon_preserves_integer_range_check() {
+    let checked = check_broken(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn pick() -> i64 {\n",
+            "    switch 1 {\n",
+            "        case 1\n",
+            "            return 9223372036854775808\n",
+            "        default: return 0\n",
+            "    }\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(checked.front_end_errors, 1, "{}", checked.report);
+    let finding = checked
+        .findings
+        .iter()
+        .find(|finding| finding.code == "parse/number.integer_range")
+        .expect("the recovered literal is checked");
+    assert_eq!(finding.rule, "LEX-7");
+    assert_eq!(finding.at, "m.hgl:5:20");
+    assert_eq!(finding.primary, "9223372036854775808");
+}
 
 /// CTRL-6: "Switch labels are typed source constants, compared by
 /// resolved value. Duplicate values reject, including differently

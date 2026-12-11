@@ -117,9 +117,7 @@ impl Lower<'_> {
             | K::AssertStmt
             | K::RaisesAssertion
             | K::NativeContractBody
-            | K::NativeHook
-            | K::SwitchCase
-            | K::SwitchDefault => self.statement(node),
+            | K::NativeHook => self.statement(node),
             kind if is_type(kind) => self.type_term(node),
             K::ReturnType | K::RequiresClause => self.annotation(node),
             K::ConstraintBinary
