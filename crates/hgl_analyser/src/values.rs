@@ -38,10 +38,12 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
-use hgl_parser::{HasSpan, SyntaxNode, SyntaxToken};
 use hgl_source::FileId;
 
-use crate::hir::{self, Expr, Local, LocalId, ValueCategory};
+use crate::body::{
+    BodyStore, Built, OwnerBody, OwnerId, Site as WrittenSite, Term, WrittenForm, walk,
+};
+use crate::hir::{self, Local, LocalId, ValueCategory};
 use crate::program::{
     Binding, Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, Phase, Program, Role,
 };
@@ -126,6 +128,7 @@ mod law_calls;
 mod lifting;
 // `base.member`, `.member` and `base[index]` (TYPE-7, EXPR-7, ERR-6).
 mod members;
+mod mixed;
 mod modes;
 pub(crate) use members::has_dependent_index;
 // A node's body and a source's: hooks, headers, admission (FN-2, TIME-3).
@@ -159,7 +162,7 @@ mod statements;
 // `-`, `!` and the operators with two operands, as calls of core's (NUM-1, EXPR-6).
 mod symbols;
 mod type_queries;
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 pub(crate) use type_queries::query_type;
 pub(crate) use type_queries::{query_type_of, resolve_declared_type_queries};
 
@@ -179,6 +182,7 @@ pub(crate) fn check(
     program: &mut Program,
     diagnostics: &mut Diagnostics,
 ) -> crate::store_keys::KeyUses {
+    let tree = program.body_tree.clone().expect("typing has a body store");
     program.instance_sites = program.modules.iter().map(InstanceSites::new).collect();
     // The signature of what has none: a test, a run statement, a
     // constant.
@@ -319,7 +323,7 @@ pub(crate) fn check(
                     if crate::phases::is_source(program, declaration) {
                         typer.source()
                     } else {
-                        typer.node()
+                        typer.node_body()
                     }
                 }
                 // FN-2: a graph, whose body describes composition.
@@ -392,20 +396,14 @@ pub(crate) fn check(
             selected.push(calls);
             graph_return_checks.push(check_return);
         }
-        for ((file_index, node), owner) in module
+        for ((file_index, _), &owner) in module
             .instantiations
             .iter()
             .zip(&module.instantiation_owners)
         {
-            let file = module.files[*file_index].file;
-            let stand_in = Declaration::stand_in(
-                "instantiate",
-                Location::new(file, node.span()),
-                *file_index,
-                node,
-                Some(*owner),
-                false,
-            );
+            let body = tree.store.owner(owner);
+            let at = Location::new(module.files[*file_index].file, body.origin(body.at).span);
+            let stand_in = stand_in(&tree, "instantiate", at, *file_index, owner, false);
             let mut header = Typer::bare(program, module, &stand_in, &empty, found, diagnostics);
             header.check_declaration_size_expressions();
         }
@@ -415,14 +413,7 @@ pub(crate) fn check(
         // empty signature.
         let mut test_bodies = Vec::with_capacity(module.tests.len());
         for (owner, test) in module.tests.iter().enumerate() {
-            let mut stand_in = Declaration::stand_in(
-                &test.name,
-                test.at,
-                test.file,
-                &test.syntax,
-                Some(test.owner),
-                true,
-            );
+            let mut stand_in = stand_in(&tree, &test.name, test.at, test.file, test.owner, true);
             stand_in.test_owner = Some(owner);
             let body_kind = if test.integration {
                 BodyKind::IntegrationTest
@@ -441,7 +432,7 @@ pub(crate) fn check(
         // UNIT-14: the statements an application sets its run's store
         // with are no declaration either. They are read together, as
         // the statements of one block are.
-        let store_stand_ins = store_stand_ins(module);
+        let store_stand_ins = store_stand_ins(&tree, module);
         let mut store_body = store_stand_ins.first().and_then(|first| {
             let env = Env {
                 body: BodyKind::ApplicationStore,
@@ -454,8 +445,7 @@ pub(crate) fn check(
         // RUN-1, RUN-6: an application's run statement reads the
         // run configuration injected in the statements before it.
         let mut run_body = module.run.as_ref().and_then(|run| {
-            let stand_in =
-                Declaration::stand_in("run", run.at, run.file, &run.syntax, Some(run.owner), false);
+            let stand_in = stand_in(&tree, "run", run.at, run.file, run.owner, false);
             Typer::new(program, module, &stand_in, &empty, found, diagnostics)
                 .record_resolved_written(&resolved_written)
                 .run_statement(store_body.as_ref())
@@ -673,9 +663,8 @@ fn index_sites(locations: impl Iterator<Item = Location>) -> Vec<Site> {
     sites
 }
 
-fn sites_in<'a>(sites: &'a [Site], declaration: &Declaration) -> &'a [Site] {
-    let file = declaration.at.file;
-    let span = declaration.syntax.span();
+fn sites_in(sites: &[Site], at: Location) -> &[Site] {
+    let Location { file, span } = at;
     let start = sites.partition_point(|(position, _)| *position < (file, span.start));
     let end = sites.partition_point(|(position, _)| *position < (file, span.end));
     &sites[start..end]
@@ -694,6 +683,9 @@ pub(crate) fn reread_instance_body(
 ) -> Option<(hir::Body, Vec<Location>)> {
     let owner = &program.modules[module];
     let declared = &owner.declarations[declaration];
+    let store = &program.body_tree.as_ref()?.store;
+    let body = store.owner(declared.owner?);
+    let at = Location::new(declared.at.file, body.origin(body.at).span);
     let fallback;
     let sites = if let Some(sites) = program.instance_sites.get(module) {
         sites
@@ -701,7 +693,7 @@ pub(crate) fn reread_instance_body(
         fallback = InstanceSites::new(owner);
         &fallback
     };
-    let bindings = sites_in(&sites.bindings, declared)
+    let bindings = sites_in(&sites.bindings, at)
         .iter()
         .map(|&(at, index)| (at, &owner.uses[index].binding))
         .collect();
@@ -727,9 +719,7 @@ pub(crate) fn reread_instance_body(
     let branches: Vec<_> = if inputs.type_packs.is_empty() {
         Vec::new()
     } else {
-        crate::syntax::pack_key_branches(&declared.syntax)
-            .map(|branch| branch.span())
-            .collect()
+        pack_key_branches(store, body)
     };
     let mut guarded_pack_faults = HashMap::new();
     let mut project_written = |key, at: Location, ty: &Type| {
@@ -744,7 +734,7 @@ pub(crate) fn reread_instance_body(
         project(ty)
     };
     let mut absent_type_uses = HashMap::new();
-    let projected: Vec<_> = sites_in(&sites.written, declared)
+    let projected: Vec<_> = sites_in(&sites.written, at)
         .iter()
         .map(|&(key, index)| {
             let written = &owner.written[index];
@@ -755,7 +745,7 @@ pub(crate) fn reread_instance_body(
         })
         .collect();
     let written = projected.iter().map(|(at, ty)| (*at, ty)).collect();
-    let projected_calls: Vec<_> = sites_in(&sites.calls, declared)
+    let projected_calls: Vec<_> = sites_in(&sites.calls, at)
         .iter()
         .map(|&(at_key, index)| {
             let call = &owner.call_arguments[index];
@@ -898,18 +888,6 @@ fn independent_source_body(
     Typer::read(env, found.selecting, &mut diagnostics).body_at_phase(module.phases[position])
 }
 
-/// The call an eval or a run statement takes (TST-5, RUN-1).
-#[derive(Clone)]
-struct Called<'a> {
-    /// The name of what is called.
-    name: SyntaxToken,
-    /// The call's argument list.
-    arguments: SyntaxNode,
-    /// The generic arguments it writes after the name, when it writes
-    /// them (GEN-8).
-    generics: Option<&'a CallArguments>,
-}
-
 /// What a finished call selected, looked up once for the checks
 /// `finished_call` runs ([`Callee::declaration`]).
 struct Selected<'e> {
@@ -928,11 +906,59 @@ struct Selected<'e> {
 
 #[cfg(test)]
 thread_local! {
-    /// Where a test asks for them, the `Typer::node_at` answers checked
-    /// against a site index on this thread: the owner, the location, and
+    /// Index lookups made while a test records this thread: the owner, the location, and
     /// whether a node was found (#1469). `None` records nothing.
     pub(crate) static NODE_AT_CHECKS: RefCell<Option<Vec<(crate::body::OwnerId, Location, bool)>>> =
         const { RefCell::new(None) };
+}
+
+/// Attaches the owner's handle for typing families still reading it.
+fn stand_in(
+    tree: &Built,
+    name: &str,
+    at: Location,
+    file: usize,
+    owner: OwnerId,
+    test_only: bool,
+) -> Declaration {
+    Declaration::stand_in(
+        name,
+        at,
+        file,
+        &tree.bridge.handle(owner),
+        Some(owner),
+        test_only,
+    )
+}
+
+/// CTRL-16: written branch spans of conditionals guarded by pack membership.
+fn pack_key_branches(store: &BodyStore, body: &OwnerBody) -> Vec<hgl_source::Span> {
+    use crate::body::terms::Match;
+    let mut branches = Vec::new();
+    let extras = walk::extras(body);
+    for node in walk::written(body, walk::roots(body)) {
+        if body.origin(node.site).form == WrittenForm::If
+            && let Term::Select { arms, .. } = body.term(node.term)
+            && let Some(Match::Boolean(test)) = arms.first().map(|arm| &arm.test)
+            && walk::form(body, walk::ungrouped(body, *test)) == WrittenForm::PackKeyMembership
+        {
+            for used in arms.iter().map(|arm| arm.body).chain(
+                extras
+                    .get(&node.site)
+                    .into_iter()
+                    .flat_map(|extra| extra.iter().copied()),
+            ) {
+                let origin = body.origin(walk::own(body, used).at);
+                if origin.written {
+                    branches.push(origin.span);
+                }
+            }
+        }
+    }
+    for &child in &body.children {
+        branches.extend(pack_key_branches(store, store.owner(child)));
+    }
+    branches
 }
 
 /// The stand-ins an application's store statements are read under, one
@@ -942,17 +968,17 @@ thread_local! {
 /// each is read under its own owner, and `Typer::node_at` finds a
 /// statement's written nodes in that statement's syntax (#1469). The
 /// statements still share one block: one reader, one flow.
-fn store_stand_ins(module: &Module) -> Vec<Declaration> {
+fn store_stand_ins(tree: &Built, module: &Module) -> Vec<Declaration> {
     module
         .store
         .iter()
         .map(|statement| {
-            Declaration::stand_in(
+            stand_in(
+                tree,
                 "store",
                 statement.at,
                 statement.file,
-                &statement.syntax,
-                Some(statement.owner),
+                statement.owner,
                 false,
             )
         })
@@ -1130,12 +1156,13 @@ impl<'a> Typer<'a> {
         diagnostics: &'a mut Diagnostics,
     ) -> Typer<'a> {
         let declaration = env.declaration;
+        let rereads = allowance(env.tree().store.origin(env.read_root()).written_node_count);
         Typer {
             env: Rc::new(env),
             results: Results::new(selecting, diagnostics),
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
-            rereads: allowance(&declaration.syntax),
+            rereads,
             expressing: 0,
             construct: declaration.at,
             spent: false,
@@ -1196,9 +1223,9 @@ impl<'a> Typer<'a> {
         if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
             for (location, argument) in &call.arguments {
                 if matches!(argument, Argument::Type(_))
-                    && let Some(node) = self.node_at(*location)
+                    && let Some(site) = self.site_at(*location)
                 {
-                    self.check_type_size_expressions(&node, false);
+                    self.check_type_size_at(site);
                 }
             }
         }
@@ -1234,7 +1261,7 @@ impl<'a> Typer<'a> {
             {
                 self.source()
             }
-            Some(Phase::Node) => self.node(),
+            Some(Phase::Node) => self.node_body(),
             _ => self.body(),
         }
     }
@@ -1248,49 +1275,16 @@ impl<'a> Typer<'a> {
         )
     }
 
-    fn at(&self, node: &SyntaxNode) -> Location {
-        Location::new(self.env.file, node.span())
-    }
-
-    /// The expression of the declaration being read that `expression`
-    /// was read from, as written: the outermost node at its place.
-    fn syntax_of(&self, expression: &Expr) -> Option<SyntaxNode> {
-        self.node_at(expression.at)
-    }
-
-    /// The outermost node of the declaration being read written at `at`.
-    ///
-    /// Debug builds check the answer, at every call, against the site
-    /// index of the owner the read is under (#1469): slice 5.1 (#1441)
-    /// answers from that index, and must answer as this scan does.
-    fn node_at(&self, at: Location) -> Option<SyntaxNode> {
-        // Another file has no node here; the index must agree.
-        let found = (at.file == self.env.file)
-            .then(|| {
-                self.env
-                    .declaration
-                    .syntax
-                    .descendants()
-                    .find(|node| node.span() == at.span)
-            })
-            .flatten();
-        if cfg!(debug_assertions)
-            && let Some(tree) = &self.env.program.body_tree
-            && let Some(owner) = self.env.declaration.owner
-        {
-            assert_eq!(
-                tree.node_at(owner, at),
-                found.as_ref(),
-                "owner {}: `node_at` at {at:?} answers otherwise than its site index",
-                owner.0
-            );
-            #[cfg(test)]
-            NODE_AT_CHECKS.with_borrow_mut(|checks| {
-                if let Some(checks) = checks {
-                    checks.push((owner, at, found.is_some()));
-                }
-            });
-        }
+    /// The outermost written occurrence at exactly this location inside the current read.
+    fn site_at(&self, at: Location) -> Option<WrittenSite> {
+        let root = self.env.read_root();
+        let found = self.env.tree().store.site_at(root, at);
+        #[cfg(test)]
+        NODE_AT_CHECKS.with_borrow_mut(|checks| {
+            if let Some(checks) = checks {
+                checks.push((root.owner, at, found.is_some()));
+            }
+        });
         found
     }
 
@@ -1462,7 +1456,7 @@ impl<'a> Typer<'a> {
     /// again, `node` is part of the construct around it, and nothing
     /// starts. What is given back is the construct around it, which
     /// [`Typer::end_construct`] takes up again once `node` is read.
-    fn begin_construct(&mut self, node: &SyntaxNode) -> Option<Construct> {
+    fn begin_construct(&mut self, site: WrittenSite) -> Option<Construct> {
         if self.expressing > 0 {
             return None;
         }
@@ -1471,9 +1465,10 @@ impl<'a> Typer<'a> {
             spent: self.spent,
             at: self.construct,
         };
-        self.rereads = allowance(node);
+        let origin = self.env.tree().store.origin(site);
+        self.rereads = allowance(origin.written_node_count);
         self.spent = false;
-        self.construct = self.at(node);
+        self.construct = Location::new(self.env.file, origin.span);
         self.readings.clear();
         Some(outer)
     }
@@ -1503,8 +1498,7 @@ struct Construct {
 }
 
 /// The rereads a construct written at `node` may make: see [`REREADS`].
-fn allowance(node: &SyntaxNode) -> u32 {
-    let nodes = u32::try_from(node.descendants().count()).unwrap_or(u32::MAX);
+fn allowance(nodes: u32) -> u32 {
     REREADS.saturating_add(nodes.saturating_mul(REREADS_PER_NODE))
 }
 

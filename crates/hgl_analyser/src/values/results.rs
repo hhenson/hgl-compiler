@@ -599,7 +599,7 @@ impl<'a> Typer<'a> {
             }
             return self.with_position(
                 |modes| &mut modes.callable,
-                Some(callable),
+                Some(self.written_site(&callable)),
                 |typer| typer.unread_call(list),
             );
         };
@@ -607,7 +607,7 @@ impl<'a> Typer<'a> {
         // less the name.
         let (kind, ty) = self.with_position(
             |modes| &mut modes.callable,
-            Some(callable.clone()),
+            Some(self.written_site(&callable)),
             |typer| typer.call_named(&callee, list, found, None, None),
         );
         // The call is held to what any call in a graph is: a `const`

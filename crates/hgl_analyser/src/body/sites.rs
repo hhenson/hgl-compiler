@@ -1,9 +1,8 @@
 //! The site index, and the temporary bridge to the parser's tree.
 //!
 //! The **site index** answers "which written occurrence has exactly this
-//! span?" for one owner, the question `Typer::node_at` answers today by
-//! scanning the declaration's syntax in preorder. It gives the same
-//! answer: the outermost node with that span, equal-span wrappers
+//! span?" for one owner. It gives the same answer as the original
+//! preorder scan of the declaration: the outermost node with that span, equal-span wrappers
 //! included (an expression statement before its call), and nothing for a
 //! span no node has or a location in another file. An owner's index
 //! covers the owners written inside it too (a test's helpers), as
@@ -186,6 +185,41 @@ impl Bridge {
         self.owners[site.owner.index()].get(site.origin.index())
     }
 
+    /// The written occurrence of a node, including one with no term of its own.
+    pub(crate) fn locate_site(&self, node: &SyntaxNode) -> Option<Site> {
+        let owner = node
+            .ancestors()
+            .find_map(|node| self.owner_nodes.get(&node).copied())?;
+        Some(Site {
+            owner,
+            origin: *self.origins[owner.index()].get(node)?,
+        })
+    }
+
+    /// The exact site in this input file. Two files can share a parsed tree (#1469).
+    pub(crate) fn site_in_file(
+        &self,
+        store: &BodyStore,
+        header: usize,
+        node: &SyntaxNode,
+    ) -> Option<Site> {
+        let site = self.locate_site(node)?;
+        if store.owner(site.owner).key.file as usize == header {
+            return Some(site);
+        }
+        store
+            .owners
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.key.file as usize == header)
+            .find_map(|(i, _)| {
+                self.origins[i].get(node).map(|&origin| Site {
+                    owner: OwnerId(i as u32),
+                    origin,
+                })
+            })
+    }
+
     /// The use `node`, written in `owner`, lowered to: what an
     /// unconverted reader holding a node passes to a converted one
     /// (body-tree design, "Mixed readers"). The use of `(x)` is `x`'s
@@ -204,10 +238,11 @@ impl Bridge {
     /// holds `node`. `None` for a node of no owner, and for one that is
     /// no term's use ([`Bridge::use_of`]).
     pub(crate) fn locate_node(&self, node: &SyntaxNode) -> Option<(OwnerId, Use)> {
-        let owner = node
-            .ancestors()
-            .find_map(|ancestor| self.owner_nodes.get(&ancestor).copied())?;
-        Some((owner, self.use_of(owner, node)?))
+        let site = self.locate_site(node)?;
+        Some((
+            site.owner,
+            self.uses[site.owner.index()][site.origin.index()]?,
+        ))
     }
 
     /// The written node `used` of `owner` was made at, for an

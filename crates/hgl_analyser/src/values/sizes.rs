@@ -117,6 +117,11 @@ impl Typer<'_> {
         self.check_type_size_expressions(&node, false);
     }
 
+    /// Checks a generic type argument at the occurrence selected by the typer.
+    pub(super) fn check_type_size_at(&mut self, site: crate::body::Site) {
+        self.check_type_size_expressions(&self.written_node(site).clone(), false);
+    }
+
     /// Walks `root` for `rolling_window` and `list` size expressions that need
     /// expression/operator checking and feeds resolved types into TYPE-10/TYPE-11.
     pub(super) fn check_type_size_expressions(&mut self, root: &SyntaxNode, in_header: bool) {
