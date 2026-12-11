@@ -44,7 +44,7 @@ transpiler: partial
 
 parser: done
 
-- Category keywords `struct`, `abstract struct` and `enum` occur only after a membership's `in`.
+- Category keywords `struct`, `abstract struct` and `enum` occur only after a membership's `in`. LEX-5 governs continuation after `in` and between `abstract` and `struct`.
 
 analyser: partial
 
