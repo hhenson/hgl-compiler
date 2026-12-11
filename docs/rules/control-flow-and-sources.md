@@ -78,7 +78,10 @@ lowering and transpiler: partial
   continuation, with block-local names scoped under UNIT-12. This includes a temporal
   `if` that initializes a binding in a wiring-time arm. Ordinary collections and unresolved ranges
   retain the lowering refusal. The hgraph writer budgets 128 expanded passes per
-  graph for the nested selections. Outputless graphs remain under #1042.
+  graph for the nested selections. A pass counts once for each copy written:
+  a guarded pass whose arms both continue writes the later passes in each, so
+  eight such passes exceed the budget at the loop (#1503, CTRL-15). Outputless
+  graphs remain under #1042.
 - A `switch` with no `default` whose resolved labels cover its `bool` or enum
   selector, and every case body of which returns, returns on every path: it
   completes a returning branch's continuation, after a loop pass or inside one
