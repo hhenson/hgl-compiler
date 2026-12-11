@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Code, Diagnostics, Location};
 use hgl_lexer::{lex, literal};
 use hgl_parser::documentation::parse_examples;
 use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind, parse};
@@ -15,9 +15,11 @@ use hgl_source::{SourceMap, Span};
 use super::dump::{View, store as dump_store};
 use super::origin::WrittenForm;
 use super::owner::OwnerRole;
-use super::terms::{Head, Match, Operand, Primitive, ReadMode, Role, StaticChoice, Term};
+use super::terms::{
+    CollectionMode, Head, Match, Operand, Primitive, ReadMode, Role, StaticChoice, Term,
+};
 use super::{BodyStore, Built, build, verify};
-use crate::ParsedFile;
+use crate::{ParsedFile, codes};
 
 /// The fixtures, each `goldens/NAME.hgl` with its golden `goldens/NAME.txt`.
 const GOLDENS: [(&str, &str); 8] = [
@@ -370,6 +372,64 @@ fn recovery_keeps_missing_children_and_readable_siblings() {
         .expect("a missing operand");
     assert!(missing.span.is_empty());
     assert_eq!(missing.written_node_count, 0);
+}
+
+/// EXPR-17: the surviving entry of a list comprehension is in the iterator's scope.
+#[test]
+fn a_missing_comprehension_domain_keeps_the_entry_bound() {
+    let text = "module demo\nconst fn f() -> list<i64> => [for item in : item]\n";
+    let mut sources = SourceMap::new();
+    let demo = parsed(&mut sources, "demo.hgl", text);
+    let file = demo.file;
+    let mut files = vec![demo];
+    files.extend(
+        crate::CORE_FILES
+            .iter()
+            .map(|(name, text)| parsed(&mut sources, name, text)),
+    );
+    let mut diagnostics = Diagnostics::new();
+    let program = crate::analyse(&files, &mut diagnostics);
+    assert!(program.core().is_some());
+    let store = &program.body_tree.as_ref().expect("the body tree").store;
+    let owner = store.files[0].items[0];
+    let body = store.owner(owner);
+    let (domain, binders, entry) = body
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Iterate {
+                domain,
+                binders,
+                body,
+                collect: CollectionMode::List,
+                ..
+            } => Some((domain, binders, body)),
+            _ => None,
+        })
+        .expect("the list comprehension");
+    assert_eq!(
+        body.origin(domain.at).form,
+        WrittenForm::Missing,
+        "{diagnostics:?}"
+    );
+    let start = text.rfind("item").expect("the entry") as u32;
+    assert_eq!(body.origin(entry.at).span, Span::new(start, start + 4));
+    let binder = binders[0].name.as_ref().expect("the iteration name");
+    let module = program.module("demo").expect("the module");
+    assert_eq!(
+        module.bindings.get(&super::TermKey::new(owner, entry.term)),
+        Some(&crate::Binding::Local {
+            at: Location::new(file, binder.span),
+            kind: crate::LocalKind::Iteration,
+        })
+    );
+    assert!(
+        diagnostics.as_slice().iter().all(|diagnostic| {
+            diagnostic.primary.file != file
+                || diagnostic.code != Code::Catalogued(codes::NAME_UNKNOWN)
+        }),
+        "{diagnostics:?}"
+    );
 }
 
 #[test]
