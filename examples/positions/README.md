@@ -290,12 +290,10 @@ leave it covered, the graph returns zero. [CTRL-5][sources], [CTRL-15][sources]
 ```hgl
 /** The first short position after a trade, or zero if the position stays covered. */
 export fn first_short(opening: i64, trades: list<i64, 2>) -> i64 {
-    {
-        var position = opening
-        for trade in trades {
-            position = position + trade
-            if position < 0 { return position }
-        }
+    var position = opening
+    for trade in trades {
+        position = position + trade
+        if position < 0 { return position }
     }
     return 0
 }
