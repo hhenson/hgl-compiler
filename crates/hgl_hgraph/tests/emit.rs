@@ -736,7 +736,8 @@ fn control_flow_not_written_yet_is_reported() {
 /// CTRL-5, CTRL-14, CTRL-15 (#1503): each guarded pass writes the passes
 /// after it in both arms. Forty passes would write 2^40 - 1 copies; the
 /// writer's budget counts copies and reports the loop instead, while
-/// seven passes (127 copies) are written.
+/// seven passes (127 copies) are written. A loop after a direct `return`
+/// counts too: the writer goes on past it.
 #[test]
 fn guarded_pass_copies_are_budgeted() {
     let emitted = emit_with(
@@ -755,9 +756,23 @@ fn guarded_pass_copies_are_budgeted() {
                 "    return -1\n",
                 "}\n",
                 "test few { assert eval seven([true], [true]) == [0] }\n",
+                "fn early(key: bool, other: bool) -> i64 {\n",
+                "    return -1\n",
+                "    for item in 0..<8 { if key { if other { return item } } }\n",
+                "    return -1\n",
+                "}\n",
+                "test suffix { assert eval early([true], [true]) == [-1] }\n",
             ),
         )],
         &hgl_hgraph::runtime::provides,
+    );
+    // The writer goes on past a direct `return`, so the loop after it
+    // would still write 255 copies.
+    assert_eq!(
+        emitted.blocked("suffix").as_deref(),
+        Some(
+            "m.hgl:15:9 the hgraph target does not write a graph exceeding the pass expansion limit for temporal loop returns yet"
+        )
     );
     assert_eq!(
         emitted.blocked("many").as_deref(),

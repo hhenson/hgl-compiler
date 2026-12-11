@@ -1022,6 +1022,18 @@ fn nested_bound(const gate: bool, key: bool) -> i64 {
     for tail in 0..<122 { if key { return tail } }
     return 0
 }
+fn early(key: bool, other: bool) -> i64 {
+    return 0
+    for item in 0..<8 { if key { if other { return item } } }
+    return 1
+}
+fn exposed(key: bool, other: bool) -> i64 {
+    for item in 0..<8 {
+        if key { if other { return item } }
+        return item
+    }
+    return 1
+}
 "#;
     let program = program(&[("m.hgl", source)]);
     let expand = |name| expand_returning_loops(&program, body(&program, "m", name), 128);
@@ -1044,6 +1056,10 @@ fn nested_bound(const gate: bool, key: bool) -> i64 {
         ("nested", "tail in 0..<122"),
         ("nested_empty", "inner in 0..<7"),
         ("nested_bound", "tail in 0..<122"),
+        // The writer goes on past a direct `return`, before the loop or
+        // exposed in an expanded pass, so its 255 copies still count.
+        ("early", "item in 0..<8"),
+        ("exposed", "item in 0..<8"),
     ] {
         let refused = expand(name).unwrap_err();
         assert_eq!(refused.reason, &reasons::PASS_EXPANSION_LIMIT);

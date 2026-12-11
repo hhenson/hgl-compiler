@@ -245,10 +245,11 @@ impl Written<'_> {
             };
             return item.then(self.run(body)).repeated(count);
         }
-        let own = self.within(statement);
-        match statement {
-            Stmt::Return { .. } => Affine { fixed: own, per: 0 },
-            _ => Affine { fixed: own, per: 1 },
+        // The writer goes on past a direct `return` (`Lowered::No`), so what
+        // follows one is written and counted too.
+        Affine {
+            fixed: self.within(statement),
+            per: 1,
         }
     }
 
