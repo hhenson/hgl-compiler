@@ -1,0 +1,43 @@
+module demo.atomic_collection_fields
+
+# TYPE-9: lifted helpers read complete ordinary collection fields from an
+# atomic struct. A shape outside the native bundle's value support is
+# diagnosed where used. Other tests in the same module can still run.
+struct WithSet { members: set<i64> }
+struct WithDict { members: dict<str, i64> }
+struct Basket { members: list<i64> }
+struct WithPairs { members: dict<str, tuple<i64, i64>> }
+
+const fn count_of(value: WithSet) -> i64 {
+    var count: i64 = 0
+    for member in value.members { count += 1 }
+    return count
+}
+const fn has_a(value: WithDict) -> bool => get(value.members, "a") != null
+const fn first_of(basket: Basket) -> i64 => basket.members[0]
+
+fn set_field(value: atomic<WithSet>) -> i64 => count_of(value)
+fn dict_field(value: atomic<WithDict>) -> bool => has_a(value)
+fn list_field(basket: atomic<Basket>) -> i64 => first_of(basket)
+fn pairs_field(value: atomic<WithPairs>) -> bool {
+    when { return get(value.members, "a") != null }
+}
+fn scalar(value: i64) -> i64 {
+    when { return value + 1 }
+}
+
+test an_atomic_struct_with_a_set {
+    assert eval set_field(value: [WithSet(members: [1, 2]), WithSet(members: [])]) == [2, 0]
+}
+test an_atomic_struct_with_a_dictionary {
+    assert eval dict_field(value: [WithDict(members: ["a": 1]), WithDict(members: ["b": 2])]) == [true, false]
+}
+test an_atomic_struct_with_a_list {
+    assert eval list_field(basket: [Basket(members: [4, 5])]) == [4]
+}
+test an_atomic_struct_with_an_unsupported_dictionary {
+    assert eval pairs_field(value: [WithPairs(members: ["a": (1, 2)])]) == [true]
+}
+test a_scalar_in_the_same_module {
+    assert eval scalar(value: [7]) == [8]
+}

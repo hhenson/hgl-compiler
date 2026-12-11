@@ -32,6 +32,7 @@
 
 #include <hgraph/types/generated.h>
 #include <hgraph/types/native_bundle.h>
+#include <hgraph/types/value/value_builder.h>
 
 #include <array>
 #include <bit>
@@ -776,6 +777,12 @@ struct bundle_value<list<T>> { using type = list_value<typename bundle_value<T>:
 
 template <class T, std::size_t N>
 struct bundle_value<std::array<T, N>> { using type = list_value<typename bundle_value<T>::type, N>; };
+
+template <class K>
+struct bundle_value<set<K>> { using type = hgraph::Set<K>; };
+
+template <class K, class V>
+struct bundle_value<dict<K, V>> { using type = hgraph::Map<K, typename bundle_value<V>::type>; };
 } // namespace detail
 
 template <class T>
@@ -1002,7 +1009,7 @@ struct hgraph::scalar_descriptor<hglrt::list_value<E, N>> {
     }
 };
 
-// ---- A list field across hgraph's whole-value boundary ---------------------
+// ---- Collection fields across hgraph's whole-value boundary ---------------
 //
 // A struct's value crosses hgraph's value layer whole where hgraph holds it
 // as one: the payload of an atomic struct (`TS<S>`), a node's configuration,
@@ -1022,6 +1029,51 @@ struct hgraph::scalar_descriptor<hglrt::list_value<E, N>> {
 
 namespace hglrt::detail {
 
+/// Pack and read a keyed field as hgraph's ordinary Set or Map (TYPE-9).
+/// The emitter admits only scalar keys and scalar or enum map entries.
+template <class T>
+struct keyed_member;
+
+template <class K>
+struct keyed_member<set<K>> {
+    static hgraph::Value pack(const set<K>& value, const hgraph::ValueTypeMetaData& schema) {
+        auto& plans = hgraph::ValuePlanFactory::instance();
+        hgraph::SetBuilder builder{plans.type_for(schema.element_type)};
+        for (const K& member : value) {
+            static_cast<void>(builder.insert(hgraph::Value{member}.view()));
+        }
+        return builder.build();
+    }
+
+    static set<K> read(const hgraph::ValueView& value) {
+        set<K> result;
+        for (const auto member : value.as_set()) {
+            result.insert(member.template checked_as<K>());
+        }
+        return result;
+    }
+};
+
+template <class K, class V>
+struct keyed_member<dict<K, V>> {
+    static hgraph::Value pack(const dict<K, V>& value, const hgraph::ValueTypeMetaData& schema) {
+        auto& plans = hgraph::ValuePlanFactory::instance();
+        hgraph::MapBuilder builder{plans.type_for(schema.key_type), plans.type_for(schema.element_type)};
+        for (const auto& [key, entry] : value) {
+            builder.set_item(hgraph::Value{key}.view(), hgraph::Value{entry}.view());
+        }
+        return builder.build();
+    }
+
+    static dict<K, V> read(const hgraph::ValueView& value) {
+        dict<K, V> result;
+        for (const auto& [key, entry] : value.as_map()) {
+            result.emplace(key.template checked_as<K>(), entry.template checked_as<V>());
+        }
+        return result;
+    }
+};
+
 /// Whether `T` is a list field's C++ member: a fixed list's `std::array` or
 /// a growing list's `hglrt::list`.
 template <class T>
@@ -1034,6 +1086,8 @@ template <class T>
 hgraph::Value list_member_element(const T& value, const hgraph::ValueTypeMetaData& schema) {
     if constexpr (list_member<T>) {
         return list_member_value(value, schema);
+    } else if constexpr (is_set<T>::value || is_dict<T>::value) {
+        return keyed_member<T>::pack(value, schema);
     } else if constexpr (is_optional<T>::value) {
         // A nullable element's schema is hgraph's `Optional<...>`, not the
         // named scalar hglrt registers `std::optional` as (nullables.h).
@@ -1096,6 +1150,8 @@ template <class T>
 T list_member_read(const hgraph::ValueView& view) {
     if constexpr (list_member<T>) {
         return list_member_unpack<T>(view);
+    } else if constexpr (is_set<T>::value || is_dict<T>::value) {
+        return keyed_member<T>::read(view);
     } else if constexpr (is_optional<T>::value) {
         const hgraph::OptionalView held = view.as_optional();
         if (!held.has_value()) {
@@ -1168,6 +1224,17 @@ struct list_tsl<Element, 0> {
 
 namespace hgraph::static_schema_detail {
 
+/// An ordinary keyed member's value schema (TYPE-9). The emitter guards
+/// structural keyed children separately, in `structs.rs::part_schema`.
+template <class K>
+struct native_field_schema<::hglrt::set<K>> {
+    using type = ::hglrt::bundle_value<::hglrt::set<K>>;
+};
+template <class K, class V>
+struct native_field_schema<::hglrt::dict<K, V>> {
+    using type = ::hglrt::bundle_value<::hglrt::dict<K, V>>;
+};
+
 /// A fixed list field's value schema (TYPE-9): `list_value` of the element's.
 template <class T, std::size_t N>
 struct native_field_schema<std::array<T, N>> {
@@ -1194,6 +1261,21 @@ struct native_ts_field<::hglrt::list<T>, ::hglrt::list_value<E>> {
 } // namespace hgraph::static_schema_detail
 
 namespace hgraph::native_bundle_detail {
+
+/// A keyed field across the whole-value boundary. The authored C++
+/// containers are converted by member, using the bundle field's schema.
+template <class Member, class Schema>
+    requires (::hglrt::detail::is_set<Member>::value || ::hglrt::detail::is_dict<Member>::value)
+struct field_access<Member, Schema> {
+    static void pack(BundleBuilder& builder, std::size_t index, const Member& value) {
+        const ValueTypeRef field = builder.field_binding(index);
+        builder.set(index, ::hglrt::detail::keyed_member<Member>::pack(value, *field.schema()));
+    }
+
+    static Member unbox(const ValueView& value) {
+        return ::hglrt::detail::keyed_member<Member>::read(value);
+    }
+};
 
 /// A fixed list field's member across hgraph's whole-value boundary: packed
 /// through hgraph's list builder and read through its list view.

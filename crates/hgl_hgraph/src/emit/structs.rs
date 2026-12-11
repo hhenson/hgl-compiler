@@ -30,6 +30,11 @@
 //! endpoint of the whole struct as any other is: hgraph maps the C++
 //! optional of the field to its `Optional`, a null to a published null.
 //!
+//! In a whole struct, a set of supported scalar keys and a dictionary of
+//! supported scalar keys and scalar or enum entries use hgraph's Set and
+//! Map value schemas (TYPE-9). Structural fields of these forms still
+//! require child endpoint support.
+//!
 //! Not this family's, and reported: an abstract struct, a struct with no field,
 //! a struct with an unsupported generic value argument kind (such as `str`,
 //! non-finite `f64`, or a pack), a tuple with an atomic position, a struct or a
@@ -129,7 +134,8 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
 /// The type of a field of type `ty` in a struct's nominal schema, as
 /// hgraph holds it (`hgraph::NominalBundle`): a scalar or an enum as its
 /// C++ type, a nullable of one as hgraph's `Optional`, and a struct, or
-/// an atomic one, as that struct's own schema. `None` for any other.
+/// an atomic one, as that struct's own schema. Collections use hgraph's
+/// corresponding value schemas. `None` for any unsupported form.
 fn bundle_field(
     program: &Program,
     ty: &Type,
@@ -160,6 +166,19 @@ fn bundle_field(
         }
         Type::Atomic(payload) if matches!(**payload, Type::Named { .. }) => {
             bundle_field(program, payload, depth, checked)
+        }
+        // TYPE-9: store membership and entries as ordinary values inside
+        // the whole payload. The structural child gate stays in part_schema.
+        Type::Set(element) => {
+            let element = bundle_key(program, element)?;
+            Some(format!("::hgraph::Set<{element}>"))
+        }
+        Type::Dict { key, value }
+            if matches!(**value, Type::Scalar(_)) || enumeration(program, value) =>
+        {
+            let key = bundle_key(program, key)?;
+            let value = bundle_field(program, value, depth, checked)?;
+            Some(format!("::hgraph::Map<{key}, {value}>"))
         }
         // TYPE-11: hgraph's held schema of a window is a list of its
         // maximum tick count, or a growing list for a duration window.
@@ -193,6 +212,15 @@ fn bundle_field(
                 },
             }
         }
+        _ => None,
+    }
+}
+
+/// Native collection keys with scalar storage. TYPE-1 excludes float keys.
+fn bundle_key(program: &Program, ty: &Type) -> Option<String> {
+    match ty {
+        Type::Scalar(Scalar::Any | Scalar::F64 | Scalar::Timezone | Scalar::ZonedTime) => None,
+        Type::Scalar(_) => cpp_type(program, ty),
         _ => None,
     }
 }

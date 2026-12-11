@@ -1037,6 +1037,27 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Book_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Book_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
+// TYPE-9: `Book` as hgraph's nominal bundle, its fields as `fields` names them.
+template <>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Book_hgl>
+{
+    using schema = ::hgraph::NominalBundle<"demo.composites", "Book", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"owner", ::hgraph::Str>, ::hgraph::Field<"tags", ::hgraph::Set<::hgraph::Str>>, ::hgraph::Field<"prices", ::hgraph::Map<::hgraph::Str, ::hgraph::Int>>, ::hgraph::Field<"side", ::hgraph::Optional<::hgl::demo_hgl::composites_hgl::m_::Side_hgl>>, ::hgraph::Field<"points", ::hglrt::list_value<::hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>::schema>>>;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Book_hgl>::members;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Book_hgl>
+{
+    static constexpr ::std::string_view name = "demo.composites::Book";
+    static constexpr ::std::array<::std::string_view, 5> fields{"owner", "tags", "prices", "side", "points"};
+    static constexpr bool delta = false;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Book_hgl>
+{
+    static constexpr ::std::string_view name = "delta<demo.composites::Book>";
+    static constexpr ::std::array<::std::string_view, 5> fields{"owner", "tags", "prices", "side", "points"};
+    static constexpr bool delta = true;
+};
 template <class T_p_>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Box_hgl<T_p_>>
 {
