@@ -16,5 +16,8 @@ petgraph.workspace = true
 rowan.workspace = true
 stacker.workspace = true
 
+[dev-dependencies]
+proc-macro2.workspace = true
+
 [lints]
 workspace = true

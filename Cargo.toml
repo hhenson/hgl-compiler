@@ -20,6 +20,7 @@ repository = "https://github.com/hhenson/hgl-compiler"
 [workspace.dependencies]
 blake3 = "1"
 pulldown-cmark = { version = "0.13.6", default-features = false }
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hgl_source = { path = "crates/hgl_source" }

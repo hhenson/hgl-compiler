@@ -123,113 +123,80 @@ fn code(line: &str) -> &str {
 }
 
 /// One token of Rust code and the line it starts on: an identifier or
-/// keyword, a `::`, or one other punctuation character. Comments, string,
-/// character and byte literals and whitespace make no token.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Token<'a> {
-    text: &'a str,
+/// keyword, a `::`, or one other punctuation character. Comments,
+/// literals, lifetimes and whitespace make no token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Token {
+    text: String,
     line: usize,
 }
 
-/// The tokens of a file's code, enough of Rust's lexical grammar to find
-/// paths and items whatever their spacing.
-fn tokens(text: &str) -> Vec<Token<'_>> {
-    let bytes = text.as_bytes();
-    let mut found = Vec::new();
-    let mut line = 1;
-    let mut at = 0;
-    // Skips a quoted literal whose opening quote is at `start`, honouring
-    // backslash escapes; returns the offset after its closing quote.
-    let quoted = |start: usize, line: &mut usize| {
-        let mut i = start + 1;
-        while i < bytes.len() && bytes[i] != bytes[start] {
-            if bytes[i] == b'\\' {
-                i += 1;
-            }
-            if bytes.get(i) == Some(&b'\n') {
-                *line += 1;
-            }
-            i += 1;
-        }
-        i + 1
-    };
-    while at < bytes.len() {
-        let c = bytes[at];
-        let rest = &text[at..];
-        if c == b'\n' {
-            line += 1;
-            at += 1;
-        } else if c.is_ascii_whitespace() {
-            at += 1;
-        } else if rest.starts_with("//") {
-            at += rest.find('\n').unwrap_or(rest.len());
-        } else if rest.starts_with("/*") {
-            // Block comments nest.
-            let mut depth = 0;
-            while at < bytes.len() {
-                let rest = &text[at..];
-                if rest.starts_with("/*") {
-                    depth += 1;
-                    at += 2;
-                } else if rest.starts_with("*/") {
-                    depth -= 1;
-                    at += 2;
-                    if depth == 0 {
-                        break;
+/// The tokens of a file's code, as Rust lexes them. `proc-macro2` does
+/// the lexing; this flattens its token trees, joins a `::` and drops
+/// literals and lifetimes. A file that does not lex fails the test.
+fn tokens(text: &str) -> Vec<Token> {
+    use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
+
+    // Appends the tokens of `stream`, a group's delimiters around its
+    // own tokens.
+    fn flatten(stream: TokenStream, found: &mut Vec<Token>) {
+        let mut trees = stream.into_iter().peekable();
+        while let Some(tree) = trees.next() {
+            let line = tree.span().start().line;
+            match tree {
+                TokenTree::Group(group) => {
+                    let (open, close) = match group.delimiter() {
+                        Delimiter::Parenthesis => ("(", ")"),
+                        Delimiter::Brace => ("{", "}"),
+                        Delimiter::Bracket => ("[", "]"),
+                        Delimiter::None => ("", ""),
+                    };
+                    let push = |found: &mut Vec<Token>, text: &str, line| {
+                        if !text.is_empty() {
+                            found.push(Token {
+                                text: text.to_owned(),
+                                line,
+                            });
+                        }
+                    };
+                    push(found, open, line);
+                    flatten(group.stream(), found);
+                    push(found, close, group.span_close().start().line);
+                }
+                TokenTree::Ident(ident) => found.push(Token {
+                    text: ident.to_string(),
+                    line,
+                }),
+                TokenTree::Punct(punct) => {
+                    let joined = |next: &Option<&TokenTree>, c| matches!(next, Some(TokenTree::Punct(p)) if p.as_char() == c);
+                    match punct.as_char() {
+                        // A lifetime or label: its name is no keyword.
+                        '\'' if punct.spacing() == Spacing::Joint => {
+                            trees.next();
+                        }
+                        ':' if punct.spacing() == Spacing::Joint && joined(&trees.peek(), ':') => {
+                            trees.next();
+                            found.push(Token {
+                                text: "::".to_owned(),
+                                line,
+                            });
+                        }
+                        c => found.push(Token {
+                            text: c.to_string(),
+                            line,
+                        }),
                     }
-                } else {
-                    line += usize::from(bytes[at] == b'\n');
-                    at += 1;
                 }
+                TokenTree::Literal(_) => {}
             }
-        } else if c == b'"' {
-            at = quoted(at, &mut line);
-        } else if c == b'\'' {
-            // A character literal, or a lifetime or label (`'static`),
-            // whose name is no keyword and makes no token.
-            let mut chars = rest.chars().skip(1);
-            match (chars.next(), chars.next()) {
-                (Some('\\'), _) | (Some(_), Some('\'')) => at = quoted(at, &mut line),
-                _ => {
-                    at += 1 + rest[1..]
-                        .find(|c: char| !(c == '_' || c.is_alphanumeric()))
-                        .unwrap_or(rest.len() - 1)
-                }
-            }
-        } else if c == b'_' || c.is_ascii_alphabetic() || !c.is_ascii() {
-            let end = rest
-                .find(|c: char| !(c == '_' || c.is_alphanumeric()))
-                .map_or(text.len(), |end| at + end);
-            let word = &text[at..end];
-            at = end;
-            // A raw or prefixed string literal: `r"…"`, `r#"…"#`, `b"…"`.
-            let raw = matches!(word, "r" | "br" | "cr");
-            let next = bytes.get(at).copied();
-            if raw && matches!(next, Some(b'"' | b'#')) {
-                let hashes = text[at..].bytes().take_while(|&b| b == b'#').count();
-                let close = format!("\"{}", "#".repeat(hashes));
-                let body = at + hashes + 1;
-                let end = text[body..].find(&close).map_or(text.len(), |e| body + e);
-                line += text[at..end].matches('\n').count();
-                at = (end + close.len()).min(text.len());
-            } else if matches!((word, next), ("b" | "c", Some(b'"')) | ("b", Some(b'\''))) {
-                // A byte or C string, or a byte character.
-                at = quoted(at, &mut line);
-            } else {
-                found.push(Token { text: word, line });
-            }
-        } else if rest.starts_with("::") {
-            found.push(Token { text: "::", line });
-            at += 2;
-        } else {
-            let width = rest.chars().next().map_or(1, char::len_utf8);
-            found.push(Token {
-                text: &text[at..at + width],
-                line,
-            });
-            at += width;
         }
     }
+
+    let stream: TokenStream = text
+        .parse()
+        .unwrap_or_else(|error| panic!("the file does not lex as Rust: {error:?}"));
+    let mut found = Vec::new();
+    flatten(stream, &mut found);
     found
 }
 
@@ -257,12 +224,12 @@ fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
     // or `static` runs to its `;`, an `impl` header to its `{`.
     let mut item: Option<(&str, &str)> = None;
     for (index, token) in tokens.iter().enumerate() {
-        let next = tokens.get(index + 1).map(|token| token.text);
-        match (item, token.text) {
+        let next = tokens.get(index + 1).map(|token| token.text.as_str());
+        match (item, token.text.as_str()) {
             (Some((_, end)), text) if text == end => item = None,
-            (None, "use" | "type") => item = Some((token.text, ";")),
-            (None, "const" | "static") if !matches!(next, Some("fn" | "{" | "unsafe")) => {
-                item = Some((token.text, ";"))
+            (None, kind @ ("use" | "type")) => item = Some((kind, ";")),
+            (None, kind @ ("const" | "static")) if !matches!(next, Some("fn" | "{" | "unsafe")) => {
+                item = Some((kind, ";"))
             }
             (None, "impl") => item = Some(("impl", "{")),
             (_, WRITTEN_FORM) => {
@@ -434,6 +401,23 @@ mod tests {
         assert_eq!(written_forms("let c = '\"'; WrittenForm::Paren"), 1);
         assert_eq!(
             written_forms("fn f<'a>(x: &'a WrittenForm) { WrittenForm::Paren }"),
+            1
+        );
+    }
+
+    /// A raw identifier and a Unicode comment are read as Rust reads
+    /// them: neither hides the code after it (#1561 review).
+    #[test]
+    fn the_count_reads_raw_identifiers_and_unicode() {
+        let text = "let r#type = 0;\nlet r#match = WrittenForm::Paren;\nuse crate::body::WrittenForm as Form;";
+        assert_eq!(written_forms(text), 1);
+        assert_eq!(hidden_forms(text), [(3, "a rename of `WrittenForm`")]);
+        let text =
+            "/* café — naïve */ let f = WrittenForm::Paren;\n// ünïcode\ntype F = WrittenForm;";
+        assert_eq!(written_forms(text), 1);
+        assert_eq!(hidden_forms(text), [(3, "an alias of `WrittenForm`")]);
+        assert_eq!(
+            written_forms("let s = \"é\"; let c = 'é'; WrittenForm::Paren"),
             1
         );
     }
