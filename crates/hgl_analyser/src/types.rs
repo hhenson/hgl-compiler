@@ -21,7 +21,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use hgl_diagnostics::Location;
-use hgl_parser::SyntaxKind;
 
 /// The scalar types (TYPE-1, TYPE-2): each is written with a reserved
 /// word and has an identity of its own.
@@ -60,26 +59,31 @@ pub enum Scalar {
 }
 
 impl Scalar {
-    /// The scalar a reserved word names, or `None` for any other token.
-    pub(crate) fn from_keyword(kind: SyntaxKind) -> Option<Scalar> {
-        Some(match kind {
-            SyntaxKind::KwBool => Scalar::Bool,
-            SyntaxKind::KwI64 => Scalar::I64,
-            SyntaxKind::KwF64 => Scalar::F64,
-            SyntaxKind::KwStr => Scalar::Str,
-            SyntaxKind::KwBytes => Scalar::Bytes,
-            SyntaxKind::KwAny => Scalar::Any,
-            SyntaxKind::KwDate => Scalar::Date,
-            SyntaxKind::KwTime => Scalar::Time,
-            SyntaxKind::KwDatetime => Scalar::Datetime,
-            SyntaxKind::KwDuration => Scalar::Duration,
-            SyntaxKind::KwTenor => Scalar::Tenor,
-            SyntaxKind::KwCivilDatetime => Scalar::CivilDatetime,
-            SyntaxKind::KwTimezone => Scalar::Timezone,
-            SyntaxKind::KwZonedDatetime => Scalar::ZonedDatetime,
-            SyntaxKind::KwZonedTime => Scalar::ZonedTime,
-            _ => return None,
-        })
+    /// Every scalar, in the order the language lists them.
+    const ALL: [Scalar; 15] = [
+        Scalar::Bool,
+        Scalar::I64,
+        Scalar::F64,
+        Scalar::Str,
+        Scalar::Bytes,
+        Scalar::Any,
+        Scalar::Date,
+        Scalar::Time,
+        Scalar::Datetime,
+        Scalar::Duration,
+        Scalar::Tenor,
+        Scalar::CivilDatetime,
+        Scalar::Timezone,
+        Scalar::ZonedDatetime,
+        Scalar::ZonedTime,
+    ];
+
+    /// The scalar a reserved word names, by its spelling (TYPE-1), or
+    /// `None` for any other word.
+    pub(crate) fn from_word(word: &str) -> Option<Scalar> {
+        Scalar::ALL
+            .into_iter()
+            .find(|scalar| scalar.as_str() == word)
     }
 
     /// The word the scalar is written with.

@@ -368,6 +368,11 @@ impl TokenSite {
         self.kind == SyntaxKind::Minus
     }
 
+    /// True for `!`.
+    pub(crate) fn is_bang(&self) -> bool {
+        self.kind == SyntaxKind::Bang
+    }
+
     /// True for `&&`.
     pub(crate) fn is_and(&self) -> bool {
         self.kind == SyntaxKind::AmpAmp
@@ -376,6 +381,11 @@ impl TokenSite {
     /// True for `==`.
     pub(crate) fn is_equal_equal(&self) -> bool {
         self.kind == SyntaxKind::EqEq
+    }
+
+    /// True for `!=`.
+    pub(crate) fn is_bang_equal(&self) -> bool {
+        self.kind == SyntaxKind::BangEq
     }
 
     /// True for the `when` keyword (TIME-3, NATIVE-3).

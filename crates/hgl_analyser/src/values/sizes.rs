@@ -22,7 +22,7 @@ use crate::constant::Fault as ConstantFault;
 use crate::declared::substitute_within;
 use crate::hir::ValueCategory;
 use crate::program::Program;
-use crate::read::{is_type, type_child};
+use crate::syntax::{is_type, type_child};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type, WrittenType,
 };

@@ -818,8 +818,9 @@ fn analyse_with_test_candidates(
 ) -> Program {
     // The body tree (#1254), built once per owner. Assembly, declaration
     // and resolution read it (slice 2, #1438), and so do the header and
-    // phase passes, `forms` to `signatures` (slice 3, #1439); the passes
-    // after them read the parser's trees still. Debug builds check it against the
+    // phase passes, `forms` to `signatures` (slice 3, #1439), and the type
+    // and early constant readers (slice 4, #1440); the passes after them
+    // read the parser's trees still. Debug builds check it against the
     // parser's trees on every analysis.
     // `Rc` shares one tree between this function and the program.
     let bodies = std::rc::Rc::new(body::build(files));

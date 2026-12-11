@@ -240,7 +240,7 @@ impl<'a> Typer<'a> {
         }
         let Some(pack) = declaration
             .children()
-            .find(|part| !crate::read::is_type(part.kind()))
+            .find(|part| !crate::syntax::is_type(part.kind()))
             .map(ungrouped)
         else {
             return false;
@@ -259,7 +259,7 @@ impl<'a> Typer<'a> {
         let outer = self.begin_construct(declaration);
         if let Some(annotation) = declaration
             .children()
-            .find(|part| crate::read::is_type(part.kind()))
+            .find(|part| crate::syntax::is_type(part.kind()))
         {
             self.results.diagnostics.emit(error(
                 Category::Type,
@@ -996,7 +996,7 @@ impl<'a> Typer<'a> {
             type_packs: inputs.types.bindings(),
             constants: &self.constants,
         };
-        let read = crate::constant::typed(node, Some(expected), &scope)?;
+        let read = crate::syntax::constant_typed(node, Some(expected), &scope)?;
         crate::constant::fit(read, Some(expected), self.env.program)
     }
 

@@ -14,8 +14,8 @@ use crate::declared::{
     substitute_with_packs, substitute_within, weight,
 };
 use crate::program::{Declaration, DeclarationKind, Program, Role};
-use crate::read::type_child;
 use crate::syntax::child;
+use crate::syntax::type_child;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, Pack, Parameter, ReflectedPack,
     Signature, Type,
