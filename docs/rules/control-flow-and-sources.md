@@ -78,8 +78,10 @@ lowering and transpiler: partial
   retain the lowering refusal. The hgraph writer budgets 128 expanded passes per
   graph for the nested selections. Outputless graphs remain under #1042.
 - A `switch` with no `default` whose resolved labels cover its `bool` or enum
-  selector returns on every path: it completes a returning branch's
-  continuation, after a loop pass or inside one (#1502, CTRL-6, CTRL-14, CTRL-15).
+  selector, and every case body of which returns, returns on every path: it
+  completes a returning branch's continuation, after a loop pass or inside one
+  (#1502, CTRL-6, CTRL-14, CTRL-15). A covered `switch` with a case that can
+  reach its end does not.
 
 ## CTRL-6
 
