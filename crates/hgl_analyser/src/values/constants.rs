@@ -23,7 +23,7 @@ use crate::hir::{
 };
 use crate::program::{Declaration, DeclarationKind, Program, Role};
 use crate::read::{default_of, field_initializer, parameters};
-use crate::syntax::{child, name_token, pack_key_branches, tokens};
+use crate::syntax::{child, name_token, pack_key_branches, tokens, ungrouped};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, FieldRef, GenericKind,
     GenericParameter, Parameter, Signature, StructType, Type,
@@ -33,7 +33,8 @@ use crate::{codes, error};
 impl<'a> Typer<'a> {
     /// GEN-18: a configured call with a law's name is an ordinary call,
     /// so its configuration and positional arguments are checked in the
-    /// default's defining scope (UNIT-7, EXPR-5).
+    /// default's defining scope (UNIT-7, EXPR-5). GEN-2 gives the call its
+    /// declared result type.
     pub(super) fn check_configured_law_defaults(&mut self) {
         let syntax = self.env.declaration.syntax.clone();
         let defaults: Vec<_> = self
@@ -41,16 +42,23 @@ impl<'a> Typer<'a> {
             .signature
             .generics
             .iter()
-            .filter_map(|generic| generic_default(&syntax, generic))
-            .filter(|default| {
+            .filter_map(|generic| {
+                let GenericKind::Value(expected) = &generic.kind else {
+                    return None;
+                };
+                let default = generic_default(&syntax, generic)?;
+                Some((default, expected))
+            })
+            .filter(|(default, _)| {
                 let span = default.span();
-                default.kind() == SyntaxKind::CallExpr
-                    && child(default, SyntaxKind::OperatorConfig).is_some_and(|config| {
+                let call = ungrouped(default.clone());
+                call.kind() == SyntaxKind::CallExpr
+                    && child(&call, SyntaxKind::OperatorConfig).is_some_and(|config| {
                         config
                             .children()
                             .any(|entry| entry.kind() == SyntaxKind::ConfigArg)
                     })
-                    && child(default, SyntaxKind::NameExpr)
+                    && child(&call, SyntaxKind::NameExpr)
                         .and_then(|callee| name_token(&callee))
                         .is_some_and(|name| matches!(name.text(), "associative" | "commutative"))
                     && !self
@@ -65,9 +73,9 @@ impl<'a> Typer<'a> {
                         })
             })
             .collect();
-        for default in defaults {
+        for (default, expected) in defaults {
             let mut mark = self.mark();
-            self.expression(&default, None);
+            self.expression(&default, Some(expected));
             self.results.discard_selections(&mark.results);
             self.restore_read(&mut mark, false);
         }

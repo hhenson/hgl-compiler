@@ -519,6 +519,8 @@ fn a_configured_call_with_a_law_name_checks_its_arguments_in_the_defining_scope(
     for (default, at) in [
         ("associative{extra: \"bad\"}(operand)", "m.hgl:4:53"),
         ("associative{extra: 2}(\"bad\")", "m.hgl:4:56"),
+        ("(associative{extra: \"bad\"}(operand))", "m.hgl:4:54"),
+        ("(associative{extra: 2}(\"bad\"))", "m.hgl:4:57"),
     ] {
         let rejected = check(&[("m.hgl", &source(default))]);
         assert_eq!(
@@ -529,6 +531,21 @@ fn a_configured_call_with_a_law_name_checks_its_arguments_in_the_defining_scope(
         );
         assert_eq!(rejected.findings[0].primary, "\"bad\"");
     }
+}
+
+#[test]
+fn a_configured_law_default_uses_its_declared_result_type() {
+    // GEN-2: the default's declared type supplies the call's result inference.
+    let accepted = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const operand: i64 = 2\n",
+            "const fn associative<T>{extra: i64}(value: i64) -> list<T> => []\n",
+            "const fn probe<const items: list<i64> = associative{extra: 2}(operand)>() -> i64 => 0\n",
+        ),
+    )]);
+    assert!(!accepted.rejected, "{}", accepted.report);
 }
 
 #[test]
