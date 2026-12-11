@@ -10,6 +10,8 @@
 mod atomic_collection_fields;
 #[path = "hgraph/atomic_field_constructors.rs"]
 mod atomic_field_constructors;
+#[path = "hgraph/atomic_struct_dict.rs"]
+mod atomic_struct_dict;
 #[path = "hgraph/bool_keys.rs"]
 mod bool_keys;
 #[cfg(unix)]
