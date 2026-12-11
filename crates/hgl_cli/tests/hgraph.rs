@@ -35,6 +35,8 @@ mod empty_tuples;
 mod executable;
 #[path = "hgraph/formatting.rs"]
 mod formatting;
+#[path = "hgraph/generic_window_fields.rs"]
+mod generic_window_fields;
 #[path = "hgraph/graph_control.rs"]
 mod graph_control;
 #[path = "hgraph/instance_obligations.rs"]

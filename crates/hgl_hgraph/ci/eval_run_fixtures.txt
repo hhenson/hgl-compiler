@@ -17,6 +17,7 @@ crates/hgl_analyser/src/body/goldens/declarations.hgl	2	golden	Body-tree builder
 crates/hgl_analyser/src/body/goldens/expressions.hgl	1	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
 crates/hgl_analyser/src/body/goldens/statements.hgl	1	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
 crates/hgl_cli/tests/fixtures/demo.collection_out_reads.hgl	7	compiler	Hgraph whole reads of a dictionary or list `out`, unstaged keyed writes and the unset read #1223
+crates/hgl_cli/tests/fixtures/demo.generic_window_fields.hgl	2	compiler	Hgraph bundle schemas of generic struct window fields, read through a concrete struct #1504
 crates/hgl_cli/tests/fixtures/demo.negative_list_indices.hgl	9	compiler	Hgraph value, lifted, fixed-port and delta publication paths for list indices #1268
 crates/hgl_cli/tests/fixtures/demo.own_window_reads.hgl	6	compiler	baseline 2026-12-06
 crates/hgl_cli/tests/fixtures/demo.window_children.hgl	9	compiler	Hgraph child schemas, arrival deltas and endpoint readers for windows in temporal collections #1325

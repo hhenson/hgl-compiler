@@ -265,6 +265,9 @@ transpiler: partial
   A dictionary entry, struct field, tuple position or fixed or growing list
   position can hold a window endpoint. Parent deltas carry the arrival,
   and the child exposes its own validity, held samples, delta and removed value (#1325).
+  A generic struct's window field whose value type or tick count is a
+  parameter of the struct writes its bundle schema in the struct's template,
+  so a struct that holds an instance names it (#1504).
 - Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
   bundle is declined (a set or tuple field, say) are declined.
   Endpoint restrictions are under END-9.
