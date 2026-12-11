@@ -142,15 +142,18 @@ pub(crate) fn pack_member_names(node: &SyntaxNode) -> Option<(SyntaxToken, Synta
     Some((bare_name(operands.next()?)?, bare_name(operands.next()?)?))
 }
 
-/// The call of the pack key form `arg_keys(Ps)`, before checking its argument (GEN-17).
-pub(crate) fn is_arg_keys_call(node: &SyntaxNode) -> bool {
-    node.kind() == SyntaxKind::CallExpr
-        && node.children().next().is_some_and(|callee| {
-            callee.kind() == SyntaxKind::NameExpr
-                && tokens(&callee)
-                    .next()
-                    .is_some_and(|name| name.text() == "arg_keys")
-        })
+/// The bare callee of `arg_keys(Ps)`, before checking its argument (GEN-17).
+pub(crate) fn arg_keys_callee(node: &SyntaxNode) -> Option<SyntaxToken> {
+    if node.kind() != SyntaxKind::CallExpr {
+        return None;
+    }
+    let callee = node.children().next()?;
+    if callee.kind() != SyntaxKind::NameExpr {
+        return None;
+    }
+    tokens(&callee)
+        .next()
+        .filter(|name| name.text() == "arg_keys")
 }
 
 /// The first enclosing node that does more than group this expression (EXPR-1).

@@ -16,7 +16,7 @@ use crate::hir::{
     ValueCategory,
 };
 use crate::program::{LocalKind, Program};
-use crate::syntax::{child, has_token, is_arg_keys_call, tokens, ungrouped};
+use crate::syntax::{arg_keys_callee, child, has_token, tokens, ungrouped};
 use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -863,10 +863,12 @@ impl<'a> Typer<'a> {
         else {
             return self.unread(node);
         };
-        // GEN-7, GEN-17: a loop over the keys of a pack has one pass per
-        // key, and only in the instance that supplies the pack.
+        // UNIT-10, GEN-17: an unbound `arg_keys` is the pack-key form.
+        // A resolved callee uses ordinary call and iteration typing.
         let iterable = ungrouped(sequence.clone());
-        if is_arg_keys_call(&iterable) {
+        if let Some(callee) = arg_keys_callee(&iterable)
+            && self.binding_at(at.file, callee.span().start).is_none()
+        {
             return self.pack_key_loop(node, &iterable);
         }
         // The pattern's names: the identifiers directly inside the

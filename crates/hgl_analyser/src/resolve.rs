@@ -1729,14 +1729,21 @@ impl Resolver<'_> {
     /// `for a, b in items { ... }`: the pattern's names are bound for the
     /// body, not for `items`.
     fn for_statement(&mut self, domain: Use, binders: &[Binder], body: Use, within: Within) {
+        let owner = self.store.owner(self.owner());
         let mut kind = LocalKind::Iteration;
-        if let Some(arguments) = arg_keys_call(self.store.owner(self.owner()), domain, true) {
-            // GEN-17: in a loop `arg_keys(Ps)` is a language form. The
-            // name of the type pack is looked up, rather than the
-            // contextual `arg_keys` form itself.
-            kind = LocalKind::PackIterationKey;
-            for input in arguments {
-                self.input(input, within);
+        if let Some((callee, name, inputs)) = arg_keys_call(owner, domain, true) {
+            // UNIT-10, GEN-17: a binding makes this an ordinary call.
+            // With no binding, the pack form accounts for the callee.
+            let before = self.diagnostics.len();
+            if self
+                .lookup_name(name, Some(self.term_key(callee)), MissingName::Form)
+                .is_some()
+            {
+                self.arguments(inputs, within);
+            } else {
+                self.diagnostics.truncate(before);
+                kind = LocalKind::PackIterationKey;
+                self.pack_key_arguments(inputs, within);
             }
         } else {
             self.walk(domain, Parent::Other, within);
@@ -1780,13 +1787,9 @@ impl Resolver<'_> {
         } else {
             None
         };
-        if let Some(arguments) = arguments {
+        if let Some((_, _, inputs)) = arguments {
             kind = LocalKind::PackIterationKey;
-            // The name of the type pack is looked up, rather than the
-            // contextual `arg_keys` form itself (GEN-17).
-            for input in arguments {
-                self.input(input, within);
-            }
+            self.pack_key_arguments(inputs, within);
         } else {
             if pack {
                 let span = self.body().origin(domain.at).span;
@@ -1806,6 +1809,17 @@ impl Resolver<'_> {
         }
         self.walk(entry, Parent::Other, within);
         self.frames.pop();
+    }
+
+    /// GEN-17: resolve the arguments of the pack form's call, whose
+    /// configuration is excluded from the argument list.
+    fn pack_key_arguments(&mut self, inputs: &[Input], within: Within) {
+        let owner = self.store.owner(self.owner());
+        for input in inputs {
+            if owner.origin(input.at).form != WrittenForm::ConfigArg {
+                self.input(input, within);
+            }
+        }
     }
 
     /// `fn(x) => ...`: "An anonymous function's scope is the scope around
@@ -2701,10 +2715,13 @@ impl Resolver<'_> {
     }
 }
 
-/// The argument-list inputs of `arg_keys(Ps)`, the pack key form
-/// (GEN-17), when `domain` is that call: through parentheses when
-/// `grouped` allows it, as a loop's domain is read.
-fn arg_keys_call(body: &OwnerBody, domain: Use, grouped: bool) -> Option<Vec<&Input>> {
+/// The callee and inputs of the unqualified `arg_keys(Ps)` syntax
+/// (GEN-17). A loop's domain can group the call in parentheses.
+fn arg_keys_call(
+    body: &OwnerBody,
+    domain: Use,
+    grouped: bool,
+) -> Option<(TermId, &TokenSite, &[Input])> {
     let form = |at: Use| body.origin(at.at).form;
     if !grouped && form(domain) != WrittenForm::Call {
         return None;
@@ -2733,12 +2750,7 @@ fn arg_keys_call(body: &OwnerBody, domain: Use, grouped: bool) -> Option<Vec<&In
     if &*name.text != "arg_keys" {
         return None;
     }
-    Some(
-        inputs
-            .iter()
-            .filter(|input| body.origin(input.at).form != WrittenForm::ConfigArg)
-            .collect(),
-    )
+    Some((callee.term, name, inputs))
 }
 
 /// The statement a step stands for: the step itself, or what a

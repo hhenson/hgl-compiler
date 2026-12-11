@@ -76,15 +76,15 @@ fn string_literals(body: &hgl_analyser::hir::Body) -> Vec<String> {
     seen
 }
 
-/// The issue's example: `arg_keys(Ps)` in a standalone loop of a value
-/// function, with the reflected pack's keys in declared order.
+/// GEN-7 and GEN-17: an unbound `arg_keys(Ps)` in a standalone loop
+/// unrolls the reflected keys in declared order, even when grouped.
 #[test]
 fn the_issue_example_unrolls_one_pass_per_key() {
     let checked = module(concat!(
         "fn fields(head: i64, tail: i64) -> i64 { when { return head + tail } }\n",
         "fn inspect<...Ps>(source: fn(...{Ps}) -> i64, input: i64) -> i64 {\n",
         "    var count = 0\n",
-        "    for key in arg_keys(Ps) {\n",
+        "    for key in (arg_keys(Ps)) {\n",
         "        count += 1\n",
         "    }\n",
         "    return input + count\n",
