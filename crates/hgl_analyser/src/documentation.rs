@@ -1,5 +1,5 @@
-//! Checks what a documentation comment's structured sections name
-//! (SDOC-3), once `read` has read each declaration's signature.
+//! Checks documentation keys (SDOC-3) after signatures are read and
+//! projects the checked interface for documentation (SDOC-4, SDOC-9).
 //!
 //! The parser attaches each `/** ... */` to the declaration after it
 //! (SDOC-1): the comment is that declaration's first token. This pass
@@ -8,19 +8,31 @@
 //! section names a parameter or a generic parameter of the declaration.
 //!
 //! SDOC-6: "Documentation-only changes do not affect execution,
-//! overload resolution, or provider semantics." Nothing here is recorded
-//! in the program: what this pass reads of a comment can reject the
-//! source, and changes nothing that a later pass or stage reads.
+//! overload resolution, or provider semantics." The documentation views
+//! are built on demand by the documentation stage.
+
+//!
+//! The check reads the body store (`crate::body`): each owner's
+//! descriptor and the comment the parser attached to it, its members,
+//! each error code and each file's module line. The views the
+//! documentation stage publishes are in `view`, outside analysis.
+
+mod comment;
+mod signature;
+mod view;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_parser::ast::AstNode;
-use hgl_parser::documentation::{Comment, attached};
-use hgl_parser::{SyntaxKind, SyntaxNode};
+use hgl_parser::documentation::Comment;
 use hgl_source::FileId;
 
+use crate::body::{BodyStore, OriginId, OwnerBody, Policy, TokenSite, WrittenForm};
 use crate::program::Program;
 use crate::types::Detail;
 use crate::{codes, error};
+
+pub use comment::{CommentDocumentation, Entry, Example, Fence, Markdown, Section};
+pub use signature::{SignaturePart, WrittenSignature};
+pub use view::{DeclarationDocumentation, ItemDocumentation, WrittenParameter};
 
 /// The names a declaration's documentation may key its sections by.
 /// `None` where this pass does not check that section.
@@ -34,7 +46,8 @@ struct Keys<'a> {
 impl Keys<'_> {
     /// A declaration that has neither parameters nor generic
     /// parameters: a module, an enum and its members, a struct field,
-    /// a native type and its properties, a constant, a test.
+    /// a native type and its properties, a constant, an error code,
+    /// a test.
     fn none() -> Keys<'static> {
         Keys {
             parameters: Some(Vec::new()),
@@ -44,16 +57,18 @@ impl Keys<'_> {
 }
 
 /// Checks the documentation of every declaration of the program.
-pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
+pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         // The `module` line of each file.
         for file in &module.files {
-            let root = file.syntax.syntax();
-            if let Some(line) = root
-                .children()
-                .find(|node| node.kind() == SyntaxKind::ModuleDecl)
-            {
-                documented(&line, file.file, &Keys::none(), diagnostics);
+            let header = &store.files[file.header];
+            if let Some(line) = header.module.as_ref().filter(|line| !line.application) {
+                documented(
+                    header.comment(line.at),
+                    file.file,
+                    &Keys::none(),
+                    diagnostics,
+                );
             }
         }
         for (index, declaration) in module.declarations.iter().enumerate() {
@@ -97,31 +112,71 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
                     generics: None,
                 },
             };
-            documented(&declaration.syntax, file, &keys, diagnostics);
+            // Each declaration a module lists has an owner; only a
+            // stand-in for a written query has none.
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            let owner = store.owner(owner);
+            documented(owner.comment(owner.at), file, &keys, diagnostics);
             // A struct field, enum member or native property (SDOC-1).
-            for member in declaration.syntax.descendants().filter(|node| {
-                matches!(
-                    node.kind(),
-                    SyntaxKind::StructMember | SyntaxKind::EnumMember | SyntaxKind::NativeProperty
-                )
-            }) {
-                documented(&member, file, &Keys::none(), diagnostics);
+            for member in members(owner) {
+                documented(owner.comment(member), file, &Keys::none(), diagnostics);
+            }
+        }
+        for (&(file_index, _), &owner) in module.error_blocks.iter().zip(&module.error_block_owners)
+        {
+            let file = module.files[file_index].file;
+            let owner = store.owner(owner);
+            // SDOC-1 attaches the comment to the individual error code;
+            // SDOC-3 gives it no parameters or generic parameters to name.
+            for (index, origin) in owner.origins.iter().enumerate() {
+                if origin.form == WrittenForm::ErrorCode {
+                    documented(
+                        owner.comment(OriginId(index as u32)),
+                        file,
+                        &Keys::none(),
+                        diagnostics,
+                    );
+                }
             }
         }
         for test in &module.tests {
             let file = module.files[test.file].file;
-            documented(&test.syntax, file, &Keys::none(), diagnostics);
+            let owner = store.owner(test.owner);
+            documented(owner.comment(owner.at), file, &Keys::none(), diagnostics);
         }
     }
 }
 
-/// Checks the documentation comment of `node`, when it has one, against
-/// what `keys` says the declaration has.
-fn documented(node: &SyntaxNode, file: FileId, keys: &Keys, diagnostics: &mut Diagnostics) {
-    let Some(comment) = attached(node) else {
+/// Where each struct field, enum member and native property of a
+/// declaration is written, in order.
+fn members(owner: &OwnerBody) -> impl Iterator<Item = crate::body::OriginId> + '_ {
+    owner
+        .declaration
+        .members
+        .iter()
+        .filter(|member| {
+            matches!(
+                member.policy,
+                Policy::Field | Policy::Override | Policy::Member | Policy::Property
+            )
+        })
+        .map(|member| member.at)
+}
+
+/// Checks a documentation comment, when there is one, against what
+/// `keys` says the declaration it documents has.
+fn documented(
+    comment: Option<&TokenSite>,
+    file: FileId,
+    keys: &Keys,
+    diagnostics: &mut Diagnostics,
+) {
+    let Some(comment) = comment else {
         return;
     };
-    for section in Comment::read(&comment).sections() {
+    for section in Comment::of_text(&comment.text, comment.span.start).sections() {
         let (heading, names, what) = match section.heading() {
             Some(heading @ "Args:") => (heading, &keys.parameters, "parameter"),
             Some(heading @ "Type Args:") => (heading, &keys.generics, "generic parameter"),

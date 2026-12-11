@@ -39,6 +39,8 @@ const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
+const FUNCTIONS: &str = "hgl_spec/spec/language/functions-and-phases.md";
+
 const PENDING: &[Pending] = &[
     Pending {
         file: DIAGNOSTICS,
@@ -71,9 +73,54 @@ const PENDING: &[Pending] = &[
         reason: "GEN-6, FN-15: `var` in a requirement's argument (#1051)",
     },
     Pending {
+        file: EXPRESSIONS,
+        opening: "const fn closed_on(closed: set<date>, day: date) -> bool => day in closed",
+        reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
+    },
+    Pending {
+        file: FUNCTIONS,
+        opening: "const fn rounded{places: i64 = 2}(value: f64) -> f64",
+        reason: "FN-20: a declaration's `expect` lines (#1331)",
+    },
+    Pending {
         file: GENERICS,
-        opening: "module examples.abstract_category",
-        reason: "GEN-3: `abstract struct` category in requires (#1071)",
+        opening: "struct Pair<A, B> { fields: tuple<A, B> }",
+        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+    },
+    Pending {
+        file: GENERICS,
+        opening: "struct Pair<A, B> {",
+        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+    },
+    Pending {
+        file: GENERICS,
+        opening: "const fn echo<...Ts>(value: tuple<...Ts>) -> tuple<...Ts> => value",
+        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+    },
+    Pending {
+        file: GENERICS,
+        opening: "module examples.categories",
+        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+    },
+    Pending {
+        file: GENERICS,
+        opening: "module examples.tuple_specificity",
+        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+    },
+    Pending {
+        file: GENERICS,
+        opening: "const fn pick<const K: i64>(v: i64) -> str {",
+        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+    },
+    Pending {
+        file: GENERICS,
+        opening: "module examples.pack_expansion",
+        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+    },
+    Pending {
+        file: GENERICS,
+        opening: "module examples.pack_patterns",
+        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
     },
 ];
 

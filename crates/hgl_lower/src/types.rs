@@ -84,22 +84,5 @@ pub fn empty_struct(program: &Program, ty: &Type) -> bool {
         && !inherited(program, *module, *declaration)
 }
 
-/// The fields of the struct `ty`, each its member and its type with
-/// `ty`'s generic arguments given (TYPE-4: a `Box<i64>`'s `value: T`
-/// is an `i64`), a parent's first. `None` where `ty` is no struct of
-/// the program.
-pub fn fields_of<'p>(program: &'p Program, ty: &Type) -> Option<Vec<(&'p Member, Type)>> {
-    let Type::Named {
-        module,
-        declaration,
-        kind: NamedKind::Struct,
-        ..
-    } = ty
-    else {
-        return None;
-    };
-    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
-        return None;
-    };
-    Some(read.members.iter().zip(program.field_types(ty)?).collect())
-}
+/// The fields of the struct `ty` ([`hgl_analyser::call_inputs::fields_of`]).
+pub use hgl_analyser::call_inputs::fields_of;

@@ -14,6 +14,7 @@ It is built in passes:
 | Modules | Files grouped into modules and parts by their `module` lines, and an application's file, headed `application name`, into a unit of its own | UNIT-1, UNIT-14 | done |
 | Declarations | Module declarations, shared test contexts and named tests; private declarations and candidates within each named test; duplicate bindings | UNIT-5, UNIT-12, FN-4, TST-1, TST-2, NATIVE-2 | done |
 | Imports | The module and the declarations each `use` names; cycles; the operator of each candidate, `impl fn` or `impl const fn`, native or not | UNIT-2, UNIT-3, GEN-4 | done |
+| Error codes | Each module's `errors` block: its registry, the codes it accepts (its own, the catalogue's execution codes and those of the modules it imports), and what the block may not hold | ERR-16 | in part: an `expect` line's codes wait for FN-20 |
 | Resolution | Every name in a signature, body, type and constraint, to the one binding in scope; a binding that takes a name already there; undecided generic applications | UNIT-5, UNIT-6, UNIT-7, UNIT-10, UNIT-12, FN-14, GEN-1, GEN-14, TST-2 | done |
 | Forms | What the grammar admits of a declaration and a rule does not: a pack with a default, const, or before a fixed parameter; a named pack of no type pack; the hooks of a native implementation | FN-8, NATIVE-3 | done |
 | Written types | What each written type means; each declaration's signature or fields; what a type may be made of | UNIT-4, UNIT-8, TYPE-10, TYPE-11, TYPE-12, TYPE-14, GEN-2, GEN-13 | done |
@@ -42,6 +43,57 @@ the working directory when supplied that way. Bundled core uses its compiler
 display names. A clean report has an empty array. Warnings exit 0, source
 errors exit 1, and invocation or I/O failures exit 2 with a message on stderr.
 `--modules` is a text listing and conflicts with `--json`.
+
+## Body tree
+
+Before the passes, `body` builds the body tree of the
+[design](../design/body-tree.md) (#1254): a file header per file, and per
+source owner a descriptor, roots and immutable untyped core terms, with an
+origin for every syntax node. It is the analyser's one reader of `rowan`.
+Debug builds check on every analysis that each node has one origin of its
+span, form and descendant count, and that each owner's site index answers
+as `Typer::node_at` does. The hidden `hgl dump-body-tree ROOT...` prints
+it, and `hgl dump-typed-bodies ROOT...` prints the typed program for
+comparing two revisions.
+
+Since slice 2 (#1438), `assemble`, `declare`, `imports`, `documentation`'s
+check and `resolve` read the store: file headers, owner descriptors, core
+terms and origins. Resolution publishes each binding and each GEN-14
+decision by the key of its term (`TermKey`: owner and term;
+`Module::bindings`, `Module::decided`) beside the
+by-location `Module::uses` and `Module::decisions` the other passes read.
+Each record still carries its owner's syntax handle for those passes; the
+converted ones attach it and never read it. `body::boundary` lists the
+converted files and fails a test when one names a syntax type, rowan, the
+parser's AST or the shared syntax helpers. The SDOC-4 views `hgl_doc` calls
+after analysis (`documentation::view`) read the handle still (#1043).
+
+Since slice 3 (#1439), `forms`, `phases` (classification and checks),
+`laws` and `signatures` with its native contracts read descriptor
+binders, roots, core edges and origins too. `body::walk` follows a body's
+edges, each term once, noting what a lambda holds, and gives the written
+nodes reached in written order, the order the passes report in.
+Classification records which declarations are sources
+(`Module::is_source`). A typing reader that still holds a node asks a law
+query of the use the node lowered to (`Bridge::locate_node`, through
+`crate::syntax`), and a converted pass hands the constant reader a use,
+whose node it finds (`Bridge::node_of_use`), until slice 4 converts it.
+
+Since slice 4 (#1440), the type reader (`read` with its scan, forms,
+applications and packs), `types` and the early constant reader
+(`constant`) read the store too. The scan enumerates each owner's written
+types, constructions and instantiations in written order from its roots.
+Where a rule asks what holds a type, a parameter, a generic argument or a
+constraint's operand, the reader asks the owner's `walk::Parents`, which
+records for each term the root slot or the parent edge that reaches it.
+How a type or a constant is written comes from its origin: its form, its
+tokens, the name it writes (`walk::name`) and its text (`walk::text`). The
+constant reader takes an owner and a use; a typing reader that still holds
+a node hands it the use the node lowered to through `crate::syntax`
+(`constant_read`, `constant_typed`), and the constant reader asks typing
+for a cold `type(e)` by its use (`values::query_type_of`). Bindings are
+still looked up by the offset of the name's token, as every reader's
+binding table keys them, until slice 7 keys them by term.
 
 ## Resolution
 
@@ -288,16 +340,16 @@ A named test is a composition block with assertions (TST-3), and the
 same pass holds it to that: a `state`, a `cache`, an `inject`, a hook, a
 `yield` or a `return` in it, at any depth but inside an anonymous
 function, is `test.statement_phase`. `assert raises("code")` names one
-execution code of the catalogue, as a string literal written out
-(TST-10, `catalogue::EXECUTION_CODES`); anything else is
+accepted code of the test's module, as a string literal written out
+(TST-10, ERR-16, `Module::accepts_code`); anything else is
 `test.raises_code`.
 
 The declarations before a named test's statements are checked with the
 test as their binding scope (TST-1). A call there sees the module's
 candidates and any candidate of the same operator declared in the test.
 When a generic call needs such a candidate as evidence (GEN-16), the
-call records it as an answer. Lowering distinguishes instances that
-have different test-local answers.
+call records it as an answer. Instances with different answers are
+different instances (`InstanceKey::answers`).
 
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,
@@ -732,6 +784,39 @@ reference. An anonymous body or membership trial uses its own environment.
 The reader keeps the mutable state of the read, including the values and
 calls learned inside a direct anonymous call.
 
+Some syntax is read more than once: an argument that takes its type from
+its place is tried as each candidate's parameter and read again as the
+selected one's (GEN-5, EXPR-5), and an anonymous function given to an
+operator is read under the call's template and again where the call is
+committed (FN-17). `values/readings` keeps each such reading for the
+construct being read, by its node, the type or template expected of it,
+and the state it was read in: the environment with the instance's or a
+membership trial's arguments (GEN-3, GEN-7), the modes, the flow, the
+selection and result-sink state and the requirement tests underway
+(GEN-10, GEN-16). A reading that changed nothing a taken-back reading
+restores is pure, and stands for a later reading in the same state,
+committed or not; one that changed something serves only a trial that
+takes its reading back, which asks for the value and whether it was
+reported. A reused reading spends none of the construct's allowance of
+rereads (`reading.limit`). So a callback holding another such call is
+read once for each level, not twice (#821, #1039).
+
+Two readings stand for one another more widely than their state's
+equality. An operator call whose result is a closed scalar type that
+every candidate gives, a comparison or `wrap<T>(values: T) -> i64`, is
+kept by that type whatever its place: the place infers nothing and tells
+no candidate from another, so a committed read where nothing or that
+type is expected uses it, and a trial where another plain type is
+expected has it fitted there. And of the requirement tests standing
+where a reading began, the reading reads only what it looks up by key
+(`repeat`, `known_answer`, GEN-13's counts, the answer cache); the
+solver notes those lookups, and the reading stands under other tests
+where they find the same. So a comparison of lists nested to any depth
+and `wrap([...])` nested forty deep are judged, where each level tried
+the level inside under each candidate's type. A call whose result its
+place decides, `pick<T>(values: list<T>) -> T`, is read again for each,
+and its nesting still meets `reading.limit`.
+
 The pass is built form by form. So far it reads:
 
 | Form | Rule | What is done |
@@ -760,7 +845,7 @@ The pass is built form by form. So far it reads:
 | `ok(value)`, `err(value)` | ERR-2, ERR-13 | A result of the complete `result<T, E>` the place expects, with the value read as its side's type. With no such place it is `result.context_type` |
 | `is_ok(value)`, `is_err(value)` | ERR-3 | A `bool`, of one result. A direct guard on an immutable result binding proves its tag as a test against null proves presence, over the same paths |
 | `binding.value`, `binding.error` | ERR-3 | The T, or the E, of a binding proved a success, or a failure. With no such proof, or on what is no binding, it is `result.required_variant` |
-| `error(message: text, code: optional_code)`, `.message`, `.code`, `.context` | ERR-4 | An `error`, each part given by its name; the message a `str` and the code a `str?`. The context is an `error context?`, a type of this compiler's that source writes no name for: proved present by a null test on its binding, its `.node` and `.phase` are a `str` and its `.evaluation_time` a `datetime`. It and its parts take no assignment |
+| `error(message: text, code: optional_code)`, `.message`, `.code`, `.context` | ERR-4, ERR-16 | An `error`, each part given by its name; the message a `str` and the code a `str?`. The context is an `error context?`, a type of this compiler's that source writes no name for: proved present by a null test on its binding, its `.node` and `.phase` are a `str` and its `.evaluation_time` a `datetime`. It and its parts take no assignment. A `code` written as a string literal is an accepted code of the module, or `error_code.unknown` (ERR-16); a code given any other way is not checked |
 | A result given to a typed place | ERR-5, ERR-15 | A result place takes the whole result. A place for its success type takes the value or raises the failure. A nullable place for a non-nullable success of `result<T, error>` takes the value or null. A raise of a mismatched error type is `result.propagation_type`. |
 | `capture(callable, args...)`, `seen.value`, `seen.error` | ERR-7 | In a graph, the call the first argument names, read from the same list less that name as the call itself is. It is bound with `let`, and read through `.value`, the call's output, and `.error`, an `error`, each a connection. Outside a graph, of no callable, or of a call that composes nothing it is `capture.phase`; `.value` of an outputless call is `capture.output_field` |
 
@@ -1032,7 +1117,7 @@ read from both sides.
 
 | Where | Rule | What is done |
 | --- | --- | --- |
-| Where the requirement is written | GEN-16 | An operand supplies a type: a value, `answer(7)`, and a set, `answer({i64, str})`, reject at the operand (`local:constraint/requirement.operand`). A name that is no type is `type.not_a_type` where it is read (UNIT-10). An index built on a name nothing binds is `name.unknown` where it is read, with no `requirement.operand` beside it; one that indexes a bound name is a value |
+| Where the requirement is written | GEN-16 | An operand supplies a type: a value, `answer(7)`, and a set, `answer({i64, str})`, reject at the operand (`constraint/requirement.operand`). A name that is no type is `type.not_a_type` where it is read (UNIT-10). An index built on a name nothing binds is `name.unknown` where it is read, with no `requirement.operand` beside it; one that indexes a bound name is a value |
 | In the body of the declaration that states it | GEN-7, EXPR-2 | A call of that operator, by name or by symbol, whose arguments are of the types supplied is admitted, and is of the arrow's type. An argument is given to the operator's parameter by its position or by that parameter's name, `add_(rhs: b, lhs: a)`. One with no type of its own, a sequence or a tuple written out, is read as the type the requirement supplies in its place: `[a] + [b]` under `requires add_(list<T>, list<T>) -> list<T>`. The typed body records `Callee::Required` with the operator and the requirement's position: which candidate it is is selected where `T` is known |
 | The same body, an operation nothing states | GEN-7 | Selected as any call is. `a + b` of two `T` finds no candidate and is `operator.no_candidate`. Under OPS-12, `a == b` also needs `eq_(T, T) -> bool` stated: neither the guarded native fallback nor the `compare_` default alone takes every `T` |
 | At a call that selects the candidate that states it | GEN-16, GEN-5 | Tested with the candidate's generic parameters in place: `add_(f64, f64) -> f64` holds when one most-specific value candidate of `add_` takes two `f64` and gives an `f64`. A requirement names a value operation whatever declares it, a graph's included: core's OPS-9 has "Addition requires a value `add_(T, T) -> T`". It is tested as the call it names would select: the arrow is what the place expects, and a generic value parameter of the operator that nothing says anything of takes its default (GEN-8). Requirement probes keep every supplied result or nullable operand whole, consistently across concrete and generic candidates, containers, quantified requirements and generic functions, because `Callee::Required` lowering cannot materialize implicit reads (ERR-15) |
@@ -1080,7 +1165,7 @@ the body is declared, under what its `requires` states (GEN-7): a named
 operator requirement makes it the required operation; a membership
 (`T in {i64, f64}`) authorises it where "each listed type has one"
 (GEN-3), and each instance then selects its own
-(`values::Selecting`, which `Program::instance` reads for the target);
+(`values::Selecting`, which `Program::make_instance` reads for the target);
 otherwise it is rejected there. Only
 the calls that reach one of those are followed, each instance once
 however many calls make it, and at most `hgl_analyser::INSTANCES`
@@ -1102,9 +1187,11 @@ in each. A type that writes a struct's arguments is held to them, and
 one that writes none to the defaults (GEN-2), which are read where the
 struct is declared.
 
-`Program::instance` puts the two together for a target with no generics
-of its own. Given a declaration, the generic arguments of one call of
-it and that call's answers, it returns the declaration's signature and
+`Program::make_instance` puts the two together for a target with no
+generics of its own. Given a declaration, the generic arguments of one
+call of it, that call's answers and its other inputs, it makes the
+instance once for its key and returns its `InstanceId`
+(`instance_set`). The entry holds the declaration's signature and
 body with each generic parameter replaced by what it stands for, each
 `Callee::Required` replaced by the call of the candidate that answers
 it, each `Stated` answer of a call in the body replaced by what answers
@@ -1112,6 +1199,43 @@ the declaration's own requirement, and a generic value read as a value
 replaced by the constant given (GEN-13). So a call in the returned body
 names no generic parameter of the declaration, and asks for a whole
 instance in turn. Nothing is analysed again.
+
+The instance table (`instance_set::InstanceSet`, on `Program`) has one
+entry for each `InstanceKey`: the declaration, what each generic
+parameter stands for, the function given at each parameter of function
+type (FN-17), the entries its packs hold (FN-8), the const inputs a
+check reads (FN-1), what answers each requirement (GEN-16) and the test
+scope (TST-1). A type in the key is its canonical text (`canonical`)
+until types compare structurally (hgl-compiler#1041). Each entry keeps
+what reading its body reported (`Faults`), so the instance walk
+(`requirements::instances_hold`), the operator-default and
+forwarded-pack walks and lowering read one reading of each instance
+and its reports; none reads an instance's body a second time. Entries
+are kept in the order first asked for. Analysis marks the table's end
+(`InstanceSet::analysed`). The monomorphisation pass (`monomorphise`)
+then makes, under the target's size, depth and growth limits, every
+instance the program asks for, its function specialisations (FN-17)
+among them, before lowering starts. It reads an instance the checks
+made and makes the others, and reports an error reading one of those
+found once at each call outside every instance that makes it (GEN-7).
+Whether the program checks does not depend on the target's limits;
+a request past them is declined with its reason
+(`Monomorphised::callable_limit`). No stage after it makes an
+instance.
+
+What an instance reads again is what its declaration recorded
+(`obligations`, GEN-7's instance entries I1 to I6 and I8). Each
+obligation has its place and the instance input that makes it need a
+reading: a test's candidates, a function given at a parameter of
+function type, a type parameter bound to none, forwarded pack entries,
+const inputs, generic arguments, a node's endpoint shape, or every
+instance. `checked_instance` reads the body again where one needs a
+reading. A typer that reads a body where it is declared records a use
+of a selected result whose check the provisional type fails
+(`Program::defer_to_instances`, I3) in place of rejecting it; every
+instance then reads it, and reports at the call that makes it. A
+membership trial types an argument that is a selected operator call's
+result as the member's instance selects it (`Typer::trial_values`).
 
 A call that writes the operator's generic arguments, `make<T>()`, is
 the requirement those agree with (GEN-8): what the operator's signature

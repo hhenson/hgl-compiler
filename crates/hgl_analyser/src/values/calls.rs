@@ -39,7 +39,7 @@ use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionType, GenericKind, NamedKind,
     Parameter, Scalar, Signature, Type,
 };
-use crate::{codes, error};
+use crate::{codes, error, local_error};
 
 /// Maximum cached scope variants per pair call site.
 const PAIR_SCOPE_CACHE_LIMIT: usize = 16;
@@ -91,6 +91,11 @@ impl PairPhases {
             independent_value_results: HashMap::new(),
             local_reads: OnceCell::new(),
         })
+    }
+
+    /// Where the pair call whose phases these are is written.
+    pub(super) fn scope(&self) -> Location {
+        self.scope
     }
 
     fn contains(&self, at: Location) -> bool {
@@ -462,25 +467,20 @@ impl<'a> Typer<'a> {
                 .bindings
                 .contains_key(&(self.env.file, name.span().start))
         {
-            if used {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    self.at(node),
-                    "a borrowed schema view cannot be used as an ordinary value".to_string(),
-                    "GEN-10",
-                ));
-            }
+            let entries = self.call_entries(&list);
+            let one_positional = matches!(entries.as_slice(), [(false, None, _)])
+                && child(&list, SyntaxKind::PackSpreadArg).is_none()
+                && child(node, SyntaxKind::OperatorConfig).is_none();
             // Its pack operand names schema slots, so it is not a read
             // of the pack as an ordinary value (FN-19).
-            let arguments = self
-                .call_entries(&list)
+            let arguments: Vec<_> = entries
                 .into_iter()
                 .filter_map(|(_, _, argument)| {
                     let operand = ungrouped(argument.clone());
-                    if self
-                        .local_of(&operand)
-                        .is_some_and(|local| self.parameter_pack(local).is_some())
+                    if operand.kind() == SyntaxKind::NameExpr
+                        && self
+                            .local_of(&operand)
+                            .is_some_and(|local| self.names_pack(local))
                     {
                         return None;
                     }
@@ -491,6 +491,23 @@ impl<'a> Typer<'a> {
                     })
                 })
                 .collect();
+            if !one_positional || !arguments.is_empty() {
+                self.results.diagnostics.emit(local_error(
+                    Category::Type,
+                    codes::local::SCHEMAS_FORM,
+                    Location::new(self.env.file, name.span()),
+                    "`schemas` takes exactly one pack operand".to_string(),
+                    "GEN-10",
+                ));
+            } else if used {
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::TYPE_MISMATCH,
+                    self.at(node),
+                    "a borrowed schema view cannot be used as an ordinary value".to_string(),
+                    "GEN-10",
+                ));
+            }
             return (unread_call_kind(arguments), Type::Unknown);
         }
         // ERR-13: "as the callee of a call each is the form this
@@ -596,6 +613,11 @@ impl<'a> Typer<'a> {
             && let Some(operation) = EndpointOperation::language_form(name.text())
         {
             return self.endpoint(operation, &name, &list);
+        }
+        // GEN-19: with a constant name, core's `getattr_` is the read
+        // `x.name`, whatever candidates the operator has.
+        if let Some(read) = self.constant_member_read(&list, (module, declarations)) {
+            return read;
         }
         self.call_named(&name, &list, (module, declarations), expected, None)
     }
@@ -3090,6 +3112,56 @@ mod tests {
                     reads <= max_reads,
                     "{name} d={depth}: reads={reads} > {max_reads}"
                 );
+            }
+        }
+    }
+
+    /// FN-17, EXPR-5 (#821, #1039): an anonymous function given to an
+    /// operator is read under the call's template and again where the
+    /// call is committed. Its reading is kept by node, template and the
+    /// state it is read in, so each body nested that way is read once,
+    /// however deep: the work is linear in the nesting, not doubled at
+    /// each level. The same holds through a plain generic function. A
+    /// callback with no result is read at most twice for each level: to
+    /// learn that it has none, and then as a function with none.
+    #[test]
+    fn nested_operator_callbacks_read_each_body_once() {
+        let operator = concat!(
+            "operator visit<R>(f: fn(i64) -> R, a: i64) -> R\n",
+            "impl fn visit<R>(f: fn(i64) -> R, a: i64) -> R => f(a)\n",
+        );
+        let function = "fn visit<R>(f: fn(i64) -> R, a: i64) -> R => f(a)\n";
+        let nested = |depth: usize, leaf: &str| {
+            (1..=depth).rev().fold(leaf.to_string(), |inner, level| {
+                let input = if level == 1 {
+                    "count".to_string()
+                } else {
+                    format!("x{}", level - 1)
+                };
+                format!("visit(fn(x{level}) => {inner}, {input})")
+            })
+        };
+        for depth in [1usize, 8, 19, 32] {
+            for (name, header) in [("operator", operator), ("function", function)] {
+                let valued = nested(depth, &format!("x{depth} + 1"));
+                let body = format!("{header}fn d(count: i64) -> i64 => {valued}\n");
+                let (diagnostics, _, _, reads) = check_with_read_counts(&body);
+                assert!(
+                    diagnostics.as_slice().is_empty(),
+                    "{name} d={depth}: {diagnostics:?}"
+                );
+                assert_eq!(reads, depth, "{name} d={depth}");
+
+                let resultless = nested(depth, &format!("record(x{depth})"));
+                let body = format!(
+                    "{header}fn record(value: i64) {{}}\nfn d(count: i64) {{ {resultless} }}\n"
+                );
+                let (diagnostics, _, _, reads) = check_with_read_counts(&body);
+                assert!(
+                    diagnostics.as_slice().is_empty(),
+                    "{name} none d={depth}: {diagnostics:?}"
+                );
+                assert!(reads <= 2 * depth, "{name} none d={depth}: reads={reads}");
             }
         }
     }

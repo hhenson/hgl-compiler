@@ -174,11 +174,16 @@ define_syntax_kinds! {
         ConstraintValue,
         /// `{i64, f64}` as a constraint operand
         ConstraintSet,
-        /// `struct` or `enum`, only after a membership's `in` (GEN-3).
+        /// `struct`, `abstract struct` or `enum`, only after a
+        /// membership's `in` (GEN-3).
         ConstraintCategory,
 
         /// `export const scale: i64 = 2`
         ConstantDecl,
+        /// `errors { "order.lot", "order.price" }` (ERR-16)
+        ErrorCodesDecl,
+        /// `"order.lot"` in an `errors` block: one declared code
+        ErrorCode,
 
         // ---- Structures and enumerations (types-and-values.md) ----
         /// `export abstract struct Quote<T> : Base { bid: T }`

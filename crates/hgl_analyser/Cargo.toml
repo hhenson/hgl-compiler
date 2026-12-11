@@ -13,6 +13,7 @@ hgl_diagnostics.workspace = true
 hgl_lexer.workspace = true
 hgl_parser.workspace = true
 petgraph.workspace = true
+rowan.workspace = true
 stacker.workspace = true
 
 [lints]

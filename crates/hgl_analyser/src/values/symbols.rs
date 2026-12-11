@@ -15,12 +15,12 @@ use super::operators::{
     bare_result_parameter, from_place, has_generic_configuration_default, options_of, unreadable,
 };
 use super::{BOOL, Typer};
-use crate::constant::is_least_magnitude;
 use crate::hir::{
     Argument, BinaryOperator, Callee, DeferredOperator, DeferredOption, Expr, ExprKind, Form,
     UnaryOperator, Value, ValueCategory,
 };
 use crate::program::{Binding, OperatorRef};
+use crate::syntax::is_least_magnitude;
 use crate::syntax::{child, tokens, ungrouped};
 use crate::types::{Detail, Scalar, Signature, Type};
 use crate::{codes, error};
@@ -1623,7 +1623,7 @@ pub(super) fn symbol_span(node: &SyntaxNode) -> Option<Span> {
 }
 
 /// The operator a token is, between two operands.
-fn binary_operator(kind: SyntaxKind) -> Option<BinaryOperator> {
+pub(super) fn binary_operator(kind: SyntaxKind) -> Option<BinaryOperator> {
     Some(match kind {
         SyntaxKind::Plus => BinaryOperator::Add,
         SyntaxKind::Minus => BinaryOperator::Subtract,

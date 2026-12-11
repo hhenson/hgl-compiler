@@ -2,11 +2,10 @@
 
 use std::ptr;
 
-use hgl_analyser::hir::{Argument, Callee, ExprKind};
-use hgl_analyser::{Detail, Scalar, Type};
+use hgl_analyser::hir::{Argument, Callee, ExprKind, PackKey, walk_statements};
+use hgl_analyser::{Detail, Program, Scalar, Type};
 
-use crate::instances::{CallableLimits, Instances};
-use crate::packs::Captures;
+use crate::instances::CallableLimits;
 
 use super::{body, declaration, program, returned};
 
@@ -49,7 +48,7 @@ test second {
     )]);
     let module = program.module_index("m").expect("fixture module");
     let keep = declaration(&program.modules[module], "keep");
-    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     let keys: Vec<_> = instances
         .declared(module, keep)
         .iter()
@@ -97,10 +96,11 @@ const fn three() -> i64 => lib::keep(8, left: 9, right: false)
 
     let module = program.module_index("library").expect("library module");
     let index = declaration(&program.modules[module], "keep");
-    let Detail::Callable(signature) = &program.modules[module].details[index] else {
-        panic!("keep is a function");
-    };
-    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    assert!(matches!(
+        program.modules[module].details[index],
+        Detail::Callable(_)
+    ));
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     assert_eq!(instances.declared(module, index).len(), 3);
 
     let (callee, arguments) = call(body(&program, "first", "one"));
@@ -121,11 +121,10 @@ const fn three() -> i64 => lib::keep(8, left: 9, right: false)
         ("retyped", ["1[left]:bool", "1[right]:bool"]),
     ] {
         let (callee, arguments) = call(body(&program, "first", name));
-        let captures = Captures::of(&program, callee, signature, arguments);
-        assert_eq!(captures.key(&program).expect("concrete pack"), expected_key);
         let instance = instances
             .find_call(&program, callee, arguments)
             .expect(name);
+        assert_eq!(pack_entries(instance), expected_key);
         assert_eq!(ptr::eq(instance, original), name == "one", "{name}");
         assert_eq!(instance.signature.parameters.len(), 3, "{name}");
         assert!(instance.pack_use.is_none(), "{name}");
@@ -156,10 +155,11 @@ const fn shorter() -> i64 => gather(4)
     )]);
     let module = program.module_index("m").expect("fixture module");
     let index = declaration(&program.modules[module], "gather");
-    let Detail::Callable(signature) = &program.modules[module].details[index] else {
-        panic!("gather is a function");
-    };
-    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    assert!(matches!(
+        program.modules[module].details[index],
+        Detail::Callable(_)
+    ));
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     assert_eq!(instances.declared(module, index).len(), 3);
 
     let (callee, arguments) = call(body(&program, "m", "inferred"));
@@ -186,11 +186,10 @@ const fn shorter() -> i64 => gather(4)
         ("shorter", &["0[0]:i64"][..], &[Scalar::I64][..]),
     ] {
         let (callee, arguments) = call(body(&program, "m", name));
-        let captures = Captures::of(&program, callee, signature, arguments);
-        assert_eq!(captures.key(&program).expect("concrete pack"), key);
         let instance = instances
             .find_call(&program, callee, arguments)
             .expect(name);
+        assert_eq!(pack_entries(instance), key);
         let expected: Vec<_> = types.iter().copied().map(Type::Scalar).collect();
         let parameters: Vec<_> = instance
             .signature
@@ -218,7 +217,7 @@ const fn also_two() -> i64 => gather(4, 5)
     )]);
     let module = program.module_index("m").expect("fixture module");
     let index = declaration(&program.modules[module], "gather");
-    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     assert_eq!(instances.declared(module, index).len(), 3);
 
     for (name, arity) in [("empty", 0), ("one", 1), ("two", 2), ("also_two", 2)] {
@@ -277,7 +276,7 @@ const fn unused(x: Frame<i64>) -> i64 => 3
         identity(project(Scalar::I64)),
         hgl_analyser::ConstantValue::InstanceTypeQuery { .. }
     ));
-    Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     assert!(matches!(
         identity(project(Scalar::I64)),
         hgl_analyser::ConstantValue::Type(ty) if *ty == Type::Scalar(Scalar::Bool)
@@ -319,7 +318,7 @@ fn instantiate_materializes_concrete_functions_and_operator_candidates() {
     )]);
     let module_index = program.module_index("m").unwrap();
     let module = &program.modules[module_index];
-    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
 
     // Operator `choose`: first impl matches `i64` (not `str` or `list<str>`),
     // second impl matches `list<str>` with `U = str`, test-scoped impl is excluded.
@@ -467,7 +466,7 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
     )]);
     let module_index = program.module_index("m").unwrap();
     let module = &program.modules[module_index];
-    let instances = Instances::typed(&program, TEST_CALLABLE_LIMITS);
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
     let suffixes = |name: &str, candidate: bool| -> Vec<&str> {
         let index = module
             .declarations
@@ -506,4 +505,340 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
     assert_eq!(suffixes("pick_base", true), ["m__Child"]);
     assert!(suffixes("pick_child_only", true).is_empty());
     assert_eq!(suffixes("pick_any_result", true), ["i64"]);
+}
+
+/// GEN-2, FN-1: lowering writes the instance the analyser read when it
+/// checked the const input its compile-time check reads; it reads no
+/// body a second time (hgl-compiler#1040). A second search makes no new
+/// instance either.
+#[test]
+fn lowering_writes_the_instances_the_analyser_checked() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn show(const pattern: str, value: f64) -> str => format(pattern, value)
+const fn first() -> str => show("{}", 1.5)
+const fn second() -> str => show("{}!", 2.5)
+"#,
+    )]);
+    let module = program.module_index("m").expect("fixture module");
+    let show = declaration(&program.modules[module], "show");
+    let analysed = program.instances().instances().len();
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
+    let made = instances.declared(module, show);
+    assert_eq!(made.len(), 2, "one instance for each pattern");
+    for instance in made {
+        assert!(program.instances().analysed(instance.id));
+        assert_eq!(
+            program.instance(instance.id).state(),
+            hgl_analyser::InstanceState::Checked
+        );
+        assert_eq!(program.instance(instance.id).key(), instance.key());
+    }
+    let after = program.instances().instances().len();
+    let again = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
+    let ids: Vec<_> = again
+        .declared(module, show)
+        .iter()
+        .map(|instance| instance.id)
+        .collect();
+    assert_eq!(
+        ids,
+        made.iter().map(|instance| instance.id).collect::<Vec<_>>()
+    );
+    assert_eq!(program.instances().instances().len(), after);
+    assert!(after >= analysed);
+}
+
+/// FN-17: a function given at a parameter of function type makes an
+/// instance of its own, which a target asks for after analysis. It is
+/// an entry of the same table, read with no error.
+#[test]
+fn a_function_specialisation_is_an_entry_of_the_table() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn identity(value: i64) -> i64 => value
+const fn first() -> i64 => apply(identity, 1)
+const fn second() -> i64 => apply(identity, 2)
+"#,
+    )]);
+    let module = program.module_index("m").expect("fixture module");
+    let apply = declaration(&program.modules[module], "apply");
+    let limits = CallableLimits {
+        size: 1000,
+        depth: 64,
+        growth: 4,
+    };
+    let instances = crate::tests::typed(&program, limits);
+    let made = instances.declared(module, apply);
+    assert_eq!(made.len(), 1, "one function, one instance");
+    let key = made[0].key();
+    assert!(matches!(
+        key.functions.as_slice(),
+        [(0, hgl_analyser::instance_set::FunctionKey::Declared { .. })]
+    ));
+    assert_eq!(program.instances().find(key), Some(made[0].id));
+}
+
+/// GEN-7, FN-17: the monomorphisation pass records the call outside every
+/// instance that makes one (a root), the instances each body makes, and
+/// each request the target's limits decline, with the limit.
+#[test]
+fn the_pass_records_roots_edges_and_declines() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn outer(f: const fn(i64) -> i64, value: i64) -> i64 => apply(f, value)
+const fn identity(value: i64) -> i64 => value
+const fn first() -> i64 => outer(identity, 1)
+"#,
+    )]);
+    let module = program.module_index("m").expect("fixture module");
+    let outer = declaration(&program.modules[module], "outer");
+    let apply = declaration(&program.modules[module], "apply");
+    let limits = CallableLimits {
+        size: 1000,
+        depth: 64,
+        growth: 4,
+    };
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let made = hgl_analyser::monomorphise(&program, limits, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let position = |declaration| {
+        made.instances()
+            .iter()
+            .position(|made| made.key.declaration == (module, declaration))
+            .expect("an instance of the declaration")
+    };
+    let (outer, apply) = (position(outer), position(apply));
+    assert!(made.roots().iter().any(|(_, index)| *index == outer));
+    assert!(!made.roots().iter().any(|(_, index)| *index == apply));
+    assert_eq!(made.instances()[outer].makes.len(), 1);
+    assert_eq!(made.instances()[outer].makes[0].1, apply);
+    assert!(made.declined().is_empty());
+
+    let tight = CallableLimits {
+        size: 1,
+        depth: 1,
+        growth: 1,
+    };
+    let made = hgl_analyser::monomorphise(&program, tight, &mut diagnostics);
+    // Core's own instances are not specialised with a function.
+    assert!(
+        made.instances()
+            .iter()
+            .all(|made| made.key.declaration.0 != module)
+    );
+    assert!(matches!(
+        made.declined().as_slice(),
+        [(_, hgl_analyser::CallableLimit::Size)]
+    ));
+}
+
+/// FN-8: the slot, key and type of each entry the instance's packs hold,
+/// as its key has them.
+fn pack_entries(instance: &crate::instances::Instance) -> Vec<String> {
+    instance
+        .key()
+        .pack_entries
+        .iter()
+        .flatten()
+        .map(|(slot, key, ty)| {
+            let key = match key {
+                hgl_analyser::hir::PackKey::Position(index) => index.to_string(),
+                hgl_analyser::hir::PackKey::Name(name) => name.clone(),
+            };
+            format!("{slot}[{key}]:{}", ty.whole().expect("a whole type"))
+        })
+        .collect()
+}
+
+/// Spec #390 P1, shared with the emitter's test and the native run.
+const COUNTERFOIL: &str = include_str!("../../../hgl_hgraph/tests/fixtures/demo.counterfoil.hgl");
+
+/// The `instantiate` line of [`COUNTERFOIL`].
+const COUNTERFOIL_REQUEST: &str = "instantiate countermark<i64, _>, countermark<str, bool>\n";
+
+/// Each call in the body of a declaration of `module` that is no test, as
+/// the declaration's name and the callee's `(module, declaration)`.
+fn written_calls(program: &Program, module: usize) -> Vec<(String, Option<(usize, usize)>)> {
+    let module = &program.modules[module];
+    let mut calls = Vec::new();
+    for (declaration, body) in module.declarations.iter().zip(&module.bodies) {
+        let Some(body) = body.as_ref().filter(|_| !declaration.test_only) else {
+            continue;
+        };
+        walk_statements(&body.statements, &mut |expr| {
+            if let ExprKind::Call { callee, .. } = &expr.kind {
+                calls.push((declaration.name.clone(), callee.declaration()));
+            }
+        });
+    }
+    calls
+}
+
+/// GEN-8 (Spec #390 P1): an `instantiate` declaration requests candidates.
+/// It adds no call and no export. Both `countermark` candidates are already
+/// concrete, so it leaves nothing to materialize. The program without it
+/// has the same declarations and calls.
+#[test]
+fn instantiate_adds_no_call_or_export() {
+    let requested = program(&[("demo.counterfoil.hgl", COUNTERFOIL)]);
+    let index = requested.module_index("demo.counterfoil").unwrap();
+    let module = &requested.modules[index];
+    let declared = |module: &hgl_analyser::Module| -> Vec<(String, bool)> {
+        module
+            .declarations
+            .iter()
+            .filter(|declaration| !declaration.test_only)
+            .map(|declaration| (declaration.name.clone(), declaration.exported))
+            .collect()
+    };
+    // UNIT-3: nothing is exported, and the request declares nothing.
+    assert_eq!(
+        declared(module),
+        [
+            ("countermark".to_string(), false),
+            ("countermark".to_string(), false),
+            ("countermark".to_string(), false),
+            ("posting".to_string(), false),
+            ("caption".to_string(), false),
+        ]
+    );
+    assert!(module.instantiation_requests.is_empty());
+    let instances = crate::tests::typed(&requested, TEST_CALLABLE_LIMITS);
+    for declaration in 0..module.declarations.len() {
+        assert!(instances.declared(index, declaration).is_empty());
+    }
+
+    // The only calls of the module's candidates are the two written ones:
+    // `posting` selects the `str` candidate and `caption` the `bool` one.
+    let candidates: Vec<usize> = module
+        .declarations
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.name == "countermark" && d.kind.candidate().is_some())
+        .map(|(position, _)| position)
+        .collect();
+    let calls = written_calls(&requested, index);
+    let own: Vec<_> = calls
+        .iter()
+        .filter(|(_, callee)| callee.is_some_and(|(module, _)| module == index))
+        .cloned()
+        .collect();
+    assert_eq!(
+        own,
+        [
+            ("posting".to_string(), Some((index, candidates[0]))),
+            ("caption".to_string(), Some((index, candidates[1]))),
+        ]
+    );
+
+    // Without the request, on the same lines: the same declarations and calls.
+    assert!(COUNTERFOIL.contains(COUNTERFOIL_REQUEST));
+    let unrequested = program(&[(
+        "demo.counterfoil.hgl",
+        &COUNTERFOIL.replace(COUNTERFOIL_REQUEST, "\n"),
+    )]);
+    let unrequested_index = unrequested.module_index("demo.counterfoil").unwrap();
+    assert_eq!(unrequested_index, index);
+    assert_eq!(declared(&unrequested.modules[index]), declared(module));
+    assert_eq!(written_calls(&unrequested, index), calls);
+}
+
+/// Spec #390 P4, shared with the analyser's test and the native run.
+const PACK_SIGNATURES: &str =
+    include_str!("../../../hgl_hgraph/tests/fixtures/demo.pack_signatures.hgl");
+
+/// GEN-8 and GEN-10 (Spec #390 P4): each call of `manifest` in `docket`
+/// asks for its own instance. Its signature has the fixed `serial: i64`,
+/// then one concrete parameter for each captured argument, in order, and
+/// the result `i64`. Each argument binds the parameter of its own type.
+#[test]
+fn each_pack_call_has_its_own_concrete_signature() {
+    let program = program(&[("demo.pack_signatures.hgl", PACK_SIGNATURES)]);
+    let index = program.module_index("demo.pack_signatures").unwrap();
+    let manifest = declaration(&program.modules[index], "manifest");
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
+    assert_eq!(instances.declared(index, manifest).len(), 2);
+    let docket = body(&program, "demo.pack_signatures", "docket");
+    let mut signatures = Vec::new();
+    walk_statements(&docket.statements, &mut |expr| {
+        let ExprKind::Call {
+            callee, arguments, ..
+        } = &expr.kind
+        else {
+            return;
+        };
+        if callee.declaration() != Some((index, manifest)) {
+            return;
+        }
+        let instance = instances
+            .find_call(&program, callee, arguments)
+            .expect("each call has an instance");
+        // Each concrete parameter: the declared parameter it stands for, and its type.
+        let parameters: Vec<_> = instance
+            .signature
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(slot, parameter)| (instance.original_parameter(slot), parameter.ty.to_string()))
+            .collect();
+        // Each argument: its pack key, and the type of the concrete parameter it binds.
+        let bound: Vec<_> = arguments
+            .iter()
+            .map(|argument| {
+                let slot = instance.parameter(argument).expect("a runtime argument");
+                (
+                    argument.pack.clone(),
+                    instance.signature.parameters[slot].ty.to_string(),
+                )
+            })
+            .collect();
+        let result = instance.signature.result.as_ref().map(ToString::to_string);
+        signatures.push((parameters, bound, result));
+    });
+    let typed = |pairs: &[(usize, &str)]| -> Vec<(usize, String)> {
+        pairs
+            .iter()
+            .map(|&(parameter, ty)| (parameter, ty.to_string()))
+            .collect()
+    };
+    let keyed = |pairs: Vec<(Option<PackKey>, &str)>| -> Vec<(Option<PackKey>, String)> {
+        pairs
+            .into_iter()
+            .map(|(key, ty)| (key, ty.to_string()))
+            .collect()
+    };
+    let name = |name: &str| Some(PackKey::Name(name.to_string()));
+    assert_eq!(
+        signatures,
+        [
+            // `manifest<str>(10, "oats", sealed: true, bay: 9)`
+            (
+                typed(&[(0, "i64"), (1, "str"), (2, "bool"), (2, "i64")]),
+                keyed(vec![
+                    (None, "i64"),
+                    (Some(PackKey::Position(0)), "str"),
+                    (name("sealed"), "bool"),
+                    (name("bay"), "i64"),
+                ]),
+                Some("i64".to_string()),
+            ),
+            // `manifest(20, false, "rye", zone: "B")`
+            (
+                typed(&[(0, "i64"), (1, "bool"), (1, "str"), (2, "str")]),
+                keyed(vec![
+                    (None, "i64"),
+                    (Some(PackKey::Position(0)), "bool"),
+                    (Some(PackKey::Position(1)), "str"),
+                    (name("zone"), "str"),
+                ]),
+                Some("i64".to_string()),
+            ),
+        ]
+    );
 }

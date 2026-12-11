@@ -48,6 +48,7 @@ fn nullable_probe_discards_a_rejected_result_read() {
 
 /// The chapter's `examples.results`, less its module line.
 const RESULTS: &str = concat!(
+    "errors { \"price.negative\" }\n",
     "const fn checked(value: i64) -> result<i64, error> {\n",
     "    if value < 0 {\n",
     "        return err(error(message: \"negative price\", code: \"price.negative\"))\n",
@@ -404,6 +405,8 @@ fn an_error_owns_a_message_and_a_code() {
         "    let piece = plain.detail\n",
         "    return plain\n",
         "}\n",
+        // After the body, so that no line moves (ERR-16).
+        "errors { \"price.negative\", \"x\" }\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -1312,10 +1315,14 @@ fn a_graph_instance_recovers_a_deferred_captures_output() {
     else {
         panic!("concrete graph call");
     };
-    let (_, instance) = checked
-        .program
-        .instance(*module, *declaration, generics, requirements)
-        .unwrap();
+    let (_, instance) = crate::common::instance(
+        &checked.program,
+        (*module, *declaration),
+        generics,
+        requirements,
+        hgl_analyser::InstanceInputs::default(),
+    )
+    .unwrap();
     let typed: Vec<_> = instance.locals[2..]
         .iter()
         .map(|local| (local.name.as_str(), local.ty.to_string()))

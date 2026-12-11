@@ -35,6 +35,7 @@ driver: partial
 analyser: done
 
 - `run` is written in an application and in an integration test: in a test that is none it is `run.position`
+- `eval` and `run` in a function body, a test's helper and an anonymous function included, or in a declaration expression are `run.position` at the word; blocks held by a test's own `assert raises`, `if` and `for` statements remain admitted
 - A run statement in a module is UNIT-14's
 
 transpiler: done
@@ -44,13 +45,11 @@ transpiler: done
 
 ## RUN-4
 
-transpiler: partial
+transpiler: done
 
 - Applications and evals start a fresh run with its own store and lifecycle.
-  Start, evaluation and stop failures retain the node and phase, and the run
-  cleans up after failure.
-- Left: A graph construction failure can report its code and source location
-  without the construction phase (CRUN-6, #816).
+  Construction, start, evaluation and stop failures retain their phase, and
+  the run cleans up after failure.
 
 ## RUN-5
 

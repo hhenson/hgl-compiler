@@ -308,3 +308,5 @@ test lifted_calls_and_branches_are_given_any_value {
     assert eval booked(x: ["a", "b"]) == [1, -1]
     assert eval branch(flag: [true, false], key: ["a", "b"], members: [1, 2]) == [3, 7]
 }
+
+errors { "a", "b", "c" }

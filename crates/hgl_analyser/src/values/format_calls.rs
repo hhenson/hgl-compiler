@@ -44,7 +44,9 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
             calls: &calls,
             selecting: &selecting,
         };
-        let mut retry = |body: &Body, owner: &crate::Declaration, signature: &Signature| {
+        // `owners` holds the stand-in a body is read under, or, for an
+        // application's store, one for each statement (#1469).
+        let mut retry = |body: &Body, owners: &[crate::Declaration], signature: &Signature| {
             let mut ready = std::collections::HashSet::new();
             super::walk_body_calls(body, &mut |call| {
                 let ExprKind::Call {
@@ -71,10 +73,11 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 return None;
             }
             let mut body = body.clone();
-            let mut typer = Typer::new(program, module, owner, signature, found, diagnostics);
-            fn visit(
+            let mut typer = Typer::new(program, module, &owners[0], signature, found, diagnostics);
+            fn visit<'a>(
                 value: &mut Expr,
-                typer: &mut Typer<'_>,
+                typer: &mut Typer<'a>,
+                owners: &'a [crate::Declaration],
                 ready: &std::collections::HashSet<Location>,
                 pending: &std::collections::HashMap<Location, (bool, bool)>,
             ) {
@@ -94,7 +97,21 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                     // phases from their enclosing declaration (FMT-9, TST-3).
                     typer.modes.graph = graph;
                     typer.modes.value_code = value_code;
-                    typer.format_arguments(&mut value.kind);
+                    // The owner whose syntax holds the call.
+                    let owner = owners
+                        .iter()
+                        .find(|owner| {
+                            let span = owner.syntax.span();
+                            owner.at.file == value.at.file
+                                && span.start <= value.at.span.start
+                                && value.at.span.end <= span.end
+                        })
+                        .unwrap_or(&owners[0]);
+                    let env = super::env::Env {
+                        declaration: owner,
+                        ..super::env::Env::clone(&typer.env)
+                    };
+                    typer.with_env(env, |typer| typer.format_arguments(&mut value.kind));
                 }
                 let callee = match &mut value.kind {
                     ExprKind::Call { callee, .. } => callee,
@@ -103,12 +120,12 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 };
                 if let Callee::Anonymous(function) = callee {
                     hir::walk_statements_mut(&mut function.body.statements, &mut |value| {
-                        visit(value, typer, ready, pending)
+                        visit(value, typer, owners, ready, pending)
                     });
                 }
             }
             hir::walk_statements_mut(&mut body.statements, &mut |value| {
-                visit(value, &mut typer, &ready, &pending)
+                visit(value, &mut typer, owners, &ready, &pending)
             });
             Some(body)
         };
@@ -122,18 +139,26 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 _ => empty.clone(),
             };
             if let Some(body) = &module.bodies[position]
-                && let Some(body) = retry(body, owner, &signature)
+                && let Some(body) = retry(body, std::slice::from_ref(owner), &signature)
             {
                 bodies.push((position, body));
             }
             if let Some(value) = &module.constants[position]
-                && let Some(body) = retry(&value.clone().into_body(), owner, &empty)
+                && let Some(body) = retry(
+                    &value.clone().into_body(),
+                    std::slice::from_ref(owner),
+                    &empty,
+                )
             {
                 constants.push((position, hir::DefaultExpr::from_body(body)));
             }
             for (slot, value) in module.defaults[position].iter().enumerate() {
                 if let Some(value) = value
-                    && let Some(body) = retry(&value.clone().into_body(), owner, &signature)
+                    && let Some(body) = retry(
+                        &value.clone().into_body(),
+                        std::slice::from_ref(owner),
+                        &signature,
+                    )
                 {
                     defaults.push((position, slot, hir::DefaultExpr::from_body(body)));
                 }
@@ -141,34 +166,41 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
         }
         let mut tests = Vec::new();
         for (position, test) in module.tests.iter().enumerate() {
-            let mut owner =
-                crate::Declaration::stand_in(&test.name, test.at, test.file, &test.syntax, true);
+            let mut owner = crate::Declaration::stand_in(
+                &test.name,
+                test.at,
+                test.file,
+                &test.syntax,
+                Some(test.owner),
+                true,
+            );
             owner.test_owner = Some(position);
             if let Some(body) = &module.test_bodies[position]
-                && let Some(body) = retry(body, &owner, &empty)
+                && let Some(body) = retry(body, std::slice::from_ref(&owner), &empty)
             {
                 tests.push((position, body));
             }
         }
-        let store = module.store.first().and_then(|source| {
+        let store_owners = super::store_stand_ins(module);
+        let store = match (&module.store_body, store_owners.is_empty()) {
+            (Some(body), false) => retry(body, &store_owners, &empty),
+            _ => None,
+        };
+        let run = module.run.as_ref().and_then(|source| {
             let owner = crate::Declaration::stand_in(
-                "store",
+                "run",
                 source.at,
                 source.file,
                 &source.syntax,
+                Some(source.owner),
                 false,
             );
-            retry(module.store_body.as_ref()?, &owner, &empty)
-        });
-        let run = module.run.as_ref().and_then(|source| {
-            let owner =
-                crate::Declaration::stand_in("run", source.at, source.file, &source.syntax, false);
             let run = module.run_body.as_ref()?;
             let body = Body {
                 locals: run.locals.clone(),
                 statements: vec![hir::Stmt::Expr(run.call.clone())],
             };
-            let mut body = retry(&body, &owner, &empty)?;
+            let mut body = retry(&body, std::slice::from_ref(&owner), &empty)?;
             let hir::Stmt::Expr(call) = body.statements.remove(0) else {
                 unreachable!()
             };
@@ -556,7 +588,7 @@ impl Typer<'_> {
                 (expression, signature)
             }
             Detail::Constant(ty) if ty == &text => {
-                let written = crate::read::type_child(&owner.syntax);
+                let written = crate::syntax::type_child(&owner.syntax);
                 let expression = owner
                     .syntax
                     .children()

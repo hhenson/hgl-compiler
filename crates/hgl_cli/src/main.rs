@@ -99,6 +99,14 @@ enum Command {
     /// Run an application of a program on a target, and print its
     /// output.
     Run(RunArgs),
+    /// Test instrumentation (#1437): print the analyser's typed bodies,
+    /// for `diff -u` between two compiler revisions.
+    #[command(hide = true)]
+    DumpTypedBodies(DumpArgs),
+    /// Test instrumentation (#1437): print the analyser's body tree, the
+    /// untyped core of each source owner with its origins.
+    #[command(hide = true)]
+    DumpBodyTree(BodyTreeArgs),
     /// Internal process entry that passes the build lock to native jobs.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[command(hide = true)]
@@ -155,6 +163,36 @@ struct CheckArgs {
     /// Write versioned JSON diagnostics with UTF-16 ranges to stdout.
     #[arg(long, conflicts_with = "modules")]
     json: bool,
+
+    #[command(flatten)]
+    limits: LimitArgs,
+}
+
+/// Arguments of the hidden `hgl dump-typed-bodies`.
+#[derive(Args)]
+struct DumpArgs {
+    /// Source roots, as for `hgl check`.
+    #[arg(required = true, value_name = "ROOT")]
+    roots: Vec<PathBuf>,
+
+    /// Analyse as a production build does, without the test view.
+    #[arg(long)]
+    production: bool,
+
+    #[command(flatten)]
+    limits: LimitArgs,
+}
+
+/// Arguments of the hidden `hgl dump-body-tree`.
+#[derive(Args)]
+struct BodyTreeArgs {
+    /// Source roots, as for `hgl check`.
+    #[arg(required = true, value_name = "ROOT")]
+    roots: Vec<PathBuf>,
+
+    /// Print every origin record too.
+    #[arg(long)]
+    full: bool,
 
     #[command(flatten)]
     limits: LimitArgs,
@@ -395,6 +433,14 @@ fn main() -> ExitCode {
         Command::Check(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
             on_stack_of(stack, move || check(&arguments))
+        }
+        Command::DumpTypedBodies(arguments) => {
+            let stack = analysis_stack(arguments.limits.limits());
+            on_stack_of(stack, move || dump_typed_bodies(&arguments))
+        }
+        Command::DumpBodyTree(arguments) => {
+            let stack = analysis_stack(arguments.limits.limits());
+            on_stack_of(stack, move || dump_body_tree(&arguments))
         }
         Command::Doc(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
@@ -686,6 +732,105 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         "modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run"
     );
     report(&sources, diagnostics)
+}
+
+/// `hgl dump-typed-bodies`: reads the program as `hgl check` does and
+/// prints [`hgl_analyser::dump_typed_bodies`] to standard output, the
+/// diagnostics to standard error, and exits as `check` does.
+fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
+    let Parsed {
+        sources,
+        files: parsed,
+        mut diagnostics,
+        ..
+    } = match parse_program(&arguments.roots, arguments.limits.limits(), true) {
+        Ok(program) => program,
+        Err(status) => return status,
+    };
+    let program = if arguments.production {
+        hgl_analyser::analyse_production(&parsed, &mut diagnostics)
+    } else {
+        hgl_analyser::analyse(&parsed, &mut diagnostics)
+    };
+    print!("{}", hgl_analyser::dump_typed_bodies(&program));
+    print!("{}", concrete_instances(&program));
+    report(&sources, diagnostics)
+}
+
+/// `hgl dump-body-tree`: reads the program as `hgl check` does and
+/// prints [`hgl_analyser::dump_body_tree`] to standard output and the
+/// parser's diagnostics to standard error.
+fn dump_body_tree(arguments: &BodyTreeArgs) -> ExitCode {
+    let Parsed {
+        sources,
+        files: parsed,
+        diagnostics,
+        ..
+    } = match parse_program(&arguments.roots, arguments.limits.limits(), true) {
+        Ok(program) => program,
+        Err(status) => return status,
+    };
+    print!("{}", hgl_analyser::dump_body_tree(&parsed, arguments.full));
+    report(&sources, diagnostics)
+}
+
+/// The resource limits the C++ target gives the monomorphisation pass
+/// for static function arguments (FN-17), so the instances printed are
+/// the ones it writes.
+const DUMP_CALLABLE_LIMITS: hgl_analyser::CallableLimits = hgl_analyser::CallableLimits {
+    size: 200_000,
+    depth: 512,
+    growth: 64,
+};
+
+/// Every concrete instance the monomorphisation pass makes for the
+/// target, as lowering names them (GEN-2, GEN-8): by module, then
+/// declaration, then the instance's name suffix, which is unique within
+/// its declaration. Then any report the pass gave.
+fn concrete_instances(program: &Program) -> String {
+    let mut reports = Diagnostics::new();
+    let made = hgl_analyser::monomorphise(program, DUMP_CALLABLE_LIMITS, &mut reports);
+    let instances = hgl_lower::instances::Instances::of(program, made);
+    let mut out = String::new();
+    for (module, declared) in program.modules.iter().enumerate() {
+        let mut number = 0;
+        for (declaration, written) in declared.declarations.iter().enumerate() {
+            let mut found: Vec<_> = instances.declared(module, declaration).iter().collect();
+            found.sort_by(|left, right| left.suffix.cmp(&right.suffix));
+            for instance in found {
+                out.push_str(&hgl_analyser::dump_owner(
+                    program,
+                    module,
+                    &format!("concrete {number}"),
+                    &written.name,
+                    written.at,
+                ));
+                let key = (
+                    (module, declaration),
+                    &instance.suffix,
+                    instance.materialized,
+                    instance.pack_use,
+                );
+                out.push_str(&hgl_analyser::dump_payload(
+                    "declaration/suffix/materialized/pack_use",
+                    &key,
+                ));
+                out.push_str(&hgl_analyser::dump_payload(
+                    "signature",
+                    &instance.signature,
+                ));
+                out.push_str(&hgl_analyser::dump_payload("body", &instance.body));
+                number += 1;
+            }
+        }
+    }
+    if !reports.as_slice().is_empty() {
+        out.push_str(&hgl_analyser::dump_payload(
+            "monomorphise reports",
+            &reports.as_slice(),
+        ));
+    }
+    out
 }
 
 /// `hgl emit`: checks the program, and writes it for the target when

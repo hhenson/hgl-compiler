@@ -1,18 +1,20 @@
 //! Resolves named types and reads generic arguments and constants.
 
 use hgl_diagnostics::{Category, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::FileId;
 
+use crate::body::terms::{Head, Primitive, Term};
+use crate::body::walk;
+use crate::body::{TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, Scope, Typed};
 use crate::declared::substitute_within;
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
-use crate::syntax::{child, name_token};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
 use crate::{codes, error};
 
 use super::declarations::{Form, Kind, generic_forms};
-use super::{Id, Position, Reader, default_of, is_type, text_of, type_child};
+use super::scan::{GenericList, generic_list};
+use super::{Id, Position, Reader, default_of, is_type_form, written_type};
 
 /// `1 argument`, `2 arguments`.
 fn arguments(count: u64) -> String {
@@ -169,8 +171,8 @@ struct DeferredConstant {
     argument_index: usize,
     /// Parameter index in `places`, when the slot is fixed.
     parameter_index: Option<usize>,
-    /// The written syntax node of the constant argument.
-    node: SyntaxNode,
+    /// The written constant argument.
+    node: Use,
     /// The parameter's declared type before substitution.
     raw_type: Type,
     /// Human-readable place description for diagnostics.
@@ -190,32 +192,50 @@ enum ValueNameKind {
 impl Reader<'_> {
     // ---- Named types ----
 
+    /// True when the name `node` writes is qualified, `pc::Curve`.
+    fn qualified(&self, node: Use) -> bool {
+        walk::written_path(self.body(), walk::own(self.body(), node))
+            .is_some_and(|path| path.iter().any(TokenSite::is_qualifier))
+    }
+
+    /// True when the node `node` is a named type given generic
+    /// arguments, `Box<i64>`: a specialization.
+    fn specialized(&self, node: Use) -> bool {
+        matches!(
+            self.body().term(walk::own(self.body(), node).term),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                ..
+            }
+        )
+    }
+
     /// `Quote`, `pc::Curve`, `Box<i64>`, or a generic parameter.
-    pub(super) fn named(&mut self, node: &SyntaxNode, position: Position) -> Type {
+    pub(super) fn named(&mut self, node: Use, position: Position) -> Type {
+        let body = self.body();
+        let node = walk::own(body, node);
         // TYPE-18: `Type` is the language's type of a type, not a
         // declaration supplied by the program or by core.
-        if child(node, SyntaxKind::QualifiedName).is_none()
-            && name_token(node).is_some_and(|name| name.text() == "Type")
-        {
-            if let Some(list) = child(node, SyntaxKind::GenericArgs) {
+        if !self.qualified(node) && self.name_of(node).is_some_and(|name| &*name.text == "Type") {
+            if let Some(list) = generic_list(body, node) {
                 // TYPE-18 gives Type no parameters. Still read supplied
                 // arguments so their own errors are not hidden (GEN-2).
                 self.arguments(&list, Position::ARGUMENT, None, None, false);
                 self.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_COUNT,
-                    self.at(node.span()),
+                    self.location(node),
                     "`Type` is not a generic type and takes no generic arguments".to_string(),
                     "GEN-2",
                 ));
             }
             return Type::TypeValue;
         }
-        let list = child(node, SyntaxKind::GenericArgs);
-        let name = name_token(node);
+        let list = generic_list(body, node);
+        let name = self.name_of(node);
         if let Some(reports) = name
             .as_ref()
-            .and_then(|name| self.module.default_type_reports.get(&self.at(name.span())))
+            .and_then(|name| self.module.default_type_reports.get(&self.at(name.span)))
         {
             for report in reports {
                 if !self.diagnostics.as_slice().contains(report) {
@@ -225,7 +245,7 @@ impl Reader<'_> {
         }
         let binding = name
             .as_ref()
-            .and_then(|name| self.bindings.get(&(self.file, name.span().start)).copied());
+            .and_then(|name| self.bindings.get(&(self.file, name.span.start)).copied());
         // The type the name is bound to, when it is one. A type is one
         // declaration; only a pair of functions is two (FN-4).
         let target: Option<Id> = match binding {
@@ -278,23 +298,19 @@ impl Reader<'_> {
             } => {
                 // `...{Fields<i64>}` names no type pack, and has been
                 // reported as that (FN-8).
-                let in_named_pack = node
-                    .parent()
-                    .is_some_and(|parent| parent.kind() == SyntaxKind::PackType);
-                self.generic(&name, *at, list.is_some() && !in_named_pack, position)
+                let in_named_pack = self.parent_form(node) == Some(WrittenForm::PackType);
+                self.generic(name, *at, list.is_some() && !in_named_pack, position)
             }
             Binding::Local { at, kind } => {
                 // A parameter among a constraint's operands that is no
                 // const option (see `names_an_option`): the report says
                 // what a constraint may name.
                 let in_constraint = *kind == LocalKind::Parameter
-                    && node.parent().is_some_and(|parent| {
-                        matches!(
-                            parent.kind(),
-                            SyntaxKind::ConstraintRelation | SyntaxKind::ConstraintSet
-                        )
-                    });
-                self.not_a_type(&name, kind.describe(), *at, in_constraint);
+                    && matches!(
+                        self.parent_form(node),
+                        Some(WrittenForm::ConstraintRelation | WrittenForm::ConstraintSet)
+                    );
+                self.not_a_type(name, kind.describe(), *at, in_constraint);
                 Type::Unknown
             }
             Binding::Declarations {
@@ -308,7 +324,7 @@ impl Reader<'_> {
                         DeclarationKind::Operator => "an operator".to_string(),
                         kind => format!("a {}", kind.describe()),
                     };
-                    self.not_a_type(&name, &what, first.at, false);
+                    self.not_a_type(name, &what, first.at, false);
                     return Type::Unknown;
                 };
                 let declaration = &declared[index];
@@ -320,7 +336,7 @@ impl Reader<'_> {
                 let arguments = match (&list, self.defaults_of((*module, index))) {
                     (None, Some(defaults)) if !position.bare => defaults,
                     _ => {
-                        self.argument_count(&name, declaration, list.as_ref(), position);
+                        self.argument_count(name, (*module, index), list.as_ref(), position);
                         arguments
                     }
                 };
@@ -343,7 +359,7 @@ impl Reader<'_> {
                     && !arguments.is_empty()
                 {
                     self.struct_applications.push(WrittenType {
-                        at: self.at(node.span()),
+                        at: self.location(node),
                         ty: ty.clone(),
                     });
                 }
@@ -357,7 +373,7 @@ impl Reader<'_> {
     /// operands, where a const option may stand and this one is none.
     fn not_a_type(
         &mut self,
-        name: &SyntaxToken,
+        name: &TokenSite,
         what: &str,
         declared: Location,
         in_constraint: bool,
@@ -365,8 +381,8 @@ impl Reader<'_> {
         let mut report = error(
             Category::Type,
             codes::TYPE_NOT_A_TYPE,
-            self.at(name.span()),
-            format!("`{}` is {what}, not a type", name.text()),
+            self.at(name.span),
+            format!("`{}` is {what}, not a type", name.text),
             "UNIT-10",
         )
         .with_related(declared, "declared here");
@@ -386,13 +402,13 @@ impl Reader<'_> {
     /// value."
     fn generic(
         &mut self,
-        name: &SyntaxToken,
+        name: &TokenSite,
         declared: Location,
         applied: bool,
         position: Position,
     ) -> Type {
         let parameter = Type::Parameter {
-            name: name.text().to_string(),
+            name: name.text.to_string(),
             at: declared,
         };
         if applied {
@@ -400,10 +416,10 @@ impl Reader<'_> {
                 error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_COUNT,
-                    self.at(name.span()),
+                    self.at(name.span),
                     format!(
                         "`{}` is a generic parameter and takes no generic arguments",
-                        name.text()
+                        name.text
                     ),
                     "GEN-13",
                 )
@@ -411,7 +427,7 @@ impl Reader<'_> {
             );
             // It stands where a type does, which is what it is taken
             // for: one report for one fault.
-            self.note_type(declared, self.at(name.span()));
+            self.note_type(declared, self.at(name.span));
             return parameter;
         }
         // One bound by `each T in ...` is not among the declaration's
@@ -429,10 +445,10 @@ impl Reader<'_> {
                     error(
                         Category::Type,
                         codes::TYPE_NOT_A_TYPE,
-                        self.at(name.span()),
+                        self.at(name.span),
                         format!(
                             "`{}` is a type pack: a sequence of types, not one type",
-                            name.text()
+                            name.text
                         ),
                         "GEN-2",
                     )
@@ -445,8 +461,8 @@ impl Reader<'_> {
                     error(
                         Category::Type,
                         codes::TYPE_NOT_A_TYPE,
-                        self.at(name.span()),
-                        format!("`{}` is a generic value parameter, not a type", name.text()),
+                        self.at(name.span),
+                        format!("`{}` is a generic value parameter, not a type", name.text),
                         "GEN-13",
                     )
                     .with_related(declared, "declared here"),
@@ -458,7 +474,7 @@ impl Reader<'_> {
             // use says nothing yet.
             Some(Kind::Unknown) => {
                 if !position.constant {
-                    self.note_type(declared, self.at(name.span()));
+                    self.note_type(declared, self.at(name.span));
                 } else if self.unsettled_target {
                     self.note_dependent(declared);
                 } else {
@@ -474,16 +490,20 @@ impl Reader<'_> {
     /// Partial applications and `_` struct arguments are not admitted."
     fn argument_count(
         &mut self,
-        name: &SyntaxToken,
-        declaration: &Declaration,
-        list: Option<&SyntaxNode>,
+        name: &TokenSite,
+        target: Id,
+        list: Option<&GenericList>,
         position: Position,
     ) {
+        let declaration: &Declaration = &self.program.modules[target.0].declarations[target.1];
         // How many the type declares: its fixed parameters, and what a
         // pack among them may add (GEN-10).
         let mut fixed: u64 = 0;
         let mut pack = None;
-        let forms = generic_forms(&declaration.syntax);
+        let forms = self
+            .body_of(target)
+            .map(|(_, body)| generic_forms(body))
+            .unwrap_or_default();
         for (_, _, form) in &forms {
             match form {
                 Form::Pack(minimum, maximum) => pack = Some((*minimum, *maximum)),
@@ -524,10 +544,12 @@ impl Reader<'_> {
                 let mut given_fewest: u64 = 0;
                 let mut given_most: Option<u64> = Some(0);
                 for argument in list
-                    .children()
-                    .filter(|argument| argument.kind() != SyntaxKind::Error)
+                    .entries
+                    .iter()
+                    .copied()
+                    .filter(|argument| self.form(*argument) != WrittenForm::Error)
                 {
-                    let (minimum, maximum) = self.pack_bounds(&argument).unwrap_or((1, Some(1)));
+                    let (minimum, maximum) = self.pack_bounds(argument).unwrap_or((1, Some(1)));
                     given_fewest = given_fewest.saturating_add(minimum);
                     // `zip` gives `None`, no limit, when either has
                     // none; a sum past the largest `u64` is no limit
@@ -559,7 +581,7 @@ impl Reader<'_> {
             error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_COUNT,
-                self.at(name.span()),
+                self.at(name.span),
                 problem,
                 "GEN-2",
             )
@@ -570,14 +592,12 @@ impl Reader<'_> {
     /// How many types a generic argument passes on when it names a type
     /// pack of the declaration being read: the fewest and the most
     /// (GEN-10). `None` for any other argument, which is one.
-    fn pack_bounds(&self, argument: &SyntaxNode) -> Option<(u64, Option<u64>)> {
-        if argument.kind() != SyntaxKind::NamedType
-            || child(argument, SyntaxKind::GenericArgs).is_some()
-        {
+    fn pack_bounds(&self, argument: Use) -> Option<(u64, Option<u64>)> {
+        if self.form(argument) != WrittenForm::NamedType || self.specialized(argument) {
             return None;
         }
-        let name = name_token(argument)?;
-        let &binding = self.bindings.get(&(self.file, name.span().start))?;
+        let name = self.name_of(argument)?;
+        let &binding = self.bindings.get(&(self.file, name.span.start))?;
         let Binding::Local {
             at,
             kind: LocalKind::GenericParameter,
@@ -607,7 +627,7 @@ impl Reader<'_> {
     /// no type (GEN-8).
     pub(super) fn arguments(
         &mut self,
-        list: &SyntaxNode,
+        list: &GenericList,
         position: Position,
         target: Option<Id>,
         values_of: Option<Id>,
@@ -620,20 +640,25 @@ impl Reader<'_> {
             Some((module, index)) => {
                 let declaration = &self.program.modules[module].declarations[index];
                 let kinds = self.kinds.get(&(module, index));
-                let named_packs = super::scan::named_pack_names(&declaration.syntax);
-                let parameters = generic_forms(&declaration.syntax)
+                let declared = self.body_of((module, index)).map(|(_, body)| body);
+                let named_packs = declared
+                    .map(super::scan::named_pack_names)
+                    .unwrap_or_default();
+                let parameters = declared
+                    .map(generic_forms)
+                    .unwrap_or_default()
                     .iter()
                     .enumerate()
                     .filter(|(_, (_, name, form))| {
                         !(matches!(form, Form::Pack(..))
-                            && named_packs.iter().any(|named| named == name.text()))
+                            && named_packs.iter().any(|named| *named == *name.text))
                     })
                     .map(|(position, (_, name, _))| {
                         let kind = kinds
                             .and_then(|kinds| kinds.get(position))
                             .copied()
                             .unwrap_or(Kind::Unknown);
-                        (name.text().to_string(), kind)
+                        (name.text.to_string(), kind)
                     })
                     .collect();
                 (declaration.name.clone(), parameters)
@@ -670,15 +695,15 @@ impl Reader<'_> {
         let mut next_most: Option<u64> = Some(0);
         // The place of the target's pack parameter, when it has one.
         let pack_at = parameters.iter().position(|(_, kind)| *kind == Kind::Pack);
-        for argument in list.children() {
-            let kind = argument.kind();
-            if kind == SyntaxKind::Error {
+        for &argument in &list.entries {
+            let kind = self.form(argument);
+            if kind == WrittenForm::Error {
                 continue;
             }
             // How many arguments this one stands for: one, or for the
             // name of a type pack as many as the pack holds, which is
             // at least a number and at most another, or no limit.
-            let (at_least, at_most) = match self.pack_bounds(&argument) {
+            let (at_least, at_most) = match self.pack_bounds(argument) {
                 None => (1, Some(1)),
                 Some((minimum, maximum)) => (minimum, maximum),
             };
@@ -707,12 +732,12 @@ impl Reader<'_> {
             if target.is_none()
                 && known_at.is_some()
                 && at_least > 0
-                && argument.kind() == SyntaxKind::NamedType
-                && (argument.text().to_string().trim() == "Type"
-                    || name_token(&argument).is_some_and(|name| {
+                && kind == WrittenForm::NamedType
+                && (self.text(argument) == "Type"
+                    || self.name_of(argument).is_some_and(|name| {
                         self.module
                             .contextual_type_reports
-                            .contains_key(&self.at(name.span()))
+                            .contains_key(&self.at(name.span))
                     }))
                 && let Some(kinds) = values_of.and_then(|id| self.kinds.get(&id))
             {
@@ -774,11 +799,11 @@ impl Reader<'_> {
                 .and_then(|at| places.get(at))
                 .and_then(|declared| {
                     let of = target.or(values_of)?;
-                    let declaration = &self.program.modules[of.0].declarations[of.1];
-                    generic_forms(&declaration.syntax)
+                    let (_, body) = self.body_of(of)?;
+                    generic_forms(body)
                         .into_iter()
-                        .find(|(_, name, _)| name.span() == declared.span)
-                        .map(|(_, name, _)| name.text().to_string())
+                        .find(|(_, name, _)| name.span == declared.span)
+                        .map(|(_, name, _)| name.text.to_string())
                 })
                 .map(|name| format!("`{name}` of `{values_name}`"));
             // A pack of several types fills as many places as it holds
@@ -800,9 +825,9 @@ impl Reader<'_> {
             if let Some((name, _)) = value_slot {
                 let message = format!(
                     "`{target_name}` takes a value for `{name}`, and `{}` passes on types",
-                    text_of(&argument)
+                    self.text(argument)
                 );
-                self.argument_kind(&argument, Some(message));
+                self.argument_kind(argument, Some(message));
             }
             // The argument's length advances the places the next
             // argument may land on (GEN-10): an exact length by that
@@ -816,10 +841,10 @@ impl Reader<'_> {
 
             let argument_index = arguments.len();
             if defer_contextual
-                && kind == SyntaxKind::NamedType
-                && child(&argument, SyntaxKind::GenericArgs).is_none()
-                && let Some(name) = name_token(&argument)
-                && let name_at = self.at(name.span())
+                && kind == WrittenForm::NamedType
+                && !self.specialized(argument)
+                && let Some(name) = self.name_of(argument)
+                && let name_at = self.at(name.span)
                 && let Some(value_error) = self
                     .module
                     .contextual_type_reports
@@ -834,11 +859,11 @@ impl Reader<'_> {
                 // The value reading is excluded. Retain the type and its
                 // diagnostics independently until this pair's role is known.
                 let before = self.diagnostics.len();
-                let ty = self.type_(&argument, position);
+                let ty = self.type_(argument, position);
                 let reports = self.diagnostics.as_slice()[before..].to_vec();
                 self.diagnostics.truncate(before);
                 self.paired_default_names.insert(
-                    self.at(argument.span()),
+                    self.location(argument),
                     crate::program::PairedDefaultName {
                         value_error,
                         type_errors: reports,
@@ -846,22 +871,24 @@ impl Reader<'_> {
                 );
                 arguments.push(Argument::Type(ty));
             } else if defer_contextual
-                && kind == SyntaxKind::NamedType
-                && child(&argument, SyntaxKind::QualifiedName).is_none()
-                && child(&argument, SyntaxKind::GenericArgs).is_none()
-                && name_token(&argument).is_some_and(|name| name.text() == "Type")
+                && kind == WrittenForm::NamedType
+                && !self.qualified(argument)
+                && !self.specialized(argument)
+                && self
+                    .name_of(argument)
+                    .is_some_and(|name| &*name.text == "Type")
             {
                 // FN-4/6, GEN-14: a pair can declare different kinds.
                 // Keep the contextual spelling until body typing selects
                 // its role, rather than using declaration order.
                 arguments.push(Argument::Type(Type::TypeValue));
-            } else if kind == SyntaxKind::Hole {
+            } else if kind == WrittenForm::Hole {
                 // GEN-8: `_` in an `instantiate` keeps a parameter open.
                 arguments.push(Argument::Type(Type::Unknown));
-            } else if !is_type(kind) && !self.indexed_pack(&argument) {
+            } else if !is_type_form(kind) && !self.indexed_pack(argument) {
                 // An expression is a value (GEN-14).
                 if let Some((name, _)) = type_slot {
-                    self.value_in_type_slot(&argument, &target_name, name);
+                    self.value_in_type_slot(argument, &target_name, name);
                 }
                 if type_slot.is_none()
                     && should_defer(&raw_expected, &bound, &deferred, at)
@@ -870,23 +897,23 @@ impl Reader<'_> {
                     deferred.push(DeferredConstant {
                         argument_index,
                         parameter_index: at,
-                        node: argument.clone(),
+                        node: argument,
                         raw_type,
                         place,
                         value_name: None,
                     });
                     arguments.push(Argument::Constant(Constant {
-                        text: text_of(&argument),
+                        text: self.text(argument),
                         value: ConstantValue::Unevaluated,
                     }));
                 } else {
                     arguments.push(Argument::Constant(self.constant(
-                        &argument,
+                        argument,
                         expected.as_ref(),
                         place.as_deref(),
                     )));
                 }
-            } else if let Some(found_name) = self.resolve_value_name(&argument, want) {
+            } else if let Some(found_name) = self.resolve_value_name(argument, want) {
                 // The parser reads a lone name as a type. One that names
                 // a value is a constant.
                 match (found_name, type_slot) {
@@ -894,12 +921,12 @@ impl Reader<'_> {
                     // it needs a value. Keep the failed argument open for
                     // error recovery.
                     (ValueNameKind::Constant(_), Some((name, _))) => {
-                        self.value_in_type_slot(&argument, &target_name, name);
+                        self.value_in_type_slot(argument, &target_name, name);
                         arguments.push(Argument::Type(Type::Unknown));
                     }
                     (ValueNameKind::ContextualReport, _) => {
                         arguments.push(Argument::Constant(self.held(
-                            &argument,
+                            argument,
                             Err(Fault::Reported),
                             expected.as_ref(),
                             place.as_deref(),
@@ -912,7 +939,7 @@ impl Reader<'_> {
                             deferred.push(DeferredConstant {
                                 argument_index,
                                 parameter_index: at,
-                                node: argument.clone(),
+                                node: argument,
                                 raw_type,
                                 place,
                                 value_name: Some(text.clone()),
@@ -922,9 +949,9 @@ impl Reader<'_> {
                                 value: ConstantValue::Unevaluated,
                             }));
                         } else {
-                            let read = self.typed_constant(&argument, expected.as_ref());
+                            let read = self.typed_constant(argument, expected.as_ref());
                             let value = self
-                                .held(&argument, read, expected.as_ref(), place.as_deref())
+                                .held(argument, read, expected.as_ref(), place.as_deref())
                                 .value;
                             arguments.push(Argument::Constant(Constant { text, value }));
                         }
@@ -946,12 +973,12 @@ impl Reader<'_> {
                 // name is (GEN-13).
                 let unsettled = parameter.is_some() && want == Kind::Unknown;
                 let before = std::mem::replace(&mut self.unsettled_target, unsettled);
-                let ty = self.type_(&argument, position);
+                let ty = self.type_(argument, position);
                 self.unsettled_target = before;
                 // A name that is not known may yet be a constant; one
                 // known to be a type is not: a declared type, or a
                 // generic parameter settled as a type.
-                let is_type = kind != SyntaxKind::NamedType
+                let is_type = kind != WrittenForm::NamedType
                     || matches!(ty, Type::TypeValue | Type::Named { .. })
                     || self.is_type_parameter(&ty);
                 // Where its place is known, the parameter there takes a
@@ -970,10 +997,10 @@ impl Reader<'_> {
                     .flatten();
                 if let Some((name, _)) = value_slot {
                     self.argument_kind(
-                        &argument,
+                        argument,
                         Some(format!(
                             "`{target_name}` takes a value for `{name}`, and `{}` is a type",
-                            text_of(&argument)
+                            self.text(argument)
                         )),
                     );
                 }
@@ -1033,13 +1060,13 @@ impl Reader<'_> {
         let expected = substitute_expected(&item.raw_type, places, bound);
         let evaluated = match item.value_name {
             Some(text) => {
-                let read = self.typed_constant(&item.node, expected.as_ref());
+                let read = self.typed_constant(item.node, expected.as_ref());
                 let value = self
-                    .held(&item.node, read, expected.as_ref(), item.place.as_deref())
+                    .held(item.node, read, expected.as_ref(), item.place.as_deref())
                     .value;
                 Constant { text, value }
             }
-            None => self.constant(&item.node, expected.as_ref(), item.place.as_deref()),
+            None => self.constant(item.node, expected.as_ref(), item.place.as_deref()),
         };
         let result = Argument::Constant(evaluated);
         arguments[item.argument_index] = result.clone();
@@ -1067,12 +1094,12 @@ impl Reader<'_> {
         }
     }
 
-    fn argument_kind(&mut self, argument: &SyntaxNode, message: Option<String>) {
+    fn argument_kind(&mut self, argument: Use, message: Option<String>) {
         if let Some(message) = message {
             self.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_KIND,
-                self.at(argument.span()),
+                self.location(argument),
                 message,
                 "GEN-14",
             ));
@@ -1080,12 +1107,12 @@ impl Reader<'_> {
     }
 
     /// Reports a value that can only land in type slots (GEN-14).
-    fn value_in_type_slot(&mut self, argument: &SyntaxNode, target: &str, parameter: &str) {
+    fn value_in_type_slot(&mut self, argument: Use, target: &str, parameter: &str) {
         self.argument_kind(
             argument,
             Some(format!(
                 "`{target}` takes a type for `{parameter}`, and `{}` is a value",
-                text_of(argument)
+                self.text(argument)
             )),
         );
     }
@@ -1095,22 +1122,21 @@ impl Reader<'_> {
     /// GEN-14 checks constants and generic value parameters even where
     /// a type is required. TYPE-18 gives the contextual spelling `Type`
     /// its descriptor reading in those slots.
-    fn resolve_value_name(&mut self, node: &SyntaxNode, want: Kind) -> Option<ValueNameKind> {
-        if node.kind() != SyntaxKind::NamedType || child(node, SyntaxKind::GenericArgs).is_some() {
+    fn resolve_value_name(&mut self, node: Use, want: Kind) -> Option<ValueNameKind> {
+        if self.form(node) != WrittenForm::NamedType || self.specialized(node) {
             return None;
         }
-        let name = name_token(node)?;
-        let contextual_type =
-            name.text() == "Type" && child(node, SyntaxKind::QualifiedName).is_none();
+        let name = self.name_of(node)?;
+        let contextual_type = &*name.text == "Type" && !self.qualified(node);
         let type_required = matches!(want, Kind::Type | Kind::Pack);
         let has_value_report = self
             .module
             .contextual_type_reports
-            .contains_key(&self.at(name.span()));
+            .contains_key(&self.at(name.span));
         if type_required && (contextual_type || has_value_report) {
             return None;
         }
-        let binding = self.bindings.get(&(self.file, name.span().start)).copied();
+        let binding = self.bindings.get(&(self.file, name.span.start)).copied();
         if want == Kind::Value && has_value_report {
             return Some(ValueNameKind::ContextualReport);
         }
@@ -1138,7 +1164,7 @@ impl Reader<'_> {
                 match kind {
                     Kind::Value => {}
                     Kind::Unknown if want == Kind::Value => {
-                        self.note_value(*at, self.at(name.span()));
+                        self.note_value(*at, self.at(name.span));
                     }
                     _ => return None,
                 }
@@ -1167,7 +1193,7 @@ impl Reader<'_> {
                 _ => return None,
             },
         }
-        Some(ValueNameKind::Constant(name.text().to_string()))
+        Some(ValueNameKind::Constant(name.text.to_string()))
     }
 
     /// The type of the generic value parameter declared at `declared`;
@@ -1187,12 +1213,7 @@ impl Reader<'_> {
     /// The constant expression `node`, read as a value of `expected`,
     /// the type its place expects (EXPR-5); `None` where that is not
     /// known. `place` names the place for a report: `` `X` of `Box` ``.
-    fn constant(
-        &mut self,
-        node: &SyntaxNode,
-        expected: Option<&Type>,
-        place: Option<&str>,
-    ) -> Constant {
+    fn constant(&mut self, node: Use, expected: Option<&Type>, place: Option<&str>) -> Constant {
         let read = self.typed_constant(node, expected);
         let constant = self.held(node, read, expected, place);
         self.note_values_in(node);
@@ -1203,10 +1224,11 @@ impl Reader<'_> {
     /// to its place's type (`crate::constant`).
     pub(super) fn typed_constant(
         &self,
-        node: &SyntaxNode,
+        node: Use,
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
-        self.constant_scope(|scope| crate::constant::typed(node, expected, scope))
+        let owner = self.owner;
+        self.constant_scope(|scope| crate::constant::typed((owner, node), expected, scope))
     }
 
     /// Reads a constant in the declaration's compile-time scope.
@@ -1230,39 +1252,43 @@ impl Reader<'_> {
     /// CTRL-12 and GEN-8: the first binding of an enclosing `for` can
     /// acquire a constant field name when the body types its iterable.
     /// Check binding locations so a shadowing ordinary local stays ordinary.
-    fn may_read_field_name_at_call(&self, node: &SyntaxNode) -> bool {
-        let Some(list) = node
-            .parent()
-            .filter(|list| list.kind() == SyntaxKind::GenericArgs)
+    fn may_read_field_name_at_call(&self, node: Use) -> bool {
+        if self.parent_form(node) != Some(WrittenForm::GenericArgs) {
+            return false;
+        }
+        let Some((module, declaration)) = self
+            .parent_use(node)
+            .and_then(|callee| self.callable_named(callee))
         else {
             return false;
         };
-        let Some((module, declaration)) = list
-            .parent()
-            .and_then(|callee| self.callable_named(&callee))
-        else {
-            return false;
-        };
+        let body = self.body();
         self.program.modules[module].declarations[declaration]
             .kind
             .binding_role()
             .is_some()
-            && node
-                .descendants_with_tokens()
-                .filter_map(|part| part.into_token())
-                .any(|token| {
-                    let Some(Binding::Local {
-                        at,
-                        kind: LocalKind::Iteration,
-                    }) = self.bindings.get(&(self.file, token.span().start)).copied()
-                    else {
-                        return false;
-                    };
-                    node.ancestors()
-                        .filter(|part| part.kind() == SyntaxKind::ForStmt)
-                        .filter_map(|statement| name_token(&statement))
-                        .any(|name| self.at(name.span()) == *at)
-                })
+            && walk::subtree_tokens(body, node).into_iter().any(|token| {
+                let Some(Binding::Local {
+                    at,
+                    kind: LocalKind::Iteration,
+                }) = self.bindings.get(&(self.file, token.span.start)).copied()
+                else {
+                    return false;
+                };
+                // The first name each enclosing `for` binds.
+                self.body()
+                    .parents
+                    .ancestors(node.term)
+                    .filter(|part| body.origin(body.term_site(part.term)).form == WrittenForm::For)
+                    .filter_map(|statement| {
+                        body.origin(body.term_site(statement.term))
+                            .tokens
+                            .iter()
+                            .map(|(_, token)| token)
+                            .find(|token| token.is_identifier())
+                    })
+                    .any(|name| self.at(name.span) == *at)
+            })
     }
 
     /// The constant `node` is, read as `read`, held as a value of
@@ -1272,7 +1298,7 @@ impl Reader<'_> {
     /// where no enum is expected (`enum.context_type`, TYPE-7).
     pub(super) fn held(
         &mut self,
-        node: &SyntaxNode,
+        node: Use,
         read: Result<Typed, Fault>,
         expected: Option<&Type>,
         place: Option<&str>,
@@ -1280,12 +1306,9 @@ impl Reader<'_> {
         // GEN-14: a type slot never reaches constant evaluation, so value-only
         // lookup failures cannot reject a valid descriptor argument there.
         // Keep ordinary UNIT/FN diagnostics when this path selects a value.
-        if node.kind() == SyntaxKind::NamedType
-            && let Some(name) = name_token(node)
-            && let Some(reports) = self
-                .module
-                .contextual_type_reports
-                .get(&self.at(name.span()))
+        if self.form(node) == WrittenForm::NamedType
+            && let Some(name) = self.name_of(node)
+            && let Some(reports) = self.module.contextual_type_reports.get(&self.at(name.span))
         {
             for report in reports {
                 if !self.diagnostics.as_slice().contains(report) {
@@ -1299,7 +1322,7 @@ impl Reader<'_> {
             // judged until declaration signatures, struct fields and body
             // locals are available. Defer it without losing operand errors.
             Ok(value) if crate::constant::has_deferred_type_query(&value) => {
-                ConstantValue::DeferredTypeQuery(self.at(node.span()))
+                ConstantValue::DeferredTypeQuery(self.location(node))
             }
             // GEN-8: a generic value argument is "a compile-time
             // constant ... Any other rejects." One whose value this pass
@@ -1310,7 +1333,7 @@ impl Reader<'_> {
                     self.diagnostics.emit(error(
                         Category::Type,
                         codes::GENERIC_ARGUMENT_CONSTANT,
-                        self.at(node.span()),
+                        self.location(node),
                         format!(
                             "{place} is a generic value parameter, and this is no compile-time \
                              constant: this compiler does not work out its value"
@@ -1324,7 +1347,7 @@ impl Reader<'_> {
             Err(Fault::NotConstant)
                 if place.is_some() && self.may_read_field_name_at_call(node) =>
             {
-                self.field_name_arguments.insert(self.at(node.span()));
+                self.field_name_arguments.insert(self.location(node));
                 ConstantValue::Unevaluated
             }
             Err(Fault::NotConstant) if place.is_some() => {
@@ -1332,7 +1355,7 @@ impl Reader<'_> {
                     self.diagnostics.emit(error(
                         Category::Type,
                         codes::GENERIC_ARGUMENT_CONSTANT,
-                        self.at(node.span()),
+                        self.location(node),
                         format!(
                             "{place} is a generic value parameter, and this is no compile-time \
                              constant: it is known only when the program runs"
@@ -1344,7 +1367,7 @@ impl Reader<'_> {
             }
             Err(fault) => {
                 if let (Some(place), Some(expected)) = (place, expected) {
-                    let at = self.at(node.span());
+                    let at = self.location(node);
                     if let Some(report) = fault.report(at, place, expected) {
                         self.diagnostics.emit(report);
                     }
@@ -1358,7 +1381,7 @@ impl Reader<'_> {
             }
         };
         Constant {
-            text: text_of(node),
+            text: self.text(node),
             value,
         }
     }
@@ -1370,7 +1393,8 @@ impl Reader<'_> {
     /// parameter's type, in the file the declaration is written in.
     fn defaults_of(&self, (module, index): Id) -> Option<Vec<Argument>> {
         let declaration = &self.program.modules[module].declarations[index];
-        let forms = generic_forms(&declaration.syntax);
+        let (owner, body) = self.body_of((module, index))?;
+        let forms = generic_forms(body);
         if forms.is_empty() {
             return None;
         }
@@ -1380,12 +1404,12 @@ impl Reader<'_> {
         // is bound to.
         let own: Vec<Location> = forms
             .iter()
-            .map(|(_, name, _)| Location::new(file, name.span()))
+            .map(|(_, name, _)| Location::new(file, name.span))
             .collect();
         let mut arguments = Vec::new();
         for (position, (parameter, _, form)) in forms.iter().enumerate() {
             let default = match form {
-                Form::Value => default_of(parameter)?,
+                Form::Value => default_of(body, parameter)?,
                 Form::Plain | Form::Pack(..) => return None,
             };
             let expected = types
@@ -1405,13 +1429,14 @@ impl Reader<'_> {
                     type_packs: &[],
                     constants: &self.constants,
                 };
-                crate::constant::read(&default, expected.as_ref(), &scope)
+                crate::constant::read((owner, default), expected.as_ref(), &scope)
             };
+            let at = Location::new(file, body.origin(walk::own(body, default).at).span);
             // What is wrong with a default is reported where it is
             // written (`signatures`), and says nothing more (ERR-9).
             let value = match read {
                 Ok(value) if crate::constant::has_deferred_type_query(&value) => {
-                    ConstantValue::DeferredDefaultQuery(Location::new(file, default.span()))
+                    ConstantValue::DeferredDefaultQuery(at)
                 }
                 Ok(value) => value,
                 Err(Fault::NotConstant) => ConstantValue::Unevaluated,
@@ -1434,7 +1459,7 @@ impl Reader<'_> {
                 return None;
             }
             arguments.push(Argument::Constant(Constant {
-                text: text_of(&default),
+                text: walk::text(body, default),
                 value,
             }));
         }
@@ -1449,12 +1474,15 @@ impl Reader<'_> {
         let declaration = &self.program.modules[module].declarations[index];
         let file = self.program.modules[module].files[declaration.file].file;
         let binding = |file: FileId, offset: u32| self.everywhere.get(&(file, offset)).copied();
-        generic_forms(&declaration.syntax)
+        let Some((owner, body)) = self.body_of((module, index)) else {
+            return Vec::new();
+        };
+        generic_forms(body)
             .iter()
             .map(|(parameter, _, form)| match form {
-                Form::Value => type_child(parameter).and_then(|written| {
+                Form::Value => written_type(body, parameter.annotation).and_then(|written| {
                     crate::constant::written_type(
-                        &written,
+                        (owner, body, written),
                         self.program,
                         file,
                         &binding,
@@ -1470,9 +1498,12 @@ impl Reader<'_> {
     fn parameter_places(&self, (module, index): Id) -> Vec<Location> {
         let declaration = &self.program.modules[module].declarations[index];
         let file = self.program.modules[module].files[declaration.file].file;
-        generic_forms(&declaration.syntax)
+        let Some((_, body)) = self.body_of((module, index)) else {
+            return Vec::new();
+        };
+        generic_forms(body)
             .iter()
-            .map(|(_, name, _)| Location::new(file, name.span()))
+            .map(|(_, name, _)| Location::new(file, name.span))
             .collect()
     }
 }

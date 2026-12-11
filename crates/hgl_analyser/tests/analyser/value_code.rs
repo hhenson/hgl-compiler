@@ -87,6 +87,157 @@ fn generic_struct_iteration_requires_a_shape_and_checks_field_operations() {
     );
 }
 
+/// GEN-19, CTRL-15: `getattr_(x, name)` with a constant name is the read
+/// `x.name`: a literal, a named argument and the name of a field loop's
+/// pass, in a generic body and an ordinary one. A name that is not a
+/// constant leaves the call to the operator, which has no candidate.
+#[test]
+fn a_constant_getattr_name_reads_the_member() {
+    let checked = module(concat!(
+        "struct Point {\n",
+        "    x: f64\n",
+        "    y: f64\n",
+        "}\n",
+        "struct Flat { x: f64 }\n",
+        "operator rank<L, R>(lhs: L, rhs: R) -> i64\n",
+        "impl const fn rank(lhs: f64, rhs: f64) -> i64 => 1\n",
+        "const fn by_read<S>(lhs: S, rhs: S) -> i64\n",
+        "    requires S in struct && each T in field_types(S) { rank(T, T) -> i64 }\n",
+        "{\n",
+        "    var total = 0\n",
+        "    for name, left in lhs { total += rank(left, getattr_(rhs, name)) }\n",
+        "    return total\n",
+        "}\n",
+        "const fn plain(lhs: Point, rhs: Point) -> i64 {\n",
+        "    var total = 0\n",
+        "    for name, left in lhs { total += rank(left, getattr_(rhs, name)) }\n",
+        "    return total\n",
+        "}\n",
+        "const fn written(p: Point) -> f64 => getattr_(p, \"x\") + getattr_(name: \"y\", value: p)\n",
+        "const fn across<S, R>(lhs: S, rhs: R) -> i64 requires S in struct && R in struct {\n",
+        "    var total = 0\n",
+        "    for name, left in lhs { total += rank(left, getattr_(rhs, name)) }\n",
+        "    return total\n",
+        "}\n",
+        "const fn uses(p: Point) -> i64 => by_read(p, p) + plain(p, p) + across(p, p)\n",
+        "const fn runtime(p: Point, name: str) -> f64 => getattr_(p, name)\n",
+        "const fn unknown(p: Point) -> f64 => getattr_(p, \"z\")\n",
+        "const fn typed(p: Point) -> str => getattr_(p, \"x\")\n",
+        "const fn missing(p: Point) -> i64 => across(p, Flat(x: 1.0))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:28:49 operator/operator.no_candidate GEN-5",
+            "m.hgl:29:50 name/member.unknown EXPR-7",
+            "m.hgl:30:36 type/type.mismatch EXPR-5",
+            "m.hgl:31:38 name/member.unknown EXPR-7",
+        ],
+        "{}",
+        checked.report
+    );
+    // The ordinary body reads the field: no operator call is left.
+    let mut calls = 0;
+    let mut fields = 0;
+    walk_statement_nodes(&body(&checked, "written").statements, &mut |node| {
+        if let Node::Expression(expr) = node {
+            match expr.kind {
+                ExprKind::Call { .. } => calls += 1,
+                ExprKind::Field { .. } => fields += 1,
+                _ => {}
+            }
+        }
+    });
+    assert_eq!((calls, fields), (1, 2), "the `+` and two field reads");
+}
+
+/// GEN-19, GEN-7: outside a field loop, a constant name reads a member of
+/// a generic parameter its requirement states is a struct, in each
+/// instance, where a missing field rejects. With no such requirement the
+/// call keeps the operator's candidates: one the requirement states, or
+/// none.
+#[test]
+fn a_constant_getattr_name_reads_a_generic_struct_parameter() {
+    let checked = module(concat!(
+        "struct Point { x: f64 }\n",
+        "const FIELD: str = \"x\"\n",
+        "const fn literal<S>(p: S) -> f64 requires S in struct => getattr_(p, \"x\")\n",
+        "const fn named<S>(p: S) -> f64 requires S in struct => getattr_(p, FIELD)\n",
+        "const fn stated<S>(p: S) -> f64 requires getattr_(S, str) -> f64 => getattr_(p, \"x\")\n",
+        "const fn open<S>(p: S) -> f64 => getattr_(p, \"x\")\n",
+        "const fn uses(p: Point) -> f64 => literal(p) + named(p)\n",
+        "struct Flat { z: f64 }\n",
+        "const fn missing(f: Flat) -> f64 => literal(f)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:34 operator/operator.no_candidate GEN-5",
+            "m.hgl:10:37 name/member.unknown EXPR-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-19: a program's own candidate still serves a value whose type
+/// the language reads no member of.
+#[test]
+fn a_constant_getattr_name_keeps_a_program_candidate() {
+    let checked = module(concat!(
+        "enum Side { buy, sell }\n",
+        "impl const fn getattr_(value: Side, const name: str) -> bool => value == Side.buy\n",
+        "const fn bought(side: Side) -> bool => getattr_(side, \"buy\")\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// CTRL-16: in a generic body, an `if` on the names of field loops has
+/// its branch selected and checked in each instance; here only the
+/// matching pass of the inner loop reads both fields.
+#[test]
+fn a_field_name_condition_is_checked_in_each_instance() {
+    let checked = module(concat!(
+        "struct Point {\n",
+        "    x: f64\n",
+        "    y: f64\n",
+        "}\n",
+        "struct Mixed {\n",
+        "    x: f64\n",
+        "    on: bool\n",
+        "}\n",
+        "operator rank<L, R>(lhs: L, rhs: R) -> i64\n",
+        "impl const fn rank(lhs: f64, rhs: f64) -> i64 => 1\n",
+        "const fn by_pass<S>(lhs: S, rhs: S) -> i64 requires S in struct {\n",
+        "    var total = 0\n",
+        "    for name, left in lhs {\n",
+        "        for other, right in rhs {\n",
+        "            if name == other { total += rank(left, right) }\n",
+        "        }\n",
+        "    }\n",
+        "    return total\n",
+        "}\n",
+        "const fn keyed<S>(lhs: S, key: str) -> i64 requires S in struct {\n",
+        "    var total = 0\n",
+        "    for name, left in lhs {\n",
+        "        if name == key { total += rank(left, left) }\n",
+        "    }\n",
+        "    return total\n",
+        "}\n",
+        "const fn points(p: Point) -> i64 => by_pass(p, p)\n",
+        "const fn mixed(m: Mixed) -> i64 => by_pass(m, m)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:24:35 operator/operator.no_candidate GEN-5",
+            "m.hgl:29:36 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// CTRL-12, GEN-7 and FMT-5: a concrete field with only a fallible
 /// conversion rejects where the outer caller makes the instance.
 #[test]
@@ -599,15 +750,40 @@ const fn schema_argument<...Ts>(args: ...{Ts}) -> i64 => takes_value(schemas(arg
     );
 }
 
-/// UNIT-10: a declaration or parameter named schemas still binds its call.
+/// GEN-10: A discarded schema view still takes exactly one pack operand.
+#[test]
+fn a_discarded_schema_view_requires_one_pack_operand() {
+    let checked = module(concat!(
+        "const fn borrow<...Ts>(args: ...{Ts}) {\n",
+        "    schemas()\n",
+        "    ((schemas))(1, 2)\n",
+        "    schemas(1)\n",
+        "    schemas(args, ...args)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:5 local:type/schemas.form GEN-10",
+            "m.hgl:4:7 local:type/schemas.form GEN-10",
+            "m.hgl:5:5 local:type/schemas.form GEN-10",
+            "m.hgl:6:5 local:type/schemas.form GEN-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-10 and EXPR-2: a declaration or parameter named schemas keeps its signature.
 #[test]
 fn a_callable_named_schemas_keeps_ordinary_binding() {
     let checked = check(&[
         (
             "declared.hgl",
             r#"module probes.declared
-const fn schemas(value: i64) -> i64 => value
-const fn named() -> i64 => schemas(1)
+const fn schemas(left: i64, right: i64) -> i64 => left + right
+const fn named() -> i64 => schemas(1, 2)
+const fn missing() -> i64 => schemas(1)
 "#,
         ),
         (
@@ -617,5 +793,10 @@ const fn through_parameter(schemas: const fn(i64) -> i64) -> i64 => schemas(2)
 "#,
         ),
     ]);
-    assert!(checked.summary().is_empty(), "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["declared.hgl:4:30 type/argument.missing EXPR-2"],
+        "{}",
+        checked.report
+    );
 }

@@ -3,10 +3,12 @@
 //! body may call because its requirements name them (GEN-3, GEN-7,
 //! GEN-15, GEN-16). Part of the typing pass ([`super`]).
 
+mod categories;
 mod fields;
 mod finite;
 mod solving;
 
+pub(crate) use categories::Categories;
 pub(super) use fields::{field_types, field_view, over_fields};
 use finite::FiniteDomains;
 use std::cell::RefCell;
@@ -29,16 +31,17 @@ use crate::declared::{
     names_parameter, same_type, substitute_with_members, substitute_within, weight,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
+use crate::instance_set::{InstanceKey, by_value};
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Phase, Program, Role,
 };
-use crate::read::is_type;
+use crate::syntax::is_type;
 use crate::syntax::{child, has_token, name_token, tokens, ungrouped};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
     Type,
 };
-use crate::{codes, error, local_error};
+use crate::{codes, error};
 
 impl<'a> Typer<'a> {
     /// GEN-3: each type written in the declaration being read is held
@@ -1764,7 +1767,7 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
-        let laws = crate::laws::verdicts(&condition, &|node| {
+        let laws = super::law_calls::verdicts(&condition, &|node| {
             self.law_call(callee, signature, node, &|parameter| {
                 arguments
                     .iter()
@@ -2528,9 +2531,9 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
                         SyntaxKind::ConstraintSet => "a set",
                         _ => "a value",
                     };
-                    diagnostics.emit(local_error(
+                    diagnostics.emit(error(
                         Category::Constraint,
-                        codes::local::REQUIREMENT_OPERAND,
+                        codes::REQUIREMENT_OPERAND,
                         Location::new(file, operand.span()),
                         format!("a named operator requirement supplies types, and this is {what}"),
                         "GEN-16",
@@ -2989,7 +2992,10 @@ pub(super) fn instances_hold(
             let independent = source.body((index, position)).map(|body| {
                 let mut calls = Vec::new();
                 made_in(program, body, &mut calls);
-                calls.iter().map(source_call_key).collect::<HashSet<_>>()
+                calls
+                    .iter()
+                    .map(|call| source_call_key(program, call))
+                    .collect::<HashSet<_>>()
             });
             let declared = own((index, position));
             for (slot, default) in module
@@ -3097,7 +3103,7 @@ pub(super) fn instances_hold(
                 let needs_instance = call_index < body_calls
                     && independent
                         .as_ref()
-                        .is_some_and(|calls| !calls.contains(&source_call_key(&call)));
+                        .is_some_and(|calls| !calls.contains(&source_call_key(program, &call)));
                 if call.required.is_some()
                     || needs_instance
                     || passes_on(&call.generics, &declared)
@@ -3120,7 +3126,7 @@ pub(super) fn instances_hold(
                         independent_roots
                             .entry((index, position))
                             .or_default()
-                            .insert(source_call_key(&call));
+                            .insert(source_call_key(program, &call));
                     }
                     given.push(call);
                 }
@@ -3199,6 +3205,7 @@ pub(super) fn instances_hold(
         .chain(crate::type_values::instance_declarations(program))
         .chain(crate::key_types::instance_declarations(program))
         .chain(super::sizes::instance_declarations(program))
+        .chain(deferring_declarations(program))
         .collect();
     loop {
         let more: Vec<(usize, usize)> = passed
@@ -3237,14 +3244,14 @@ pub(super) fn instances_hold(
     // with every call it is made from: two calls of `wrap<1>` are one
     // instance of it.
     let mut roots: Vec<(Made, Vec<InstanceRoot>)> = Vec::new();
-    let mut root_of: HashMap<String, usize> = HashMap::new();
+    let mut root_of: HashMap<InstanceKey, usize> = HashMap::new();
     for mut made in given
         .into_iter()
         .filter(|made| checks_instance(made.callee, &made.generics, made.test_candidates))
     {
         // A root whose input could not be read can still check the inputs
         // already known. Only exhaustion while following instances is a limit.
-        let key = instance_key(&made);
+        let key = instance_key(program, &made);
         let from = InstanceRoot {
             at: made.at,
             via: made.via.take(),
@@ -3273,23 +3280,24 @@ pub(super) fn instances_hold(
     // not told again for it: a call found inside a forwarding instance
     // starts a walk of its own that its root's walk can repeat. So each
     // instance a walk follows carries the root's calls not yet told it.
-    let mut told = HashSet::<(String, Location)>::new();
+    let mut told = HashSet::<(InstanceKey, Location)>::new();
     for (root, all_calls) in roots {
-        let root_key = instance_key(&root);
-        let untold = |told: &HashSet<(String, Location)>, key: &String, calls: &[usize]| {
-            calls
-                .iter()
-                .copied()
-                .filter(|&call| !told.contains(&(key.clone(), all_calls[call].at)))
-                .collect::<Vec<_>>()
-        };
+        let root_key = instance_key(program, &root);
+        let untold =
+            |told: &HashSet<(InstanceKey, Location)>, key: &InstanceKey, calls: &[usize]| {
+                calls
+                    .iter()
+                    .copied()
+                    .filter(|&call| !told.contains(&(key.clone(), all_calls[call].at)))
+                    .collect::<Vec<_>>()
+            };
         let root_untold = untold(&told, &root_key, &(0..all_calls.len()).collect::<Vec<_>>());
         if root_untold.is_empty() {
             continue;
         }
         // Each instance this one makes followed once, by what it is: its
         // callee and its arguments, the root's own among them.
-        let mut seen: std::collections::HashSet<String> =
+        let mut seen: std::collections::HashSet<InstanceKey> =
             std::collections::HashSet::from([root_key]);
         let mut waiting = std::collections::VecDeque::from([(root, None, root_untold)]);
         let mut parents = Vec::new();
@@ -3304,7 +3312,7 @@ pub(super) fn instances_hold(
             let root_calls: Vec<InstanceRoot> =
                 making.iter().map(|&call| all_calls[call].clone()).collect();
             let from: Vec<_> = root_calls.iter().map(|call| call.at).collect();
-            let key = instance_key(&made);
+            let key = instance_key(program, &made);
             told.extend(from.iter().map(|&at| (key.clone(), at)));
             let count = followed.entry(made.callee).or_insert(0);
             *count += 1;
@@ -3333,7 +3341,8 @@ pub(super) fn instances_hold(
                 || dependent_patterns.contains(&made.callee)
                 || !constants.is_empty()
                 || program.generic_store_bodies.contains(&made.callee)
-                || crate::type_values::has_instance_query(program, made.callee);
+                || crate::type_values::has_instance_query(program, made.callee)
+                || defers_to_instances(program, made.callee);
             let recheck_resultless = made.generics.contains(&Argument::NoResult);
             // CTRL-6: a label that names a generic value parameter
             // (CTRL-12) comes to the value this call passes only in the
@@ -3356,12 +3365,7 @@ pub(super) fn instances_hold(
             }
             // GEN-17: rechecking a reflected result's consumers needs the
             // actual members of the pack supplied by the making call.
-            let inputs = crate::InstanceInputs {
-                type_packs: &made.type_packs,
-                constants,
-                test_candidates: made.test_candidates,
-                ..crate::InstanceInputs::default()
-            };
+            let inputs = made_inputs(&made);
             let declared = own(made.callee);
             let map: Vec<(Location, &Argument)> =
                 declared.iter().copied().zip(&made.generics).collect();
@@ -3459,7 +3463,7 @@ pub(super) fn instances_hold(
                 );
             let mut body_reports = Diagnostics::new();
             let mut instance_calls = Vec::new();
-            let instance = if configured.contains(&made.callee) {
+            let made_instance = if configured.contains(&made.callee) {
                 super::operator_defaults::check_instance(
                     program,
                     made.callee,
@@ -3478,17 +3482,11 @@ pub(super) fn instances_hold(
                 || recheck_resultless
                 || recheck_labels
             {
-                program.checked_instance(
-                    made.callee,
-                    &made.generics,
-                    &made.answers,
-                    inputs,
-                    &RefCell::new(Diagnostics::new()),
-                    &mut body_reports,
-                )
+                read_instance(program, &made, &mut body_reports)
             } else {
                 None
             };
+            let instance = made_instance.as_deref().map(|made| &made.checked);
             if let Some(instance) = &instance
                 && let Some(result_uses) = &instance.result_uses
             {
@@ -3901,18 +3899,20 @@ pub(super) fn instances_hold(
                 via,
             } in calls
             {
-                let Some(key) = bounded_instance_key(callee, &generics, &type_packs, &answers)
-                else {
+                // GEN-13: an argument past the bound on how long or how
+                // deep it grows makes no instance.
+                if bounded_instance_key(callee, &generics, &type_packs, &answers).is_none() {
                     exhausted = true;
                     break;
-                };
+                }
                 // Traversal budgets leave an input unread. A concrete text
                 // that outgrows its argument budget exhausts this walk.
                 if constants.outgrown {
                     exhausted = true;
                     break;
                 }
-                let key = with_test_candidates(with_const_inputs(key, &constants), test_candidates);
+                let parts = (&generics[..], &type_packs[..], &answers[..]);
+                let key = resolved_key(program, callee, parts, &constants, test_candidates);
                 // GEN-7: a call of a function or a candidate in a generic
                 // body was judged where the body is declared, under what
                 // it states. Struct applications and forwarded parameter
@@ -4275,7 +4275,7 @@ pub(super) fn emit_labeled_instance_report(
 /// Gather the paths that make each instance and give it this rejection.
 #[derive(Default)]
 struct InstanceCallRejections {
-    by_instance: HashMap<String, Vec<usize>>,
+    by_instance: HashMap<InstanceKey, Vec<usize>>,
     reports: Vec<(Diagnostic, Vec<Vec<MakingCall>>)>,
 }
 
@@ -4302,7 +4302,7 @@ impl InstanceCallRejections {
             return;
         }
         let made = chain.made;
-        let key = instance_key(made);
+        let key = instance_key(program, made);
         let reports_of = self.by_instance.entry(key).or_default();
         let instance = instance_note(program, made.callee, &made.generics, &made.type_packs);
         let paths = chain.paths(program, callers);
@@ -4461,22 +4461,85 @@ pub(super) fn cycle_flip(
     }
 }
 
-/// What an instance is, written out: its declaration, its generic
-/// arguments and what answers its requirements. A constant argument is
-/// its value however it is written, so `turn<0>` and the `turn<((N + 1)
-/// % 2)>` that comes back to it are one instance.
-fn instance_key(made: &Made) -> String {
-    let key = generic_instance_key(made.callee, &made.generics, &made.type_packs, &made.answers);
-    with_test_candidates(
-        with_const_inputs(key, &made.constants),
-        made.test_candidates,
+/// What an instance a call makes is ([`InstanceKey`]): its declaration,
+/// its generic arguments, what answers its requirements, its const inputs
+/// and whose test candidates it sees. A constant argument is its value
+/// however it is written, so `turn<0>` and the `turn<((N + 1) % 2)>` that
+/// comes back to it are one instance. It is the key the instance is made
+/// by ([`Program::make_instance`]).
+fn instance_key(program: &Program, made: &Made) -> InstanceKey {
+    program.instance_key(
+        made.callee,
+        &made.generics,
+        &made.answers,
+        made_inputs(made),
     )
 }
 
-fn with_test_candidates(key: String, test_candidates: Option<crate::TestCandidateScope>) -> String {
-    match test_candidates {
-        Some(scope) => format!("{key}:test candidates[{}]", scope.module()),
-        None => key,
+/// The instance `made` makes, read once ([`Program::make_instance`]),
+/// with what reading its body reported put in `body_reports` (GEN-7).
+/// Each instance is made once, by its key: the walk reads the table's
+/// entry (GEN-2).
+fn read_instance(
+    program: &Program,
+    made: &Made,
+    body_reports: &mut Diagnostics,
+) -> Option<std::sync::Arc<crate::instance_set::Instance>> {
+    let instance = program.instance(program.make_instance(
+        made.callee,
+        &made.generics,
+        &made.answers,
+        made_inputs(made),
+    )?);
+    body_reports.clone_from(&instance.faults().body);
+    Some(instance)
+}
+
+/// The key of the instance a call an instance makes asks for: what it
+/// calls, its generic arguments, packs and answers, its const inputs
+/// and whose test candidates it sees.
+fn resolved_key(
+    program: &Program,
+    callee: (usize, usize),
+    (generics, type_packs, answers): (&[Argument], &[hir::TypePackArgument], &[hir::Answer]),
+    constants: &ConstArguments,
+    test_candidates: Option<crate::TestCandidateScope>,
+) -> InstanceKey {
+    let inputs = crate::InstanceInputs {
+        type_packs,
+        constants: &constants.values,
+        test_candidates,
+        ..crate::InstanceInputs::default()
+    };
+    program.instance_key(callee, generics, answers, inputs)
+}
+
+/// GEN-7: whether the admission of `declaration` left a use to each
+/// of its instances ([`Program::defer_to_instances`]): each instance
+/// reads it, and reports what it finds at the call that makes it.
+fn defers_to_instances(program: &Program, (module, declaration): (usize, usize)) -> bool {
+    !program
+        .deferred_uses(program.modules[module].declarations[declaration].at)
+        .is_empty()
+}
+
+/// The declarations whose admission left a use to their instances.
+fn deferring_declarations(program: &Program) -> impl Iterator<Item = (usize, usize)> + '_ {
+    program
+        .modules
+        .iter()
+        .enumerate()
+        .flat_map(|(module, unit)| (0..unit.declarations.len()).map(move |at| (module, at)))
+        .filter(|&declaration| defers_to_instances(program, declaration))
+}
+
+/// The inputs a made call gives its instance.
+fn made_inputs(made: &Made) -> crate::InstanceInputs<'_> {
+    crate::InstanceInputs {
+        type_packs: &made.type_packs,
+        constants: &made.constants.values,
+        test_candidates: made.test_candidates,
+        ..crate::InstanceInputs::default()
     }
 }
 
@@ -4535,87 +4598,6 @@ fn generic_instance_key(
         })
         .collect::<Vec<_>>();
     format!("{callee:?}{generics:?}{packs:?}{answers:?}")
-}
-
-fn with_const_inputs(mut key: String, constants: &ConstArguments) -> String {
-    use std::fmt::Write;
-
-    for input in &constants.values {
-        let _ = write!(
-            key,
-            "const[{}]:{}:{}",
-            input.slot,
-            input.key.len(),
-            input.key
-        );
-    }
-    key
-}
-
-/// `ty` with each constant in it, a size or a constant argument at any
-/// depth, held by its value alone, as it is written put aside:
-/// `list<i64, ((N + 1) % 2)>` at `N = 1` is `list<i64, 0>`. What an
-/// instance is ([`instance_key`]) is so its arguments' values.
-fn by_value(ty: &Type) -> Type {
-    let constant = |constant: &Constant| Constant {
-        text: String::new(),
-        value: constant.value.clone(),
-    };
-    let part = |inner: &Type| Box::new(by_value(inner));
-    match ty {
-        Type::Named {
-            name,
-            module,
-            declaration,
-            arguments,
-            kind,
-        } => Type::Named {
-            name: name.clone(),
-            module: *module,
-            declaration: *declaration,
-            arguments: arguments
-                .iter()
-                .map(|argument| match argument {
-                    Argument::Type(ty) => Argument::Type(by_value(ty)),
-                    Argument::Constant(given) => Argument::Constant(constant(given)),
-                    Argument::NoResult => Argument::NoResult,
-                })
-                .collect(),
-            kind: *kind,
-        },
-        Type::Tuple(elements) => Type::Tuple(elements.iter().map(by_value).collect()),
-        Type::List { element, size } => Type::List {
-            element: part(element),
-            size: size.as_ref().map(constant),
-        },
-        Type::Set(inner) => Type::Set(part(inner)),
-        Type::Endpoint(inner) => Type::Endpoint(part(inner)),
-        Type::Atomic(inner) => Type::Atomic(part(inner)),
-        Type::Delta(inner) => Type::Delta(part(inner)),
-        Type::Nullable(inner) => Type::Nullable(part(inner)),
-        Type::Trace { cell, style } => Type::Trace {
-            cell: part(cell),
-            style: *style,
-        },
-        Type::Dict { key, value } => Type::Dict {
-            key: part(key),
-            value: part(value),
-        },
-        Type::RollingWindow {
-            value,
-            maximum,
-            minimum,
-        } => Type::RollingWindow {
-            value: part(value),
-            maximum: constant(maximum),
-            minimum: minimum.as_ref().map(constant),
-        },
-        Type::Result { value, error } => Type::Result {
-            value: part(value),
-            error: part(error),
-        },
-        other => other.clone(),
-    }
 }
 
 /// A call an instance makes: what it calls, with what it gives the
@@ -4981,8 +4963,8 @@ pub(super) fn independent_source_bodies(program: &Program) -> IndependentSourceB
     )
 }
 
-fn source_call_key(call: &Made) -> (Location, String) {
-    (call.at, instance_key(call))
+fn source_call_key(program: &Program, call: &Made) -> (Location, InstanceKey) {
+    (call.at, instance_key(program, call))
 }
 
 /// GEN-7: a failure in a selected result's use points at its call and
@@ -5116,14 +5098,14 @@ fn unique_location(mut locations: impl Iterator<Item = Location>) -> Option<Loca
 fn concrete_body_calls(
     program: &Program,
     instance: &crate::instance::CheckedInstance,
-    independent: Option<&HashSet<(Location, String)>>,
+    independent: Option<&HashSet<(Location, InstanceKey)>>,
     made: &mut Vec<Made>,
 ) {
     let mut calls = Vec::new();
     instance.walk_calls(&mut |expression| made_at(program, expression, &mut calls));
     made.extend(calls.into_iter().filter(|call| {
         call.required.is_none()
-            && !independent.is_some_and(|calls| calls.contains(&source_call_key(call)))
+            && !independent.is_some_and(|calls| calls.contains(&source_call_key(program, call)))
             && call.type_packs.iter().all(|pack| {
                 pack.forwarded_from.is_none() && pack.types_with_prefix().all(super::fit::whole)
             })
@@ -5462,11 +5444,13 @@ fn answered_in(
     }
 }
 
-/// GEN-3: only a nominal declaration has a category. An unresolved
-/// parameter can use facts stated by its own declaration's requirement.
-pub(super) fn category_holds(program: &Program, ty: &Type, category: SyntaxKind) -> Option<bool> {
-    if let Some(known) = known_category(ty, category) {
-        return Some(known);
+/// GEN-3: whether `ty` is in one of `categories`. Only a nominal
+/// declaration has a category, and a struct's is told by whether it is
+/// abstract. An unresolved parameter can use facts stated by its own
+/// declaration's requirement.
+pub(super) fn category_holds(program: &Program, ty: &Type, categories: Categories) -> Option<bool> {
+    if let Some(known) = Categories::of(program, ty) {
+        return Some(known.is_some_and(|category| category.within(categories)));
     }
     let (at, subject) = match ty {
         Type::Parameter { at, .. } => (*at, CategorySubject::Parameter(*at)),
@@ -5487,12 +5471,16 @@ pub(super) fn category_holds(program: &Program, ty: &Type, category: SyntaxKind)
             };
             if parameters.iter().any(|generic| generic.at == at) {
                 let file = module.declarations[position].at.file;
+                // A stated set within those asked holds; one apart from
+                // them does not, and neither does one that excludes them.
                 return category_facts(&condition, module, file, subject, true)
                     .into_iter()
                     .find_map(|(stated, positive)| {
-                        if stated == category {
-                            Some(positive)
-                        } else if positive {
+                        if positive && stated.within(categories) {
+                            Some(true)
+                        } else if positive && stated.intersection(categories).is_empty()
+                            || !positive && categories.within(stated)
+                        {
                             Some(false)
                         } else {
                             None
@@ -5526,27 +5514,19 @@ fn guaranteed_member(program: &Program, pack: Location, key: &Constant) -> bool 
     })
 }
 
-fn known_category(ty: &Type, category: SyntaxKind) -> Option<bool> {
-    match ty {
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
-        Type::Named { kind, .. } => Some(matches!(
-            (kind, category),
-            (NamedKind::Struct, SyntaxKind::KwStruct) | (NamedKind::Enum, SyntaxKind::KwEnum)
-        )),
-        _ => Some(false),
-    }
-}
-
-/// Facts implied by a true clause. Conjunction collects facts; a
-/// disjunction keeps only facts shared by both alternatives. Negation
-/// reverses these operations rather than turning a non-struct into an enum.
+/// Facts implied by a true clause: the subject is in one of a set of
+/// categories (`true`), or in none of them (`false`). Conjunction collects
+/// facts; a disjunction keeps what both alternatives say, so
+/// `S in struct || S in abstract struct` states a struct of either kind
+/// (GEN-3). Negation reverses these operations rather than turning a
+/// non-struct into an enum.
 fn category_facts(
     node: &SyntaxNode,
     module: &crate::Module,
     file: FileId,
     subject: CategorySubject<'_>,
     positive: bool,
-) -> Vec<(SyntaxKind, bool)> {
+) -> Vec<(Categories, bool)> {
     match node.kind() {
         SyntaxKind::ConstraintParen => node.children().next().map_or_else(Vec::new, |inner| {
             category_facts(&inner, module, file, subject, positive)
@@ -5563,10 +5543,27 @@ fn category_facts(
             let right = category_facts(&right, module, file, subject, positive);
             if has_token(node, SyntaxKind::AmpAmp) == positive {
                 left.extend(right);
-            } else {
-                left.retain(|fact| right.contains(fact));
+                return left;
             }
-            left
+            // Either side holds: in one of A or in one of B is in one of
+            // both sets; in none of A or in none of B is in none of what
+            // they share.
+            let mut either = Vec::new();
+            for &(stated, inside) in &left {
+                for &(other, also) in &right {
+                    let fact = match (inside, also) {
+                        (true, true) => (stated.union(other), true),
+                        (false, false) if !stated.intersection(other).is_empty() => {
+                            (stated.intersection(other), false)
+                        }
+                        _ => continue,
+                    };
+                    if !either.contains(&fact) {
+                        either.push(fact);
+                    }
+                }
+            }
+            either
         }
         SyntaxKind::ConstraintEach if positive => {
             let at = match subject {
@@ -5592,10 +5589,10 @@ fn category_facts(
             };
             // GEN-10: over a type that is no struct an `each` over
             // `field_types(S)` does not hold, so where it must hold `S`
-            // is a struct.
+            // is a struct, abstract or not.
             if let Some((_, name)) = field_view(view.clone()) {
                 return if names_subject(&name) {
-                    vec![(SyntaxKind::KwStruct, true)]
+                    vec![(Categories::ANY_STRUCT, true)]
                 } else {
                     Vec::new()
                 };
@@ -5649,14 +5646,7 @@ fn category_facts(
             if !matches {
                 return Vec::new();
             }
-            vec![(
-                if has_token(&right, SyntaxKind::KwStruct) {
-                    SyntaxKind::KwStruct
-                } else {
-                    SyntaxKind::KwEnum
-                },
-                positive,
-            )]
+            vec![(Categories::written(&right), positive)]
         }
         _ => Vec::new(),
     }
@@ -5684,7 +5674,7 @@ pub(super) struct Condition<'c> {
     /// holds at the call (GEN-16). `None` when it cannot be told.
     pub(super) callable: &'c dyn Fn(&SyntaxNode) -> Option<bool>,
     /// A category fact, including a caller's stated generic requirement.
-    pub(super) category: &'c dyn Fn(&SyntaxNode, SyntaxKind) -> Option<bool>,
+    pub(super) category: &'c dyn Fn(&SyntaxNode, Categories) -> Option<bool>,
     /// Set where a comparison is not told because a value it compares
     /// is one this compiler does not work out: a constant held by its
     /// name, or one not worked out. Such a constant is not taken as
@@ -5948,7 +5938,7 @@ pub(super) fn declared_requirement(
         &Told {
             symbolic_member: false,
             options: &[],
-            constant: &|node, ty| crate::constant::read(node, ty, scope).ok(),
+            constant: &|node, ty| crate::syntax::constant_read(node, ty, scope).ok(),
             callable: &|_| None,
             quantified: &|_, _| None,
             unvalued: &std::cell::Cell::new(false),
@@ -6360,6 +6350,82 @@ struct PackScope<'a> {
     named: &'a dyn Fn(&SyntaxToken) -> Option<Type>,
 }
 
+/// GEN-3: a disjunction of category memberships of one operand, written
+/// the same in each, as that operand and the categories it names.
+fn category_disjunction(node: &SyntaxNode) -> Option<(SyntaxNode, Categories)> {
+    match node.kind() {
+        SyntaxKind::ConstraintParen => category_disjunction(&node.children().next()?),
+        SyntaxKind::ConstraintBinary if has_token(node, SyntaxKind::PipePipe) => {
+            let mut sides = node.children();
+            let (left, categories) = category_disjunction(&sides.next()?)?;
+            let (right, more) = category_disjunction(&sides.next()?)?;
+            (left.text() == right.text()).then(|| (left, categories.union(more)))
+        }
+        SyntaxKind::ConstraintRelation if tokens(node).any(|token| token.text() == "in") => {
+            let mut operands = node.children();
+            let (left, right) = (operands.next()?, operands.next()?);
+            (right.kind() == SyntaxKind::ConstraintCategory)
+                .then(|| (left, Categories::written(&right)))
+        }
+        _ => None,
+    }
+}
+
+/// GEN-3, GEN-13: whether the type `left` writes or describes is in one
+/// of the categories `category` holds.
+fn category_membership(
+    left: &SyntaxNode,
+    category: Categories,
+    of: &Condition,
+    scope: Option<&PackScope<'_>>,
+    keys: &[ConstraintKey<'_>],
+) -> Option<bool> {
+    // The option is the lone name; the read pass has checked that it
+    // names one.
+    let option = |operand: &SyntaxNode| {
+        (operand.kind() == SyntaxKind::NamedType)
+            .then(|| operand.text().to_string().trim().to_string())
+    };
+    // GEN-13: `type(e)` is a `Type`: the category is held by
+    // the type it describes, and told only where that is
+    // resolved. An unevaluated query is not told.
+    if left.kind() == SyntaxKind::TypeOfExpr {
+        let ty = queried_option(left)
+            .and_then(|name| (of.value_of)(&name))
+            .and_then(|value| crate::constant::ordinary_type(of.program, &value))
+            .or_else(|| match (scope?.constant)(left, None)? {
+                ConstantValue::Type(ty) => Some(*ty),
+                _ => None,
+            });
+        return category_holds(of.program, &ty?, category);
+    }
+    if option(left).and_then(|name| (of.value_of)(&name)).is_some()
+        || (left.kind() != SyntaxKind::NamedType
+            && !is_type(left.kind())
+            && scope.is_some_and(|scope| (scope.constant)(left, None).is_some()))
+    {
+        return Some(false);
+    }
+    let ty = option(left)
+        .and_then(|name| {
+            keys.iter()
+                .rev()
+                .find(|key| key.name == name)
+                .and_then(|key| match &key.argument {
+                    Argument::Type(ty) => Some(ty.clone()),
+                    _ => None,
+                })
+        })
+        .or_else(|| option(left).and_then(|name| (of.type_of)(&name)))
+        .or_else(|| (scope?.written)(left, keys));
+    if let Some(ty) = ty
+        && let Some(held) = category_holds(of.program, &ty, category)
+    {
+        return Some(held);
+    }
+    (of.category)(left, category)
+}
+
 /// The verdict for a condition with any resolved type packs in scope.
 fn holds_with_packs(
     node: &SyntaxNode,
@@ -6393,6 +6459,12 @@ fn holds_with_packs(
             (scope?.callable)(node, keys)
         }),
         SyntaxKind::ConstraintBinary => {
+            // GEN-3: `T in struct || T in abstract struct` asks whether T
+            // is in either category, which a struct of either kind known
+            // only as that answers where neither side alone is told.
+            if let Some((left, categories)) = category_disjunction(node) {
+                return category_membership(&left, categories, of, scope, keys);
+            }
             let mut sides = node.children();
             let left = holds_with_packs(&sides.next()?, of, scope, keys);
             let both = has_token(node, SyntaxKind::AmpAmp);
@@ -6422,49 +6494,7 @@ fn holds_with_packs(
             };
             let within = tokens(node).any(|token| token.text() == "in");
             if within && right.kind() == SyntaxKind::ConstraintCategory {
-                let category = if has_token(right, SyntaxKind::KwStruct) {
-                    SyntaxKind::KwStruct
-                } else {
-                    SyntaxKind::KwEnum
-                };
-                // GEN-13: `type(e)` is a `Type`: the category is held by
-                // the type it describes, and told only where that is
-                // resolved. An unevaluated query is not told.
-                if left.kind() == SyntaxKind::TypeOfExpr {
-                    let ty = queried_option(left)
-                        .and_then(|name| (of.value_of)(&name))
-                        .and_then(|value| crate::constant::ordinary_type(of.program, &value))
-                        .or_else(|| match (scope?.constant)(left, None)? {
-                            ConstantValue::Type(ty) => Some(*ty),
-                            _ => None,
-                        });
-                    return category_holds(of.program, &ty?, category);
-                }
-                if option(left).and_then(|name| (of.value_of)(&name)).is_some()
-                    || (left.kind() != SyntaxKind::NamedType
-                        && !is_type(left.kind())
-                        && scope.is_some_and(|scope| (scope.constant)(left, None).is_some()))
-                {
-                    return Some(false);
-                }
-                let ty = option(left)
-                    .and_then(|name| {
-                        keys.iter()
-                            .rev()
-                            .find(|key| key.name == name)
-                            .and_then(|key| match &key.argument {
-                                Argument::Type(ty) => Some(ty.clone()),
-                                _ => None,
-                            })
-                    })
-                    .or_else(|| option(left).and_then(|name| (of.type_of)(&name)))
-                    .or_else(|| (scope?.written)(left, keys));
-                if let Some(ty) = ty
-                    && let Some(held) = category_holds(of.program, &ty, category)
-                {
-                    return Some(held);
-                }
-                return (of.category)(left, category);
+                return category_membership(left, Categories::written(right), of, scope, keys);
             }
             let key = |operand: &SyntaxNode| {
                 let name = option(operand)?;

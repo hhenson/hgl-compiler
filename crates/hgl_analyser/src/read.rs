@@ -23,19 +23,28 @@
 //! A type whose name nothing in the program binds is left for the prelude
 //! (UNIT-11) and read as [`Type::Unknown`]; so is one already reported.
 //! Nothing further is reported about an unknown type (ERR-9).
+//!
+//! The reader reads the body tree (`crate::body`, slice 4 of #1254): each
+//! declaration's descriptor binders and roots, and the core terms under
+//! them, in written order. Where a rule asks what holds a written type,
+//! a parameter, a generic argument or an operand of a constraint, the
+//! reader asks the owner's [`walk::Parents`]; where it asks how the type is
+//! written, the type's origin. It reads no syntax tree.
 
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Diagnostics, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::{FileId, Span};
 
+use crate::body::terms::Binder;
+use crate::body::terms::{Head, Primitive, TypeConstructor};
+use crate::body::walk::{self, own};
+use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, TokenSite, Use, WrittenForm};
 use crate::constant::Constants;
 use crate::program::{Binding, DeclarationKind, DependentPack, Module, OperatorRef, Program};
-use crate::syntax::{test_statements, tokens};
 use crate::types::{
-    CallArguments, DeltaInput, Detail, Field, GenericParameter, InstantiationCheck, KeyTypeInput,
-    Type, WrittenType,
+    CallArguments, DeltaInput, Detail, GenericParameter, InstantiationCheck, KeyTypeInput, Type,
+    WrittenType,
 };
 
 use self::declarations::{Evidence, Form, Kinds, declaration_kinds, generic_forms};
@@ -52,15 +61,20 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
     // TYPE-7: an enum's members, each with its number, are read first:
     // a constant written in a type may name one, `Tagged<Mode(1)>`.
     crate::declared::number_enums(program, diagnostics);
+    // The store, shared: `Rc::clone` keeps it while the program changes.
+    let Some(tree) = program.body_tree.clone() else {
+        return;
+    };
+    let store = &tree.store;
     // A generic argument is read for the parameter it is given to, so
     // declared struct and callable kinds are settled first (GEN-13/14).
-    let kinds = declaration_kinds(program);
+    let kinds = declaration_kinds(program, store);
     for index in 0..program.modules.len() {
         let module = &program.modules[index];
         // The reader reads the whole program and so cannot change it.
         // What it finds is taken out when it is done, and written back.
         // A module is made from at least one file.
-        let Some(mut reader) = Reader::new(program, module, &kinds, diagnostics) else {
+        let Some(mut reader) = Reader::new(program, store, module, &kinds, diagnostics) else {
             continue;
         };
         let mut details = Vec::with_capacity(module.declarations.len());
@@ -72,23 +86,28 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
                 _ => detail,
             });
         }
+        // A test's statements: its block. Its declarations are owners
+        // of their own, read as the module's.
         for test in &module.tests {
-            reader.enter(module.files[test.file].file);
-            for statement in test_statements(&test.syntax) {
-                reader.scan(&statement);
-            }
+            reader.enter(module.files[test.file].file, test.owner);
+            let block = reader.body().root(Slot::Body);
+            reader.scan(block);
         }
         if let Some(run) = &module.run {
-            reader.enter(module.files[run.file].file);
-            reader.scan(&run.syntax);
+            reader.enter(module.files[run.file].file, run.owner);
+            reader.scan(walk::roots(reader.body()).collect::<Vec<_>>());
         }
         for statement in &module.store {
-            reader.enter(module.files[statement.file].file);
-            reader.scan(&statement.syntax);
+            reader.enter(module.files[statement.file].file, statement.owner);
+            reader.scan(walk::roots(reader.body()).collect::<Vec<_>>());
         }
-        for (file, node) in &module.instantiations {
-            reader.enter(module.files[*file].file);
-            reader.scan(node);
+        for ((file, _), owner) in module
+            .instantiations
+            .iter()
+            .zip(&module.instantiation_owners)
+        {
+            reader.enter(module.files[*file].file, *owner);
+            reader.scan(walk::roots(reader.body()).collect::<Vec<_>>());
         }
         let paired_default_names = std::mem::take(&mut reader.paired_default_names);
         let calls = std::mem::take(&mut reader.calls);
@@ -223,16 +242,18 @@ impl Position {
 
 struct Reader<'a> {
     program: &'a Program,
+    /// The program's body tree.
+    store: &'a BodyStore,
     /// The module being read.
     module: &'a Module,
     /// The file being read.
     file: FileId,
+    /// The owner being read: `enter` points the reader at one before it
+    /// reads.
+    owner: OwnerId,
     /// What each name of the module resolved to, by the file and offset
     /// of its use.
     bindings: HashMap<(FileId, u32), &'a Binding>,
-    /// Where the `name<...>(...)` nodes the resolver decided are
-    /// constructors start (GEN-14).
-    constructors: Vec<(FileId, u32)>,
     /// The kind of each generic parameter of every struct, as far as
     /// it is settled.
     kinds: &'a Kinds,
@@ -292,6 +313,7 @@ impl<'a> Reader<'a> {
     /// has nothing to read.
     fn new(
         program: &'a Program,
+        store: &'a BodyStore,
         module: &'a Module,
         kinds: &'a Kinds,
         diagnostics: &'a mut Diagnostics,
@@ -299,19 +321,15 @@ impl<'a> Reader<'a> {
         let first = module.files.first()?;
         Some(Reader {
             program,
+            store,
             module,
             file: first.file,
+            owner: OwnerId(0),
             // What each name resolved to, by where it is used (UNIT-10).
             bindings: module
                 .uses
                 .iter()
                 .map(|used| ((used.at.file, used.at.span.start), &used.binding))
-                .collect(),
-            constructors: module
-                .decisions
-                .iter()
-                .filter(|decision| decision.constructor == Some(true))
-                .map(|decision| (decision.at.file, decision.at.span.start))
                 .collect(),
             kinds,
             generics: Vec::new(),
@@ -343,181 +361,422 @@ impl<'a> Reader<'a> {
     }
 }
 
-// ---- Reading the tree ----
+// ---- Reading the core ----
 
-/// True for a node that is a type.
-pub(crate) fn is_type(kind: SyntaxKind) -> bool {
+/// True for a written form that is a type, as this reader reads one: a
+/// function type and a pack are read where they stand, `unbounded` as
+/// a size.
+pub(crate) fn is_type_form(form: WrittenForm) -> bool {
     matches!(
-        kind,
-        SyntaxKind::ScalarType
-            | SyntaxKind::NamedType
-            | SyntaxKind::PackMemberType
-            | SyntaxKind::StripNullType
-            | SyntaxKind::TupleType
-            | SyntaxKind::ListType
-            | SyntaxKind::SetType
-            | SyntaxKind::DictType
-            | SyntaxKind::RollingWindowType
-            | SyntaxKind::EndpointType
-            | SyntaxKind::SignalType
-            | SyntaxKind::AtomicType
-            | SyntaxKind::ResultType
-            | SyntaxKind::ErrorType
-            | SyntaxKind::DeltaType
-            | SyntaxKind::NullableType
+        form,
+        WrittenForm::ScalarType
+            | WrittenForm::NamedType
+            | WrittenForm::PackMemberType
+            | WrittenForm::StripNullType
+            | WrittenForm::TupleType
+            | WrittenForm::ListType
+            | WrittenForm::SetType
+            | WrittenForm::DictType
+            | WrittenForm::RollingWindowType
+            | WrittenForm::EndpointType
+            | WrittenForm::SignalType
+            | WrittenForm::AtomicType
+            | WrittenForm::ResultType
+            | WrittenForm::ErrorType
+            | WrittenForm::DeltaType
+            | WrittenForm::NullableType
     )
 }
 
-/// The first child node of `node` that is a type.
-pub(crate) fn type_child(node: &SyntaxNode) -> Option<SyntaxNode> {
-    node.children().find(|child| is_type(child.kind()))
+/// True for a child the parser found missing: an empty gap at an
+/// insertion site, where the parser's tree has no node.
+fn missing(body: &OwnerBody, used: Use) -> bool {
+    body.origin(used.at).form == WrittenForm::Missing
 }
 
-/// The identifiers directly inside `node` before its `:`.
-fn names_before_colon(node: &SyntaxNode) -> Vec<SyntaxToken> {
-    tokens(node)
-        .take_while(|token| token.kind() != SyntaxKind::Colon)
-        .filter(|token| token.kind() == SyntaxKind::Ident)
+/// The parts written directly inside the type `used` is, in written
+/// order: the operands of a type constructor. A function type's inputs
+/// stand inside their own nodes, a pack member writes names, and a
+/// named type's arguments stand in its argument list: none of those
+/// has a part of its own.
+pub(crate) fn type_parts(body: &OwnerBody, used: Use) -> Vec<Use> {
+    let used = own(body, used);
+    match body.term(used.term) {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Type(constructor)),
+            inputs,
+        } if !matches!(
+            constructor,
+            TypeConstructor::Function(_) | TypeConstructor::PackMember
+        ) =>
+        {
+            inputs
+                .iter()
+                .map(|input| input.value)
+                .filter(|value| !missing(body, *value))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The first part of the type `used` that is a type ([`type_parts`]).
+pub(crate) fn type_input(body: &OwnerBody, used: Use) -> Option<Use> {
+    type_parts(body, used)
+        .into_iter()
+        .find(|part| is_type_form(walk::form(body, *part)))
+}
+
+/// `used`, where it is written and is a type.
+fn written_type(body: &OwnerBody, used: Option<Use>) -> Option<Use> {
+    used.filter(|used| !missing(body, *used) && is_type_form(walk::form(body, *used)))
+}
+
+/// The written type of a constant's declaration: of its type and its
+/// value, in written order, the first that is a type.
+pub(crate) fn constant_type(body: &OwnerBody) -> Option<Use> {
+    [body.root(Slot::Type), body.root(Slot::Value)]
+        .into_iter()
+        .find_map(|root| written_type(body, root))
+}
+
+/// The expression of a constant's declaration: of its type and its
+/// value, in written order, the first that is not its written type.
+pub(crate) fn constant_expression(body: &OwnerBody) -> Option<Use> {
+    let written = constant_type(body);
+    [body.root(Slot::Type), body.root(Slot::Value)]
+        .into_iter()
+        .flatten()
+        .filter(|root| !missing(body, *root))
+        .find(|root| Some(*root) != written)
+}
+
+/// The written default of a binder, when one is written after its `=`.
+fn default_of(body: &OwnerBody, binder: &Binder) -> Option<Use> {
+    binder.default.filter(|default| !missing(body, *default))
+}
+
+/// The names directly inside a written node before its `:`.
+fn names_before_colon(tokens: &[(crate::body::TokenRole, TokenSite)]) -> Vec<&TokenSite> {
+    tokens
+        .iter()
+        .map(|(_, token)| token)
+        .take_while(|token| !token.is_colon())
+        .filter(|token| token.is_identifier())
         .collect()
 }
 
-/// The default of a parameter or struct member: its first child node
-/// after the `=`.
-pub(crate) fn default_of(node: &SyntaxNode) -> Option<SyntaxNode> {
-    node.children_with_tokens()
-        .skip_while(|element| element.kind() != SyntaxKind::Eq)
-        .find_map(|element| element.into_node())
+/// The written tokens of a binder's own node.
+fn binder_tokens<'b>(
+    body: &'b OwnerBody,
+    binder: &Binder,
+) -> &'b [(crate::body::TokenRole, TokenSite)] {
+    &body.origin(binder.at).tokens
+}
+
+/// True when a binder's node holds a token `wanted` accepts.
+fn binder_has(body: &OwnerBody, binder: &Binder, wanted: impl Fn(&TokenSite) -> bool) -> bool {
+    binder_tokens(body, binder)
+        .iter()
+        .any(|(_, token)| wanted(token))
 }
 
 /// GEN-2: generic parameter defaults applied when a bare struct `NamedType`
 /// omits `<...>`, if every generic parameter is a value parameter with a
-/// default.
+/// default: the struct's file and owner, and each default's use there.
 pub(crate) fn bare_struct_generic_defaults(
     program: &Program,
     module: usize,
     declaration: usize,
-) -> Option<(FileId, Vec<SyntaxNode>)> {
+) -> Option<(FileId, OwnerId, Vec<Use>)> {
     let unit = program.modules.get(module)?;
     let declared = unit.declarations.get(declaration)?;
     if declared.kind != DeclarationKind::Struct {
         return None;
     }
-    let forms = generic_forms(&declared.syntax);
+    let owner = declared.owner?;
+    let body = program
+        .body_tree
+        .as_ref()?
+        .store
+        .owners
+        .get(owner.index())?;
+    let forms = generic_forms(body);
     if forms.is_empty() {
         return None;
     }
     let defaults = forms
         .into_iter()
         .map(|(parameter, _, form)| match form {
-            Form::Value => default_of(&parameter),
+            Form::Value => default_of(body, parameter),
             Form::Plain | Form::Pack(..) => None,
         })
         .collect::<Option<Vec<_>>>()?;
-    Some((unit.files[declared.file].file, defaults))
-}
-
-/// The member that writes the initializer, identified by its first token.
-pub(crate) fn field_initializer(declaration: &SyntaxNode, field: &Field) -> Option<SyntaxNode> {
-    declaration
-        .children()
-        .filter(|member| member.kind() == SyntaxKind::StructMember)
-        .find(|member| {
-            tokens(member)
-                .next()
-                .is_some_and(|name| name.span().start == field.at.span.start)
-        })
-        .and_then(|member| default_of(&member))
+    Some((unit.files[declared.file].file, owner, defaults))
 }
 
 /// EXPR-9: an empty collection literal, optionally grouped in parentheses.
-fn is_empty_collection(expression: &SyntaxNode) -> bool {
-    let mut node = expression.clone();
-    // The parser bounds how deep parentheses nest; so does this.
-    for _ in 0..128 {
-        if node.kind() != SyntaxKind::ParenExpr {
-            break;
-        }
-        match node.children().next() {
-            Some(inner) => node = inner,
-            None => return false,
-        }
-    }
-    crate::syntax::is_empty_collection_literal(&node)
+fn is_empty_collection(body: &OwnerBody, expression: Use) -> bool {
+    let used = walk::ungrouped(body, expression);
+    matches!(
+        body.origin(used.at).form,
+        WrittenForm::Sequence | WrittenForm::Set | WrittenForm::Keyed
+    ) && matches!(body.term(used.term), Term::Apply { inputs, .. } if inputs.is_empty())
 }
 
 /// True when an expression is the literal `null`, in parentheses or
 /// not: "Parentheses select grouping" (EXPR-1), so `(null)` is `null`.
-fn is_null(expression: &SyntaxNode) -> bool {
-    let mut node = expression.clone();
-    // The parser bounds how deep parentheses nest; so does this.
-    for _ in 0..128 {
-        if node.kind() != SyntaxKind::ParenExpr {
-            break;
-        }
-        match node.children().next() {
-            Some(inner) => node = inner,
-            None => return false,
-        }
-    }
-    node.kind() == SyntaxKind::Literal
-        && tokens(&node)
-            .next()
-            .is_some_and(|token| token.kind() == SyntaxKind::KwNull)
-}
-
-/// The text of `node` with one space wherever whitespace or a comment
-/// stands between two of its tokens. Each token is kept as written, so
-/// the spaces inside a string literal are the literal's own.
-fn text_of(node: &SyntaxNode) -> String {
-    let mut text = String::new();
-    // True when whitespace or a comment has been passed since the last
-    // token written.
-    let mut gap = false;
-    let tokens = node
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token());
-    for token in tokens {
-        if token.kind().is_trivia() {
-            gap = true;
-            continue;
-        }
-        if gap && !text.is_empty() {
-            text.push(' ');
-        }
-        gap = false;
-        text.push_str(token.text());
-    }
-    text
+fn is_null(body: &OwnerBody, expression: Use) -> bool {
+    let used = walk::ungrouped(body, expression);
+    body.origin(used.at).form == WrittenForm::Null
 }
 
 /// True when a parameter is marked `const`. In `const: i64` the word is
 /// the parameter's name (FN-5), so the mark is a `const` with a name
 /// after it.
-pub(crate) fn is_const(parameter: &SyntaxNode) -> bool {
-    let names = names_before_colon(parameter);
-    names.len() > 1 && names[0].text() == "const"
+fn is_const(body: &OwnerBody, parameter: &Binder) -> bool {
+    let names = names_before_colon(binder_tokens(body, parameter));
+    names.len() > 1 && &*names[0].text == "const"
 }
 
-/// The parameters a function, an operator or a native function
-/// declares, as written.
-pub(crate) fn parameters(declaration: &SyntaxNode) -> Vec<SyntaxNode> {
-    declaration
-        .children()
-        .filter(|list| {
-            matches!(
-                list.kind(),
-                SyntaxKind::ConfigParamList | SyntaxKind::ParamList
-            )
-        })
-        .flat_map(|list| list.children())
-        .filter(|parameter| parameter.kind() == SyntaxKind::Param)
-        .collect()
-}
+impl<'a> Reader<'a> {
+    // ---- The owner being read ----
 
-impl Reader<'_> {
+    /// The body of the owner being read.
+    fn body(&self) -> &'a OwnerBody {
+        self.store.owner(self.owner)
+    }
+
+    /// The body of the declaration `id`, when it has an owner.
+    fn body_of(&self, (module, index): Id) -> Option<(OwnerId, &'a OwnerBody)> {
+        let owner = self.program.modules[module].declarations[index].owner?;
+        Some((owner, self.store.owner(owner)))
+    }
+
     // ---- Reporting ----
 
     fn at(&self, span: Span) -> Location {
         Location::new(self.file, span)
+    }
+
+    /// The span of the node `used` was made at.
+    fn span(&self, used: Use) -> Span {
+        let body = self.body();
+        body.origin(own(body, used).at).span
+    }
+
+    /// The location of the node `used` was made at.
+    fn location(&self, used: Use) -> Location {
+        self.at(self.span(used))
+    }
+
+    /// The written form of the node `used` was made at.
+    fn form(&self, used: Use) -> WrittenForm {
+        walk::form(self.body(), used)
+    }
+
+    /// The text of the node `used` was made at, a space where trivia
+    /// stood ([`walk::text`]).
+    fn text(&self, used: Use) -> String {
+        walk::text(self.body(), used)
+    }
+
+    /// The name the node `used` writes ([`walk::name`]).
+    fn name_of(&self, used: Use) -> Option<&'a TokenSite> {
+        walk::name(self.body(), used)
+    }
+}
+
+/// True when the relation `relation` has a category among its operands,
+/// `T in struct` (GEN-3).
+fn has_category(body: &OwnerBody, relation: crate::body::TermId) -> bool {
+    match body.term(relation) {
+        Term::Apply { inputs, .. } => inputs.iter().any(|input| {
+            matches!(
+                body.term(input.value.term),
+                Term::Atom(crate::body::terms::Literal::Category(_))
+            )
+        }),
+        _ => false,
+    }
+}
+
+/// The first operand written in the application `term`: its first
+/// input the parser's tree holds a node for.
+fn first_operand(body: &OwnerBody, term: crate::body::TermId) -> Option<Use> {
+    match body.term(term) {
+        Term::Apply { inputs, .. } => inputs
+            .iter()
+            .map(|input| input.value)
+            .find(|value| !missing(body, *value)),
+        _ => None,
+    }
+}
+
+/// What holds a written node, as the parser's tree had it.
+#[derive(Debug, Clone, Copy)]
+enum Around<'b> {
+    /// It is the root of a slot: the declaration's part that slot
+    /// names holds it, a parameter, a generic parameter, a field.
+    Root(Slot),
+    /// It is an input of an application.
+    Input {
+        /// The application.
+        parent: Use,
+        /// The input.
+        input: &'b crate::body::terms::Input,
+    },
+    /// It is another edge of a term.
+    Edge {
+        /// The term.
+        parent: Use,
+        /// The edge.
+        edge: crate::body::walk::Edge,
+    },
+    /// It stands in a wrapper of the same term, `(e)`: the wrapper's
+    /// origin.
+    Wrapper(crate::body::OriginId),
+    /// Nothing holds it.
+    Nothing,
+}
+
+impl<'a> Reader<'a> {
+    /// What holds the node `used` was made at. Of a `Recovered` gap,
+    /// what holds the gap: the node it stands for is its first child.
+    fn around(&self, used: Use) -> Around<'a> {
+        let body = self.body();
+        let Some((holder, held_at)) = body.parents.holder(used.term) else {
+            return Around::Nothing;
+        };
+        // The use the holder holds: the node itself, or a wrapper around
+        // it, `(e)`, whose innermost wrapper is the node's parent.
+        if held_at != used.at {
+            let mut wrapper = held_at;
+            // A wrapper's chain ends: each step goes inward.
+            for _ in 0..body.origins.len() {
+                match body.origin(wrapper).wrapped {
+                    Some(inner) if inner == used.at => return Around::Wrapper(wrapper),
+                    Some(inner) => wrapper = inner,
+                    None => break,
+                }
+            }
+        }
+        match holder {
+            walk::Holder::Root(slot) => Around::Root(slot),
+            walk::Holder::Term {
+                parent,
+                edge: walk::Edge::Input(index),
+            } => match body.term(parent.term) {
+                Term::Apply { inputs, .. } => match inputs.get(index) {
+                    Some(input) => Around::Input { parent, input },
+                    None => Around::Nothing,
+                },
+                _ => Around::Nothing,
+            },
+            walk::Holder::Term { parent, edge } => Around::Edge { parent, edge },
+        }
+    }
+
+    /// The written form of the node around the node `used` was made at,
+    /// as the parser's tree had it: a parameter's `Param`, a generic
+    /// argument's `GenericArgs`, an argument's `Arg`, an operand's
+    /// relation. `None` for a node nothing holds.
+    fn parent_form(&self, used: Use) -> Option<WrittenForm> {
+        let body = self.body();
+        let site = |term: crate::body::TermId| body.origin(body.term_site(term)).form;
+        Some(match self.around(used) {
+            Around::Nothing => return None,
+            Around::Wrapper(wrapper) => body.origin(wrapper).form,
+            Around::Root(slot) => match slot {
+                Slot::GenericType(_) | Slot::GenericDefault(_) => WrittenForm::GenericParam,
+                Slot::ConfigType(_)
+                | Slot::ConfigDefault(_)
+                | Slot::ParamType(_)
+                | Slot::ParamDefault(_) => WrittenForm::Param,
+                Slot::Result => WrittenForm::ReturnType,
+                Slot::Requires => WrittenForm::RequiresClause,
+                Slot::Base(_) => WrittenForm::StructBases,
+                Slot::MemberType(index) | Slot::MemberValue(index) => body
+                    .declaration
+                    .members
+                    .get(index as usize)
+                    .map_or(body.origin(body.at).form, |member| {
+                        body.origin(member.at).form
+                    }),
+                Slot::PropertyDomain(_) => WrittenForm::OperatorProperties,
+                _ => body.origin(body.at).form,
+            },
+            Around::Input { parent, input } => {
+                use crate::body::terms::{Operand, Predicate, Role};
+                if input.at != input.value.at {
+                    body.origin(input.at).form
+                } else {
+                    match (body.term(parent.term), &input.role) {
+                        (
+                            Term::Apply {
+                                head:
+                                    Head::Primitive(Primitive::Specialize | Primitive::Instantiate)
+                                    | Head::Callable(_),
+                                ..
+                            },
+                            Role::Generic,
+                        ) => WrittenForm::GenericArgs,
+                        (
+                            Term::Apply {
+                                head: Head::Primitive(Primitive::Predicate(Predicate::Call)),
+                                ..
+                            },
+                            Role::Operand(Operand::Result),
+                        ) => WrittenForm::ReturnType,
+                        _ => site(parent.term),
+                    }
+                }
+            }
+            Around::Edge { parent, edge } => match (body.term(parent.term), edge) {
+                (Term::Lambda { .. }, walk::Edge::Result) => WrittenForm::ReturnType,
+                (
+                    Term::Lambda { params, .. },
+                    walk::Edge::ParamAnnotation(index) | walk::Edge::ParamDefault(index),
+                ) => params
+                    .get(index)
+                    .map_or(site(parent.term), |param| body.origin(param.at).form),
+                (Term::Gap { .. }, walk::Edge::Surviving(index))
+                    if body.origin(body.term_site(parent.term)).form == WrittenForm::Recovered =>
+                {
+                    // The node a recovered gap stands for is its first
+                    // child; the rest are that node's own children.
+                    let gap = body.origin(body.term_site(parent.term));
+                    match (index, gap.wrapped) {
+                        (0, _) | (_, None) => return self.parent_form(parent),
+                        (_, Some(node)) => body.origin(node).form,
+                    }
+                }
+                _ => site(parent.term),
+            },
+        })
+    }
+
+    /// The use of the term around the node `used` was made at, where a
+    /// term's node holds it directly: the application whose operand it
+    /// is, the relation it is compared in.
+    fn parent_use(&self, used: Use) -> Option<Use> {
+        match self.around(used) {
+            Around::Input { parent, input } if input.at == input.value.at => Some(parent),
+            Around::Edge { parent, .. } => Some(parent),
+            _ => None,
+        }
+    }
+
+    /// The declaration's parameter whose written type `used` is: its
+    /// binder.
+    fn parameter_of(&self, used: Use) -> Option<&'a Binder> {
+        let body = self.body();
+        match self.around(used) {
+            Around::Root(Slot::ParamType(index)) => body.declaration.parameters.get(index as usize),
+            Around::Root(Slot::ConfigType(index)) => {
+                body.declaration.configuration.get(index as usize)
+            }
+            _ => None,
+        }
     }
 }

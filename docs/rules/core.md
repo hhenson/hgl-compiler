@@ -302,9 +302,10 @@ transpiler: done
 
 ## OPS-14
 
-transpiler: unscheduled
+transpiler: partial
 
-- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+- Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. The pinned core does not declare the candidate yet (hgl_core#198), so the tests bring a core that does (#1433).
+- Left: a program's own `compare_` for a field's type is not consulted through the parent (#1436); the list, tuple, concrete struct, set and dictionary candidates wait for their core declarations (hgl_core#198).
 
 ## LIST-1
 
@@ -906,9 +907,9 @@ runner: planned
 transpiler: partial
 
 - The host stops the graph on success or failure and returns no result for a failed run.
-  It preserves captured failure provenance for the supported hook phases.
-- Left: Construction has no distinct HGL provenance tag where the underlying runtime
-  reports a build failure. Cleanup errors use the runtime's failure report.
+  It preserves captured failure provenance for the supported hook phases and
+  tags graph wiring failures with the construction phase and HGL raise site.
+- Left: Cleanup errors use the runtime's failure report.
 
 ## CRUN-7
 
@@ -973,6 +974,7 @@ analyser: done
 
 - A bare operator or generic function prefers the collection member when its type fits the call. A known type can require a less specific whole-collection reading. The candidate's declared membership supplies both possibilities, and the call still splits an input (GEN-3, FN-17, MAP-3).
 - An inline list or dictionary argument takes the one type its candidate's `each` membership admits that it is a value of: whole where it is its parameter's type, split where it is a `dict<K, P>` or `list<P>`. An empty literal takes its callback parameter's type, and an integer literal can widen to an `f64` member (EXPR-5, EXPR-9, GEN-17).
+- Over lists of one fixed size, in the form with a result and the form with none (MAP-7), the body's `at_position<Ps[arg]>(args[arg], i)` is core's private selection, which the compiler reads: a whole argument, a function included, is given to every child, and a split one gives its entry at `i` (FN-17, hgl_core#322). The hgraph target declines the instance with a whole function (`target.unsupported`).
 
 transpiler: partial
 
@@ -1153,6 +1155,7 @@ analyser: partial
 - A pattern reached through forwarded calls is checked in the instance the entries make, and a failure is reported at the call outside every generic body that makes it, with the code of the same direct call (GEN-7, #706).
 - The same conditional demand reaches calls through a named operator requirement and an indexed pack entry (#710, #755). A selected candidate that only returns the pattern at run time does not require its compile-time value.
 - Module constants produced by nongeneric string helpers with explicit arguments or immutable local declarations followed by a returned expression are checked after typed helper bodies are available. Every written module-constant root, including dependencies in dead branches, is proved independently (UNIT-13). Existing typed/source folds and their limit outcomes retain priority over the helper fallback. The same values reach forwarded concrete instances.
+- A constant dictionary literal is normalized and its last entry for a constant key supplies the pattern, including through a const dictionary parameter (EXPR-7, EXPR-9, FN-1, #761).
 - Left: patterns made by general constant function evaluation (#695); effects, mutation, loops, recursive or generic helpers and helper defaults remain outside the bounded reader.
 
 ## FMT-4

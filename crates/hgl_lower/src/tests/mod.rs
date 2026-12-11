@@ -40,6 +40,19 @@ fn program(files: &[(&str, &str)]) -> Program {
     program
 }
 
+/// The instances `program` asks for, as the analyser's
+/// monomorphisation pass makes them under `limits` (GEN-2, FN-17), named
+/// for a target. The pass reports nothing for a fixture that checks.
+fn typed(
+    program: &Program,
+    limits: crate::instances::CallableLimits,
+) -> crate::instances::Instances {
+    let mut diagnostics = Diagnostics::new();
+    let made = hgl_analyser::monomorphise(program, limits, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    crate::instances::Instances::of(program, made)
+}
+
 /// The declaration index in a fixture with one declaration of this name.
 fn declaration(module: &Module, name: &str) -> usize {
     module

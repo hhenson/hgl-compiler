@@ -638,9 +638,13 @@ impl<'a> Typer<'a> {
             let given = with_results.as_ref();
             // FN-17: a static argument takes a declared function slot.
             // Inference cannot turn an ordinary parameter into that slot.
+            // A pack declared for a callback takes one for the callback's
+            // own function parameter, as its call would (FN-8).
+            let dependent = dependent_slot(declared_in, signature);
             if given.iter().zip(&bound).any(|(given, place)| {
                 matches!(given.ty(), Type::Function(_))
                     && !matches!(place, Place::Parameter(index) if matches!(signature.parameters[*index].ty, Type::Function(_)))
+                    && !matches!(place, Place::Pack(index, _) if Some(*index) == dependent)
             }) {
                 continue;
             }
@@ -907,7 +911,9 @@ impl<'a> Typer<'a> {
                 // (ERR-9).
                 let unfit = defaulted.iter().find_map(|&index| {
                     let default = generic_default(&candidate.syntax, &signature.generics[index])?;
-                    if crate::laws::default_parameter(signature, &default).is_some() {
+                    if crate::syntax::law_default_parameter(self.env.program, signature, &default)
+                        .is_some()
+                    {
                         return None;
                     }
                     let (GenericKind::Value(resolved), GenericKind::Value(declared)) =
@@ -2242,7 +2248,7 @@ impl<'a> Typer<'a> {
                     })
             })
         };
-        let laws = crate::laws::verdicts(&condition, &|node| {
+        let laws = super::law_calls::verdicts(&condition, &|node| {
             self.law_call((module, declaration), signature, node, &|parameter| {
                 let position = bound
                     .iter()
@@ -2590,15 +2596,15 @@ impl<'a> Typer<'a> {
         widening: bool,
         preserves: impl FnOnce(&Expr) -> bool,
     ) -> bool {
+        let mark = self.mark();
         // Past the function's bound nothing more is tried, and the
         // caller leaves its call unjudged.
-        if !self.may_reread() {
+        let Some((value, clean)) = self.trial_expression(node, ty) else {
+            self.take_back(mark, false);
             return true;
-        }
-        let mark = self.mark();
-        let value = self.expression(node, Some(ty));
+        };
         let value = self.fit(value, ty, "its place");
-        let fits = self.take_back(mark, false);
+        let fits = self.take_back(mark, false) && clean;
         fits && (widening || !widens_an_entry(&value)) && preserves(&value)
     }
 
@@ -2671,7 +2677,11 @@ impl<'a> Typer<'a> {
                 checking[position].value = given.value.clone();
                 continue;
             }
-            if !self.may_reread() {
+            // A callback whose reading is kept is not read again, and
+            // spends none of the construct's allowance (EXPR-5, #1039).
+            let kept =
+                given.dependent_callback.is_none() && self.keeps_callback(&given.node, &template);
+            if !kept && !self.may_reread() {
                 return None;
             }
             let mark = self.mark();
@@ -3069,7 +3079,10 @@ impl<'a> Typer<'a> {
                 member_trials.into_iter().find_map(|members| {
                     let mark = typer.mark();
                     let selected = if members.is_empty() {
-                        typer.select_at_instance(&record, combination, &no_packs, None)
+                        // GEN-7, EXPR-5: a selected result is of the type
+                        // the member's instance selects for it (#734).
+                        let values = typer.trial_values(&record, combination, 0);
+                        typer.select_at_instance(&record, combination, &no_packs, values)
                     } else {
                         // Stated member types can use symbolic keys. They
                         // supply just those members, without a pack's arity.
@@ -3653,6 +3666,11 @@ pub(crate) struct Selecting {
 }
 
 impl Selecting {
+    /// Its arguments, as the call gives them.
+    pub(super) fn given(&self) -> &[Given] {
+        &self.arguments
+    }
+
     /// The written argument that fills this parameter before selection.
     pub(crate) fn argument_for(&self, signature: &Signature, slot: usize) -> Option<&Expr> {
         self.arguments
@@ -4794,6 +4812,11 @@ pub(super) struct Chosen<'s> {
 }
 
 impl Chosen<'_> {
+    /// The result of the candidate as this call takes it.
+    pub(super) fn result(&self) -> Option<&Type> {
+        self.taken.result.as_ref()
+    }
+
     /// The resolved signature of this operator candidate.
     pub(super) fn signature(&self) -> &Signature {
         &self.taken

@@ -11,6 +11,7 @@ use hgl_parser::ast::{AstNode, SourceFile};
 use hgl_parser::{HasSpan, SyntaxNode};
 use hgl_source::{FileId, Span};
 
+use crate::body::{OwnerId, TermKey};
 use crate::declared::names_one_of;
 use crate::hir::{Body, DefaultExpr, Run};
 use crate::types::{
@@ -73,6 +74,19 @@ pub struct Program {
     pub(crate) unplanned_module_patterns: std::cell::RefCell<HashMap<Location, (bool, bool)>>,
     /// Source diagnostics for a branch selected only by a pack key (CTRL-16).
     pub(crate) pack_branch_reports: HashMap<Location, Vec<Diagnostic>>,
+    /// The instances of generic declarations, each made once by its key
+    /// ([`Program::make_instance`]). A `RefCell` lets a stage that holds
+    /// the program by shared reference add one (interior mutability).
+    pub(crate) instance_set: std::cell::RefCell<crate::instance_set::InstanceSet>,
+    /// What each generic declaration leaves to its instances (GEN-7),
+    /// recorded where it is admitted ([`Program::obligations`]).
+    pub(crate) deferred_uses: std::cell::RefCell<crate::obligations::Deferred>,
+    /// The body tree of the files analysed and its bridge to their
+    /// syntax (#1254), from assembly on; `None` for a program not made
+    /// by analysis. Debug builds check each `Typer::node_at` answer
+    /// against its site index, a target's reads after analysis
+    /// included.
+    pub(crate) body_tree: Option<std::rc::Rc<crate::body::Built>>,
 }
 
 impl Program {
@@ -269,10 +283,11 @@ pub struct Module {
     /// Names the module uses that nothing binds: no local, parameter,
     /// declaration, import, or declaration of the prelude (UNIT-10,
     /// UNIT-11), each once, where it is first used. In a program that
-    /// has core's module each is reported, `name.unknown`, but for the
-    /// two forms of the language no pass reads yet, `types` and
-    /// `schemas` (GEN-9, GEN-10). In one that has not, no prelude is
-    /// known, and they are only listed here.
+    /// has core's module each unresolved use reports `name.unknown`.
+    /// The `types(Ts)` and `schemas(pack)` view calls are also listed
+    /// here when unbound, and are checked as language forms (GEN-10).
+    /// In a program without core, no prelude is known and unresolved
+    /// uses are only listed here.
     pub prelude_names: Vec<PreludeName>,
     /// Every name used in the module's signatures, bodies, types and
     /// constraints that resolved, with what it resolved to (UNIT-10), in
@@ -293,6 +308,17 @@ pub struct Module {
     /// What each `name<...>(...)` the parser left undecided was decided
     /// to be (GEN-14).
     pub decisions: Vec<Decision>,
+    /// What each resolved reference is bound to (UNIT-10), by the key of
+    /// its `Ref` term in the body store: the published form of
+    /// [`Module::uses`] that converted readers key by (#1254).
+    pub(crate) bindings: HashMap<TermKey, Binding>,
+    /// Statement loop locations that the resolver classified as GEN-17 pack loops.
+    pub(crate) pack_key_loops: HashSet<Location>,
+    /// What each undecided `name<...>(...)` was decided to be (GEN-14),
+    /// by the key of its static selection's term: `Some(true)` for the
+    /// construction, `Some(false)` for the comparison, `None` for an
+    /// unresolved name. The published form of [`Module::decisions`].
+    pub(crate) decided: HashMap<TermKey, Option<bool>>,
     /// What the types of each declaration are: its signature, or its
     /// fields. One for each of `declarations`, in the same order.
     pub details: Vec<Detail>,
@@ -359,6 +385,10 @@ pub struct Module {
     /// a declaration that is no temporal function or has no body
     /// written in HGL.
     pub phases: Vec<Option<Phase>>,
+    /// Which declarations are sources (SOURCE-1), as phase
+    /// classification found them: one entry for each of `declarations`,
+    /// in the same order ([`Module::is_source`]).
+    pub(crate) sources: Vec<bool>,
     /// The module's declaration scope: for each name, the positions in
     /// `declarations` of what it is bound to. One, or the two of a
     /// temporal and value pair (FN-4).
@@ -366,12 +396,27 @@ pub struct Module {
     /// The module's `instantiate` items, each with the position of its
     /// file in `files`. They declare nothing, and name what they request.
     pub(crate) instantiations: Vec<(usize, SyntaxNode)>,
+    /// The owner of each of `instantiations`, in the same order (#1254).
+    pub(crate) instantiation_owners: Vec<OwnerId>,
+    /// The module's `errors` blocks, each with the position of its file
+    /// in `files`, in file and source order (ERR-16).
+    pub(crate) error_blocks: Vec<(usize, hgl_parser::ast::ErrorCodesDecl)>,
+    /// The owner of each of `error_blocks`, in the same order (#1254).
+    pub(crate) error_block_owners: Vec<OwnerId>,
+    /// The codes the module's own `errors` block declares: the first
+    /// block's, less each code the block writes twice or the catalogue
+    /// already has as an execution code (ERR-16).
+    pub error_codes: Vec<String>,
+    /// The codes the module accepts besides the catalogue's execution
+    /// codes: its own and those of every module it imports, directly or
+    /// through their imports (ERR-16). Ask [`Module::accepts_code`].
+    pub(crate) accepted_codes: HashSet<String>,
     /// The calls in each declaration's body that a membership its
     /// `requires` states authorises, whose candidate each instance of
     /// it selects for itself (GEN-3, GEN-7, GEN-5): one entry
     /// for each of `declarations`, in the same order. The body defers
     /// each callee and retains its value phase where known.
-    /// [`Program::instance`] selects the candidate.
+    /// [`Program::make_instance`] selects the candidate.
     pub(crate) selecting: Vec<Vec<crate::values::Selecting>>,
     /// The checked body of each directly invoked anonymous function the
     /// declarations, constants and defaults write. The cycle check reads
@@ -384,6 +429,13 @@ pub struct Module {
 }
 
 impl Module {
+    /// True when `code` is an accepted code of the module: an execution
+    /// code of the catalogue, a code of its registry, or one of a module
+    /// it imports, directly or through their imports (ERR-16).
+    pub fn accepts_code(&self, code: &str) -> bool {
+        hgl_diagnostics::catalogue::is_execution(code) || self.accepted_codes.contains(code)
+    }
+
     /// Qualifies a name with this module's path and its named test's
     /// identity when the declaration belongs to a test (TST-1).
     pub fn qualified_declaration_name(&self, name: &str, test_owner: Option<usize>) -> String {
@@ -395,7 +447,7 @@ impl Module {
 
     /// True where the body of `declaration` has a call whose candidate
     /// is selected for each instance of the declaration: its candidate
-    /// is known only in an instance ([`Program::instance`]), so the
+    /// is known only in an instance ([`Program::make_instance`]), so the
     /// body is written for each.
     pub fn selects_per_instance(&self, declaration: usize) -> bool {
         self.selecting
@@ -408,9 +460,7 @@ impl Module {
     /// `yield` is a source"). A `yield` in an anonymous function inside
     /// it is that function's. An instance of a generic source is one too.
     pub fn is_source(&self, declaration: usize) -> bool {
-        self.declarations
-            .get(declaration)
-            .is_some_and(crate::phases::is_source)
+        self.sources.get(declaration).copied().unwrap_or(false)
     }
 
     /// The declarations `name` is bound to in the module's scope: none,
@@ -448,7 +498,10 @@ pub struct ModuleFile {
     /// (UNIT-2).
     pub imports: Vec<Import>,
     /// The file's syntax tree.
-    pub syntax: SourceFile,
+    pub(crate) syntax: SourceFile,
+    /// The position of the file's header in the body store
+    /// (`crate::body::BodyStore::files`).
+    pub(crate) header: usize,
 }
 
 /// One name bound by a `use` line.
@@ -679,18 +732,18 @@ pub struct Declaration {
     pub file: usize,
     /// The declaration's syntax tree.
     pub(crate) syntax: SyntaxNode,
+    /// The declaration's owner in the body store (#1254), whose site
+    /// index `Typer::node_at` answers as (#1469). A stand-in has the
+    /// owner of what it reads: a test's, a store or run statement's, an
+    /// `instantiate` item's. `None` for a stand-in for a written query
+    /// that no declaration or `instantiate` item holds.
+    pub(crate) owner: Option<OwnerId>,
 }
 
 impl Declaration {
     /// The byte span the whole declaration covers in its source file.
     pub fn span(&self) -> Span {
         self.syntax.span()
-    }
-
-    /// The declaration's syntax tree, exposed for documentation extraction
-    /// until signature rendering moves into the analyser.
-    pub fn syntax_node(&self) -> &SyntaxNode {
-        &self.syntax
     }
 
     /// An implementation inherits the public operator's configuration defaults
@@ -716,6 +769,7 @@ impl Declaration {
         at: Location,
         file: usize,
         syntax: &SyntaxNode,
+        owner: Option<OwnerId>,
         test_only: bool,
     ) -> Declaration {
         Declaration {
@@ -727,6 +781,7 @@ impl Declaration {
             test_owner: None,
             file,
             syntax: syntax.clone(),
+            owner,
         }
     }
 }
@@ -753,6 +808,8 @@ pub struct Test {
     pub file: usize,
     /// The test's syntax tree.
     pub(crate) syntax: SyntaxNode,
+    /// The test's owner in the body store (#1254).
+    pub(crate) owner: OwnerId,
     /// Names private to this test, as positions in the module's declarations.
     pub(crate) scope: HashMap<String, Vec<usize>>,
 }
@@ -761,12 +818,6 @@ impl Test {
     /// The byte span the whole test covers in its source file.
     pub fn span(&self) -> Span {
         self.syntax.span()
-    }
-
-    /// The test's syntax tree, exposed for documentation extraction until
-    /// signature rendering moves into the analyser.
-    pub fn syntax_node(&self) -> &SyntaxNode {
-        &self.syntax
     }
 }
 
@@ -780,6 +831,8 @@ pub struct StoreStatement {
     pub file: usize,
     /// The statement's syntax tree: a `StoreStmt`.
     pub(crate) syntax: SyntaxNode,
+    /// The statement's owner in the body store (#1254).
+    pub(crate) owner: OwnerId,
 }
 
 impl StoreStatement {
@@ -803,6 +856,8 @@ pub struct RunStatement {
     pub file: usize,
     /// The statement's syntax tree: a `RunStmt`.
     pub(crate) syntax: SyntaxNode,
+    /// The statement's owner in the body store (#1254).
+    pub(crate) owner: OwnerId,
 }
 
 impl RunStatement {

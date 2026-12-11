@@ -1,0 +1,106 @@
+file 0 SourceFile@0..199/48 module demo.recovery ModuleDecl@0..20/2
+  items=[o0, o1, o2, o3] examples=[]
+  #0 SourceFile@0..199/48 order=0
+  #1 ModuleDecl@0..20/2 order=1 keyword="module"@0..6
+  #2 ModulePath@7..20/1 order=2 name="demo"@7..11 dot="."@11..12 name="recovery"@12..20
+  #3 Error@60..65/1 order=12 close=")"@60..61 operator="*"@62..63 literal="2"@64..65
+owner o0 demo.recovery.broken function file=0 FnDecl@22..59/9 name="broken"@31..37 modifier="const"@22..27
+  param[0] "a"@38..39 type=n0
+  result=n1 body=n2
+n0 Ref builtin(i64) ScalarType@41..44/1
+n1 Ref builtin(i64) ScalarType@49..52/1
+n2 Region ArrowBody@53..59/3 arrow="=>"@53..55 steps=[] tail=n3
+n3 Apply identity(add_) Binary@56..59/2 operator="+"@58..59
+  left -> n4   right -> n5
+n4 Ref lexical(a) Name@56..57/1
+n5 Gap Missing@59..59/0 surviving=[]
+  #0 FnDecl@22..59/9 order=3 scope=#0 modifier="const"@22..27 keyword="fn"@28..30 name="broken"@31..37
+  #1 ParamList@37..45/3 order=4 scope=#0 open="("@37..38 close=")"@44..45
+  #2 Param@38..44/2 order=5 scope=#0 name="a"@38..39 colon=":"@39..40
+  #3 ScalarType@41..44/1 order=6 scope=#0 keyword="i64"@41..44
+  #4 ReturnType@46..52/2 order=7 scope=#0 wrapped=#5 arrow="->"@46..48
+  #5 ScalarType@49..52/1 order=8 scope=#0 keyword="i64"@49..52
+  #6 ArrowBody@53..59/3 order=9 scope=#6 arrow="=>"@53..55
+  #7 Binary@56..59/2 order=10 scope=#6 operator="+"@58..59
+  #8 Name@56..57/1 order=11 scope=#6 name="a"@56..57
+  #9 Missing@59..59/0 order=10 scope=#6 synthetic
+owner o1 demo.recovery.missing function file=0 FnDecl@67..129/11 name="missing"@76..83 modifier="const"@67..72
+  param[0] "a"@84..85 type=n0
+  result=n1 body=n2
+n0 Ref builtin(i64) ScalarType@87..90/1
+n1 Ref builtin(i64) ScalarType@95..98/1
+n2 Region Block@99..129/5 open="{"@99..100 close="}"@128..129 steps=[n3, n5]
+n3 Bind "x"@109..110 let default=n4 LocalDecl@105..112/1
+n4 Gap Missing@112..112/0 surviving=[]
+n5 Leave owner Return@118..127/3 value=n6
+n6 Apply identity(getitem_) Index@125..127/2 open="["@126..127
+  base -> n7   key -> n8
+n7 Ref lexical(a) Name@125..126/1
+n8 Gap Missing@127..127/0 surviving=[]
+  #0 FnDecl@67..129/11 order=13 scope=#0 modifier="const"@67..72 keyword="fn"@73..75 name="missing"@76..83
+  #1 ParamList@83..91/3 order=14 scope=#0 open="("@83..84 close=")"@90..91
+  #2 Param@84..90/2 order=15 scope=#0 name="a"@84..85 colon=":"@85..86
+  #3 ScalarType@87..90/1 order=16 scope=#0 keyword="i64"@87..90
+  #4 ReturnType@92..98/2 order=17 scope=#0 wrapped=#5 arrow="->"@92..94
+  #5 ScalarType@95..98/1 order=18 scope=#0 keyword="i64"@95..98
+  #6 Block@99..129/5 order=19 scope=#0 open="{"@99..100 close="}"@128..129
+  #7 LocalDecl@105..112/1 order=20 scope=#7 keyword="let"@105..108 name="x"@109..110 equals="="@111..112
+  #8 Return@118..127/3 order=21 scope=#8 keyword="return"@118..124
+  #9 Index@125..127/2 order=22 scope=#8 open="["@126..127
+  #10 Name@125..126/1 order=23 scope=#8 name="a"@125..126
+  #11 Missing@112..112/0 order=20 scope=#7 synthetic
+  #12 Missing@127..127/0 order=22 scope=#8 synthetic
+owner o2 demo.recovery.extra function file=0 FnDecl@131..188/22 name="extra"@140..145 modifier="const"@131..136
+  param[0] "a"@146..147 type=n0
+  result=n1 body=n2
+n0 Ref builtin(i64) ScalarType@149..152/1
+n1 Ref builtin(i64) ScalarType@157..160/1
+n2 Region ArrowBody@161..188/16 arrow="=>"@161..163 steps=[] tail=n3
+n3 Apply identity(add_) Binary@164..188/15 operator="+"@181..182
+  left -> n4   right -> n15
+n4 Apply identity(add_) Binary@164..180/11 operator="+"@172..173
+  left -> n5   right -> n12
+n5 Apply callable(n6) Call@164..171/6
+  positional -> n7 Arg@166..167/2   positional -> n8
+n6 Ref lexical(g) Name@164..165/1
+n7 Ref lexical(a) Name@166..167/1
+n8 Gap Error@169..170/1 operator="%"@169..170 surviving=[]
+n9 Apply identity(getitem_) Index@174..180/4 open="["@175..176 close="]"@179..180
+  base -> n10   key -> n11
+n10 Ref lexical(a) Name@174..175/1
+n11 Atom integer("1") Integer@176..177/1
+n12 Gap Recovered@174..180/4 surviving=[n9, n13]
+n13 Gap Error@178..179/1 surviving=[]
+n14 Ref lexical(a) Name@184..185/1
+n15 Gap Recovered@183..188/3 surviving=[n14 via Paren@183..188/3, n16]
+n16 Gap Error@186..187/1 surviving=[]
+  #0 FnDecl@131..188/22 order=24 scope=#0 modifier="const"@131..136 keyword="fn"@137..139 name="extra"@140..145
+  #1 ParamList@145..153/3 order=25 scope=#0 open="("@145..146 close=")"@152..153
+  #2 Param@146..152/2 order=26 scope=#0 name="a"@146..147 colon=":"@147..148
+  #3 ScalarType@149..152/1 order=27 scope=#0 keyword="i64"@149..152
+  #4 ReturnType@154..160/2 order=28 scope=#0 wrapped=#5 arrow="->"@154..156
+  #5 ScalarType@157..160/1 order=29 scope=#0 keyword="i64"@157..160
+  #6 ArrowBody@161..188/16 order=30 scope=#6 arrow="=>"@161..163
+  #7 Binary@164..188/15 order=31 scope=#6 operator="+"@181..182
+  #8 Binary@164..180/11 order=32 scope=#6 operator="+"@172..173
+  #9 Call@164..171/6 order=33 scope=#6
+  #10 Name@164..165/1 order=34 scope=#6 name="g"@164..165
+  #11 ArgList@165..171/4 order=35 scope=#6 open="("@165..166 comma=","@167..168 close=")"@170..171
+  #12 Arg@166..167/2 order=36 scope=#6 wrapped=#13
+  #13 Name@166..167/1 order=37 scope=#6 name="a"@166..167
+  #14 Error@169..170/1 order=38 scope=#6 operator="%"@169..170
+  #15 Index@174..180/4 order=39 scope=#6 open="["@175..176 close="]"@179..180
+  #16 Name@174..175/1 order=40 scope=#6 name="a"@174..175
+  #17 Integer@176..177/1 order=41 scope=#6 literal="1"@176..177
+  #18 Error@178..179/1 order=42 scope=#6 literal="2"@178..179
+  #19 Paren@183..188/3 order=43 scope=#6 wrapped=#20 open="("@183..184 close=")"@187..188
+  #20 Name@184..185/1 order=44 scope=#6 name="a"@184..185
+  #21 Error@186..187/1 order=45 scope=#6 name="b"@186..187
+  #22 Recovered@174..180/4 order=39 scope=#6 wrapped=#15 synthetic
+  #23 Recovered@183..188/3 order=43 scope=#6 wrapped=#19 synthetic
+owner o3 demo.recovery.half function file=0 FnDecl@190..198/2 name="half"@193..197
+  body=n0
+n0 Gap Missing@198..198/0 surviving=[]
+  #0 FnDecl@190..198/2 order=46 scope=#0 keyword="fn"@190..192 name="half"@193..197
+  #1 ParamList@197..198/1 order=47 scope=#0 open="("@197..198
+  #2 Missing@198..198/0 order=46 scope=#0 synthetic

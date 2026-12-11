@@ -23,9 +23,9 @@ use crate::program::{Binding, DeclarationKind, LocalKind};
 use crate::signals::is_signal;
 use crate::syntax::{child, name_before_less_than, name_token, tokens, ungrouped};
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
-use crate::{codes, error, local_error};
+use crate::{codes, error};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExpressionFit {
     Value,
     InputPattern,
@@ -72,6 +72,22 @@ impl<'a> Typer<'a> {
     }
 
     pub(super) fn expression_with_fit(
+        &mut self,
+        node: &SyntaxNode,
+        expected: Option<&Type>,
+        value_use: ValueUse,
+        fit: ExpressionFit,
+    ) -> Expr {
+        // GEN-5, EXPR-5: a call whose result its place cannot shape is
+        // read once, whatever its place (#1039).
+        if let Some(result) = self.closed_result(node) {
+            return self.memoised_closed(node, expected, (value_use, fit), result);
+        }
+        self.expression_with_fit_read(node, expected, value_use, fit)
+    }
+
+    /// [`Typer::expression_with_fit`], read where it stands.
+    pub(super) fn expression_with_fit_read(
         &mut self,
         node: &SyntaxNode,
         expected: Option<&Type>,
@@ -125,9 +141,17 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> Expr {
+        // RUN-3 places an eval or run before TIME-9 reads an endpoint
+        // argument. A forbidden one falls through to the placement check.
+        let misplaced_run = matches!(
+            ungrouped(node.clone()).kind(),
+            SyntaxKind::EvalExpr | SyntaxKind::RunExpr
+        ) && (!self.env.testing() || self.env.anonymous.is_some());
         // TIME-9: a place that expects an endpoint is given one, and no
         // value: the argument of an `endpoint<T>` parameter.
-        if let Some(Type::Endpoint(_)) = expected {
+        if let Some(Type::Endpoint(_)) = expected
+            && !misplaced_run
+        {
             return self.endpoint_given(node);
         }
         // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
@@ -242,12 +266,16 @@ impl<'a> Typer<'a> {
                 }
                 SyntaxKind::ImpliedMember => self.implied_member(node, expected),
                 SyntaxKind::IndexExpr => self.index(node),
-                // TST-3: "Eval traces are test-local values." An `eval`
-                // anywhere but in a named test is not read.
-                SyntaxKind::EvalExpr if self.env.testing() => self.eval(node),
+                // TST-3: an eval stands among a named test's own
+                // statements, not in a helper or anonymous function.
                 // TST-17: "beside `eval` it writes `run call` (RUN-3),
                 // whose value is the run's output as an eval's is."
-                SyntaxKind::RunExpr if self.env.testing() => self.eval(node),
+                SyntaxKind::EvalExpr | SyntaxKind::RunExpr
+                    if self.env.testing() && self.env.anonymous.is_none() =>
+                {
+                    self.eval(node)
+                }
+                SyntaxKind::EvalExpr | SyntaxKind::RunExpr => self.run_outside_own_statements(node),
                 // A block or an `if` whose value is used.
                 SyntaxKind::Block | SyntaxKind::IfExpr => {
                     let (value, outcome) = self.flow_with_fit(node, expected, value_use, fit);
@@ -486,7 +514,7 @@ impl<'a> Typer<'a> {
                     }
                 };
             }
-            _ => crate::constant::literal(&token),
+            _ => crate::syntax::literal(&token),
         };
         match read {
             Some((value, scalar)) => (ExprKind::Literal(value), Type::Scalar(scalar)),
@@ -743,9 +771,9 @@ impl<'a> Typer<'a> {
             ("a function", "function")
         };
         self.results.diagnostics.emit(
-            local_error(
+            error(
                 Category::Type,
-                codes::local::FUNCTION_VALUE,
+                codes::FUNCTION_VALUE,
                 at,
                 format!(
                     "`{name}` names {what} and cannot be read as a value: call it, or give it \

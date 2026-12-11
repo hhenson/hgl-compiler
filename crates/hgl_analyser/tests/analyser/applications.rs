@@ -520,6 +520,12 @@ fn a_run_statement_that_calls_no_entry_is_reported() {
             "inject global_state{key: 1}\nrun beats()",
             "live.hgl:5:20 injectable/inject.configuration RUN-6",
         ),
+        // Each braces are their own name's: what rejected ones hold is
+        // not read (ERR-9), after a `run_config` that has its own.
+        (
+            "inject run_config{length: 1s}, global_state{step: missing}\nrun beats()",
+            "live.hgl:5:44 injectable/inject.configuration RUN-6",
+        ),
         // RUN-6: "no expression constructs one".
         (
             "inject global_state\nput(global_state, \"bounds\", RunConfig(length: 3s))\nrun beats()",
@@ -530,6 +536,18 @@ fn a_run_statement_that_calls_no_entry_is_reported() {
         let checked = running(run);
         assert_eq!(checked.summary(), [expected], "{run}\n{}", checked.report);
     }
+    // The `run_config` braces written second are still read.
+    let checked =
+        running("inject global_state{step: missing}, run_config{length: absent}\nrun beats()");
+    assert_eq!(
+        checked.summary(),
+        [
+            "live.hgl:5:20 injectable/inject.configuration RUN-6",
+            "live.hgl:5:56 name/name.unknown UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// RUN-6: "It is read in the statements that follow its `inject`, where

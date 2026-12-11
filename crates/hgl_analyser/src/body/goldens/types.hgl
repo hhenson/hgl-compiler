@@ -1,0 +1,9 @@
+module demo.types
+
+fn typed<T, ...Ps>(
+    a: i64, b: Quote, c: Box<i64>, d: pc::Curve, e: Ps[arg], f: strip_null(T),
+    g: tuple<i64, str>, h: list<f64, 3>, i: list<f64, unbounded>, j: set<str>,
+    k: dict<str, f64>, l: rolling_window<f64, 5m>, m: signal, n: endpoint<f64>,
+    o: atomic<Quote>, p: result<f64, error>, q: delta<list<f64>>, r: f64?,
+    s: fn(i64, price: f64) -> bool, t: tuple<>,
+) -> ref i64 => a

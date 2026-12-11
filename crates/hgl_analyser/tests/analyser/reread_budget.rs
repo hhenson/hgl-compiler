@@ -241,35 +241,82 @@ fn a_published_delta_is_judged_after_any_count() {
 }
 
 /// A construct whose judging reads its expressions again more often
-/// than this compiler does for one statement is reported (local
-/// `reading.limit`), and is never left unjudged: a comparison of lists
-/// nested eight deep tries each level as each candidate's parameter.
-/// The statement after it is judged as it would be alone.
+/// than this compiler does for one statement is reported
+/// (`reading.limit`), and is never left unjudged: a call nested forty
+/// deep whose result its place decides, `pick<T>(values: list<T>) -> T`,
+/// tries each level as each candidate's parameter, and each candidate
+/// expects the level inside as a different type, so no reading of it
+/// stands for another (#1039). The statement after it is judged as it
+/// would be alone.
 #[test]
 fn a_construct_past_its_allowance_is_reported_and_the_next_is_judged() {
-    let mut nested = String::from("maybe == null");
-    for _ in 0..8 {
-        nested = format!("[{nested}] == [true]");
-    }
+    let depth = 40;
+    let nested = format!("{}1{}", "pick([".repeat(depth), "])".repeat(depth));
     let text = format!(
-        "module m\nconst fn nested(maybe: i64?) -> i64 {{\n    let held = {nested}\n    \
+        "module m\n\
+         operator pick<T>(values: list<T>) -> T\n\
+         impl const fn pick(values: list<i64>) -> i64 => values[0]\n\
+         impl const fn pick(values: list<f64>) -> f64 => values[0]\n\
+         const fn nested(maybe: i64?) -> i64 {{\n    let held = {nested}\n    \
          let wrong = true + .nan\n    return 0\n}}\n"
     );
-    let checked = check(&[("m.hgl", &text)]);
+    let checked = on_sized_stack(text);
     assert_eq!(
-        checked.summary(),
+        checked,
         [
-            "m.hgl:3:5 local:type/reading.limit EXPR-5",
-            "m.hgl:4:22 operator/operator.no_candidate OPS-1",
+            "m.hgl:6:5 type/reading.limit EXPR-5",
+            "m.hgl:7:22 operator/operator.no_candidate OPS-1",
         ]
     );
 }
 
-/// FN-17 and EXPR-5: the final selected callback uses the same reading
-/// allowance as the trials, even when its result is inferred as none.
+/// The findings of a module `m` of `text`, checked on the analyser's
+/// sized stack, as `hgl` checks it: deep nesting needs it.
+fn on_sized_stack(text: String) -> Vec<String> {
+    std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(move || check(&[("m.hgl", &text)]).summary())
+        .expect("a thread starts")
+        .join()
+        .expect("the analyser fits the stack")
+}
+
+/// EXPR-5, GEN-5: a comparison of lists nested as deep as the parser
+/// admits is judged, with no report of its own, and the statement after
+/// it as it would be alone. Each level tries the level inside as each
+/// candidate's parameter. A comparison's result is a `bool` whatever its
+/// place, so its reading is kept and used again for each (#1039):
+/// before readings were kept four levels were past the allowance, and
+/// before they were kept whatever the place, eight.
 #[test]
-fn resultless_callbacks_use_the_construct_reading_allowance() {
-    for (depth, resultless) in [(6, true), (13, true), (14, false)] {
+fn a_nested_comparison_is_judged_at_any_depth() {
+    for depth in [4, 7, 8, 16, 40] {
+        let mut nested = String::from("maybe == null");
+        for _ in 0..depth {
+            nested = format!("[{nested}] == [true]");
+        }
+        let text = format!(
+            "module m\nconst fn nested(maybe: i64?) -> i64 {{\n    let held = {nested}\n    \
+             let wrong = true + .nan\n    return 0\n}}\n"
+        );
+        assert_eq!(
+            on_sized_stack(text),
+            ["m.hgl:4:22 operator/operator.no_candidate OPS-1"],
+            "depth {depth}"
+        );
+    }
+}
+
+/// FN-17 and EXPR-5: a callback given to an operator is read under the
+/// call's template and again where the call is committed. Its reading is
+/// kept by node, template and the state it is read in, and a reading
+/// used again spends none of the statement's allowance, so callbacks
+/// nested through the operator are judged at any depth, with a result
+/// or with none (#821, #1039). Thirteen resultless levels were past the
+/// allowance (`reading.limit`) before readings were kept.
+#[test]
+fn nested_callbacks_are_judged_within_the_construct_reading_allowance() {
+    for (depth, resultless) in [(6, true), (13, true), (14, false), (40, true), (40, false)] {
         let mut nested = if resultless {
             format!("record(x{depth})")
         } else {
@@ -294,14 +341,18 @@ fn resultless_callbacks_use_the_construct_reading_allowance() {
              impl fn visit<R>(f: fn(i64) -> R, value: i64) -> R => f(value)\n\
              fn run_it(value: i64) {body}\n"
         );
-        let checked = check(&[("m.hgl", &text)]);
-        if resultless && depth == 13 {
-            assert_eq!(
-                checked.summary(),
-                ["m.hgl:5:4 local:type/reading.limit EXPR-5"]
-            );
-        } else {
-            assert!(checked.summary().is_empty(), "{}", checked.report);
-        }
+        // Forty levels need the analyser's sized stack, as in `hgl`.
+        let worker = std::thread::Builder::new()
+            .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+            .spawn(move || {
+                let checked = check(&[("m.hgl", &text)]);
+                assert!(
+                    checked.summary().is_empty(),
+                    "depth {depth}, resultless {resultless}: {}",
+                    checked.report
+                );
+            })
+            .expect("a thread starts");
+        worker.join().expect("the analyser fits the stack");
     }
 }

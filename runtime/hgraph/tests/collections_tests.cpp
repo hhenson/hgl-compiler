@@ -1,9 +1,12 @@
 // Unit tests of sets, dictionaries, structs, abstract structs and their deltas
-// as values (collections.h).
+// as values (collections.h), and the order of two values of an abstract struct
+// (parent_order.h).
 #include <hglrt/collections.h>
+#include <hglrt/parent_order.h>
 
 #include <doctest/doctest.h>
 
+#include <array>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -67,6 +70,37 @@ struct Square {
 
     friend bool operator==(const Square&, const Square&) = default;
 };
+/// A struct that inherits from `Shape` with a field that has no order.
+struct Marked {
+    i64 id;
+    std::optional<i64> mark;
+
+    friend bool operator==(const Marked&, const Marked&) = default;
+};
+
+/// A struct that inherits from `Shape` with a set's and a dictionary's delta,
+/// each a type of its own with no order (TYPE-16b).
+struct Changed {
+    i64 id;
+    hglrt::set_delta<i64> moved;
+    hglrt::dict_delta<str, i64> booked;
+
+    friend bool operator==(const Changed&, const Changed&) = default;
+};
+
+/// A struct's delta as the compiler writes one, named a delta (`type_named`).
+/// Only its classification is checked, so it declares no `==`.
+struct PointDelta {
+    f64 x;
+};
+
+/// A struct that holds itself through a list (TYPE-6).
+struct Tree {
+    i64 value;
+    hglrt::list<Tree> children;
+
+    friend bool operator==(const Tree&, const Tree&) = default;
+};
 
 } // namespace
 
@@ -81,6 +115,35 @@ struct hglrt::fields<Round> {
 template <>
 struct hglrt::fields<Square> {
     static constexpr auto members = std::tuple{&Square::id, &Square::side};
+};
+template <>
+struct hglrt::fields<Marked> {
+    static constexpr auto members = std::tuple{&Marked::id, &Marked::mark};
+};
+template <>
+struct hglrt::fields<Changed> {
+    static constexpr auto members = std::tuple{&Changed::id, &Changed::moved, &Changed::booked};
+};
+template <>
+struct hglrt::fields<PointDelta> {
+    static constexpr auto members = std::tuple{&PointDelta::x};
+};
+template <>
+struct hglrt::type_named<PointDelta> {
+    // `named_delta` reads `delta` alone.
+    static constexpr bool delta = true;
+};
+template <>
+struct hglrt::fields<Tree> {
+    static constexpr auto members = std::tuple{&Tree::value, &Tree::children};
+};
+template <>
+struct hglrt::parents<Marked> {
+    using type = std::tuple<Shape>;
+};
+template <>
+struct hglrt::parents<Changed> {
+    using type = std::tuple<Shape>;
 };
 template <>
 struct hglrt::parents<Round> {
@@ -405,6 +468,73 @@ TEST_CASE("a value of an abstract struct holds a struct that inherits from it (T
     CHECK(converted.size() == 1);
     CHECK(converted[0].id() == 3);
     static_assert(!std::is_constructible_v<Shape, Point>);
+}
+
+TEST_CASE("two values of an abstract struct compare by the struct each holds (OPS-14)") {
+    using hglrt::CmpResult;
+    const auto compare = [](const Shape& lhs, const Shape& rhs) { return hglrt::compare__S_S(lhs, rhs); };
+    // One struct: field by field, in order.
+    CHECK(compare(Round{1, 2.0}, Round{1, 3.0}) == CmpResult::less);
+    CHECK(compare(Round{2, 0.0}, Round{1, 3.0}) == CmpResult::greater);
+    CHECK(compare(Round{1, -0.0}, Round{1, 0.0}) == CmpResult::equivalent);
+    CHECK(compare(Round{1, std::numeric_limits<f64>::quiet_NaN()}, Round{1, 0.0}) == CmpResult::unordered);
+    // Two structs, whatever their fields: unordered.
+    CHECK(compare(Round{1, 2.0}, Square{1, 2.0}) == CmpResult::unordered);
+    CHECK(compare(Square{1, 2.0}, Round{2, 2.0}) == CmpResult::unordered);
+    // A field with no order counts by its `==`, after the fields before it.
+    CHECK(compare(Marked{1, 7}, Marked{2, 3}) == CmpResult::less);
+    CHECK(compare(Marked{1, 7}, Marked{1, 7}) == CmpResult::equivalent);
+    CHECK(compare(Marked{1, std::nullopt}, Marked{1, std::nullopt}) == CmpResult::equivalent);
+    CHECK(compare(Marked{1, 7}, Marked{1, 8}) == CmpResult::unordered);
+    CHECK(compare(Marked{1, 7}, Marked{1, std::nullopt}) == CmpResult::unordered);
+    // A set's and a dictionary's delta have no order (TYPE-16b): each counts
+    // by its `==`, not by its properties' sizes (hgl-compiler#1508).
+    const hglrt::set_delta<i64> added{{2}, {}};
+    const hglrt::dict_delta<str, i64> booked{{{"a", 1}}, {"a"}};
+    const hglrt::dict_delta<str, i64> dropped{{}, {"a"}};
+    CHECK(compare(Changed{1, added, booked}, Changed{1, added, booked}) == CmpResult::equivalent);
+    CHECK(compare(Changed{1, {}, {}}, Changed{1, {}, {}}) == CmpResult::equivalent);
+    CHECK(compare(Changed{1, {}, booked}, Changed{1, added, booked}) == CmpResult::unordered);
+    CHECK(compare(Changed{1, added, booked}, Changed{1, {}, booked}) == CmpResult::unordered);
+    CHECK(compare(Changed{1, added, dropped}, Changed{1, added, booked}) == CmpResult::unordered);
+    CHECK(compare(Changed{1, added, booked}, Changed{1, added, dropped}) == CmpResult::unordered);
+    // A field before them still decides.
+    CHECK(compare(Changed{1, added, booked}, Changed{2, {}, dropped}) == CmpResult::less);
+}
+
+TEST_CASE("a part has core's order where each of its parts has one (OPS-14, TYPE-6)") {
+    using hglrt::detail::has_order;
+    using hglrt::detail::order_of;
+    static_assert(has_order<i64>() && has_order<str>() && has_order<hglrt::bytes>());
+    static_assert(has_order<hglrt::list<i64>>() && has_order<std::array<f64, 2>>());
+    static_assert(has_order<std::tuple<i64, str>>() && has_order<Point>() && has_order<Shape>());
+    static_assert(has_order<hglrt::set<std::optional<i64>>>());
+    static_assert(has_order<hglrt::dict<i64, std::optional<i64>>>());
+    static_assert(!has_order<std::optional<i64>>() && !has_order<hglrt::list<std::optional<i64>>>());
+    static_assert(!has_order<std::tuple<i64, std::optional<i64>>>() && !has_order<Marked>());
+    static_assert(has_order<Tree>());
+    // A delta that is a type of its own is no concrete struct (TYPE-16b).
+    static_assert(!has_order<hglrt::set_delta<i64>>() && !has_order<hglrt::dict_delta<str, i64>>());
+    static_assert(!has_order<PointDelta>() && !has_order<Changed>());
+    static_assert(hglrt::detail::concrete_struct<Point> && !hglrt::detail::concrete_struct<PointDelta>);
+    using std::partial_ordering;
+    // A list: length first, then the first position that is not equivalent.
+    CHECK(order_of(hglrt::list<i64>{9}, hglrt::list<i64>{0, 0}) == partial_ordering::less);
+    CHECK(order_of(hglrt::list<i64>{1, 3}, hglrt::list<i64>{1, 2}) == partial_ordering::greater);
+    CHECK(order_of(hglrt::list<i64>{}, hglrt::list<i64>{}) == partial_ordering::equivalent);
+    CHECK(order_of(std::tuple<i64, str>{1, "b"}, std::tuple<i64, str>{1, "c"}) == partial_ordering::less);
+    // A set and a dictionary: size first, then equal or unordered.
+    CHECK(order_of(hglrt::set<i64>{5}, hglrt::set<i64>{1, 2}) == partial_ordering::less);
+    CHECK(order_of(hglrt::set<i64>{1}, hglrt::set<i64>{2}) == partial_ordering::unordered);
+    const hglrt::dict<i64, i64> entries{{1, 2}};
+    CHECK(order_of(entries, hglrt::dict<i64, i64>{{1, 2}}) == partial_ordering::equivalent);
+    CHECK(order_of(entries, hglrt::dict<i64, i64>{{1, 3}}) == partial_ordering::unordered);
+    // A struct within its own cycle.
+    const Tree low{1, {Tree{2, {}}}};
+    const Tree high{1, {Tree{3, {}}}};
+    CHECK(order_of(low, high) == partial_ordering::less);
+    CHECK(order_of(low, low) == partial_ordering::equivalent);
+    CHECK(low != high);
 }
 
 TEST_CASE("a field of an abstract struct assigned changes that value alone (EXPR-3, TYPE-5)") {

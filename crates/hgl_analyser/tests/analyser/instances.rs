@@ -1,11 +1,11 @@
-//! The analyser's `Program::instance`: a generic declaration for the
-//! types of one call of it. Each test cites its rule.
+//! Generic instances in the analyser, from calls and standalone requests.
+//! Each test cites its rule.
 
 use crate::common;
 
 use common::{Checked, body, module};
 use hgl_analyser::hir::{Answer, Body, Callee, Expr, ExprKind, Raise, Value, walk_statements};
-use hgl_analyser::{Argument, Detail, Signature};
+use hgl_analyser::{Argument, Constant, ConstantValue, Detail, Scalar, Signature, Type};
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -16,6 +16,63 @@ const INSTANCE_CALLS: [&str; 4] = [
     "apply(fn(inner) => checked(inner), value)",
     "relay(value)",
 ];
+
+/// GEN-8, GEN-13, TYPE-18, EXPR-1: either spelling requests the same
+/// specialization, and writing both produces just one request.
+#[test]
+fn standalone_instantiation_deduplicates_grouped_type_queries() {
+    let definition = "const fn tagged<const K: Type>() -> Type => K\n";
+    let ungrouped = "instantiate tagged<type(1)>\n";
+    let grouped = "instantiate tagged<(type(1))>\n";
+    for source in [
+        format!("{definition}{ungrouped}"),
+        format!("{definition}{grouped}"),
+        format!("{definition}{ungrouped}{grouped}"),
+    ] {
+        let checked = module(&source);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let requests = &checked.modules()[0].instantiation_requests;
+        let [request] = requests.as_slice() else {
+            panic!("expected one specialization for {source}, got {requests:?}");
+        };
+        let target = &checked.program.modules[request.target.0].declarations[request.target.1];
+        assert_eq!(target.name, "tagged");
+        assert!(
+            matches!(
+                request.generics.as_slice(),
+                [Argument::Constant(Constant {
+                    value: ConstantValue::Type(ty),
+                    ..
+                })] if **ty == Type::Scalar(Scalar::I64)
+            ),
+            "expected the i64 descriptor for {source}, got {:?}",
+            request.generics,
+        );
+    }
+}
+
+/// GEN-8, TYPE-18: evaluate the whole deferred constant in the request's
+/// scope after checking its cold operands.
+#[test]
+fn standalone_instantiation_evaluates_the_deferred_constant() {
+    let checked = module(concat!(
+        "const fn accept<const K: bool>() -> bool => K\n",
+        "const fn number() -> i64 => 1\n",
+        "instantiate accept<(type(number()) == type(2))>\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let requests = &checked.modules()[0].instantiation_requests;
+    let [request] = requests.as_slice() else {
+        panic!("expected one specialization, got {requests:?}");
+    };
+    assert!(matches!(
+        request.generics.as_slice(),
+        [Argument::Constant(Constant {
+            value: ConstantValue::Bool(true),
+            ..
+        })]
+    ));
+}
 
 /// FN-19: a computed entry has the pass's type. A written argument
 /// still takes its place's type (EXPR-5, TYPE-7, TYPE-14).
@@ -126,8 +183,8 @@ fn selected_arguments_are_checked_through_functions_and_forwarded_packs() {
 #[test]
 fn computed_pack_passes_check_selected_calls_at_the_making_call() {
     for (entry, codes) in [
-        ("ident_i(cb)", &["local:type/function.value"][..]),
-        ("holder(x: cb).x", &["local:type/function.value"][..]),
+        ("ident_i(cb)", &["type/function.value"][..]),
+        ("holder(x: cb).x", &["type/function.value"][..]),
         (
             "identity(1, 2, 3)",
             &["type/argument.unexpected", "type/argument.unexpected"][..],
@@ -466,10 +523,14 @@ fn called(checked: &Checked, body: &Body) -> Vec<String> {
 /// The instance the first call in the body of `name` asks for.
 fn first_instance(checked: &Checked, name: &str) -> (Signature, Body) {
     let (module, declaration, generics, requirements) = calls(body(checked, name)).remove(0);
-    checked
-        .program
-        .instance(module, declaration, &generics, &requirements)
-        .expect("the callee has a body")
+    crate::common::instance(
+        &checked.program,
+        (module, declaration),
+        &generics,
+        &requirements,
+        hgl_analyser::InstanceInputs::default(),
+    )
+    .expect("the callee has a body")
 }
 
 /// GEN-7: a selected result reaches inferred bindings and calls that
@@ -1108,10 +1169,14 @@ fn a_call_in_an_instance_asks_for_a_whole_instance() {
     assert_eq!(called(&checked, &outer), ["twice(T) <i64>"]);
     // The call of `twice` in that instance: its own instance.
     let (module, declaration, generics, requirements) = calls(&outer).remove(0);
-    let (taken, twice) = checked
-        .program
-        .instance(module, declaration, &generics, &requirements)
-        .expect("`twice` has a body");
+    let (taken, twice) = crate::common::instance(
+        &checked.program,
+        (module, declaration),
+        &generics,
+        &requirements,
+        hgl_analyser::InstanceInputs::default(),
+    )
+    .expect("`twice` has a body");
     assert_eq!(signature(&taken), "(value: i64) -> i64");
     assert_eq!(called(&checked, &twice), ["fuse(i64, i64)"]);
 }
@@ -1244,10 +1309,14 @@ fn a_graphs_instance_reaches_the_value_candidate() {
     assert_eq!(signature(&taken), "(lhs: f64, rhs: f64) -> f64");
     assert_eq!(called(&checked, &graph), ["add_(T, T) <f64, .identity>"]);
     let (module, declaration, generics, requirements) = calls(&graph).remove(0);
-    let (taken, node) = checked
-        .program
-        .instance(module, declaration, &generics, &requirements)
-        .expect("core's candidate has a body");
+    let (taken, node) = crate::common::instance(
+        &checked.program,
+        (module, declaration),
+        &generics,
+        &requirements,
+        hgl_analyser::InstanceInputs::default(),
+    )
+    .expect("core's candidate has a body");
     assert_eq!(signature(&taken), "(lhs: f64, rhs: f64) -> f64");
     // Its one required call, in the hook for both inputs valid.
     assert_eq!(called(&checked, &node), ["add_(f64, f64)"]);

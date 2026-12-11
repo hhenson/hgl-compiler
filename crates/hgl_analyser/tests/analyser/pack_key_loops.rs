@@ -5,9 +5,10 @@
 
 use crate::common;
 
-use common::{Checked, body, module};
-use hgl_analyser::hir::{ExprKind, PackKey, Stmt, TypePackArgument, Value, walk_statements};
-use hgl_analyser::{InstanceInputs, Scalar, Type};
+use common::{Checked, body, check, module};
+use hgl_analyser::hir::{ExprKind, PackKey, Stmt, Value, walk_statements};
+use hgl_analyser::instance_set::{GenericArg, PackArg, TypeKey};
+use hgl_analyser::{Scalar, Type};
 
 /// The declaration `name` of module `m` as a `(module, declaration)`.
 fn declared(checked: &Checked, name: &str) -> (usize, usize) {
@@ -25,43 +26,40 @@ fn declared(checked: &Checked, name: &str) -> (usize, usize) {
     (module, declaration)
 }
 
-/// The instance body of `name`, whose reflected pack is the given
-/// `keys` and types, in that order. The function argument slot stays
-/// unbound; the bodies of the tests here never call it.
+/// The instance body of `name` a call in the program makes, whose
+/// reflected pack is the given `keys` and types, in that order (GEN-17).
 fn instance_with_keys(
     checked: &Checked,
     name: &str,
     keys: &[(&str, Type)],
 ) -> hgl_analyser::hir::Body {
     let declaration = declared(checked, name);
-    let pack = TypePackArgument {
-        parameter: 0,
-        types: keys.iter().map(|(_, ty)| ty.clone()).collect(),
-        infer_from_arguments: false,
-        forwarded_from: None,
-        tuple_sources: Vec::new(),
-        reflected: None,
+    common::monomorphise(&checked.program);
+    let program = &checked.program;
+    let wanted = PackArg {
         keys: keys
             .iter()
             .map(|(key, _)| PackKey::Name((*key).to_string()))
             .collect(),
+        types: keys
+            .iter()
+            .map(|(_, ty)| TypeKey::of(program, ty))
+            .collect(),
+        reflected: None,
     };
-    checked
-        .program
-        .instance_with_inputs(
-            declaration,
-            &[],
-            &[],
-            InstanceInputs {
-                functions: &[],
-                type_packs: &[pack],
-                pack_inputs: Some(&[]),
-                constants: &[],
-                test_candidates: None,
-            },
-        )
-        .expect("the instance checks")
-        .1
+    let set = program.instances();
+    let id = set
+        .of_declaration(declaration)
+        .iter()
+        .copied()
+        .find(|&id| {
+            matches!(
+                set.get(id).key().generics.as_slice(),
+                [GenericArg::Pack(pack)] if pack.keys == wanted.keys && pack.types == wanted.types
+            )
+        })
+        .expect("a call makes the instance");
+    set.get(id).body().clone()
 }
 
 /// The `str` constants read in a body, in order (the pass keys among
@@ -78,15 +76,15 @@ fn string_literals(body: &hgl_analyser::hir::Body) -> Vec<String> {
     seen
 }
 
-/// The issue's example: `arg_keys(Ps)` in a standalone loop of a value
-/// function, with the reflected pack's keys in declared order.
+/// GEN-7 and GEN-17: an unbound `arg_keys(Ps)` in a standalone loop
+/// unrolls the reflected keys in declared order, even when grouped.
 #[test]
 fn the_issue_example_unrolls_one_pass_per_key() {
     let checked = module(concat!(
         "fn fields(head: i64, tail: i64) -> i64 { when { return head + tail } }\n",
         "fn inspect<...Ps>(source: fn(...{Ps}) -> i64, input: i64) -> i64 {\n",
         "    var count = 0\n",
-        "    for key in arg_keys(Ps) {\n",
+        "    for key in (arg_keys(Ps)) {\n",
         "        count += 1\n",
         "    }\n",
         "    return input + count\n",
@@ -116,6 +114,41 @@ fn the_issue_example_unrolls_one_pass_per_key() {
         increments += usize::from(matches!(value.kind, ExprKind::Literal(Value::Int(1))));
     });
     assert_eq!(increments, 2, "one `count += 1` per key");
+}
+
+/// UNIT-2 and GEN-17: an import alias used bare rejects at the callee,
+/// even when the argument is a valid type pack and the domain is grouped.
+#[test]
+fn arg_keys_alias_rejects_bare_statement_loop_domains() {
+    let checked = check(&[
+        ("feeds.hgl", "module feeds\n"),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "use feeds as arg_keys\n",
+                "fn inspect<...Ps>(source: fn(...{Ps}) -> i64, input: i64) -> i64 {\n",
+                "    for key in arg_keys(Ps) {}\n",
+                "    for key in (arg_keys(Ps)) {}\n",
+                "    return input\n",
+                "}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:16 name/alias.unqualified UNIT-2",
+            "m.hgl:5:17 name/alias.unqualified UNIT-2",
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(checked.findings.iter().all(|f| f.primary == "arg_keys"));
+    assert!(matches!(
+        body(&checked, "inspect").statements.as_slice(),
+        [Stmt::For { .. }, Stmt::For { .. }, Stmt::Return { .. }]
+    ));
 }
 
 /// A pass reads its key as the constant it is: a name as a `str`, in

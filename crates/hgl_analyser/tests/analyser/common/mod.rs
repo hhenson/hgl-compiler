@@ -234,6 +234,34 @@ pub fn module(text: &str) -> Checked {
 }
 
 /// The typed body of the function `name` of module `m`.
+/// Makes the instances `program` asks for (GEN-2, FN-17), under the
+/// hgraph target's limits.
+pub fn monomorphise(program: &Program) {
+    let limits = hgl_analyser::CallableLimits {
+        size: 200_000,
+        depth: 512,
+        growth: 64,
+    };
+    hgl_analyser::monomorphise(program, limits, &mut Diagnostics::new());
+}
+
+/// The signature and body of the instance of `declaration` a call
+/// makes, read from the program's one instance table (GEN-2) once the
+/// monomorphisation pass has made the program's instances: `None` where
+/// neither the checks nor the pass made it.
+pub fn instance(
+    program: &Program,
+    declaration: (usize, usize),
+    generics: &[hgl_analyser::Argument],
+    requirements: &[hgl_analyser::hir::Answer],
+    inputs: hgl_analyser::InstanceInputs<'_>,
+) -> Option<(hgl_analyser::Signature, Body)> {
+    monomorphise(program);
+    let key = program.instance_key(declaration, generics, requirements, inputs);
+    let made = program.instance(program.instances().find(&key)?);
+    Some((made.signature().clone(), made.body().clone()))
+}
+
 pub fn body<'a>(checked: &'a Checked, name: &str) -> &'a Body {
     let module = checked.program.module("m").expect("module m exists");
     let index = module
@@ -405,6 +433,54 @@ pub fn example_modules() -> Vec<Sample> {
         "no HGL found under spec/; run `git submodule update --init`"
     );
     samples
+}
+
+/// Every piece of HGL in the pinned specification and core: each
+/// fenced `hgl` block of their Markdown and each `.hgl` file.
+pub fn spec_hgl() -> Vec<Sample> {
+    let mut files = Vec::new();
+    files_under(&spec_root(), &mut files);
+    let mut samples = Vec::new();
+    for path in files {
+        match path.extension().and_then(|extension| extension.to_str()) {
+            Some("md") => samples.extend(hgl_blocks(&read(&path)).into_iter().map(
+                |(line, text)| Sample {
+                    origin: format!("{}:{line}", origin(&path)),
+                    text,
+                },
+            )),
+            Some("hgl") => samples.push(Sample {
+                origin: origin(&path),
+                text: read(&path),
+            }),
+            _ => {}
+        }
+    }
+    assert!(
+        !samples.is_empty(),
+        "no HGL found under spec/; run `git submodule update --init`"
+    );
+    samples
+}
+
+/// Every `.hgl` file of the workspace's `examples/` (#1216).
+pub fn workspace_examples() -> Vec<Sample> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut files = Vec::new();
+    files_under(&root, &mut files);
+    files
+        .iter()
+        .filter(|path| path.extension().is_some_and(|extension| extension == "hgl"))
+        .map(|path| Sample {
+            origin: path
+                .strip_prefix(&root)
+                .unwrap_or(path)
+                .display()
+                .to_string()
+                .replace('\\', "/"),
+            text: read(path),
+        })
+        .collect()
 }
 
 /// Every `.hgl` file under `directory` of `spec/`.

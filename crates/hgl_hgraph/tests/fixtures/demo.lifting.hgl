@@ -316,3 +316,5 @@ test a_raised_error_keeps_its_provenance {
     let first = earliest_start + 1us
     assert eval provenance(value: [8, -1], repeat: [_, _, _, true]) == [_, _, _, first]
 }
+
+errors { "made.up" }

@@ -8,6 +8,7 @@ parser: done
 
 - A documentation comment attaches to the declaration after it; repeated or unattached ones rejected
 - Native properties follow the attachment rules for struct fields, and the documentation model carries their own sections
+- A code in a module's `errors` block (ERR-16) takes the comment before it. The documentation stage does not yet publish it.
 
 ## SDOC-2
 
@@ -19,7 +20,7 @@ docs: done
 
 analyser: partial
 
-- A key of an `Args:` or a `Type Args:` section, a name and a `:` four spaces in once SDOC-2's common indentation is removed, names a parameter or a generic parameter of what the comment documents; a declaration with none has none to name (`doc.unknown_key`)
+- A key of an `Args:` or a `Type Args:` section, a name and a `:` four spaces in once SDOC-2's common indentation is removed, names a parameter or a generic parameter of what the comment documents; a declaration with none has none to name (`doc.unknown_key`). This includes an individual error code's attached documentation (SDOC-1)
 - Left: `Requires:` and `Properties:` keys, which the chapter does not say how to write; `Args:` of a struct, whose fields are its construction's arguments
 
 docs: partial
@@ -32,6 +33,10 @@ docs: partial
 
 ## SDOC-4
 
+analyser: done
+
+- Projects written signatures, reference sites, interface annotations and attached comments from the analysed declarations
+
 docs: done
 
 - JSON and HTML keep interfaces, candidates and members distinct, with their own signatures, comments and source parts
@@ -39,7 +44,7 @@ docs: done
 - HTML parameter tables show argument modes and pack marks
 - HTML shows a candidate's implementing module and lists its contribution on that module's page; the full article stays with the owning operator
 - Module contents link to declaration articles; signatures link visible names in their source scope
-- Signature binding sites stay plain for constants, functions and types; initializer locals and iteration patterns come from their syntax nodes, including both dictionary names and list/pack comprehensions
+- Signature binding sites, initializer locals and iteration patterns stay plain, including both dictionary names and list/pack comprehensions
 - Missing argument tables precede authored sections while introductory prose and explicit table sections keep their order
 
 ## SDOC-5
@@ -85,6 +90,7 @@ parser: done
 analyser: done
 
 - Example tests use the containing module's ordinary named-test scope
+- Documentation views supply the written HGL fences and classify them as runnable or shown
 
 runner: done
 
