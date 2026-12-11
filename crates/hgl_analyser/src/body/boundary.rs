@@ -61,9 +61,10 @@ pub(crate) const CONVERTED: &[&str] = &[
 /// reviewer, and its pull request names the rule that judges the written
 /// form there (the design's "Rule and origin evidence" column). Every
 /// converted file has a row, and every row is a converted file. The
-/// counts were set on main `a416baf4`, before the rule; #1558 lowers
-/// those of `phases.rs`, `forms.rs`, `read.rs` and `read/forms.rs`, and
-/// #1041 replaces `constant.rs`.
+/// counts of slices 2 to 4 were set on main `a416baf4`, and family 1's
+/// when #1546 landed, both before the rule. #1558 lowers those of
+/// `phases.rs`, `forms.rs`, `read.rs` and `read/forms.rs`, and #1041
+/// replaces `constant.rs`.
 pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 2 (#1438).
     ("assemble.rs", 1),
@@ -86,6 +87,10 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("read/scan.rs", 33),
     ("types.rs", 0),
     ("constant.rs", 48),
+    // Slice 5 (#1441), family 1 (#1546, landed before the rule).
+    ("values.rs", 2),
+    ("values/modes.rs", 0),
+    ("values/fit.rs", 0),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.
