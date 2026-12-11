@@ -481,7 +481,7 @@ impl Module {
             return None;
         }
         let file = self.files.first()?;
-        let path = file.syntax.node().application_decl()?.path()?;
+        let path = file.syntax.syntax_node().application_decl()?.path()?;
         Some(Location::new(file.file, path.syntax().span()))
     }
 }
@@ -742,14 +742,14 @@ pub struct Declaration {
 impl Declaration {
     /// The byte span the whole declaration covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.node().span()
+        self.syntax.syntax_node().span()
     }
 
     /// An implementation inherits the public operator's configuration defaults
     /// (GEN-6). Only their defining declaration owns the open generic calls.
     pub fn declares_default(&self, default: &DefaultExpr) -> bool {
         let at = default.value.at;
-        let span = self.syntax.node().span();
+        let span = self.syntax.syntax_node().span();
         at.file == self.at.file && span.start <= at.span.start && at.span.end <= span.end
     }
 
@@ -816,7 +816,7 @@ pub struct Test {
 impl Test {
     /// The byte span the whole test covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.node().span()
+        self.syntax.syntax_node().span()
     }
 }
 
@@ -837,12 +837,12 @@ pub struct StoreStatement {
 impl StoreStatement {
     /// The byte span the statement covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.node().span()
+        self.syntax.syntax_node().span()
     }
 
     /// The statement's syntax tree, exposed for CLI configuration replacement.
     pub fn syntax_node(&self) -> &SyntaxNode {
-        self.syntax.node()
+        self.syntax.syntax_node()
     }
 }
 
@@ -862,7 +862,7 @@ pub struct RunStatement {
 impl RunStatement {
     /// The byte span the statement covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.node().span()
+        self.syntax.syntax_node().span()
     }
 }
 

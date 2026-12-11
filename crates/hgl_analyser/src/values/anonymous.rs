@@ -72,7 +72,7 @@ impl Typer<'_> {
                     self.env
                         .declaration
                         .syntax
-                        .node()
+                        .syntax_node()
                         .descendants()
                         .any(|node| {
                             node.kind() == SyntaxKind::CallExpr

@@ -141,7 +141,7 @@ pub(super) fn instantiation_syntax(
         .zip(&module.instantiation_owners)
         .find_map(|((file_index, handle), owner)| {
             let file = module.files.get(*file_index)?.file;
-            let span = handle.node().span();
+            let span = handle.syntax_node().span();
             (file == at.file && span.start <= at.span.start && at.span.end <= span.end)
                 .then(|| (*file_index, handle.clone(), *owner))
         })
@@ -519,7 +519,7 @@ fn bind_candidate_generics(
         let GenericKind::Value(declared) = &generic.kind else {
             continue;
         };
-        let Some(default) = generic_default(candidate.syntax.node(), generic) else {
+        let Some(default) = generic_default(candidate.syntax.syntax_node(), generic) else {
             continue;
         };
         if crate::syntax::law_predicate(typer.env.program, &default).is_some() {

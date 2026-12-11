@@ -8,16 +8,18 @@
 //! `Test`, `RunStatement`, `StoreStatement` and `ModuleFile` in their
 //! `syntax` field, and `Module` in `instantiations` and `error_blocks`.
 //! A converted pass attaches it and cannot read it. The handle converts
-//! into nothing, and its one reader, [`ParseHandle::node`], is a name the
-//! syntax-access check forbids (`boundary`), so neither
+//! into nothing, and its one reader, [`ParseHandle::syntax_node`], is a
+//! name the syntax-access check forbids as a token (`boundary`), however
+//! it is called: a method, a path such as `ParseHandle::syntax_node(&h)`,
+//! or across spaces and lines. So neither
 //! `bridge.handle(owner).descendants()` nor a node taken by inference
 //! from a record compiles or passes the check. A reader not yet
-//! converted opens it with `node`.
+//! converted opens it with `syntax_node`.
 
 use hgl_parser::SyntaxNode;
 
 /// A node of the parser's tree, held for the readers not yet converted.
-/// Its field is private: [`ParseHandle::node`] is the one way in.
+/// Its field is private: [`ParseHandle::syntax_node`] is the one way in.
 #[derive(Debug, Clone)]
 pub(crate) struct ParseHandle<T = SyntaxNode>(T);
 
@@ -30,8 +32,8 @@ impl<T> ParseHandle<T> {
     }
 
     /// The node, for a reader not yet converted to the store. A converted
-    /// file may not call it (`boundary::FORBIDDEN` names `.node(`).
-    pub(crate) fn node(&self) -> &T {
+    /// file may not name it (`boundary::FORBIDDEN_TOKENS`).
+    pub(crate) fn syntax_node(&self) -> &T {
         &self.0
     }
 }

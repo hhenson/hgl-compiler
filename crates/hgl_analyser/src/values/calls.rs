@@ -2589,7 +2589,7 @@ impl<'a> Typer<'a> {
         let mut defaulted = Vec::new();
         for (index, generic) in signature.generics.iter().enumerate() {
             if matches!(generic.kind, GenericKind::Value(_))
-                && generic_default(declared.syntax.node(), generic).is_some()
+                && generic_default(declared.syntax.syntax_node(), generic).is_some()
                 && !entries.iter().any(|(brace, name, _)| {
                     (*brace || !braces_only)
                         && name

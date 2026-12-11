@@ -12,7 +12,8 @@
 //! readers not yet converted; it never reads one. The compiler holds it
 //! to that, not this list alone (#1554): the bridge gives an opaque
 //! `ParseHandle`, which converts into nothing and whose one reader,
-//! `node`, this list forbids (`.node(`); every record of the program
+//! `syntax_node`, is a forbidden token ([`FORBIDDEN_TOKENS`]) however it
+//! is called; every record of the program
 //! keeps the handle itself, so no record field gives a pass a node by
 //! inference; the bridge's tables are private to the builder module; and
 //! a written token's kind is private to it, read through its `is_*`
@@ -121,7 +122,6 @@ const FORBIDDEN: &[&str] = &[
     "crate::syntax",
     "syntax::",
     ".syntax",
-    "syntax_node",
     ".node(",
     ".site_of(",
     ".site_in_file(",
@@ -137,6 +137,14 @@ const FORBIDDEN: &[&str] = &[
     "bridge.owners",
     "ParsedFile",
 ];
+
+/// The names a converted file's code may not write at all, matched on
+/// its tokens as Rust lexes them (`proc-macro2`): the parse handle's
+/// reader, and the outside accessors of the same name (#1554). A method
+/// call, a path call (`ParseHandle::syntax_node(&handle)`), a raw
+/// identifier, and spaces or line breaks around the name are all found;
+/// a comment or a string is not.
+const FORBIDDEN_TOKENS: &[&str] = &["syntax_node"];
 
 /// The one use of the parser a converted file may make: its reader of a
 /// documentation comment's text layout (SDOC-2, SDOC-3), which reads
@@ -498,10 +506,11 @@ fn outside_builder(root: &std::path::Path) -> Vec<String> {
     files
 }
 
-/// The forbidden words of one file's code, with their line numbers.
-/// Comments are left out: a comment may name what the code does not use.
+/// The forbidden words and tokens of one file's code, with their line
+/// numbers. Comments are left out: a comment may name what the code does
+/// not use.
 fn violations(text: &str) -> Vec<(usize, &'static str)> {
-    let mut found = Vec::new();
+    let mut found = forbidden_tokens(text);
     for (number, line) in text.lines().enumerate() {
         let code = code(line);
         if ALLOWED.contains(&code) {
@@ -513,7 +522,20 @@ fn violations(text: &str) -> Vec<(usize, &'static str)> {
             }
         }
     }
+    found.sort();
     found
+}
+
+/// The [`FORBIDDEN_TOKENS`] of one file's code, with their line numbers.
+fn forbidden_tokens(text: &str) -> Vec<(usize, &'static str)> {
+    tokens(text)
+        .iter()
+        .filter_map(|token| {
+            let name = token.text.strip_prefix("r#").unwrap_or(&token.text);
+            let word = FORBIDDEN_TOKENS.iter().find(|word| **word == name)?;
+            Some((token.line, *word))
+        })
+        .collect()
 }
 
 /// True when `word` stands in `code` and is not part of a longer name.
@@ -837,15 +859,52 @@ mod tests {
             [(1, "ParsedFile")]
         );
         // A handle taken from a record, by index or by a pattern, opens
-        // only through `node` (#1554 review).
+        // only through `syntax_node`, which is found however it is called
+        // (#1554 review).
+        let reader = "syntax_node";
         assert_eq!(
-            violations("let node = entries.pop().unwrap().1.node();"),
-            [(1, ".node(")]
+            violations("let node = entries.pop().unwrap().1.syntax_node();"),
+            [(1, reader)]
         );
         assert_eq!(
-            violations("let Declaration { syntax: handle, .. } = d; handle.node().descendants();"),
-            [(1, ".node(")]
+            violations(
+                "let Declaration { syntax: handle, .. } = d;\nhandle.syntax_node().descendants();"
+            ),
+            [(2, reader)]
         );
+        assert_eq!(
+            violations(
+                "let node = crate::body::ParseHandle::syntax_node(&module.instantiations[0].1);"
+            ),
+            [(1, reader)]
+        );
+        assert_eq!(
+            violations("let node = ParseHandle::<SourceFile>::syntax_node(&file.syntax);"),
+            [(1, ".syntax"), (1, reader)]
+        );
+        assert_eq!(
+            violations("let node = handle.syntax_node ();"),
+            [(1, reader)]
+        );
+        assert_eq!(
+            violations("let node = handle\n    .syntax_node\n    ();"),
+            [(2, reader)]
+        );
+        assert_eq!(
+            violations("let node = handle.r#syntax_node();"),
+            [(1, reader)]
+        );
+        assert_eq!(
+            violations("let open = ParseHandle::syntax_node;\nlet node = open(&h);"),
+            [(1, reader)]
+        );
+        // The line check reads up to the first `//`, even one in a
+        // string; the token check reads the whole line.
+        assert_eq!(
+            violations("let url = \"a//b\"; let node = handle.syntax_node();"),
+            [(1, reader)]
+        );
+        assert!(violations("let s = \"syntax_node\"; /* syntax_node */").is_empty());
         assert!(violations("let syntax_free = MySyntaxNodes;").is_empty());
         assert!(violations("// SyntaxNode in a comment").is_empty());
         assert!(violations("use hgl_parser::documentation::Comment;").is_empty());

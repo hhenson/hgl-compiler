@@ -26,7 +26,7 @@ impl<'a> Typer<'a> {
     /// A statement that is neither has been reported by `phases`, and
     /// is not read.
     pub(super) fn node_body(mut self) -> Option<Body> {
-        let block = child(self.env.declaration.syntax.node(), SyntaxKind::Block)?;
+        let block = child(self.env.declaration.syntax.syntax_node(), SyntaxKind::Block)?;
         let mut statements = Vec::new();
         for statement in block.children() {
             // Each declaration and hook has its own allowance of rereads
@@ -103,7 +103,7 @@ impl<'a> Typer<'a> {
     /// value functions"). Which statements may stand where is the phase
     /// pass's to say.
     pub(super) fn source(mut self) -> Option<Body> {
-        let block = child(self.env.declaration.syntax.node(), SyntaxKind::Block)?;
+        let block = child(self.env.declaration.syntax.syntax_node(), SyntaxKind::Block)?;
         let mut statements = Vec::new();
         for statement in block.children() {
             self.begin_written_construct(&statement);
@@ -1103,7 +1103,7 @@ impl<'a> Typer<'a> {
     /// "At a named function, `@suppress_warning(\"node.no_activation\")`
     /// acknowledges the dormant-node warning for that declaration."
     fn acknowledges(&self, code: &str) -> bool {
-        crate::syntax::suppresses_warning(self.env.declaration.syntax.node(), code)
+        crate::syntax::suppresses_warning(self.env.declaration.syntax.syntax_node(), code)
     }
 
     /// What a `return` to a `ref` result of type `result`, or `out =` of

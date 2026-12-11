@@ -648,7 +648,7 @@ impl<'a> Typer<'a> {
             }) {
                 continue;
             }
-            let clause = child(candidate.syntax.node(), SyntaxKind::RequiresClause);
+            let clause = child(candidate.syntax.syntax_node(), SyntaxKind::RequiresClause);
             let payload_parameters = if matches!(
                 forms,
                 ArgumentForms::ConstrainedPayload | ArgumentForms::Payload
@@ -762,7 +762,7 @@ impl<'a> Typer<'a> {
                 // parameters resolved (GEN-2).
                 let widens = |decided: &Type, later: &Type| self.widens(decided, later);
                 let defaults = |generic: &GenericParameter| {
-                    if let Some(default) = generic_default(candidate.syntax.node(), generic)
+                    if let Some(default) = generic_default(candidate.syntax.syntax_node(), generic)
                         && let Some(value) = self.law_call(
                             (module, declaration),
                             signature,
@@ -910,8 +910,10 @@ impl<'a> Typer<'a> {
                 // there, and a call that takes it is not judged
                 // (ERR-9).
                 let unfit = defaulted.iter().find_map(|&index| {
-                    let default =
-                        generic_default(candidate.syntax.node(), &signature.generics[index])?;
+                    let default = generic_default(
+                        candidate.syntax.syntax_node(),
+                        &signature.generics[index],
+                    )?;
                     if crate::syntax::law_default_parameter(self.env.program, signature, &default)
                         .is_some()
                     {
@@ -1057,7 +1059,7 @@ impl<'a> Typer<'a> {
     ) -> bool {
         let declaration =
             &self.env.program.modules[operator.module].declarations[operator.declaration];
-        if child(declaration.syntax.node(), SyntaxKind::RequiresClause).is_none() {
+        if child(declaration.syntax.syntax_node(), SyntaxKind::RequiresClause).is_none() {
             return true;
         }
         // The public parameter each candidate parameter supplies, taken
@@ -2207,7 +2209,7 @@ impl<'a> Typer<'a> {
                             // GEN-6: the public default `null` does not
                             // supply a narrowed, non-nullable candidate input.
                             && (!matches!(public.ty, Type::Nullable(_))
-                                || default_at(operator.syntax.node(), public)
+                                || default_at(operator.syntax.syntax_node(), public)
                                     .is_none_or(|default| !written_null(&default)))
                     })
                     || matches!(parameter.ty, Type::Nullable(_))
@@ -2220,7 +2222,7 @@ impl<'a> Typer<'a> {
         // const option it is for ... A call admits the candidate only
         // where that holds for the option's value at the call, a
         // default included."
-        let Some(clause) = child(candidate.syntax.node(), SyntaxKind::RequiresClause) else {
+        let Some(clause) = child(candidate.syntax.syntax_node(), SyntaxKind::RequiresClause) else {
             return Admits::Yes;
         };
         let Some(condition) = clause.children().next() else {
@@ -2375,11 +2377,11 @@ impl<'a> Typer<'a> {
             }
             // A default and the file it is written in: the candidate's,
             // or else the operator's.
-            let default = default_at(candidate.syntax.node(), &signature.parameters[index])
+            let default = default_at(candidate.syntax.syntax_node(), &signature.parameters[index])
                 .map(|default| (candidate.at.file, default))
                 .or_else(|| {
                     declared[index]
-                        .and_then(|parameter| default_at(operator.syntax.node(), parameter))
+                        .and_then(|parameter| default_at(operator.syntax.syntax_node(), parameter))
                         .map(|default| (operator.at.file, default))
                 });
             match default {

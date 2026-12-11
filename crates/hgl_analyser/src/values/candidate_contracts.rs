@@ -110,7 +110,7 @@ pub(crate) fn check_candidate_contracts(
                 result_in_candidate(result, public, signature, &bindings, &parameters)
             });
             if let Some(message) = result_error(&expected, &signature.result) {
-                let at = child(candidate.syntax.node(), SyntaxKind::ReturnType)
+                let at = child(candidate.syntax.syntax_node(), SyntaxKind::ReturnType)
                     .as_ref()
                     .and_then(type_child)
                     .map_or(candidate.at, |ty| {
@@ -280,7 +280,7 @@ fn reflected_member(
 
 /// An earlier error in either declaration can invalidate the comparison.
 fn declaration_has_error(declaration: &Declaration, diagnostics: &Diagnostics) -> bool {
-    let span = declaration.syntax.node().span();
+    let span = declaration.syntax.syntax_node().span();
     diagnostics.as_slice().iter().any(|diagnostic| {
         diagnostic.severity == Severity::Error
             && diagnostic.primary.file == declaration.at.file

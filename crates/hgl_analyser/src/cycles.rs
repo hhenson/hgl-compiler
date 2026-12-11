@@ -563,7 +563,7 @@ fn named_constants(
         written
             .entry((module.files[declaration.file].file, in_example))
             .or_insert_with(Vec::new)
-            .push((declaration.syntax.node().span(), position));
+            .push((declaration.syntax.syntax_node().span(), position));
     }
     for declarations in written.values_mut() {
         declarations.sort_unstable();
@@ -573,7 +573,7 @@ fn named_constants(
         .declarations
         .iter()
         .map(|declaration| {
-            parameters(declaration.syntax.node())
+            parameters(declaration.syntax.syntax_node())
                 .iter()
                 .map(|parameter| default_of(parameter).map(|default| default.span()))
                 .collect()
@@ -604,8 +604,8 @@ fn named_constants(
             }
             // A name in a field's written type is read by that field's
             // type, which the struct reads in turn.
-            let field =
-                struct_members(module.declarations[position].syntax.node()).position(|member| {
+            let field = struct_members(module.declarations[position].syntax.syntax_node())
+                .position(|member| {
                     type_child(&member).is_some_and(|written| {
                         let span = written.span();
                         span.start <= at && at < span.end
@@ -654,7 +654,9 @@ fn named_constants(
             continue;
         }
         if let Some(part) = owner(used.at.file, used.at.span.start, used.documentation_example) {
-            let declaration_syntax = module.declarations[part.declaration().1].syntax.node();
+            let declaration_syntax = module.declarations[part.declaration().1]
+                .syntax
+                .syntax_node();
             let in_constant_type = matches!(part, Part::Constant(_))
                 && type_child(declaration_syntax).is_some_and(|written| {
                     let span = written.span();
@@ -742,7 +744,7 @@ fn named_constants(
                 && packs.forwarding.contains(&declaration)
             {
                 let arms = branches.entry(position).or_insert_with(|| {
-                    pack_key_branches(module.declarations[position].syntax.node())
+                    pack_key_branches(module.declarations[position].syntax.syntax_node())
                         .map(|arm| arm.span())
                         .collect()
                 });

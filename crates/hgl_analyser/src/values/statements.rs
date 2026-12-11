@@ -91,7 +91,7 @@ impl<'a> Typer<'a> {
     }
 
     fn function_body(&mut self) -> Option<Body> {
-        let syntax = self.env.declaration.syntax.node();
+        let syntax = self.env.declaration.syntax.syntax_node();
         let result = self.env.signature.result.clone();
         let at = self.env.declaration.at;
         let name = format!("`{}`", self.env.declaration.name);

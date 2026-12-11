@@ -21,7 +21,7 @@ impl Typer<'_> {
     pub(in crate::values) fn finite_domains(&self) -> FiniteDomains {
         let mut domains = FiniteDomains::default();
         let Some(condition) = child(
-            self.env.declaration.syntax.node(),
+            self.env.declaration.syntax.syntax_node(),
             SyntaxKind::RequiresClause,
         )
         .and_then(|clause| clause.children().next()) else {

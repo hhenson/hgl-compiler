@@ -328,7 +328,7 @@ impl<'a> Typer<'a> {
         let Some(Detail::Callable(signature)) = declared_in.details.get(declaration) else {
             return Vec::new();
         };
-        let Some(clause) = child(declared.syntax.node(), SyntaxKind::RequiresClause) else {
+        let Some(clause) = child(declared.syntax.syntax_node(), SyntaxKind::RequiresClause) else {
             return Vec::new();
         };
         let Some(condition) = clause.children().next() else {

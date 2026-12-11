@@ -123,7 +123,7 @@ fn query_type_with_bindings_inner(
         .iter()
         .enumerate()
         .find(|(_, declaration)| {
-            let span = declaration.syntax.node().span();
+            let span = declaration.syntax.syntax_node().span();
             declaration.at.file == file
                 && span.start <= query.span().start
                 && query.span().end <= span.end
@@ -429,14 +429,14 @@ fn has_any_declared_deferred(program: &Program) -> bool {
 fn is_declaration_level(program: &Program, module_index: usize, at: Location) -> bool {
     let module = &program.modules[module_index];
     let Some(declaration) = module.declarations.iter().find(|declaration| {
-        let span = declaration.syntax.node().span();
+        let span = declaration.syntax.syntax_node().span();
         declaration.at.file == at.file && span.start <= at.span.start && at.span.end <= span.end
     }) else {
         return false;
     };
     let Some(node) = declaration
         .syntax
-        .node()
+        .syntax_node()
         .descendants()
         .find(|node| node.span() == at.span)
     else {
@@ -444,8 +444,8 @@ fn is_declaration_level(program: &Program, module_index: usize, at: Location) ->
     };
     let mut current = Some(node);
     while let Some(node) = current {
-        if node.span() == declaration.syntax.node().span()
-            && node.kind() == declaration.syntax.node().kind()
+        if node.span() == declaration.syntax.syntax_node().span()
+            && node.kind() == declaration.syntax.syntax_node().kind()
         {
             return true;
         }
@@ -1174,14 +1174,14 @@ pub(crate) fn find_node(
             .iter()
             .enumerate()
             .find(|(_, declaration)| {
-                let span = declaration.syntax.node().span();
+                let span = declaration.syntax.syntax_node().span();
                 declaration.at.file == at.file
                     && span.start <= at.span.start
                     && at.span.end <= span.end
             })
         && let Some(node) = declaration
             .syntax
-            .node()
+            .syntax_node()
             .descendants()
             .find(|node| node.span() == at.span)
     {

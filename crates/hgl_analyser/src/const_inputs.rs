@@ -1347,7 +1347,7 @@ impl<'a> Reader<'a> {
         }
         // Resolved names also cover constant reads in local annotations and
         // other written positions not retained as expression operands.
-        let span = declared.syntax.node().span();
+        let span = declared.syntax.syntax_node().span();
         for used in &owner.uses {
             if used.at.file != declared.at.file
                 || !(span.start..span.end).contains(&used.at.span.start)

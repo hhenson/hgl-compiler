@@ -215,7 +215,7 @@ impl<'a> Typer<'a> {
         self.infer_operator_inputs(public, &mut found, supplied);
         let operator_declaration =
             &program.modules[operator.module].declarations[operator.declaration];
-        let operator_syntax = operator_declaration.syntax.node();
+        let operator_syntax = operator_declaration.syntax.syntax_node();
         // True when the call says something of the output itself: it
         // writes generic arguments, or one of the operator's takes its
         // default.
@@ -2027,7 +2027,7 @@ impl<'a> Typer<'a> {
         let abstract_parent = has_token(
             program.modules[*module].declarations[*declaration]
                 .syntax
-                .node(),
+                .syntax_node(),
             SyntaxKind::KwAbstract,
         );
         (abstract_parent && !agree(child, parent) && self.inherits(child, parent))

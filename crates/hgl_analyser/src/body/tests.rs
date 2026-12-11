@@ -1059,7 +1059,7 @@ fn files_that_share_a_syntax_tree_verify() {
     // TYPE-18: a query with no declaration still uses the current file's
     // origin, even when the bridge recognizes the same node in both files.
     let handle = built.bridge.handle(super::OwnerId(0));
-    let shared = handle.node();
+    let shared = handle.syntax_node();
     for (header, file) in files.iter().enumerate() {
         let site = built
             .bridge
@@ -1456,7 +1456,7 @@ fn the_bridge_gives_opaque_parse_handles() {
 
     let (files, built) = built(GOLDENS[1].1);
     let file: ParseHandle<SourceFile> = built.bridge.file_handle(0).expect("a source file");
-    assert_eq!(file.node().syntax(), &files[0].root);
+    assert_eq!(file.syntax_node().syntax(), &files[0].root);
     let (index, body) = built
         .store
         .owners
@@ -1466,13 +1466,13 @@ fn the_bridge_gives_opaque_parse_handles() {
         .expect("an `errors` block");
     let owner = OwnerId(index as u32);
     let node: ParseHandle = built.bridge.handle(owner);
-    let node = node.node();
+    let node = node.syntax_node();
     assert_eq!(node.span(), body.origin(body.at).span);
     let block: ParseHandle<ErrorCodesDecl> = built
         .bridge
         .error_codes_handle(owner)
         .expect("the block's handle");
-    assert_eq!(block.node().syntax(), node);
+    assert_eq!(block.syntax_node().syntax(), node);
     let (function, _) = built
         .store
         .owners
@@ -1509,21 +1509,21 @@ fn records_keep_opaque_parse_handles() {
     };
     let (_, item): &(usize, ParseHandle) = &module.instantiations[0];
     assert_eq!(
-        item.node().span(),
+        item.syntax_node().span(),
         owner_span(module.instantiation_owners[0])
     );
     let (_, block): &(usize, ParseHandle<ErrorCodesDecl>) = &module.error_blocks[0];
     assert_eq!(
-        block.node().syntax().span(),
+        block.syntax_node().syntax().span(),
         owner_span(module.error_block_owners[0])
     );
     let file: &ParseHandle<SourceFile> = &module.files[0].syntax;
-    assert_eq!(file.node().syntax(), &files[0].root);
+    assert_eq!(file.syntax_node().syntax(), &files[0].root);
     let declaration = &module.declarations[0];
     let syntax: &ParseHandle = &declaration.syntax;
     let owner = declaration.owner.expect("a written declaration");
-    assert_eq!(syntax.node().span(), owner_span(owner));
+    assert_eq!(syntax.syntax_node().span(), owner_span(owner));
     let test = &module.tests[0];
     let syntax: &ParseHandle = &test.syntax;
-    assert_eq!(syntax.node().span(), owner_span(test.owner));
+    assert_eq!(syntax.syntax_node().span(), owner_span(test.owner));
 }
