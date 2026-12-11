@@ -11,7 +11,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
 # The script reads its environment as it loads.
-export GITHUB_REPOSITORY=hhenson/hgl-compiler VERSION=2026.12.2 TAP_REPO=hhenson/homebrew-hgraph \
+export GITHUB_REPOSITORY=hhenson/hgl-compiler VERSION=2026.12.3 TAP_REPO=hhenson/homebrew-hgraph \
   RUNNER_TEMP=$scratch GITHUB_SERVER_URL=https://github.com GITHUB_RUN_ID=1 GITHUB_OUTPUT=$scratch/output \
   RELEASE_COMMIT=$(printf c | sha256sum | cut -c1-40) TAP_APP_TOKEN=tap-token
 # shellcheck source=release-tap.sh
