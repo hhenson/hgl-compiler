@@ -63,6 +63,8 @@ mod result_only;
 mod string_append;
 #[path = "hgraph/type_values.rs"]
 mod type_values;
+#[path = "hgraph/unbounded_source.rs"]
+mod unbounded_source;
 #[path = "hgraph/var_places.rs"]
 mod var_places;
 #[path = "hgraph/window_children.rs"]
