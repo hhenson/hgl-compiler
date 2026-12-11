@@ -146,6 +146,15 @@ struct Token {
     line: usize,
 }
 
+impl Token {
+    /// True for the name `WrittenForm`, written raw (`r#WrittenForm`) or
+    /// not. A keyword is matched on the text as written: `r#use` is no
+    /// keyword.
+    fn is_written_form(&self) -> bool {
+        self.text.strip_prefix("r#").unwrap_or(&self.text) == WRITTEN_FORM
+    }
+}
+
 /// The tokens of a file's code, as Rust lexes them. `proc-macro2` does
 /// the lexing; this flattens its token trees, joins a `::` and drops
 /// literals and lifetimes. A file that does not lex fails the test.
@@ -221,7 +230,7 @@ fn written_forms(text: &str) -> usize {
     let tokens = tokens(text);
     tokens
         .windows(2)
-        .filter(|pair| pair[0].text == WRITTEN_FORM && pair[1].text == "::")
+        .filter(|pair| pair[0].is_written_form() && pair[1].text == "::")
         .count()
 }
 
@@ -247,7 +256,7 @@ fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
                 item = Some((kind, ";"))
             }
             (None, "impl") => item = Some(("impl", "{")),
-            (_, WRITTEN_FORM) => {
+            _ if token.is_written_form() => {
                 let what = match (item.map(|(kind, _)| kind), next) {
                     (_, Some("as")) => Some("a rename of `WrittenForm`"),
                     (Some("use"), Some("::")) => Some("an import of a `WrittenForm` tag"),
@@ -435,6 +444,24 @@ mod tests {
             written_forms("let s = \"é\"; let c = 'é'; WrittenForm::Paren"),
             1
         );
+    }
+
+    /// A raw identifier names the type as its plain name does, so
+    /// `r#WrittenForm` is counted and guarded; a raw keyword is no
+    /// keyword (#1561 review).
+    #[test]
+    fn the_count_reads_a_raw_written_form() {
+        assert_eq!(written_forms("let f = r#WrittenForm::Paren;"), 1);
+        assert_eq!(written_forms("crate::body::r#WrittenForm :: Paren"), 1);
+        assert_eq!(
+            hidden_forms("use crate::body::r#WrittenForm as Form;"),
+            [(1, "a rename of `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("use crate::body::r#WrittenForm::Paren;"),
+            [(1, "an import of a `WrittenForm` tag")]
+        );
+        assert!(hidden_forms("let r#use = r#WrittenForm::Paren;").is_empty());
     }
 
     /// Spacing and line breaks do not hide a read from the count.
