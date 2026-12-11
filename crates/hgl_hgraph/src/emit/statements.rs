@@ -348,7 +348,13 @@ impl Emitter<'_> {
                         let yields = scope.value_lambda;
                         bindings.arm(
                             emitter,
-                            || yields || !always_returns(&alternative_statements(Some(expr))),
+                            || {
+                                yields
+                                    || !always_returns(
+                                        self.program,
+                                        &alternative_statements(Some(expr)),
+                                    )
+                            },
                             |emitter| {
                                 emitter.branch(scope, expr, depth + 1, text);
                             },
@@ -540,7 +546,7 @@ impl Emitter<'_> {
                     let rewritten = hoisted_body(statements, &scope.hoisted, &scope.body.locals);
                     bindings.arm(
                         self,
-                        || !always_returns(&rewritten),
+                        || !always_returns(self.program, &rewritten),
                         |emitter| {
                             emitter.statements(scope, &rewritten, depth + 2, text);
                         },
@@ -556,7 +562,7 @@ impl Emitter<'_> {
                     let rewritten = hoisted_body(statements, &scope.hoisted, &scope.body.locals);
                     bindings.arm(
                         self,
-                        || !always_returns(&rewritten),
+                        || !always_returns(self.program, &rewritten),
                         |emitter| {
                             emitter.statements(scope, &rewritten, depth + 2, text);
                         },

@@ -372,7 +372,12 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                 ..
             },
         ) if !rest.is_empty() && temporal_return(std::slice::from_ref(statement)) => {
-            let statements = continue_block(alternative_statements(Some(block)), rest, block.at);
+            let statements = continue_block(
+                site.program,
+                alternative_statements(Some(block)),
+                rest,
+                block.at,
+            );
             Lowered::Continued(statement_block(statements, block.at))
         }
         // An `if` over an ordinary value that stands as a statement, with
@@ -405,9 +410,18 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                     category: ValueCategory::Value,
                 })
             };
-            let then = continue_block(alternative_statements(Some(then)), rest, whole.at);
-            let other =
-                continue_block(alternative_statements(otherwise.as_deref()), rest, whole.at);
+            let then = continue_block(
+                site.program,
+                alternative_statements(Some(then)),
+                rest,
+                whole.at,
+            );
+            let other = continue_block(
+                site.program,
+                alternative_statements(otherwise.as_deref()),
+                rest,
+                whole.at,
+            );
             Lowered::Continued(Stmt::Expr(Expr {
                 kind: ExprKind::If {
                     condition: condition.clone(),
@@ -436,14 +450,14 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                     .map(|case| Case {
                         label: case.label.clone(),
                         value: case.value.clone(),
-                        body: continued(&case.body, rest),
+                        body: continued(site.program, &case.body, rest),
                     })
                     .collect(),
                 // CTRL-6: with no `default`, a selector no case has fails,
                 // and nothing follows.
                 default: default
                     .as_deref()
-                    .map(|statements| continued(statements, rest)),
+                    .map(|statements| continued(site.program, statements, rest)),
                 at: *at,
             })
         }
@@ -453,8 +467,13 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
 
 /// CTRL-5, UNIT-12: a continuing arm can capture a block local. Put the
 /// outer statements in their own scope so they can reuse that local's name.
-fn continue_block(mut statements: Vec<Stmt>, rest: &[Stmt], at: Location) -> Vec<Stmt> {
-    if !rest.is_empty() && !always_returns(&statements) {
+fn continue_block(
+    program: &Program,
+    mut statements: Vec<Stmt>,
+    rest: &[Stmt],
+    at: Location,
+) -> Vec<Stmt> {
+    if !rest.is_empty() && !always_returns(program, &statements) {
         match rest {
             // A lone return binds no names. An existing block already scopes its names.
             [
@@ -603,8 +622,8 @@ fn returned(
         .map(|(key, statements)| Pending {
             statements: match key {
                 Key::Unmatched => Vec::new(),
-                Key::Condition(_) => continue_block(statements, rest, at),
-                _ => continued(&statements, rest),
+                Key::Condition(_) => continue_block(site.program, statements, rest, at),
+                _ => continued(site.program, &statements, rest),
             },
             key,
             value: None,
@@ -634,14 +653,14 @@ fn returned_value(
     for (key, branch) in [true, false].into_iter().zip(branches) {
         let (statements, value) = branch.unwrap_or((&[], None));
         let statements = match value {
-            _ if always_returns(statements) => statements.to_vec(),
+            _ if always_returns(site.program, statements) => statements.to_vec(),
             Some(value) => {
                 let mut all = statements.to_vec();
                 all.push(Stmt::Declare {
                     local,
                     value: Some(value.clone()),
                 });
-                continue_block(all, rest, at)
+                continue_block(site.program, all, rest, at)
             }
             None => {
                 return Err(Unwritten {
@@ -843,7 +862,7 @@ fn selection(
                 live_store,
                 fallible: computed_while_built(program, site.instances, &body, &tails),
             };
-            if returns && !matches!(branch.key, Key::Unmatched) && !always_returns(&body) {
+            if returns && !matches!(branch.key, Key::Unmatched) && !always_returns(program, &body) {
                 return Err(Unwritten {
                     at,
                     reason: &reasons::OPEN_RETURN,

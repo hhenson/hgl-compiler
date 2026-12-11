@@ -203,9 +203,9 @@ pub fn nested_return(statements: &[Stmt]) -> bool {
 }
 
 /// `statements`, and after them `rest` where they can reach their end.
-pub fn continued(statements: &[Stmt], rest: &[Stmt]) -> Vec<Stmt> {
+pub fn continued(program: &Program, statements: &[Stmt], rest: &[Stmt]) -> Vec<Stmt> {
     let mut all = statements.to_vec();
-    if !always_returns(statements) {
+    if !always_returns(program, statements) {
         all.extend_from_slice(rest);
     }
     all
@@ -271,32 +271,45 @@ pub fn named_in(node: hgl_analyser::hir::Node, read: &mut Vec<usize>, declared: 
 }
 
 /// CTRL-5: a graph path is complete when its final statement returns or
-/// each path through its final block or selection returns.
-pub fn always_returns(statements: &[Stmt]) -> bool {
+/// each path through its final block or selection returns. CTRL-6: a
+/// `switch` with no `default` qualifies where its resolved labels cover
+/// the selector's type ([`switch_cases_cover`]) and every case returns,
+/// since no other value can reach its end.
+pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
     match statements.last() {
         Some(Stmt::Return { .. }) => true,
-        Some(Stmt::Expr(expr)) => expression_always_returns(expr),
+        Some(Stmt::Expr(expr)) => expression_always_returns(program, expr),
         Some(Stmt::Switch {
+            selector,
             cases,
-            default: Some(default),
+            default,
             ..
-        }) => cases.iter().all(|case| always_returns(&case.body)) && always_returns(default),
+        }) => {
+            cases.iter().all(|case| always_returns(program, &case.body))
+                && match default {
+                    Some(default) => always_returns(program, default),
+                    None => switch_cases_cover(program, &selector.ty, cases),
+                }
+        }
         _ => false,
     }
 }
 
 /// The last expression of a statement block can itself be a block or an `if`.
-fn expression_always_returns(expr: &Expr) -> bool {
+fn expression_always_returns(program: &Program, expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Block { statements, value } => match value {
-            Some(tail) => expression_always_returns(tail),
-            None => always_returns(statements),
+            Some(tail) => expression_always_returns(program, tail),
+            None => always_returns(program, statements),
         },
         ExprKind::If {
             then,
             otherwise: Some(otherwise),
             ..
-        } => expression_always_returns(then) && expression_always_returns(otherwise),
+        } => {
+            expression_always_returns(program, then)
+                && expression_always_returns(program, otherwise)
+        }
         _ => false,
     }
 }
