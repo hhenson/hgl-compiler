@@ -87,7 +87,8 @@ transpiler: partial
 - Missing native replay or recording support is reported under CEVAL-1. The
   test with the unsupported input is omitted (TST-14).
 - Left: a trace of a dictionary of atomic structs, recorded, written out or
-  replayed, is reported, `a trace of ...` (TYPE-16, #1429).
+  replayed, and an application's output of one (CRUN-8), is reported,
+  `a trace of ...` (TYPE-16, #1429).
 
 ## TST-6
 

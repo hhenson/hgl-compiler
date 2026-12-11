@@ -329,11 +329,21 @@ impl Emitter<'_> {
     /// gives it; one no family traces ([`Family::untraced`]) is reported
     /// at `at`.
     pub(super) fn trace_payload_type(&mut self, ty: &Type, at: Location) -> Option<String> {
-        if FAMILIES.iter().any(|family| family.untraced(self, ty)) {
-            self.refuse(at, reasons::with(&reasons::TRACE_CELL, &[&ty]));
+        if !self.traced(ty, at) {
             return None;
         }
         self.payload_type(ty, at)
+    }
+
+    /// True where a trace of `ty` (TST-5), core's `record` of it among
+    /// them (CEVAL-4, CRUN-8), is written; one no family traces
+    /// ([`Family::untraced`]) is reported at `at`.
+    pub(super) fn traced(&mut self, ty: &Type, at: Location) -> bool {
+        if FAMILIES.iter().any(|family| family.untraced(self, ty)) {
+            self.refuse(at, reasons::with(&reasons::TRACE_CELL, &[&ty]));
+            return false;
+        }
+        true
     }
 
     /// The HGL type a read of the payload of a temporal value of `ty`

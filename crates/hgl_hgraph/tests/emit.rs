@@ -2141,6 +2141,43 @@ fn an_application_that_needs_what_is_not_written_is_blocked() {
     );
 }
 
+/// CRUN-8, CEVAL-4, hgl-compiler#1429: an application whose result is a
+/// dictionary of atomic structs is blocked at its run statement, as a
+/// test's eval of one is: its output is core's recording of the result, a
+/// trace of it, which takes the struct's own delta for an entry's.
+#[test]
+fn an_application_of_a_dictionary_of_atomic_structs_is_blocked() {
+    for word in ["eval", "run"] {
+        let emitted = emit_with(
+            &[(
+                "m.app.hgl",
+                &format!(
+                    concat!(
+                        "application m.app\n",
+                        "struct Fill {{\n",
+                        "    quantity: i64\n",
+                        "}}\n",
+                        "fn fills() -> dict<str, atomic<Fill>> {{\n",
+                        "    yield 1s: delta<dict<str, atomic<Fill>>>(updated: [\"a\": Fill(quantity: 1)])\n",
+                        "}}\n",
+                        "{} fills()\n",
+                    ),
+                    word
+                ),
+            )],
+            &hgl_hgraph::runtime::provides,
+        );
+        let application = &emitted.output.applications[0];
+        let blocked = application.blocked.as_ref().expect("it is blocked");
+        assert_eq!(
+            blocked.message,
+            "the hgraph target does not write a trace of `dict<str, atomic<Fill>>` yet",
+            "{word}"
+        );
+        assert_eq!(application.source, None, "{word}");
+    }
+}
+
 /// Lifting and capture (`demo.lifting`): a lifted call whose input binds
 /// its parameter's default until it publishes (FN-6, FN-11), an outputless
 /// helper lifted to a sink, an eval of a value function (TST-8), captures
