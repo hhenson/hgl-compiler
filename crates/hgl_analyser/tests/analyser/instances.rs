@@ -1,11 +1,11 @@
-//! The analyser's `Program::instance`: a generic declaration for the
-//! types of one call of it. Each test cites its rule.
+//! Generic instances in the analyser, from calls and standalone requests.
+//! Each test cites its rule.
 
 use crate::common;
 
 use common::{Checked, body, module};
 use hgl_analyser::hir::{Answer, Body, Callee, Expr, ExprKind, Raise, Value, walk_statements};
-use hgl_analyser::{Argument, Detail, Signature};
+use hgl_analyser::{Argument, Constant, ConstantValue, Detail, Scalar, Signature, Type};
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -16,6 +16,63 @@ const INSTANCE_CALLS: [&str; 4] = [
     "apply(fn(inner) => checked(inner), value)",
     "relay(value)",
 ];
+
+/// GEN-8, GEN-13, TYPE-18, EXPR-1: either spelling requests the same
+/// specialization, and writing both produces just one request.
+#[test]
+fn standalone_instantiation_deduplicates_grouped_type_queries() {
+    let definition = "const fn tagged<const K: Type>() -> Type => K\n";
+    let ungrouped = "instantiate tagged<type(1)>\n";
+    let grouped = "instantiate tagged<(type(1))>\n";
+    for source in [
+        format!("{definition}{ungrouped}"),
+        format!("{definition}{grouped}"),
+        format!("{definition}{ungrouped}{grouped}"),
+    ] {
+        let checked = module(&source);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let requests = &checked.modules()[0].instantiation_requests;
+        let [request] = requests.as_slice() else {
+            panic!("expected one specialization for {source}, got {requests:?}");
+        };
+        let target = &checked.program.modules[request.target.0].declarations[request.target.1];
+        assert_eq!(target.name, "tagged");
+        assert!(
+            matches!(
+                request.generics.as_slice(),
+                [Argument::Constant(Constant {
+                    value: ConstantValue::Type(ty),
+                    ..
+                })] if **ty == Type::Scalar(Scalar::I64)
+            ),
+            "expected the i64 descriptor for {source}, got {:?}",
+            request.generics,
+        );
+    }
+}
+
+/// GEN-8, TYPE-18: evaluate the whole deferred constant in the request's
+/// scope after checking its cold operands.
+#[test]
+fn standalone_instantiation_evaluates_the_deferred_constant() {
+    let checked = module(concat!(
+        "const fn accept<const K: bool>() -> bool => K\n",
+        "const fn number() -> i64 => 1\n",
+        "instantiate accept<(type(number()) == type(2))>\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let requests = &checked.modules()[0].instantiation_requests;
+    let [request] = requests.as_slice() else {
+        panic!("expected one specialization, got {requests:?}");
+    };
+    assert!(matches!(
+        request.generics.as_slice(),
+        [Argument::Constant(Constant {
+            value: ConstantValue::Bool(true),
+            ..
+        })]
+    ));
+}
 
 /// FN-19: a computed entry has the pass's type. A written argument
 /// still takes its place's type (EXPR-5, TYPE-7, TYPE-14).
