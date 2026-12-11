@@ -174,11 +174,41 @@ impl Written<'_> {
     /// CTRL-5, CTRL-14: a loop left to stand for its passes whose expanded
     /// passes would put a returning selection directly in the enclosing arm,
     /// as `nested_return` sees it there. Its body is already expanded, so a
-    /// nested range with no passes contributes nothing.
+    /// nested range with no passes contributes nothing. A nested loop over
+    /// a range read from a local the pass binds would be expanded in each
+    /// pass: its returning body counts as well, though how many passes it
+    /// has is not known.
     fn returning_passes(&self, statement: &Stmt) -> bool {
-        self.refused(statement).is_some_and(|(body, _, _)| {
-            nested_return(body) || body.iter().any(|inner| self.returning_passes(inner))
-        })
+        let (Some((body, _, _)), Stmt::For { names, .. }) = (self.refused(statement), statement)
+        else {
+            return false;
+        };
+        let mut bound = names.clone();
+        walk_statement_nodes(body, &mut |node| {
+            if let Node::Statement(Stmt::Declare { local, .. }) = node {
+                bound.push(*local);
+            }
+        });
+        let per_pass = |inner: &Stmt| match inner {
+            Stmt::For { sequence, body, .. } if nested_return(body) => {
+                let mut reads = false;
+                sequence.walk_nodes(&mut |node| {
+                    if let Node::Expression(Expr {
+                        kind: ExprKind::Local(local),
+                        ..
+                    }) = node
+                    {
+                        reads |= bound.contains(local);
+                    }
+                });
+                reads
+            }
+            _ => false,
+        };
+        nested_return(body)
+            || body
+                .iter()
+                .any(|inner| self.returning_passes(inner) || per_pass(inner))
     }
 
     /// A loop left to stand for its passes, and how many they are.

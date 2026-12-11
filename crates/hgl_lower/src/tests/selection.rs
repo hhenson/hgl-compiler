@@ -1013,6 +1013,15 @@ fn nested_empty(const gate: bool, key: bool) -> i64 {
     for tail in 0..<122 { if key { return tail } }
     return 0
 }
+fn nested_bound(const gate: bool, key: bool) -> i64 {
+    if gate {
+        for outer in 1..<8 {
+            for inner in 0..<outer { if key { return inner } }
+        }
+    }
+    for tail in 0..<122 { if key { return tail } }
+    return 0
+}
 "#;
     let program = program(&[("m.hgl", source)]);
     let expand = |name| expand_returning_loops(&program, body(&program, "m", name), 128);
@@ -1025,13 +1034,16 @@ fn nested_empty(const gate: bool, key: bool) -> i64 {
     // `tail` alone is written twice (244), so it is the one reported.
     // `nested_empty`: `inner`'s only return is in a range with no passes,
     // so its passes do not return, `tail` is written once (122), and the
-    // refused `inner` is the one reported.
+    // refused `inner` is the one reported. `nested_bound`: `outer` is
+    // refused, so `inner`, bounded by its item, stays a loop; each pass of
+    // `outer` would expand it and return, so `tail` (244) is reported.
     for (name, range) in [
         ("eight", "item in 0..<8"),
         ("sixty_four", "item in 0..<64"),
         ("mixed", "first in 0..<8"),
         ("nested", "tail in 0..<122"),
         ("nested_empty", "inner in 0..<7"),
+        ("nested_bound", "tail in 0..<122"),
     ] {
         let refused = expand(name).unwrap_err();
         assert_eq!(refused.reason, &reasons::PASS_EXPANSION_LIMIT);
