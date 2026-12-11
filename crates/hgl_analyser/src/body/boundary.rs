@@ -238,31 +238,38 @@ fn written_forms(text: &str) -> usize {
 /// without the counted path, with their line numbers: a `use` that
 /// imports a tag (`WrittenForm::Paren`, `WrittenForm::*`,
 /// `WrittenForm::{…}`), a rename (`WrittenForm as F`), a type alias, a
-/// constant or static that names the type, and an `impl` of the type,
-/// whose `Self::` would name a tag. Grouped imports and line breaks do
-/// not hide one.
+/// constant or static item that names the type, and an `impl` item whose
+/// implemented type is `WrittenForm`, where `Self::` would name a tag.
+/// Grouped imports and line breaks do not hide one. An `impl Trait` or
+/// `*const T` in a type only mentions the type, and is no item.
 fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
     let tokens = tokens(text);
     let mut found = Vec::new();
     // The item being read and where it ends: a `use`, `type`, `const`
-    // or `static` runs to its `;`, an `impl` header to its `{`.
-    let mut item: Option<(&str, &str)> = None;
+    // or `static` runs to its `;`.
+    let mut item: Option<&str> = None;
     for (index, token) in tokens.iter().enumerate() {
         let next = tokens.get(index + 1).map(|token| token.text.as_str());
+        let at_item = starts_item(&tokens, index);
         match (item, token.text.as_str()) {
-            (Some((_, end)), text) if text == end => item = None,
-            (None, kind @ ("use" | "type")) => item = Some((kind, ";")),
-            (None, kind @ ("const" | "static")) if !matches!(next, Some("fn" | "{" | "unsafe")) => {
-                item = Some((kind, ";"))
+            (Some(_), ";") => item = None,
+            (None, kind @ ("use" | "type")) => item = Some(kind),
+            (None, kind @ ("const" | "static"))
+                if at_item && !matches!(next, Some("fn" | "{" | "unsafe")) =>
+            {
+                item = Some(kind)
             }
-            (None, "impl") => item = Some(("impl", "{")),
+            (None, "impl") if at_item => {
+                if let Some(line) = implemented_written_form(&tokens[index + 1..]) {
+                    found.push((line, "an `impl` of `WrittenForm`"));
+                }
+            }
             _ if token.is_written_form() => {
-                let what = match (item.map(|(kind, _)| kind), next) {
+                let what = match (item, next) {
                     (_, Some("as")) => Some("a rename of `WrittenForm`"),
                     (Some("use"), Some("::")) => Some("an import of a `WrittenForm` tag"),
                     (Some("type"), _) => Some("an alias of `WrittenForm`"),
                     (Some("const" | "static"), _) => Some("a constant naming `WrittenForm`"),
-                    (Some("impl"), _) => Some("an `impl` of `WrittenForm`"),
                     _ => None,
                 };
                 found.extend(what.map(|what| (token.line, what)));
@@ -271,6 +278,72 @@ fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
         }
     }
     found
+}
+
+/// True when the token at `index` can begin an item: it starts the file
+/// or follows the end of an item or attribute, a block's opening brace,
+/// a visibility or an item qualifier. `impl` and `const` in a type
+/// (`impl Trait`, `*const T`, `<const N: usize>`) follow none of these.
+fn starts_item(tokens: &[Token], index: usize) -> bool {
+    index
+        .checked_sub(1)
+        .and_then(|before| tokens.get(before))
+        .is_none_or(|before| {
+            matches!(
+                before.text.as_str(),
+                "}" | ";" | "]" | "{" | ")" | "pub" | "unsafe" | "default"
+            )
+        })
+}
+
+/// The line of `WrittenForm` when the `impl` header in `header` (the
+/// tokens after `impl`) implements that type: the type after a `for`
+/// outside angle brackets, or the type after the generics when there is
+/// none. `WrittenForm` inside the type's own brackets, or in the trait,
+/// is no `impl` of it.
+fn implemented_written_form(header: &[Token]) -> Option<usize> {
+    let end = header
+        .iter()
+        .position(|token| matches!(token.text.as_str(), "{" | ";" | "where"))
+        .unwrap_or(header.len());
+    let header = &header[..end];
+    // Each token with its depth inside angle brackets; the `>` of an
+    // arrow (`->`) closes none.
+    let mut depth = 0usize;
+    let mut depths = Vec::with_capacity(header.len());
+    for (index, token) in header.iter().enumerate() {
+        let arrow = index > 0 && header[index - 1].text == "-";
+        match token.text.as_str() {
+            "<" => {
+                depths.push(depth);
+                depth += 1;
+            }
+            ">" if !arrow => {
+                depth = depth.saturating_sub(1);
+                depths.push(depth);
+            }
+            _ => depths.push(depth),
+        }
+    }
+    // The impl's own generics, `impl<T>`, come first.
+    let generics = if header.first().is_some_and(|token| token.text == "<") {
+        (1..header.len())
+            .find(|&index| depths[index] == 0)
+            .map_or(header.len(), |index| index + 1)
+    } else {
+        0
+    };
+    // A `for` of a higher-ranked bound (`for<'a>`) is no trait's `for`.
+    let start = (generics..header.len())
+        .find(|&index| {
+            depths[index] == 0
+                && header[index].text == "for"
+                && header.get(index + 1).is_none_or(|next| next.text != "<")
+        })
+        .map_or(generics, |index| index + 1);
+    (start..header.len())
+        .find(|&index| depths[index] == 0 && header[index].is_written_form())
+        .map(|index| header[index].line)
 }
 
 /// Every Rust file of the crate outside the builder module, relative to
@@ -520,6 +593,22 @@ mod tests {
             hidden_forms("impl Trait for\nWrittenForm {}"),
             [(2, "an `impl` of `WrittenForm`")]
         );
+        assert_eq!(
+            hidden_forms("impl crate::body::WrittenForm { fn f(self) {} }"),
+            [(1, "an `impl` of `WrittenForm`")]
+        );
+        assert_eq!(
+            hidden_forms("#[allow(x)]\nimpl<T: Into<u8>> From<T> for r#WrittenForm {}"),
+            [(2, "an `impl` of `WrittenForm`")]
+        );
+        // `impl Trait` and `*const T` in a type mention the type and
+        // read no tag; nor does an impl for another type (#1561 review).
+        assert!(hidden_forms("fn consume(_: impl Iterator<Item = WrittenForm>) {}").is_empty());
+        assert!(hidden_forms("fn make() -> impl Fn(WrittenForm) -> WrittenForm { f }").is_empty());
+        assert!(hidden_forms("impl From<WrittenForm> for Tag {}").is_empty());
+        assert!(hidden_forms("impl Trait for Vec<WrittenForm> {}").is_empty());
+        assert!(hidden_forms("fn f(p: *const WrittenForm) {}").is_empty());
+        assert!(hidden_forms("struct S<const N: usize>(WrittenForm);").is_empty());
         assert!(hidden_forms("use crate::body::{Term, WrittenForm};").is_empty());
         assert!(
             hidden_forms("fn f(form: WrittenForm) -> bool { form == WrittenForm::Paren }")
