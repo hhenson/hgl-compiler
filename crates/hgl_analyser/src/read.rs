@@ -37,9 +37,11 @@ use hgl_diagnostics::{Diagnostics, Location};
 use hgl_source::{FileId, Span};
 
 use crate::body::terms::Binder;
-use crate::body::terms::{Head, Primitive, TypeConstructor};
+use crate::body::terms::{Aggregate, Head, Literal, Predicate, Primitive, TypeConstructor};
 use crate::body::walk::{self, own};
-use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, TokenSite, Use, WrittenForm};
+use crate::body::{
+    BodyStore, OwnerBody, OwnerId, OwnerRole, Policy, Slot, Term, TokenSite, Use, WrittenForm,
+};
 use crate::constant::Constants;
 use crate::program::{Binding, DeclarationKind, DependentPack, Module, OperatorRef, Program};
 use crate::types::{
@@ -365,7 +367,9 @@ impl<'a> Reader<'a> {
 
 /// True for a written form that is a type, as this reader reads one: a
 /// function type and a pack are read where they stand, `unbounded` as
-/// a size.
+/// a size. The written-type rules (TYPE-1 to TYPE-3, GEN-3, GEN-17)
+/// judge the form: a name or an index written in a type position is a
+/// type, and the same term written as an expression is a value.
 pub(crate) fn is_type_form(form: WrittenForm) -> bool {
     matches!(
         form,
@@ -389,7 +393,9 @@ pub(crate) fn is_type_form(form: WrittenForm) -> bool {
 }
 
 /// True for a child the parser found missing: an empty gap at an
-/// insertion site, where the parser's tree has no node.
+/// insertion site, where the parser's tree has no node. A missing child
+/// is the parser's report and no term's meaning, so the reader tells it
+/// by its origin.
 fn missing(body: &OwnerBody, used: Use) -> bool {
     body.origin(used.at).form == WrittenForm::Missing
 }
@@ -519,16 +525,19 @@ pub(crate) fn bare_struct_generic_defaults(
 fn is_empty_collection(body: &OwnerBody, expression: Use) -> bool {
     let used = walk::ungrouped(body, expression);
     matches!(
-        body.origin(used.at).form,
-        WrittenForm::Sequence | WrittenForm::Set | WrittenForm::Keyed
-    ) && matches!(body.term(used.term), Term::Apply { inputs, .. } if inputs.is_empty())
+        body.term(used.term),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Aggregate(Aggregate::Sequence | Aggregate::Braces)),
+            inputs,
+        } if inputs.is_empty()
+    )
 }
 
 /// True when an expression is the literal `null`, in parentheses or
 /// not: "Parentheses select grouping" (EXPR-1), so `(null)` is `null`.
 fn is_null(body: &OwnerBody, expression: Use) -> bool {
     let used = walk::ungrouped(body, expression);
-    body.origin(used.at).form == WrittenForm::Null
+    matches!(body.term(used.term), Term::Atom(Literal::Null))
 }
 
 /// True when a parameter is marked `const`. In `const: i64` the word is
@@ -613,6 +622,50 @@ fn first_operand(body: &OwnerBody, term: crate::body::TermId) -> Option<Use> {
     }
 }
 
+/// What holds a written type or operand, for the rules that ask (body-tree
+/// design, rule 7): answered from the slot, edge, head or policy that
+/// holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    /// Nothing holds it.
+    Nothing,
+    /// A parameter's type or default, a configuration parameter's too
+    /// (FN-5, FN-18).
+    Parameter,
+    /// A generic parameter's type or default (GEN-1, GEN-13).
+    GenericParameter,
+    /// A result type: a declaration's, a function expression's, a
+    /// function type's or a predicate call's (FN-7, FN-17, GEN-10).
+    Result,
+    /// A struct's base (TYPE-3).
+    Bases,
+    /// A struct field's type or value (TYPE-3, TYPE-4).
+    Field,
+    /// A native type's property (NATIVE-6).
+    Property,
+    /// A constant's type or value (UNIT-13).
+    Constant,
+    /// The domain of an operator's properties (GEN-9).
+    OperatorProperties,
+    /// The generic arguments of a call, a construction or a
+    /// specialization (GEN-8).
+    GenericArguments,
+    /// The type of a `let`, `var`, `state` or `cache` (TYPE-12).
+    Local,
+    /// The type or default of a function expression's parameter (FN-14).
+    LambdaParameter,
+    /// An operand of a requirement's `==`, `!=`, `in` or `is` (GEN-3).
+    Relation,
+    /// A member of a requirement's `{…}` set (GEN-3).
+    Set,
+    /// The element of a pack's braces (FN-8).
+    Pack,
+    /// An operand of a requirement's predicate call (GEN-10).
+    PredicateCall,
+    /// Anything else.
+    Other,
+}
+
 /// What holds a written node, as the parser's tree had it.
 #[derive(Debug, Clone, Copy)]
 enum Around<'b> {
@@ -633,9 +686,8 @@ enum Around<'b> {
         /// The edge.
         edge: crate::body::walk::Edge,
     },
-    /// It stands in a wrapper of the same term, `(e)`: the wrapper's
-    /// origin.
-    Wrapper(crate::body::OriginId),
+    /// It stands in a wrapper of the same term, `(e)`.
+    Wrapper,
     /// Nothing holds it.
     Nothing,
 }
@@ -655,7 +707,7 @@ impl<'a> Reader<'a> {
             // A wrapper's chain ends: each step goes inward.
             for _ in 0..body.origins.len() {
                 match body.origin(wrapper).wrapped {
-                    Some(inner) if inner == used.at => return Around::Wrapper(wrapper),
+                    Some(inner) if inner == used.at => return Around::Wrapper,
                     Some(inner) => wrapper = inner,
                     None => break,
                 }
@@ -677,39 +729,87 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The written form of the node around the node `used` was made at,
-    /// as the parser's tree had it: a parameter's `Param`, a generic
-    /// argument's `GenericArgs`, an argument's `Arg`, an operand's
-    /// relation. `None` for a node nothing holds.
-    fn parent_form(&self, used: Use) -> Option<WrittenForm> {
+    /// What holds the node `used` was made at, read from the slot, the
+    /// edge or the term that holds it, and not from how the holder was
+    /// written (body-tree design, rule 7). A node nothing holds is
+    /// [`Holds::Nothing`].
+    fn holds(&self, used: Use) -> Holds {
         let body = self.body();
-        let site = |term: crate::body::TermId| body.origin(body.term_site(term)).form;
-        Some(match self.around(used) {
-            Around::Nothing => return None,
-            Around::Wrapper(wrapper) => body.origin(wrapper).form,
+        // What a term is as a holder: the head of an application, or the
+        // storage policy of a binding.
+        let by_term = |term: crate::body::TermId| match body.term(term) {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(Predicate::Call)),
+                ..
+            } => Holds::PredicateCall,
+            Term::Apply {
+                head:
+                    Head::Primitive(Primitive::Predicate(
+                        Predicate::Membership
+                        | Predicate::Is
+                        | Predicate::Equal
+                        | Predicate::NotEqual,
+                    )),
+                ..
+            } => Holds::Relation,
+            // GEN-3 judges a constraint's `{…}` domain as written: an
+            // ordinary set literal lowers to the same braces, and its
+            // members are values, not types.
+            Term::Apply {
+                head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
+                ..
+            } if body.origin(body.term_site(term)).form == WrittenForm::ConstraintSet => Holds::Set,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(TypeConstructor::Pack)),
+                ..
+            } => Holds::Pack,
+            Term::Bind { binder }
+                if matches!(
+                    binder.policy,
+                    Policy::Let | Policy::Var | Policy::State | Policy::Cache
+                ) =>
+            {
+                Holds::Local
+            }
+            _ => Holds::Other,
+        };
+        match self.around(used) {
+            Around::Nothing => Holds::Nothing,
+            // `(e)`: a wrapper holds no rule's operand.
+            Around::Wrapper => Holds::Other,
             Around::Root(slot) => match slot {
-                Slot::GenericType(_) | Slot::GenericDefault(_) => WrittenForm::GenericParam,
+                Slot::GenericType(_) | Slot::GenericDefault(_) => Holds::GenericParameter,
                 Slot::ConfigType(_)
                 | Slot::ConfigDefault(_)
                 | Slot::ParamType(_)
-                | Slot::ParamDefault(_) => WrittenForm::Param,
-                Slot::Result => WrittenForm::ReturnType,
-                Slot::Requires => WrittenForm::RequiresClause,
-                Slot::Base(_) => WrittenForm::StructBases,
-                Slot::MemberType(index) | Slot::MemberValue(index) => body
-                    .declaration
-                    .members
-                    .get(index as usize)
-                    .map_or(body.origin(body.at).form, |member| {
-                        body.origin(member.at).form
-                    }),
-                Slot::PropertyDomain(_) => WrittenForm::OperatorProperties,
-                _ => body.origin(body.at).form,
+                | Slot::ParamDefault(_) => Holds::Parameter,
+                Slot::Result => Holds::Result,
+                Slot::Requires => Holds::Other,
+                Slot::Base(_) => Holds::Bases,
+                Slot::MemberType(index) | Slot::MemberValue(index) => {
+                    match body.declaration.members.get(index as usize) {
+                        Some(member) => match member.policy {
+                            Policy::Field | Policy::Override => Holds::Field,
+                            Policy::Property => Holds::Property,
+                            _ => Holds::Other,
+                        },
+                        None => self.owner_holds(),
+                    }
+                }
+                Slot::PropertyDomain(_) => Holds::OperatorProperties,
+                _ => self.owner_holds(),
             },
             Around::Input { parent, input } => {
-                use crate::body::terms::{Operand, Predicate, Role};
+                use crate::body::terms::{Operand, Role};
                 if input.at != input.value.at {
-                    body.origin(input.at).form
+                    // An input with a node of its own: a function type's
+                    // `-> T` holds its result; the others (an argument, a
+                    // parameter) hold no rule's operand.
+                    if input.role == Role::Operand(Operand::Result) {
+                        Holds::Result
+                    } else {
+                        Holds::Other
+                    }
                 } else {
                     match (body.term(parent.term), &input.role) {
                         (
@@ -720,40 +820,60 @@ impl<'a> Reader<'a> {
                                 ..
                             },
                             Role::Generic,
-                        ) => WrittenForm::GenericArgs,
+                        ) => Holds::GenericArguments,
                         (
                             Term::Apply {
                                 head: Head::Primitive(Primitive::Predicate(Predicate::Call)),
                                 ..
                             },
                             Role::Operand(Operand::Result),
-                        ) => WrittenForm::ReturnType,
-                        _ => site(parent.term),
+                        ) => Holds::Result,
+                        _ => by_term(parent.term),
                     }
                 }
             }
             Around::Edge { parent, edge } => match (body.term(parent.term), edge) {
-                (Term::Lambda { .. }, walk::Edge::Result) => WrittenForm::ReturnType,
+                (Term::Lambda { .. }, walk::Edge::Result) => Holds::Result,
                 (
                     Term::Lambda { params, .. },
                     walk::Edge::ParamAnnotation(index) | walk::Edge::ParamDefault(index),
-                ) => params
-                    .get(index)
-                    .map_or(site(parent.term), |param| body.origin(param.at).form),
-                (Term::Gap { .. }, walk::Edge::Surviving(index))
-                    if body.origin(body.term_site(parent.term)).form == WrittenForm::Recovered =>
+                ) => {
+                    if params.get(index).is_some() {
+                        Holds::LambdaParameter
+                    } else {
+                        by_term(parent.term)
+                    }
+                }
+                (Term::Gap { surviving }, walk::Edge::Surviving(index))
+                    if walk::is_recovered(body, parent.term) =>
                 {
                     // The node a recovered gap stands for is its first
                     // child; the rest are that node's own children.
-                    let gap = body.origin(body.term_site(parent.term));
-                    match (index, gap.wrapped) {
-                        (0, _) | (_, None) => return self.parent_form(parent),
-                        (_, Some(node)) => body.origin(node).form,
+                    // A gap with no node of its own stands for a binder
+                    // or an owner: its children are held as it is.
+                    let wrapped = body.origin(body.term_site(parent.term)).wrapped;
+                    match (index, wrapped, surviving.first()) {
+                        (0, _, _) | (_, None, _) | (_, _, None) => self.holds(parent),
+                        // A node's own term holds them.
+                        (_, Some(_), Some(node)) if node.at == body.term_site(node.term) => {
+                            by_term(node.term)
+                        }
+                        _ => Holds::Other,
                     }
                 }
-                _ => site(parent.term),
+                _ => by_term(parent.term),
             },
-        })
+        }
+    }
+
+    /// What a root with no slot of its own is held by: the declaration
+    /// it belongs to (UNIT-13: a constant's type).
+    fn owner_holds(&self) -> Holds {
+        if self.body().declaration.role == OwnerRole::Constant {
+            Holds::Constant
+        } else {
+            Holds::Other
+        }
     }
 
     /// The use of the term around the node `used` was made at, where a

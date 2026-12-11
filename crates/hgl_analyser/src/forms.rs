@@ -19,9 +19,9 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::{MAX_INTEGER_MAGNITUDE, decode_integer};
 use hgl_source::FileId;
 
-use crate::body::terms::{Head, Operand, Role};
+use crate::body::terms::{Head, Literal, Operand, Primitive, Role, TypeConstructor};
 use crate::body::walk::{extras, own, reached, roots, written};
-use crate::body::{BodyStore, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm};
+use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, TokenSite, Use, WrittenForm};
 use crate::program::{DeclarationKind, Program, Role as CallableRole};
 use crate::{codes, error};
 
@@ -36,8 +36,8 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             };
             let body = store.owner(owner);
             if matches!(
-                body.origin(body.at).form,
-                WrittenForm::FnDecl | WrittenForm::OperatorDecl | WrittenForm::NativeFnDecl
+                body.declaration.role,
+                OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction
             ) {
                 packs(body, file, diagnostics);
             }
@@ -96,9 +96,18 @@ pub(crate) fn native_hooks(body: &OwnerBody) -> Vec<&TokenSite> {
     steps
         .iter()
         .chain(tail)
-        .map(|step| body.origin(own(body, *step).at))
-        .filter(|origin| origin.form == WrittenForm::NativeHook)
-        .filter_map(|origin| origin.tokens.first().map(|(_, token)| token))
+        .map(|step| own(body, *step))
+        // A hook registered in a contract is its marker (`when;`).
+        .filter(|step| {
+            matches!(
+                body.term(step.term),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Hook(_)),
+                    ..
+                }
+            )
+        })
+        .filter_map(|step| body.origin(step.at).tokens.first().map(|(_, token)| token))
         .collect()
 }
 
@@ -124,9 +133,13 @@ fn configuration_parameters(body: &OwnerBody, file: FileId, diagnostics: &mut Di
         let function = || {
             parameter
                 .annotation
-                .map(|ty| body.origin(own(body, ty).at))
-                .filter(|ty| ty.form == WrittenForm::FunctionType)
-                .map(|ty| (ty.span, "a parameter that takes a function"))
+                .map(|ty| own(body, ty))
+                .filter(|ty| {
+                    is_type(body, *ty, |kind| {
+                        matches!(kind, TypeConstructor::Function(_))
+                    })
+                })
+                .map(|ty| (body.origin(ty.at).span, "a parameter that takes a function"))
         };
         if let Some((span, form)) = forbidden.or_else(function) {
             diagnostics.emit(error(
@@ -145,7 +158,10 @@ fn configuration_parameters(body: &OwnerBody, file: FileId, diagnostics: &mut Di
 /// lower.
 fn cardinalities(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
     // Every cardinality written in the declaration, in written order:
-    // the origins of written nodes stand in the owner's preorder.
+    // the origins of written nodes stand in the owner's preorder. GEN-10
+    // judges the bounds as written, wherever the range stands (a
+    // parameter, a generic pack or a function type's parameter), and no
+    // term holds a range.
     for cardinality in body
         .origins
         .iter()
@@ -204,11 +220,11 @@ fn integer_range(
         else {
             continue;
         };
-        if origin.form != WrittenForm::Unary
-            || !origin
-                .tokens
-                .first()
-                .is_some_and(|(_, token)| token.is_minus())
+        // `neg_` is the written minus, and no other unary symbol.
+        if !origin
+            .tokens
+            .first()
+            .is_some_and(|(_, token)| token.is_minus())
         {
             continue;
         }
@@ -225,9 +241,12 @@ fn integer_range(
                 .flat_map(|rest| rest.iter().map(|kid| kid.at)),
         );
     }
-    for site in written(body, roots).into_iter().map(|written| written.site) {
+    for (site, term) in written(body, roots)
+        .into_iter()
+        .map(|written| (written.site, written.term))
+    {
         let origin = body.origin(site);
-        if origin.form != WrittenForm::Integer {
+        if !matches!(body.term(term), Term::Atom(Literal::Integer(_))) {
             continue;
         }
         // A literal the lexer rejected has been reported there.
@@ -318,7 +337,9 @@ fn packs(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
             let omissible = !var
                 && (tokens().any(|token| token.is_equals())
                     || parameter.annotation.is_some_and(|ty| {
-                        body.origin(own(body, ty).at).form == WrittenForm::NullableType
+                        is_type(body, own(body, ty), |kind| {
+                            kind == TypeConstructor::Nullable
+                        })
                     }));
             match (omissible_seen, omissible) {
                 (None, true) => omissible_seen = Some(name),
@@ -363,11 +384,11 @@ fn packs(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
         if let Some(named) = parameter
             .annotation
             .map(|ty| own(body, ty))
-            .filter(|ty| body.origin(ty.at).form == WrittenForm::PackType)
+            .filter(|ty| is_type(body, *ty, |kind| kind == TypeConstructor::Pack))
         {
             let inner = element(body, named);
             let payload = inner
-                .filter(|ty| body.origin(ty.at).form == WrittenForm::EndpointType)
+                .filter(|ty| is_type(body, *ty, |kind| kind == TypeConstructor::Endpoint))
                 .and_then(|ty| first_operand(body, ty));
             let pack_name = payload
                 .or(inner)
@@ -409,6 +430,16 @@ fn element(body: &OwnerBody, pack: Use) -> Option<Use> {
         .find(|value| body.origin(value.at).written)
 }
 
+/// True where the type `ty` is the application of a type constructor
+/// `kind` accepts.
+fn is_type(body: &OwnerBody, ty: Use, kind: impl Fn(TypeConstructor) -> bool) -> bool {
+    matches!(
+        body.term(ty.term),
+        Term::Apply { head: Head::Primitive(Primitive::Type(constructor)), .. }
+            if kind(*constructor)
+    )
+}
+
 /// The first operand written in a type constructor, `T` of
 /// `endpoint<T>`.
 fn first_operand(body: &OwnerBody, ty: Use) -> Option<Use> {
@@ -421,9 +452,6 @@ fn first_operand(body: &OwnerBody, ty: Use) -> Option<Use> {
 /// The name a named type writes when it is one bare name, with neither
 /// a qualifier nor generic arguments: `Fields`.
 fn bare_type_name(body: &OwnerBody, ty: Use) -> Option<&str> {
-    if body.origin(ty.at).form != WrittenForm::NamedType {
-        return None;
-    }
     let Term::Ref(crate::body::terms::NameKey::Lexical(path)) = body.term(ty.term) else {
         return None;
     };

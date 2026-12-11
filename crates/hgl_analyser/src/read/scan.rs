@@ -12,7 +12,7 @@ use crate::{codes, error};
 
 use super::declarations::{Form, Kind, generic_forms, parameters};
 use super::{
-    Around, Id, Position, Reader, binder_tokens, is_const, is_type_form, names_before_colon,
+    Around, Holds, Id, Position, Reader, binder_tokens, is_const, is_type_form, names_before_colon,
 };
 
 /// The generic arguments written in the list of the application `used`:
@@ -97,7 +97,7 @@ impl Reader<'_> {
                     // A const option compared in a constraint is a
                     // value: no type is written there. So is a constant
                     // compared with one (UNIT-13).
-                    let category = self.parent_form(node) == Some(WrittenForm::ConstraintRelation)
+                    let category = self.holds(node) == Holds::Relation
                         && self
                             .parent_use(node)
                             .is_some_and(|relation| super::has_category(body, relation.term));
@@ -117,12 +117,8 @@ impl Reader<'_> {
                 }
                 WrittenForm::Index
                     if matches!(
-                        self.parent_form(node),
-                        Some(
-                            WrittenForm::ConstraintRelation
-                                | WrittenForm::ConstraintSet
-                                | WrittenForm::ConstraintCall
-                        )
+                        self.holds(node),
+                        Holds::Relation | Holds::Set | Holds::PredicateCall
                     ) && self.indexed_pack(node) =>
                 {
                     self.outermost(node);
@@ -492,12 +488,11 @@ impl Reader<'_> {
     /// directly, or as a member of the set on one side of it.
     fn relation_of(&self, node: Use) -> Option<(Use, Option<Use>)> {
         let parent = self.parent_use(node)?;
-        match self.parent_form(node)? {
-            WrittenForm::ConstraintRelation => Some((parent, None)),
-            WrittenForm::ConstraintSet => {
+        match self.holds(node) {
+            Holds::Relation => Some((parent, None)),
+            Holds::Set => {
                 let relation = self.parent_use(parent)?;
-                (self.parent_form(parent)? == WrittenForm::ConstraintRelation)
-                    .then_some((relation, Some(parent)))
+                (self.holds(parent) == Holds::Relation).then_some((relation, Some(parent)))
             }
             _ => None,
         }
@@ -530,13 +525,13 @@ impl Reader<'_> {
     /// TIME-8 admits a capability type listed directly in the type set
     /// of an operator declaration's membership (GEN-3).
     pub(super) fn operator_type_member(&self, node: Use) -> bool {
-        if self.parent_form(node) != Some(WrittenForm::ConstraintSet) {
+        if self.holds(node) != Holds::Set {
             return false;
         }
         let Some(set) = self.parent_use(node) else {
             return false;
         };
-        if self.parent_form(set) != Some(WrittenForm::ConstraintRelation) {
+        if self.holds(set) != Holds::Relation {
             return false;
         }
         let Some(relation) = self.parent_use(set) else {
@@ -596,7 +591,7 @@ impl Reader<'_> {
         // constant is read by its name wherever an ordinary value is").
         let value =
             |operand: Use| !is_type_form(self.form(operand)) || self.names_a_constant(operand);
-        let compared = self.parent_form(node) == Some(WrittenForm::ConstraintRelation)
+        let compared = self.holds(node) == Holds::Relation
             && self.parent_use(node).is_some_and(|relation| {
                 self.relation_has(relation, |token| {
                     token.is_equal_equal() || (token.is_identifier() && &*token.text == "in")
