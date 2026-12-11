@@ -139,6 +139,13 @@ pub(crate) fn own(body: &OwnerBody, used: Use) -> Use {
     }
 }
 
+/// True where `term` is the gap the builder makes around a recovered
+/// node, or around the children an owner or a binder has no place for.
+pub(crate) fn is_recovered(body: &OwnerBody, term: TermId) -> bool {
+    matches!(body.term(term), Term::Gap { .. })
+        && body.origin(body.term_site(term)).form == WrittenForm::Recovered
+}
+
 /// The children the parser left a recovered node with beyond its
 /// grammar, by the origin of the node's own use: the surviving children
 /// of each `Recovered` gap after the first.

@@ -3,7 +3,7 @@
 use hgl_diagnostics::{Category, Location};
 
 use super::declarations::cardinality;
-use super::{Reader, type_input};
+use super::{Holds, Reader, type_input};
 use crate::body::terms::{Input, NameKey, Operand, Role, Term};
 use crate::body::walk;
 use crate::body::{TokenSite, Use, WrittenForm};
@@ -186,10 +186,7 @@ impl<'a> Reader<'a> {
     pub(super) fn constraint_pack_key(&self, used: Use) -> bool {
         self.form(used) == WrittenForm::NamedType
             && self.bare_named_type(used)
-            && matches!(
-                self.parent_form(used),
-                Some(WrittenForm::ConstraintRelation | WrittenForm::ConstraintSet)
-            )
+            && matches!(self.holds(used), Holds::Relation | Holds::Set)
             && self.name_of(used).is_some_and(|token| {
                 matches!(
                     self.binding(token),

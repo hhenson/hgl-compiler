@@ -1063,3 +1063,28 @@ fn nested_evidence_does_not_guess_an_unconstrained_partition() {
         "type/generic.unresolved",
     );
 }
+
+#[test]
+fn a_pack_index_is_a_type_in_a_constraint_domain_and_a_value_in_a_set_literal() {
+    // GEN-3 and GEN-17: the braces of a constraint's `in {…}` hold types,
+    // and a pack index there is read as one. The same braces written in
+    // an expression hold values, so `Ps[k]` is the ordinary index of an
+    // ordinary parameter, and no compile-time key is asked of `k`.
+    accepts(
+        r#"module m
+const fn domain<T, ...Ps>(value: T, xs: ...Ps) -> i64 requires T in {Ps[0], i64} => 1
+"#,
+    );
+    let checked = check(&[(
+        "m.hgl",
+        "module m\nconst fn pick<...Ps>(k: i64, xs: ...Ps) -> i64 {\n    let s = {Ps[k], 0}\n    return 1\n}\n",
+    )]);
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "GEN-17"),
+        "{}",
+        checked.report
+    );
+}

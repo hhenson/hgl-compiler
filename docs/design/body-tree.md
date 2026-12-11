@@ -251,7 +251,7 @@ Slices 2–7 follow Chain A’s W3 window, with one author at a time editing sha
 
 `values/graph_instance.rs` moves in slice 6. A file of `values/` that no family names joins the checked list with the first family that edits it, and with family 12 at the latest.
 
-**Beside slices 5 and 6.** #1557 moved the SDOC-4 documentation views to `hgl_doc`, before slice 7. #1558 brings the slice 3 and 4 passes (`phases.rs`, `forms.rs`, `read.rs`’s `parent_form`, `read/forms.rs`) under rule 7 and lowers their rows; `constant.rs` is left for #1041.
+**Beside slices 5 and 6.** #1557 moved the SDOC-4 documentation views to `hgl_doc`, before slice 7. #1558 brought the slice 3 and 4 passes (`phases.rs`, `forms.rs`, `read.rs`’s `parent_form`, `read/forms.rs`) under rule 7 and lowered their rows: `phases.rs` 50 to 3, `forms.rs` 12 to 1, `read.rs` 31 to 17, `read/forms.rs` 44 to 8. `phases.rs` classifies a construct by its storage policy, primitive head or `Leave`. `parent_form` is gone: a reader asks `Holds`, answered from the slot, edge, head or policy that holds the node. The reads that stay judge a written form (CTRL-10 block or arrow body, TST-1 helper, TST-10, GEN-10, TYPE-1, UNIT-13) and say so. `constant.rs` is left for #1041.
 
 ### Slice 1 record
 
