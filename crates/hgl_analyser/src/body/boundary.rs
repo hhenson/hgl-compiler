@@ -249,9 +249,10 @@ fn written_forms(text: &str) -> usize {
 /// default included), and an `impl` whose self type is it, where
 /// `Self::` would name a tag. `syn` parses the file, so these are its
 /// items as Rust reads them, nested ones included. A macro's body is
-/// tokens to `syn`: its literal imports, renames and aliases are found
-/// by [`macro_forms`]; an item a macro assembles from its inputs is not
-/// seen. A file that does not parse fails the test.
+/// tokens to `syn`: its literal imports and renames are found by
+/// [`macro_forms`], and the right side of each literal `type … = …;` is
+/// parsed and judged as an alias's type; an item a macro assembles from
+/// its inputs is not seen. A file that does not parse fails the test.
 fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
     use syn::ext::IdentExt;
     use syn::visit::{self, Visit};
@@ -316,6 +317,37 @@ fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
             }
         }
 
+        /// The literal aliases in a macro's tokens, at any depth: the
+        /// tokens between a `type`'s `=` and its `;`, parsed as a type and
+        /// judged as an alias item's type is. A right side that does not
+        /// parse, one made from the macro's inputs, is not seen.
+        fn macro_aliases(&mut self, stream: proc_macro2::TokenStream) {
+            use proc_macro2::{Spacing, TokenTree};
+
+            let trees: Vec<TokenTree> = stream.into_iter().collect();
+            let punct = |tree: &TokenTree, c| matches!(tree, TokenTree::Punct(p) if p.as_char() == c && p.spacing() == Spacing::Alone);
+            let mut index = 0;
+            while index < trees.len() {
+                match &trees[index] {
+                    TokenTree::Group(group) => self.macro_aliases(group.stream()),
+                    TokenTree::Ident(ident) if ident == "type" => {
+                        let end = (index..trees.len())
+                            .find(|&at| punct(&trees[at], ';'))
+                            .unwrap_or(trees.len());
+                        if let Some(equals) = (index..end).find(|&at| punct(&trees[at], '=')) {
+                            let right: proc_macro2::TokenStream =
+                                trees[equals + 1..end].iter().cloned().collect();
+                            if let Ok(ty) = syn::parse2::<Type>(right) {
+                                self.alias(&ty);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                index += 1;
+            }
+        }
+
         fn alias(&mut self, ty: &Type) {
             if let Some(ident) = written_form_type(ty) {
                 self.0.push((line(ident), "an alias of `WrittenForm`"));
@@ -366,6 +398,7 @@ fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
         fn visit_macro(&mut self, mac: &'ast syn::Macro) {
             self.0
                 .extend(macro_forms(&stream_tokens(mac.tokens.clone())));
+            self.macro_aliases(mac.tokens.clone());
             visit::visit_macro(self, mac);
         }
 
@@ -400,10 +433,10 @@ fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
     finder.0
 }
 
-/// The hidden reads written literally in a macro's tokens, which `syn`
-/// does not parse: `WrittenForm` followed by `as` (a rename), by `::`
-/// inside a `use` (an import of a tag), or by `;` inside a `type` (an
-/// alias).
+/// The imports and renames written literally in a macro's tokens, which
+/// `syn` does not parse: `WrittenForm` followed by `as` (a rename), or by
+/// `::` inside a `use` (an import of a tag). A macro's literal aliases
+/// are parsed instead (`hidden_forms`).
 fn macro_forms(tokens: &[Token]) -> Vec<(usize, &'static str)> {
     let mut found = Vec::new();
     let mut item: Option<&str> = None;
@@ -411,12 +444,11 @@ fn macro_forms(tokens: &[Token]) -> Vec<(usize, &'static str)> {
         let next = tokens.get(index + 1).map(|token| token.text.as_str());
         match token.text.as_str() {
             ";" => item = None,
-            kind @ ("use" | "type") => item = Some(kind),
+            "use" => item = Some("use"),
             _ if token.is_written_form() => {
                 let what = match (item, next) {
                     (_, Some("as")) => Some("a rename of `WrittenForm`"),
                     (Some("use"), Some("::")) => Some("an import of a `WrittenForm` tag"),
-                    (Some("type"), Some(";")) => Some("an alias of `WrittenForm`"),
                     _ => None,
                 };
                 found.extend(what.map(|what| (token.line, what)));
@@ -725,6 +757,24 @@ mod tests {
         assert_eq!(
             hidden_forms("tags! {\n    type F = crate::body::WrittenForm;\n}"),
             [(2, "an alias of `WrittenForm`")]
+        );
+        // A macro's literal alias is judged on its parsed type: a
+        // parenthesised `WrittenForm` is the type, a function pointer
+        // returning it is not (#1561 review).
+        assert_eq!(
+            hidden_forms(
+                "macro_rules! tags {\n    () => { type F = (WrittenForm); };\n}\ntags!();"
+            ),
+            [(2, "an alias of `WrittenForm`")]
+        );
+        assert!(
+            hidden_forms(
+                "macro_rules! tags {\n    () => { type Factory = fn() -> WrittenForm; };\n}"
+            )
+            .is_empty()
+        );
+        assert!(
+            hidden_forms("macro_rules! tags {\n    ($t:ty) => { type F = $t; };\n}").is_empty()
         );
         assert!(
             hidden_forms("fn f(x: WrittenForm) -> bool { matches!(x, WrittenForm::Paren) }")
