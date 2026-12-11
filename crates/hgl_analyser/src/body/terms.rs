@@ -13,6 +13,7 @@
 //! written at. `(e)` and `e` are two uses of one term.
 
 use super::origin::{OriginId, TokenSite};
+use super::walk::Edge;
 
 /// A term's position in its owner's term list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -118,21 +119,35 @@ impl Term {
     /// selection's subject, arm bodies and tests, an iteration's domain
     /// and body, a returned value and a gap's surviving children.
     pub(crate) fn uses(&self) -> Vec<Use> {
+        self.edges().into_iter().map(|(_, used)| used).collect()
+    }
+
+    /// [`Term::uses`], each with the edge that holds it.
+    pub(crate) fn edges(&self) -> Vec<(Edge, Use)> {
         match self {
             Term::Atom(_) | Term::Ref(_) => Vec::new(),
             Term::Apply { head, inputs } => {
-                let mut out: Vec<Use> = inputs.iter().map(|input| input.value).collect();
+                let mut out: Vec<(Edge, Use)> = inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, input)| (Edge::Input(index), input.value))
+                    .collect();
                 if let Head::Callable(callee) = head {
-                    out.push(*callee);
+                    out.push((Edge::Callee, *callee));
                 }
                 out
             }
-            Term::Region { steps, tail } => steps.iter().copied().chain(*tail).collect(),
+            Term::Region { steps, tail } => steps
+                .iter()
+                .enumerate()
+                .map(|(index, step)| (Edge::Step(index), *step))
+                .chain(tail.map(|tail| (Edge::Tail, tail)))
+                .collect(),
             Term::Bind { binder } => binder
                 .annotation
-                .iter()
-                .chain(&binder.default)
-                .copied()
+                .map(|annotation| (Edge::Annotation, annotation))
+                .into_iter()
+                .chain(binder.default.map(|default| (Edge::Initializer, default)))
                 .collect(),
             Term::Lambda {
                 params,
@@ -140,23 +155,43 @@ impl Term {
                 body,
             } => params
                 .iter()
-                .flat_map(|param| param.annotation.into_iter().chain(param.default))
-                .chain(*result)
-                .chain([*body])
+                .enumerate()
+                .flat_map(|(index, param)| {
+                    param
+                        .annotation
+                        .map(|annotation| (Edge::ParamAnnotation(index), annotation))
+                        .into_iter()
+                        .chain(
+                            param
+                                .default
+                                .map(|default| (Edge::ParamDefault(index), default)),
+                        )
+                })
+                .chain(result.map(|result| (Edge::Result, result)))
+                .chain([(Edge::Body, *body)])
                 .collect(),
             Term::Select { subject, arms } => {
-                let mut out: Vec<Use> = subject.iter().copied().collect();
-                for arm in arms {
-                    out.push(arm.body);
+                let mut out: Vec<(Edge, Use)> = subject
+                    .iter()
+                    .map(|subject| (Edge::Subject, *subject))
+                    .collect();
+                for (index, arm) in arms.iter().enumerate() {
+                    out.push((Edge::ArmBody(index), arm.body));
                     if let Match::Boolean(test) | Match::Label(test) = arm.test {
-                        out.push(test);
+                        out.push((Edge::ArmTest(index), test));
                     }
                 }
                 out
             }
-            Term::Iterate { domain, body, .. } => vec![*domain, *body],
-            Term::Leave { value, .. } => value.iter().copied().collect(),
-            Term::Gap { surviving } => surviving.clone(),
+            Term::Iterate { domain, body, .. } => {
+                vec![(Edge::Domain, *domain), (Edge::Body, *body)]
+            }
+            Term::Leave { value, .. } => value.iter().map(|value| (Edge::Value, *value)).collect(),
+            Term::Gap { surviving } => surviving
+                .iter()
+                .enumerate()
+                .map(|(index, child)| (Edge::Surviving(index), *child))
+                .collect(),
         }
     }
 }

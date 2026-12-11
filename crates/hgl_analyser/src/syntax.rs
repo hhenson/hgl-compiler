@@ -115,16 +115,6 @@ pub(crate) fn name_token(node: &SyntaxNode) -> Option<SyntaxToken> {
     }
 }
 
-/// The function name and the exclusion names written in `for f without key` (FN-8).
-pub(crate) fn pack_for_names(
-    node: &SyntaxNode,
-) -> Option<(SyntaxToken, impl Iterator<Item = SyntaxToken>)> {
-    let mut names = tokens(node).filter(|token| token.kind() == SyntaxKind::Ident);
-    let function = names.next()?;
-    // The next identifier is the contextual `without`, when present.
-    Some((function, names.skip(1)))
-}
-
 /// The two bare names of a pack member in either parser representation (GEN-17).
 pub(crate) fn pack_member_names(node: &SyntaxNode) -> Option<(SyntaxToken, SyntaxToken)> {
     if node.kind() == SyntaxKind::PackMemberType {
@@ -231,39 +221,6 @@ pub(crate) fn name_node_for_span(root: &SyntaxNode, span: Span) -> Option<Syntax
     }
 }
 
-/// TYPE-18: true when `node` lies inside a cold `type(e)` operand without
-/// standing in a compile-time constant position (such as a generic argument
-/// or collection size) whose value must be evaluated to determine that type.
-pub(crate) fn is_unevaluated_type_query_operand(
-    node: &SyntaxNode,
-    is_type_kind: impl Fn(SyntaxKind) -> bool,
-    is_named_generic_arg: impl Fn(&SyntaxNode) -> bool,
-) -> bool {
-    let mut child = node.clone();
-    while let Some(parent) = child.parent() {
-        match parent.kind() {
-            SyntaxKind::TypeOfExpr => return true,
-            SyntaxKind::GenericArgs | SyntaxKind::PackMemberType => return false,
-            SyntaxKind::ListType | SyntaxKind::RollingWindowType if !is_type_kind(child.kind()) => {
-                return false;
-            }
-            SyntaxKind::IndexExpr if parent.children().nth(1).as_ref() == Some(&child) => {
-                return false;
-            }
-            SyntaxKind::PackKeyMembership if parent.children().next().as_ref() == Some(&child) => {
-                return false;
-            }
-            SyntaxKind::Arg | SyntaxKind::ConfigArg
-                if has_token(&parent, SyntaxKind::Colon) && is_named_generic_arg(&parent) =>
-            {
-                return false;
-            }
-            _ => child = parent,
-        }
-    }
-    false
-}
-
 // ---- Law queries for the readers of the parser's tree ----
 //
 // The law readers (`crate::laws`) read the body tree. A reader that
@@ -294,17 +251,6 @@ pub(crate) fn law_predicate(
     crate::laws::predicate(body, used)
 }
 
-/// [`crate::laws::requirement`] of the use `node` lowered to, a
-/// constraint call of a declaration of `module`.
-pub(crate) fn law_requirement(
-    program: &crate::Program,
-    module: &crate::Module,
-    node: &SyntaxNode,
-) -> Option<(crate::laws::Law, String)> {
-    let (owner, body, used) = written_use(program, node)?;
-    crate::laws::requirement(module, (owner, body), used)
-}
-
 /// [`crate::laws::query`] of the use `node` lowered to, written in a
 /// declaration of `module`.
 pub(crate) fn law_query(
@@ -325,4 +271,186 @@ pub(crate) fn law_default_parameter(
 ) -> Option<usize> {
     let (_, body, used) = written_use(program, node)?;
     crate::laws::default_parameter(signature, body, used)
+}
+
+// ---- The constant reader, for the readers of the parser's tree ----
+//
+// The constant reader (`crate::constant`) reads the body tree (slice 4,
+// #1440). A typing reader that still holds a node, until its slice of
+// #1254 converts it, hands it the use the node lowered to, through the
+// bridge (body-tree design, "Mixed readers").
+
+/// The owner `node` is written in and the use it lowered to. `None` for
+/// a node that is no term's use.
+pub(crate) fn use_of(
+    program: &crate::Program,
+    node: &SyntaxNode,
+) -> Option<(crate::body::OwnerId, crate::body::Use)> {
+    let (owner, _, used) = written_use(program, node)?;
+    Some((owner, used))
+}
+
+/// [`crate::constant::read`] of the constant expression `node`. A node
+/// that is no term's use, an argument or a binder, is no constant
+/// expression.
+pub(crate) fn constant_read(
+    node: &SyntaxNode,
+    expected: Option<&crate::types::Type>,
+    scope: &crate::constant::Scope,
+) -> Result<crate::types::ConstantValue, crate::constant::Fault> {
+    let used = use_of(scope.program, node).ok_or(crate::constant::Fault::NotConstant)?;
+    crate::constant::read(used, expected, scope)
+}
+
+/// [`crate::constant::typed`] of the constant expression `node`, as
+/// [`constant_read`] finds it.
+pub(crate) fn constant_typed(
+    node: &SyntaxNode,
+    expected: Option<&crate::types::Type>,
+    scope: &crate::constant::Scope,
+) -> Result<crate::constant::Typed, crate::constant::Fault> {
+    let used = use_of(scope.program, node).ok_or(crate::constant::Fault::NotConstant)?;
+    crate::constant::typed(used, expected, scope)
+}
+
+/// [`crate::constant::is_unevaluated_type_query_use`] of the name
+/// `node` (TYPE-18).
+pub(crate) fn is_unevaluated_type_query_use<'s>(
+    program: &crate::Program,
+    file: hgl_source::FileId,
+    binding: &'s dyn Fn(hgl_source::FileId, u32) -> Option<&'s crate::program::Binding>,
+    node: &SyntaxNode,
+) -> bool {
+    let Some((_, body, used)) = written_use(program, node) else {
+        return false;
+    };
+    crate::constant::is_unevaluated_type_query_use(program, file, binding, body, used)
+}
+
+/// The literal the literal token `token` writes, as the builder makes
+/// its atom.
+pub(crate) fn literal_atom(token: &SyntaxToken) -> Option<crate::body::terms::Literal> {
+    use crate::body::terms::Literal;
+    let text: Box<str> = token.text().into();
+    Some(match token.kind() {
+        SyntaxKind::Int => Literal::Integer(text),
+        SyntaxKind::Float => Literal::Float(text),
+        SyntaxKind::Str => Literal::String(text),
+        SyntaxKind::KwTrue => Literal::Bool(true),
+        SyntaxKind::KwFalse => Literal::Bool(false),
+        SyntaxKind::KwNull => Literal::Null,
+        SyntaxKind::Duration => Literal::Duration(text),
+        SyntaxKind::Tenor => Literal::Tenor(text),
+        SyntaxKind::Temporal => Literal::Temporal(text),
+        _ => return None,
+    })
+}
+
+/// [`crate::constant::literal`] of the literal token `token`.
+pub(crate) fn literal(token: &SyntaxToken) -> Option<(crate::hir::Value, crate::types::Scalar)> {
+    crate::constant::literal(&literal_atom(token)?)
+}
+
+/// True when `node` is the integer literal 2^63 (LEX-7), which only a
+/// minus before it makes an `i64`.
+pub(crate) fn is_least_magnitude(node: &SyntaxNode) -> bool {
+    node.kind() == SyntaxKind::Literal
+        && tokens(node).next().is_some_and(|token| {
+            // A literal the lexer rejected has been reported there.
+            token.kind() == SyntaxKind::Int
+                && hgl_lexer::literal::decode_integer(token.text())
+                    == Ok(hgl_lexer::literal::MAX_INTEGER_MAGNITUDE)
+        })
+}
+
+// ---- Written types, for the readers of the parser's tree ----
+//
+// The type reader (`crate::read`) reads the body tree (slice 4, #1440).
+// These read the same written forms of a node for the readers not yet
+// converted.
+
+/// True for a node that is a type.
+pub(crate) fn is_type(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::ScalarType
+            | SyntaxKind::NamedType
+            | SyntaxKind::PackMemberType
+            | SyntaxKind::StripNullType
+            | SyntaxKind::TupleType
+            | SyntaxKind::ListType
+            | SyntaxKind::SetType
+            | SyntaxKind::DictType
+            | SyntaxKind::RollingWindowType
+            | SyntaxKind::EndpointType
+            | SyntaxKind::SignalType
+            | SyntaxKind::AtomicType
+            | SyntaxKind::ResultType
+            | SyntaxKind::ErrorType
+            | SyntaxKind::DeltaType
+            | SyntaxKind::NullableType
+    )
+}
+
+/// The first child node of `node` that is a type.
+pub(crate) fn type_child(node: &SyntaxNode) -> Option<SyntaxNode> {
+    node.children().find(|child| is_type(child.kind()))
+}
+
+/// The default of a parameter or struct member: its first child node
+/// after the `=`.
+pub(crate) fn default_of(node: &SyntaxNode) -> Option<SyntaxNode> {
+    node.children_with_tokens()
+        .skip_while(|element| element.kind() != SyntaxKind::Eq)
+        .find_map(|element| element.into_node())
+}
+
+/// The member that writes the initializer of `field`, identified by its
+/// first token.
+pub(crate) fn field_initializer(
+    declaration: &SyntaxNode,
+    field: &crate::types::Field,
+) -> Option<SyntaxNode> {
+    declaration
+        .children()
+        .filter(|member| member.kind() == SyntaxKind::StructMember)
+        .find(|member| {
+            tokens(member)
+                .next()
+                .is_some_and(|name| name.span().start == field.at.span.start)
+        })
+        .and_then(|member| default_of(&member))
+}
+
+/// The parameters a function, an operator or a native function
+/// declares, as written.
+pub(crate) fn parameters(declaration: &SyntaxNode) -> Vec<SyntaxNode> {
+    declaration
+        .children()
+        .filter(|list| {
+            matches!(
+                list.kind(),
+                SyntaxKind::ConfigParamList | SyntaxKind::ParamList
+            )
+        })
+        .flat_map(|list| list.children())
+        .filter(|parameter| parameter.kind() == SyntaxKind::Param)
+        .collect()
+}
+
+/// [`crate::read::bare_struct_generic_defaults`], each default as the
+/// node it was made at (GEN-2).
+pub(crate) fn bare_struct_generic_defaults(
+    program: &crate::Program,
+    module: usize,
+    declaration: usize,
+) -> Option<(hgl_source::FileId, Vec<SyntaxNode>)> {
+    let (file, owner, defaults) =
+        crate::read::bare_struct_generic_defaults(program, module, declaration)?;
+    let tree = program.body_tree.as_ref()?;
+    let nodes = defaults
+        .into_iter()
+        .map(|used| tree.bridge.node_of_use(&tree.store, owner, used).cloned())
+        .collect::<Option<Vec<SyntaxNode>>>()?;
+    Some((file, nodes))
 }

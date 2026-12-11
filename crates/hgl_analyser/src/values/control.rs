@@ -16,7 +16,7 @@ use crate::hir::{
     ValueCategory,
 };
 use crate::program::{LocalKind, Program};
-use crate::syntax::{child, has_token, is_arg_keys_call, tokens, ungrouped};
+use crate::syntax::{child, has_token, tokens, ungrouped};
 use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -863,11 +863,9 @@ impl<'a> Typer<'a> {
         else {
             return self.unread(node);
         };
-        // GEN-7, GEN-17: a loop over the keys of a pack has one pass per
-        // key, and only in the instance that supplies the pack.
-        let iterable = ungrouped(sequence.clone());
-        if is_arg_keys_call(&iterable) {
-            return self.pack_key_loop(node, &iterable);
+        // GEN-17: use the resolver's classification of the loop domain.
+        if self.env.module.pack_key_loops.contains(&at) {
+            return self.pack_key_loop(node, &ungrouped(sequence));
         }
         // The pattern's names: the identifiers directly inside the
         // statement, but the `in` that ends them (LEX-10).

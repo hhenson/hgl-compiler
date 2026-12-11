@@ -40,6 +40,13 @@
 //!   and `||`;
 //! * a list, a tuple and a `set<str>` written out, of constants.
 //!
+//! The reader reads the body tree (`crate::body`, slice 4 of #1254): it
+//! is given an owner and the use of the expression in that owner's body,
+//! follows the core edges and reads each node's written form from its
+//! origin. A reader of the parser's tree hands it the use its node
+//! lowered to (`crate::syntax::constant_read`). #1041 replaces it with an
+//! evaluator over typed HIR.
+//!
 //! What it cannot work out is [`ConstantValue::Unevaluated`]: an
 //! operation that overflows, a division by zero, a symbol given
 //! configuration, a date moved by a tenor. That is "not valued": equal to
@@ -54,16 +61,19 @@ use hgl_lexer::literal::{
     MAX_INTEGER_MAGNITUDE, decode_duration, decode_float, decode_integer, decode_string,
     decode_temporal, decode_tenor,
 };
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::FileId;
 
+use crate::body::terms::{
+    Head, Input, Literal, NameKey, Operand, Predicate, Primitive, Role, TypeConstructor,
+};
+use crate::body::walk::{self, Edge, own};
+use crate::body::{OwnerBody, OwnerId, Term, TokenRole, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::hir::{
     BinaryOperator, CalendarDate, ClockTime, Temporal, Tenor, TypePackArgument, UnaryOperator,
     Value,
 };
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
-use crate::syntax::{is_unevaluated_type_query_operand, name_token, tokens, ungrouped};
 use crate::types::{
     Argument, ConstantValue, Detail, EnumOf, GenericKind, MemberOf, NamedKind, Scalar, Signature,
     Type,
@@ -388,15 +398,81 @@ fn partly_unknown(ty: &Type) -> bool {
 
 // ---- Reading ----
 
-/// What the constant expression `node` comes to as a value of
-/// `expected`, the type its place expects. `None` where that type is
-/// not known: the constant is then held as it reads, `1` as an `i64`.
+/// A constant expression as written: the use `used` of the body of
+/// `owner` (body-tree design, rule 4). The reader follows its core
+/// edges and reads its origins; it reads no syntax tree.
+#[derive(Clone, Copy)]
+struct At<'b> {
+    /// The owner whose body holds the expression.
+    owner: OwnerId,
+    /// That body.
+    body: &'b OwnerBody,
+    /// The expression.
+    used: Use,
+}
+
+impl<'b> At<'b> {
+    /// Another use of the same body.
+    fn to(self, used: Use) -> At<'b> {
+        At { used, ..self }
+    }
+
+    /// The origin of the node the use was made at, through a
+    /// `Recovered` gap.
+    fn origin(self) -> &'b crate::body::origin::Origin {
+        self.body.origin(own(self.body, self.used).at)
+    }
+
+    /// The term of the use.
+    fn term(self) -> &'b Term {
+        self.body.term(self.used.term)
+    }
+
+    /// The node's written form.
+    fn form(self) -> WrittenForm {
+        self.origin().form
+    }
+
+    /// The location of the node the use was made at, in `file`.
+    fn location(self, file: FileId) -> Location {
+        Location::new(file, self.origin().span)
+    }
+
+    /// The use with any `Recovered` gap around it taken off.
+    fn own(self) -> At<'b> {
+        self.to(own(self.body, self.used))
+    }
+
+    /// True for a child the parser found missing: an empty gap at an
+    /// insertion site, where the parser's tree has no node.
+    fn missing(self) -> bool {
+        self.body.origin(self.used.at).form == WrittenForm::Missing
+    }
+}
+
+/// The body of `owner`, from the program's store.
+fn body_of(program: &Program, owner: OwnerId) -> Option<&OwnerBody> {
+    let tree = program.body_tree.as_ref()?;
+    tree.store.owners.get(owner.index())
+}
+
+/// The written expression `used` of `owner`, or `Reported` where the
+/// program has no store (it has been built for every analysis).
+fn at(program: &Program, (owner, used): (OwnerId, Use)) -> Result<At<'_>, Fault> {
+    let body = body_of(program, owner).ok_or(Fault::Reported)?;
+    Ok(At { owner, body, used })
+}
+
+/// What the constant expression `used`, written in `owner`, comes to as
+/// a value of `expected`, the type its place expects. `None` where that
+/// type is not known: the constant is then held as it reads, `1` as an
+/// `i64`.
 pub(crate) fn read(
-    node: &SyntaxNode,
+    used: (OwnerId, Use),
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<ConstantValue, Fault> {
-    let read = typed(node, expected, scope)?;
+    let read = typed(used, expected, scope)?;
     fit(read, expected, scope.program)
 }
 
@@ -404,30 +480,12 @@ pub(crate) fn read(
 /// type later, once the place's type is known. A call's arguments are
 /// read so before its candidate is selected (GEN-6).
 pub(crate) fn typed(
-    node: &SyntaxNode,
+    used: (OwnerId, Use),
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
     let expected = expected.filter(|expected| !unknown(expected));
-    value(node, expected, scope)
-}
-
-/// [`typed`] of the constant a converted pass holds by its use: `used`,
-/// written in `owner`. This reader reads the node the use was made at
-/// until slice 4 of #1254 converts it (body-tree design, "Mixed
-/// readers"). A use with no node, a missing child, has been reported
-/// by the parser.
-pub(crate) fn typed_use(
-    (owner, used): (crate::body::OwnerId, crate::body::Use),
-    expected: Option<&Type>,
-    scope: &Scope,
-) -> Result<Typed, Fault> {
-    let tree = scope.program.body_tree.as_ref().ok_or(Fault::Reported)?;
-    let node = tree
-        .bridge
-        .node_of_use(&tree.store, owner, used)
-        .ok_or(Fault::Reported)?;
-    typed(node, expected, scope)
+    value(at(scope.program, used)?, expected, scope)
 }
 
 /// `read` as a value of `expected`, the type its place expects
@@ -649,24 +707,38 @@ fn enum_place(ty: &Type) -> Option<(usize, usize)> {
     }
 }
 
-/// What `node` comes to as a value of `expected`, read as it is written
-/// (see [`read`]).
+/// What the use `at` comes to as a value of `expected`, read as it is
+/// written (see [`read`]).
 ///
-/// Reading calls itself once for each level of the tree under `node`,
+/// Reading calls itself once for each level of the term under `at`,
 /// and no more: the parser builds no tree deeper than its limit
 /// (`hgl_parser::Limits::tree_depth`, a chain such as `1 + 1 + 1`
-/// counted link by link), and the analyser is given a stack for that
-/// depth (`crate::stack_size`). A constant a module declares is read
-/// from the top of its own expression ([`module_constant`]).
-fn value(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+/// counted link by link), the builder makes no term deeper than the
+/// tree, and the analyser is given a stack for that depth
+/// (`crate::stack_size`). A constant a module declares is read from
+/// the top of its own expression ([`module_constant`]).
+fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
     // TYPE-14: a value of a `T?` other than `null` is a T, and is read
     // as one: `[1]` where a `list<f64>?` is expected is a list of
     // `f64`. `null` is held to the whole type by `fit`.
     let expected = expected.map(non_null);
-    match node.kind() {
-        SyntaxKind::Literal => literal_constant(node, expected),
-        SyntaxKind::TypeOfExpr => {
-            let at = Location::new(scope.file, node.span());
+    let at = at.own();
+    // A child the parser found missing has been reported there.
+    if at.missing() {
+        return Err(Fault::Reported);
+    }
+    match at.form() {
+        WrittenForm::Integer
+        | WrittenForm::Float
+        | WrittenForm::String
+        | WrittenForm::TextBlock
+        | WrittenForm::Bool
+        | WrittenForm::Null
+        | WrittenForm::Duration
+        | WrittenForm::Tenor
+        | WrittenForm::Temporal => literal_constant(at, expected),
+        WrittenForm::TypeOf => {
+            let location = at.location(scope.file);
             let read = |known: QueryType| match known {
                 QueryType::Resolved(ty) => Ok(Typed::of(
                     ConstantValue::Type(Box::new(ty)),
@@ -674,7 +746,10 @@ fn value(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result<Ty
                 )),
                 QueryType::InstanceDependent(bindings) => Ok(Typed::of(
                     scope.program.specialize_query(
-                        &ConstantValue::InstanceTypeQuery { at, bindings },
+                        &ConstantValue::InstanceTypeQuery {
+                            at: location,
+                            bindings,
+                        },
                         scope.arguments,
                     ),
                     Some(Type::TypeValue),
@@ -682,32 +757,44 @@ fn value(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result<Ty
                 QueryType::Reported => Err(Fault::Reported),
                 QueryType::Unresolved => Ok(Typed::unevaluated(Some(Type::TypeValue))),
             };
-            if let Some(known) = scope.constants.remembered_type(at) {
+            if let Some(known) = scope.constants.remembered_type(location) {
                 return read(known);
             }
             if scope.constants.defer_type_queries {
                 return Ok(Typed::of(
-                    ConstantValue::DeferredTypeQuery(at),
+                    ConstantValue::DeferredTypeQuery(location),
                     Some(Type::TypeValue),
                 ));
             }
-            read(crate::values::query_type(scope.program, scope.file, node))
+            read(crate::values::query_type_of(
+                scope.program,
+                scope.file,
+                (at.owner, at.used),
+            ))
         }
         // EXPR-1: "Parentheses select grouping": `(2.0)` is `2.0`.
-        SyntaxKind::ParenExpr => match node.children().next() {
-            Some(inner) => value(&inner, expected, scope),
+        WrittenForm::Paren => match at.origin().wrapped {
+            Some(inner) => value(
+                at.to(Use {
+                    term: at.used.term,
+                    at: inner,
+                }),
+                expected,
+                scope,
+            ),
             None => Err(Fault::Reported),
         },
-        SyntaxKind::NameExpr | SyntaxKind::NamedType => name(node, scope),
+        WrittenForm::Name | WrittenForm::NamedType => name(at, scope),
         // TYPE-7: "Where a position expects the enum's type, `.member`
         // names one too."
-        SyntaxKind::ImpliedMember => {
-            let Some(member) = tokens(node).last() else {
+        WrittenForm::ImpliedMember => {
+            // The member's name is the node's last token, as written.
+            let Some(member) = walk::tokens(at.body, at.used).last() else {
                 return Err(Fault::Reported);
             };
             match expected.and_then(enum_place) {
                 Some(of) => Ok(Typed::of(
-                    member_named(scope.program, of, member.text())?,
+                    member_named(scope.program, of, &member.text)?,
                     Some(enum_type(scope.program, of)),
                 )),
                 None if expected.is_some_and(|expected| !unknown(expected)) => Err(Fault::NoEnum),
@@ -716,61 +803,115 @@ fn value(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result<Ty
                     ..Typed::of(
                         ConstantValue::Member(MemberOf {
                             of: None,
-                            name: member.text().to_string(),
+                            name: member.text.to_string(),
                         }),
                         None,
                     )
                 }),
             }
         }
-        SyntaxKind::MemberExpr => qualified_member(node, scope),
-        SyntaxKind::CallExpr => constructed_member(node, scope),
-        SyntaxKind::PackKeyMembership if !scope.type_packs.is_empty() => {
-            pack_key_membership(node, scope)
+        WrittenForm::Member => qualified_member(at, scope),
+        WrittenForm::Call => constructed_member(at, scope),
+        WrittenForm::PackKeyMembership if !scope.type_packs.is_empty() => {
+            pack_key_membership(at, scope)
         }
-        SyntaxKind::UnaryExpr => unary(node, expected, scope),
-        SyntaxKind::BinaryExpr => binary(node, expected, scope),
-        SyntaxKind::SequenceExpr => sequence(node, expected, scope),
-        SyntaxKind::SetExpr => match expected {
+        WrittenForm::Unary => unary(at, expected, scope),
+        WrittenForm::Binary => binary(at, expected, scope),
+        WrittenForm::Sequence => sequence(at, expected, scope),
+        WrittenForm::Set => match expected {
             Some(ty @ Type::Set(element)) if **element == Type::Scalar(Scalar::Str) => {
-                string_set(node, ty, scope)
+                string_set(at, ty, scope)
             }
             Some(ty @ Type::Set(_)) => Ok(Typed::unevaluated(Some(ty.clone()))),
             _ => Ok(Typed::unevaluated(None)),
         },
         // TYPE-10: "`unbounded` is the size sentinel."
-        SyntaxKind::UnboundedSize => Ok(Typed::of(ConstantValue::Unbounded, None)),
-        SyntaxKind::TupleExpr | SyntaxKind::SequencePair => tuple(node, expected, scope),
+        WrittenForm::UnboundedSize => Ok(Typed::of(ConstantValue::Unbounded, None)),
+        WrittenForm::Tuple | WrittenForm::SequencePair => tuple(at, expected, scope),
         _ => Err(Fault::NotConstant),
     }
+}
+
+/// The inputs of the application `at` that the parser's tree holds as
+/// child nodes: every one but a child it found missing, which it has
+/// reported.
+fn written_inputs<'b>(at: At<'b>) -> Vec<&'b Input> {
+    match at.term() {
+        Term::Apply { inputs, .. } => inputs
+            .iter()
+            .filter(|input| !at.to(input.value).missing())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The input of the application `at` in operand slot `slot`.
+fn operand<'b>(at: At<'b>, slot: Operand) -> Option<&'b Input> {
+    match at.term() {
+        Term::Apply { inputs, .. } => inputs
+            .iter()
+            .find(|input| input.role == Role::Operand(slot)),
+        _ => None,
+    }
+}
+
+/// True when the unary or binary operation `at` is given configuration,
+/// `-{twice: true} x`: an option may change what it computes, so it is
+/// not worked out here. An empty `{}` is configuration too: its written
+/// node stands among the operation's own, before its last operand.
+fn configured(at: At) -> bool {
+    let Term::Apply { inputs, .. } = at.term() else {
+        return false;
+    };
+    if inputs
+        .iter()
+        .any(|input| matches!(input.role, Role::Configuration(_)))
+    {
+        return true;
+    }
+    // The configuration stands after the operator and before the
+    // operand it comes before.
+    let Some((_, operator)) = at
+        .origin()
+        .tokens
+        .iter()
+        .find(|(role, _)| *role == TokenRole::Operator)
+    else {
+        return false;
+    };
+    let Some(after) = inputs.last() else {
+        return false;
+    };
+    let before = at.body.origin(after.at).span.start;
+    walk::written_within(at.body, at.used, operator.span.end, before)
+        .any(|origin| origin.form == WrittenForm::OperatorConfig)
 }
 
 /// A literal's value and type (TYPE-1, TYPE-2, LEX-11), read as the
 /// lexer reads it. `None` for `null`, whose type is its place's, and for
 /// a literal the lexer has reported.
-pub(crate) fn literal(token: &SyntaxToken) -> Option<(Value, Scalar)> {
-    let text = token.text();
-    match token.kind() {
-        SyntaxKind::Int => decode_integer(text)
+pub(crate) fn literal(atom: &Literal) -> Option<(Value, Scalar)> {
+    match atom {
+        Literal::Integer(text) => decode_integer(text)
             .ok()
             .and_then(|value| i64::try_from(value).ok())
             .map(|value| (Value::Int(value), Scalar::I64)),
-        SyntaxKind::Float => decode_float(text)
+        Literal::Float(text) => decode_float(text)
             .ok()
             .map(|value| (Value::Float(value), Scalar::F64)),
-        SyntaxKind::Str => decode_string(text)
+        Literal::String(text) => decode_string(text)
             .ok()
             .map(|value| (Value::Str(value), Scalar::Str)),
-        SyntaxKind::KwTrue => Some((Value::Bool(true), Scalar::Bool)),
-        SyntaxKind::KwFalse => Some((Value::Bool(false), Scalar::Bool)),
-        SyntaxKind::Duration => decode_duration(text)
+        Literal::Bool(true) => Some((Value::Bool(true), Scalar::Bool)),
+        Literal::Bool(false) => Some((Value::Bool(false), Scalar::Bool)),
+        Literal::Duration(text) => decode_duration(text)
             .ok()
             .map(|value| (Value::Duration(value), Scalar::Duration)),
         // LEX-28, TYPE-17: a tenor literal is a `tenor`.
-        SyntaxKind::Tenor => decode_tenor(text)
+        Literal::Tenor(text) => decode_tenor(text)
             .ok()
             .map(|value| (Value::Tenor(value), Scalar::Tenor)),
-        SyntaxKind::Temporal => {
+        Literal::Temporal(text) => {
             temporal(text).map(|(parts, scalar)| (Value::Temporal(parts), scalar))
         }
         _ => None,
@@ -855,12 +996,14 @@ impl ConstantValue {
 /// A literal as a constant. An integer literal takes the type its place
 /// expects where that is an `f64` (EXPR-5), and is otherwise an `i64`
 /// that may yet become one.
-fn literal_constant(node: &SyntaxNode, expected: Option<&Type>) -> Result<Typed, Fault> {
-    let token = tokens(node).next().ok_or(Fault::Reported)?;
-    if token.kind() == SyntaxKind::KwNull {
+fn literal_constant(at: At, expected: Option<&Type>) -> Result<Typed, Fault> {
+    let Term::Atom(atom) = at.term() else {
+        return Err(Fault::Reported);
+    };
+    if *atom == Literal::Null {
         return Ok(Typed::of(ConstantValue::Null, None));
     }
-    let (value, scalar) = literal(&token).ok_or(Fault::Reported)?;
+    let (value, scalar) = literal(atom).ok_or(Fault::Reported)?;
     match value {
         Value::Int(value) if expected.is_some_and(is_float) => Ok(Typed::scalar(
             ConstantValue::Float(value as f64),
@@ -875,17 +1018,17 @@ fn literal_constant(node: &SyntaxNode, expected: Option<&Type>) -> Result<Typed,
 }
 
 /// What a lone name is bound to, in the file it is written in.
-fn bound<'s>(node: &SyntaxNode, scope: &Scope<'s>) -> Option<(SyntaxToken, &'s Binding)> {
-    let name = name_token(node)?;
-    let binding = (scope.binding)(scope.file, name.span().start)?;
+fn bound<'s, 'b>(at: At<'b>, scope: &Scope<'s>) -> Option<(&'b TokenSite, &'s Binding)> {
+    let name = walk::name(at.body, at.used)?;
+    let binding = (scope.binding)(scope.file, name.span.start)?;
     Some((name, binding))
 }
 
 /// The compile-time name of a reflected pack key (GEN-17).
-fn is_pack_key(node: &SyntaxNode, scope: &Scope) -> bool {
-    let node = ungrouped(node.clone());
+fn is_pack_key(at: At, scope: &Scope) -> bool {
+    let at = at.to(walk::ungrouped(at.body, at.used));
     matches!(
-        bound(&node, scope),
+        bound(at, scope),
         Some((
             _,
             Binding::Local {
@@ -906,22 +1049,32 @@ pub(crate) fn different_pack_key_kinds(left: &ConstantValue, right: &ConstantVal
 }
 
 /// GEN-17: a guard in a concrete pass can test whether its key is in a
-/// resolved type pack. Its result is an ordinary constant `bool`.
-fn pack_key_membership(node: &SyntaxNode, scope: &Scope) -> Result<Typed, Fault> {
-    let mut operands = node.children();
-    let (Some(key), Some(pack)) = (operands.next(), operands.next()) else {
-        return Err(Fault::Reported);
-    };
-    let (_, binding) = bound(&pack, scope).ok_or(Fault::Reported)?;
-    let Binding::Local { at, .. } = binding else {
+/// resolved type pack. Its result is an ordinary constant `bool`. The
+/// key is the membership's element; the pack, the argument of the
+/// `arg_keys(Ps)` call that is its domain.
+fn pack_key_membership(at: At, scope: &Scope) -> Result<Typed, Fault> {
+    let key = operand(at, Operand::Element)
+        .map(|input| at.to(input.value))
+        .filter(|key| !key.missing())
+        .ok_or(Fault::Reported)?;
+    let pack = operand(at, Operand::Domain)
+        .map(|input| at.to(input.value))
+        .and_then(|domain| match domain.term() {
+            Term::Apply { inputs, .. } => inputs.first().map(|input| domain.to(input.value)),
+            _ => None,
+        })
+        .filter(|pack| !pack.missing())
+        .ok_or(Fault::Reported)?;
+    let (_, binding) = bound(pack, scope).ok_or(Fault::Reported)?;
+    let Binding::Local { at: declared, .. } = binding else {
         return Err(Fault::NotConstant);
     };
     let (_, pack) = scope
         .type_packs
         .iter()
-        .find(|(declared, _)| declared == at)
+        .find(|(each, _)| each == declared)
         .ok_or(Fault::NotConstant)?;
-    let key = name(&key, scope)?;
+    let key = name(key, scope)?;
     if pack.forwarded_from.is_some()
         || pack.infer_from_arguments
         || !matches!(key.value, ConstantValue::Int(_) | ConstantValue::Str(_))
@@ -934,22 +1087,26 @@ fn pack_key_membership(node: &SyntaxNode, scope: &Scope) -> Result<Typed, Fault>
     ))
 }
 
-/// A name: a generic value parameter, or a constant of a module.
-fn name(node: &SyntaxNode, scope: &Scope) -> Result<Typed, Fault> {
-    if node
-        .children()
-        .any(|child| child.kind() == SyntaxKind::GenericArgs)
-    {
+/// A name: a generic value parameter, or a constant of a module. A
+/// name given generic arguments, `Box<2>`, is a specialization.
+fn name(at: At, scope: &Scope) -> Result<Typed, Fault> {
+    if matches!(
+        at.term(),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Specialize),
+            ..
+        }
+    ) {
         return Err(Fault::NotConstant);
     }
     // A name nothing binds has been reported, or is left for the
     // prelude (UNIT-11).
-    named(&name_token(node).ok_or(Fault::Reported)?, scope)
+    named(walk::name(at.body, at.used).ok_or(Fault::Reported)?, scope)
 }
 
 /// The constant a name denotes, including a pack key (GEN-17).
-pub(crate) fn named(name: &SyntaxToken, scope: &Scope) -> Result<Typed, Fault> {
-    let binding = (scope.binding)(scope.file, name.span().start).ok_or(Fault::Reported)?;
+pub(crate) fn named(name: &TokenSite, scope: &Scope) -> Result<Typed, Fault> {
+    let binding = (scope.binding)(scope.file, name.span.start).ok_or(Fault::Reported)?;
     match binding {
         // "a generic value parameter in scope".
         Binding::Local {
@@ -966,7 +1123,7 @@ pub(crate) fn named(name: &SyntaxToken, scope: &Scope) -> Result<Typed, Fault> {
                 }
             });
             let value = given.unwrap_or_else(|| ConstantValue::Parameter {
-                name: name.text().to_string(),
+                name: name.text.to_string(),
                 at: *at,
             });
             Ok(Typed::of(value, (scope.parameter)(*at)))
@@ -1071,42 +1228,115 @@ pub(crate) fn fails_to_evaluate(scope: &Scope, key: (usize, usize)) -> bool {
     matches!(module_constant(scope, key), Err(Fault::Failed))
 }
 
-/// TYPE-18: true when `node` sits inside a cold `type(e)` operand where only
-/// the constant's declared type is queried without evaluating its value.
+/// TYPE-18: true when `used`, written in `body`, sits inside a cold
+/// `type(e)` operand where only the constant's declared type is queried
+/// without evaluating its value. It does not where, between it and the
+/// query, it stands in a compile-time constant position whose value must
+/// be evaluated to determine that type: a generic argument, a list's or
+/// a window's size, the key of an index, the key of a pack membership,
+/// or a labelled argument that supplies a generic value parameter.
 pub(crate) fn is_unevaluated_type_query_use<'s>(
     program: &Program,
     file: FileId,
     binding: &'s dyn Fn(FileId, u32) -> Option<&'s Binding>,
-    node: &SyntaxNode,
+    body: &OwnerBody,
+    used: Use,
 ) -> bool {
-    is_unevaluated_type_query_operand(node, crate::read::is_type, |arg| {
-        is_named_generic_value_arg(program, file, binding, arg)
-    })
+    let mut child = used;
+    // Each step goes to the term that holds the last: the walk ends at a
+    // root.
+    while let Some((parent, edge)) = body.parents.parent(child.term) {
+        let Term::Apply { head, inputs } = body.term(parent.term) else {
+            child = parent;
+            continue;
+        };
+        let input = match edge {
+            Edge::Input(index) => inputs.get(index),
+            _ => None,
+        };
+        match (head, input) {
+            (Head::Primitive(Primitive::TypeQuery), _) => return true,
+            // A generic argument of a named type, a construction, a
+            // function reference or an instantiation.
+            (
+                Head::Primitive(Primitive::Specialize | Primitive::Instantiate) | Head::Callable(_),
+                Some(Input {
+                    role: Role::Generic,
+                    ..
+                }),
+            ) => return false,
+            // A list's or a window's size.
+            (
+                Head::Primitive(Primitive::Type(
+                    TypeConstructor::List | TypeConstructor::RollingWindow,
+                )),
+                Some(_),
+            ) if !crate::read::is_type_form(walk::form(body, child)) => return false,
+            // The key of an index, and the key a pack membership tests.
+            (
+                Head::Identity("getitem_"),
+                Some(Input {
+                    role: Role::Operand(Operand::Key),
+                    ..
+                }),
+            ) => return false,
+            (
+                Head::Primitive(Primitive::Predicate(Predicate::Membership)),
+                Some(Input {
+                    role: Role::Operand(Operand::Element),
+                    ..
+                }),
+            ) if body.origin(parent.at).form == WrittenForm::PackKeyMembership => return false,
+            // `label: value` of a call, which may supply a generic value
+            // parameter of the callee (GEN-8).
+            (_, Some(input))
+                if matches!(
+                    body.origin(input.at).form,
+                    WrittenForm::Arg | WrittenForm::ConfigArg
+                ) && body
+                    .origin(input.at)
+                    .tokens
+                    .iter()
+                    .any(|(_, token)| token.is_colon())
+                    && is_named_generic_value_arg(program, file, binding, body, parent, input) =>
+            {
+                return false;
+            }
+            _ => child = parent,
+        }
+    }
+    false
 }
 
-/// True when `arg` (`label: value`) supplies a `GenericKind::Value`
-/// parameter of its enclosing call (GEN-8).
+/// True when `input` (`label: value`) of the application `call`
+/// supplies a `GenericKind::Value` parameter of its callee (GEN-8).
 fn is_named_generic_value_arg<'s>(
     program: &Program,
     file: FileId,
     binding: &'s dyn Fn(FileId, u32) -> Option<&'s Binding>,
-    arg: &SyntaxNode,
+    body: &OwnerBody,
+    call: Use,
+    input: &Input,
 ) -> bool {
-    let Some(label) = tokens(arg).next().map(|token| token.text().to_string()) else {
+    let Some(label) = body
+        .origin(input.at)
+        .tokens
+        .first()
+        .map(|(_, token)| token.text.to_string())
+    else {
         return false;
     };
-    let Some(list) = arg.parent() else {
-        return false;
-    };
-    let Some(call) = list.parent() else {
-        return false;
-    };
-    let callee_token = match call.kind() {
-        SyntaxKind::CallExpr => call
-            .children()
-            .next()
-            .and_then(|callee| name_token(&callee)),
-        SyntaxKind::TypedConstructor | SyntaxKind::UndecidedConstructor => name_token(&call),
+    let callee_token = match (body.origin(call.at).form, body.term(call.term)) {
+        (
+            WrittenForm::Call,
+            Term::Apply {
+                head: Head::Callable(callee),
+                ..
+            },
+        ) => walk::name(body, *callee),
+        (WrittenForm::TypedConstructor | WrittenForm::UndecidedConstructor, _) => {
+            walk::name(body, call)
+        }
         _ => None,
     };
     let Some(callee_token) = callee_token else {
@@ -1115,7 +1345,7 @@ fn is_named_generic_value_arg<'s>(
     let Some(Binding::Declarations {
         module,
         declarations,
-    }) = binding(file, callee_token.span().start)
+    }) = binding(file, callee_token.span.start)
     else {
         return false;
     };
@@ -1192,37 +1422,59 @@ fn collect_constant_dependencies(
     let unit = &scope.program.modules[module];
     let declared = &unit.declarations[declaration];
     let file = unit.files[declared.file].file;
-    let root = if type_only {
-        let Some(written) = crate::read::type_child(&declared.syntax) else {
+    let Some(body) = declared
+        .owner
+        .and_then(|owner| body_of(scope.program, owner))
+    else {
+        return;
+    };
+    // The written type, or the whole declaration: every root of it.
+    let roots: Vec<Use> = if type_only {
+        let Some(written) = crate::read::constant_type(body) else {
             return;
         };
-        written
+        vec![written]
     } else {
-        declared.syntax.clone()
+        walk::roots(body).collect()
     };
-    collect_dependencies_in_subtree(scope, file, &root, visited_types, visited_structs, deps);
+    collect_dependencies_in_subtree(
+        scope,
+        file,
+        body,
+        roots,
+        visited_types,
+        visited_structs,
+        deps,
+    );
 }
 
 fn collect_dependencies_in_subtree(
     scope: &Scope,
     file: FileId,
-    root: &SyntaxNode,
+    body: &OwnerBody,
+    roots: Vec<Use>,
     visited_types: &mut HashSet<(usize, usize)>,
     visited_structs: &mut HashSet<(usize, usize)>,
     deps: &mut Vec<(usize, usize)>,
 ) {
     let program = scope.program;
-    for node in root
-        .descendants()
-        .filter(|node| matches!(node.kind(), SyntaxKind::NameExpr | SyntaxKind::NamedType))
-    {
-        let Some(name) = name_token(&node) else {
+    // Every name written under the roots, in written order.
+    for written in walk::written(body, roots) {
+        let form = body.origin(written.site).form;
+        if !matches!(form, WrittenForm::Name | WrittenForm::NamedType) {
+            continue;
+        }
+        let used = Use {
+            term: written.term,
+            at: written.site,
+        };
+        let Some(name) = walk::name(body, used) else {
             continue;
         };
         let Some(Binding::Declarations {
             module: target_module,
             declarations,
-        }) = (scope.binding)(file, name.span().start)
+        }) = (scope.binding)(file, name.span.start)
         else {
             continue;
         };
@@ -1232,7 +1484,7 @@ fn collect_dependencies_in_subtree(
         let target = (*target_module, *target_declaration);
         match program.modules[*target_module].declarations[*target_declaration].kind {
             DeclarationKind::Constant => {
-                if is_unevaluated_type_query_use(program, file, scope.binding, &node) {
+                if is_unevaluated_type_query_use(program, file, scope.binding, body, used) {
                     collect_constant_dependencies(
                         scope,
                         target,
@@ -1245,33 +1497,35 @@ fn collect_dependencies_in_subtree(
                     deps.push(target);
                 }
             }
+            // A named type written bare: no generic arguments.
             DeclarationKind::Struct
-                if node.kind() == SyntaxKind::NamedType
-                    && crate::syntax::child(&node, SyntaxKind::GenericArgs).is_none()
+                if form == WrittenForm::NamedType
+                    && matches!(body.term(used.term), Term::Ref(_))
                     && visited_structs.insert(target) =>
             {
-                if let Some((struct_file, defaults)) = crate::read::bare_struct_generic_defaults(
-                    program,
-                    *target_module,
-                    *target_declaration,
-                ) {
-                    for default_node in defaults {
-                        collect_dependencies_in_subtree(
-                            scope,
-                            struct_file,
-                            &default_node,
-                            visited_types,
-                            visited_structs,
-                            deps,
-                        );
-                    }
+                if let Some((struct_file, owner, defaults)) =
+                    crate::read::bare_struct_generic_defaults(
+                        program,
+                        *target_module,
+                        *target_declaration,
+                    )
+                    && let Some(struct_body) = body_of(program, owner)
+                {
+                    collect_dependencies_in_subtree(
+                        scope,
+                        struct_file,
+                        struct_body,
+                        defaults,
+                        visited_types,
+                        visited_structs,
+                        deps,
+                    );
                 }
             }
             _ => {}
         }
     }
 }
-
 /// What the expression of the constant `key` comes to, read where it
 /// is declared, the constants it names known ([`module_constant`]).
 fn constant_expression(
@@ -1282,11 +1536,19 @@ fn constant_expression(
     let unit = &program.modules[module];
     let declared = &unit.declarations[declaration];
     let file = unit.files[declared.file].file;
-    let written = crate::read::type_child(&declared.syntax);
+    let owner = declared.owner.ok_or(Fault::Reported)?;
+    let body = body_of(program, owner).ok_or(Fault::Reported)?;
+    let written = crate::read::constant_type(body);
     let ty = match unit.details.get(declaration) {
         Some(Detail::Constant(ty)) => Some(ty.clone()),
-        _ => written.as_ref().and_then(|written| {
-            written_type(written, program, file, scope.binding, scope.constants)
+        _ => written.and_then(|written| {
+            written_type(
+                (owner, body, written),
+                program,
+                file,
+                scope.binding,
+                scope.constants,
+            )
         }),
     };
     // A call of a value function is held as the constant it is: the
@@ -1298,10 +1560,9 @@ fn constant_expression(
         },
         ty.clone(),
     );
-    let expression = declared
-        .syntax
-        .children()
-        .find(|child| Some(child) != written.as_ref());
+    // The expression is the declaration's first written child that is
+    // not its written type.
+    let expression = crate::read::constant_expression(body);
     let inner = Scope {
         program,
         file,
@@ -1311,11 +1572,19 @@ fn constant_expression(
         type_packs: &[],
         constants: scope.constants,
     };
-    let Some(expression) = &expression else {
+    let Some(expression) = expression else {
         return Err(Fault::Reported);
     };
     // Its own expression is read from its top.
-    match value(expression, ty.as_ref(), &inner) {
+    match value(
+        At {
+            owner,
+            body,
+            used: expression,
+        },
+        ty.as_ref(),
+        &inner,
+    ) {
         // UNIT-13: "a failure in evaluating it is a required-constant
         // failure (ERR-9)", reported where it is declared.
         Ok(read) if read.failed => Err(Fault::Failed),
@@ -1339,34 +1608,39 @@ fn constant_expression(
 /// writes, as far as it can be read before the program's types are:
 /// a scalar, an enum, a generic parameter, and a nullable, list, set
 /// or tuple of those. `None` for any other. A constant's place is given
-/// such a type; another is read when the types are.
+/// such a type; another is read when the types are. `written` is the
+/// written type: its owner, that owner's body and its use there.
 pub(crate) fn written_type<'s>(
-    node: &SyntaxNode,
+    written: (OwnerId, &OwnerBody, Use),
     program: &Program,
     file: FileId,
     binding: &dyn Fn(FileId, u32) -> Option<&'s Binding>,
     constants: &Constants,
 ) -> Option<Type> {
-    let part = |node: &SyntaxNode| -> Option<Type> {
+    let (owner, body, used) = written;
+    let at = At { owner, body, used }.own();
+    let part = |at: At| -> Option<Type> {
         written_type(
-            &crate::read::type_child(node)?,
+            (owner, body, crate::read::type_input(body, at.used)?),
             program,
             file,
             binding,
             constants,
         )
     };
-    match node.kind() {
-        SyntaxKind::ScalarType => {
-            Scalar::from_keyword(tokens(node).next()?.kind()).map(Type::Scalar)
-        }
-        SyntaxKind::NullableType => Some(Type::Nullable(Box::new(part(node)?))),
-        SyntaxKind::SetType => Some(Type::Set(Box::new(part(node)?))),
-        SyntaxKind::ListType => {
+    match at.form() {
+        WrittenForm::ScalarType => match at.term() {
+            Term::Ref(NameKey::Builtin(word)) => Scalar::from_word(word).map(Type::Scalar),
+            _ => None,
+        },
+        WrittenForm::NullableType => Some(Type::Nullable(Box::new(part(at)?))),
+        WrittenForm::SetType => Some(Type::Set(Box::new(part(at)?))),
+        WrittenForm::ListType => {
             // TYPE-10: a size is an `i64` constant, or `unbounded`.
-            let size = node
-                .children()
-                .find(|child| !crate::read::is_type(child.kind()))
+            let size = written_inputs(at)
+                .into_iter()
+                .map(|input| at.to(input.value))
+                .find(|part| !crate::read::is_type_form(part.form()))
                 .map(|size| {
                     // A closure, so that what it gives lives as long as
                     // this reading needs and no longer. The constants
@@ -1382,45 +1656,50 @@ pub(crate) fn written_type<'s>(
                         type_packs: &[],
                         constants,
                     };
-                    let value = read(&size, Some(&Type::Scalar(Scalar::I64)), &scope)
+                    let value = read((owner, size.used), Some(&Type::Scalar(Scalar::I64)), &scope)
                         .unwrap_or(ConstantValue::Unknown);
                     crate::types::Constant {
-                        text: size.text().to_string().trim().to_string(),
+                        text: source_text(program, size),
                         value,
                     }
                 });
             Some(Type::List {
-                element: Box::new(part(node)?),
+                element: Box::new(part(at)?),
                 size,
             })
         }
-        SyntaxKind::TupleType => node
-            .children()
-            .filter(|child| crate::read::is_type(child.kind()))
-            .map(|element| written_type(&element, program, file, binding, constants))
+        WrittenForm::TupleType => written_inputs(at)
+            .into_iter()
+            .map(|input| at.to(input.value))
+            .filter(|element| crate::read::is_type_form(element.form()))
+            .map(|element| {
+                written_type(
+                    (owner, body, element.used),
+                    program,
+                    file,
+                    binding,
+                    constants,
+                )
+            })
             .collect::<Option<Vec<Type>>>()
             .map(Type::Tuple),
-        SyntaxKind::NamedType => {
-            if node
-                .children()
-                .any(|child| child.kind() == SyntaxKind::GenericArgs)
-            {
+        WrittenForm::NamedType => {
+            if !matches!(at.term(), Term::Ref(_)) {
                 return None;
             }
-            let name = name_token(node)?;
+            let path = walk::written_path(body, at.used)?;
+            let name = walk::path_name(path)?;
             // TYPE-18: `Type` is the intrinsic descriptor type in type
             // positions such as `const Kind: Type` and `const K: Type = ...`.
-            if crate::syntax::child(node, SyntaxKind::QualifiedName).is_none()
-                && name.text() == "Type"
-            {
+            if !path.iter().any(TokenSite::is_qualifier) && &*name.text == "Type" {
                 return Some(Type::TypeValue);
             }
-            match binding(file, name.span().start)? {
+            match binding(file, name.span.start)? {
                 Binding::Local {
                     at,
                     kind: LocalKind::GenericParameter,
                 } => Some(Type::Parameter {
-                    name: name.text().to_string(),
+                    name: name.text.to_string(),
                     at: *at,
                 }),
                 Binding::Declarations {
@@ -1441,6 +1720,26 @@ pub(crate) fn written_type<'s>(
     }
 }
 
+/// The text of the node `at` was made at, as its file writes it: what
+/// the parser's tree holds of it, without the whitespace around it.
+fn source_text(program: &Program, at: At) -> String {
+    let span = at.origin().span;
+    let file = at.body.key.file as usize;
+    program
+        .body_tree
+        .as_ref()
+        .and_then(|tree| tree.store.files.get(file))
+        .and_then(|header| {
+            header
+                .source
+                .text()
+                .get(span.start as usize..span.end as usize)
+        })
+        .map_or_else(
+            || walk::text(at.body, at.used),
+            |text| text.trim().to_string(),
+        )
+}
 /// The ordinary type a constant is a value of, where its form says it
 /// (GEN-13: `type(N)` of a value parameter). `None` for a constant whose
 /// type its value does not settle: a list or a tuple holds elements of
@@ -1517,11 +1816,11 @@ fn member_named(program: &Program, of: (usize, usize), name: &str) -> Result<Con
 }
 
 /// The enum a lone name, or `alias::Name`, names.
-fn names_enum(node: &SyntaxNode, scope: &Scope) -> Option<(usize, usize)> {
-    if node.kind() != SyntaxKind::NameExpr {
+fn names_enum(at: At, scope: &Scope) -> Option<(usize, usize)> {
+    if at.form() != WrittenForm::Name {
         return None;
     }
-    let (_, binding) = bound(node, scope)?;
+    let (_, binding) = bound(at, scope)?;
     let Binding::Declarations {
         module,
         declarations,
@@ -1537,16 +1836,21 @@ fn names_enum(node: &SyntaxNode, scope: &Scope) -> Option<(usize, usize)> {
 
 /// `Mode.slow`, `alias::Mode.slow` (TYPE-7: "`Type.member` names one,
 /// through an alias as `alias::Type.member`").
-fn qualified_member(node: &SyntaxNode, scope: &Scope) -> Result<Typed, Fault> {
-    let base = node.children().next().ok_or(Fault::Reported)?;
-    let Some(of) = names_enum(&base, scope) else {
+fn qualified_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
+    let base = operand(at, Operand::Base)
+        .map(|input| at.to(input.value))
+        .filter(|base| !base.missing())
+        .ok_or(Fault::Reported)?;
+    let Some(of) = names_enum(base, scope) else {
         // A field of a value is known only when the program runs.
         return Err(Fault::NotConstant);
     };
     // The member's name is the last token: any word (LEX-9).
-    let member = tokens(node).last().ok_or(Fault::Reported)?;
+    let member = walk::tokens(at.body, at.used)
+        .last()
+        .ok_or(Fault::Reported)?;
     Ok(Typed::of(
-        member_named(scope.program, of, member.text())?,
+        member_named(scope.program, of, &member.text)?,
         Some(enum_type(scope.program, of)),
     ))
 }
@@ -1557,37 +1861,51 @@ fn qualified_member(node: &SyntaxNode, scope: &Scope) -> Result<Typed, Fault> {
 /// `Side("buy")` the member of that exact name. Construction is
 /// checked: a constant that is no member's number or name rejects." A
 /// call of anything else is no constant.
-fn constructed_member(node: &SyntaxNode, scope: &Scope) -> Result<Typed, Fault> {
-    let callee = node.children().next().ok_or(Fault::Reported)?;
-    // A name nothing binds has been reported, or is left for the
-    // prelude (UNIT-11).
-    if callee.kind() == SyntaxKind::NameExpr && bound(&callee, scope).is_none() {
+fn constructed_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
+    let Term::Apply {
+        head: Head::Callable(callee),
+        inputs,
+    } = at.term()
+    else {
+        return Err(Fault::Reported);
+    };
+    let callee = at.to(*callee);
+    if callee.missing() {
         return Err(Fault::Reported);
     }
-    let Some(of) = names_enum(&callee, scope) else {
+    // A name nothing binds has been reported, or is left for the
+    // prelude (UNIT-11).
+    if callee.form() == WrittenForm::Name && bound(callee, scope).is_none() {
+        return Err(Fault::Reported);
+    }
+    let Some(of) = names_enum(callee, scope) else {
         return Err(Fault::NotConstant);
     };
     let ty = enum_type(scope.program, of);
-    let list = node
-        .children()
-        .find(|child| child.kind() == SyntaxKind::ArgList)
-        .ok_or(Fault::Reported)?;
-    let arguments: Vec<SyntaxNode> = list
-        .children()
-        .filter(|argument| argument.kind() == SyntaxKind::Arg)
+    // The written arguments: each an `Arg` of the call's list.
+    let arguments: Vec<&Input> = inputs
+        .iter()
+        .filter(|input| at.body.origin(input.at).form == WrittenForm::Arg)
         .collect();
     // One argument with no name: anything else is reported where the
     // construction is typed.
     let ([argument], false) = (
         arguments.as_slice(),
-        arguments
-            .iter()
-            .any(|argument| tokens(argument).any(|token| token.kind() == SyntaxKind::Colon)),
+        arguments.iter().any(|argument| {
+            at.body
+                .origin(argument.at)
+                .tokens
+                .iter()
+                .any(|(_, token)| token.is_colon())
+        }),
     ) else {
         return Err(Fault::Reported);
     };
-    let given = argument.children().next().ok_or(Fault::Reported)?;
-    let given = value(&given, None, scope)?;
+    let given = at.to(argument.value);
+    if given.missing() {
+        return Err(Fault::Reported);
+    }
+    let given = value(given, None, scope)?;
     // "that is an `i64` or a `str`": one known to be of another type, a
     // `const A: i64? = 0` among them (TYPE-14), constructs no member
     // here.
@@ -1646,11 +1964,11 @@ fn constructed_member(node: &SyntaxNode, scope: &Scope) -> Result<Typed, Fault> 
 }
 
 /// `[a, b]`: a list of constants, or a string set in a place for one.
-fn sequence(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
     let element = match expected {
         Some(Type::List { element, .. }) => Some(&**element),
         Some(ty @ Type::Set(element)) if **element == Type::Scalar(Scalar::Str) => {
-            return string_set(node, ty, scope);
+            return string_set(at, ty, scope);
         }
         // Other sets and dictionaries are not worked out here.
         Some(Type::Set(_) | Type::Dict { .. }) => return Ok(Typed::unevaluated(None)),
@@ -1660,8 +1978,8 @@ fn sequence(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result
     let mut types = Vec::new();
     let mut parts = Vec::new();
     let mut failed = false;
-    for entry in node.children() {
-        let read = value(&entry, element, scope)?;
+    for entry in written_inputs(at) {
+        let read = value(at.to(entry.value), element, scope)?;
         failed |= read.failed;
         types.push(read.ty.clone());
         values.push(match element {
@@ -1698,23 +2016,24 @@ fn sequence(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result
 /// rejects repeated constants even where another member is not worked
 /// out. Keep the source location for a repeated member and store only
 /// the string values for a complete set (UNIT-13).
-fn string_set(node: &SyntaxNode, ty: &Type, scope: &Scope) -> Result<Typed, Fault> {
+fn string_set(at: At, ty: &Type, scope: &Scope) -> Result<Typed, Fault> {
     let element = Type::Scalar(Scalar::Str);
     let mut names = BTreeMap::new();
     let mut fault = None;
     let mut known = true;
     let mut failed = false;
-    for entry in node.children() {
-        if entry.kind() == SyntaxKind::SequencePair {
+    for entry in written_inputs(at) {
+        let entry = at.to(entry.value);
+        if entry.form() == WrittenForm::SequencePair {
             return Ok(Typed::unevaluated(None));
         }
-        let read = value(&entry, Some(&element), scope).and_then(|read| {
+        let read = value(entry, Some(&element), scope).and_then(|read| {
             failed |= read.failed;
             fit(read, Some(&element), scope.program)
         });
         match read {
             Ok(ConstantValue::Str(name)) => {
-                let again = Location::new(scope.file, entry.span());
+                let again = Location::new(scope.file, at.body.origin(entry.used.at).span);
                 if let Some(first) = names.insert(name, again) {
                     return Err(Fault::DuplicateSetMember { first, again });
                 }
@@ -1740,8 +2059,11 @@ fn string_set(node: &SyntaxNode, ty: &Type, scope: &Scope) -> Result<Typed, Faul
 }
 
 /// `(a, b)`: a tuple of constants.
-fn tuple(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
-    let entries: Vec<SyntaxNode> = node.children().collect();
+fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    let entries: Vec<At> = written_inputs(at)
+        .into_iter()
+        .map(|input| at.to(input.value))
+        .collect();
     let elements = match expected {
         Some(Type::Tuple(elements)) if elements.len() == entries.len() => Some(elements),
         _ => None,
@@ -1752,7 +2074,7 @@ fn tuple(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result<Ty
     let mut failed = false;
     for (index, entry) in entries.iter().enumerate() {
         let element = elements.map(|elements| &elements[index]);
-        let read = value(entry, element, scope)?;
+        let read = value(*entry, element, scope)?;
         failed |= read.failed;
         types.push(read.ty.clone());
         if element.is_none() {
@@ -1779,25 +2101,27 @@ fn tuple(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result<Ty
 
 // ---- Symbols ----
 
-/// True when a symbol is given configuration, `-{twice: true} x`: an
-/// option may change what it computes, so it is not worked out here.
-fn configured(node: &SyntaxNode) -> bool {
-    node.children()
-        .any(|child| child.kind() == SyntaxKind::OperatorConfig)
-}
-
 /// What a symbol given configuration is, as a constant: no constant
 /// where an entry of its configuration reads a local or a parameter,
 /// `0 +{offset: n} 0`, and otherwise one not worked out.
-fn configured_value(node: &SyntaxNode, scope: &Scope, ty: Option<Type>) -> Result<Typed, Fault> {
-    let runtime = node
-        .children()
-        .filter(|child| child.kind() == SyntaxKind::OperatorConfig)
-        .flat_map(|config| config.descendants())
-        .filter(|used| used.kind() == SyntaxKind::NameExpr)
-        .any(|used| {
+fn configured_value(at: At, scope: &Scope, ty: Option<Type>) -> Result<Typed, Fault> {
+    let Term::Apply { inputs, .. } = at.term() else {
+        return Ok(Typed::unevaluated(ty));
+    };
+    let entries = inputs
+        .iter()
+        .filter(|input| matches!(input.role, Role::Configuration(_)))
+        .map(|input| input.value);
+    let runtime = walk::written(at.body, entries)
+        .into_iter()
+        .filter(|written| at.body.origin(written.site).form == WrittenForm::Name)
+        .any(|written| {
+            let used = at.to(Use {
+                term: written.term,
+                at: written.site,
+            });
             matches!(
-                bound(&used, scope),
+                bound(used, scope),
                 Some((_, Binding::Local { kind, .. })) if *kind != LocalKind::GenericParameter
             )
         });
@@ -1808,19 +2132,26 @@ fn configured_value(node: &SyntaxNode, scope: &Scope, ty: Option<Type>) -> Resul
 }
 
 /// `-x` or `!x`.
-fn unary(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
-    let operator = match tokens(node).next().map(|token| token.kind()) {
-        Some(SyntaxKind::Minus) => UnaryOperator::Negate,
-        Some(SyntaxKind::Bang) => UnaryOperator::Not,
+fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    let operator = match walk::tokens(at.body, at.used).next() {
+        Some(token) if token.is_minus() => UnaryOperator::Negate,
+        Some(token) if token.is_bang() => UnaryOperator::Not,
         _ => return Err(Fault::NotConstant),
     };
-    // The operand is the last child node: configuration, when the
-    // operator has some, stands before it.
-    let operand = node.children().last().ok_or(Fault::Reported)?;
+    // The operand: configuration, when the operator has some, stands
+    // before it.
+    let operand = operand(at, Operand::Sole)
+        .map(|input| at.to(input.value))
+        .filter(|operand| !operand.missing())
+        .ok_or(Fault::Reported)?;
+    let configured = configured(at);
     // LEX-7: "Minus is an operator, not part of a numeric literal", and
     // the least `i64` is written as a minus before 2^63, which is itself
     // no `i64`.
-    if operator == UnaryOperator::Negate && !configured(node) && is_least_magnitude(&operand) {
+    if operator == UnaryOperator::Negate
+        && !configured
+        && is_least_magnitude(operand.body, operand.used)
+    {
         return Ok(match expected.filter(|expected| is_float(expected)) {
             Some(_) => Typed::scalar(ConstantValue::Float(i64::MIN as f64), Scalar::F64),
             None => Typed {
@@ -1829,9 +2160,9 @@ fn unary(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result<Ty
             },
         });
     }
-    let read = value(&operand, numeric_hint(expected), scope)?;
-    if configured(node) {
-        return configured_value(node, scope, read.ty);
+    let read = value(operand, numeric_hint(expected), scope)?;
+    if configured {
+        return configured_value(at, scope, read.ty);
     }
     // TYPE-14: "It does not make null an admitted value of unqualified
     // T": `-` and `!` take no `T?`, a `const A: i64? = 1` among them.
@@ -1840,7 +2171,7 @@ fn unary(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result<Ty
     }
     if operator == UnaryOperator::Not && has_deferred_type_query(&read.value) {
         return Ok(Typed::of(
-            ConstantValue::DeferredTypeQuery(Location::new(scope.file, node.span())),
+            ConstantValue::DeferredTypeQuery(at.location(scope.file)),
             read.ty,
         ));
     }
@@ -1865,19 +2196,19 @@ fn unary(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result<Ty
     })
 }
 
-/// True when `node` is the integer literal 2^63. LEX-7: "Minus is an
-/// operator, not part of a numeric literal", and the least `i64` is
-/// written as a minus before 2^63, the one magnitude that is an
-/// integer only there.
-pub(crate) fn is_least_magnitude(node: &SyntaxNode) -> bool {
-    node.kind() == SyntaxKind::Literal
-        && tokens(node).next().is_some_and(|token| {
-            // A literal the lexer rejected has been reported there.
-            token.kind() == SyntaxKind::Int
-                && decode_integer(token.text()) == Ok(MAX_INTEGER_MAGNITUDE)
-        })
+/// True when `used`, written in `body`, is the integer literal 2^63.
+/// LEX-7: "Minus is an operator, not part of a numeric literal", and the
+/// least `i64` is written as a minus before 2^63, the one magnitude
+/// that is an integer only there.
+pub(crate) fn is_least_magnitude(body: &OwnerBody, used: Use) -> bool {
+    let used = own(body, used);
+    // A literal the lexer rejected has been reported there.
+    body.origin(used.at).form == WrittenForm::Integer
+        && matches!(
+            body.term(used.term),
+            Term::Atom(Literal::Integer(text)) if decode_integer(text) == Ok(MAX_INTEGER_MAGNITUDE)
+        )
 }
-
 /// The operand's expected type, for a symbol whose result is of its
 /// operands' type: an `f64` makes the integer literals under it `f64`
 /// (EXPR-5). Nothing else is passed down, since `5m * 2` is a
@@ -1895,45 +2226,54 @@ fn numeric_hint(expected: Option<&Type>) -> Option<&Type> {
 /// may be as long as the tree is deep (`hgl_parser::Limits`). An
 /// operand that is itself nested, `(a + b)`, is read by a call, as deep
 /// as the source nests.
-fn binary(node: &SyntaxNode, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+fn binary<'b>(at: At<'b>, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
     // Each link, outermost first, with the type expected of it.
-    let mut links: Vec<(SyntaxNode, Option<Type>)> = Vec::new();
-    let mut link = node.clone();
+    let mut links: Vec<(At<'b>, Option<Type>)> = Vec::new();
+    let mut link = at;
     let mut expected = expected.cloned();
     let innermost = loop {
-        let (left, _, operator) = operands(&link)?;
+        let (left, _, operator) = operands(link)?;
         let hint = operand_hint(operator, expected.as_ref()).cloned();
         links.push((link, expected));
-        if left.kind() != SyntaxKind::BinaryExpr {
-            break value(&left, hint.as_ref(), scope)?;
+        if left.form() != WrittenForm::Binary {
+            break value(left, hint.as_ref(), scope)?;
         }
-        link = left;
+        link = left.own();
         expected = hint;
     };
     let mut read = innermost;
     for (link, expected) in links.iter().rev() {
-        read = joined(link, read, expected.as_ref(), scope)?;
+        read = joined(*link, read, expected.as_ref(), scope)?;
     }
     Ok(read)
 }
 
-/// The left and the right operand of the binary expression `node`, and
+/// The left and the right operand of the binary operation `at`, and
 /// its operator.
-fn operands(node: &SyntaxNode) -> Result<(SyntaxNode, SyntaxNode, BinaryOperator), Fault> {
-    // The configuration, when the operator has some, stands between
-    // the operands.
-    let mut operands = node
-        .children()
-        .filter(|child| child.kind() != SyntaxKind::OperatorConfig);
-    let (Some(left), Some(right)) = (operands.next(), operands.next()) else {
+fn operands<'b>(at: At<'b>) -> Result<(At<'b>, At<'b>, BinaryOperator), Fault> {
+    let Term::Apply { head, .. } = at.term() else {
+        // A binary expression the builder found no operator in: what
+        // the parser's tree holds of it is its operands.
+        return match at.term() {
+            Term::Gap { surviving } if surviving.len() >= 2 => Err(Fault::NotConstant),
+            _ => Err(Fault::Reported),
+        };
+    };
+    let left = operand(at, Operand::Left).map(|input| at.to(input.value));
+    let right = operand(at, Operand::Right).map(|input| at.to(input.value));
+    let (Some(left), Some(right)) = (
+        left.filter(|left| !left.missing()),
+        right.filter(|right| !right.missing()),
+    ) else {
         return Err(Fault::Reported);
     };
-    let operator = tokens(node)
-        .find_map(|token| binary_operator(token.kind()))
-        .ok_or(Fault::NotConstant)?;
+    let operator = match head {
+        Head::Identity(identity) => binary_operator(identity),
+        _ => None,
+    }
+    .ok_or(Fault::NotConstant)?;
     Ok((left, right, operator))
 }
-
 /// The type expected of each operand of `operator` where `expected` is
 /// expected of the whole.
 ///
@@ -1953,17 +2293,12 @@ fn operand_hint(operator: BinaryOperator, expected: Option<&Type>) -> Option<&Ty
     }
 }
 
-/// `left op right` of the binary expression `node`, its left operand
-/// read as `left`.
-fn joined(
-    node: &SyntaxNode,
-    left: Typed,
-    expected: Option<&Type>,
-    scope: &Scope,
-) -> Result<Typed, Fault> {
-    let (left_node, right_node, operator) = operands(node)?;
+/// `left op right` of the binary operation `at`, its left operand read
+/// as `left`.
+fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    let (left_node, right_node, operator) = operands(at)?;
     let mut left = left;
-    let mut right = value(&right_node, operand_hint(operator, expected), scope)?;
+    let mut right = value(right_node, operand_hint(operator, expected), scope)?;
     // EXPR-6: "Boolean connectives short-circuit left to right": the
     // right operand of `false &&` and of `true ||` is not evaluated, so
     // a failure of its evaluation is none, and the connective is the
@@ -1978,8 +2313,8 @@ fn joined(
         right.value = left.value.clone();
         right.failed = false;
     }
-    if configured(node) {
-        return configured_value(node, scope, None);
+    if configured(at) {
+        return configured_value(at, scope, None);
     }
     // TYPE-14: "It does not make null an admitted value of unqualified
     // T": core's operators take no `T?` operand, a `const A: i64? = 1`
@@ -2005,7 +2340,7 @@ fn joined(
         // GEN-17: a positional key differs from a name. Ordinary `i64`
         // and `str` values still need the same scalar type for equality.
         if different_pack_key_kinds(&left.value, &right.value)
-            && (is_pack_key(&left_node, scope) || is_pack_key(&right_node, scope))
+            && (is_pack_key(left_node, scope) || is_pack_key(right_node, scope))
         {
             return Ok(Typed::scalar(
                 ConstantValue::Bool(operator == BinaryOperator::NotEqual),
@@ -2041,7 +2376,7 @@ fn joined(
         }
         if has_deferred_type_query(&left.value) || has_deferred_type_query(&right.value) {
             return Ok(Typed::of(
-                ConstantValue::DeferredTypeQuery(Location::new(scope.file, node.span())),
+                ConstantValue::DeferredTypeQuery(at.location(scope.file)),
                 boolean,
             ));
         }
@@ -2049,7 +2384,7 @@ fn joined(
         && (has_deferred_type_query(&left.value) || has_deferred_type_query(&right.value))
     {
         return Ok(Typed::of(
-            ConstantValue::DeferredTypeQuery(Location::new(scope.file, node.span())),
+            ConstantValue::DeferredTypeQuery(at.location(scope.file)),
             Some(boolean),
         ));
     }
@@ -2198,28 +2533,28 @@ fn widened(read: Typed) -> Typed {
     }
 }
 
-/// The operator a token is, between two operands.
-fn binary_operator(kind: SyntaxKind) -> Option<BinaryOperator> {
-    Some(match kind {
-        SyntaxKind::Plus => BinaryOperator::Add,
-        SyntaxKind::Minus => BinaryOperator::Subtract,
-        SyntaxKind::Star => BinaryOperator::Multiply,
-        SyntaxKind::Slash => BinaryOperator::Divide,
-        SyntaxKind::SlashSlash => BinaryOperator::FloorDivide,
-        SyntaxKind::Percent => BinaryOperator::Modulo,
-        SyntaxKind::EqEq => BinaryOperator::Equal,
-        SyntaxKind::BangEq => BinaryOperator::NotEqual,
-        SyntaxKind::Lt => BinaryOperator::Less,
-        SyntaxKind::LtEq => BinaryOperator::LessEqual,
-        SyntaxKind::Gt => BinaryOperator::Greater,
-        SyntaxKind::GtEq => BinaryOperator::GreaterEqual,
-        SyntaxKind::Spaceship => BinaryOperator::Compare,
-        SyntaxKind::AmpAmp => BinaryOperator::And,
-        SyntaxKind::PipePipe => BinaryOperator::Or,
+/// The operator a binary operation's Core identity is (the generics
+/// chapter: "Syntax binds these core identities").
+fn binary_operator(identity: &str) -> Option<BinaryOperator> {
+    Some(match identity {
+        "add_" => BinaryOperator::Add,
+        "sub_" => BinaryOperator::Subtract,
+        "mul_" => BinaryOperator::Multiply,
+        "div_" => BinaryOperator::Divide,
+        "floordiv_" => BinaryOperator::FloorDivide,
+        "mod_" => BinaryOperator::Modulo,
+        "eq_" => BinaryOperator::Equal,
+        "ne_" => BinaryOperator::NotEqual,
+        "lt_" => BinaryOperator::Less,
+        "le_" => BinaryOperator::LessEqual,
+        "gt_" => BinaryOperator::Greater,
+        "ge_" => BinaryOperator::GreaterEqual,
+        "compare_" => BinaryOperator::Compare,
+        "and_" => BinaryOperator::And,
+        "or_" => BinaryOperator::Or,
         _ => return None,
     })
 }
-
 /// The type of `left op right`, from its operands' (OPS-1, NUM-1,
 /// TEN-1). `None` where that is not known.
 fn binary_type(

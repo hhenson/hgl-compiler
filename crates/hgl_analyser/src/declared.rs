@@ -26,7 +26,7 @@ use petgraph::graph::{DiGraph, NodeIndex};
 
 use crate::constant::{Constants, Scope};
 use crate::program::{Declaration, DeclarationKind, Program};
-use crate::read::is_type;
+use crate::syntax::is_type;
 use crate::syntax::{child, has_token, tokens};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldRef, GenericKind, Member,
@@ -219,7 +219,7 @@ fn enum_members(node: &SyntaxNode, scope: &Scope, diagnostics: &mut Diagnostics)
             // = member_name, [ "=", const_expression ]`), read as an `i64`.
             Some(number) => {
                 let integer = Type::Scalar(Scalar::I64);
-                match crate::constant::typed(&number, Some(&integer), scope) {
+                match crate::syntax::constant_typed(&number, Some(&integer), scope) {
                     Ok(read) => match (&read.value, read.ty()) {
                         // One of another type than `i64`, a `const A:
                         // i64? = 0` among them (TYPE-14: "It does not
@@ -944,7 +944,7 @@ impl Structs<'_> {
             return false;
         };
         let Some(initializer) = self.struct_type(owner).and_then(|declaration| {
-            crate::read::field_initializer(
+            crate::syntax::field_initializer(
                 &self.declaration(owner).syntax,
                 declaration.fields.get(index)?,
             )

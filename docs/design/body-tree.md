@@ -285,6 +285,16 @@ Fixed by #1439:
 - **Mixed readers.** A typing reader holding a node finds its owner and use with `Bridge::locate_node` (the innermost owner node above it) and asks `laws`, through `crate::syntax`; a converted pass hands `constant::typed_use` a use, whose node `Bridge::node_of_use` gives. `Module::is_source` answers from classification.
 - **Builder addition.** A descriptor keeps its result annotation's origin (`result_at`), which holds a `-> ref` (FN-16).
 
+### Slice 4 record
+
+Fixed by #1440:
+
+- **Converted.** `read` with `read/scan.rs`, `read/forms.rs`, `read/applications.rs`, `read/declarations.rs` and `read/packs.rs`, `types.rs` and `constant.rs` read descriptor binders, roots, core edges and origins, and join the checked list. The checked list now also forbids the bridge's `use_of`.
+- **Written order.** The scan reads an owner's written nodes from its roots in source order (`walk::written`): a declaration's every root, a test's block, a run or store statement's and an `instantiate` item's roots. A construction's generic argument list is the first `GenericArgs` origin inside its node, before its arguments.
+- **What holds a type.** `walk::Parents` records for each term the root slot or the parent edge that first reaches it. The reader turns that into the node the parser's tree had around it: a slot's binder or clause, a generic argument list for the generic inputs of a specialization, a construction or an instantiation, an input's own node (`Arg`, `FunctionTypeParam`, `ReturnType`) where the input has one, and a wrapper (`(e)`) by its `wrapped` origin.
+- **Written form.** `walk::name` gives the name a node writes, its reference's or its callee's; `walk::text` a node's text from its descendants' tokens, a space where trivia stood. An empty `{}` of configuration has no term: the constant reader finds its origin among the operation's descendants (`walk::written_within`).
+- **Constants.** The reader takes an owner and a use. Bindings are looked up by the name token's offset, as every caller's table keys them. A constant's type and expression are the first of its type and value roots that is, and that is not, a written type. Typing still asks for a cold `type(e)` by node: `values::query_type_of` finds it from the use. Typing readers that hold a node hand the reader the use it lowered to (`crate::syntax::constant_read`, `constant_typed`).
+
 ### Acceptance evidence
 
 **Mechanical boundary.** A check lists the converted files and grows with each slice. It fails if a listed file names `SyntaxNode` or `SyntaxKind`, uses rowan, the parser’s AST or its tokens directly, or reaches them through a renamed import or a re-export. After slice 7 the list is **all Rust in `crates/hgl_analyser`, tests included, except the builder module**, and the check requires zero matches. Test fixtures enter through the builder. Slice 7 also runs analysis with the parse handles unreachable from every pass after building, and verifies that outside callers can still use them until #1043.

@@ -29,9 +29,10 @@
 //!
 //! Assembly, declaration, imports, the documentation check and resolution
 //! read it (slice 2, #1438), and so do `forms`, `phases`, `laws` and
-//! `signatures` (slice 3, #1439), through `walk`; the passes after them
-//! read the parser's tree still, through the records' syntax handles and
-//! the bridge, until their slices convert them. `boundary` lists the converted files and checks
+//! `signatures` (slice 3, #1439), through `walk`, and the type reader
+//! `read` and the early constant reader `constant` (slice 4, #1440); the
+//! passes after them read the parser's tree still, through the records'
+//! syntax handles and the bridge, until their slices convert them. `boundary` lists the converted files and checks
 //! them. Debug builds check the store against the parser's tree on every
 //! analysis (`verify`), and each `Typer::node_at` answer against the
 //! site index of the owner its read is under (#1469); `dump` prints the

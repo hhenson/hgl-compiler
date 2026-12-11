@@ -588,7 +588,7 @@ impl Typer<'_> {
                 (expression, signature)
             }
             Detail::Constant(ty) if ty == &text => {
-                let written = crate::read::type_child(&owner.syntax);
+                let written = crate::syntax::type_child(&owner.syntax);
                 let expression = owner
                     .syntax
                     .children()
