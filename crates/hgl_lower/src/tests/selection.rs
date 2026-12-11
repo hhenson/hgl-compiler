@@ -343,16 +343,22 @@ fn partial(open: bool, side: Side, value: i64) -> i64 {
 }
 "#,
     )]);
-    // The fallthrough: the `false` branch is the covering switch.
+    // The fallthrough: the `false` branch is the covering switch, in the
+    // block that scopes a continuation (UNIT-12), which still returns.
     let at = At::new(&program, "tail", 0);
     let (tail, ends) = selection(at.lower(0));
     assert!(ends);
-    assert!(
-        matches!(tail.branches[1].body.steps.as_slice(), [Step::Hir(stmt)] if *stmt == at.body.statements[1])
-    );
+    let [Step::Hir(scoped)] = tail.branches[1].body.steps.as_slice() else {
+        panic!("one continuation step")
+    };
+    assert!(matches!(
+        scoped,
+        Stmt::Expr(Expr { kind: ExprKind::Block { statements, value: None }, .. })
+            if statements[..] == at.body.statements[1..]
+    ));
     assert!(crate::graphs::always_returns(
         &program,
-        &at.body.statements[1..]
+        std::slice::from_ref(scoped)
     ));
     // The early return: the `true` branch ends with the switch alone.
     let at = At::new(&program, "early", 0);
