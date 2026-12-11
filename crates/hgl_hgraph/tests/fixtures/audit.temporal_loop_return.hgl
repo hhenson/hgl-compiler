@@ -107,3 +107,23 @@ test ranged_block_return {
     assert eval scoped_range([0, 1, 2], [1, 1, 1], true) == [2, 14, 124]
     assert eval scoped_range([0], [1], false) == [121]
 }
+
+# CTRL-5, CTRL-14, CTRL-15: the initializer either returns the current
+# total or supplies the next binding, leaving the later passes reachable.
+fn gated(key: i64, value: i64, const enabled: bool) -> i64 {
+    var total = value
+    for item in 0..<2 {
+        {
+            if enabled {
+                let next = if key == item { return total } else { total + 1 }
+                total = next
+            }
+        }
+    }
+    return total
+}
+
+test returning_initializer_in_wiring_time_arm {
+    assert eval gated([0, 1, 2], [10, 10, 10], true) == [10, 11, 12]
+    assert eval gated([2], [10], false) == [10]
+}

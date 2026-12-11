@@ -139,28 +139,32 @@ pub fn may_return(statements: &[Stmt]) -> bool {
     found
 }
 
+/// CTRL-14: the selection needs a graph continuation if either arm can return.
+pub(crate) fn returning_temporal_if(expr: &Expr) -> bool {
+    let ExprKind::If {
+        condition,
+        then,
+        otherwise,
+        ..
+    } = &expr.kind
+    else {
+        return false;
+    };
+    condition.is_connection()
+        && [Some(then.as_ref()), otherwise.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|arm| {
+                let (statements, tail) = parts(arm);
+                may_return(statements) || returning(tail)
+            })
+}
+
 /// CTRL-5, CTRL-14: a selection over a connection can return from inside this body.
 pub(crate) fn temporal_return(body: &[Stmt]) -> bool {
     let mut found = false;
     walk_statement_nodes(body, &mut |node| match node {
-        Node::Expression(Expr {
-            kind:
-                ExprKind::If {
-                    condition,
-                    then,
-                    otherwise,
-                    ..
-                },
-            ..
-        }) if condition.is_connection() => {
-            found |= [Some(then.as_ref()), otherwise.as_deref()]
-                .into_iter()
-                .flatten()
-                .any(|arm| {
-                    let (stmts, tail) = parts(arm);
-                    may_return(stmts) || returning(tail)
-                });
-        }
+        Node::Expression(expr) => found |= returning_temporal_if(expr),
         Node::Statement(Stmt::Switch {
             selector,
             cases,
@@ -178,24 +182,22 @@ pub(crate) fn temporal_return(body: &[Stmt]) -> bool {
 /// True where an `if` or a `switch` among `statements` has a `return`
 /// in it: it needs what follows it to lower its other paths.
 pub fn nested_return(statements: &[Stmt]) -> bool {
-    statements.iter().any(|statement| {
-        if matches!(
-            statement,
-            Stmt::Expr(Expr {
-                kind: ExprKind::Block { .. },
-                ..
-            })
-        ) {
-            return temporal_return(std::slice::from_ref(statement));
-        }
-        matches!(
-            statement,
-            Stmt::Switch { .. }
-                | Stmt::Expr(Expr {
-                    kind: ExprKind::If { .. },
-                    ..
-                })
-        ) && may_return(std::slice::from_ref(statement))
+    statements.iter().any(|statement| match statement {
+        // CTRL-14: a directly bound temporal selection can return just as
+        // one standing as a statement can.
+        Stmt::Declare {
+            value: Some(value), ..
+        } => returning_temporal_if(value),
+        Stmt::Expr(Expr {
+            kind: ExprKind::Block { .. },
+            ..
+        }) => temporal_return(std::slice::from_ref(statement)),
+        Stmt::Switch { .. }
+        | Stmt::Expr(Expr {
+            kind: ExprKind::If { .. },
+            ..
+        }) => may_return(std::slice::from_ref(statement)),
+        _ => false,
     })
 }
 

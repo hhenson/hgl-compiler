@@ -29,8 +29,8 @@ use hgl_diagnostics::Location;
 
 use crate::graphs::{
     alternative_statements, always_returns, assigned_outside, composes_store, computed_while_built,
-    configured, continued, may_return, named_in, nested_return, parts, returning, taken,
-    temporal_return,
+    configured, continued, may_return, named_in, nested_return, parts, returning_temporal_if,
+    taken, temporal_return,
 };
 
 /// Where a selection is written: what lowering needs of the graph
@@ -345,34 +345,25 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
         Stmt::Declare {
             local,
             value:
-                Some(Expr {
-                    kind:
-                        ExprKind::If {
-                            condition,
-                            then,
-                            otherwise,
-                            ..
-                        },
-                    at,
-                    ..
-                }),
-        } if condition.is_connection() && {
-            let (statements, value) = parts(then);
-            may_return(statements)
-                || returning(value)
-                || otherwise.as_deref().is_some_and(|other| {
-                    let (statements, value) = parts(other);
-                    may_return(statements) || returning(value)
-                })
-        } =>
-        {
-            ended(returned_value(
-                site,
-                (condition, *local, *at),
-                [Some(parts(then)), otherwise.as_deref().map(parts)],
-                rest,
-            ))
-        }
+                Some(
+                    value @ Expr {
+                        kind:
+                            ExprKind::If {
+                                condition,
+                                then,
+                                otherwise,
+                                ..
+                            },
+                        at,
+                        ..
+                    },
+                ),
+        } if returning_temporal_if(value) => ended(returned_value(
+            site,
+            (condition, *local, *at),
+            [Some(parts(then)), otherwise.as_deref().map(parts)],
+            rest,
+        )),
         // CTRL-5, CTRL-14: a returning selection inside a statement block
         // needs its dropped tail and the statements reached after the block.
         Stmt::Expr(
@@ -512,17 +503,14 @@ pub fn value(site: &Site, value: &Expr) -> Option<Result<Selection, Unwritten>> 
     if !condition.is_connection() {
         return None;
     }
-    let (then_statements, then_value) = parts(then);
-    let other = otherwise.as_deref().map(parts);
-    let returns = may_return(then_statements)
-        || returning(then_value)
-        || other.is_some_and(|(statements, value)| may_return(statements) || returning(value));
-    if returns {
+    if returning_temporal_if(value) {
         return Some(Err(Unwritten {
             at: value.at,
             reason: &reasons::VALUE_RETURN,
         }));
     }
+    let (then_statements, then_value) = parts(then);
+    let other = otherwise.as_deref().map(parts);
     let branches = vec![
         Pending {
             key: Key::Condition(true),
