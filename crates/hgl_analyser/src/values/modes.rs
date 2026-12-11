@@ -1,7 +1,7 @@
 //! The switched modes, read positions and probes used by the typing pass.
 
+use crate::body::Site;
 use hgl_diagnostics::Location;
-use hgl_parser::SyntaxNode;
 
 use super::Typer;
 use crate::hir::Hook;
@@ -40,7 +40,7 @@ pub(super) struct Modes {
     /// The inferred initializer holding a child without reading its payload (ERR-14).
     pub(super) binding_child: Option<Location>,
     /// The argument of `capture` that names the callable, omitted from its argument list (ERR-7).
-    pub(super) callable: Option<SyntaxNode>,
+    pub(super) callable: Option<Site>,
     /// Depth of blocks and conditionals whose results are used (SOURCE-4).
     pub(super) valued: u32,
 

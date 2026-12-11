@@ -30,13 +30,12 @@
 //! Assembly, declaration, imports, the documentation check and resolution
 //! read it (slice 2, #1438), and so do `forms`, `phases`, `laws` and
 //! `signatures` (slice 3, #1439), through `walk`, and the type reader
-//! `read` and the early constant reader `constant` (slice 4, #1440); the
-//! passes after them read the parser's tree still, through the records'
-//! syntax handles and the bridge, until their slices convert them. `boundary` lists the converted files and checks
-//! them. Debug builds check the store against the parser's tree on every
-//! analysis (`verify`), and each `Typer::node_at` answer against the
-//! site index of the owner its read is under (#1469); `dump` prints the
-//! store for goldens.
+//! `read` and the early constant reader `constant` (slice 4, #1440).
+//! Shared typing infrastructure uses origins for ordinary fuel and the
+//! index for HIR source lookups (slice 5, #1441). Remaining readers meet
+//! it through the bridge. `boundary` checks the converted files. Debug
+//! builds verify the store against the parser's tree on every analysis.
+//! `dump` prints the store for goldens.
 
 #[cfg(test)]
 mod boundary;
@@ -56,12 +55,11 @@ pub(crate) use origin::{OriginId, TokenRole, TokenSite, WrittenForm};
 pub(crate) use owner::{
     Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
 };
-pub(crate) use sites::{Bridge, TermKey};
+pub(crate) use sites::{Bridge, Site, TermKey};
 pub(crate) use terms::{Policy, Term, TermId, Use};
 pub(crate) use verify::Stats;
 
 use hgl_diagnostics::Location;
-use hgl_parser::SyntaxNode;
 
 use crate::ParsedFile;
 
@@ -76,6 +74,28 @@ pub(crate) struct BodyStore {
 }
 
 impl BodyStore {
+    /// The origin of a written occurrence.
+    pub(crate) fn origin(&self, site: Site) -> &origin::Origin {
+        self.owner(site.owner).origin(site.origin)
+    }
+
+    /// The outermost written occurrence at exactly this location under `root`.
+    /// A cold query outside a declaration uses its own subtree as the scope (TYPE-18).
+    pub(crate) fn site_at(&self, root: Site, at: Location) -> Option<Site> {
+        let body = self.owner(root.owner);
+        if root.origin == body.at {
+            return body.sites.at(at);
+        }
+        if self.files[body.key.file as usize].file != at.file {
+            return None;
+        }
+        let scope = self.origin(root);
+        let end = scope.source_order.saturating_add(scope.written_node_count);
+        body.sites
+            .all_at(at.span)
+            .find(|site| (scope.source_order..end).contains(&self.origin(*site).source_order))
+    }
+
     /// The owner `id`.
     pub(crate) fn owner(&self, id: OwnerId) -> &OwnerBody {
         &self.owners[id.index()]
@@ -90,20 +110,6 @@ pub(crate) struct Built {
     pub(crate) store: BodyStore,
     /// The bridge to the parser's nodes, for readers not yet converted.
     pub(crate) bridge: Bridge,
-}
-
-impl Built {
-    /// The written node the site index of `owner` answers at `at`: the
-    /// outermost node of exactly that span, nested owners' included,
-    /// and `None` for another file or a span no written node has. This
-    /// is `Typer::node_at`'s answer when the read is under `owner`.
-    pub(crate) fn node_at(&self, owner: OwnerId, at: Location) -> Option<&SyntaxNode> {
-        self.store
-            .owner(owner)
-            .sites
-            .at(at)
-            .and_then(|site| self.bridge.node(site))
-    }
 }
 
 /// Only the size: the store's own dump is `dump`'s.

@@ -285,6 +285,19 @@ fn the_site_index_answers_as_node_at_for_equal_spans_and_misses() {
     let node = built.bridge.node(site).expect("a written site");
     assert_eq!(node.kind(), SyntaxKind::ExprStmt);
     assert_eq!(node.span(), call);
+    // TYPE-18: an inner query scope selects its own node when an outer
+    // statement shares its span, and cannot see its enclosing block.
+    let inner = body.sites.all_at(call).nth(1).expect("the call");
+    assert_eq!(
+        built.store.site_at(inner, Location::new(file, call)),
+        Some(inner)
+    );
+    assert_eq!(
+        built
+            .store
+            .site_at(inner, Location::new(file, body.origin(body.at).span)),
+        None
+    );
     // No node covers exactly `(x`.
     assert_eq!(body.sites.at(Location::new(file, Span::new(23, 25))), None);
 }
@@ -1043,18 +1056,38 @@ fn files_that_share_a_syntax_tree_verify() {
     let built = build(&files);
     let stats = verify(&built, &files);
     assert_eq!(stats.files, 2);
+    // TYPE-18: a query with no declaration still uses the current file's
+    // origin, even when the bridge recognizes the same node in both files.
+    let shared = built.bridge.handle(super::OwnerId(0));
+    for (header, file) in files.iter().enumerate() {
+        let site = built
+            .bridge
+            .site_in_file(&built.store, header, &shared)
+            .expect("a shared node");
+        assert_eq!(built.store.owner(site.owner).key.file as usize, header);
+        let other = files[1 - header].file;
+        assert!(
+            built
+                .store
+                .site_at(site, Location::new(file.file, shared.span()))
+                .is_some()
+        );
+        assert!(
+            built
+                .store
+                .site_at(site, Location::new(other, shared.span()))
+                .is_none()
+        );
+    }
 }
 
-/// Debug builds check every `Typer::node_at` answer against the site
-/// index of the owner the read is under (#1469). Each of an
+/// Typing looks up each location in the current owner's site index (#1469). Each of an
 /// application's store statements is read under its own owner, so the
 /// second statement's written nodes are found, in its own index, where
 /// a read under the first statement's owner finds none. A `type(...)`
 /// query in an `instantiate` item is read under the item's owner.
-// Release builds check nothing, so record nothing.
-#[cfg(debug_assertions)]
 #[test]
-fn node_at_is_checked_under_the_owner_of_what_it_reads() {
+fn node_at_reads_the_index_under_the_owner_of_what_it_reads() {
     let module = concat!(
         "module demo\n",
         "export fn beats(const every: duration = 1s) -> i64 {\n",
@@ -1122,13 +1155,10 @@ fn node_at_is_checked_under_the_owner_of_what_it_reads() {
 
 /// The program keeps the body tree after analysis (#1469): a target's
 /// layout queries and monomorphisation type bodies on the program
-/// analysis returned, and debug builds check their `node_at` answers
-/// against the site index too. A cold `type(...)` query, as a layout
+/// analysis returned, and their location lookups use the same index. A cold `type(...)` query, as a layout
 /// query reads one, is such a read.
-// Release builds check nothing, so record nothing.
-#[cfg(debug_assertions)]
 #[test]
-fn node_at_is_checked_after_analysis() {
+fn node_at_reads_the_index_after_analysis() {
     let text = concat!(
         "module demo\n",
         "const fn pick<T>() -> i64 => 3\n",
