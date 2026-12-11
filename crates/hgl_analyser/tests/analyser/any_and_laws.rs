@@ -500,18 +500,35 @@ fn an_empty_configuration_keeps_a_law_named_call_in_the_default_scope() {
 }
 
 #[test]
-fn a_configured_call_with_a_law_name_can_read_the_defining_scope() {
-    // UNIT-7, GEN-18: the signature reader checks this as a normal call.
-    let accepted = check(&[(
-        "m.hgl",
-        concat!(
-            "module m\n",
-            "const operand: i64 = 2\n",
-            "const fn associative{extra: i64}(value: i64) -> bool => value == extra\n",
-            "const fn probe<const law: bool = associative{extra: 2}(operand)>() -> bool => law\n",
-        ),
-    )]);
+fn a_configured_call_with_a_law_name_checks_its_arguments_in_the_defining_scope() {
+    // UNIT-7, GEN-18, EXPR-5: ordinary call typing checks the defining scope.
+    let source = |default: &str| {
+        format!(
+            concat!(
+                "module m\n",
+                "const operand: i64 = 2\n",
+                "const fn associative{{extra: i64}}(value: i64) -> bool => value == extra\n",
+                "const fn probe<const law: bool = {default}>() -> bool => law\n",
+            ),
+            default = default
+        )
+    };
+    let accepted = check(&[("m.hgl", &source("associative{extra: 2}(operand)"))]);
     assert!(!accepted.rejected, "{}", accepted.report);
+
+    for (default, at) in [
+        ("associative{extra: \"bad\"}(operand)", "m.hgl:4:53"),
+        ("associative{extra: 2}(\"bad\")", "m.hgl:4:56"),
+    ] {
+        let rejected = check(&[("m.hgl", &source(default))]);
+        assert_eq!(
+            rejected.summary(),
+            [format!("{at} type/type.mismatch EXPR-5")],
+            "{}",
+            rejected.report
+        );
+        assert_eq!(rejected.findings[0].primary, "\"bad\"");
+    }
 }
 
 #[test]

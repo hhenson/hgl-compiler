@@ -31,6 +31,48 @@ use crate::types::{
 use crate::{codes, error};
 
 impl<'a> Typer<'a> {
+    /// GEN-18: a configured call with a law's name is an ordinary call,
+    /// so its configuration and positional arguments are checked in the
+    /// default's defining scope (UNIT-7, EXPR-5).
+    pub(super) fn check_configured_law_defaults(&mut self) {
+        let syntax = self.env.declaration.syntax.clone();
+        let defaults: Vec<_> = self
+            .env
+            .signature
+            .generics
+            .iter()
+            .filter_map(|generic| generic_default(&syntax, generic))
+            .filter(|default| {
+                let span = default.span();
+                default.kind() == SyntaxKind::CallExpr
+                    && child(default, SyntaxKind::OperatorConfig).is_some_and(|config| {
+                        config
+                            .children()
+                            .any(|entry| entry.kind() == SyntaxKind::ConfigArg)
+                    })
+                    && child(default, SyntaxKind::NameExpr)
+                        .and_then(|callee| name_token(&callee))
+                        .is_some_and(|name| matches!(name.text(), "associative" | "commutative"))
+                    && !self
+                        .results
+                        .diagnostics
+                        .as_slice()
+                        .iter()
+                        .any(|diagnostic| {
+                            diagnostic.primary.file == self.env.file
+                                && diagnostic.primary.span.start >= span.start
+                                && diagnostic.primary.span.end <= span.end
+                        })
+            })
+            .collect();
+        for default in defaults {
+            let mut mark = self.mark();
+            self.expression(&default, None);
+            self.results.discard_selections(&mark.results);
+            self.restore_read(&mut mark, false);
+        }
+    }
+
     /// GEN-9: the identity is read independently against every concrete
     /// domain named by its clause, allowing the usual EXPR-5 widening.
     pub(super) fn property_identities(mut self) {
