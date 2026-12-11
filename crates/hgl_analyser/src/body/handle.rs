@@ -20,8 +20,19 @@ use hgl_parser::SyntaxNode;
 
 /// A node of the parser's tree, held for the readers not yet converted.
 /// Its field is private: [`ParseHandle::syntax_node`] is the one way in.
-#[derive(Debug, Clone)]
+/// Its `Debug` prints no part of the node (below).
+#[derive(Clone)]
 pub(crate) struct ParseHandle<T = SyntaxNode>(T);
+
+// Written by hand: a derived `Debug` would print the node, and rowan's
+// alternate form (`{:#?}`) prints its whole subtree, text included, so a
+// pass could read the tree through a record's debug output (#1554
+// review).
+impl<T> std::fmt::Debug for ParseHandle<T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ParseHandle(..)")
+    }
+}
 
 impl<T> ParseHandle<T> {
     /// The handle of `node`. The bridge makes them; a reader not yet

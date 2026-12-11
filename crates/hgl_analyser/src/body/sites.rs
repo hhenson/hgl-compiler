@@ -195,7 +195,7 @@ impl Bridge {
 
     /// The rowan node of a written site; `None` for a synthetic origin
     /// (`Missing`, `Recovered`, `UnreadComparison`), which has none.
-    pub(crate) fn node(&self, site: Site) -> Option<&SyntaxNode> {
+    pub(crate) fn node_of_site(&self, site: Site) -> Option<&SyntaxNode> {
         self.owners[site.owner.index()].get(site.origin.index())
     }
 
@@ -275,7 +275,7 @@ impl Bridge {
             super::origin::WrittenForm::Recovered => origin.wrapped?,
             _ => used.at,
         };
-        self.node(Site { owner, origin: at })
+        self.node_of_site(Site { owner, origin: at })
     }
 
     /// The written site of `node`, searched in `owner`'s index: the
@@ -289,6 +289,6 @@ impl Bridge {
         store.owners[owner.index()]
             .sites
             .all_at(node.span())
-            .find(|site| self.node(*site) == Some(node))
+            .find(|site| self.node_of_site(*site) == Some(node))
     }
 }

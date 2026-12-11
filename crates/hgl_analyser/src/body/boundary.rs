@@ -124,17 +124,6 @@ const FORBIDDEN: &[&str] = &[
     "crate::syntax",
     "syntax::",
     ".syntax",
-    ".node(",
-    ".site_of(",
-    ".site_in_file(",
-    "locate_node",
-    "locate_site",
-    "node_of_use",
-    ".written_node(",
-    ".written_site(",
-    ".node_at(",
-    ".syntax_of(",
-    ".use_of(",
     "bridge.files",
     "bridge.owners",
     "ParsedFile",
@@ -142,11 +131,25 @@ const FORBIDDEN: &[&str] = &[
 
 /// The names a converted file's code may not write at all, matched on
 /// its tokens as Rust lexes them (`proc-macro2`): the parse handle's
-/// reader, and the outside accessors of the same name (#1554). A method
-/// call, a path call (`ParseHandle::syntax_node(&handle)`), a raw
+/// reader and the outside accessors of the same name, the bridge's
+/// readers, and the node readers of `values/mixed.rs` (#1554). A method
+/// call, a path call (`Typer::written_node(self, site)`), a raw
 /// identifier, and spaces or line breaks around the name are all found;
 /// a comment or a string is not.
-const FORBIDDEN_TOKENS: &[&str] = &["syntax_node"];
+const FORBIDDEN_TOKENS: &[&str] = &[
+    "syntax_node",
+    "node_of_site",
+    "locate_node",
+    "locate_site",
+    "node_of_use",
+    "site_of",
+    "site_in_file",
+    "use_of",
+    "written_node",
+    "written_site",
+    "node_at",
+    "syntax_of",
+];
 
 /// The one use of the parser a converted file may make: its reader of a
 /// documentation comment's text layout (SDOC-2, SDOC-3), which reads
@@ -854,7 +857,33 @@ mod tests {
         );
         assert_eq!(
             violations("let used = tree.bridge.use_of(owner, &node);"),
-            [(1, ".use_of(")]
+            [(1, "use_of")]
+        );
+        // The bridge's and the mixed typer's node readers are found as
+        // tokens, called as methods or by path, across spaces and lines
+        // (#1554 review).
+        assert_eq!(
+            violations(
+                "let site = crate::body::Site { owner, origin: store.owner(owner).at };\n\
+                 let node = Bridge::node_of_site(bridge, site).unwrap();"
+            ),
+            [(2, "node_of_site")]
+        );
+        assert_eq!(
+            violations("let node = bridge\n    .node_of_site\n    (site);"),
+            [(2, "node_of_site")]
+        );
+        assert_eq!(
+            violations("let node = Typer::written_node(self, site);"),
+            [(1, "written_node")]
+        );
+        assert_eq!(
+            violations("let node = self . node_at (at);"),
+            [(1, "node_at")]
+        );
+        assert_eq!(
+            violations("let at = <Typer<'_>>::syntax_of(self, expression);"),
+            [(1, "syntax_of")]
         );
         assert_eq!(
             violations("fn declare(inputs: &[crate::ParsedFile]) {}"),

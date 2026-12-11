@@ -282,7 +282,7 @@ fn the_site_index_answers_as_node_at_for_equal_spans_and_misses() {
         .map(|site| body.origin(site.origin).form)
         .collect();
     assert_eq!(all, [WrittenForm::Expr, WrittenForm::Call]);
-    let node = built.bridge.node(site).expect("a written site");
+    let node = built.bridge.node_of_site(site).expect("a written site");
     assert_eq!(node.kind(), SyntaxKind::ExprStmt);
     assert_eq!(node.span(), call);
     // TYPE-18: an inner query scope selects its own node when an outer
@@ -352,7 +352,7 @@ fn a_documentation_example_is_an_owner_in_the_original_comment() {
     assert!(documented.children.is_empty());
     let example_span = built
         .bridge
-        .node(super::sites::Site {
+        .node_of_site(super::sites::Site {
             owner: example,
             origin: body.at,
         })
@@ -833,7 +833,7 @@ fn the_bridge_gives_the_use_of_a_node() {
         })
         .expect("a synthetic origin");
     assert_eq!(
-        recovered.bridge.node(super::sites::Site {
+        recovered.bridge.node_of_site(super::sites::Site {
             owner: super::owner::OwnerId(owner as u32),
             origin: super::origin::OriginId(origin as u32),
         }),
@@ -1526,4 +1526,30 @@ fn records_keep_opaque_parse_handles() {
     let test = &module.tests[0];
     let syntax: &ParseHandle = &test.syntax;
     assert_eq!(syntax.syntax_node().span(), owner_span(test.owner));
+}
+
+/// A handle's `Debug` prints no part of the node, plain or alternate, on
+/// its own or inside a record (#1554 review): rowan's alternate form
+/// prints the whole subtree, text included.
+#[test]
+fn a_parse_handle_debugs_without_its_node() {
+    let (files, built) = built(GOLDENS[1].1);
+    let owner = super::OwnerId(0);
+    let handle = built.bridge.handle(owner);
+    assert!(format!("{:#?}", handle.syntax_node()).contains('@'));
+    assert_eq!(format!("{handle:?}"), "ParseHandle(..)");
+    assert_eq!(format!("{handle:#?}"), "ParseHandle(..)");
+    let mut diagnostics = Diagnostics::new();
+    let program = crate::analyse(&files, &mut diagnostics);
+    let module = &program.modules[0];
+    // The block's text is `errors { "order.lot", "order.price", }`.
+    let blocks = format!("{:#?}", module.error_blocks);
+    assert!(blocks.contains("ParseHandle(..)"), "{blocks}");
+    assert!(!blocks.contains("order.lot"), "{blocks}");
+    let declaration = format!("{:#?}", module.declarations[0]);
+    assert!(
+        declaration.contains("syntax: ParseHandle(..)"),
+        "{declaration}"
+    );
+    assert!(!declaration.contains('@'), "{declaration}");
 }
