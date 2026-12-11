@@ -311,6 +311,8 @@ pub struct Module {
     /// its `Ref` term in the body store: the published form of
     /// [`Module::uses`] that converted readers key by (#1254).
     pub(crate) bindings: HashMap<TermKey, Binding>,
+    /// Statement loop locations that the resolver classified as GEN-17 pack loops.
+    pub(crate) pack_key_loops: HashSet<Location>,
     /// What each undecided `name<...>(...)` was decided to be (GEN-14),
     /// by the key of its static selection's term: `Some(true)` for the
     /// construction, `Some(false)` for the comparison, `None` for an
