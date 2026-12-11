@@ -27,23 +27,41 @@
 //! 1). It resolves no name and decides no type. The store is frozen once
 //! built: [`BodyStore`] is `Send + Sync`, and IDs are local to their owner.
 //!
-//! This is slice 1 (#1437): the store is built beside the current readers
-//! and no reader reads it yet. Debug builds check it against the parser's
-//! tree on every analysis (`verify`), and `dump` prints it for goldens.
+//! Assembly, declaration, imports, the documentation check and resolution
+//! read it (slice 2, #1438), and so do `forms`, `phases`, `laws` and
+//! `signatures` (slice 3, #1439), through `walk`, and the type reader
+//! `read` and the early constant reader `constant` (slice 4, #1440); the
+//! passes after them read the parser's tree still, through the records'
+//! syntax handles and the bridge, until their slices convert them. `boundary` lists the converted files and checks
+//! them. Debug builds check the store against the parser's tree on every
+//! analysis (`verify`), and each `Typer::node_at` answer against the
+//! site index of the owner its read is under (#1469); `dump` prints the
+//! store for goldens.
 
+#[cfg(test)]
+mod boundary;
 mod build;
+pub(crate) mod clean;
 pub(crate) mod dump;
-mod origin;
-mod owner;
+pub(crate) mod origin;
+pub(crate) mod owner;
 mod sites;
-mod terms;
+pub(crate) mod terms;
 #[cfg(test)]
 mod tests;
 mod verify;
+pub(crate) mod walk;
 
-pub(crate) use owner::{FileHeader, OwnerBody};
-pub(crate) use sites::Bridge;
+pub(crate) use origin::{OriginId, TokenRole, TokenSite, WrittenForm};
+pub(crate) use owner::{
+    Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
+};
+pub(crate) use sites::{Bridge, TermKey};
+pub(crate) use terms::{Policy, Term, TermId, Use};
 pub(crate) use verify::Stats;
+
+use hgl_diagnostics::Location;
+use hgl_parser::SyntaxNode;
 
 use crate::ParsedFile;
 
@@ -57,12 +75,45 @@ pub(crate) struct BodyStore {
     pub(crate) owners: Vec<OwnerBody>,
 }
 
+impl BodyStore {
+    /// The owner `id`.
+    pub(crate) fn owner(&self, id: OwnerId) -> &OwnerBody {
+        &self.owners[id.index()]
+    }
+}
+
 /// What the builder makes: the frozen store and the bridge beside it.
+/// The program holds it from assembly on
+/// ([`crate::Program::body_tree`]).
 pub(crate) struct Built {
     /// The store.
     pub(crate) store: BodyStore,
     /// The bridge to the parser's nodes, for readers not yet converted.
     pub(crate) bridge: Bridge,
+}
+
+impl Built {
+    /// The written node the site index of `owner` answers at `at`: the
+    /// outermost node of exactly that span, nested owners' included,
+    /// and `None` for another file or a span no written node has. This
+    /// is `Typer::node_at`'s answer when the read is under `owner`.
+    pub(crate) fn node_at(&self, owner: OwnerId, at: Location) -> Option<&SyntaxNode> {
+        self.store
+            .owner(owner)
+            .sites
+            .at(at)
+            .and_then(|site| self.bridge.node(site))
+    }
+}
+
+/// Only the size: the store's own dump is `dump`'s.
+impl std::fmt::Debug for Built {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Built")
+            .field("files", &self.store.files.len())
+            .field("owners", &self.store.owners.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The store is shared by reference across threads once built (rule 6):

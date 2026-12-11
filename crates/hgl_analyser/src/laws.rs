@@ -3,17 +3,25 @@
 //! A property is a contract of the public operator and concrete domain,
 //! independent of the candidate selected to implement its call. Nothing here
 //! proves a law or authorizes an optimizer to regroup arithmetic.
+//!
+//! It reads the body tree (`crate::body`, slice 3 of #1254): a law query
+//! is a core term of a declaration's owner, a `requires` clause and a
+//! generic default are roots, and an operator's property clauses are its
+//! descriptor's. A reader of the parser's tree hands a query over by
+//! the use its node lowered to (`crate::syntax`, "Mixed readers").
 
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
-use hgl_source::FileId;
 
+use crate::body::terms::{Head, NameKey, Operand, Policy, Predicate, Primitive, Role};
+use crate::body::walk::{own, written};
+use crate::body::{
+    BodyStore, OwnerBody, OwnerId, Slot, Term, TermId, TermKey, TokenSite, Use, WrittenForm,
+};
 use crate::declared::{names_parameter, same_type};
 use crate::hir::Callee;
-use crate::program::{Module, Program};
-use crate::syntax::{child, name_token, tokens, ungrouped};
+use crate::program::{Declaration, Module, Program};
 use crate::types::{ConstantValue, FunctionType, Signature, Type};
 use crate::{codes, error};
 
@@ -35,52 +43,87 @@ impl Law {
     }
 }
 
-fn query_node(node: &SyntaxNode) -> Option<SyntaxNode> {
-    let mut node = ungrouped(node.clone());
-    // GEN-15: constraint grouping preserves a law predicate's meaning,
-    // including when the grouped predicate follows a negation.
-    while node.kind() == SyntaxKind::ConstraintParen {
-        node = ungrouped(node.children().next()?);
-    }
-    Some(node)
+/// The written form of the node term `term` of `body` was made at.
+fn term_form(body: &OwnerBody, term: TermId) -> WrittenForm {
+    body.origin(body.term_site(term)).form
 }
 
-/// A GEN-18 predicate of one bare function parameter, in a requirement
-/// or generic default. Other call forms retain ordinary name resolution.
-pub(crate) fn predicate(node: &SyntaxNode) -> Option<(Law, String)> {
-    let node = query_node(node)?;
-    let (name, operands) = match node.kind() {
-        SyntaxKind::ConstraintCall => {
-            if child(&node, SyntaxKind::QualifiedName).is_some()
-                || child(&node, SyntaxKind::ReturnType).is_some()
+/// True for a path written with a qualifier: `pc::name`.
+fn is_qualified(path: &[TokenSite]) -> bool {
+    path.iter().any(TokenSite::is_qualifier)
+}
+
+/// The first identifier of a path.
+fn first_identifier(path: &[TokenSite]) -> Option<&TokenSite> {
+    path.iter().find(|token| token.is_identifier())
+}
+
+/// A GEN-18 predicate of one bare function parameter, `associative(f)`
+/// or `commutative(f)`, in a requirement or generic default: the law and
+/// the parameter's name. It is written as a constraint call or as a plain
+/// call with one positional argument. Other call forms retain ordinary name
+/// resolution. Grouping is transparent (GEN-15): `(e)` is a use of
+/// `e`'s term. A node the parser recovered is read as its own node.
+pub(crate) fn predicate(body: &OwnerBody, at: Use) -> Option<(Law, String)> {
+    predicate_term(body, own(body, at).term)
+}
+
+/// [`predicate`] of the term `term` itself: a `Recovered` gap is none.
+pub(crate) fn predicate_term(body: &OwnerBody, term: TermId) -> Option<(Law, String)> {
+    let origin = body.origin(body.term_site(term));
+    let (path, operands): (&[TokenSite], Vec<Use>) = match body.term(term) {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Predicate(Predicate::Call)),
+            inputs,
+        } if origin.form == WrittenForm::ConstraintCall => {
+            if inputs
+                .iter()
+                .any(|input| input.role == Role::Operand(Operand::Result))
             {
                 return None;
             }
-            (name_token(&node)?, node.children().collect::<Vec<_>>())
+            let callee = inputs
+                .iter()
+                .find(|input| input.role == Role::Operand(Operand::Callee))?;
+            let Term::Ref(NameKey::Lexical(path)) = body.term(callee.value.term) else {
+                return None;
+            };
+            let operands = inputs
+                .iter()
+                .filter(|input| input.role == Role::Positional)
+                .map(|input| input.value)
+                .collect();
+            (path, operands)
         }
-        SyntaxKind::CallExpr => {
-            let callee = child(&node, SyntaxKind::NameExpr)?;
-            if callee.children().next().is_some() {
+        Term::Apply {
+            head: Head::Callable(callee),
+            inputs,
+        } if origin.form == WrittenForm::Call => {
+            // GEN-18 requires a plain call, even when EXPR-10 left empty
+            // configuration braces without any input edges.
+            if origin.has_configuration || body.origin(callee.at).form != WrittenForm::Name {
                 return None;
             }
-            let list = child(&node, SyntaxKind::ArgList)?;
-            let operands = list
-                .children()
-                .map(|arg| {
-                    // The predicate has no named argument or spread.
-                    if tokens(&arg).any(|token| {
-                        matches!(token.kind(), SyntaxKind::Colon | SyntaxKind::Ellipsis)
-                    }) {
-                        return None;
-                    }
-                    arg.children().next()
+            let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
+                return None;
+            };
+            let operands = inputs
+                .iter()
+                .map(|input| {
+                    // GEN-18 takes an ordinary positional argument.
+                    (input.role == Role::Positional
+                        && body.origin(input.at).form == WrittenForm::Arg)
+                        .then_some(input.value)
                 })
                 .collect::<Option<Vec<_>>>()?;
-            (name_token(&callee)?, operands)
+            (path, operands)
         }
         _ => return None,
     };
-    let law = match name.text() {
+    if is_qualified(path) {
+        return None;
+    }
+    let law = match &*first_identifier(path)?.text {
         "associative" => Law::Associative,
         "commutative" => Law::Commutative,
         _ => return None,
@@ -88,73 +131,106 @@ pub(crate) fn predicate(node: &SyntaxNode) -> Option<(Law, String)> {
     let [operand] = operands.as_slice() else {
         return None;
     };
-    if !matches!(operand.kind(), SyntaxKind::NamedType | SyntaxKind::NameExpr)
-        || operand.children().next().is_some()
-    {
+    if !matches!(
+        body.origin(operand.at).form,
+        WrittenForm::Name | WrittenForm::NamedType
+    ) {
         return None;
     }
-    Some((law, name_token(operand)?.text().to_string()))
+    let Term::Ref(NameKey::Lexical(path)) = body.term(operand.term) else {
+        return None;
+    };
+    if is_qualified(path) {
+        return None;
+    }
+    Some((law, first_identifier(path)?.text.to_string()))
 }
 
 /// A GEN-18 requirement only where ordinary name resolution binds no
-/// operator to its callee (UNIT-10, GEN-16).
+/// operator to its callee (UNIT-10, GEN-16): a constraint call of
+/// `owner` whose callee `module` has no binding for.
 pub(crate) fn requirement(
     module: &Module,
-    file: FileId,
-    node: &SyntaxNode,
+    (owner, body): (OwnerId, &OwnerBody),
+    at: Use,
 ) -> Option<(Law, String)> {
-    let node = query_node(node)?;
-    if node.kind() != SyntaxKind::ConstraintCall {
+    let call = own(body, at);
+    if term_form(body, call.term) != WrittenForm::ConstraintCall {
         return None;
     }
-    let name = name_token(&node)?;
-    if module
-        .uses
+    let Term::Apply { inputs, .. } = body.term(call.term) else {
+        return None;
+    };
+    let callee = inputs
         .iter()
-        .any(|used| used.at == Location::new(file, name.span()))
+        .find(|input| input.role == Role::Operand(Operand::Callee))?;
+    if module
+        .bindings
+        .contains_key(&TermKey::new(owner, callee.value.term))
     {
         return None;
     }
-    predicate(&node)
+    predicate(body, call)
 }
 
 /// Recognize a law query at a call: requirements honor the binding of
 /// their callee; defaults retain GEN-18's special formal-argument query.
-pub(crate) fn query(module: &Module, file: FileId, node: &SyntaxNode) -> Option<(Law, String)> {
-    let node = query_node(node)?;
-    if node.kind() == SyntaxKind::ConstraintCall {
-        requirement(module, file, &node)
+pub(crate) fn query(
+    module: &Module,
+    (owner, body): (OwnerId, &OwnerBody),
+    at: Use,
+) -> Option<(Law, String)> {
+    if term_form(body, own(body, at).term) == WrittenForm::ConstraintCall {
+        requirement(module, (owner, body), at)
     } else {
-        predicate(&node)
+        predicate(body, at)
     }
+}
+
+/// Each constraint call a declaration's `requires` clause writes, in
+/// written order: the use of its node, and its span.
+fn constraint_calls(body: &OwnerBody) -> Vec<(Use, hgl_source::Span)> {
+    let Some(requires) = body.root(Slot::Requires) else {
+        return Vec::new();
+    };
+    written(body, [requires])
+        .into_iter()
+        .filter(|call| body.origin(call.site).form == WrittenForm::ConstraintCall)
+        .map(|call| {
+            let used = Use {
+                term: call.term,
+                at: call.site,
+            };
+            (used, body.origin(call.site).span)
+        })
+        .collect()
 }
 
 /// GEN-18: a law requirement names a formal parameter that takes a
 /// function. Reject an invalid operand where the requirement is declared.
 pub(crate) fn check_requirements(
     program: &Program,
-    diagnostics: &mut hgl_diagnostics::Diagnostics,
+    store: &BodyStore,
+    diagnostics: &mut Diagnostics,
 ) {
     for module in &program.modules {
         for (declaration, detail) in module.declarations.iter().zip(&module.details) {
             let crate::types::Detail::Callable(signature) = detail else {
                 continue;
             };
-            let Some(condition) = child(&declaration.syntax, SyntaxKind::RequiresClause) else {
+            let Some(owner) = declaration.owner else {
                 continue;
             };
-            for node in condition
-                .descendants()
-                .filter(|node| node.kind() == SyntaxKind::ConstraintCall)
-            {
-                let Some((_, name)) = requirement(module, declaration.at.file, &node) else {
+            let body = store.owner(owner);
+            for (call, span) in constraint_calls(body) {
+                let Some((_, name)) = requirement(module, (owner, body), call) else {
                     continue;
                 };
                 if parameter(signature, &name).is_none() {
-                    diagnostics.emit(crate::error(
-                        hgl_diagnostics::Category::Type,
-                        crate::codes::TYPE_MISMATCH,
-                        Location::new(declaration.at.file, node.span()),
+                    diagnostics.emit(error(
+                        Category::Type,
+                        codes::TYPE_MISMATCH,
+                        Location::new(declaration.at.file, span),
                         "a law requirement must query a formal parameter that takes a function"
                             .to_string(),
                         "GEN-18",
@@ -175,9 +251,48 @@ pub(crate) fn parameter(signature: &Signature, name: &str) -> Option<usize> {
 
 /// Whether a generic default is the exception UNIT-8 permits to read
 /// one of this declaration's formal function parameters.
-pub(crate) fn default_parameter(signature: &Signature, node: &SyntaxNode) -> Option<usize> {
-    let (_, name) = predicate(node)?;
+pub(crate) fn default_parameter(
+    signature: &Signature,
+    body: &OwnerBody,
+    default: Use,
+) -> Option<usize> {
+    let (_, name) = predicate(body, default)?;
     parameter(signature, &name)
+}
+
+/// True when a declaration writes a GEN-18 predicate anywhere, as a
+/// requirement, a default or a call in its body.
+pub(crate) fn writes_predicate(program: &Program, declaration: &Declaration) -> bool {
+    let (Some(tree), Some(owner)) = (&program.body_tree, declaration.owner) else {
+        return false;
+    };
+    let body = tree.store.owner(owner);
+    (0..body.terms.len()).any(|index| predicate_term(body, TermId(index as u32)).is_some())
+}
+
+/// The domain types of a property clause of an operator that states
+/// `law`, each with where it is written, in written order (GEN-9).
+fn law_domains(body: &OwnerBody, law: Option<Law>) -> Vec<Vec<Use>> {
+    body.declaration
+        .properties
+        .iter()
+        .filter(|clause| {
+            law.is_none_or(|law| {
+                body.declaration.members[clause.members.start as usize..clause.members.end as usize]
+                    .iter()
+                    .filter(|member| member.policy == Policy::OperatorProperty)
+                    .filter_map(|member| member.name.as_ref())
+                    .any(|name| name.is_identifier() && &*name.text == law.name())
+            })
+        })
+        .map(|clause| {
+            clause
+                .domain
+                .clone()
+                .filter_map(|index| body.root(Slot::PropertyDomain(index)))
+                .collect()
+        })
+        .collect()
 }
 
 /// The operator's metadata at this concrete function type. A formal
@@ -206,19 +321,17 @@ pub(crate) fn holds(
     let module = &program.modules[operator.0];
     let declaration = &module.declarations[operator.1];
     let file = module.files[declaration.file].file;
-    for clause in clauses(&declaration.syntax) {
-        if !clause
-            .children()
-            .filter(|part| part.kind() == SyntaxKind::OperatorProperty)
-            .any(|property| name_token(&property).is_some_and(|name| name.text() == law.name()))
-        {
-            continue;
-        }
-        for domain in domains(&clause) {
+    let (Some(tree), Some(owner)) = (&program.body_tree, declaration.owner) else {
+        return Some(false);
+    };
+    let body = tree.store.owner(owner);
+    for domains in law_domains(body, Some(law)) {
+        for domain in domains {
+            let at = Location::new(file, body.origin(domain.at).span);
             let Some(domain) = module
                 .written
                 .iter()
-                .find(|written| written.at == Location::new(file, domain.span()))
+                .find(|written| written.at == at)
                 .map(|written| &written.ty)
             else {
                 continue;
@@ -247,83 +360,75 @@ pub(crate) fn value(program: &Program, law: Law, expression: &crate::hir::Expr) 
     holds(program, law, callback, template)
 }
 
-/// Collect this call's answers to the built-in law requirements. The
-/// query returns no entry for an ordinary named-operator requirement.
-pub(crate) fn verdicts(
-    condition: &SyntaxNode,
-    query: &dyn Fn(&SyntaxNode) -> Option<Option<bool>>,
-) -> Vec<(u32, Option<bool>)> {
-    condition
-        .descendants()
-        .filter(|node| node.kind() == SyntaxKind::ConstraintCall)
-        .filter_map(|node| Some((node.span().start, query(&node)?)))
-        .collect()
-}
-
-/// A law stated as a positive conjunct (or its negation), GEN-7 and GEN-18.
+/// A law stated as a positive conjunct (or its negation) of the
+/// `requires` clause of the declaration `owner` of `module`, GEN-7 and
+/// GEN-18.
 pub(crate) fn stated(
-    context: (&Module, FileId),
+    module: &Module,
+    (owner, body): (OwnerId, &OwnerBody),
     signature: &Signature,
-    declaration: &SyntaxNode,
     parameter: usize,
     law: Law,
 ) -> Option<bool> {
-    fn term(context: (&Module, FileId), node: &SyntaxNode, name: &str, law: Law) -> Option<bool> {
-        match node.kind() {
-            SyntaxKind::ConstraintParen => term(context, &node.children().next()?, name, law),
-            SyntaxKind::ConstraintBinary
-                if tokens(node).any(|token| token.kind() == SyntaxKind::AmpAmp) =>
-            {
-                node.children()
-                    .find_map(|side| term(context, &side, name, law))
-            }
-            SyntaxKind::ConstraintNot => {
-                let (other, function) =
-                    requirement(context.0, context.1, &node.children().next()?)?;
-                (other == law && function == name).then_some(false)
-            }
-            _ => {
-                let (other, function) = requirement(context.0, context.1, node)?;
-                (other == law && function == name).then_some(true)
-            }
+    let name = &signature.parameters.get(parameter)?.name;
+    let states = |at: Use| {
+        requirement(module, (owner, body), at)
+            .is_some_and(|(other, function)| other == law && function == *name)
+    };
+    conjunct(body, body.root(Slot::Requires)?, &states)
+}
+
+/// What a requirement says of the law `states` recognizes: `Some(true)`
+/// where it or a conjunct of it states the law, `Some(false)` where it
+/// or a conjunct states its negation (GEN-15: grouping is transparent).
+fn conjunct(body: &OwnerBody, at: Use, states: &dyn Fn(Use) -> bool) -> Option<bool> {
+    let node = own(body, at);
+    let site = body.origin(body.term_site(node.term));
+    match body.term(node.term) {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Predicate(Predicate::And | Predicate::Or)),
+            inputs,
+        } if site.form == WrittenForm::ConstraintBinary
+            && site.tokens.iter().any(|(_, token)| token.is_and()) =>
+        {
+            inputs
+                .iter()
+                .find_map(|input| conjunct(body, input.value, states))
         }
+        Term::Apply {
+            head: Head::Primitive(Primitive::Predicate(Predicate::Not)),
+            inputs,
+        } if site.form == WrittenForm::ConstraintNot => {
+            states(inputs.first()?.value).then_some(false)
+        }
+        _ => states(node).then_some(true),
     }
-    let condition = child(declaration, SyntaxKind::RequiresClause)?
-        .children()
-        .next()?;
-    term(
-        context,
-        &condition,
-        &signature.parameters.get(parameter)?.name,
-        law,
-    )
-}
-
-/// The GEN-9 property clauses written on an operator.
-pub(crate) fn clauses(declaration: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
-    declaration
-        .children()
-        .filter(|node| node.kind() == SyntaxKind::OperatorProperties)
-}
-
-/// Each domain a GEN-9 property clause names, in source order.
-pub(crate) fn domains(clause: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
-    clause
-        .children()
-        .filter(|node| crate::read::is_type(node.kind()))
 }
 
 /// GEN-9: domains are concrete ordinary value types named once per
 /// operator, and each clause states a property at most once. The
 /// written-type pass already enforces the ordinary-value restriction.
-pub(crate) fn check_properties(program: &Program, diagnostics: &mut Diagnostics) {
+pub(crate) fn check_properties(
+    program: &Program,
+    store: &BodyStore,
+    diagnostics: &mut Diagnostics,
+) {
     for module in &program.modules {
         for declaration in &module.declarations {
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            let body = store.owner(owner);
             let mut seen: Vec<&Type> = Vec::new();
-            for clause in clauses(&declaration.syntax) {
+            for (clause, domains) in body
+                .declaration
+                .properties
+                .iter()
+                .zip(law_domains(body, None))
+            {
                 let earlier = seen.len();
-                for domain in domains(&clause) {
-                    let at = Location::new(declaration.at.file, domain.span());
+                for domain in domains {
+                    let at = Location::new(declaration.at.file, body.origin(domain.at).span);
                     let Some(ty) = module
                         .written
                         .iter()
@@ -367,17 +472,19 @@ pub(crate) fn check_properties(program: &Program, diagnostics: &mut Diagnostics)
                     seen.push(ty);
                 }
                 let mut properties = HashSet::new();
-                for name in clause
-                    .children()
-                    .filter(|part| part.kind() == SyntaxKind::OperatorProperty)
-                    .filter_map(|property| name_token(&property))
+                for name in body.declaration.members
+                    [clause.members.start as usize..clause.members.end as usize]
+                    .iter()
+                    .filter(|member| member.policy == Policy::OperatorProperty)
+                    .filter_map(|member| member.name.as_ref())
+                    .filter(|name| name.is_identifier())
                 {
-                    if !properties.insert(name.text().to_owned()) {
+                    if !properties.insert(name.text.to_string()) {
                         diagnostics.emit(error(
                             Category::Operator,
                             codes::PROPERTY_DUPLICATE,
-                            Location::new(declaration.at.file, name.span()),
-                            format!("this property clause already gives `{}`", name.text()),
+                            Location::new(declaration.at.file, name.span),
+                            format!("this property clause already gives `{}`", name.text),
                             "GEN-9",
                         ));
                     }

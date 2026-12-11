@@ -13,6 +13,7 @@
 //! written at. `(e)` and `e` are two uses of one term.
 
 use super::origin::{OriginId, TokenSite};
+use super::walk::Edge;
 
 /// A term's position in its owner's term list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -60,13 +61,11 @@ pub(crate) enum Term {
     },
     /// The introduction of a lexical binding.
     Bind {
-        /// The name and its storage policy. Boxed: a binder is several
-        /// times the size of the other terms.
+        /// The name, its storage policy, and its written type and
+        /// initializer (the binder's `annotation` and `default`), each in
+        /// this one place. Boxed: a binder is several times the size of
+        /// the other terms.
         binder: Box<Binder>,
-        /// The written type, when one is.
-        annotation: Option<Use>,
-        /// The initializer, when one is.
-        init: Option<Use>,
     },
     /// A callable scope: a function expression (FN-17).
     Lambda {
@@ -113,6 +112,90 @@ pub(crate) enum Term {
     },
 }
 
+impl Term {
+    /// The uses the term holds, its edges to other terms: inputs and a
+    /// callable head, steps and tail, a binding's written type and
+    /// initializer, a lambda's parameter types, result and body, a
+    /// selection's subject, arm bodies and tests, an iteration's domain
+    /// and body, a returned value and a gap's surviving children.
+    pub(crate) fn uses(&self) -> Vec<Use> {
+        self.edges().into_iter().map(|(_, used)| used).collect()
+    }
+
+    /// [`Term::uses`], each with the edge that holds it.
+    pub(crate) fn edges(&self) -> Vec<(Edge, Use)> {
+        match self {
+            Term::Atom(_) | Term::Ref(_) => Vec::new(),
+            Term::Apply { head, inputs } => {
+                let mut out: Vec<(Edge, Use)> = inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, input)| (Edge::Input(index), input.value))
+                    .collect();
+                if let Head::Callable(callee) = head {
+                    out.push((Edge::Callee, *callee));
+                }
+                out
+            }
+            Term::Region { steps, tail } => steps
+                .iter()
+                .enumerate()
+                .map(|(index, step)| (Edge::Step(index), *step))
+                .chain(tail.map(|tail| (Edge::Tail, tail)))
+                .collect(),
+            Term::Bind { binder } => binder
+                .annotation
+                .map(|annotation| (Edge::Annotation, annotation))
+                .into_iter()
+                .chain(binder.default.map(|default| (Edge::Initializer, default)))
+                .collect(),
+            Term::Lambda {
+                params,
+                result,
+                body,
+            } => params
+                .iter()
+                .enumerate()
+                .flat_map(|(index, param)| {
+                    param
+                        .annotation
+                        .map(|annotation| (Edge::ParamAnnotation(index), annotation))
+                        .into_iter()
+                        .chain(
+                            param
+                                .default
+                                .map(|default| (Edge::ParamDefault(index), default)),
+                        )
+                })
+                .chain(result.map(|result| (Edge::Result, result)))
+                .chain([(Edge::Body, *body)])
+                .collect(),
+            Term::Select { subject, arms } => {
+                let mut out: Vec<(Edge, Use)> = subject
+                    .iter()
+                    .map(|subject| (Edge::Subject, *subject))
+                    .collect();
+                for (index, arm) in arms.iter().enumerate() {
+                    out.push((Edge::ArmBody(index), arm.body));
+                    if let Match::Boolean(test) | Match::Label(test) = arm.test {
+                        out.push((Edge::ArmTest(index), test));
+                    }
+                }
+                out
+            }
+            Term::Iterate { domain, body, .. } => {
+                vec![(Edge::Domain, *domain), (Edge::Body, *body)]
+            }
+            Term::Leave { value, .. } => value.iter().map(|value| (Edge::Value, *value)).collect(),
+            Term::Gap { surviving } => surviving
+                .iter()
+                .enumerate()
+                .map(|(index, child)| (Edge::Surviving(index), *child))
+                .collect(),
+        }
+    }
+}
+
 /// An untyped literal payload. Each keeps its written text: an integer's
 /// type is not fixed until its place or a unary minus is known (EXPR-5).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,9 +234,10 @@ pub(crate) enum NameKey {
     /// A reserved word that names a builtin type or type operation:
     /// `i64`, `signal`, `delta`, `error`, `str`.
     Builtin(Box<str>),
-    /// A name as written, with its qualification: `["pc", "curve"]` for
-    /// `pc::curve`.
-    Lexical(Vec<Box<str>>),
+    /// A name as written, with its qualification: the sites of `pc`, `::`
+    /// and `curve` for `pc::curve`. Each token keeps its spelling and its
+    /// bytes, so resolution reports a fault at the segment written.
+    Lexical(Vec<TokenSite>),
 }
 
 /// What an [`Term::Apply`] applies.
@@ -369,8 +453,10 @@ pub(crate) enum Operand {
     Domain,
     /// The element type of a pack.
     ElementType,
-    /// A pack's `for f without key` clause.
+    /// The callable of a pack's `for f without key` clause.
     For,
+    /// A key a pack's `for f without key` clause excludes.
+    Excluded,
 }
 
 impl Operand {
@@ -397,6 +483,7 @@ impl Operand {
             Operand::Domain => "domain",
             Operand::ElementType => "element_type",
             Operand::For => "for",
+            Operand::Excluded => "without",
         }
     }
 }
@@ -499,7 +586,8 @@ pub(crate) struct Binder {
     pub(crate) modifiers: Vec<TokenSite>,
     /// The written type, when one is.
     pub(crate) annotation: Option<Use>,
-    /// The written default, when one is.
+    /// The written default, when one is; a `let`'s or a `state`'s
+    /// initializer.
     pub(crate) default: Option<Use>,
     /// A pack's written cardinality, `{1:*}` (FN-19, GEN-17), by origin.
     pub(crate) cardinality: Option<OriginId>,

@@ -35,7 +35,7 @@ use crate::instance_set::{InstanceKey, by_value};
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Phase, Program, Role,
 };
-use crate::read::is_type;
+use crate::syntax::is_type;
 use crate::syntax::{child, has_token, name_token, tokens, ungrouped};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
@@ -1767,7 +1767,7 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
-        let laws = crate::laws::verdicts(&condition, &|node| {
+        let laws = super::law_calls::verdicts(&condition, &|node| {
             self.law_call(callee, signature, node, &|parameter| {
                 arguments
                     .iter()
@@ -5938,7 +5938,7 @@ pub(super) fn declared_requirement(
         &Told {
             symbolic_member: false,
             options: &[],
-            constant: &|node, ty| crate::constant::read(node, ty, scope).ok(),
+            constant: &|node, ty| crate::syntax::constant_read(node, ty, scope).ok(),
             callable: &|_| None,
             quantified: &|_, _| None,
             unvalued: &std::cell::Cell::new(false),

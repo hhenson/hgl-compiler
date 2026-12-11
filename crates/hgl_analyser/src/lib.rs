@@ -130,6 +130,41 @@ pub fn dump_body_tree(files: &[ParsedFile], full: bool) -> String {
     };
     body::dump::store(&built.store, view)
 }
+/// Test instrumentation: what `files` lower to that a clean parse must
+/// not (#1468): each `Recovered` origin, `Missing` origin, gap at a
+/// written node, and name token no term or binder holds, one line each,
+/// as `file:line:column form fault: "text"`.
+#[doc(hidden)]
+pub fn body_tree_lowering_faults(files: &[ParsedFile]) -> Vec<String> {
+    let built = body::build(files);
+    body::clean::faults(&built.store)
+        .into_iter()
+        .map(|fault| {
+            let body = built.store.owner(fault.owner);
+            let source = &built.store.files[body.key.file as usize].source;
+            let what = match &fault.kind {
+                body::clean::FaultKind::Recovered => "recovered".to_string(),
+                body::clean::FaultKind::Missing => "missing".to_string(),
+                body::clean::FaultKind::Gap => "gap".to_string(),
+                body::clean::FaultKind::Unheld(name) => format!("unheld name `{name}`"),
+            };
+            let text: String = source
+                .slice(fault.span)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(60)
+                .collect();
+            format!(
+                "{}:{} {} {what}: {text:?}",
+                source.name(),
+                source.line_col(fault.span.start),
+                fault.form.name(),
+            )
+        })
+        .collect()
+}
 /// Test instrumentation: the typed program as text for `diff -u` (#1437).
 pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod types;
@@ -681,8 +716,11 @@ pub mod codes {
         /// rejects the dynamic sequence instead. See issue #373.
         pub const LOOP_CARRIED: &str = "loop.carried";
 
+        /// `schemas` is supplied something other than one pack operand (GEN-10).
+        pub const SCHEMAS_FORM: &str = "schemas.form";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 1] = [LOOP_CARRIED];
+        pub const ALL: [&str; 2] = [LOOP_CARRIED, SCHEMAS_FORM];
     }
 }
 
@@ -778,34 +816,50 @@ fn analyse_with_test_candidates(
     diagnostics: &mut Diagnostics,
     tests: bool,
 ) -> Program {
-    // The body tree (#1254), built once per owner beside the current
-    // readers, which read none of it yet (slice 1, #1437). Debug builds
-    // check it against the parser's trees on every analysis.
-    let bodies = body::build(files);
+    // The body tree (#1254), built once per owner. Assembly, declaration
+    // and resolution read it (slice 2, #1438), and so do the header and
+    // phase passes, `forms` to `signatures` (slice 3, #1439), and the type
+    // and early constant readers (slice 4, #1440); the passes after them
+    // read the parser's trees still. Debug builds check it against the
+    // parser's trees on every analysis.
+    // `Rc` shares one tree between this function and the program.
+    let bodies = std::rc::Rc::new(body::build(files));
     if cfg!(debug_assertions) {
         body::verify(&bodies, files);
     }
-    let (mut program, module_files) = assemble::assemble(files, diagnostics);
-    for (module, files) in program.modules.iter_mut().zip(&module_files) {
-        declare::declare(module, files, diagnostics);
+    let (mut program, module_files) =
+        assemble::assemble(&bodies.store, &bodies.bridge, diagnostics);
+    // The typing reads reach the tree through the program, during and
+    // after analysis: debug builds check each `node_at` answer against
+    // the owner's site index.
+    program.body_tree = Some(std::rc::Rc::clone(&bodies));
+    for (module, headers) in program.modules.iter_mut().zip(&module_files) {
+        debug_assert!(
+            module
+                .files
+                .iter()
+                .map(|file| file.header)
+                .eq(headers.iter().copied())
+        );
+        declare::declare(module, &bodies.store, &bodies.bridge, files, diagnostics);
     }
     imports::resolve(&mut program, diagnostics);
     // ERR-16: each module's registry, once the modules it imports are known.
     error_codes::check(&mut program, diagnostics);
     let before_bodies = diagnostics.len();
-    resolve::resolve(&mut program, diagnostics);
-    forms::check(&program, diagnostics);
-    phases::classify(&mut program);
+    resolve::resolve(&mut program, &bodies.store, diagnostics);
+    forms::check(&program, &bodies.store, diagnostics);
+    phases::classify(&mut program, &bodies.store);
     read::read(&mut program, diagnostics);
-    phases::check(&program, diagnostics);
+    phases::check(&program, &bodies.store, diagnostics);
     declared::check(&mut program, diagnostics);
-    signatures::check(&program, diagnostics, tests);
-    documentation::check(&program, diagnostics);
+    signatures::check(&program, &bodies.store, diagnostics, tests);
+    documentation::check(&program, &bodies.store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics);
     key_types::check_instantiations(&program, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
-    resolve::warn_hidden_callables(&program, diagnostics);
+    resolve::warn_hidden_callables(&program, &bodies.store, diagnostics);
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.
     cycles::check(&program, diagnostics);
@@ -817,7 +871,9 @@ fn analyse_with_test_candidates(
     program.close_instances();
     diagnostics.publish_warnings();
     // Both representations stay live to here, as they will while readers
-    // move to the store.
+    // move to the store. The program keeps the tree: a target's
+    // monomorphisation and layout queries type bodies after this, and
+    // debug builds check their `node_at` answers too.
     drop(bodies);
     program
 }
@@ -948,6 +1004,10 @@ pub const CORE_FILES: [(&str, &str); 16] = [
 /// else is in scope. No declaration, import alias, parameter, or local
 /// takes one of them".
 pub const RESULT_FORMS: [&str; 5] = ["ok", "err", "is_ok", "is_err", "capture"];
+
+/// The name of the view of a struct's field types, a form of the
+/// language (GEN-10).
+pub(crate) const FIELD_TYPES: &str = "field_types";
 
 /// The names `inject` may name (TIME-8): "The injectables are `out`,
 /// `logger`, `clock`, `scheduler`, `alarm`, `global_state`, and

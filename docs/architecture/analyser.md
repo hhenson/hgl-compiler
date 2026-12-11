@@ -50,11 +50,50 @@ Before the passes, `body` builds the body tree of the
 [design](../design/body-tree.md) (#1254): a file header per file, and per
 source owner a descriptor, roots and immutable untyped core terms, with an
 origin for every syntax node. It is the analyser's one reader of `rowan`.
-In slice 1 (#1437) no pass reads it: debug builds check on every analysis
-that each node has one origin of its span, form and descendant count, and
-that each owner's site index answers as `Typer::node_at` does. The hidden
-`hgl dump-body-tree ROOT...` prints it, and `hgl dump-typed-bodies ROOT...`
-prints the typed program for comparing two revisions.
+Debug builds check on every analysis that each node has one origin of its
+span, form and descendant count, and that each owner's site index answers
+as `Typer::node_at` does. The hidden `hgl dump-body-tree ROOT...` prints
+it, and `hgl dump-typed-bodies ROOT...` prints the typed program for
+comparing two revisions.
+
+Since slice 2 (#1438), `assemble`, `declare`, `imports`, `documentation`'s
+check and `resolve` read the store: file headers, owner descriptors, core
+terms and origins. Resolution publishes each binding and each GEN-14
+decision by the key of its term (`TermKey`: owner and term;
+`Module::bindings`, `Module::decided`) beside the
+by-location `Module::uses` and `Module::decisions` the other passes read.
+Each record still carries its owner's syntax handle for those passes; the
+converted ones attach it and never read it. `body::boundary` lists the
+converted files and fails a test when one names a syntax type, rowan, the
+parser's AST or the shared syntax helpers. The SDOC-4 views `hgl_doc` calls
+after analysis (`documentation::view`) read the handle still (#1043).
+
+Since slice 3 (#1439), `forms`, `phases` (classification and checks),
+`laws` and `signatures` with its native contracts read descriptor
+binders, roots, core edges and origins too. `body::walk` follows a body's
+edges, each term once, noting what a lambda holds, and gives the written
+nodes reached in written order, the order the passes report in.
+Classification records which declarations are sources
+(`Module::is_source`). A typing reader that still holds a node asks a law
+query of the use the node lowered to (`Bridge::locate_node`, through
+`crate::syntax`), and a converted pass hands the constant reader a use,
+whose node it finds (`Bridge::node_of_use`), until slice 4 converts it.
+
+Since slice 4 (#1440), the type reader (`read` with its scan, forms,
+applications and packs), `types` and the early constant reader
+(`constant`) read the store too. The scan enumerates each owner's written
+types, constructions and instantiations in written order from its roots.
+Where a rule asks what holds a type, a parameter, a generic argument or a
+constraint's operand, the reader asks the owner's `walk::Parents`, which
+records for each term the root slot or the parent edge that reaches it.
+How a type or a constant is written comes from its origin: its form, its
+tokens, the name it writes (`walk::name`) and its text (`walk::text`). The
+constant reader takes an owner and a use; a typing reader that still holds
+a node hands it the use the node lowered to through `crate::syntax`
+(`constant_read`, `constant_typed`), and the constant reader asks typing
+for a cold `type(e)` by its use (`values::query_type_of`). Bindings are
+still looked up by the offset of the name's token, as every reader's
+binding table keys them, until slice 7 keys them by term.
 
 ## Resolution
 

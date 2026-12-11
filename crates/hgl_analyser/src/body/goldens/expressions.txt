@@ -115,24 +115,24 @@ n0 Apply type(Tuple) TupleType@343..358/3 open="<"@348..349 comma=","@352..353 c
 n1 Ref builtin(i64) ScalarType@349..352/1
 n2 Ref builtin(i64) ScalarType@354..357/1
 n3 Region Block@359..657/49 open="{"@359..360 close="}"@656..657 steps=[n4, n8, n11, n13, n18, n26, n30, n32, n34, n42, n50]
-n4 Bind "pair"@369..373 let LocalDecl@365..382/4 init=n5
+n4 Bind "pair"@369..373 let default=n5 LocalDecl@365..382/4
 n5 Apply aggregate(product) Tuple@376..382/3 open="("@376..377 comma=","@378..379 close=")"@381..382
   positional -> n6   positional -> n7
 n6 Atom integer("1") Integer@377..378/1
 n7 Atom integer("2") Integer@380..381/1
-n8 Bind "single"@391..397 let LocalDecl@387..404/3 init=n9
+n8 Bind "single"@391..397 let default=n9 LocalDecl@387..404/3
 n9 Apply aggregate(product) Tuple@400..404/2 open="("@400..401 comma=","@402..403 close=")"@403..404
   positional -> n10
 n10 Atom integer("1") Integer@401..402/1
-n11 Bind "empty"@413..418 let LocalDecl@409..423/2 init=n12
+n11 Bind "empty"@413..418 let default=n12 LocalDecl@409..423/2
 n12 Apply aggregate(product) Tuple@421..423/1 open="("@421..422 close=")"@422..423
-n13 Bind "items"@432..437 let LocalDecl@428..449/5 init=n14
+n13 Bind "items"@432..437 let default=n14 LocalDecl@428..449/5
 n14 Apply aggregate(sequence) Sequence@440..449/4 open="["@440..441 comma=","@442..443 comma=","@445..446 close="]"@448..449
   positional -> n15   positional -> n16   positional -> n17
 n15 Atom integer("1") Integer@441..442/1
 n16 Atom absent Hole@444..445/1
 n17 Atom integer("3") Integer@447..448/1
-n18 Bind "keyed"@458..463 let LocalDecl@454..482/8 init=n19
+n18 Bind "keyed"@458..463 let default=n19 LocalDecl@454..482/8
 n19 Apply aggregate(sequence) Sequence@466..482/7 open="["@466..467 comma=","@473..474 close="]"@481..482
   positional -> n20   positional -> n23
 n20 Apply aggregate(product) SequencePair@467..473/3
@@ -143,16 +143,16 @@ n23 Apply aggregate(product) SequencePair@475..481/3
   key -> n24   value -> n25
 n24 Atom integer("2") Integer@475..476/1
 n25 Atom string("\"b\"") String@478..481/1
-n26 Bind "members"@491..498 let LocalDecl@487..508/4 init=n27
+n26 Bind "members"@491..498 let default=n27 LocalDecl@487..508/4
 n27 Apply aggregate(braces) Set@501..508/3 open="{"@501..502 comma=","@503..504 comma=","@506..507 close="}"@507..508
   positional -> n28   positional -> n29
 n28 Atom integer("1") Integer@502..503/1
 n29 Atom integer("2") Integer@505..506/1
-n30 Bind "empty_set"@517..526 let LocalDecl@513..532/2 init=n31
+n30 Bind "empty_set"@517..526 let default=n31 LocalDecl@513..532/2
 n31 Apply aggregate(braces) Set@529..532/1 open="{"@529..530 comma=","@530..531 close="}"@531..532
-n32 Bind "empty_dict"@541..551 let LocalDecl@537..557/2 init=n33
+n32 Bind "empty_dict"@541..551 let default=n33 LocalDecl@537..557/2
 n33 Apply aggregate(braces) Keyed@554..557/1 open="{"@554..555 close="}"@556..557
-n34 Bind "fields"@566..572 let LocalDecl@562..597/8 init=n35
+n34 Bind "fields"@566..572 let default=n35 LocalDecl@562..597/8
 n35 Apply aggregate(braces) Keyed@575..597/7 open="{"@575..576 comma=","@584..585 close="}"@596..597
   positional -> n36   positional -> n39
 n36 Apply aggregate(product) SequencePair@576..584/3
@@ -163,7 +163,7 @@ n39 Apply aggregate(product) SequencePair@586..596/3
   key -> n40   value -> n41
 n40 Atom string("\"ask\"") String@586..591/1
 n41 Atom float("2.0") Float@593..596/1
-n42 Bind "squares"@606..613 let LocalDecl@602..639/8 init=n43
+n42 Bind "squares"@606..613 let default=n43 LocalDecl@602..639/8
 n43 Iterate each ListComprehension@616..639/7 open="["@616..617 close="]"@638..639 domain=n44 binders=["i"@621..622] body=n47 collect=list
 n44 Apply range Range@626..631/3 operator="..<"@627..630
   lower -> n45   upper -> n46
@@ -239,7 +239,7 @@ n0 Apply type(Pack) PackType@686..690/2 open="{"@686..687 close="}"@689..690
 n1 Ref lexical(Ps) NamedType@687..689/1
 n2 Ref builtin(i64) ScalarType@695..698/1
 n3 Region Block@699..792/17 open="{"@699..700 close="}"@791..792 steps=[n4, n14]
-n4 Bind "keys"@709..713 let LocalDecl@705..762/10 init=n5
+n4 Bind "keys"@709..713 let default=n5 LocalDecl@705..762/10
 n5 Iterate each PackComprehension@716..762/9 open="{"@716..717 close="}"@761..762 domain=n6 binders=["key"@721..724] body=n9 collect=pack
 n6 Apply callable(n7) Call@728..740/5
   positional -> n8 Arg@737..739/2
@@ -274,7 +274,7 @@ n17 Ref lexical(values) Name@783..789/1
   #14 ArgList@736..740/3 order=123 scope=#10 open="("@736..737 close=")"@739..740
   #15 Arg@737..739/2 order=124 scope=#10 wrapped=#16
   #16 Name@737..739/1 order=125 scope=#10 name="Ps"@737..739
-  #17 PackKeyMembership@742..761/3 order=126 scope=#10 name="in"@746..748 name="arg_keys"@749..757 open="("@757..758 close=")"@760..761
+  #17 PackKeyMembership@742..761/3 order=126 scope=#10 keyword="in"@746..748 name="arg_keys"@749..757 open="("@757..758 close=")"@760..761
   #18 Name@742..745/1 order=127 scope=#10 name="key"@742..745
   #19 Name@758..760/1 order=128 scope=#10 name="Ps"@758..760
   #20 Return@767..790/6 order=129 scope=#20 keyword="return"@767..773
@@ -289,13 +289,13 @@ owner o5 demo.expressions.constructions function file=0 FnDecl@794..1267/103 nam
 n0 Ref builtin(i64) ScalarType@820..823/1
 n1 Ref builtin(bool) ScalarType@828..832/1
 n2 Region Block@833..1267/97 open="{"@833..834 close="}"@1266..1267 steps=[n3, n8, n15, n21, n28, n32, n36, n39, n47, n61]
-n3 Bind "boxed"@843..848 let LocalDecl@839..869/7 init=n4
+n3 Bind "boxed"@843..848 let default=n4 LocalDecl@839..869/7
 n4 Apply callable(n5) TypedConstructor@851..869/6
   generic -> n6   labelled "value"@860..865 -> n7 Arg@860..868/2
 n5 Ref lexical(Box) TypedConstructor@851..869/6
 n6 Ref builtin(i64) ScalarType@855..858/1
 n7 Atom integer("7") Integer@867..868/1
-n8 Bind "compared"@878..886 let LocalDecl@874..896/7 init=n9
+n8 Bind "compared"@878..886 let default=n9 LocalDecl@874..896/7
 n9 Select UndecidedConstructor@889..896/6
   static(constructor) -> n10
   static(comparison) -> n14
@@ -305,7 +305,7 @@ n11 Ref lexical(a) UndecidedConstructor@889..896/6
 n12 Ref lexical(b) NamedType@891..892/1
 n13 Ref lexical(c) Name@894..895/1
 n14 Gap UnreadComparison@889..896/0 open="<"@890..891 close=">"@892..893 open="("@893..894 close=")"@895..896 surviving=[]
-n15 Bind "reference"@905..914 let LocalDecl@901..937/8 init=n16
+n15 Bind "reference"@905..914 let default=n16 LocalDecl@901..937/8
 n16 Apply callable(n17) Call@917..937/7
   labelled "f"@923..924 -> n18 Arg@923..936/4
 n17 Ref lexical(apply) Name@917..922/1
@@ -313,7 +313,7 @@ n18 Apply specialize FunctionReference@926..936/3
   callee -> n19   generic -> n20
 n19 Ref lexical(twice) FunctionReference@926..936/3
 n20 Ref builtin(i64) ScalarType@932..935/1
-n21 Bind "change"@946..952 let LocalDecl@942..985/9 init=n22
+n21 Bind "change"@946..952 let default=n22 LocalDecl@942..985/9
 n22 Apply callable(n23) DeltaConstructor@955..985/8
   generic -> n24   labelled "added"@972..977 -> n26 Arg@972..984/3
 n23 Ref builtin(delta) DeltaConstructor@955..985/8
@@ -323,21 +323,21 @@ n25 Ref builtin(f64) ScalarType@966..969/1
 n26 Apply aggregate(sequence) Sequence@979..984/2 open="["@979..980 close="]"@983..984
   positional -> n27
 n27 Atom float("1.0") Float@980..983/1
-n28 Bind "failure"@994..1001 let LocalDecl@990..1025/5 init=n29
+n28 Bind "failure"@994..1001 let default=n29 LocalDecl@990..1025/5
 n29 Apply callable(n30) TypeCall@1004..1025/4
   labelled "message"@1010..1017 -> n31 Arg@1010..1024/2
 n30 Ref builtin(error) TypeCall@1004..1025/4
 n31 Atom string("\"bad\"") String@1019..1024/1
-n32 Bind "text"@1034..1038 let LocalDecl@1030..1047/5 init=n33
+n32 Bind "text"@1034..1038 let default=n33 LocalDecl@1030..1047/5
 n33 Apply callable(n34) TypeCall@1041..1047/4
   positional -> n35 Arg@1045..1046/2
 n34 Ref builtin(str) TypeCall@1041..1047/4
 n35 Ref lexical(x) Name@1045..1046/1
-n36 Bind "kind"@1056..1060 let LocalDecl@1052..1070/3 init=n37
+n36 Bind "kind"@1056..1060 let default=n37 LocalDecl@1052..1070/3
 n37 Apply type_query TypeOf@1063..1070/2 open="("@1067..1068 close=")"@1069..1070
   operand:cold -> n38
 n38 Ref lexical(x) Name@1068..1069/1
-n39 Bind "lambda"@1079..1085 let LocalDecl@1075..1117/12 init=n40
+n39 Bind "lambda"@1079..1085 let default=n40 LocalDecl@1075..1117/12
 n40 Lambda Fn@1088..1117/11 result=n42 body=n43
   param[0] "y"@1091..1092
   param[1] "z"@1094..1095 type=n41
@@ -348,7 +348,7 @@ n44 Apply identity(add_) Binary@1112..1117/3 operator="+"@1114..1115
   left -> n45   right -> n46
 n45 Ref lexical(y) Name@1112..1113/1
 n46 Ref lexical(z) Name@1116..1117/1
-n47 Bind "configured"@1126..1136 let LocalDecl@1122..1196/20 init=n48
+n47 Bind "configured"@1126..1136 let default=n48 LocalDecl@1122..1196/20
 n48 Apply identity(add_) Binary@1139..1196/19 operator="+"@1163..1164
   left -> n49   config "zero"@1165..1169 -> n55 ConfigArg@1165..1177/2   right -> n57
 n49 Apply callable(n50) Call@1139..1162/10

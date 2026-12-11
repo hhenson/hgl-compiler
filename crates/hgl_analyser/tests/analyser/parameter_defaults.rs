@@ -3,6 +3,7 @@
 use crate::common;
 
 use common::module;
+use hgl_analyser::hir::{Callee, ExprKind, Value, walk_statements};
 
 /// UNIT-8 and ERR-9: reject a required failure, with the ordinary
 /// EXPR-6 evaluation order for an operand the left side skips.
@@ -276,6 +277,61 @@ fn an_omitted_default_checks_the_pack_arm_at_the_making_call() {
             .report
             .contains("in the selected arm of the default")
     );
+}
+
+/// UNIT-8 and GEN-7/17: an omitted default rereads its standalone pack-key
+/// loop with no keys and with the two keys supplied by the call.
+#[test]
+fn an_omitted_default_rereads_a_pack_key_loop() {
+    let checked = module(concat!(
+        "const fn count<...Ps>{value: i64 = {\n",
+        "    var count = 0\n",
+        "    for key in arg_keys(Ps) { count += 1 }\n",
+        "    count\n",
+        "}}(items: ...Ps) -> i64 => value\n",
+        "const fn zero() -> i64 => count()\n",
+        "const fn two() -> i64 => count(10, 20)\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (caller, expected) in [("zero", 0), ("two", 2)] {
+        let mut called = None;
+        walk_statements(&common::body(&checked, caller).statements, &mut |value| {
+            if let ExprKind::Call {
+                callee: callee @ Callee::Function { .. },
+                ..
+            } = &value.kind
+            {
+                called = Some(callee.clone());
+            }
+        });
+        let callee = called.unwrap();
+        let owner = callee.declaration().unwrap();
+        let hgl_analyser::Detail::Callable(signature) =
+            &checked.program.modules[owner.0].details[owner.1]
+        else {
+            unreachable!()
+        };
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let specialized = checked.program.specialize_parameter_default(
+            checked.program.modules[owner.0].defaults[owner.1][0]
+                .as_ref()
+                .unwrap(),
+            owner,
+            callee.generics(),
+            callee.type_packs(),
+            &signature.parameters[0],
+            &mut diagnostics,
+        );
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.as_slice());
+        let mut increments = 0;
+        specialized.value.walk(&mut |value| {
+            increments += usize::from(matches!(value.kind, ExprKind::Literal(Value::Int(1))));
+        });
+        assert_eq!(
+            increments, expected,
+            "{caller}: {callee:?}\n{specialized:?}"
+        );
+    }
 }
 
 /// CTRL-16 and UNIT-8: a directly invoked anonymous function waits for

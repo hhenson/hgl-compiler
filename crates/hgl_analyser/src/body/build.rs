@@ -19,12 +19,17 @@ mod types;
 
 use std::collections::HashMap;
 
+use std::sync::Arc;
+
+use hgl_parser::documentation::attached;
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::Span;
 use rowan::WalkEvent;
 
 use super::origin::{Origin, OriginId, TokenRole, TokenSite, WrittenForm};
-use super::owner::{Descriptor, FileHeader, OwnerBody, OwnerId, OwnerRole, SourceOwner};
+use super::owner::{
+    Descriptor, Documented, ExampleTarget, FileHeader, OwnerBody, OwnerId, OwnerRole, SourceOwner,
+};
 use super::sites::{Bridge, Site, SiteIndex};
 use super::terms::{Literal, ReturnScope, Term, TermId, Use};
 use super::{BodyStore, Built};
@@ -40,9 +45,10 @@ pub(super) fn build(files: &[ParsedFile]) -> Built {
     let Builder {
         files: headers,
         owners,
-        bridge,
-        ..
+        mut bridge,
+        owner_nodes,
     } = builder;
+    bridge.owner_nodes = owner_nodes;
     Built {
         store: BodyStore {
             files: headers,
@@ -83,15 +89,26 @@ struct Frame {
 
 impl Builder {
     fn file(&mut self, index: u32, parsed: &ParsedFile) {
+        // A caller that gives no source text gets one made from the
+        // tree's, which is the file's text (the tree is lossless).
+        let source = parsed.source.clone().unwrap_or_else(|| {
+            Arc::new(
+                hgl_source::SourceFile::from_verbatim("", parsed.root.text().to_string())
+                    .expect("parsed syntax tree text fits in u32"),
+            )
+        });
         let header = FileHeader {
             file: parsed.file,
+            source,
             root: OriginId(0),
             module: None,
             imports: Vec::new(),
             items: Vec::new(),
             examples: Vec::new(),
+            example_targets: Vec::new(),
             fence_root: None,
             origins: Vec::new(),
+            comments: Vec::new(),
         };
         self.files.push(header);
         self.bridge.files.push(Vec::new());
@@ -104,19 +121,37 @@ impl Builder {
             .and_then(|example| example.test.parent())
         {
             // Each example's parent is the owner whose comment holds it;
-            // none where the comment documents what is no owner.
+            // none where the comment documents what is no owner. Its
+            // ordinal is its index among the file's examples: two
+            // members of one declaration may each hold a first example.
             let parents: HashMap<SyntaxNode, (Option<OwnerId>, u32)> = parsed
                 .examples
                 .iter()
-                .map(|example| {
+                .enumerate()
+                .map(|(index, example)| {
                     let parent = example
                         .owner
                         .ancestors()
                         .find_map(|node| self.owner_nodes.get(&node).copied());
-                    (example.test.clone(), (parent, example.position as u32))
+                    (example.test.clone(), (parent, index as u32))
                 })
                 .collect();
+            let targets: HashMap<SyntaxNode, ExampleTarget> = parsed
+                .examples
+                .iter()
+                .map(|example| (example.test.clone(), self.target(index, example)))
+                .collect();
             self.walk(index, &fence, &[], Some(&parents));
+            let header = &mut self.files[index as usize];
+            // Only an example's own owner documents something: the
+            // declarations its block holds are its children.
+            header.example_targets = (examples..self.owners.len())
+                .filter(|&owner| self.owners[owner].declaration.role == OwnerRole::Example)
+                .filter_map(|owner| {
+                    let node = self.bridge.owners[owner].first()?;
+                    Some((OwnerId(owner as u32), *targets.get(node)?))
+                })
+                .collect();
         }
         let header = &mut self.files[index as usize];
         for (offset, body) in self.owners[first..].iter().enumerate() {
@@ -181,6 +216,7 @@ impl Builder {
                         let id = self.open_owner(file, parent_owner, nested, ordinal, &node, omit);
                         if examples.is_some() && matches!(parent, Some((Table::Header, ..))) {
                             self.owners[id.index()].declaration.role = OwnerRole::Example;
+                            self.owners[id.index()].key.example = true;
                         }
                         Table::Owner(id)
                     } else {
@@ -221,10 +257,20 @@ impl Builder {
                         written_node_count: 0,
                         source_order: order,
                         wrapped: None,
+                        has_configuration: false,
                         enclosing_scope,
                         written: true,
                     };
                     order += 1;
+                    if let Some(comment) = attached(&node) {
+                        let comment = (id, TokenSite::of(&comment));
+                        match table {
+                            Table::Header => self.files[file as usize].comments.push(comment),
+                            Table::Owner(owner) => {
+                                self.owners[owner.index()].comments.push(comment)
+                            }
+                        }
+                    }
                     self.push_origin(table, origin, node.clone(), file, examples.is_some());
                     stack.push(Frame {
                         table,
@@ -243,6 +289,38 @@ impl Builder {
                     }
                 }
             }
+        }
+    }
+
+    /// What `example` documents: the origin of its documented node, in
+    /// the header of file `file` or in the owner that holds the node.
+    fn target(
+        &self,
+        file: u32,
+        example: &hgl_parser::documentation::RunnableExample,
+    ) -> ExampleTarget {
+        let node = &example.owner;
+        let owner = node
+            .ancestors()
+            .find_map(|ancestor| self.owner_nodes.get(&ancestor).copied());
+        let position = |nodes: &[SyntaxNode]| {
+            nodes
+                .iter()
+                .position(|each| each == node)
+                .map(|index| OriginId(index as u32))
+        };
+        let documents = owner
+            .and_then(|owner| {
+                position(&self.bridge.owners[owner.index()])
+                    .map(|origin| Documented::Owner(owner, origin))
+            })
+            .or_else(|| position(&self.bridge.files[file as usize]).map(Documented::Header))
+            .unwrap_or(Documented::Header(OriginId(0)));
+        ExampleTarget {
+            documents,
+            span: node.span(),
+            fence: example.at,
+            position: example.position as u32,
         }
     }
 
@@ -308,6 +386,7 @@ impl Builder {
                 file,
                 parent,
                 ordinal,
+                example: false,
             },
             declaration: Descriptor {
                 role: declarations::role(node),
@@ -317,17 +396,23 @@ impl Builder {
             at: OriginId(0),
             roots: Vec::new(),
             terms: Vec::new(),
+            parents: Default::default(),
             term_sites: Vec::new(),
             origins: Vec::new(),
             children: Vec::new(),
             sites: SiteIndex::default(),
+            comments: Vec::new(),
+            first_token: first_token_span(node),
         });
         self.bridge.owners.push(Vec::new());
+        self.bridge.origins.push(HashMap::new());
+        self.bridge.uses.push(Vec::new());
         self.owner_nodes.insert(node.clone(), id);
         id
     }
 
-    /// Lowers one owner's node to its descriptor, roots and terms.
+    /// Lowers one owner's node to its descriptor, roots and terms, and
+    /// gives the bridge each node's origin and the use it lowered to.
     fn lower(&mut self, owner: OwnerId) {
         let nodes = std::mem::take(&mut self.bridge.owners[owner.index()]);
         let body = &mut self.owners[owner.index()];
@@ -340,9 +425,14 @@ impl Builder {
                 .collect(),
             owner_nodes: &self.owner_nodes,
             lambdas: Vec::new(),
+            uses: vec![None; nodes.len()],
         };
         let root = nodes[0].clone();
         declarations::owner(&mut lower, &root);
+        let Lower { index, uses, .. } = lower;
+        body.parents = super::walk::Parents::of(body);
+        self.bridge.origins[owner.index()] = index;
+        self.bridge.uses[owner.index()] = uses;
         self.bridge.owners[owner.index()] = nodes;
     }
 
@@ -379,6 +469,16 @@ impl Builder {
         body.origins.shrink_to_fit();
         body.roots.shrink_to_fit();
         self.bridge.owners[owner.index()].shrink_to_fit();
+    }
+}
+
+/// The bytes of a node's first token, whatever its kind: the keyword a
+/// declaration starts with, or the documentation comment before it. An
+/// empty span at the node's start when it has no token.
+fn first_token_span(node: &SyntaxNode) -> Span {
+    match node.first_token() {
+        Some(token) => token.span(),
+        None => Span::empty(node.span().start),
     }
 }
 
@@ -439,6 +539,8 @@ pub(super) struct Lower<'a> {
     /// The function expressions being lowered, innermost last: the
     /// target of a `return` inside one.
     pub(super) lambdas: Vec<TermId>,
+    /// The use each written node lowered to, by its origin.
+    uses: Vec<Option<Use>>,
 }
 
 /// How deep the builder may call itself before it asks for more stack.
@@ -502,6 +604,7 @@ impl Lower<'_> {
             written_node_count: count,
             source_order: like.source_order,
             wrapped: None,
+            has_configuration: false,
             enclosing_scope: like.enclosing_scope,
             written: false,
         });
@@ -565,9 +668,19 @@ impl Lower<'_> {
     }
 
     /// Lowers any node, asking for more stack first when the nesting is
-    /// deep.
+    /// deep, and records the use it lowered to.
     pub(super) fn lower(&mut self, node: &SyntaxNode) -> Use {
-        stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || self.dispatch(node))
+        let used = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || self.dispatch(node));
+        self.record(node, used);
+        used
+    }
+
+    /// Records that `node` lowered to `used`, for the bridge
+    /// ([`Bridge::use_of`]).
+    pub(super) fn record(&mut self, node: &SyntaxNode, used: Use) {
+        if let Some(origin) = self.index.get(node) {
+            self.uses[origin.index()] = Some(used);
+        }
     }
 
     /// Wraps `main` in a `Recovered` gap with the children of `node` it
@@ -578,12 +691,23 @@ impl Lower<'_> {
         if rest.is_empty() {
             return main;
         }
+        self.recovered(node, Some(main), &rest)
+    }
+
+    /// A `Recovered` gap over `node`, holding `main` and then `rest`, the
+    /// children its grammar has no place for, each lowered.
+    pub(super) fn recovered(
+        &mut self,
+        node: &SyntaxNode,
+        main: Option<Use>,
+        rest: &[SyntaxNode],
+    ) -> Use {
         let own = self.origin(node);
         let count = self.body.origin(own).written_node_count;
         let site = self.synthetic(WrittenForm::Recovered, node.span(), Vec::new(), own, count);
-        self.body.origins[site.index()].wrapped = Some(main.at);
+        self.body.origins[site.index()].wrapped = main.map(|main| main.at);
         let gap = self.reserve(site);
-        let mut surviving = vec![main];
+        let mut surviving: Vec<Use> = main.into_iter().collect();
         surviving.extend(rest.iter().map(|kid| self.lower(kid)));
         self.set(gap, Term::Gap { surviving });
         Use {

@@ -87,6 +87,7 @@ analyser: partial
 - A generic graph reads an implied enum label when its selector settles and checks repeats against that enum's resolved labels (TYPE-7, GEN-7).
 - An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the repeated label (`switch.duplicate_label`)
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
+- After a missing case colon, the analyser still resolves the recovered statements (UNIT-10) and checks their literals (LEX-7).
 - Left: Labels using module constants computed by calls still depend on
   constant evaluation (#240).
 

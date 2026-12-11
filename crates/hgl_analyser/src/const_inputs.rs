@@ -979,9 +979,7 @@ impl<'a> Reader<'a> {
                     ExprKind::Sequence(parts)
                 }
             }
-            ExprKind::Pairs(entries)
-                if self.locals.is_some() && matches!(expression.ty, Type::Dict { .. }) =>
-            {
+            ExprKind::Pairs(entries) if matches!(expression.ty, Type::Dict { .. }) => {
                 let entries = entries
                     .iter()
                     .map(|(key, value)| {
@@ -1053,8 +1051,8 @@ impl<'a> Reader<'a> {
                     .kind
             }
             ExprKind::Index { base, index } => {
-                // The bounded const-input reader normalizes tuples and lists.
-                if self.locals.is_some() && matches!(base.ty, Type::Dict { .. }) {
+                // The bounded const-input reader normalizes tuples, lists and dictionaries.
+                if matches!(base.ty, Type::Dict { .. }) {
                     self.dictionary_entry(base, index, next, generics)?.kind
                 } else {
                     let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
@@ -2171,8 +2169,10 @@ fn is_forwarded_comparison_call(
         )
 }
 
-/// Write keys from normalized values. Brackets frame lists, tuples and
-/// named structures without repeatedly escaping a nested part's text.
+/// Write keys from normalized values. Brackets frame lists, tuples and named
+/// structures without repeatedly escaping a nested part's text. A dictionary
+/// keeps the last value for each encoded key, then sorts and length-frames its
+/// entries, making their boundaries and order independent of the source.
 fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstInputFault> {
     use ConstInputFault::Unread;
     use std::fmt::Write;
@@ -2206,6 +2206,23 @@ fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstInputFault> {
         ExprKind::Sequence(parts) => {
             output.push_str("list[");
             parts
+        }
+        ExprKind::Pairs(entries) if matches!(value.ty, Type::Dict { .. }) => {
+            let mut normalized = BTreeMap::new();
+            for (key, value) in entries {
+                let mut key_text = String::new();
+                key_value(key, &mut key_text)?;
+                let mut value_text = String::new();
+                key_value(value, &mut value_text)?;
+                normalized.insert(key_text, value_text);
+            }
+            output.push_str("dict[");
+            for (key, value) in normalized {
+                let length = key.len() + 1 + value.len();
+                let _ = write!(output, "{length}:{key}:{value}");
+            }
+            output.push(']');
+            return Ok(());
         }
         ExprKind::Construct {
             module,
@@ -3704,6 +3721,102 @@ const C: Settings = Settings(part: ("a", -0.0), count: 1)
         };
         assert_eq!(key("A"), key("B"));
         assert_ne!(key("A"), key("C"));
+    }
+
+    /// GEN-13 and EXPR-9: dictionary instance keys separate each key from
+    /// its value, keep only the last write and ignore distinct-entry order (#761).
+    #[test]
+    fn const_dictionary_keys_delimit_entries_and_ignore_pair_order() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let file = sources
+            .add(
+                "m.hgl",
+                r#"module m
+const A: dict<i64, i64> = [1: 23, 12: 34]
+const B: dict<i64, i64> = [12: 3, 1: 234]
+const C: dict<i64, i64> = [1: 2, 3: 4]
+const D: dict<i64, i64> = [3: 4, 1: 2]
+"#,
+            )
+            .unwrap();
+        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+        let tree = parse(
+            &sources,
+            file,
+            &tokens,
+            Entry::SourceFile,
+            Limits::default(),
+            &mut diagnostics,
+        );
+        let program = analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let key = |name: &str| {
+            let module = &program.modules[0];
+            let declaration = module.scope[name][0];
+            let constant = module.constants[declaration].as_ref().unwrap();
+            let mut reader = Reader::new(&program);
+            let value = reader.read(&constant.value, INPUT_DEPTH, &[]).unwrap();
+            let mut output = String::new();
+            key_value(&value, &mut output).unwrap();
+            output
+        };
+        assert_ne!(key("A"), key("B"));
+        assert_eq!(key("C"), key("D"));
+
+        let at = program.modules[0].declarations[0].at;
+        let integer = |number| Expr {
+            kind: ExprKind::Literal(Value::Int(number)),
+            at,
+            ty: Type::Scalar(Scalar::I64),
+            category: ValueCategory::Value,
+        };
+        let dictionary_type = Type::Dict {
+            key: Box::new(Type::Scalar(Scalar::I64)),
+            value: Box::new(Type::Scalar(Scalar::I64)),
+        };
+        let dictionary = |entries: &[(i64, i64)]| Expr {
+            kind: ExprKind::Pairs(
+                entries
+                    .iter()
+                    .map(|&(key, value)| (integer(key), integer(value)))
+                    .collect(),
+            ),
+            at,
+            ty: dictionary_type.clone(),
+            category: ValueCategory::Value,
+        };
+        let key_of = |value: &Expr| {
+            let mut output = String::new();
+            key_value(value, &mut output).unwrap();
+            output
+        };
+        let overwritten = dictionary(&[(1, 2), (1, 3)]);
+        let opposite = dictionary(&[(1, 3), (1, 2)]);
+        assert_ne!(key_of(&overwritten), key_of(&opposite));
+        assert_eq!(key_of(&overwritten), key_of(&dictionary(&[(1, 3)])));
+
+        let overwritten = dictionary(&[(1, 2), (1, 3), (3, 4)]);
+        let normalized = dictionary(&[(3, 4), (1, 3)]);
+        let pattern = Expr {
+            kind: ExprKind::Literal(Value::Str("{}".to_owned())),
+            at,
+            ty: Type::Scalar(Scalar::Str),
+            category: ValueCategory::Value,
+        };
+        let outer = Expr {
+            kind: ExprKind::Pairs(vec![(overwritten, pattern)]),
+            at,
+            ty: Type::Dict {
+                key: Box::new(dictionary_type),
+                value: Box::new(Type::Scalar(Scalar::Str)),
+            },
+            category: ValueCategory::Value,
+        };
+        let found = Reader::new(&program)
+            .dictionary_entry(&outer, &normalized, INPUT_DEPTH, &[])
+            .unwrap();
+        assert!(matches!(found.kind, ExprKind::Literal(Value::Str(text)) if text == "{}"));
     }
 
     /// OPS-12: Core comparison defaults count as built-in only when every

@@ -311,6 +311,97 @@ impl TokenSite {
             span: token.span(),
         }
     }
+
+    /// True for an identifier: a name, or a word the language reads in
+    /// context only (LEX-10), which the lexer gives as a name.
+    pub(crate) fn is_identifier(&self) -> bool {
+        self.kind == SyntaxKind::Ident
+    }
+
+    /// True for the `::` of a qualified name.
+    pub(crate) fn is_qualifier(&self) -> bool {
+        self.kind == SyntaxKind::ColonColon
+    }
+
+    /// True for a string literal.
+    pub(crate) fn is_string(&self) -> bool {
+        self.kind == SyntaxKind::Str
+    }
+
+    /// True for the `var` keyword.
+    pub(crate) fn is_var(&self) -> bool {
+        self.kind == SyntaxKind::KwVar
+    }
+
+    /// True for the `<` of a comparison or a generic application.
+    pub(crate) fn is_less_than(&self) -> bool {
+        self.kind == SyntaxKind::Lt
+    }
+
+    /// True for the `ref` keyword (FN-16).
+    pub(crate) fn is_ref(&self) -> bool {
+        self.kind == SyntaxKind::KwRef
+    }
+
+    /// True for the `...` of a pack or a spread (FN-8, FN-19).
+    pub(crate) fn is_ellipsis(&self) -> bool {
+        self.kind == SyntaxKind::Ellipsis
+    }
+
+    /// True for an integer literal.
+    pub(crate) fn is_integer(&self) -> bool {
+        self.kind == SyntaxKind::Int
+    }
+
+    /// True for the `=` of an initializer, a default or an assignment.
+    pub(crate) fn is_equals(&self) -> bool {
+        self.kind == SyntaxKind::Eq
+    }
+
+    /// True for `:`.
+    pub(crate) fn is_colon(&self) -> bool {
+        self.kind == SyntaxKind::Colon
+    }
+
+    /// True for `-`.
+    pub(crate) fn is_minus(&self) -> bool {
+        self.kind == SyntaxKind::Minus
+    }
+
+    /// True for `!`.
+    pub(crate) fn is_bang(&self) -> bool {
+        self.kind == SyntaxKind::Bang
+    }
+
+    /// True for `&&`.
+    pub(crate) fn is_and(&self) -> bool {
+        self.kind == SyntaxKind::AmpAmp
+    }
+
+    /// True for `==`.
+    pub(crate) fn is_equal_equal(&self) -> bool {
+        self.kind == SyntaxKind::EqEq
+    }
+
+    /// True for `!=`.
+    pub(crate) fn is_bang_equal(&self) -> bool {
+        self.kind == SyntaxKind::BangEq
+    }
+
+    /// True for the `when` keyword (TIME-3, NATIVE-3).
+    pub(crate) fn is_when(&self) -> bool {
+        self.kind == SyntaxKind::KwWhen
+    }
+
+    /// True for the `start` keyword (TIME-5).
+    pub(crate) fn is_start(&self) -> bool {
+        self.kind == SyntaxKind::KwStart
+    }
+
+    /// True for the `stop` keyword (TIME-5).
+    pub(crate) fn is_stop(&self) -> bool {
+        self.kind == SyntaxKind::KwStop
+    }
 }
 
 /// An origin's position in its owner's origin table. Local to the owner
@@ -347,6 +438,9 @@ pub(crate) struct Origin {
     /// `(e)`, the expression of an expression statement, the type of a
     /// `-> T`.
     pub(crate) wrapped: Option<OriginId>,
+    /// A call wrote a braced configuration, including an empty one the
+    /// parser rejected (EXPR-10).
+    pub(crate) has_configuration: bool,
     /// The outermost written scope containing this origin whose form
     /// [`WrittenForm::is_scope`], or else the owner's own origin.
     pub(crate) enclosing_scope: Option<OriginId>,

@@ -1,9 +1,12 @@
-file 0 SourceFile@0..195/13 module demo.docs ModuleDecl@0..16/2
-  items=[o0] examples=[o1, o2]
-  #0 SourceFile@0..195/13 order=0
+file 0 SourceFile@0..472/18 module demo.docs ModuleDecl@0..16/2
+  items=[o0, o1] examples=[o2, o3, o4, o5]
+  example o2 position=1 fence=54
+  example o4 position=1 fence=277
+  example o5 position=1 fence=393
+  #0 SourceFile@0..472/18 order=0
   #1 ModuleDecl@0..16/2 order=1 keyword="module"@0..6
   #2 ModulePath@7..16/1 order=2 name="demo"@7..11 dot="."@11..12 name="docs"@12..16
-  #3 Fragment@0..135/19 order=0
+  #3 Fragment@0..451/45 order=0
 owner o0 demo.docs.doubled function file=0 FnDecl@18..194/10 name="doubled"@155..162 modifier="export"@139..145 modifier="const"@146..151
   param[0] "value"@163..168 type=n0
   result=n1 body=n2
@@ -24,9 +27,19 @@ n5 Atom integer("2") Integer@193..194/1
   #7 Binary@185..194/3 order=10 scope=#6 operator="*"@191..192
   #8 Name@185..190/1 order=11 scope=#6 name="value"@185..190
   #9 Integer@193..194/1 order=12 scope=#6 literal="2"@193..194
-owner o1 demo.docs.x example file=0 TestDecl@50..135/18 name="x"@55..56 parent=o0 ordinal=1
+owner o1 demo.docs.Point struct file=0 StructDecl@196..471/5 name="Point"@226..231 modifier="export"@212..218
+  member[0] "x"@347..348 field type=n0
+  member[1] "y"@463..464 field type=n1
+n0 Ref builtin(i64) ScalarType@350..353/1
+n1 Ref builtin(i64) ScalarType@466..469/1
+  #0 StructDecl@196..471/5 order=13 scope=#0 modifier="export"@212..218 keyword="struct"@219..225 name="Point"@226..231 open="{"@232..233 close="}"@470..471
+  #1 StructMember@238..353/2 order=14 scope=#0 name="x"@347..348 colon=":"@348..349
+  #2 ScalarType@350..353/1 order=15 scope=#0 keyword="i64"@350..353
+  #3 StructMember@358..469/2 order=16 scope=#0 name="y"@463..464 colon=":"@464..465
+  #4 ScalarType@466..469/1 order=17 scope=#0 keyword="i64"@466..469
+owner o2 demo.docs.x example file=0 TestDecl@50..135/18 name="x"@55..56 parent=o0 ordinal=0
   body=n0
-  children=[o2]
+  children=[o3]
 n0 Region Block@56..135/17 open="{"@56..57 close="}"@134..135 steps=[n1]
 n1 Apply assert Assert@92..127/10
   operand -> n2
@@ -50,7 +63,7 @@ n7 Atom integer("4") Integer@126..127/1
   #9 Name@114..119/1 order=16 scope=#0 name="local"@114..119
   #10 ArgList@119..121/1 order=17 scope=#0 open="("@119..120 close=")"@120..121
   #11 Integer@126..127/1 order=18 scope=#0 literal="4"@126..127
-owner o2 demo.docs.local function file=0 FnDecl@65..87/6 name="local"@68..73 parent=o1 ordinal=0
+owner o3 demo.docs.local function file=0 FnDecl@65..87/6 name="local"@68..73 parent=o2 ordinal=0
   result=n0 body=n1
 n0 Ref builtin(i64) ScalarType@79..82/1
 n1 Region ArrowBody@83..87/2 arrow="=>"@83..85 steps=[] tail=n2
@@ -61,3 +74,61 @@ n2 Atom integer("2") Integer@86..87/1
   #3 ScalarType@79..82/1 order=6 scope=#0 keyword="i64"@79..82
   #4 ArrowBody@83..87/2 order=7 scope=#4 arrow="=>"@83..85
   #5 Integer@86..87/1 order=8 scope=#4 literal="2"@86..87
+owner o4 demo.docs.x example file=0 TestDecl@269..335/13 name="x"@274..275 parent=o1 ordinal=1
+  body=n0
+n0 Region Block@275..335/12 open="{"@275..276 close="}"@334..335 steps=[n1]
+n1 Apply assert Assert@292..323/11
+  operand -> n2
+n2 Apply identity(eq_) Binary@299..323/10 operator="=="@319..321
+  left -> n3   right -> n9
+n3 Apply identity(getattr_) Member@299..318/8
+  base -> n4   key -> n8
+n4 Apply callable(n5) Call@299..316/7
+  labelled "x"@305..306 -> n6 Arg@305..309/2   labelled "y"@311..312 -> n7 Arg@311..315/2
+n5 Ref lexical(Point) Name@299..304/1
+n6 Atom integer("1") Integer@308..309/1
+n7 Atom integer("2") Integer@314..315/1
+n8 Atom member("x") Member@299..318/8
+n9 Atom integer("1") Integer@322..323/1
+  #0 TestDecl@269..335/13 order=19 scope=#0 keyword="test"@269..273 name="x"@274..275
+  #1 Block@275..335/12 order=20 scope=#0 open="{"@275..276 close="}"@334..335
+  #2 Assert@292..323/11 order=21 scope=#0 keyword="assert"@292..298
+  #3 Binary@299..323/10 order=22 scope=#0 operator="=="@319..321
+  #4 Member@299..318/8 order=23 scope=#0 dot="."@316..317 name="x"@317..318
+  #5 Call@299..316/7 order=24 scope=#0
+  #6 Name@299..304/1 order=25 scope=#0 name="Point"@299..304
+  #7 ArgList@304..316/5 order=26 scope=#0 open="("@304..305 comma=","@309..310 close=")"@315..316
+  #8 Arg@305..309/2 order=27 scope=#0 wrapped=#9 label="x"@305..306 colon=":"@306..307
+  #9 Integer@308..309/1 order=28 scope=#0 literal="1"@308..309
+  #10 Arg@311..315/2 order=29 scope=#0 wrapped=#11 label="y"@311..312 colon=":"@312..313
+  #11 Integer@314..315/1 order=30 scope=#0 literal="2"@314..315
+  #12 Integer@322..323/1 order=31 scope=#0 literal="1"@322..323
+owner o5 demo.docs.x example file=0 TestDecl@385..451/13 name="x"@390..391 parent=o1 ordinal=2
+  body=n0
+n0 Region Block@391..451/12 open="{"@391..392 close="}"@450..451 steps=[n1]
+n1 Apply assert Assert@408..439/11
+  operand -> n2
+n2 Apply identity(eq_) Binary@415..439/10 operator="=="@435..437
+  left -> n3   right -> n9
+n3 Apply identity(getattr_) Member@415..434/8
+  base -> n4   key -> n8
+n4 Apply callable(n5) Call@415..432/7
+  labelled "x"@421..422 -> n6 Arg@421..425/2   labelled "y"@427..428 -> n7 Arg@427..431/2
+n5 Ref lexical(Point) Name@415..420/1
+n6 Atom integer("1") Integer@424..425/1
+n7 Atom integer("2") Integer@430..431/1
+n8 Atom member("y") Member@415..434/8
+n9 Atom integer("2") Integer@438..439/1
+  #0 TestDecl@385..451/13 order=32 scope=#0 keyword="test"@385..389 name="x"@390..391
+  #1 Block@391..451/12 order=33 scope=#0 open="{"@391..392 close="}"@450..451
+  #2 Assert@408..439/11 order=34 scope=#0 keyword="assert"@408..414
+  #3 Binary@415..439/10 order=35 scope=#0 operator="=="@435..437
+  #4 Member@415..434/8 order=36 scope=#0 dot="."@432..433 name="y"@433..434
+  #5 Call@415..432/7 order=37 scope=#0
+  #6 Name@415..420/1 order=38 scope=#0 name="Point"@415..420
+  #7 ArgList@420..432/5 order=39 scope=#0 open="("@420..421 comma=","@425..426 close=")"@431..432
+  #8 Arg@421..425/2 order=40 scope=#0 wrapped=#9 label="x"@421..422 colon=":"@422..423
+  #9 Integer@424..425/1 order=41 scope=#0 literal="1"@424..425
+  #10 Arg@427..431/2 order=42 scope=#0 wrapped=#11 label="y"@427..428 colon=":"@428..429
+  #11 Integer@430..431/1 order=43 scope=#0 literal="2"@430..431
+  #12 Integer@438..439/1 order=44 scope=#0 literal="2"@438..439

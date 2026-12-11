@@ -14,7 +14,7 @@ use crate::constant::{Fault, Scope};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
     BinaryOperator, Callee, Expr, ExprKind, Form, Local, LocalId, PACK_ENTRY_LOCAL_PREFIX,
-    PackInput, PackKey, Stmt, TypePackArgument, ValueCategory,
+    PackInput, PackKey, Stmt, TypePackArgument, ValueCategory, needs_pack_inputs,
 };
 use crate::program::{Binding, LocalKind};
 use crate::syntax::{
@@ -240,7 +240,7 @@ impl<'a> Typer<'a> {
         }
         let Some(pack) = declaration
             .children()
-            .find(|part| !crate::read::is_type(part.kind()))
+            .find(|part| !crate::syntax::is_type(part.kind()))
             .map(ungrouped)
         else {
             return false;
@@ -259,7 +259,7 @@ impl<'a> Typer<'a> {
         let outer = self.begin_construct(declaration);
         if let Some(annotation) = declaration
             .children()
-            .find(|part| crate::read::is_type(part.kind()))
+            .find(|part| crate::syntax::is_type(part.kind()))
         {
             self.results.diagnostics.emit(error(
                 Category::Type,
@@ -996,7 +996,7 @@ impl<'a> Typer<'a> {
             type_packs: inputs.types.bindings(),
             constants: &self.constants,
         };
-        let read = crate::constant::typed(node, Some(expected), &scope)?;
+        let read = crate::syntax::constant_typed(node, Some(expected), &scope)?;
         crate::constant::fit(read, Some(expected), self.env.program)
     }
 
@@ -1064,18 +1064,6 @@ pub(super) fn statements_need_pack_inputs(statements: &[crate::hir::Stmt]) -> bo
         pending |= needs_pack_inputs(value);
     });
     pending
-}
-
-fn needs_pack_inputs(value: &Expr) -> bool {
-    matches!(
-        &value.kind,
-        ExprKind::Call {
-            callee: Callee::DeferredPackCall,
-            ..
-        } | ExprKind::DeferredPackRead
-            | ExprKind::DeferredPackKeyLoop
-            | ExprKind::DeferredPackCondition
-    )
 }
 
 /// One concrete specialization reached by a call with a forwarding path.

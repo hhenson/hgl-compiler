@@ -117,9 +117,7 @@ impl Lower<'_> {
             | K::AssertStmt
             | K::RaisesAssertion
             | K::NativeContractBody
-            | K::NativeHook
-            | K::SwitchCase
-            | K::SwitchDefault => self.statement(node),
+            | K::NativeHook => self.statement(node),
             kind if is_type(kind) => self.type_term(node),
             K::ReturnType | K::RequiresClause => self.annotation(node),
             K::ConstraintBinary
@@ -160,20 +158,22 @@ impl Lower<'_> {
         self.atom(literal, site)
     }
 
-    /// The path a name or a qualified name writes, `["pc", "curve"]`.
-    pub(super) fn path(&self, node: &SyntaxNode) -> Vec<Box<str>> {
-        let words = |node: &SyntaxNode| {
-            tokens(node)
-                .filter(|token| token.kind() != SyntaxKind::ColonColon)
-                .map(|token| Box::<str>::from(token.text()))
-                .collect::<Vec<_>>()
-        };
+    /// The path a name or a qualified name writes: `pc`, `::`, `curve`.
+    /// A qualified path keeps its `::`, so that one the parser could not
+    /// read whole (`pc::`) is still a qualified one.
+    pub(super) fn path(&self, node: &SyntaxNode) -> Vec<TokenSite> {
         match node
             .children()
             .find(|child| child.kind() == SyntaxKind::QualifiedName)
         {
-            Some(qualified) => words(&qualified),
-            None => words(node).into_iter().take(1).collect(),
+            Some(qualified) => tokens(&qualified)
+                .map(|token| TokenSite::of(&token))
+                .collect(),
+            None => tokens(node)
+                .filter(|token| token.kind() != SyntaxKind::ColonColon)
+                .take(1)
+                .map(|token| TokenSite::of(&token))
+                .collect(),
         }
     }
 
@@ -285,13 +285,15 @@ impl Lower<'_> {
         let id = self.reserve(site);
         let binders = self.iteration_binders(node);
         let mut kids = Kids::of(node);
-        let domain = match kids.take(|_| true) {
+        // The parser can keep the entry after `:` when the iterable is missing.
+        let colon = self.insertion(node, &[SyntaxKind::Colon]);
+        let domain = match kids.take(|kid| kid.span().end <= colon) {
             Some(domain) => self.lower(&domain),
             None => self.missing(node, self.insertion(node, &[SyntaxKind::Ident])),
         };
-        let body = match kids.take(|_| true) {
+        let body = match kids.after(colon, |_| true) {
             Some(body) => self.lower(&body),
-            None => self.missing(node, self.insertion(node, &[SyntaxKind::Colon])),
+            None => self.missing(node, colon),
         };
         self.set(
             id,
@@ -306,32 +308,46 @@ impl Lower<'_> {
         self.finish(node, Use { term: id, at: site }, kids)
     }
 
-    /// The names a loop, comprehension or quantifier binds: the words
-    /// before its `in`, without `for`, `each`, `any` and commas.
+    /// The names a loop, comprehension or quantifier binds: those between
+    /// its `for`, `each` or `any` and its `in`. The separator is told by
+    /// where it stands, not by its spelling: `in` is a name with a meaning
+    /// only there (LEX-10), so it can be a bound name too.
     pub(super) fn iteration_binders(
         &mut self,
         node: &SyntaxNode,
     ) -> Vec<super::super::terms::Binder> {
         let site = self.origin(node);
-        let words: Vec<_> = tokens(node)
-            .take_while(|token| !(token.kind() == SyntaxKind::Ident && token.text() == "in"))
-            .filter(|token| token.kind() == SyntaxKind::Ident)
-            .collect();
-        // A quantifier's word, `each` or `any`, is an identifier too.
-        let skip = usize::from(matches!(node.kind(), SyntaxKind::ConstraintEach));
-        for token in tokens(node) {
-            if token.kind() == SyntaxKind::Ident && token.text() == "in" {
-                self.retag(site, token.span(), TokenRole::Keyword);
-            }
-        }
-        if skip == 1
-            && let Some(word) = words.first()
+        // A comprehension's bracket or brace stands before its `for`.
+        let mut written = tokens(node)
+            .skip_while(|token| matches!(token.kind(), SyntaxKind::LBracket | SyntaxKind::LBrace));
+        let introducer = written.next();
+        // `each` is an identifier; `for` and `any` are keywords already.
+        if node.kind() == SyntaxKind::ConstraintEach
+            && let Some(word) = introducer
         {
             self.retag(site, word.span(), TokenRole::Keyword);
         }
-        words
+        // `iteration_pattern = IDENTIFIER, [ ",", IDENTIFIER ]`, then `in`.
+        let mut names = Vec::new();
+        let mut next = written.next();
+        while let Some(name) = next.take_if(|token| token.kind() == SyntaxKind::Ident) {
+            names.push(name);
+            next = written.next();
+            if next
+                .take_if(|token| token.kind() == SyntaxKind::Comma)
+                .is_none()
+            {
+                break;
+            }
+            next = written.next();
+        }
+        if let Some(separator) =
+            next.filter(|token| token.kind() == SyntaxKind::Ident && token.text() == "in")
+        {
+            self.retag(site, separator.span(), TokenRole::Keyword);
+        }
+        names
             .iter()
-            .skip(skip)
             .map(|token| super::super::terms::Binder {
                 name: Some(TokenSite::of(token)),
                 at: site,
@@ -347,6 +363,11 @@ impl Lower<'_> {
     /// `key in arg_keys(Ps)`: a membership predicate (GEN-17).
     fn pack_key_membership(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
+        for token in tokens(node) {
+            if token.kind() == SyntaxKind::Ident && token.text() == "in" {
+                self.retag(site, token.span(), TokenRole::Keyword);
+            }
+        }
         let id = self.reserve(site);
         let mut kids = Kids::of(node);
         let element = match kids.take(|_| true) {
@@ -362,7 +383,7 @@ impl Lower<'_> {
         let head = match callee {
             Some(callee) => {
                 let reference = self.leaf(
-                    Term::Ref(NameKey::Lexical(vec![callee.text().into()])),
+                    Term::Ref(NameKey::Lexical(vec![TokenSite::of(&callee)])),
                     site,
                 );
                 Head::Callable(reference)
@@ -435,16 +456,18 @@ impl Lower<'_> {
         let site = self.origin(node);
         if let Some(qualified) = kids.kind(SyntaxKind::QualifiedName) {
             let path = tokens(&qualified)
-                .filter(|token| token.kind() != SyntaxKind::ColonColon)
-                .map(|token| token.text().into())
+                .map(|token| TokenSite::of(&token))
                 .collect();
             let at = self.origin(&qualified);
-            return self.leaf(Term::Ref(NameKey::Lexical(path)), at);
+            let callee = self.leaf(Term::Ref(NameKey::Lexical(path)), at);
+            self.record(&qualified, callee);
+            return callee;
         }
         match tokens(node).next() {
-            Some(token) if token.kind() == SyntaxKind::Ident => {
-                self.leaf(Term::Ref(NameKey::Lexical(vec![token.text().into()])), site)
-            }
+            Some(token) if token.kind() == SyntaxKind::Ident => self.leaf(
+                Term::Ref(NameKey::Lexical(vec![TokenSite::of(&token)])),
+                site,
+            ),
             Some(token) => self.leaf(Term::Ref(NameKey::Builtin(token.text().into())), site),
             None => self.missing(node, node.span().start),
         }
@@ -586,7 +609,7 @@ impl Lower<'_> {
         };
         let result = kids
             .kind(SyntaxKind::ReturnType)
-            .map(|result| self.annotation(&result));
+            .map(|result| self.lower(&result));
         self.lambdas.push(id);
         let body = match kids
             .take(|kid| matches!(kid.kind(), SyntaxKind::ArrowBody | SyntaxKind::Block))
@@ -686,6 +709,7 @@ impl Lower<'_> {
         };
         let mut inputs = Vec::new();
         if let Some(config) = kids.kind(SyntaxKind::OperatorConfig) {
+            self.body.origins[site.index()].has_configuration = true;
             inputs.extend(self.configuration(&config));
         }
         if let Some(arguments) = kids.kind(SyntaxKind::ArgList) {
@@ -711,7 +735,7 @@ impl Lower<'_> {
     /// One argument: `a`, `label: a` or `...pack` (EXPR-2, FN-19).
     fn argument(&mut self, entry: &SyntaxNode) -> Input {
         let at = self.origin(entry);
-        let value = self.argument_value(entry);
+        let value = self.lower(entry);
         let role = match entry.kind() {
             SyntaxKind::PackSpreadArg => Role::Spread,
             SyntaxKind::Arg | SyntaxKind::ConfigArg => match label(entry) {

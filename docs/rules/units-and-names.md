@@ -20,7 +20,7 @@ transpiler: done
 
 analyser: done
 
-- Imports precede declarations and bind in their file; they and `alias::name` reach public declarations only
+- Imports precede declarations and bind in their file; they and `alias::name` reach public declarations only. A loop domain such as `arg_keys::rows()` uses the same qualified lookup (CTRL-12, GEN-17).
 
 transpiler: done
 
@@ -58,7 +58,7 @@ analyser: done
 
 - Generic value, parameter and field defaults resolve in the enclosing scope. A reference to a formal parameter of the callable or an instance field of the struct, written by it or inherited from a parent, reports `default.formal_argument` before outer lookup. Its own block bindings stay in scope during specialization.
 - An imported default retains its defining module's private bindings, even where the caller binds the same name.
-- GEN-18 law-predicate defaults alone may name a formal function parameter; the call reads its declared metadata.
+- A plain GEN-18 law-predicate default may name its sole operand, a formal function parameter, to read its declared metadata. Calls with braced configuration use the ordinary default scope.
 
 ## UNIT-8
 
@@ -73,7 +73,7 @@ analyser: partial
 - Known required-constant failures reject at the parameter or field default (ERR-9). A window default is checked as an arrival and an atomic default as its whole payload (TYPE-9, TYPE-11).
 - Required-constant failures in parameter and field defaults use `constant.failure` (ERR-9).
 - Omitted parameter defaults are checked against the concrete parameter type after generic selection, including in a call made by a generic body. An ordinary parameter's instance-only type mismatch points at its making call, identifies the concrete instances along the way, and keeps the ill-fitting default as a related location (GEN-7).
-- An omitted default with a pack-key guard checks the selected arm using the call's concrete keys (CTRL-16). Cycle checks still read dependencies in both written arms.
+- An omitted default with a pack-key guard checks the selected arm using the call's concrete keys (CTRL-16). A standalone pack-key loop in the default is reread with those keys too, composing no passes for an empty pack and one per supplied key otherwise (GEN-7, GEN-17). Cycle checks still read dependencies in both written arms.
 - An aggregate literal default is reread against that concrete context, so its list and tuple elements take their expected types, including under a nullable. A named constant retains its already established type (EXPR-5). Generic field defaults use the applied field type through the same existing contextual read.
 - A field or parameter default that needs itself through omitted arguments reports `default.cycle` at its expression. Its dependency path follows checked calls, concrete forwarded packs and the static callables those bodies invoke (FN-17).
 - The default and constant dependency checks follow the written branches (UNIT-13).
@@ -100,7 +100,8 @@ analyser: planned
 analyser: partial
 
 - Names resolve to their nearest binding. Signature types see generic parameters and the enclosing scope. An unbound name is `name.unknown`. A lexical binding that hides an import alias is reported at a qualified use as `alias.unknown`.
-- Clock properties resolve on the capability, and `types(Ts)` supplies the selections in an `each` constraint (GEN-10).
+- Clock properties resolve on the capability. Unbound `types` in an `each` or `any` view call and unbound `schemas` in a runtime call are checked as language forms (GEN-10). Bare uses of either name require a binding.
+- A bare `arg_keys` call in a statement loop domain uses ordinary lookup, including through parentheses around the domain. An import alias reports `alias.unqualified` (UNIT-2). An absent name selects the pack-key form (CTRL-12, GEN-17).
 - An unqualified `scheduled()` keeps its wake selector meaning (TIME-9).
 - A function named `scheduled` reports `name.reserved` at the declaration. Reserving the name for other declaration kinds remains proposed.
 

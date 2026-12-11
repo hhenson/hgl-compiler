@@ -44,7 +44,6 @@ impl Lower<'_> {
             K::WhileStmt => self.while_loop(node),
             K::YieldStmt => self.yield_statement(node),
             K::SwitchStmt => self.switch(node),
-            K::SwitchCase | K::SwitchDefault => self.case_region(node),
             K::AssertStmt => self.assert(node),
             K::RaisesAssertion => self.raises(node),
             _ => self.gap(node),
@@ -114,15 +113,13 @@ impl Lower<'_> {
             policy,
             modifiers: Vec::new(),
             annotation,
-            default: None,
+            default: init,
             cardinality: None,
         };
         self.set(
             id,
             Term::Bind {
                 binder: Box::new(binder),
-                annotation,
-                init,
             },
         );
         self.finish(node, Use { term: id, at: site }, kids)
@@ -219,7 +216,9 @@ impl Lower<'_> {
     }
 
     /// `inject out, clock` or `inject run_config{length: 3s}`: capability
-    /// lookup binding each name, then any configuration (TIME-8, RUN-6).
+    /// lookup binding each name (TIME-8). The configuration written after
+    /// a name follows that name's binder in the inputs, which is how a
+    /// reader tells whose it is (RUN-6).
     fn inject(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
         let id = self.reserve(site);
@@ -227,9 +226,13 @@ impl Lower<'_> {
         let names: Vec<_> = tokens(node)
             .filter(|token| token.kind() == SyntaxKind::Ident)
             .collect();
-        for name in names {
+        let mut kids = Kids::of(node);
+        let configurations = kids.all(|kid| kid.kind() == SyntaxKind::OperatorConfig);
+        let mut configurations = configurations.iter().peekable();
+        let mut names = names.iter().peekable();
+        while let Some(name) = names.next() {
             let binder = Binder {
-                name: Some(TokenSite::of(&name)),
+                name: Some(TokenSite::of(name)),
                 at: site,
                 policy: Policy::Inject,
                 modifiers: Vec::new(),
@@ -240,8 +243,6 @@ impl Lower<'_> {
             let value = self.leaf(
                 Term::Bind {
                     binder: Box::new(binder),
-                    annotation: None,
-                    init: None,
                 },
                 site,
             );
@@ -251,10 +252,13 @@ impl Lower<'_> {
                 value,
                 at: site,
             });
-        }
-        let mut kids = Kids::of(node);
-        if let Some(config) = kids.kind(SyntaxKind::OperatorConfig) {
-            inputs.extend(self.configuration(&config));
+            // The braces that stand before the next name are this one's.
+            let next = names
+                .peek()
+                .map_or(node.span().end, |next| next.span().start);
+            while let Some(config) = configurations.next_if(|config| config.span().start < next) {
+                inputs.extend(self.configuration(config));
+            }
         }
         self.set(
             id,
@@ -410,24 +414,7 @@ impl Lower<'_> {
                 SyntaxKind::SwitchCase | SyntaxKind::SwitchDefault
             )
         });
-        let mut arms = Vec::new();
-        for case in cases {
-            let at = self.origin(&case);
-            if let Some(word) = tokens(&case).next() {
-                self.retag(at, word.span(), TokenRole::Keyword);
-            }
-            let colon = self.insertion(&case, &[SyntaxKind::Colon]);
-            let test = if case.kind() == SyntaxKind::SwitchCase {
-                match case.children().find(|kid| kid.span().end <= colon) {
-                    Some(label) => Match::Label(self.lower(&label)),
-                    None => Match::Label(self.missing(&case, colon)),
-                }
-            } else {
-                Match::Default
-            };
-            let body = self.case_region(&case);
-            arms.push(Arm { test, body, at });
-        }
+        let arms = cases.iter().map(|case| self.switch_arm(case)).collect();
         self.set(
             id,
             Term::Select {
@@ -438,22 +425,55 @@ impl Lower<'_> {
         self.finish(node, Use { term: id, at: site }, kids)
     }
 
-    /// The statements under a `case` or `default` label: a region at the
-    /// label's origin.
-    fn case_region(&mut self, case: &SyntaxNode) -> Use {
-        let site = self.origin(case);
-        let id = self.reserve(site);
-        let colon = self.insertion(case, &[SyntaxKind::Colon]);
-        let statements: Vec<SyntaxNode> = case
-            .children()
-            .filter(|kid| kid.span().start >= colon)
-            .collect();
-        let steps = statements
-            .iter()
-            .map(|statement| self.lower(statement))
-            .collect();
+    /// Lower a `case` or `default` as a label test and a region (CTRL-6,
+    /// UNIT-12). The parser leaves any recovered statements as children.
+    fn switch_arm(&mut self, case: &SyntaxNode) -> Arm {
+        use SyntaxKind as K;
+        let at = self.origin(case);
+        let mut words = tokens(case);
+        if let Some(word) = words.next() {
+            self.retag(at, word.span(), TokenRole::Keyword);
+        }
+        let mut children = case.children().peekable();
+        let test = if case.kind() == K::SwitchCase {
+            let colon = words.find(|token| token.kind() == K::Colon);
+            let label = children.next_if(|child| {
+                if let Some(colon) = &colon {
+                    return child.span().end <= colon.span().start;
+                }
+                // A recovered case without a colon can also lack its label.
+                // The parser wraps each statement, including expression statements.
+                !matches!(
+                    child.kind(),
+                    K::LocalDecl
+                        | K::AssignStmt
+                        | K::ReturnStmt
+                        | K::ExprStmt
+                        | K::StateDecl
+                        | K::CacheDecl
+                        | K::InjectDecl
+                        | K::LifecycleBlock
+                        | K::WhenStmt
+                        | K::ForStmt
+                        | K::WhileStmt
+                        | K::YieldStmt
+                        | K::SwitchStmt
+                        | K::AssertStmt
+                )
+            });
+            Match::Label(match label {
+                Some(label) => self.lower(&label),
+                None => self.missing(case, self.insertion(case, &[K::Colon])),
+            })
+        } else {
+            Match::Default
+        };
+        let id = self.reserve(at);
+        let steps = children.map(|statement| self.lower(&statement)).collect();
         self.set(id, Term::Region { steps, tail: None });
-        Use { term: id, at: site }
+        let body = Use { term: id, at };
+        self.record(case, body);
+        Arm { test, body, at }
     }
 
     /// `assert e` or `assert raises("code") { … }` (TST-4, TST-10).

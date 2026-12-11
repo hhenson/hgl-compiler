@@ -49,7 +49,7 @@ enum Term {
     Atom(LiteralPayload), Ref(NameKey),
     Apply { head: Head, inputs: Vec<Input> },
     Region { steps: Vec<Use>, tail: Option<Use> },
-    Bind { slot: Binder, annotation: Option<Use>, init: Option<Use> }, // Binder: name site and storage policy
+    Bind { slot: Binder },                    // Binder: name site, storage policy, type and initializer
     Lambda { params: Vec<Binder>, result: Option<Use>, body: Use },
     Select { subject: Option<Use>, arms: Vec<Arm> },   // no subject for a static choice
     Iterate { domain: Use, binders: Vec<Binder>, body: Use, collect: CollectionMode },
@@ -255,6 +255,45 @@ Fixed by #1437 in `crates/hgl_analyser/src/body/`:
 - **Catalogue** (`origin.rs`): one `WrittenForm` per node kind, the kind without `Expr` or `Stmt` (`ExprStmt` is `Expr`, `FnExpr` is `Fn`); `RunItem`, `StoreItem`; literal classes `Integer`, `Float`, `String`, `TextBlock`, `Bool`, `Null`, `Duration`, `Tenor`, `Temporal`; `Missing`, `Recovered`, `UnreadComparison`. The parser's `Error` kind is `Error`. `Recovered` wraps a node whose grammar left children unread.
 - **Primitives** (`terms.rs`): `aggregate(product|sequence|braces)`, `type(Tuple|List|Set|Dict|RollingWindow|Endpoint|Atomic|Result|Delta|Nullable|StripNull|PackMember|Pack|Function)`, `specialize`, `type_query`, `predicate(and|or|not|membership|is|equal|not_equal|call)`, `range`, `store`, `capability`, `hook(start|stop|when)`, `yield`, `assert`, `raises`, `eval`, `run`, `instantiate`. Identities: the binary and unary operator identities, `getitem_`, `getattr_`.
 - **Departures from the sketch.** Origin tables are owner-local, as term IDs are, so a fence needs no table of its own; the file header keeps the origins no owner holds. `Iterate` carries `each` or `while`. A `Binder` carries its modifiers, written type, default and cardinality. A term records the origin it was made at (`term_sites`), the blame site of a generated term. A block's last expression statement is its `tail`. A test's helpers and a context's items are owners of their own, and an owner's site index includes theirs, as `node_at`'s scan of the test does; an example is no child of the declaration it documents.
+
+### Slice 2 record
+
+Fixed by #1438:
+
+- **Converted.** `assemble`, `declare`, `imports`, `documentation`'s SDOC-3 check and `resolve` read file headers, descriptors, core terms and origins. `body::boundary` holds the checked list and its test.
+- **Published by term.** `Module::bindings` keys each resolved reference by the `TermKey` of its `Ref`: its owner and term. `Module::decided` keys each GEN-14 decision by its `Select`'s. A `TermKey` has private fields and is made from an owner and a term only, so every use of a term, `(x)` or `x`, finds it (#1458 review, finding 1). The by-location `uses` and `decisions` stay for unconverted readers.
+- **Records.** `Declaration`, `Test`, `RunStatement` and `StoreStatement` carry their `OwnerId`; `ModuleFile` its header index; `Module::instantiation_owners` parallels `instantiations`. Each still carries its syntax handle for unconverted readers. A converted pass attaches it with `Bridge::handle` and never reads it. A stand-in for a written query outside every owner has no owner: `Declaration::owner` is an `Option`.
+- **Builder additions.** A `NameKey::Lexical` path holds token sites, `::` included, so a fault is reported at the segment written and `a::` stays qualified. Descriptor words (name, `export`, `const`, `impl`, integration, timeout) come from the parser's item accessors. Owners and headers keep attached documentation comments and their first token. Headers keep the module-path and import-path origins, the fallback source text and each example's documented site and fence. A struct's `requires` is a `Requires` root, and a qualified constraint call's callee is a reference at its `QualifiedName`. A second `properties<T>` clause stayed under a `Recovered` root until #1468.
+- **Outside analysis.** The SDOC-4 views `hgl_doc` calls after analysis moved to `documentation/view.rs`, which reads the syntax handle until #1043. `Comment::of_text` reads a comment from its text.
+
+### Clean-parse record
+
+Fixed by #1468 (#1458 review, findings 2, 3, 5, 6 and 7):
+
+- **Clean-parse check.** `body::clean` lists every `Recovered` and `Missing` origin, every gap at a written node, and every name token no term, binder or descriptor holds. The analyser's corpus test runs it over each clean parse of the pinned specification and core, Core and `examples/`, and requires none. Every file must parse cleanly; the fragments that do not are listed with their parser issues. The stats line adds `recovered`, `missing` and `gaps`.
+- **Forms it found.** Each `properties<…>` clause is a `PropertyClause` of the descriptor, its domain types roots `PropertyDomain(n)`, its properties members. A `for f without key, index` gives `f` and each key a `Ref` at the clause, inputs `for` and `without` of the pack; as the parser reads it, the name after `for` is the callable, `without` included. An annotation's word, `in` of `key in arg_keys(Ps)` and `unbounded` are keywords. A binder's extra children are under a `Recovered` gap, as an owner's are.
+- **Bridge.** `Bridge::use_of(owner, node)` gives the use `Lower::lower` made of a node: a wrapper's is its operand's term at the wrapper, a recovered node's its `Recovered` gap, a qualified callee's the callee edge. Verification fails on a node a term was made at that records no use, but the owner's own node and a `for` clause. `Bridge::node` is `None` for a synthetic origin.
+- **Keys.** An example's `SourceOwner` ordinal is its index among its file's examples, and `example` marks it; its fence position is `ExampleTarget::position`. Verification checks that no two owners share a key.
+- **One place.** `Bind` holds its type and initializer in its binder only, as `annotation` and `default`.
+
+### Slice 3 record
+
+Fixed by #1439:
+
+- **Converted.** `forms`, `phases` (classify and check), `laws` and `signatures` with `signatures/native.rs` read descriptor binders, roots, core edges and origins, and join the checked list.
+- **Reading a body.** `body::walk` reaches each term of a set of roots once and notes a lambda's; its written nodes come in source order, which is the passes' diagnostic order. A recovered node's own use is its `Recovered` gap's first child, and its extra children the rest. A body's statements are its region's steps and tail.
+- **Mixed readers.** A typing reader holding a node finds its owner and use with `Bridge::locate_node` (the innermost owner node above it) and asks `laws`, through `crate::syntax`; a converted pass hands `constant::typed_use` a use, whose node `Bridge::node_of_use` gives. `Module::is_source` answers from classification.
+- **Builder addition.** A descriptor keeps its result annotation's origin (`result_at`), which holds a `-> ref` (FN-16).
+
+### Slice 4 record
+
+Fixed by #1440:
+
+- **Converted.** `read` with `read/scan.rs`, `read/forms.rs`, `read/applications.rs`, `read/declarations.rs` and `read/packs.rs`, `types.rs` and `constant.rs` read descriptor binders, roots, core edges and origins, and join the checked list. The checked list now also forbids the bridge's `use_of`.
+- **Written order.** The scan reads an owner's written nodes from its roots in source order (`walk::written`): a declaration's every root, a test's block, a run or store statement's and an `instantiate` item's roots. A construction's generic argument list is the first `GenericArgs` origin inside its node, before its arguments.
+- **What holds a type.** `walk::Parents` records for each term the root slot or the parent edge that first reaches it. The reader turns that into the node the parser's tree had around it: a slot's binder or clause, a generic argument list for the generic inputs of a specialization, a construction or an instantiation, an input's own node (`Arg`, `FunctionTypeParam`, `ReturnType`) where the input has one, and a wrapper (`(e)`) by its `wrapped` origin.
+- **Written form.** `walk::name` gives the name a node writes, its reference's or its callee's; `walk::text` a node's text from its descendants' tokens, a space where trivia stood. An empty `{}` of configuration has no term: the constant reader finds its origin among the operation's descendants (`walk::written_within`).
+- **Constants.** The reader takes an owner and a use. Bindings are looked up by the name token's offset, as every caller's table keys them. A constant's type and expression are the first of its type and value roots that is, and that is not, a written type. Typing still asks for a cold `type(e)` by node: `values::query_type_of` finds it from the use. Typing readers that hold a node hand the reader the use it lowered to (`crate::syntax::constant_read`, `constant_typed`).
 
 ### Acceptance evidence
 

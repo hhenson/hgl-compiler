@@ -54,11 +54,11 @@ use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::NodeFiltered;
 
-use crate::constant::{is_unevaluated_type_query_use, literal};
 use crate::hir::{Callee, Expr, ExprKind, Value, walk_statements};
 use crate::program::{Binding, DeclarationKind, Program, Role};
-use crate::read::{bare_struct_generic_defaults, default_of, parameters, type_child};
+use crate::syntax::{bare_struct_generic_defaults, default_of, parameters, type_child};
 use crate::syntax::{child, name_node_for_span, pack_key_branches, tokens};
+use crate::syntax::{is_unevaluated_type_query_use, literal};
 use crate::types::{Detail, NamedKind, Type};
 use crate::values::{
     ForwardingInstance, ParameterDefaultRead, has_forwarded_calls, reread_parameter_default,

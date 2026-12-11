@@ -750,15 +750,40 @@ const fn schema_argument<...Ts>(args: ...{Ts}) -> i64 => takes_value(schemas(arg
     );
 }
 
-/// UNIT-10: a declaration or parameter named schemas still binds its call.
+/// GEN-10: A discarded schema view still takes exactly one pack operand.
+#[test]
+fn a_discarded_schema_view_requires_one_pack_operand() {
+    let checked = module(concat!(
+        "const fn borrow<...Ts>(args: ...{Ts}) {\n",
+        "    schemas()\n",
+        "    ((schemas))(1, 2)\n",
+        "    schemas(1)\n",
+        "    schemas(args, ...args)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:5 local:type/schemas.form GEN-10",
+            "m.hgl:4:7 local:type/schemas.form GEN-10",
+            "m.hgl:5:5 local:type/schemas.form GEN-10",
+            "m.hgl:6:5 local:type/schemas.form GEN-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-10 and EXPR-2: a declaration or parameter named schemas keeps its signature.
 #[test]
 fn a_callable_named_schemas_keeps_ordinary_binding() {
     let checked = check(&[
         (
             "declared.hgl",
             r#"module probes.declared
-const fn schemas(value: i64) -> i64 => value
-const fn named() -> i64 => schemas(1)
+const fn schemas(left: i64, right: i64) -> i64 => left + right
+const fn named() -> i64 => schemas(1, 2)
+const fn missing() -> i64 => schemas(1)
 "#,
         ),
         (
@@ -768,5 +793,10 @@ const fn through_parameter(schemas: const fn(i64) -> i64) -> i64 => schemas(2)
 "#,
         ),
     ]);
-    assert!(checked.summary().is_empty(), "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["declared.hgl:4:30 type/argument.missing EXPR-2"],
+        "{}",
+        checked.report
+    );
 }

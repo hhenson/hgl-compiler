@@ -93,7 +93,7 @@ impl<'a> Typer<'a> {
     ) -> Option<bool> {
         let (_, condition) = required(self.env.program, target)?;
         self.apply_law_defaults(target, signature, defaulted, bindings, argument);
-        let laws = crate::laws::verdicts(&condition, &|node| {
+        let laws = super::super::law_calls::verdicts(&condition, &|node| {
             self.law_answer(target, signature, node, argument)
         });
         let arguments: Vec<_> = signature

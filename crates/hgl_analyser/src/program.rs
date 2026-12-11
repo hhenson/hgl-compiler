@@ -11,6 +11,7 @@ use hgl_parser::ast::{AstNode, SourceFile};
 use hgl_parser::{HasSpan, SyntaxNode};
 use hgl_source::{FileId, Span};
 
+use crate::body::{OwnerId, TermKey};
 use crate::declared::names_one_of;
 use crate::hir::{Body, DefaultExpr, Run};
 use crate::types::{
@@ -80,6 +81,12 @@ pub struct Program {
     /// What each generic declaration leaves to its instances (GEN-7),
     /// recorded where it is admitted ([`Program::obligations`]).
     pub(crate) deferred_uses: std::cell::RefCell<crate::obligations::Deferred>,
+    /// The body tree of the files analysed and its bridge to their
+    /// syntax (#1254), from assembly on; `None` for a program not made
+    /// by analysis. Debug builds check each `Typer::node_at` answer
+    /// against its site index, a target's reads after analysis
+    /// included.
+    pub(crate) body_tree: Option<std::rc::Rc<crate::body::Built>>,
 }
 
 impl Program {
@@ -276,10 +283,11 @@ pub struct Module {
     /// Names the module uses that nothing binds: no local, parameter,
     /// declaration, import, or declaration of the prelude (UNIT-10,
     /// UNIT-11), each once, where it is first used. In a program that
-    /// has core's module each is reported, `name.unknown`, but for the
-    /// two forms of the language no pass reads yet, `types` and
-    /// `schemas` (GEN-9, GEN-10). In one that has not, no prelude is
-    /// known, and they are only listed here.
+    /// has core's module each unresolved use reports `name.unknown`.
+    /// The `types(Ts)` and `schemas(pack)` view calls are also listed
+    /// here when unbound, and are checked as language forms (GEN-10).
+    /// In a program without core, no prelude is known and unresolved
+    /// uses are only listed here.
     pub prelude_names: Vec<PreludeName>,
     /// Every name used in the module's signatures, bodies, types and
     /// constraints that resolved, with what it resolved to (UNIT-10), in
@@ -300,6 +308,17 @@ pub struct Module {
     /// What each `name<...>(...)` the parser left undecided was decided
     /// to be (GEN-14).
     pub decisions: Vec<Decision>,
+    /// What each resolved reference is bound to (UNIT-10), by the key of
+    /// its `Ref` term in the body store: the published form of
+    /// [`Module::uses`] that converted readers key by (#1254).
+    pub(crate) bindings: HashMap<TermKey, Binding>,
+    /// Statement loop locations that the resolver classified as GEN-17 pack loops.
+    pub(crate) pack_key_loops: HashSet<Location>,
+    /// What each undecided `name<...>(...)` was decided to be (GEN-14),
+    /// by the key of its static selection's term: `Some(true)` for the
+    /// construction, `Some(false)` for the comparison, `None` for an
+    /// unresolved name. The published form of [`Module::decisions`].
+    pub(crate) decided: HashMap<TermKey, Option<bool>>,
     /// What the types of each declaration are: its signature, or its
     /// fields. One for each of `declarations`, in the same order.
     pub details: Vec<Detail>,
@@ -366,6 +385,10 @@ pub struct Module {
     /// a declaration that is no temporal function or has no body
     /// written in HGL.
     pub phases: Vec<Option<Phase>>,
+    /// Which declarations are sources (SOURCE-1), as phase
+    /// classification found them: one entry for each of `declarations`,
+    /// in the same order ([`Module::is_source`]).
+    pub(crate) sources: Vec<bool>,
     /// The module's declaration scope: for each name, the positions in
     /// `declarations` of what it is bound to. One, or the two of a
     /// temporal and value pair (FN-4).
@@ -373,9 +396,13 @@ pub struct Module {
     /// The module's `instantiate` items, each with the position of its
     /// file in `files`. They declare nothing, and name what they request.
     pub(crate) instantiations: Vec<(usize, SyntaxNode)>,
+    /// The owner of each of `instantiations`, in the same order (#1254).
+    pub(crate) instantiation_owners: Vec<OwnerId>,
     /// The module's `errors` blocks, each with the position of its file
     /// in `files`, in file and source order (ERR-16).
     pub(crate) error_blocks: Vec<(usize, hgl_parser::ast::ErrorCodesDecl)>,
+    /// The owner of each of `error_blocks`, in the same order (#1254).
+    pub(crate) error_block_owners: Vec<OwnerId>,
     /// The codes the module's own `errors` block declares: the first
     /// block's, less each code the block writes twice or the catalogue
     /// already has as an execution code (ERR-16).
@@ -433,9 +460,7 @@ impl Module {
     /// `yield` is a source"). A `yield` in an anonymous function inside
     /// it is that function's. An instance of a generic source is one too.
     pub fn is_source(&self, declaration: usize) -> bool {
-        self.declarations
-            .get(declaration)
-            .is_some_and(crate::phases::is_source)
+        self.sources.get(declaration).copied().unwrap_or(false)
     }
 
     /// The declarations `name` is bound to in the module's scope: none,
@@ -474,6 +499,9 @@ pub struct ModuleFile {
     pub imports: Vec<Import>,
     /// The file's syntax tree.
     pub(crate) syntax: SourceFile,
+    /// The position of the file's header in the body store
+    /// (`crate::body::BodyStore::files`).
+    pub(crate) header: usize,
 }
 
 /// One name bound by a `use` line.
@@ -704,6 +732,12 @@ pub struct Declaration {
     pub file: usize,
     /// The declaration's syntax tree.
     pub(crate) syntax: SyntaxNode,
+    /// The declaration's owner in the body store (#1254), whose site
+    /// index `Typer::node_at` answers as (#1469). A stand-in has the
+    /// owner of what it reads: a test's, a store or run statement's, an
+    /// `instantiate` item's. `None` for a stand-in for a written query
+    /// that no declaration or `instantiate` item holds.
+    pub(crate) owner: Option<OwnerId>,
 }
 
 impl Declaration {
@@ -735,6 +769,7 @@ impl Declaration {
         at: Location,
         file: usize,
         syntax: &SyntaxNode,
+        owner: Option<OwnerId>,
         test_only: bool,
     ) -> Declaration {
         Declaration {
@@ -746,6 +781,7 @@ impl Declaration {
             test_owner: None,
             file,
             syntax: syntax.clone(),
+            owner,
         }
     }
 }
@@ -772,6 +808,8 @@ pub struct Test {
     pub file: usize,
     /// The test's syntax tree.
     pub(crate) syntax: SyntaxNode,
+    /// The test's owner in the body store (#1254).
+    pub(crate) owner: OwnerId,
     /// Names private to this test, as positions in the module's declarations.
     pub(crate) scope: HashMap<String, Vec<usize>>,
 }
@@ -793,6 +831,8 @@ pub struct StoreStatement {
     pub file: usize,
     /// The statement's syntax tree: a `StoreStmt`.
     pub(crate) syntax: SyntaxNode,
+    /// The statement's owner in the body store (#1254).
+    pub(crate) owner: OwnerId,
 }
 
 impl StoreStatement {
@@ -816,6 +856,8 @@ pub struct RunStatement {
     pub file: usize,
     /// The statement's syntax tree: a `RunStmt`.
     pub(crate) syntax: SyntaxNode,
+    /// The statement's owner in the body store (#1254).
+    pub(crate) owner: OwnerId,
 }
 
 impl RunStatement {

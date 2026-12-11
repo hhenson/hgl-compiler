@@ -3,8 +3,8 @@
 use crate::common;
 
 use common::check;
-use hgl_analyser::hir::{ExprKind, Value};
-use hgl_analyser::{Constant, ConstantValue, NamedKind, Scalar, Type};
+use hgl_analyser::hir::{ExprKind, Stmt, Value};
+use hgl_analyser::{Argument, Constant, ConstantValue, NamedKind, Scalar, Type};
 
 /// GEN-13: a generic or nominal type name does not denote an ordinary value.
 #[test]
@@ -361,6 +361,49 @@ const fn b() -> Token<type(a())> => Token<type(a())>(n: 2)
 "#,
     )]);
     assert!(!cycle.findings.is_empty());
+}
+
+/// NATIVE-6, TYPE-18, GEN-13: a property read carries the resolved
+/// generic argument of its declared type.
+#[test]
+fn native_property_reads_carry_resolved_type_arguments() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+struct Tagged<const Kind: Type> { value: i64 }
+native type Handle {
+    item: Tagged<type(one())>
+}
+const fn one() -> i64 => 1
+const fn read(handle: Handle) -> Tagged<type(1)> => handle.item
+"#,
+    )]);
+    let module = checked.program.module("m").unwrap();
+    let index = module
+        .declarations
+        .iter()
+        .position(|d| d.name == "read")
+        .unwrap();
+    let body = module.bodies[index].as_ref().unwrap();
+    let [
+        Stmt::Return {
+            value: Some(member),
+            ..
+        },
+    ] = body.statements.as_slice()
+    else {
+        panic!("expected a property return, got {:?}", body.statements);
+    };
+    assert!(matches!(member.kind, ExprKind::Field { member: 0, .. }));
+    assert!(
+        matches!(&member.ty, Type::Named { name, arguments, .. }
+            if name == "Tagged" && matches!(arguments.as_slice(),
+                [Argument::Constant(Constant { value: ConstantValue::Type(ty), .. })]
+                    if **ty == Type::Scalar(Scalar::I64))),
+        "unexpected property type: {:?}",
+        member.ty
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
 /// TYPE-18 and GEN-13: a field and its initializer agree when both describe

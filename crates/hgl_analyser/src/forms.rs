@@ -9,56 +9,73 @@
 //!
 //! The lexer likewise admits one literal the domain does not: 2^63,
 //! which is an integer only under a minus (LEX-7).
+//!
+//! It reads the body tree (`crate::body`, slice 3 of #1254): each
+//! owner's descriptor binders, its core terms and the origins they were
+//! written at. A rule about how something was written reads the origin's
+//! form and tokens (body-tree design, rule 3).
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_lexer::literal::decode_integer;
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
+use hgl_lexer::literal::{MAX_INTEGER_MAGNITUDE, decode_integer};
 use hgl_source::FileId;
 
-use crate::constant::is_least_magnitude;
-use crate::program::{DeclarationKind, Program, Role};
-use crate::syntax::{child, test_statements, tokens};
+use crate::body::terms::{Head, Operand, Role};
+use crate::body::walk::{extras, own, reached, roots, written};
+use crate::body::{BodyStore, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm};
+use crate::program::{DeclarationKind, Program, Role as CallableRole};
 use crate::{codes, error};
 
 /// Checks every declaration of the program.
-pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
+pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         for declaration in &module.declarations {
             let file = module.files[declaration.file].file;
-            let node = &declaration.syntax;
+            // Each declaration a module lists has an owner (#1438).
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            let body = store.owner(owner);
             if matches!(
-                node.kind(),
-                SyntaxKind::FnDecl | SyntaxKind::OperatorDecl | SyntaxKind::NativeFnDecl
+                body.origin(body.at).form,
+                WrittenForm::FnDecl | WrittenForm::OperatorDecl | WrittenForm::NativeFnDecl
             ) {
-                packs(node, file, diagnostics);
+                packs(body, file, diagnostics);
             }
-            configuration_parameters(node, file, diagnostics);
+            configuration_parameters(body, file, diagnostics);
             if let DeclarationKind::NativeImplementation(role)
             | DeclarationKind::NativeCandidateImplementation(role) = declaration.kind
             {
-                hooks(node, file, role, diagnostics);
+                hooks(body, file, role, diagnostics);
             }
-            integer_range(node, file, diagnostics);
-            cardinalities(node, file, diagnostics);
+            integer_range(body, roots(body), file, diagnostics);
+            cardinalities(body, file, diagnostics);
         }
         for test in &module.tests {
             let file = module.files[test.file].file;
-            for statement in test_statements(&test.syntax) {
-                integer_range(&statement, file, diagnostics);
-            }
+            let body = store.owner(test.owner);
+            // The test's statements: its block's.
+            integer_range(body, body.root(Slot::Body), file, diagnostics);
         }
-        for (file, node) in &module.instantiations {
-            integer_range(node, module.files[*file].file, diagnostics);
+        for ((file, _), owner) in module
+            .instantiations
+            .iter()
+            .zip(&module.instantiation_owners)
+        {
+            let body = store.owner(*owner);
+            integer_range(body, roots(body), module.files[*file].file, diagnostics);
         }
         // RUN-1: an application's run statement is read as a test's
         // block is, and its literals are held to the same.
         if let Some(run) = &module.run {
-            integer_range(&run.syntax, module.files[run.file].file, diagnostics);
+            let body = store.owner(run.owner);
+            integer_range(body, roots(body), module.files[run.file].file, diagnostics);
         }
         // UNIT-14: and so are the statements that set its store.
         for statement in &module.store {
+            let body = store.owner(statement.owner);
             integer_range(
-                &statement.syntax,
+                body,
+                roots(body),
                 module.files[statement.file].file,
                 diagnostics,
             );
@@ -66,25 +83,52 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
     }
 }
 
-/// FN-18 permits ordinary and `const` configuration parameters.
-fn configuration_parameters(declaration: &SyntaxNode, file: FileId, diagnostics: &mut Diagnostics) {
-    let Some(list) = child(declaration, SyntaxKind::ConfigParamList) else {
-        return;
+/// The keyword of each hook of a native implementation's contract body,
+/// `start`, `when` or `stop`, in written order (NATIVE-3). None for a
+/// declaration with no contract body.
+pub(crate) fn native_hooks(body: &OwnerBody) -> Vec<&TokenSite> {
+    let Some(contract) = body.root(Slot::Contract) else {
+        return Vec::new();
     };
-    for parameter in list.children() {
-        let forbidden = tokens(&parameter).find_map(|token| {
-            let form = match token.kind() {
-                SyntaxKind::KwRef => "`ref`",
-                SyntaxKind::KwVar => "`var`",
-                SyntaxKind::Ellipsis => "a pack",
-                _ => return None,
-            };
-            Some((token.span(), form))
-        });
-        if let Some((span, form)) = forbidden.or_else(|| {
-            child(&parameter, SyntaxKind::FunctionType)
-                .map(|ty| (ty.span(), "a parameter that takes a function"))
-        }) {
+    let Term::Region { steps, tail } = body.term(contract.term) else {
+        return Vec::new();
+    };
+    steps
+        .iter()
+        .chain(tail)
+        .map(|step| body.origin(own(body, *step).at))
+        .filter(|origin| origin.form == WrittenForm::NativeHook)
+        .filter_map(|origin| origin.tokens.first().map(|(_, token)| token))
+        .collect()
+}
+
+/// FN-18 permits ordinary and `const` configuration parameters.
+fn configuration_parameters(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
+    for parameter in &body.declaration.configuration {
+        let forbidden = body
+            .origin(parameter.at)
+            .tokens
+            .iter()
+            .find_map(|(_, token)| {
+                let form = if token.is_ref() {
+                    "`ref`"
+                } else if token.is_var() {
+                    "`var`"
+                } else if token.is_ellipsis() {
+                    "a pack"
+                } else {
+                    return None;
+                };
+                Some((token.span, form))
+            });
+        let function = || {
+            parameter
+                .annotation
+                .map(|ty| body.origin(own(body, ty).at))
+                .filter(|ty| ty.form == WrittenForm::FunctionType)
+                .map(|ty| (ty.span, "a parameter that takes a function"))
+        };
+        if let Some((span, form)) = forbidden.or_else(function) {
             diagnostics.emit(error(
                 Category::FunctionKind,
                 codes::PARAMETER_CONFIGURATION,
@@ -99,17 +143,20 @@ fn configuration_parameters(declaration: &SyntaxNode, file: FileId, diagnostics:
 /// GEN-10: "`{n}`, `{n:*}`, and `{n:m}` mean exact, minimum, and
 /// inclusive bounded arity." A range has its upper bound at least its
 /// lower.
-fn cardinalities(declaration: &SyntaxNode, file: FileId, diagnostics: &mut Diagnostics) {
-    for cardinality in declaration
-        .descendants()
-        .filter(|node| node.kind() == SyntaxKind::Cardinality)
+fn cardinalities(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
+    // Every cardinality written in the declaration, in written order:
+    // the origins of written nodes stand in the owner's preorder.
+    for cardinality in body
+        .origins
+        .iter()
+        .filter(|origin| origin.written && origin.form == WrittenForm::Cardinality)
     {
-        let bounds: Vec<(SyntaxToken, u64)> = tokens(&cardinality)
-            .filter(|token| token.kind() == SyntaxKind::Int)
-            .filter_map(|token| {
-                let value = decode_integer(token.text()).ok()?;
-                Some((token, value))
-            })
+        let bounds: Vec<(&TokenSite, u64)> = cardinality
+            .tokens
+            .iter()
+            .map(|(_, token)| token)
+            .filter(|token| token.is_integer())
+            .filter_map(|token| Some((token, decode_integer(&token.text).ok()?)))
             .collect();
         // `as_slice` lets the pattern say "exactly two".
         if let [(_, lower), (upper_token, upper)] = bounds.as_slice()
@@ -118,7 +165,7 @@ fn cardinalities(declaration: &SyntaxNode, file: FileId, diagnostics: &mut Diagn
             diagnostics.emit(error(
                 Category::Type,
                 codes::PACK_CARDINALITY,
-                Location::new(file, upper_token.span()),
+                Location::new(file, upper_token.span),
                 format!("a pack holds from {lower} to {upper}: the upper bound is below the lower"),
                 "GEN-10",
             ));
@@ -132,29 +179,71 @@ fn cardinalities(declaration: &SyntaxNode, file: FileId, diagnostics: &mut Diagn
 ///
 /// The least `i64` is written as a minus before 2^63, so the lexer
 /// admits a literal of that magnitude. It is in the domain only as the
-/// operand of that minus; anywhere else it is rejected here.
-fn integer_range(root: &SyntaxNode, file: FileId, diagnostics: &mut Diagnostics) {
-    // `descendants` walks the tree under `root` without calling itself.
-    for literal in root.descendants().filter(is_least_magnitude) {
-        let Some(token) = tokens(&literal).next() else {
+/// operand of that minus; anywhere else it is rejected here. `roots` are
+/// the roots of `body` whose terms are held to it.
+fn integer_range(
+    body: &OwnerBody,
+    roots: impl IntoIterator<Item = Use>,
+    file: FileId,
+    diagnostics: &mut Diagnostics,
+) {
+    let roots: Vec<Use> = roots.into_iter().collect();
+    // The literals written directly under a unary minus: its operand,
+    // and any child the parser left it with beyond its grammar. A
+    // literal in parentheses under one, `-(9223372036854775808)`, is
+    // under the parentheses.
+    let extras = extras(body);
+    let mut under_minus = Vec::new();
+    for reached in reached(body, roots.iter().copied()) {
+        let site = body.term_site(reached.term);
+        let origin = body.origin(site);
+        let Term::Apply {
+            head: Head::Identity("neg_"),
+            inputs,
+        } = body.term(reached.term)
+        else {
             continue;
         };
-        let under_minus = literal.parent().is_some_and(|parent| {
-            parent.kind() == SyntaxKind::UnaryExpr
-                && tokens(&parent)
-                    .next()
-                    .is_some_and(|operator| operator.kind() == SyntaxKind::Minus)
-        });
-        if !under_minus {
+        if origin.form != WrittenForm::Unary
+            || !origin
+                .tokens
+                .first()
+                .is_some_and(|(_, token)| token.is_minus())
+        {
+            continue;
+        }
+        under_minus.extend(
+            inputs
+                .iter()
+                .filter(|input| input.role == Role::Operand(Operand::Sole))
+                .map(|input| input.value.at),
+        );
+        under_minus.extend(
+            extras
+                .get(&site)
+                .into_iter()
+                .flat_map(|rest| rest.iter().map(|kid| kid.at)),
+        );
+    }
+    for site in written(body, roots).into_iter().map(|written| written.site) {
+        let origin = body.origin(site);
+        if origin.form != WrittenForm::Integer {
+            continue;
+        }
+        // A literal the lexer rejected has been reported there.
+        let Some((_, token)) = origin.tokens.first() else {
+            continue;
+        };
+        if !token.is_integer() || decode_integer(&token.text) != Ok(MAX_INTEGER_MAGNITUDE) {
+            continue;
+        }
+        if !under_minus.contains(&site) {
             diagnostics.emit(
                 error(
                     Category::Parse,
                     codes::NUMBER_INTEGER_RANGE,
-                    Location::new(file, token.span()),
-                    format!(
-                        "integer literal `{}` is outside the i64 domain",
-                        token.text()
-                    ),
+                    Location::new(file, token.span),
+                    format!("integer literal `{}` is outside the i64 domain", token.text),
                     "LEX-7",
                 )
                 .with_note("it is an integer only directly under a minus: the least i64"),
@@ -166,47 +255,54 @@ fn integer_range(root: &SyntaxNode, file: FileId, diagnostics: &mut Diagnostics)
 /// FN-8: "Packs have no defaults, cannot be const, and follow all fixed
 /// parameters", and "`...{Fields}` captures the named ones ... where
 /// `Fields` is a declared type pack."
-fn packs(declaration: &SyntaxNode, file: FileId, diagnostics: &mut Diagnostics) {
-    let at = |token: &SyntaxToken| Location::new(file, token.span());
+fn packs(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
+    let at = |token: &TokenSite| Location::new(file, token.span);
     // The declaration's type packs: its generic parameters written
     // `...Name`.
-    let type_packs: Vec<String> = child(declaration, SyntaxKind::GenericParams)
-        .into_iter()
-        .flat_map(|generics| generics.children())
-        .filter(|parameter| tokens(parameter).any(|token| token.kind() == SyntaxKind::Ellipsis))
-        .filter_map(|parameter| tokens(&parameter).find(|token| token.kind() == SyntaxKind::Ident))
-        .map(|name| name.text().to_string())
+    let type_packs: Vec<&str> = body
+        .declaration
+        .generics
+        .iter()
+        .filter_map(|generic| {
+            let tokens = &body.origin(generic.at).tokens;
+            if !tokens.iter().any(|(_, token)| token.is_ellipsis()) {
+                return None;
+            }
+            tokens
+                .iter()
+                .map(|(_, token)| token)
+                .find(|token| token.is_identifier())
+                .map(|name| &*name.text)
+        })
         .collect();
 
-    let parameters = child(declaration, SyntaxKind::ParamList)
-        .into_iter()
-        .flat_map(|list| list.children())
-        .filter(|child| child.kind() == SyntaxKind::Param);
     // The `...` of the first pack met, once one has been.
-    let mut pack_seen: Option<SyntaxToken> = None;
+    let mut pack_seen: Option<&TokenSite> = None;
     // The name of the first parameter met that may be omitted, once one
     // has been.
-    let mut omissible_seen: Option<SyntaxToken> = None;
-    for parameter in parameters {
-        let ellipsis = tokens(&parameter).find(|token| token.kind() == SyntaxKind::Ellipsis);
+    let mut omissible_seen: Option<&TokenSite> = None;
+    for parameter in &body.declaration.parameters {
+        let written = body.origin(parameter.at);
+        let tokens = || written.tokens.iter().map(|(_, token)| token);
+        let ellipsis = tokens().find(|token| token.is_ellipsis());
         // The identifiers before the `:`: the name, after `const` when
         // the parameter has it (FN-5).
-        let before_colon: Vec<SyntaxToken> = tokens(&parameter)
-            .take_while(|token| token.kind() != SyntaxKind::Colon)
-            .filter(|token| token.kind() == SyntaxKind::Ident)
+        let before_colon: Vec<&TokenSite> = tokens()
+            .take_while(|token| !token.is_colon())
+            .filter(|token| token.is_identifier())
             .collect();
-        let Some(name) = before_colon.last() else {
+        let Some(name) = before_colon.last().copied() else {
             continue;
         };
         let Some(ellipsis) = ellipsis else {
             // A fixed parameter.
-            if let Some(pack) = &pack_seen {
+            if let Some(pack) = pack_seen {
                 diagnostics.emit(
                     error(
                         Category::Type,
                         codes::PACK_ORDER,
                         at(name),
-                        format!("parameter `{}` follows a pack", name.text()),
+                        format!("parameter `{}` follows a pack", name.text),
                         "FN-8",
                     )
                     .with_related(at(pack), "the pack is here")
@@ -218,15 +314,14 @@ fn packs(declaration: &SyntaxNode, file: FileId, diagnostics: &mut Diagnostics) 
             // a default or its type is written `T?`. "A `var`
             // parameter is the exception: it is always given, whatever
             // its type".
-            let var = tokens(&parameter).any(|token| token.kind() == SyntaxKind::KwVar);
+            let var = tokens().any(|token| token.is_var());
             let omissible = !var
-                && (tokens(&parameter).any(|token| token.kind() == SyntaxKind::Eq)
-                    || parameter
-                        .children()
-                        .next()
-                        .is_some_and(|ty| ty.kind() == SyntaxKind::NullableType));
-            match (&omissible_seen, omissible) {
-                (None, true) => omissible_seen = Some(name.clone()),
+                && (tokens().any(|token| token.is_equals())
+                    || parameter.annotation.is_some_and(|ty| {
+                        body.origin(own(body, ty).at).form == WrittenForm::NullableType
+                    }));
+            match (omissible_seen, omissible) {
+                (None, true) => omissible_seen = Some(name),
                 (Some(earlier), false) => diagnostics.emit(
                     error(
                         Category::Type,
@@ -234,8 +329,7 @@ fn packs(declaration: &SyntaxNode, file: FileId, diagnostics: &mut Diagnostics) 
                         at(name),
                         format!(
                             "parameter `{}` may not be omitted, and follows `{}`, which may",
-                            name.text(),
-                            earlier.text()
+                            name.text, earlier.text
                         ),
                         "UNIT-8",
                     )
@@ -250,50 +344,48 @@ fn packs(declaration: &SyntaxNode, file: FileId, diagnostics: &mut Diagnostics) 
             diagnostics.emit(error(
                 Category::Type,
                 codes::PACK_CONST,
-                at(&before_colon[0]),
-                format!("pack `{}` cannot be const", name.text()),
+                at(before_colon[0]),
+                format!("pack `{}` cannot be const", name.text),
                 "FN-8",
             ));
         }
-        if let Some(assign) = tokens(&parameter).find(|token| token.kind() == SyntaxKind::Eq) {
+        if let Some(assign) = tokens().find(|token| token.is_equals()) {
             diagnostics.emit(error(
                 Category::Type,
                 codes::PACK_DEFAULT,
-                at(&assign),
-                format!("pack `{}` cannot have a default", name.text()),
+                at(assign),
+                format!("pack `{}` cannot have a default", name.text),
                 "FN-8",
             ));
         }
         // `...{Fields}`: what is in the braces is a declared type pack,
         // by its bare name.
-        if let Some(named) = child(&parameter, SyntaxKind::PackType) {
-            let inner = named.children().next();
-            let payload = inner.as_ref().and_then(|ty| {
-                (ty.kind() == SyntaxKind::EndpointType)
-                    .then(|| ty.children().next())
-                    .flatten()
-            });
+        if let Some(named) = parameter
+            .annotation
+            .map(|ty| own(body, ty))
+            .filter(|ty| body.origin(ty.at).form == WrittenForm::PackType)
+        {
+            let inner = element(body, named);
+            let payload = inner
+                .filter(|ty| body.origin(ty.at).form == WrittenForm::EndpointType)
+                .and_then(|ty| first_operand(body, ty));
             let pack_name = payload
-                .as_ref()
-                .or(inner.as_ref())
-                .filter(|inner| {
-                    inner.kind() == SyntaxKind::NamedType && inner.children().next().is_none()
-                })
-                .and_then(|inner| tokens(inner).find(|token| token.kind() == SyntaxKind::Ident))
-                .filter(|token| type_packs.iter().any(|pack| pack == token.text()));
+                .or(inner)
+                .and_then(|inner| bare_type_name(body, inner))
+                .filter(|name| type_packs.contains(name));
             if pack_name.is_none() {
-                let place = match &inner {
-                    Some(inner) => Location::new(file, inner.span()),
-                    None => Location::new(file, named.span()),
+                let place = match inner {
+                    Some(inner) => body.origin(inner.at).span,
+                    None => body.origin(named.at).span,
                 };
                 diagnostics.emit(
                     error(
                         Category::Type,
                         codes::PACK_UNDECLARED,
-                        place,
+                        Location::new(file, place),
                         format!(
                             "named pack `{}` does not name a type pack of its declaration",
-                            name.text()
+                            name.text
                         ),
                         "FN-8",
                     )
@@ -305,40 +397,71 @@ fn packs(declaration: &SyntaxNode, file: FileId, diagnostics: &mut Diagnostics) 
     }
 }
 
+/// What is written first in a pack's braces: the element type, `{T}` of
+/// `...{T for f}`, or where none is written, the `for` clause.
+fn element(body: &OwnerBody, pack: Use) -> Option<Use> {
+    let Term::Apply { inputs, .. } = body.term(pack.term) else {
+        return None;
+    };
+    inputs
+        .iter()
+        .map(|input| input.value)
+        .find(|value| body.origin(value.at).written)
+}
+
+/// The first operand written in a type constructor, `T` of
+/// `endpoint<T>`.
+fn first_operand(body: &OwnerBody, ty: Use) -> Option<Use> {
+    let Term::Apply { inputs, .. } = body.term(own(body, ty).term) else {
+        return None;
+    };
+    inputs.first().map(|input| input.value)
+}
+
+/// The name a named type writes when it is one bare name, with neither
+/// a qualifier nor generic arguments: `Fields`.
+fn bare_type_name(body: &OwnerBody, ty: Use) -> Option<&str> {
+    if body.origin(ty.at).form != WrittenForm::NamedType {
+        return None;
+    }
+    let Term::Ref(crate::body::terms::NameKey::Lexical(path)) = body.term(ty.term) else {
+        return None;
+    };
+    match path.as_slice() {
+        [name] if name.is_identifier() => Some(&name.text),
+        _ => None,
+    }
+}
+
 /// NATIVE-3: "Start/stop hooks require when and are unique. A native
 /// const implementation stays value-level and admits no temporal
 /// lifecycle hooks."
-fn hooks(implementation: &SyntaxNode, file: FileId, role: Role, diagnostics: &mut Diagnostics) {
-    let Some(body) = child(implementation, SyntaxKind::NativeContractBody) else {
+fn hooks(body: &OwnerBody, file: FileId, role: CallableRole, diagnostics: &mut Diagnostics) {
+    if body.root(Slot::Contract).is_none() {
         return;
-    };
+    }
     // Each hook's keyword: `start`, `when` or `stop`.
-    let hooks: Vec<SyntaxToken> = body
-        .children()
-        .filter(|child| child.kind() == SyntaxKind::NativeHook)
-        .filter_map(|hook| hook.first_token())
-        .collect();
-    let at = |token: &SyntaxToken| Location::new(file, token.span());
+    let hooks = native_hooks(body);
+    let at = |token: &TokenSite| Location::new(file, token.span);
 
-    if role == Role::Value {
+    if role == CallableRole::Value {
         for hook in &hooks {
             diagnostics.emit(error(
                 Category::Phase,
                 codes::NATIVE_CONST_HOOK,
                 at(hook),
-                format!(
-                    "a native const implementation has no `{}` hook",
-                    hook.text()
-                ),
+                format!("a native const implementation has no `{}` hook", hook.text),
                 "NATIVE-3",
             ));
         }
         return;
     }
 
-    let has_when = hooks.iter().any(|hook| hook.kind() == SyntaxKind::KwWhen);
-    for kind in [SyntaxKind::KwStart, SyntaxKind::KwStop] {
-        let mut of_kind = hooks.iter().filter(|hook| hook.kind() == kind);
+    let has_when = hooks.iter().any(|hook| hook.is_when());
+    let is_start: fn(&TokenSite) -> bool = TokenSite::is_start;
+    let is_stop: fn(&TokenSite) -> bool = TokenSite::is_stop;
+    for kind in [is_start, is_stop] {
+        let mut of_kind = hooks.iter().filter(|hook| kind(hook));
         let Some(first) = of_kind.next() else {
             continue;
         };
@@ -348,7 +471,7 @@ fn hooks(implementation: &SyntaxNode, file: FileId, role: Role, diagnostics: &mu
                     Category::Phase,
                     codes::NATIVE_HOOK_WITHOUT_WHEN,
                     at(first),
-                    format!("`{}` needs a `when` hook", first.text()),
+                    format!("`{}` needs a `when` hook", first.text),
                     "NATIVE-3",
                 )
                 .with_note("an implementation with no `when;` denotes a graph, which has no hooks"),
@@ -360,7 +483,7 @@ fn hooks(implementation: &SyntaxNode, file: FileId, role: Role, diagnostics: &mu
                     Category::Phase,
                     codes::NATIVE_DUPLICATE_HOOK,
                     at(later),
-                    format!("a second `{}` hook", later.text()),
+                    format!("a second `{}` hook", later.text),
                     "NATIVE-3",
                 )
                 .with_related(at(first), "the first is here"),

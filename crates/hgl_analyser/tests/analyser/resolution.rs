@@ -462,6 +462,54 @@ fn production_names_no_test_only_declaration() {
     );
 }
 
+/// UNIT-10 and CTRL-12: both statement loops call the parameter and bind
+/// the returned list's elements as ordinary iteration names.
+#[test]
+fn arg_keys_parameter_resolves_in_statement_loop_domains() {
+    let checked = module(concat!(
+        "const fn first(arg_keys: const fn(i64) -> list<i64>) -> i64 {\n",
+        "    for row in arg_keys(1) {\n",
+        "        return row\n",
+        "    }\n",
+        "    for row in (arg_keys(1)) {\n",
+        "        return row\n",
+        "    }\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    assert_eq!(
+        uses(&checked, "m"),
+        [
+            "arg_keys 3:16 -> Parameter",
+            "row 4:16 -> Iteration",
+            "arg_keys 6:17 -> Parameter",
+            "row 7:16 -> Iteration",
+        ]
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// UNIT-10, FN-17 and EXPR-5: a bound call checks its argument
+/// against the callback parameter, including when the domain is grouped.
+#[test]
+fn arg_keys_parameter_checks_statement_loop_call_arguments() {
+    let checked = module(concat!(
+        "const fn probe(arg_keys: const fn(i64) -> list<i64>) {\n",
+        "    for row in arg_keys(\"wrong\") {}\n",
+        "    for row in (arg_keys(\"wrong\")) {}\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:25 type/type.mismatch EXPR-5",
+            "m.hgl:4:26 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 // ---- UNIT-2: aliases ----
 
 /// UNIT-2: "an alias qualifies a public interface with `alias::name`."
@@ -517,6 +565,73 @@ fn an_alias_qualifies_a_public_declaration() {
         ]
     );
     assert_eq!(checked.prelude_names("m"), NONE);
+}
+
+/// UNIT-2, CTRL-12, GEN-17: a qualified loop domain resolves its
+/// exported function and binds a list element as an ordinary iteration name.
+#[test]
+fn arg_keys_alias_resolves_exported_loop_domain() {
+    let checked = check(&[
+        (
+            "feeds.hgl",
+            "module feeds\nexport const fn rows() -> list<i64> => [1]\n",
+        ),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "use feeds as arg_keys\n",
+                "const fn first() -> i64 {\n",
+                "    for row in arg_keys::rows() {\n",
+                "        return row\n",
+                "    }\n",
+                "    return 0\n",
+                "}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        uses(&checked, "m"),
+        ["rows 4:26 -> feeds value function", "row 5:16 -> Iteration"]
+    );
+}
+
+/// UNIT-2, CTRL-12, GEN-17: a qualified loop domain checks the alias
+/// and requires a public declaration for the named function.
+#[test]
+fn arg_keys_alias_reports_qualified_lookup_errors_in_loop_domains() {
+    let checked = check(&[
+        (
+            "feeds.hgl",
+            "module feeds\nconst fn rows() -> list<i64> => [1]\n",
+        ),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "use feeds as arg_keys\n",
+                "const fn probe() {\n",
+                "    for row in arg_keys::rows() {}\n",
+                "    for row in (arg_keys::missing()) {}\n",
+                "}\n",
+            ),
+        ),
+        (
+            "unknown.hgl",
+            "module unknown\nconst fn probe() {\n    for row in (arg_keys::rows()) {}\n}\n",
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:26 module/import.private UNIT-2",
+            "m.hgl:5:27 name/import.unknown_name UNIT-2",
+            "unknown.hgl:3:17 name/alias.unknown UNIT-2",
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 // ---- GEN-1 and GEN-14: generics ----
@@ -689,6 +804,70 @@ fn an_instantiate_request_checks_paired_and_pack_callables() {
         "{}",
         checked.report
     );
+}
+
+/// UNIT-10: Pack-view names used as values or types need ordinary bindings.
+#[test]
+fn unbound_pack_view_names_are_reported_outside_view_calls() {
+    let checked = module(concat!(
+        "const fn bad_types() -> i64 => types\n",
+        "const fn bad_schemas() -> i64 => schemas\n",
+        "const fn bad_type_name(value: types) {}\n",
+        "const fn bad_schema_name(value: schemas) {}\n",
+        "const fn bad_call() -> i64 => types()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:32 name/name.unknown UNIT-10",
+            "m.hgl:3:34 name/name.unknown UNIT-10",
+            "m.hgl:4:31 name/name.unknown UNIT-10",
+            "m.hgl:5:33 name/name.unknown UNIT-10",
+            "m.hgl:6:31 name/name.unknown UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-10 and GEN-10: An unbound runtime view is unknown in a requirement.
+#[test]
+fn a_schema_view_is_unknown_in_an_uncalled_requirement() {
+    let checked = module(concat!(
+        "const fn misplaced<...Ts>(args: ...Ts) -> i64\n",
+        "    requires each T in schemas(args) { T == i64 } => 1\n",
+        "const fn grouped<...Ts>(args: ...Ts) -> i64\n",
+        "    requires each T in ((schemas))(args) { T == i64 } => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:24 name/name.unknown UNIT-10",
+            "m.hgl:5:26 name/name.unknown UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-10 and GEN-10: Pack-view calls can use their language meaning.
+#[test]
+fn pack_view_calls_need_no_binding_in_their_contexts() {
+    let checked = module(concat!(
+        "const fn all<...Ts>(args: ...Ts) -> i64\n",
+        "    requires each T in (types(Ts)) { T == i64 } => 1\n",
+        "const fn some<...Ts>(args: ...Ts) -> i64\n",
+        "    requires any T in types(Ts) { T == i64 } => 1\n",
+        "const fn borrow<...Ts>(args: ...{Ts}) {\n",
+        "    schemas(args)\n",
+        "    ((schemas))(args)\n",
+        "}\n",
+        "const fn use_views() -> i64 {\n",
+        "    borrow(item: 1)\n",
+        "    return all(1) + some(true, 1)\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// GEN-1: "Generic scope covers the whole declaration": the signature,

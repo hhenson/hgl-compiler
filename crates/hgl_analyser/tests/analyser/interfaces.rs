@@ -143,8 +143,9 @@ fn structured_keys_name_the_declarations_parameters() {
 
 /// SDOC-3: the chapter's deliberate rejection, "`Args:` names a
 /// parameter absent from that declaration", and the same of `Type
-/// Args:`. An enum member and a native property have no parameters for
-/// `Args:` to name (`doc.unknown_key`).
+/// Args:`. An enum member, a native property and an error code have no
+/// parameters for `Args:` to name (`doc.unknown_key`). An error code's
+/// ordinary summary is accepted (SDOC-1).
 #[test]
 fn a_key_that_names_nothing_is_rejected() {
     let checked = module(concat!(
@@ -175,6 +176,16 @@ fn a_key_that_names_nothing_is_rejected() {
         "    */\n",
         "    level: i64\n",
         "}\n",
+        "errors {\n",
+        "    /** The lot is invalid.\n",
+        "\n",
+        "    Args:\n",
+        "        price: Absent.\n",
+        "    */\n",
+        "    \"order.lot\",\n",
+        "    /** The price is invalid. */\n",
+        "    \"order.price\",\n",
+        "}\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -183,6 +194,7 @@ fn a_key_that_names_nothing_is_rejected() {
             "m.hgl:10:5 name/doc.unknown_key SDOC-3",
             "m.hgl:17:9 name/doc.unknown_key SDOC-3",
             "m.hgl:25:9 name/doc.unknown_key SDOC-3",
+            "m.hgl:33:9 name/doc.unknown_key SDOC-3",
         ]
     );
 }

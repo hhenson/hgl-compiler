@@ -18,28 +18,40 @@
 //! What a name *is* does not matter here: a type, a function and a local
 //! are found the same way. Whether the thing found fits where it is used
 //! is for the passes that know types.
+//!
+//! It reads the body store (`crate::body`, #1254): each owner's
+//! descriptor and roots, its core terms in written order, and the origins
+//! of those terms where a rule depends on how a name was written. It
+//! publishes what it finds twice: by location ([`Module::uses`],
+//! [`Module::decisions`]) for the passes that read the parser's trees
+//! still, and by term (`Module::bindings`, `Module::decided`) for
+//! those that read the store.
 
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_parser::{HasSpan, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::FileId;
 
+use crate::body::origin::Origin;
+use crate::body::terms::{
+    Binder, CollectionMode, Head, Input, IterationKind, Match, NameKey, Operand, Policy, Predicate,
+    Primitive, Role as InputRole, StaticChoice, TypeConstructor,
+};
+use crate::body::{
+    BodyStore, OwnerBody, OwnerId, OwnerRole, Slot, Term, TermId, TermKey, TokenSite, Use,
+    WrittenForm,
+};
 use crate::hir::{self, Callee, EndpointOperation, ExprKind};
 use crate::program::{
     Binding, Decision, DeclarationKind, ImportKind, LocalKind, Module, NameUse, PreludeName,
     Program, RUN_CONFIG,
 };
-use crate::syntax::{
-    FIELD_TYPES, child, has_token, is_arg_keys_call, is_field_types_view, leads_its_test,
-    name_before_less_than, name_token, pack_for_names, parent_outside_grouping, suppresses_warning,
-    tokens, ungrouped,
-};
-use crate::{Detail, INJECTABLES, RESULT_FORMS, Type, codes, error, warning};
+use crate::{Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Type, codes, error, warning};
 
-/// Resolves the names of every module, filling in [`Module::uses`] and
-/// [`Module::decisions`] and adding to [`Module::prelude_names`].
-pub(crate) fn resolve(program: &mut Program, diagnostics: &mut Diagnostics) {
+/// Resolves the names of every module, filling in [`Module::uses`],
+/// [`Module::decisions`] and their forms by term, and adding to
+/// [`Module::prelude_names`].
+pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for index in 0..program.modules.len() {
         // A module is made from at least one file.
         let Some(first) = program.modules[index].files.first() else {
@@ -49,10 +61,13 @@ pub(crate) fn resolve(program: &mut Program, diagnostics: &mut Diagnostics) {
         // What it finds is taken out when it is done, and written back.
         let mut resolver = Resolver {
             program,
+            store,
             module: &program.modules[index],
             index,
             file: 0,
             file_id: first.file,
+            // No owner until `enter` points the walk at one.
+            owner: None,
             in_test: false,
             test_owner: None,
             configures: false,
@@ -61,6 +76,9 @@ pub(crate) fn resolve(program: &mut Program, diagnostics: &mut Diagnostics) {
             inherited: HashMap::new(),
             diagnostics,
             uses: Vec::new(),
+            bindings: HashMap::new(),
+            pack_key_loops: HashSet::new(),
+            decided: HashMap::new(),
             contextual_type_reports: HashMap::new(),
             default_type_reports: HashMap::new(),
             hidden_callables: HashMap::new(),
@@ -68,21 +86,18 @@ pub(crate) fn resolve(program: &mut Program, diagnostics: &mut Diagnostics) {
             decisions: Vec::new(),
         };
         resolver.module();
-        let (
+        let Resolver {
             mut uses,
             prelude,
             decisions,
+            bindings,
+            pack_key_loops,
+            decided,
             hidden_callables,
             contextual_type_reports,
             default_type_reports,
-        ) = (
-            resolver.uses,
-            resolver.prelude,
-            resolver.decisions,
-            resolver.hidden_callables,
-            resolver.contextual_type_reports,
-            resolver.default_type_reports,
-        );
+            ..
+        } = resolver;
 
         let module = &mut program.modules[index];
         // File order, then source order.
@@ -95,6 +110,9 @@ pub(crate) fn resolve(program: &mut Program, diagnostics: &mut Diagnostics) {
         uses.sort_by_key(|used| (position[&used.at.file], used.at.span.start));
         module.uses = uses;
         module.decisions = decisions;
+        module.bindings = bindings;
+        module.pack_key_loops = pack_key_loops;
+        module.decided = decided;
         module.hidden_callables = hidden_callables;
         module.contextual_type_reports = contextual_type_reports;
         module.default_type_reports = default_type_reports;
@@ -110,8 +128,32 @@ pub(crate) fn resolve(program: &mut Program, diagnostics: &mut Diagnostics) {
     }
 }
 
+/// Whether an owner acknowledges a warning by its code (ERR-10): one of
+/// its `@suppress_warning("code")` annotations names it.
+fn suppresses_warning(body: &OwnerBody, code: &str) -> bool {
+    body.declaration
+        .annotations
+        .iter()
+        .map(|&annotation| body.origin(annotation))
+        .filter(|annotation| annotation.form == WrittenForm::WarningAnnotation)
+        .filter_map(|annotation| {
+            annotation
+                .tokens
+                .iter()
+                .map(|(_, token)| token)
+                .find(|token| token.is_string())
+        })
+        .any(|string| {
+            hgl_lexer::literal::decode_string(&string.text).is_ok_and(|value| value == code)
+        })
+}
+
 /// Warn once at each function-typed binding that hides a callable (UNIT-12).
-pub(crate) fn warn_hidden_callables(program: &Program, diagnostics: &mut Diagnostics) {
+pub(crate) fn warn_hidden_callables(
+    program: &Program,
+    store: &BodyStore,
+    diagnostics: &mut Diagnostics,
+) {
     let code = codes::NAME_HIDES_FUNCTION;
     for module in &program.modules {
         if module.hidden_callables.is_empty() {
@@ -136,7 +178,9 @@ pub(crate) fn warn_hidden_callables(program: &Program, diagnostics: &mut Diagnos
             }
         };
         for (index, declaration) in module.declarations.iter().enumerate() {
-            let suppressed = suppresses_warning(&declaration.syntax, code);
+            let suppressed = declaration
+                .owner
+                .is_some_and(|owner| suppresses_warning(store.owner(owner), code));
             if let Some(Detail::Callable(signature)) = module.details.get(index) {
                 for parameter in &signature.parameters {
                     report(
@@ -162,7 +206,7 @@ pub(crate) fn warn_hidden_callables(program: &Program, diagnostics: &mut Diagnos
         }
         for (test, body) in module.tests.iter().zip(&module.test_bodies) {
             if let Some(body) = body {
-                let suppressed = suppresses_warning(&test.syntax, code);
+                let suppressed = suppresses_warning(store.owner(test.owner), code);
                 visit_body_bindings(body, &mut |bound| {
                     report(&bound.name, bound.at, &bound.ty, suppressed);
                 });
@@ -222,12 +266,16 @@ struct Hidden {
 
 struct Resolver<'a> {
     program: &'a Program,
+    store: &'a BodyStore,
     /// The module being resolved, and its position in the program.
     module: &'a Module,
     index: usize,
     /// The file being resolved: its position in the module, and itself.
     file: usize,
     file_id: FileId,
+    /// The owner whose terms are being walked: `None` before the first
+    /// `enter`, so a read before it fails rather than reading owner 0.
+    owner: Option<OwnerId>,
     /// True inside a test or a test helper, where the module's test
     /// scope is visible (TST-1).
     in_test: bool,
@@ -244,6 +292,12 @@ struct Resolver<'a> {
     inherited: HashMap<(usize, usize), Vec<Hidden>>,
     diagnostics: &'a mut Diagnostics,
     uses: Vec<NameUse>,
+    /// What each resolved reference is bound to, by its `Ref` term.
+    bindings: HashMap<TermKey, Binding>,
+    /// Statement loops whose domain resolved as the GEN-17 pack form.
+    pack_key_loops: HashSet<Location>,
+    /// What each undecided `<…>` run was decided to be, by its `Select`.
+    decided: HashMap<TermKey, Option<bool>>,
     /// Value-only reports wait for the GEN-14 argument kind to be known.
     contextual_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
     default_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
@@ -252,25 +306,151 @@ struct Resolver<'a> {
     decisions: Vec<Decision>,
 }
 
-// ---- Reading the tree ----
+// ---- Reading the store ----
 
-/// The identifier tokens directly inside `node`, in order.
-fn identifiers(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
-    node.children_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| token.kind() == SyntaxKind::Ident)
+/// What encloses a term, where a rule depends on it. Each is what the
+/// term's written node stands directly inside, unless it says it looks
+/// through parentheses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Parent {
+    /// Nothing a rule asks about.
+    Other,
+    /// The callee of a call, `f(x)`: the head of the application written
+    /// as a call `call`. `view` is true where the call is what an `each`
+    /// or an `any` iterates, through parentheses (GEN-10).
+    Callee { call: TermId, view: bool },
+    /// The parenthesized callee of a call, as in `(schemas)(pack)`.
+    GroupedCallee,
+    /// What an `each` or an `any` iterates, through parentheses.
+    QuantifierDomain,
+    /// A generic argument, written in `<…>`.
+    GenericArgument,
+    /// An entry of a keyed collection, `{k: v}`.
+    KeyedEntry,
+    /// The key of an entry of a keyed collection.
+    KeyedKey,
+    /// A spread argument, `...e`, or the initializer of a `let`, through
+    /// parentheses: where a pack loop may stand (FN-19).
+    PackPlace,
+    /// A test's own block (TST-17).
+    TestBlock,
+    /// A statement of a test's block before which every statement is an
+    /// `inject` (TST-17).
+    LeadingStep,
 }
 
-/// True when `node` is the name a call calls, `name(...)`, or is a
-/// call that writes generic arguments after its name, `name<T>(...)`.
-fn is_callee(node: &SyntaxNode) -> bool {
-    match node.kind() {
-        SyntaxKind::NameExpr => node.parent().is_some_and(|call| {
-            call.kind() == SyntaxKind::CallExpr && call.children().next().as_ref() == Some(node)
-        }),
-        SyntaxKind::TypedConstructor | SyntaxKind::UndecidedConstructor => true,
-        _ => false,
+/// The enclosing constructs a rule asks about, inherited by every term
+/// inside them.
+#[derive(Clone, Copy, Default)]
+struct Within {
+    /// Inside a `requires` clause.
+    requires: bool,
+    /// Inside a generic parameter's type or default.
+    generic_parameter: bool,
+}
+
+/// How a reference was written, where the rules of a name depend on it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Named {
+    /// A name in an expression.
+    Expression,
+    /// A written type's name. `arguments` is true when generic arguments
+    /// follow it.
+    Type { arguments: bool },
+    /// The name of `Name<…>(…)`.
+    Constructor,
+    /// The name of an undecided `name<…>(…)` (GEN-14).
+    Undecided,
+    /// The name of `f<…>` given as a value (FN-17).
+    Reference,
+    /// The callee of a constraint call, `comparable(T)`: `call` is it.
+    ConstraintCall { call: TermId },
+    /// A Boolean generic value written as a constraint.
+    ConstraintValue,
+    /// The name an `instantiate` item asks for.
+    Instantiation,
+}
+
+/// How lookup treats a name after ordinary scope and prelude checks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MissingName {
+    /// Record the name and report `name.unknown` when core is present (UNIT-10).
+    Unknown,
+    /// Defer to the checks of a contextual language form.
+    Form,
+    /// Record an unbound pack-view callee and defer to its checks (GEN-10).
+    PackView,
+    /// Classify this statement loop as a pack loop if the name is absent (GEN-17).
+    PackKeyLoop(Location),
+}
+
+/// How a reference was written, and where.
+struct WrittenName<'p> {
+    /// How.
+    named: Named,
+    /// Its path as written, `::` included.
+    path: &'p [TokenSite],
+    /// The key of its `Ref` term.
+    key: TermKey,
+    /// What encloses it.
+    parent: Parent,
+    /// The constructs around it.
+    within: Within,
+}
+
+impl WrittenName<'_> {
+    /// True when the path is qualified, `alias::name`.
+    fn qualified(&self) -> bool {
+        is_qualified(self.path)
     }
+
+    /// The identifiers of the path, in order.
+    fn identifiers(&self) -> impl Iterator<Item = &TokenSite> {
+        identifiers(self.path)
+    }
+
+    /// The identifier a use is recorded at: of `alias::name` the one
+    /// after the `::`, otherwise the first.
+    fn name_token(&self) -> Option<&TokenSite> {
+        name_token(self.path)
+    }
+
+    /// True when the name is what a call calls: `name(...)`, or a
+    /// construction that writes generic arguments after its name,
+    /// `name<T>(...)`.
+    fn is_callee(&self) -> bool {
+        match self.named {
+            Named::Expression => matches!(self.parent, Parent::Callee { .. }),
+            Named::Constructor | Named::Undecided => true,
+            _ => false,
+        }
+    }
+}
+
+/// True when a path is qualified, `alias::name`.
+fn is_qualified(path: &[TokenSite]) -> bool {
+    path.iter().any(TokenSite::is_qualifier)
+}
+
+/// The identifiers of a path, in order.
+fn identifiers(path: &[TokenSite]) -> impl Iterator<Item = &TokenSite> {
+    path.iter().filter(|token| token.is_identifier())
+}
+
+/// The identifier a use of `path` is recorded at: of `alias::name` the
+/// one after the `::`, otherwise the first.
+fn name_token(path: &[TokenSite]) -> Option<&TokenSite> {
+    let skip = usize::from(is_qualified(path));
+    identifiers(path).nth(skip)
+}
+
+/// The identifiers among an origin's tokens, in order.
+fn origin_identifiers(origin: &Origin) -> impl Iterator<Item = &TokenSite> {
+    origin
+        .tokens
+        .iter()
+        .map(|(_, token)| token)
+        .filter(|token| token.is_identifier())
 }
 
 /// An unqualified call that keeps its language meaning in any scope
@@ -279,83 +459,87 @@ fn reserved_call(name: &str) -> bool {
     RESULT_FORMS.contains(&name) || name == "scheduled"
 }
 
-/// The name a parameter or generic parameter declares: the last
-/// identifier before its `:`. In `const n: i64` that is `n`, and in
-/// `const: i64` it is `const` (FN-5).
-fn declared_name(node: &SyntaxNode) -> Option<SyntaxToken> {
-    node.children_with_tokens()
-        .filter_map(|element| element.into_token())
-        .take_while(|token| token.kind() != SyntaxKind::Colon)
-        .filter(|token| token.kind() == SyntaxKind::Ident)
-        .last()
+/// The parameters of a callable, its configuration parameters among
+/// them, in written order (FN-5, FN-18).
+fn parameters(body: &OwnerBody) -> Vec<&Binder> {
+    let mut parameters: Vec<&Binder> = body
+        .declaration
+        .configuration
+        .iter()
+        .chain(&body.declaration.parameters)
+        .collect();
+    parameters.sort_by_key(|parameter| body.origin(parameter.at).span.start);
+    parameters
 }
 
-/// The names a declaration's generic parameters bind, in their order.
-fn generic_names(node: &SyntaxNode) -> Vec<String> {
-    child(node, SyntaxKind::GenericParams)
-        .into_iter()
-        .flat_map(|generics| generics.children())
-        .filter(|parameter| parameter.kind() == SyntaxKind::GenericParam)
-        .filter_map(|parameter| declared_name(&parameter))
-        .map(|name| name.text().to_string())
-        .collect()
-}
-
-/// The base types a struct declaration writes, in their order.
-fn struct_bases(node: &SyntaxNode) -> Vec<SyntaxNode> {
-    child(node, SyntaxKind::StructBases)
-        .into_iter()
-        .flat_map(|bases| bases.children())
-        .filter(|base| base.kind() == SyntaxKind::NamedType)
-        .collect()
-}
-
-/// The child nodes of a parameter or struct member, split at its `=`:
-/// its type, and its default.
-fn split_at_default(node: &SyntaxNode) -> (Vec<SyntaxNode>, Vec<SyntaxNode>) {
-    let mut before = Vec::new();
-    let mut after = Vec::new();
-    let mut seen = false;
-    for element in node.children_with_tokens() {
-        if element.kind() == SyntaxKind::Eq {
-            seen = true;
-        } else if let Some(node) = element.into_node() {
-            if seen {
-                after.push(node);
-            } else {
-                before.push(node);
-            }
-        }
-    }
-    (before, after)
+/// The name a binder declares, when it is an identifier: in `const n:
+/// i64` that is `n`, and in `const: i64` it is `const` (FN-5).
+fn binder_name(binder: &Binder) -> Option<&TokenSite> {
+    binder.name.as_ref().filter(|name| name.is_identifier())
 }
 
 impl Resolver<'_> {
     // ---- Reporting ----
 
-    fn at(&self, token: &SyntaxToken) -> Location {
-        Location::new(self.file_id, token.span())
+    fn at(&self, token: &TokenSite) -> Location {
+        Location::new(self.file_id, token.span)
+    }
+
+    /// The owner being walked. Panics before the first `enter`.
+    fn owner(&self) -> OwnerId {
+        self.owner
+            .expect("the resolver reads a term only after `enter`")
+    }
+
+    /// The owner being walked.
+    fn body(&self) -> &OwnerBody {
+        self.store.owner(self.owner())
+    }
+
+    /// The key of term `term` of the owner being walked.
+    fn term_key(&self, term: TermId) -> TermKey {
+        TermKey::new(self.owner(), term)
+    }
+
+    /// The written form of a use.
+    fn form(&self, at: Use) -> WrittenForm {
+        self.body().origin(at.at).form
+    }
+
+    /// The written form of the origin term `term` was made at.
+    fn term_form(&self, term: TermId) -> WrittenForm {
+        let body = self.body();
+        body.origin(body.term_site(term)).form
     }
 
     /// Records a use that resolved, and gives the binding back.
-    fn used(&mut self, token: &SyntaxToken, binding: Binding) -> Option<Binding> {
+    fn used(
+        &mut self,
+        token: &TokenSite,
+        key: Option<TermKey>,
+        binding: Binding,
+    ) -> Option<Binding> {
         self.uses.push(NameUse {
-            name: token.text().to_string(),
+            name: token.text.to_string(),
             at: self.at(token),
             binding: binding.clone(),
             documentation_example: self
                 .test_owner
                 .is_some_and(|test| self.module.tests[test].documentation_example),
         });
+        if let Some(key) = key {
+            self.bindings.insert(key, binding.clone());
+        }
         Some(binding)
     }
 
     // ---- The module ----
 
-    /// Points the resolver at a file of the module.
-    fn enter(&mut self, file: usize, in_test: bool) {
+    /// Points the resolver at an owner in a file of the module.
+    fn enter(&mut self, file: usize, owner: OwnerId, in_test: bool) {
         self.file = file;
         self.file_id = self.module.files[file].file;
+        self.owner = Some(owner);
         self.in_test = in_test;
         self.test_owner = None;
         self.frames.clear();
@@ -363,29 +547,46 @@ impl Resolver<'_> {
     }
 
     fn module(&mut self) {
-        // `self.module` is a reference that outlives `self`'s borrow,
-        // so the loops below may call `&mut self` methods.
+        // `self.module` and `self.store` are references that outlive
+        // `self`'s borrow, so the loops below may call `&mut self`
+        // methods.
         let module = self.module;
+        let store = self.store;
         for (index, declaration) in module.declarations.iter().enumerate() {
-            self.enter(declaration.file, declaration.test_only);
+            // Each declaration a module lists has an owner; only a
+            // stand-in for a written query has none.
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            self.enter(declaration.file, owner, declaration.test_only);
             self.test_owner = declaration.test_owner;
-            self.declaration(&declaration.syntax, index);
+            self.declaration(index);
         }
         for (index, test) in module.tests.iter().enumerate() {
-            self.enter(test.file, true);
+            self.enter(test.file, test.owner, true);
             self.test_owner = Some(index);
             self.configures = test.integration;
-            self.children(&test.syntax);
+            for &(slot, root) in &store.owner(test.owner).roots {
+                // The test's block is a block of the test, whose leading
+                // `inject`s give an integration test its configuration.
+                let parent = if slot == Slot::Body {
+                    Parent::TestBlock
+                } else {
+                    Parent::Other
+                };
+                self.walk(root, parent, Within::default());
+            }
             self.configures = false;
         }
         // UNIT-14: the statements before the run share a block. RUN-6
         // carries its run_config binding into the run statement.
         let configuration = if let Some(first) = module.store.first() {
-            self.enter(first.file, false);
+            self.enter(first.file, first.owner, false);
             self.configures = true;
             self.frames.push(Frame::default());
             for statement in &module.store {
-                self.children(&statement.syntax);
+                self.owner = Some(statement.owner);
+                self.roots(Within::default());
             }
             self.configures = false;
             self.frames
@@ -395,7 +596,7 @@ impl Resolver<'_> {
             None
         };
         if let Some(run) = &module.run {
-            self.enter(run.file, false);
+            self.enter(run.file, run.owner, false);
             self.frames.push(Frame {
                 bound: configuration.into_iter().collect(),
                 ..Frame::default()
@@ -403,107 +604,178 @@ impl Resolver<'_> {
             // RUN-6: a configuration on an application's run statement
             // rejects (`run.configuration`), and what it holds is not read
             // (ERR-9): only the statement's call is resolved.
-            for form in run.syntax.children() {
-                for part in form.children() {
-                    if part.kind() != SyntaxKind::OperatorConfig {
-                        self.walk(&part);
-                    }
-                }
+            for &(_, root) in &store.owner(run.owner).roots {
+                self.run_form(root);
             }
             self.frames.pop();
         }
-        for (file, node) in &module.instantiations {
-            self.enter(*file, false);
-            self.children(node);
+        for (&(file, _), &owner) in module
+            .instantiations
+            .iter()
+            .zip(&module.instantiation_owners)
+        {
+            self.enter(file, owner, false);
+            self.roots(Within::default());
         }
     }
 
-    fn declaration(&mut self, node: &SyntaxNode, declaration: usize) {
-        match node.kind() {
-            SyntaxKind::FnDecl | SyntaxKind::OperatorDecl | SyntaxKind::NativeFnDecl => {
-                self.callable(node);
+    /// Walks every root of the owner being walked, in written order.
+    fn roots(&mut self, within: Within) {
+        let store = self.store;
+        for &(_, root) in &store.owner(self.owner()).roots {
+            self.walk(root, Parent::Other, within);
+        }
+    }
+
+    /// The form a run statement holds: its call, and not a
+    /// configuration it writes (RUN-6).
+    fn run_form(&mut self, root: Use) {
+        let store = self.store;
+        let body = store.owner(self.owner());
+        let form = body.origin(root.at).form;
+        let run = matches!(form, WrittenForm::Run | WrittenForm::Eval);
+        match body.term(root.term) {
+            Term::Apply { inputs, .. } if run => {
+                for input in inputs {
+                    if body.origin(input.at).form != WrittenForm::ConfigArg {
+                        self.walk(input.value, Parent::Other, Within::default());
+                    }
+                }
             }
-            SyntaxKind::StructDecl => self.structure(node, declaration),
+            _ => self.walk(root, Parent::Other, Within::default()),
+        }
+    }
+
+    fn declaration(&mut self, declaration: usize) {
+        match self.body().declaration.role {
+            OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction => {
+                self.callable();
+            }
+            OwnerRole::Struct => self.structure(declaration),
             // An enum's values and a native type name nothing of their
             // own; what they use is in the module's scope.
-            _ => self.children(node),
+            _ => self.roots(Within::default()),
         }
     }
 
     /// A function, an operator or a native function.
-    fn callable(&mut self, node: &SyntaxNode) {
+    fn callable(&mut self) {
+        let store = self.store;
+        let body = store.owner(self.owner());
         self.frames.push(Frame::default());
         // GEN-18: a law default needs the bound function parameter.
-        let (law_defaults, mut defaults): (Vec<_>, Vec<_>) = self
-            .generic_params(node)
+        let (law_defaults, mut defaults): (Vec<Use>, Vec<Use>) = self
+            .generic_params()
             .into_iter()
-            .partition(|expr| crate::laws::predicate(expr).is_some());
-        let parameters = crate::read::parameters(node);
+            .partition(|default| self.law_predicate(default.term).is_some());
+        let parameters = parameters(body);
         // The types first: they see the generic parameters.
         for parameter in &parameters {
-            let (types, initializers) = split_at_default(parameter);
-            for part in types {
-                self.walk(&part);
+            if let Some(annotation) = parameter.annotation {
+                self.walk(annotation, Parent::Other, Within::default());
             }
-            defaults.extend(initializers);
+            defaults.extend(parameter.default);
         }
-        if let Some(result) = child(node, SyntaxKind::ReturnType) {
-            self.walk(&result);
+        if let Some(result) = body.root(Slot::Result) {
+            self.walk(result, Parent::Other, Within::default());
         }
         // UNIT-7: a default is resolved "excluding the callable's formal
         // arguments".
         self.hidden = parameters
             .iter()
-            .filter_map(declared_name)
+            .filter_map(|parameter| binder_name(parameter))
             .map(|name| Hidden {
-                name: name.text().to_string(),
-                at: self.at(&name),
+                name: name.text.to_string(),
+                at: self.at(name),
                 what: "a parameter of the same declaration",
             })
             .collect();
-        for default in defaults {
-            self.walk(&default);
+        for &default in &defaults {
+            // A generic parameter's default is inside its parameter.
+            let within = Within {
+                generic_parameter: body.declaration.generics.iter().any(|generic| {
+                    generic
+                        .default
+                        .is_some_and(|written| written.term == default.term)
+                }),
+                ..Within::default()
+            };
+            self.walk(default, Parent::Other, within);
         }
         self.hidden.clear();
         for parameter in &parameters {
-            if let Some(name) = declared_name(parameter) {
+            if let Some(name) = binder_name(parameter) {
                 // FN-14, FN-15: a `var` parameter names a mutable place.
-                let kind = if has_token(parameter, SyntaxKind::KwVar) {
+                let kind = if parameter.modifiers.iter().any(TokenSite::is_var) {
                     LocalKind::Var
                 } else {
                     LocalKind::Parameter
                 };
-                self.bind(&name, kind);
+                self.bind(name, kind);
             }
         }
         for default in law_defaults {
-            self.walk(&default);
+            let within = Within {
+                generic_parameter: true,
+                ..Within::default()
+            };
+            self.walk(default, Parent::Other, within);
         }
         // FN-8: a pack's `for f` sees the callable's parameters. This is
         // separate from reading the pack's type or the parameter defaults.
         for parameter in &parameters {
-            let clause = child(parameter, SyntaxKind::PackType)
-                .and_then(|pack| child(&pack, SyntaxKind::PackFor));
-            if let Some(clause) = clause
-                && let Some((function, exclusions)) = pack_for_names(&clause)
-            {
-                self.lookup(&function);
-                for exclusion in exclusions {
-                    self.lookup(&exclusion);
+            let Some(annotation) = parameter.annotation else {
+                continue;
+            };
+            let Term::Apply {
+                head: Head::Primitive(Primitive::Type(TypeConstructor::Pack)),
+                inputs,
+            } = body.term(annotation.term)
+            else {
+                continue;
+            };
+            if body.origin(annotation.at).form != WrittenForm::PackType {
+                continue;
+            }
+            // The callable, then each excluded key: a reference each,
+            // made at the clause.
+            for input in inputs {
+                if !matches!(
+                    input.role,
+                    InputRole::Operand(Operand::For | Operand::Excluded)
+                ) {
+                    continue;
+                }
+                let Term::Ref(NameKey::Lexical(path)) = body.term(input.value.term) else {
+                    continue;
+                };
+                if let Some(name) = path.first() {
+                    let site = self.term_key(input.value.term);
+                    self.lookup(name, Some(site));
                 }
             }
         }
         // The constraints and body see the parameters.
-        for part in node.children() {
-            match part.kind() {
-                SyntaxKind::GenericParams
-                | SyntaxKind::ConfigParamList
-                | SyntaxKind::ParamList
-                | SyntaxKind::ReturnType => {}
+        for &(slot, root) in &body.roots {
+            match slot {
+                Slot::GenericType(_)
+                | Slot::GenericDefault(_)
+                | Slot::ConfigType(_)
+                | Slot::ConfigDefault(_)
+                | Slot::ParamType(_)
+                | Slot::ParamDefault(_)
+                | Slot::Result => {}
+                Slot::Requires => {
+                    let within = Within {
+                        requires: true,
+                        ..Within::default()
+                    };
+                    self.walk(root, Parent::Other, within);
+                }
                 // A native contract's `inject` names stand in the
                 // declaration's own scope: it has no block.
-                SyntaxKind::NativeContractBody => self.children(&part),
-                _ => self.walk(&part),
+                Slot::Contract => self.statements(root),
+                _ => self.walk(root, Parent::Other, Within::default()),
             }
         }
         self.frames.pop();
@@ -511,62 +783,63 @@ impl Resolver<'_> {
 
     /// Binds generic names and resolves their types. The caller walks their
     /// defaults in the same UNIT-7 scope as the declaration's other defaults.
-    fn generic_params(&mut self, declaration: &SyntaxNode) -> Vec<SyntaxNode> {
-        let Some(generics) = child(declaration, SyntaxKind::GenericParams) else {
-            return Vec::new();
-        };
-        let parameters: Vec<SyntaxNode> = generics
-            .children()
-            .filter(|parameter| parameter.kind() == SyntaxKind::GenericParam)
-            .collect();
+    fn generic_params(&mut self) -> Vec<Use> {
+        let store = self.store;
+        let generics = &store.owner(self.owner()).declaration.generics;
         // GEN-1: "Generic scope covers the whole declaration", the
         // generic parameters themselves included. Every name is bound
         // before any type is read, so that in `<const N: T, T>` the
         // type of `N` finds the `T` written after it.
-        for parameter in &parameters {
-            if let Some(name) = declared_name(parameter) {
-                self.bind(&name, LocalKind::GenericParameter);
+        for parameter in generics {
+            if let Some(name) = binder_name(parameter) {
+                self.bind(name, LocalKind::GenericParameter);
             }
         }
+        let within = Within {
+            generic_parameter: true,
+            ..Within::default()
+        };
         let mut defaults = Vec::new();
-        for parameter in &parameters {
-            let (types, initializers) = split_at_default(parameter);
-            for part in types {
-                self.walk(&part);
+        for parameter in generics {
+            if let Some(annotation) = parameter.annotation {
+                self.walk(annotation, Parent::Other, within);
             }
-            defaults.extend(initializers);
+            defaults.extend(parameter.default);
         }
         defaults
     }
 
-    fn structure(&mut self, node: &SyntaxNode, declaration: usize) {
+    fn structure(&mut self, declaration: usize) {
+        let store = self.store;
+        let body = store.owner(self.owner());
         self.frames.push(Frame::default());
-        let mut defaults = self.generic_params(node);
+        let mut defaults = self.generic_params();
         // UNIT-7: a default is resolved "excluding ... the struct's
-        // instance fields". A field's name is the first token of its
+        // instance fields". A field's name is the first identifier of its
         // member; `time` may be one (LEX-9) and is no name to look up.
-        let mut fields: Vec<Hidden> = node
-            .children()
-            .filter(|member| member.kind() == SyntaxKind::StructMember)
-            .filter_map(|member| identifiers(&member).next())
+        let mut fields: Vec<Hidden> = body
+            .declaration
+            .members
+            .iter()
+            .filter_map(|member| origin_identifiers(body.origin(member.at)).next())
             .map(|name| Hidden {
-                name: name.text().to_string(),
-                at: self.at(&name),
+                name: name.text.to_string(),
+                at: self.at(name),
                 what: "a field of the same struct",
             })
             .collect();
-        for part in node.children() {
-            match part.kind() {
-                SyntaxKind::GenericParams => {}
-                SyntaxKind::StructMember => {
-                    let (types, initializers) = split_at_default(&part);
-                    // `name = value` has no `:`; everything is after `=`.
-                    for part in types {
-                        self.walk(&part);
-                    }
-                    defaults.extend(initializers);
+        for &(slot, root) in &body.roots {
+            match slot {
+                Slot::GenericType(_) | Slot::GenericDefault(_) => {}
+                Slot::MemberValue(_) => defaults.push(root),
+                Slot::Requires => {
+                    let within = Within {
+                        requires: true,
+                        ..Within::default()
+                    };
+                    self.walk(root, Parent::Other, within);
                 }
-                _ => self.walk(&part),
+                _ => self.walk(root, Parent::Other, Within::default()),
             }
         }
         if !defaults.is_empty() {
@@ -582,7 +855,16 @@ impl Resolver<'_> {
         }
         self.hidden = fields;
         for default in defaults {
-            self.walk(&default);
+            let generic = body.declaration.generics.iter().any(|generic| {
+                generic
+                    .default
+                    .is_some_and(|written| written.term == default.term)
+            });
+            let within = Within {
+                generic_parameter: generic,
+                ..Within::default()
+            };
+            self.walk(default, Parent::Other, within);
         }
         self.hidden.clear();
         self.frames.pop();
@@ -636,21 +918,21 @@ impl Resolver<'_> {
     fn parent_fields(&self, id: (usize, usize)) -> Vec<Hidden> {
         let (module, declaration) = id;
         let declared = &self.program.modules[module].declarations[declaration];
-        // A field's name is the first token of its member; `time` may be
-        // one (LEX-9) and is no name to look up.
+        let Some(owner) = declared.owner else {
+            return Vec::new();
+        };
+        let body = self.store.owner(owner);
+        // A field's name is the first identifier of its member; `time`
+        // may be one (LEX-9) and is no name to look up.
         let file = self.program.modules[module].files[declared.file].file;
         let mut fields = Vec::new();
-        for member in declared
-            .syntax
-            .children()
-            .filter(|member| member.kind() == SyntaxKind::StructMember)
-        {
-            let Some(name) = identifiers(&member).next() else {
+        for member in &body.declaration.members {
+            let Some(name) = origin_identifiers(body.origin(member.at)).next() else {
                 continue;
             };
             fields.push(Hidden {
-                name: name.text().to_string(),
-                at: Location::new(file, name.span()),
+                name: name.text.to_string(),
+                at: Location::new(file, name.span),
                 what: "an inherited field of the struct",
             });
         }
@@ -676,17 +958,29 @@ impl Resolver<'_> {
         if declared.kind != DeclarationKind::Struct {
             return Vec::new();
         }
-        let generics = generic_names(&declared.syntax);
-        struct_bases(&declared.syntax)
+        let Some(owner) = declared.owner else {
+            return Vec::new();
+        };
+        let body = self.store.owner(owner);
+        let generics: Vec<&str> = body
+            .declaration
+            .generics
             .iter()
-            .flat_map(|base| {
+            .filter_map(binder_name)
+            .map(|name| &*name.text)
+            .collect();
+        body.roots
+            .iter()
+            .filter(|(slot, _)| matches!(slot, Slot::Base(_)))
+            .filter_map(|&(_, base)| base_path(body, base))
+            .flat_map(|path| {
                 self.base_structs(
                     module,
                     declared.file,
                     declared.test_owner,
                     declared.test_only,
                     &generics,
-                    base,
+                    path,
                 )
             })
             .collect()
@@ -703,79 +997,78 @@ impl Resolver<'_> {
         file: usize,
         test_owner: Option<usize>,
         in_test: bool,
-        generics: &[String],
-        base: &SyntaxNode,
+        generics: &[&str],
+        base: &[TokenSite],
     ) -> Vec<(usize, usize)> {
-        let Some(name) = crate::syntax::name_token(base) else {
+        let Some(name) = name_token(base) else {
             return Vec::new();
         };
+        let name = &*name.text;
         let declared = &self.program.modules[module];
-        let found: Vec<(usize, usize)> =
-            if let Some(qualified) = child(base, SyntaxKind::QualifiedName) {
-                let mut names = identifiers(&qualified);
-                let Some(alias) = names.next() else {
-                    return Vec::new();
-                };
-                // A generic parameter of the struct binds the qualifier.
-                if generics.iter().any(|generic| generic == alias.text()) {
-                    return Vec::new();
-                }
-                let Some(import) = declared.files[file]
-                    .imports
-                    .iter()
-                    .find(|import| import.name == alias.text() && import.kind == ImportKind::Alias)
-                else {
-                    return Vec::new();
-                };
-                let Some(target) = import.module else {
-                    return Vec::new();
-                };
-                self.public(target, name.text())
-                    .into_iter()
-                    .map(|declaration| (target, declaration))
-                    .collect()
-            } else if generics.iter().any(|generic| generic == name.text()) {
-                // The struct's own generic parameter is no parent.
-                Vec::new()
-            } else if let Some(import) = declared.files[file]
+        let found: Vec<(usize, usize)> = if is_qualified(base) {
+            let Some(alias) = identifiers(base).next() else {
+                return Vec::new();
+            };
+            // A generic parameter of the struct binds the qualifier.
+            if generics.contains(&&*alias.text) {
+                return Vec::new();
+            }
+            let Some(import) = declared.files[file]
                 .imports
                 .iter()
-                .find(|import| import.name == name.text())
-            {
-                if import.kind == ImportKind::Alias {
-                    return Vec::new();
-                }
-                let Some(target) = import.module else {
-                    return Vec::new();
-                };
-                self.public(target, name.text())
-                    .into_iter()
-                    .map(|declaration| (target, declaration))
-                    .collect()
-            } else if let Some(bound) = test_owner
-                .and_then(|test| declared.tests.get(test))
-                .and_then(|test| test.scope.get(name.text()))
-            {
-                bound
-                    .iter()
-                    .map(|&declaration| (module, declaration))
-                    .collect()
-            } else if let Some(bound) = declared.scope.get(name.text()) {
-                bound
-                    .iter()
-                    .copied()
-                    // TST-2: production cannot name a test-only declaration.
-                    .filter(|&declaration| in_test || !declared.declarations[declaration].test_only)
-                    .map(|declaration| (module, declaration))
-                    .collect()
-            } else if let Some(core) = self.program.core().filter(|&core| core != module) {
-                self.public(core, name.text())
-                    .into_iter()
-                    .map(|declaration| (core, declaration))
-                    .collect()
-            } else {
-                Vec::new()
+                .find(|import| *import.name == *alias.text && import.kind == ImportKind::Alias)
+            else {
+                return Vec::new();
             };
+            let Some(target) = import.module else {
+                return Vec::new();
+            };
+            self.public(target, name)
+                .into_iter()
+                .map(|declaration| (target, declaration))
+                .collect()
+        } else if generics.contains(&name) {
+            // The struct's own generic parameter is no parent.
+            Vec::new()
+        } else if let Some(import) = declared.files[file]
+            .imports
+            .iter()
+            .find(|import| import.name == name)
+        {
+            if import.kind == ImportKind::Alias {
+                return Vec::new();
+            }
+            let Some(target) = import.module else {
+                return Vec::new();
+            };
+            self.public(target, name)
+                .into_iter()
+                .map(|declaration| (target, declaration))
+                .collect()
+        } else if let Some(bound) = test_owner
+            .and_then(|test| declared.tests.get(test))
+            .and_then(|test| test.scope.get(name))
+        {
+            bound
+                .iter()
+                .map(|&declaration| (module, declaration))
+                .collect()
+        } else if let Some(bound) = declared.scope.get(name) {
+            bound
+                .iter()
+                .copied()
+                // TST-2: production cannot name a test-only declaration.
+                .filter(|&declaration| in_test || !declared.declarations[declaration].test_only)
+                .map(|declaration| (module, declaration))
+                .collect()
+        } else if let Some(core) = self.program.core().filter(|&core| core != module) {
+            self.public(core, name)
+                .into_iter()
+                .map(|declaration| (core, declaration))
+                .collect()
+        } else {
+            Vec::new()
+        };
         found
             .into_iter()
             .filter(|&(module, declaration)| {
@@ -787,71 +1080,373 @@ impl Resolver<'_> {
 
     // ---- Walking ----
 
-    /// Walks the child nodes of `node`.
-    fn children(&mut self, node: &SyntaxNode) {
-        for part in node.children() {
-            self.walk(&part);
+    /// Walks one use: binds what it declares, looks up what it uses.
+    ///
+    /// This function calls itself once for every level of the tree, so
+    /// what it keeps on the call stack is paid for at every level. It
+    /// asks for more stack first when the nesting is deep, and only
+    /// chooses: the work of each kind of term is in a function of its
+    /// own, whose locals are on the stack only while that term is being
+    /// read. `inline(never)` on those keeps an optimising build from
+    /// folding them back in.
+    fn walk(&mut self, at: Use, parent: Parent, within: Within) {
+        stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || self.dispatch(at, parent, within));
+    }
+
+    fn dispatch(&mut self, at: Use, parent: Parent, within: Within) {
+        let store = self.store;
+        let body = store.owner(self.owner());
+        // Parentheses group (EXPR-1): what stands directly inside them is
+        // inside them, and what looks through them still sees its place.
+        let parent = if matches!(
+            self.form(at),
+            WrittenForm::Paren | WrittenForm::ConstraintParen
+        ) {
+            match parent {
+                Parent::GroupedCallee | Parent::QuantifierDomain | Parent::PackPlace => parent,
+                _ => Parent::Other,
+            }
+        } else {
+            parent
+        };
+        match body.term(at.term) {
+            Term::Atom(_) => {}
+            Term::Ref(_) => self.reference(at.term, parent, within),
+            Term::Apply { head, inputs } => self.apply(at.term, head, inputs, parent, within),
+            Term::Region { .. } => {
+                if self.term_form(at.term) == WrittenForm::Block {
+                    self.block(at, parent == Parent::TestBlock, within);
+                } else {
+                    self.region(at, false, within);
+                }
+            }
+            Term::Bind { binder } => self.local(binder, binder.annotation, binder.default, within),
+            Term::Lambda {
+                params,
+                result,
+                body: inner,
+            } => self.function_expression(params, *result, *inner, within),
+            Term::Select { subject, arms } => self.select(at.term, *subject, arms, within),
+            Term::Iterate {
+                kind,
+                domain,
+                binders,
+                body: inner,
+                collect,
+            } => self.iterate(
+                at.term, *kind, *domain, binders, *inner, *collect, parent, within,
+            ),
+            Term::Leave { value, .. } => {
+                if let Some(value) = value {
+                    self.walk(*value, Parent::Other, within);
+                }
+            }
+            Term::Gap { surviving } => {
+                for &part in surviving {
+                    self.walk(part, Parent::Other, within);
+                }
+            }
         }
     }
 
-    /// Walks one node: binds what it declares, looks up what it uses.
-    ///
-    /// This function calls itself, through `children`, once for every
-    /// level of the tree, so what it keeps on the call stack is paid for
-    /// at every level. It therefore only chooses: the work of each kind
-    /// of node is in a function of its own, whose locals are on the
-    /// stack only while that node is being read. `inline(never)` on
-    /// those keeps an optimising build from folding them back in.
-    fn walk(&mut self, node: &SyntaxNode) {
-        match node.kind() {
-            SyntaxKind::Block => self.block(node),
-            // A named test's helpers are walked with the module's declarations.
-            kind if crate::syntax::is_test_declaration(kind) => {}
-            SyntaxKind::LocalDecl | SyntaxKind::StateDecl | SyntaxKind::CacheDecl => {
-                self.local(node);
+    /// A reference: looked up as how it was written says.
+    #[inline(never)]
+    fn reference(&mut self, term: TermId, parent: Parent, within: Within) {
+        let store = self.store;
+        let body = store.owner(self.owner());
+        let Term::Ref(NameKey::Lexical(path)) = body.term(term) else {
+            return;
+        };
+        let named = match self.term_form(term) {
+            WrittenForm::Name => Named::Expression,
+            WrittenForm::NamedType => Named::Type { arguments: false },
+            WrittenForm::ConstraintValue => Named::ConstraintValue,
+            WrittenForm::Instantiation => Named::Instantiation,
+            // A name made at a construct of its own is that construct's,
+            // which looks it up ([`Resolver::own_name`]).
+            _ => return,
+        };
+        let key = self.term_key(term);
+        self.name_use(WrittenName {
+            named,
+            path,
+            key,
+            parent,
+            within,
+        });
+    }
+
+    /// The name a construct writes for itself: a construction's, a
+    /// reference's, a constraint call's or an instantiation's.
+    fn own_name(&mut self, callee: Use, named: Named, parent: Parent, within: Within) {
+        let store = self.store;
+        let body = store.owner(self.owner());
+        let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
+            // A builtin keyword, or a name the parser could not read.
+            return;
+        };
+        let key = self.term_key(callee.term);
+        self.name_use(WrittenName {
+            named,
+            path,
+            key,
+            parent,
+            within,
+        });
+    }
+
+    /// A use of a name: resolved, unless a default reads it as a type
+    /// (UNIT-7, GEN-14).
+    fn name_use(&mut self, name: WrittenName<'_>) -> Option<Binding> {
+        match self.default_type_name(&name) {
+            Some(binding) => binding,
+            None => self.name_of(&name),
+        }
+    }
+
+    /// An application: its callee or operands, each with its place.
+    #[inline(never)]
+    fn apply(
+        &mut self,
+        term: TermId,
+        head: &Head,
+        inputs: &[Input],
+        parent: Parent,
+        within: Within,
+    ) {
+        let form = self.term_form(term);
+        match head {
+            Head::Callable(callee) => {
+                match form {
+                    WrittenForm::Call => {
+                        let view = parent == Parent::QuantifierDomain;
+                        let callee_parent = match self.form(*callee) {
+                            WrittenForm::Name => Parent::Callee { call: term, view },
+                            WrittenForm::Paren
+                                if self.term_form(callee.term) == WrittenForm::Name =>
+                            {
+                                Parent::GroupedCallee
+                            }
+                            _ => Parent::Other,
+                        };
+                        self.walk(*callee, callee_parent, within);
+                    }
+                    WrittenForm::TypedConstructor => {
+                        self.own_name(*callee, Named::Constructor, parent, within)
+                    }
+                    WrittenForm::UndecidedConstructor => {
+                        // GEN-14: "directly following (LEX-27) a name
+                        // resolved to a generic type, function, or
+                        // operator in an expression, `<` opens generic
+                        // arguments rather than a comparison." The
+                        // selection records the decision.
+                        self.own_name(*callee, Named::Undecided, parent, within)
+                    }
+                    // `delta<T>(…)`, `error(…)`, `str(v)` and the `arg_keys`
+                    // of a pack-key membership name a form, and nothing
+                    // the scope binds.
+                    _ => {}
+                }
+                self.arguments(inputs, within);
             }
-            SyntaxKind::InjectDecl => self.inject(node),
-            SyntaxKind::ForStmt => self.for_statement(node),
-            SyntaxKind::ListComprehension | SyntaxKind::PackComprehension => {
-                self.comprehension(node)
-            }
-            SyntaxKind::FnExpr => self.function_expression(node),
-            SyntaxKind::ConstraintEach | SyntaxKind::ConstraintAny => self.each_constraint(node),
-            SyntaxKind::PackMemberType => {
-                for name in identifiers(node) {
-                    self.lookup(&name);
+            Head::Identity(identity) => {
+                self.inputs(inputs, within);
+                if *identity == "lt_" && form == WrittenForm::Binary {
+                    self.check_application(term, inputs);
                 }
             }
-            SyntaxKind::NameExpr
-            | SyntaxKind::NamedType
-            | SyntaxKind::TypedConstructor
-            | SyntaxKind::FunctionReference
-            | SyntaxKind::ConstraintCall
-            | SyntaxKind::ConstraintValue
-            | SyntaxKind::Instantiation => self.name_use(node),
-            SyntaxKind::UndecidedConstructor => self.undecided(node),
-            SyntaxKind::BinaryExpr => self.binary(node),
-            // The two names of `alias::name` are read by the node that
-            // holds them.
-            SyntaxKind::QualifiedName => {}
-            _ => self.children(node),
+            Head::Primitive(primitive) => match primitive {
+                Primitive::Specialize => {
+                    let named = match form {
+                        WrittenForm::NamedType => Named::Type { arguments: true },
+                        _ => Named::Reference,
+                    };
+                    for input in inputs {
+                        match input.role {
+                            InputRole::Operand(Operand::Callee) => {
+                                self.own_name(input.value, named, parent, within)
+                            }
+                            _ => self.argument(input, within),
+                        }
+                    }
+                }
+                Primitive::Instantiate => {
+                    for input in inputs {
+                        match input.role {
+                            InputRole::Operand(Operand::Target) => {
+                                self.own_name(input.value, Named::Instantiation, parent, within)
+                            }
+                            _ => self.argument(input, within),
+                        }
+                    }
+                }
+                // `Ps[arg]` in a type: both names are looked up (GEN-17).
+                Primitive::Type(TypeConstructor::PackMember) => {
+                    self.pack_member(term, inputs);
+                }
+                Primitive::Predicate(Predicate::Call) => {
+                    for input in inputs {
+                        match input.role {
+                            InputRole::Operand(Operand::Callee) => self.own_name(
+                                input.value,
+                                Named::ConstraintCall { call: term },
+                                parent,
+                                within,
+                            ),
+                            _ => self.input(input, within),
+                        }
+                    }
+                }
+                Primitive::Aggregate(_) if form == WrittenForm::Keyed => {
+                    for input in inputs {
+                        self.walk(input.value, Parent::KeyedEntry, within);
+                    }
+                }
+                Primitive::Aggregate(_)
+                    if form == WrittenForm::SequencePair && parent == Parent::KeyedEntry =>
+                {
+                    for input in inputs {
+                        let place = match input.role {
+                            InputRole::Operand(Operand::Key) => Parent::KeyedKey,
+                            _ => Parent::Other,
+                        };
+                        self.walk(input.value, place, within);
+                    }
+                }
+                // A pack's `for f` is read with the callable's parameters
+                // bound (FN-8), not where its type is.
+                Primitive::Type(TypeConstructor::Pack) => {
+                    for input in inputs {
+                        if !matches!(
+                            input.role,
+                            InputRole::Operand(Operand::For | Operand::Excluded)
+                        ) {
+                            self.input(input, within);
+                        }
+                    }
+                }
+                Primitive::Store => self.store(inputs, within),
+                Primitive::Capability => self.inject(inputs, parent == Parent::LeadingStep, within),
+                _ => self.inputs(inputs, within),
+            },
+        }
+    }
+
+    /// The inputs of an application, in written order.
+    fn inputs(&mut self, inputs: &[Input], within: Within) {
+        for input in inputs {
+            self.input(input, within);
+        }
+    }
+
+    /// One input, with the place its role gives it.
+    fn input(&mut self, input: &Input, within: Within) {
+        let parent = match input.role {
+            InputRole::Spread => Parent::PackPlace,
+            _ => Parent::Other,
+        };
+        self.walk(input.value, parent, within);
+    }
+
+    /// The inputs of a call, a construction or a specialization, in
+    /// written order: a generic input is written in its `<…>`.
+    fn arguments(&mut self, inputs: &[Input], within: Within) {
+        for input in inputs {
+            self.argument(input, within);
+        }
+    }
+
+    /// One input of a call, a construction or a specialization.
+    fn argument(&mut self, input: &Input, within: Within) {
+        if input.role == InputRole::Generic {
+            self.walk(input.value, Parent::GenericArgument, within);
+        } else {
+            self.input(input, within);
+        }
+    }
+
+    /// `Ps[arg]` in a type position (GEN-17): each name it writes is
+    /// looked up, the pack's and the key's.
+    fn pack_member(&mut self, term: TermId, inputs: &[Input]) {
+        let store = self.store;
+        let body = store.owner(self.owner());
+        let origin = body.origin(body.term_site(term));
+        let references: Vec<TermId> = inputs
+            .iter()
+            .filter(|input| matches!(body.term(input.value.term), Term::Ref(_)))
+            .map(|input| input.value.term)
+            .collect();
+        for (position, name) in origin_identifiers(origin).enumerate() {
+            let key = references
+                .get(position)
+                .map(|&reference| self.term_key(reference));
+            self.lookup(name, key);
+        }
+    }
+
+    /// `place = value` or `place op= value`: the place once, then what is
+    /// written to it. A compound update reads the place it writes, one
+    /// term, which is resolved once (EXPR-15).
+    fn store(&mut self, inputs: &[Input], within: Within) {
+        let store = self.store;
+        let body = store.owner(self.owner());
+        let mut place = None;
+        for input in inputs {
+            match input.role {
+                InputRole::Operand(Operand::Place) => {
+                    place = Some(input.value.term);
+                    self.walk(input.value, Parent::Other, within);
+                }
+                InputRole::Operand(Operand::Value) => match body.term(input.value.term) {
+                    Term::Apply { inputs: update, .. }
+                        if input.value.at == body.term_site(input.value.term)
+                            && self.term_form(input.value.term) == WrittenForm::Assign =>
+                    {
+                        for operand in update {
+                            if Some(operand.value.term) != place
+                                || operand.role != InputRole::Operand(Operand::Left)
+                            {
+                                self.input(operand, within);
+                            }
+                        }
+                    }
+                    _ => self.walk(input.value, Parent::Other, within),
+                },
+                _ => self.input(input, within),
+            }
         }
     }
 
     /// `let`, `var`, `state` or `cache`.
     #[inline(never)]
-    fn local(&mut self, node: &SyntaxNode) {
+    fn local(
+        &mut self,
+        binder: &Binder,
+        annotation: Option<Use>,
+        init: Option<Use>,
+        within: Within,
+    ) {
         // The initialiser first: `let x = x` does not read itself
         // (UNIT-6: a local is visible after it is declared).
-        self.children(node);
-        let kind = match node.first_token().map(|token| token.kind()) {
-            Some(SyntaxKind::KwVar) => LocalKind::Var,
-            Some(SyntaxKind::KwState) => LocalKind::State,
-            Some(SyntaxKind::KwCache) => LocalKind::Cache,
+        if let Some(annotation) = annotation {
+            self.walk(annotation, Parent::Other, within);
+        }
+        if let Some(init) = init {
+            let parent = if binder.policy == Policy::Let {
+                Parent::PackPlace
+            } else {
+                Parent::Other
+            };
+            self.walk(init, parent, within);
+        }
+        let kind = match binder.policy {
+            Policy::Var => LocalKind::Var,
+            Policy::State => LocalKind::State,
+            Policy::Cache => LocalKind::Cache,
             _ => LocalKind::Let,
         };
-        if let Some(name) = identifiers(node).next() {
-            self.bind(&name, kind);
+        if let Some(name) = binder.name.as_ref().filter(|name| name.is_identifier()) {
+            self.bind(name, kind);
         }
     }
 
@@ -862,35 +1457,41 @@ impl Resolver<'_> {
     /// or after a `run_config` where it has no place (`inject.position`),
     /// are not read (ERR-9): what they name is not looked up.
     #[inline(never)]
-    fn inject(&mut self, node: &SyntaxNode) {
+    fn inject(&mut self, inputs: &[Input], leads: bool, within: Within) {
+        let store = self.store;
+        let body = store.owner(self.owner());
         // TST-17: an integration test injects it "before its other
         // statements"; an application anywhere before its run statement.
-        let placed = self.configures && (!self.in_test || leads_its_test(node));
+        let placed = self.configures && (!self.in_test || leads);
+        let mut names: Vec<&TokenSite> = Vec::new();
+        // Each configuration follows the binder of the name it was written
+        // after, and is read or not by that name.
         let mut after_run_config = false;
-        for element in node.children_with_tokens() {
-            match element {
-                SyntaxElement::Token(token) if token.kind() == SyntaxKind::Ident => {
-                    after_run_config = token.text() == RUN_CONFIG;
+        for input in inputs {
+            if input.role != InputRole::Binder {
+                if placed && after_run_config {
+                    self.input(input, within);
                 }
-                SyntaxElement::Node(braces)
-                    if braces.kind() == SyntaxKind::OperatorConfig
-                        && after_run_config
-                        && placed =>
-                {
-                    self.children(&braces);
-                }
-                _ => {}
+                continue;
             }
+            let Term::Bind { binder, .. } = body.term(input.value.term) else {
+                continue;
+            };
+            after_run_config = binder
+                .name
+                .as_ref()
+                .is_some_and(|name| &*name.text == RUN_CONFIG);
+            names.extend(binder.name.as_ref());
         }
-        for name in identifiers(node) {
+        for name in names {
             // TIME-8: "`inject` names no other."
-            if !INJECTABLES.contains(&name.text()) {
+            if !INJECTABLES.contains(&&*name.text) {
                 self.diagnostics.emit(
                     error(
                         Category::Injectable,
                         codes::INJECT_UNKNOWN_CAPABILITY,
-                        self.at(&name),
-                        format!("`{}` is not a capability", name.text()),
+                        self.at(name),
+                        format!("`{}` is not a capability", name.text),
                         "TIME-8",
                     )
                     .with_note(format!(
@@ -900,99 +1501,142 @@ impl Resolver<'_> {
                 );
             }
             // It is bound all the same, so that its uses find it.
-            self.bind(&name, LocalKind::Inject);
+            self.bind(name, LocalKind::Inject);
         }
     }
 
-    /// A node that uses a name: an expression, a type, a constructor, a
-    /// constraint, an instantiation.
+    /// A selection: an `if`, a `switch`, or the static choice of an
+    /// undecided `name<…>(…)` (GEN-14).
     #[inline(never)]
-    fn name_use(&mut self, node: &SyntaxNode) {
-        if !self.default_type_name(node) {
-            self.name_of(node);
+    fn select(
+        &mut self,
+        term: TermId,
+        subject: Option<Use>,
+        arms: &[crate::body::terms::Arm],
+        within: Within,
+    ) {
+        if let Some(subject) = subject {
+            self.walk(subject, Parent::Other, within);
         }
-        self.children(node);
+        if self.term_form(term) == WrittenForm::UndecidedConstructor {
+            self.undecided(term, arms, within);
+            return;
+        }
+        for arm in arms {
+            if let Match::Boolean(test) | Match::Label(test) = &arm.test {
+                self.walk(*test, Parent::Other, within);
+            }
+            self.walk(arm.body, Parent::Other, within);
+        }
     }
 
-    /// UNIT-7 excludes values. A type in the same scope has its ordinary
-    /// binding; GEN-14 decides which reading of a lone generic argument is used.
-    fn default_type_name(&mut self, node: &SyntaxNode) -> bool {
-        if self.hidden.is_empty() || node.kind() != SyntaxKind::NamedType {
-            return false;
-        }
-        let qualified = child(node, SyntaxKind::QualifiedName);
-        let Some(first) = identifiers(qualified.as_ref().unwrap_or(node)).next() else {
-            return false;
-        };
-        if qualified.is_none() && first.text() == "Type"
-            || self
-                .frames
-                .iter()
-                .rev()
-                .any(|frame| frame.bound.contains_key(first.text()))
-            || !self.hidden.iter().any(|hidden| hidden.name == first.text())
-        {
-            return false;
-        }
-        let Some(name) = crate::syntax::name_token(node) else {
-            return false;
-        };
-        let ambiguous = child(node, SyntaxKind::GenericArgs).is_none()
-            && node
-                .parent()
-                .is_some_and(|parent| parent.kind() == SyntaxKind::GenericArgs);
-        let before = self.diagnostics.len();
-        let hidden = std::mem::take(&mut self.hidden);
-        self.name_of(node);
-        self.hidden = hidden;
-        if ambiguous {
-            let key = self.at(&name);
-            let reports = self.diagnostics.as_slice()[before..].to_vec();
-            self.diagnostics.truncate(before);
-            if !reports.is_empty() {
-                self.default_type_reports.insert(key, reports);
-            }
-            if let Some(report) = self.default_name_report(&first) {
-                self.contextual_type_reports.insert(key, vec![report]);
-            }
-        }
-        true
-    }
-
-    /// `name<...>(...)` that reads two ways.
+    /// `name<...>(...)` that reads two ways (GEN-14). Resolution decides
+    /// once, for the selection's term: a reserved call name is the
+    /// form; otherwise the name's binding decides, and an unresolved
+    /// name gives no decision.
     #[inline(never)]
-    fn undecided(&mut self, node: &SyntaxNode) {
-        // GEN-14: "directly following (LEX-27) a name resolved to a
-        // generic type, function, or operator in an expression, `<`
-        // opens generic arguments rather than a comparison."
-        let binding = self.name_of(node);
+    fn undecided(&mut self, term: TermId, arms: &[crate::body::terms::Arm], within: Within) {
+        let store = self.store;
+        let body = store.owner(self.owner());
+        let Some(constructor) = arms
+            .iter()
+            .find(|arm| arm.test == Match::Static(StaticChoice::Constructor))
+        else {
+            return;
+        };
+        let Term::Apply {
+            head: Head::Callable(callee),
+            inputs,
+        } = body.term(constructor.body.term)
+        else {
+            return;
+        };
+        let binding = self.own_name_binding(*callee, within);
         // ERR-13 and TIME-9: a reserved call is still the form when
         // generic arguments are written. The typing pass reports those
         // arguments; the brackets do not become a comparison.
-        let form = child(node, SyntaxKind::QualifiedName).is_none()
-            && identifiers(node)
-                .next()
-                .is_some_and(|name| reserved_call(name.text()));
+        let form = match body.term(callee.term) {
+            Term::Ref(NameKey::Lexical(path)) => {
+                !is_qualified(path)
+                    && identifiers(path)
+                        .next()
+                        .is_some_and(|name| reserved_call(&name.text))
+            }
+            _ => false,
+        };
+        let constructor = if form {
+            Some(true)
+        } else {
+            binding
+                .map(|binding| self.is_generic_type(&binding) || self.is_generic_callable(&binding))
+        };
+        let span = body.origin(body.term_site(term)).span;
         self.decisions.push(Decision {
-            at: Location::new(self.file_id, node.span()),
-            constructor: if form {
-                Some(true)
-            } else {
-                binding.map(|binding| {
-                    self.is_generic_type(&binding) || self.is_generic_callable(&binding)
-                })
-            },
+            at: Location::new(self.file_id, span),
+            constructor,
         });
+        self.decided.insert(self.term_key(term), constructor);
         // The names inside are the same names under either reading, so
         // they are resolved as they stand.
-        self.children(node);
+        self.arguments(inputs, within);
     }
 
-    /// `a + b`. A chain of these is as deep as the tree may be, so this
-    /// keeps nothing on the stack across its operands.
-    fn binary(&mut self, node: &SyntaxNode) {
-        self.children(node);
-        self.check_application(node);
+    /// The binding of an undecided run's name.
+    fn own_name_binding(&mut self, callee: Use, within: Within) -> Option<Binding> {
+        let store = self.store;
+        let body = store.owner(self.owner());
+        let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
+            return None;
+        };
+        let key = self.term_key(callee.term);
+        self.name_use(WrittenName {
+            named: Named::Undecided,
+            path,
+            key,
+            parent: Parent::Other,
+            within,
+        })
+    }
+
+    /// A region: its steps, then its tail. A test's block reads its
+    /// leading `inject`s as the test's configuration (TST-17).
+    fn region(&mut self, at: Use, test_block: bool, within: Within) {
+        let store = self.store;
+        let body = store.owner(self.owner());
+        let Term::Region { steps, tail } = body.term(at.term) else {
+            return;
+        };
+        let mut leading = test_block;
+        for &step in steps.iter().chain(tail) {
+            let parent = if leading {
+                Parent::LeadingStep
+            } else {
+                Parent::Other
+            };
+            leading &= self.is_inject(step);
+            self.walk(step, parent, within);
+        }
+    }
+
+    /// The statements of a region in the scope around it: a native
+    /// contract's, which has no block.
+    fn statements(&mut self, at: Use) {
+        if matches!(self.body().term(at.term), Term::Region { .. }) {
+            self.region(at, false, Within::default());
+        } else {
+            self.walk(at, Parent::Other, Within::default());
+        }
+    }
+
+    /// True when a statement is an `inject`.
+    fn is_inject(&self, step: Use) -> bool {
+        matches!(
+            self.body().term(step.term),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Capability),
+                ..
+            }
+        )
     }
 
     /// A block: "A block's scope is the scope around it plus its own
@@ -1001,179 +1645,245 @@ impl Resolver<'_> {
     /// "A `switch` case has no scope of its own: its statements bind in
     /// the block around the `switch`." So what a case declares is noted
     /// here, with the block's own statements.
-    fn block(&mut self, node: &SyntaxNode) {
+    fn block(&mut self, at: Use, test_block: bool, within: Within) {
         let mut frame = Frame::default();
-        self.declared_later(node, &mut frame);
+        self.declared_later(at, &mut frame);
         self.frames.push(frame);
-        self.children(node);
+        self.region(at, test_block, within);
         self.frames.pop();
     }
 
-    /// Notes the names the statements of `node` declare in its block:
+    /// Notes the names the statements of a region declare in its block:
     /// those of its `let`, `var`, `state`, `cache` and `inject`
     /// statements, and of the same under the cases of a `switch`.
-    fn declared_later(&self, node: &SyntaxNode, frame: &mut Frame) {
-        for statement in node.children() {
-            let names: Vec<SyntaxToken> = match statement.kind() {
-                SyntaxKind::LocalDecl | SyntaxKind::StateDecl | SyntaxKind::CacheDecl => {
-                    identifiers(&statement).take(1).collect()
+    fn declared_later(&self, at: Use, frame: &mut Frame) {
+        let store = self.store;
+        let body = store.owner(self.owner());
+        let Term::Region { steps, tail } = body.term(at.term) else {
+            return;
+        };
+        for &step in steps.iter().chain(tail) {
+            let names: Vec<&TokenSite> = match body.term(statement(body, step).term) {
+                Term::Bind { binder, .. }
+                    if matches!(
+                        binder.policy,
+                        Policy::Let | Policy::Var | Policy::State | Policy::Cache
+                    ) =>
+                {
+                    binder
+                        .name
+                        .iter()
+                        .filter(|name| name.is_identifier())
+                        .collect()
                 }
-                SyntaxKind::InjectDecl => identifiers(&statement).collect(),
-                SyntaxKind::SwitchStmt | SyntaxKind::SwitchCase | SyntaxKind::SwitchDefault => {
-                    self.declared_later(&statement, frame);
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Capability),
+                    inputs,
+                } => inputs
+                    .iter()
+                    .filter_map(|input| match body.term(input.value.term) {
+                        Term::Bind { binder, .. } => binder.name.as_ref(),
+                        _ => None,
+                    })
+                    .collect(),
+                Term::Select {
+                    subject: Some(_),
+                    arms,
+                } if self.term_form(statement(body, step).term) == WrittenForm::Switch => {
+                    for arm in arms {
+                        self.declared_later(arm.body, frame);
+                    }
                     Vec::new()
                 }
                 _ => Vec::new(),
             };
             for name in names {
-                let at = self.at(&name);
-                frame.later.entry(name.text().to_string()).or_insert(at);
+                let at = self.at(name);
+                frame.later.entry(name.text.to_string()).or_insert(at);
+            }
+        }
+    }
+
+    /// An iteration: a `for`, a `while`, a comprehension or a quantifier.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn iterate(
+        &mut self,
+        term: TermId,
+        kind: IterationKind,
+        domain: Use,
+        binders: &[Binder],
+        body: Use,
+        collect: CollectionMode,
+        parent: Parent,
+        within: Within,
+    ) {
+        match (kind, collect) {
+            (IterationKind::While, _) => {
+                self.walk(domain, Parent::Other, within);
+                self.walk(body, Parent::Other, within);
+            }
+            (_, CollectionMode::Nothing) => self.for_statement(term, domain, binders, body, within),
+            (_, CollectionMode::List | CollectionMode::Pack) => {
+                self.comprehension(term, domain, binders, body, collect, parent, within);
+            }
+            (_, CollectionMode::All | CollectionMode::Any) => {
+                self.each_constraint(domain, binders, body, within);
             }
         }
     }
 
     /// `for a, b in items { ... }`: the pattern's names are bound for the
     /// body, not for `items`.
-    fn for_statement(&mut self, node: &SyntaxNode) {
-        // `in` is a name with a meaning only here (LEX-10): the last
-        // identifier directly inside the statement, when it is `in`.
-        let mut names: Vec<SyntaxToken> = identifiers(node).collect();
-        if names.last().is_some_and(|token| token.text() == "in") {
-            names.pop();
-        }
+    fn for_statement(
+        &mut self,
+        term: TermId,
+        domain: Use,
+        binders: &[Binder],
+        body: Use,
+        within: Within,
+    ) {
+        let owner = self.store.owner(self.owner());
         let mut kind = LocalKind::Iteration;
-        for part in node.children() {
-            if part.kind() == SyntaxKind::Block {
-                continue;
-            }
-            let source = ungrouped(part.clone());
-            if is_arg_keys_call(&source) {
-                // GEN-17: in a loop `arg_keys(Ps)` is a language form.
-                // The name of the type pack is looked up, rather than
-                // the contextual `arg_keys` form itself.
+        if let Some((callee, name, inputs)) = arg_keys_call(owner, domain, true) {
+            // UNIT-10, UNIT-2, GEN-17: only an absent name selects the
+            // pack form. Publish that decision for the typing pass.
+            let at = Location::new(self.file_id, owner.origin(owner.term_site(term)).span);
+            self.lookup_name(
+                name,
+                Some(self.term_key(callee)),
+                MissingName::PackKeyLoop(at),
+            );
+            if self.pack_key_loops.contains(&at) {
                 kind = LocalKind::PackIterationKey;
-                if let Some(arguments) = child(&source, SyntaxKind::ArgList) {
-                    self.children(&arguments);
-                }
+                self.pack_key_arguments(inputs, within);
             } else {
-                self.walk(&part);
+                self.arguments(inputs, within);
             }
+        } else {
+            self.walk(domain, Parent::Other, within);
         }
         self.frames.push(Frame::default());
-        for name in &names {
-            self.bind(name, kind);
+        for binder in binders {
+            if let Some(name) = &binder.name {
+                self.bind(name, kind);
+            }
         }
-        if let Some(body) = child(node, SyntaxKind::Block) {
-            self.walk(&body);
-        }
+        self.walk(body, Parent::Other, within);
         self.frames.pop();
     }
 
     /// A loop's name is bound only in its entry expression (EXPR-17, FN-19).
-    fn comprehension(&mut self, node: &SyntaxNode) {
-        let pack = node.kind() == SyntaxKind::PackComprehension;
-        if pack
-            && !parent_outside_grouping(node).is_some_and(|parent| {
-                parent.kind() == SyntaxKind::PackSpreadArg
-                    || (parent.kind() == SyntaxKind::LocalDecl
-                        && has_token(&parent, SyntaxKind::KwLet))
-            })
-        {
+    #[allow(clippy::too_many_arguments)]
+    fn comprehension(
+        &mut self,
+        term: TermId,
+        domain: Use,
+        binders: &[Binder],
+        entry: Use,
+        collect: CollectionMode,
+        parent: Parent,
+        within: Within,
+    ) {
+        let pack = collect == CollectionMode::Pack;
+        if pack && parent != Parent::PackPlace {
+            let span = self.body().origin(self.body().term_site(term)).span;
             self.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
-                Location::new(self.file_id, node.span()),
+                Location::new(self.file_id, span),
                 "a pack loop must be bound with `let` or spread into a call".to_string(),
                 "FN-19",
             ));
         }
-        let mut parts = node.children();
         let mut kind = LocalKind::Iteration;
-        if let Some(sequence) = parts.next() {
-            let source = ungrouped(sequence.clone());
-            if pack && is_arg_keys_call(&source) {
-                kind = LocalKind::PackIterationKey;
-                // The name of the type pack is looked up, rather than
-                // the contextual `arg_keys` form itself (GEN-17).
-                if let Some(arguments) = child(&source, SyntaxKind::ArgList) {
-                    self.children(&arguments);
-                }
-            } else {
-                if pack {
-                    self.diagnostics.emit(error(
-                        Category::Type,
-                        codes::TYPE_MISMATCH,
-                        Location::new(self.file_id, sequence.span()),
-                        "a pack loop needs `arg_keys` of a type pack".to_string(),
-                        "FN-19",
-                    ));
-                }
-                self.walk(&sequence);
+        let arguments = if pack {
+            arg_keys_call(self.store.owner(self.owner()), domain, true)
+        } else {
+            None
+        };
+        if let Some((_, _, inputs)) = arguments {
+            kind = LocalKind::PackIterationKey;
+            self.pack_key_arguments(inputs, within);
+        } else {
+            if pack {
+                let span = self.body().origin(domain.at).span;
+                self.diagnostics.emit(error(
+                    Category::Type,
+                    codes::TYPE_MISMATCH,
+                    Location::new(self.file_id, span),
+                    "a pack loop needs `arg_keys` of a type pack".to_string(),
+                    "FN-19",
+                ));
             }
+            self.walk(domain, Parent::Other, within);
         }
         self.frames.push(Frame::default());
-        if let Some(name) = identifiers(node).next() {
-            self.bind(&name, kind);
+        if let Some(name) = binders.first().and_then(|binder| binder.name.as_ref()) {
+            self.bind(name, kind);
         }
-        if let Some(entry) = parts.next() {
-            self.walk(&entry);
-        }
+        self.walk(entry, Parent::Other, within);
         self.frames.pop();
+    }
+
+    /// GEN-17: resolve the arguments of the pack form's call, whose
+    /// configuration is excluded from the argument list.
+    fn pack_key_arguments(&mut self, inputs: &[Input], within: Within) {
+        let owner = self.store.owner(self.owner());
+        for input in inputs {
+            if owner.origin(input.at).form != WrittenForm::ConfigArg {
+                self.input(input, within);
+            }
+        }
     }
 
     /// `fn(x) => ...`: "An anonymous function's scope is the scope around
     /// it plus its parameters" (FN-14).
-    fn function_expression(&mut self, node: &SyntaxNode) {
+    fn function_expression(
+        &mut self,
+        params: &[Binder],
+        result: Option<Use>,
+        body: Use,
+        within: Within,
+    ) {
         self.frames.push(Frame {
             lambda: true,
             ..Frame::default()
         });
-        let parameters: Vec<_> = child(node, SyntaxKind::ParamList)
-            .into_iter()
-            .flat_map(|list| list.children())
-            .collect();
-        for parameter in &parameters {
-            self.children(parameter);
-        }
-        if let Some(result) = child(node, SyntaxKind::ReturnType) {
-            self.walk(&result);
-        }
-        for parameter in parameters {
-            if let Some(name) = identifiers(&parameter).next() {
-                self.bind(&name, LocalKind::Parameter);
+        for parameter in params {
+            if let Some(annotation) = parameter.annotation {
+                self.walk(annotation, Parent::Other, within);
             }
         }
-        for part in node
-            .children()
-            .filter(|part| !matches!(part.kind(), SyntaxKind::ParamList | SyntaxKind::ReturnType))
-        {
-            self.walk(&part);
+        if let Some(result) = result {
+            self.walk(result, Parent::Other, within);
         }
+        for parameter in params {
+            let store = self.store;
+            let origin = store.owner(self.owner()).origin(parameter.at);
+            if let Some(name) = origin_identifiers(origin).next() {
+                self.bind(name, LocalKind::Parameter);
+            }
+        }
+        self.walk(body, Parent::Other, within);
         self.frames.pop();
     }
 
     /// `each T in types(Ts) { numeric(T) }`: `T` is bound inside the
     /// braces.
-    fn each_constraint(&mut self, node: &SyntaxNode) {
-        // The identifiers directly inside are `each`, the name, `in`.
-        let name = identifiers(node).nth(usize::from(node.kind() == SyntaxKind::ConstraintEach));
-        let mut parts = node.children();
+    fn each_constraint(&mut self, domain: Use, binders: &[Binder], body: Use, within: Within) {
         let mut kind = LocalKind::GenericParameter;
         // What is iterated is outside the scope of the name.
-        if let Some(operand) = parts.next() {
-            if is_arg_keys_call(&operand) {
-                kind = LocalKind::PackKey;
-            }
-            self.walk(&operand);
-            self.field_view_form(&operand);
+        if arg_keys_call(self.store.owner(self.owner()), domain, false).is_some() {
+            kind = LocalKind::PackKey;
         }
+        self.walk(domain, Parent::QuantifierDomain, within);
+        self.field_view_form(domain);
         self.frames.push(Frame::default());
-        if let Some(name) = name {
-            self.bind(&name, kind);
+        if let Some(name) = binders.first().and_then(|binder| binder.name.as_ref()) {
+            self.bind(name, kind);
         }
-        for part in parts {
-            self.walk(&part);
-        }
+        self.walk(body, Parent::Other, within);
         self.frames.pop();
     }
 
@@ -1182,57 +1892,72 @@ impl Resolver<'_> {
     /// more than one, or one that is no name (local
     /// `field_types.form`); a name that binds no type
     /// (`type.not_a_type`).
-    fn field_view_form(&mut self, call: &SyntaxNode) {
-        let call = ungrouped(call.clone());
-        if call.kind() != SyntaxKind::CallExpr {
-            return;
-        }
-        let Some(callee) = child(&call, SyntaxKind::NameExpr) else {
+    fn field_view_form(&mut self, call: Use) {
+        let store = self.store;
+        let body = store.owner(self.owner());
+        let Term::Apply {
+            head: Head::Callable(callee),
+            inputs,
+        } = body.term(call.term)
+        else {
             return;
         };
-        let Some(view) = identifiers(&callee).next() else {
-            return;
-        };
-        if view.text() != FIELD_TYPES || child(&callee, SyntaxKind::QualifiedName).is_some() {
+        if self.term_form(call.term) != WrittenForm::Call || self.form(*callee) != WrittenForm::Name
+        {
             return;
         }
-        let arguments: Vec<SyntaxNode> = child(&call, SyntaxKind::ArgList)
-            .into_iter()
-            .flat_map(|list| list.children())
+        let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
+            return;
+        };
+        let Some(view) = identifiers(path).next() else {
+            return;
+        };
+        if &*view.text != FIELD_TYPES || is_qualified(path) {
+            return;
+        }
+        let arguments: Vec<&Input> = inputs
+            .iter()
+            .filter(|input| body.origin(input.at).form != WrittenForm::ConfigArg)
             .collect();
         let subject = match arguments.as_slice() {
-            [argument] if argument.kind() == SyntaxKind::Arg => argument
-                .children()
-                .next()
-                .map(ungrouped)
-                .filter(|subject| subject.kind() == SyntaxKind::NameExpr),
+            [argument] if body.origin(argument.at).form == WrittenForm::Arg => {
+                match body.term(argument.value.term) {
+                    Term::Ref(NameKey::Lexical(path))
+                        if self.term_form(argument.value.term) == WrittenForm::Name =>
+                    {
+                        Some(path)
+                    }
+                    _ => None,
+                }
+            }
             _ => None,
         };
         let Some(subject) = subject else {
             self.diagnostics.emit(crate::error(
                 Category::Type,
                 codes::FIELD_TYPES_FORM,
-                self.at(&view),
+                self.at(view),
                 "`field_types` takes one type, written as its name: `field_types(S)`".to_string(),
                 "GEN-10",
             ));
             return;
         };
-        let name = match child(&subject, SyntaxKind::QualifiedName) {
-            Some(qualified) => identifiers(&qualified).last(),
-            None => identifiers(&subject).next(),
+        let name = if is_qualified(subject) {
+            identifiers(subject).last()
+        } else {
+            identifiers(subject).next()
         };
         let Some(name) = name else {
             return;
         };
-        let at = self.at(&name);
+        let at = self.at(name);
         // A name nothing binds has been reported.
         let Some(used) = self.uses.iter().rev().find(|used| used.at == at) else {
             return;
         };
         let a_type = match &used.binding {
             Binding::Local { at: declared, kind } => {
-                *kind == LocalKind::GenericParameter && !value_or_pack(&call, *declared)
+                *kind == LocalKind::GenericParameter && !self.value_or_pack(*declared)
             }
             Binding::Declarations {
                 module,
@@ -1249,17 +1974,31 @@ impl Resolver<'_> {
                 Category::Type,
                 codes::TYPE_NOT_A_TYPE,
                 at,
-                format!("`{}` is no type, and `field_types` takes one", name.text()),
+                format!("`{}` is no type, and `field_types` takes one", name.text),
                 "GEN-10",
             ));
         }
     }
 
+    /// GEN-10, GEN-13: whether the generic parameter declared at
+    /// `declared`, of the owner being walked, is declared a value, `const
+    /// N: i64`, or a type pack, `...Ts`: no one type `field_types` takes.
+    fn value_or_pack(&self, declared: Location) -> bool {
+        self.body()
+            .declaration
+            .generics
+            .iter()
+            .find(|generic| binder_name(generic).is_some_and(|name| name.span == declared.span))
+            .is_some_and(|generic| {
+                matches!(generic.policy, Policy::GenericPack | Policy::GenericValue)
+            })
+    }
+
     // ---- Binding ----
 
     /// Adds a binding if enclosing lexical scopes leave the name free (UNIT-12).
-    fn bind(&mut self, token: &SyntaxToken, kind: LocalKind) {
-        let name = token.text();
+    fn bind(&mut self, token: &TokenSite, kind: LocalKind) {
+        let name = &*token.text;
         let at = self.at(token);
         let innermost = self.frames.len().saturating_sub(1);
         if let Some(frame) = self.frames.last_mut() {
@@ -1380,19 +2119,63 @@ impl Resolver<'_> {
 
     // ---- Looking up ----
 
-    /// Resolves the name a node uses: its `alias::name`, or its first
-    /// identifier.
-    fn name_of(&mut self, node: &SyntaxNode) -> Option<Binding> {
-        // EXPR-9, TYPE-5: an independently expected struct consumes this
-        // word as a field label. Only a dictionary reads it as a name.
-        if crate::syntax::is_keyed_field_name(node) {
-            let name = crate::syntax::keyed_field_name(node)?;
-            let before = self.diagnostics.len();
-            let binding = self.lookup(&name);
+    /// UNIT-7 excludes values. A type in the same scope has its ordinary
+    /// binding; GEN-14 decides which reading of a lone generic argument
+    /// is used. `Some` with what the name resolved to when the rule
+    /// applies; `None` when it does not, and the name is resolved as
+    /// usual.
+    fn default_type_name(&mut self, node: &WrittenName<'_>) -> Option<Option<Binding>> {
+        let Named::Type { arguments } = node.named else {
+            return None;
+        };
+        if self.hidden.is_empty() {
+            return None;
+        }
+        let first = node.identifiers().next()?;
+        if !node.qualified() && &*first.text == "Type"
+            || self
+                .frames
+                .iter()
+                .rev()
+                .any(|frame| frame.bound.contains_key(&*first.text))
+            || !self.hidden.iter().any(|hidden| *hidden.name == *first.text)
+        {
+            return None;
+        }
+        let name = node.name_token()?;
+        let ambiguous = !arguments && node.parent == Parent::GenericArgument;
+        let before = self.diagnostics.len();
+        let hidden = std::mem::take(&mut self.hidden);
+        let binding = self.name_of(node);
+        self.hidden = hidden;
+        if ambiguous {
+            let key = self.at(name);
             let reports = self.diagnostics.as_slice()[before..].to_vec();
             self.diagnostics.truncate(before);
             if !reports.is_empty() {
-                self.contextual_type_reports.insert(self.at(&name), reports);
+                self.default_type_reports.insert(key, reports);
+            }
+            if let Some(report) = self.default_name_report(first) {
+                self.contextual_type_reports.insert(key, vec![report]);
+            }
+        }
+        Some(binding)
+    }
+
+    /// Resolves the name a use writes: its `alias::name`, or its first
+    /// identifier.
+    fn name_of(&mut self, node: &WrittenName<'_>) -> Option<Binding> {
+        let key = Some(node.key);
+        // EXPR-9, TYPE-5: an independently expected struct consumes this
+        // word as a field label. Only a dictionary reads it as a name.
+        if node.parent == Parent::KeyedKey && node.named == Named::Expression && !node.qualified() {
+            let name = node.path.first()?;
+            let before = self.diagnostics.len();
+            let binding = self.lookup(name, key);
+            let reports = self.diagnostics.as_slice()[before..].to_vec();
+            self.diagnostics.truncate(before);
+            if !reports.is_empty() {
+                self.contextual_type_reports.insert(self.at(name), reports);
             }
             return binding;
         }
@@ -1400,86 +2183,93 @@ impl Resolver<'_> {
         // generic argument shares value/type syntax, however: GEN-14 chooses
         // its meaning once the target slot's kind is known. Record ordinary
         // lookup now, keeping its reports for the reader's value path.
-        if node.kind() == SyntaxKind::NamedType
-            && child(node, SyntaxKind::QualifiedName).is_none()
-            && identifiers(node)
+        if let Named::Type { arguments } = node.named
+            && !node.qualified()
+            && node
+                .identifiers()
                 .next()
-                .is_some_and(|name| name.text() == "Type")
+                .is_some_and(|name| &*name.text == "Type")
         {
-            if node
-                .parent()
-                .is_some_and(|parent| parent.kind() == SyntaxKind::GenericArgs)
-                && child(node, SyntaxKind::GenericArgs).is_none()
-            {
-                let name = identifiers(node).next()?;
+            if node.parent == Parent::GenericArgument && !arguments {
+                let name = node.identifiers().next()?;
                 let before = self.diagnostics.len();
-                let binding = self.lookup_or_form(&name, true);
+                let binding = self.lookup_name(name, key, MissingName::Form);
                 let reports = self.diagnostics.as_slice()[before..].to_vec();
                 self.diagnostics.truncate(before);
                 if !reports.is_empty() {
-                    self.contextual_type_reports.insert(self.at(&name), reports);
+                    self.contextual_type_reports.insert(self.at(name), reports);
                 }
                 return binding;
             }
             return None;
         }
-        if let Some(qualified) = child(node, SyntaxKind::QualifiedName) {
-            let mut names = identifiers(&qualified);
+        if node.qualified() {
+            let mut names = node.identifiers();
             let alias = names.next()?;
             let name = names.next()?;
-            return self.qualified(&alias, &name);
+            return self.qualified(alias, name, key);
         }
-        let name = identifiers(node).next()?;
+        let name = node.identifiers().next()?;
         // ERR-13 and UNIT-10: result forms and the TIME-9 wake selector
         // keep their meaning when called, even when the name is bound.
-        if reserved_call(name.text()) && is_callee(node) {
+        if reserved_call(&name.text) && node.is_callee() {
             return None;
         }
         // GEN-17: in a requirement `arg_keys(Ps)` is a language form.
         // The argument still uses normal name resolution.
-        if name.text() == "arg_keys"
-            && node.kind() == SyntaxKind::NameExpr
-            && is_callee(node)
-            && node
-                .ancestors()
-                .any(|part| part.kind() == SyntaxKind::RequiresClause)
+        if &*name.text == "arg_keys"
+            && node.named == Named::Expression
+            && node.is_callee()
+            && node.within.requires
         {
             return None;
         }
         // GEN-10: `field_types(S)` after the `in` of an `each` or an
         // `any` in a requirement is a language form. Its argument still
         // uses normal name resolution.
-        if name.text() == FIELD_TYPES
-            && node.kind() == SyntaxKind::NameExpr
-            && is_callee(node)
-            && is_field_types_view(node)
+        if &*name.text == FIELD_TYPES
+            && matches!(node.parent, Parent::Callee { view: true, .. })
+            && node.within.requires
         {
             return None;
         }
         // GEN-18: law predicates name a compile-time language form.
-        let predicate = if node.kind() == SyntaxKind::ConstraintCall {
-            crate::laws::predicate(node)
-        } else if is_callee(node) {
-            node.parent()
-                .and_then(|parent| crate::laws::predicate(&parent))
-        } else {
-            None
+        let predicate = match (node.named, node.parent) {
+            (Named::ConstraintCall { call }, _) => self.law_predicate(call),
+            (Named::Expression, Parent::Callee { call, .. }) => self.law_predicate(call),
+            _ => None,
         };
         if predicate.is_some() {
-            if node
-                .ancestors()
-                .any(|parent| parent.kind() == SyntaxKind::RequiresClause)
-            {
-                return self.lookup_or_form(&name, true);
+            if node.within.requires {
+                return self.lookup_name(name, key, MissingName::Form);
             }
-            if node
-                .ancestors()
-                .any(|parent| parent.kind() == SyntaxKind::GenericParam)
-            {
+            if node.within.generic_parameter {
                 return None;
             }
         }
-        self.lookup(&name)
+        // GEN-10: `types(Ts)` is a quantifier view and `schemas(pack)` is a
+        // runtime-only borrowed view. UNIT-10 resolves ordinary bindings first
+        // and requires them for bare uses of either name.
+        let missing = match (&*name.text, node.parent) {
+            ("types", Parent::Callee { view: true, .. }) if node.within.requires => {
+                MissingName::PackView
+            }
+            ("schemas", Parent::Callee { .. } | Parent::GroupedCallee)
+                if !node.within.requires && !node.within.generic_parameter =>
+            {
+                MissingName::PackView
+            }
+            _ => MissingName::Unknown,
+        };
+        self.lookup_name(name, key, missing)
+    }
+
+    /// A GEN-18 predicate of one bare function parameter, `associative(f)`
+    /// or `commutative(f)`, the term `term` of this owner
+    /// ([`crate::laws::predicate_term`]). Other call forms retain
+    /// ordinary name resolution.
+    fn law_predicate(&self, term: TermId) -> Option<(crate::laws::Law, String)> {
+        crate::laws::predicate_term(self.store.owner(self.owner()), term)
     }
 
     /// The declarations in this test's scope that bind a name (TST-1, FN-4).
@@ -1493,14 +2283,18 @@ impl Resolver<'_> {
     }
 
     /// UNIT-10: resolves a name to its nearest binding in scope.
-    fn lookup(&mut self, token: &SyntaxToken) -> Option<Binding> {
-        self.lookup_or_form(token, false)
+    fn lookup(&mut self, token: &TokenSite, key: Option<TermKey>) -> Option<Binding> {
+        self.lookup_name(token, key, MissingName::Unknown)
     }
 
-    /// A contextual law form is used only after ordinary bindings have
-    /// had their turn (GEN-16, GEN-18).
-    fn lookup_or_form(&mut self, token: &SyntaxToken, fallback_form: bool) -> Option<Binding> {
-        let name = token.text();
+    /// Resolve ordinary bindings before considering a contextual form.
+    fn lookup_name(
+        &mut self,
+        token: &TokenSite,
+        key: Option<TermKey>,
+        missing: MissingName,
+    ) -> Option<Binding> {
+        let name = &*token.text;
         let at = self.at(token);
 
         // A local, a parameter or a generic parameter, innermost first.
@@ -1534,7 +2328,7 @@ impl Resolver<'_> {
                     .with_related(bound, "declared here"),
                 );
             }
-            return self.used(token, Binding::Local { at: bound, kind });
+            return self.used(token, key, Binding::Local { at: bound, kind });
         }
 
         if self.reject_default_name(token) {
@@ -1570,6 +2364,7 @@ impl Resolver<'_> {
             }
             return self.used(
                 token,
+                key,
                 Binding::Declarations {
                     module: target,
                     declarations,
@@ -1578,11 +2373,13 @@ impl Resolver<'_> {
         }
 
         if let Some(bound) = self.test_declarations(name) {
+            let declarations = bound.to_vec();
             return self.used(
                 token,
+                key,
                 Binding::Declarations {
                     module: self.index,
-                    declarations: bound.to_vec(),
+                    declarations,
                 },
             );
         }
@@ -1616,6 +2413,7 @@ impl Resolver<'_> {
             };
             return self.used(
                 token,
+                key,
                 Binding::Declarations {
                     module: self.index,
                     declarations,
@@ -1632,6 +2430,7 @@ impl Resolver<'_> {
             if !declarations.is_empty() {
                 return self.used(
                     token,
+                    key,
                     Binding::Declarations {
                         module: core,
                         declarations,
@@ -1669,7 +2468,12 @@ impl Resolver<'_> {
             return None;
         }
 
-        if fallback_form {
+        if let MissingName::PackKeyLoop(at) = missing {
+            self.pack_key_loops.insert(at);
+            return None;
+        }
+
+        if missing == MissingName::Form {
             return None;
         }
 
@@ -1685,12 +2489,7 @@ impl Resolver<'_> {
         // (`name.unknown`)." The prelude is core's module (UNIT-11): a
         // program that has none is no whole program, and what its
         // prelude would bind is not known.
-        //
-        // GEN-9, GEN-10: `types(Ts)` and `schemas(pack)` are forms of
-        // the language. Leave these names for the passes that check
-        // what each form supplies or where it is used.
-        let form = matches!(name, "types" | "schemas");
-        if self.program.core().is_some() && !form {
+        if self.program.core().is_some() && missing == MissingName::Unknown {
             self.diagnostics.emit(error(
                 Category::Name,
                 codes::NAME_UNKNOWN,
@@ -1704,7 +2503,7 @@ impl Resolver<'_> {
 
     /// UNIT-7 rejects a formal or field name in a default before looking
     /// for the same name in the enclosing scope.
-    fn reject_default_name(&mut self, token: &SyntaxToken) -> bool {
+    fn reject_default_name(&mut self, token: &TokenSite) -> bool {
         if let Some(report) = self.default_name_report(token) {
             self.diagnostics.emit(report);
             return true;
@@ -1712,8 +2511,8 @@ impl Resolver<'_> {
         false
     }
 
-    fn default_name_report(&self, token: &SyntaxToken) -> Option<hgl_diagnostics::Diagnostic> {
-        let name = token.text();
+    fn default_name_report(&self, token: &TokenSite) -> Option<hgl_diagnostics::Diagnostic> {
+        let name = &*token.text;
         let hidden = self.hidden.iter().find(|hidden| hidden.name == name)?;
         Some(
             error(
@@ -1729,32 +2528,34 @@ impl Resolver<'_> {
 
     /// UNIT-2: "an alias qualifies a public interface with
     /// `alias::name`."
-    fn qualified(&mut self, alias: &SyntaxToken, name: &SyntaxToken) -> Option<Binding> {
+    fn qualified(
+        &mut self,
+        alias: &TokenSite,
+        name: &TokenSite,
+        key: Option<TermKey>,
+    ) -> Option<Binding> {
         let bound = self
             .frames
             .iter()
             .rev()
-            .find_map(|frame| frame.bound.get(alias.text()).copied());
+            .find_map(|frame| frame.bound.get(&*alias.text).copied());
         if bound.is_none() && self.reject_default_name(alias) {
             return None;
         }
         let import = self.module.files[self.file]
             .imports
             .iter()
-            .find(|import| import.name == alias.text() && import.kind == ImportKind::Alias);
+            .find(|import| *import.name == *alias.text && import.kind == ImportKind::Alias);
         let Some(import) = import else {
             self.diagnostics.emit(
                 error(
                     Category::Name,
                     codes::ALIAS_UNKNOWN,
                     self.at(alias),
-                    format!("`{}` is not a module alias of this file", alias.text()),
+                    format!("`{}` is not a module alias of this file", alias.text),
                     "UNIT-2",
                 )
-                .with_note(format!(
-                    "declare one with `use <module> as {}`",
-                    alias.text()
-                )),
+                .with_note(format!("declare one with `use <module> as {}`", alias.text)),
             );
             return None;
         };
@@ -1764,7 +2565,7 @@ impl Resolver<'_> {
                     Category::Name,
                     codes::ALIAS_UNKNOWN,
                     self.at(alias),
-                    format!("`{}` does not name a module alias here", alias.text()),
+                    format!("`{}` does not name a module alias here", alias.text),
                     "UNIT-2",
                 )
                 .with_related(at, format!("{} hides the alias", kind.describe()))
@@ -1775,24 +2576,24 @@ impl Resolver<'_> {
         // An alias of a module that no file declares has been reported.
         let target = import.module?;
         let module = &self.program.modules[target];
-        if module.lookup(name.text()).next().is_none() {
+        if module.lookup(&name.text).next().is_none() {
             self.diagnostics.emit(error(
                 Category::Name,
                 codes::IMPORT_UNKNOWN_NAME,
                 self.at(name),
-                format!("module `{}` declares no `{}`", module.path, name.text()),
+                format!("module `{}` declares no `{}`", module.path, name.text),
                 "UNIT-2",
             ));
             return None;
         }
-        let declarations = self.public(target, name.text());
+        let declarations = self.public(target, &name.text);
         if declarations.is_empty() {
             self.diagnostics.emit(
                 error(
                     Category::Module,
                     codes::IMPORT_PRIVATE,
                     self.at(name),
-                    format!("`{}` is private to module `{}`", name.text(), module.path),
+                    format!("`{}` is private to module `{}`", name.text, module.path),
                     "UNIT-2",
                 )
                 .with_note(
@@ -1803,6 +2604,7 @@ impl Resolver<'_> {
         }
         self.used(
             name,
+            key,
             Binding::Declarations {
                 module: target,
                 declarations,
@@ -1826,6 +2628,15 @@ impl Resolver<'_> {
 
     // ---- Generic types (GEN-14) ----
 
+    /// True when the declaration at `index` of module `module` writes a
+    /// generic parameter list.
+    fn writes_generics(&self, module: usize, index: usize) -> bool {
+        let declaration = &self.program.modules[module].declarations[index];
+        declaration
+            .owner
+            .is_some_and(|owner| self.store.owner(owner).declaration.generic_list.is_some())
+    }
+
     /// True when a binding is a generic type: a struct with generic
     /// parameters.
     fn is_generic_type(&self, binding: &Binding) -> bool {
@@ -1838,8 +2649,7 @@ impl Resolver<'_> {
         };
         declarations.iter().any(|&index| {
             let declaration = &self.program.modules[*module].declarations[index];
-            declaration.kind == DeclarationKind::Struct
-                && child(&declaration.syntax, SyntaxKind::GenericParams).is_some()
+            declaration.kind == DeclarationKind::Struct && self.writes_generics(*module, index)
         })
     }
 
@@ -1860,7 +2670,7 @@ impl Resolver<'_> {
                 DeclarationKind::Function(_)
                     | DeclarationKind::NativeFunction(_)
                     | DeclarationKind::Operator
-            ) && child(&declaration.syntax, SyntaxKind::GenericParams).is_some()
+            ) && self.writes_generics(*module, index)
         })
     }
 
@@ -1868,22 +2678,38 @@ impl Resolver<'_> {
     /// comparison. A callable's opening `<` must touch its name (LEX-27).
     /// A type name cannot be ordered even when the `<` is spaced.
     #[inline(never)]
-    fn check_application(&mut self, node: &SyntaxNode) {
-        let Some(name) = name_before_less_than(node).and_then(|left| name_token(&left)) else {
+    fn check_application(&mut self, term: TermId, inputs: &[Input]) {
+        let store = self.store;
+        let body = store.owner(self.owner());
+        // The bare left name of the comparison.
+        let Some(left) = inputs
+            .iter()
+            .find(|input| input.role == InputRole::Operand(Operand::Left))
+        else {
+            return;
+        };
+        if self.form(left.value) != WrittenForm::Name {
+            return;
+        }
+        let Term::Ref(NameKey::Lexical(path)) = body.term(left.value.term) else {
+            return;
+        };
+        let Some(name) = name_token(path) else {
             return;
         };
         // The name was resolved when the operand was walked.
-        let at = self.at(&name);
+        let at = self.at(name);
         let Some(used) = self.uses.iter().rev().find(|used| used.at == at) else {
             return;
         };
+        let operator = body.origin(body.term_site(term));
         let kind = if self.is_generic_type(&used.binding) {
             "type"
         } else if self.is_generic_callable(&used.binding)
-            && tokens(node).any(|token| {
-                token.kind() == SyntaxKind::Lt
-                    && token.text_range().start() == name.text_range().end()
-            })
+            && operator
+                .tokens
+                .iter()
+                .any(|(_, token)| token.is_less_than() && token.span.start == name.span.end)
         {
             "callable"
         } else {
@@ -1897,35 +2723,91 @@ impl Resolver<'_> {
                 format!(
                     "`{}` is a generic {kind}: `<` after it opens its arguments, and these \
                      are not arguments",
-                    name.text()
+                    name.text
                 ),
                 "GEN-14",
             )
             .with_note(format!(
                 "a generic {kind} is applied as `{}<...>(...)`",
-                name.text()
+                name.text
             )),
         );
     }
 }
 
-/// GEN-10, GEN-13: whether the generic parameter declared at `declared`,
-/// of the declaration `within` stands in, is declared a value, `const
-/// N: i64`, or a type pack, `...Ts`: no one type `field_types` takes.
-fn value_or_pack(within: &SyntaxNode, declared: Location) -> bool {
-    within
-        .ancestors()
-        .filter_map(|ancestor| child(&ancestor, SyntaxKind::GenericParams))
-        .flat_map(|generics| generics.children())
-        .filter(|parameter| parameter.kind() == SyntaxKind::GenericParam)
-        .find(|parameter| {
-            tokens(parameter)
-                .take_while(|token| token.kind() != SyntaxKind::Colon)
-                .filter(|token| token.kind() == SyntaxKind::Ident)
-                .last()
-                .is_some_and(|name| name.span() == declared.span)
-        })
-        .is_some_and(|parameter| {
-            has_token(&parameter, SyntaxKind::Ellipsis) || has_token(&parameter, SyntaxKind::Colon)
-        })
+/// The callee and inputs of the unqualified `arg_keys(Ps)` syntax
+/// (GEN-17). A loop's domain can group the call in parentheses.
+fn arg_keys_call(
+    body: &OwnerBody,
+    domain: Use,
+    grouped: bool,
+) -> Option<(TermId, &TokenSite, &[Input])> {
+    let form = |at: Use| body.origin(at.at).form;
+    if !grouped && form(domain) != WrittenForm::Call {
+        return None;
+    }
+    let Term::Apply {
+        head: Head::Callable(callee),
+        inputs,
+    } = body.term(domain.term)
+    else {
+        return None;
+    };
+    if body.origin(body.term_site(domain.term)).form != WrittenForm::Call
+        || form(*callee) != WrittenForm::Name
+    {
+        return None;
+    }
+
+    let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
+        return None;
+    };
+    // GEN-17 uses an unqualified callee. A qualified path includes its
+    // `::` token and follows UNIT-2 lookup.
+    let [name] = path.as_slice() else {
+        return None;
+    };
+    if &*name.text != "arg_keys" {
+        return None;
+    }
+    Some((callee.term, name, inputs))
 }
+
+/// The statement a step stands for: the step itself, or what a
+/// recovered gap holds first.
+fn statement(body: &OwnerBody, step: Use) -> Use {
+    match body.term(step.term) {
+        Term::Gap { surviving } if body.origin(step.at).form == WrittenForm::Recovered => {
+            surviving.first().copied().unwrap_or(step)
+        }
+        _ => step,
+    }
+}
+
+/// The path of a written base type: its name, or the name it specializes.
+fn base_path(body: &OwnerBody, base: Use) -> Option<&[TokenSite]> {
+    if body.origin(body.term_site(base.term)).form != WrittenForm::NamedType {
+        return None;
+    }
+    match body.term(base.term) {
+        Term::Ref(NameKey::Lexical(path)) => Some(path),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Specialize),
+            inputs,
+        } => {
+            let callee = inputs
+                .iter()
+                .find(|input| input.role == InputRole::Operand(Operand::Callee))?;
+            match body.term(callee.value.term) {
+                Term::Ref(NameKey::Lexical(path)) => Some(path),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// How deep the walk may call itself before it asks for more stack.
+const RED_ZONE: usize = 128 * 1024;
+/// How much more stack it asks for at a time.
+const STACK_GROWTH: usize = 4 * 1024 * 1024;
