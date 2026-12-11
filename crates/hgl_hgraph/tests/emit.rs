@@ -716,6 +716,24 @@ fn a_fallible_read_in_a_selected_temporal_child_is_written() {
     }
 }
 
+/// CTRL-2, CTRL-6, FN-9, ERR-5: a call in a mapping child can install a
+/// temporal arm without evaluating that arm's wiring-time switch.
+#[test]
+fn a_wiring_switch_in_a_temporal_arm_is_written_through_a_mapping_child() {
+    let emitted = emit_with(
+        &[(
+            "audit.wiring_switch_in_temporal_arm.hgl",
+            include_str!("fixtures/audit.wiring_switch_in_temporal_arm.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.output.tests.len(), 4);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+}
+
 /// FN-9: a child of a `switch` "is built then, and its calls are
 /// evaluated then". A branch with an ordinary value that may fail is
 /// composed when selected; one that is only a connection's work, a lifted
