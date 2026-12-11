@@ -32,8 +32,11 @@ use hgl_source::FileId;
 
 use crate::body::walk::{Written, extras, own, roots, written, written_short_of};
 use crate::body::{
-    BodyStore, OriginId, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm,
-    terms::{Operand, Role as InputRole},
+    BodyStore, OriginId, OwnerBody, OwnerRole, Policy, Slot, Term, TermId, TokenSite, Use,
+    WrittenForm,
+    terms::{
+        CollectionMode, Head, Hook, Literal, Operand, Primitive, Role as InputRole, TypeConstructor,
+    },
 };
 use crate::program::{Declaration, DeclarationKind, Module, Phase, Program, RUN_CONFIG, Role};
 use crate::types::Detail;
@@ -83,13 +86,15 @@ fn phase_of(store: &BodyStore, declaration: &Declaration) -> Option<Phase> {
     // complete body as runtime ... A graph may inject `global_state`
     // (FN-9)."
     let runtime = own_constructs(body, roots(body)).iter().any(|construct| {
-        match body.origin(construct.site).form {
-            WrittenForm::StateDecl
-            | WrittenForm::CacheDecl
-            | WrittenForm::LifecycleBlock
-            | WrittenForm::When
-            | WrittenForm::Yield => true,
-            WrittenForm::InjectDecl => {
+        match construct_of(body, construct.term) {
+            Some(
+                Construct::State
+                | Construct::Cache
+                | Construct::Lifecycle
+                | Construct::When
+                | Construct::Yield,
+            ) => true,
+            Some(Construct::Inject) => {
                 names(body, construct.site).any(|name| &*name.text != "global_state")
             }
             _ => false,
@@ -105,6 +110,9 @@ fn phase_of(store: &BodyStore, declaration: &Declaration) -> Option<Phase> {
 /// helper written after a test's statements say: the walk stops at it
 /// and goes on with what follows.
 fn own_constructs(body: &OwnerBody, roots: impl IntoIterator<Item = Use>) -> Vec<Written> {
+    // TST-1: a named helper function is an owner of its own. The parser
+    // gave the recovered one no term but a gap, so only the node's
+    // written form says it is that declaration.
     written_short_of(body, roots, |form| form == WrittenForm::FnDecl)
         .into_iter()
         .filter(|construct| !construct.in_lambda)
@@ -130,7 +138,7 @@ fn test_constructs<'a>(store: &'a BodyStore, test: &'a OwnerBody) -> Vec<(&'a Ow
         );
         for &child in &body.children {
             let child = store.owner(child);
-            if child.origin(child.at).form != WrittenForm::FnDecl {
+            if child.declaration.role != OwnerRole::Function {
                 collect(store, child, found);
             }
         }
@@ -153,7 +161,7 @@ fn source(store: &BodyStore, declaration: &Declaration) -> bool {
     let body = store.owner(owner);
     own_constructs(body, roots(body))
         .iter()
-        .any(|construct| body.origin(construct.site).form == WrittenForm::Yield)
+        .any(|construct| construct_of(body, construct.term) == Some(Construct::Yield))
 }
 
 /// True where `declaration` is a source (SOURCE-1), for a reader that
@@ -166,24 +174,78 @@ pub(crate) fn is_source(program: &Program, declaration: &Declaration) -> bool {
         .is_some_and(|tree| source(&tree.store, declaration))
 }
 
-/// True for a construct only a node's body holds, one of its
-/// declarations or one of its hooks. `yield` is a source's, which has
-/// a shape of its own (SOURCE-1).
-fn is_node_construct(form: WrittenForm) -> bool {
-    is_declaration(form) || is_hook(form)
+/// A construct the phase rules name, read from the term it was lowered
+/// to (body-tree design, rule 7): a storage policy, a primitive head, or
+/// a `Leave`, and never how it was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Construct {
+    /// `state`: a `Bind` of the `state` policy (TIME-3).
+    State,
+    /// `cache`: a `Bind` of the `cache` policy (TIME-4).
+    Cache,
+    /// `inject`: a capability lookup (TIME-8).
+    Inject,
+    /// `start` or `stop`: a hook registration (TIME-5).
+    Lifecycle,
+    /// `when`: a hook registration (TIME-3).
+    When,
+    /// `yield`: a resumable effect (SOURCE-1).
+    Yield,
+    /// `return`: a `Leave` (TST-3).
+    Return,
+    /// `assert raises(…) { … }` (TST-10).
+    Raises,
 }
 
-/// `state`, `cache`, `inject`.
-fn is_declaration(form: WrittenForm) -> bool {
-    matches!(
-        form,
-        WrittenForm::StateDecl | WrittenForm::CacheDecl | WrittenForm::InjectDecl
-    )
+impl Construct {
+    /// True for a construct only a node's body holds, one of its
+    /// declarations or one of its hooks. `yield` is a source's, which has
+    /// a shape of its own (SOURCE-1).
+    fn is_node(self) -> bool {
+        self.is_declaration() || self.is_hook()
+    }
+
+    /// `state`, `cache`, `inject`.
+    fn is_declaration(self) -> bool {
+        matches!(
+            self,
+            Construct::State | Construct::Cache | Construct::Inject
+        )
+    }
+
+    /// `start`, `when`, `stop`.
+    fn is_hook(self) -> bool {
+        matches!(self, Construct::Lifecycle | Construct::When)
+    }
 }
 
-/// `start`, `when`, `stop`.
-fn is_hook(form: WrittenForm) -> bool {
-    matches!(form, WrittenForm::LifecycleBlock | WrittenForm::When)
+/// The construct a term is, when it is one the phase rules name. A hook
+/// with no input is a native contract's marker (`when;`, NATIVE-3), which
+/// `forms` validates and no body statement is.
+fn construct_of(body: &OwnerBody, term: TermId) -> Option<Construct> {
+    match body.term(term) {
+        Term::Bind { binder } => match binder.policy {
+            Policy::State => Some(Construct::State),
+            Policy::Cache => Some(Construct::Cache),
+            _ => None,
+        },
+        Term::Apply { head, inputs } => match head {
+            Head::Primitive(Primitive::Capability) => Some(Construct::Inject),
+            Head::Primitive(Primitive::Hook(_)) if inputs.is_empty() => None,
+            Head::Primitive(Primitive::Hook(Hook::When)) => Some(Construct::When),
+            Head::Primitive(Primitive::Hook(_)) => Some(Construct::Lifecycle),
+            Head::Primitive(Primitive::Yield) => Some(Construct::Yield),
+            Head::Primitive(Primitive::Raises) => Some(Construct::Raises),
+            _ => None,
+        },
+        Term::Leave { .. } => Some(Construct::Return),
+        _ => None,
+    }
+}
+
+/// True for a `var` local: a `Bind` of the `var` policy (SOURCE-1).
+fn is_var(body: &OwnerBody, term: TermId) -> bool {
+    matches!(body.term(term), Term::Bind { binder } if binder.policy == Policy::Var)
 }
 
 /// The keyword a construct begins with, and where it is written.
@@ -206,6 +268,8 @@ fn names(body: &OwnerBody, site: OriginId) -> impl Iterator<Item = &TokenSite> {
 /// none written).
 fn statements(body: &OwnerBody) -> Option<Vec<Use>> {
     let root = own(body, body.root(Slot::Body)?);
+    // CTRL-10: a body written as a block has statements, and one written
+    // with `=>` has an expression; the body's term is a region either way.
     if body.origin(root.at).form != WrittenForm::Block {
         return None;
     }
@@ -247,7 +311,7 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             // NATIVE-3 contracts have their own hook/inject validation in
             // forms::hooks; their markers are no ordinary HGL node body.
             if module.phases.get(index) == Some(&Some(Phase::Node))
-                && body.origin(body.at).form != WrittenForm::NativeFnDecl
+                && body.declaration.role != OwnerRole::NativeFunction
             {
                 let outputless = matches!(
                     module.details.get(index),
@@ -303,7 +367,7 @@ fn yield_placement(
     diagnostics: &mut Diagnostics,
 ) {
     for construct in written(body, roots) {
-        if body.origin(construct.site).form != WrittenForm::Yield {
+        if construct_of(body, construct.term) != Some(Construct::Yield) {
             continue;
         }
         let (context, rule) = if construct.in_lambda {
@@ -341,7 +405,7 @@ fn run_config_injections<'a>(
 ) -> Vec<(&'a OwnerBody, OriginId, Location)> {
     constructs
         .into_iter()
-        .filter(|(body, construct)| body.origin(construct.site).form == WrittenForm::InjectDecl)
+        .filter(|(body, construct)| construct_of(body, construct.term) == Some(Construct::Inject))
         .flat_map(|(body, construct)| {
             names(body, construct.site)
                 .filter(|name| &*name.text == RUN_CONFIG)
@@ -392,8 +456,8 @@ fn in_test(
     let leading: Vec<OriginId> = statements(body)
         .unwrap_or_default()
         .into_iter()
+        .take_while(|statement| construct_of(body, statement.term) == Some(Construct::Inject))
         .map(|statement| statement.at)
-        .take_while(|&statement| body.origin(statement).form == WrittenForm::InjectDecl)
         .collect();
     for (holder, statement, at) in run_config_injections(constructs.iter().copied(), file) {
         // `std::ptr::eq`: the inject is the test's own, not a local
@@ -432,17 +496,17 @@ fn in_value_function(
     diagnostics: &mut Diagnostics,
 ) {
     for construct in written(body, roots(body)) {
-        let form = body.origin(construct.site).form;
         // RUN-6 places `inject run_config` (`in_function`).
-        if !is_node_construct(form)
-            || (form == WrittenForm::InjectDecl && injects_run_config_alone(body, construct.site))
-        {
+        let Some(kind) = construct_of(body, construct.term).filter(|kind| {
+            kind.is_node()
+                && !(*kind == Construct::Inject && injects_run_config_alone(body, construct.site))
+        }) else {
             continue;
-        }
+        };
         let Some((word, at)) = keyword(body, construct.site, file) else {
             continue;
         };
-        let diagnostic = if form == WrittenForm::InjectDecl {
+        let diagnostic = if kind == Construct::Inject {
             error(
                 Category::Phase,
                 codes::NODE_IN_VALUE_FUNCTION,
@@ -489,14 +553,16 @@ fn in_anonymous_function(
     diagnostics: &mut Diagnostics,
 ) {
     for construct in written(body, roots(body)) {
-        let form = body.origin(construct.site).form;
-        if !is_node_construct(form) || !construct.in_lambda {
+        let Some(kind) = construct_of(body, construct.term).filter(|kind| kind.is_node()) else {
+            continue;
+        };
+        if !construct.in_lambda {
             continue;
         }
         let Some((word, at)) = keyword(body, construct.site, file) else {
             continue;
         };
-        let (what, rule) = if form == WrittenForm::InjectDecl {
+        let (what, rule) = if kind == Construct::Inject {
             ("no capability", "FN-9")
         } else {
             ("no state and no hooks", "FN-3")
@@ -530,18 +596,13 @@ fn test_body(
     diagnostics: &mut Diagnostics,
 ) {
     for &(body, construct) in constructs {
-        match body.origin(construct.site).form {
+        match construct_of(body, construct.term) {
             // TST-3: "an integration test injects `run_config`, and no
             // other capability (TST-17)". Where it has a place is RUN-6's
             // to say (`in_test`).
-            WrittenForm::InjectDecl if injects_run_config_alone(body, construct.site) => {}
-            WrittenForm::StateDecl
-            | WrittenForm::CacheDecl
-            | WrittenForm::InjectDecl
-            | WrittenForm::LifecycleBlock
-            | WrittenForm::When
-            | WrittenForm::Yield
-            | WrittenForm::Return => {
+            Some(Construct::Inject) if injects_run_config_alone(body, construct.site) => {}
+            Some(Construct::Raises) => raises_code(body, construct, file, module, diagnostics),
+            Some(_) => {
                 let Some((word, at)) = keyword(body, construct.site, file) else {
                     continue;
                 };
@@ -560,8 +621,7 @@ fn test_body(
                     .with_note("what a test runs is a function it names in `eval`"),
                 );
             }
-            WrittenForm::RaisesAssertion => raises_code(body, construct, file, module, diagnostics),
-            _ => {}
+            None => {}
         }
     }
 }
@@ -600,6 +660,7 @@ fn raises_code(
         .map(|argument| own(body, argument))
         .filter(|argument| {
             let origin = body.origin(argument.at);
+            // TST-10: the block is the assertion's body, no argument.
             origin.written && origin.form != WrittenForm::Block
         })
         .collect();
@@ -608,18 +669,12 @@ fn raises_code(
         return;
     };
     let code = match arguments.as_slice() {
-        [literal]
-            if matches!(
-                body.origin(literal.at).form,
-                WrittenForm::String | WrittenForm::TextBlock
-            ) =>
-        {
-            body.origin(literal.at)
-                .tokens
-                .first()
-                .filter(|(_, token)| token.is_string())
-                .and_then(|(_, token)| decode_string(&token.text).ok())
-        }
+        [literal] if matches!(body.term(literal.term), Term::Atom(Literal::String(_))) => body
+            .origin(literal.at)
+            .tokens
+            .first()
+            .filter(|(_, token)| token.is_string())
+            .and_then(|(_, token)| decode_string(&token.text).ok()),
         _ => None,
     };
     if code
@@ -693,9 +748,15 @@ fn source_body(
             .filter(|token| token.is_identifier())
             .collect();
         let constant = names.len() > 1 && &*names[0].text == "const";
-        let function = parameter
-            .annotation
-            .is_some_and(|ty| body.origin(own(body, ty).at).form == WrittenForm::FunctionType);
+        let function = parameter.annotation.is_some_and(|ty| {
+            matches!(
+                body.term(own(body, ty).term),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Type(TypeConstructor::Function(_))),
+                    ..
+                }
+            )
+        });
         if !constant && !function {
             diagnostics.emit(
                 error(
@@ -718,10 +779,10 @@ fn source_body(
     };
     for construct in &constructs {
         let site = construct.site;
-        let form = body.origin(site).form;
-        match form {
+        let kind = construct_of(body, construct.term);
+        match kind {
             // "A source has no `when`", wherever it is written.
-            WrittenForm::When => {
+            Some(Construct::When) => {
                 if let Some((_, at)) = keyword(body, site, file) {
                     diagnostics.emit(error(
                         Category::Phase,
@@ -733,13 +794,7 @@ fn source_body(
                 }
             }
             // "A source declares no `var`."
-            WrittenForm::LocalDecl
-                if body
-                    .origin(site)
-                    .tokens
-                    .first()
-                    .is_some_and(|(_, word)| word.is_var()) =>
-            {
+            None if is_var(body, construct.term) => {
                 rejected(
                     diagnostics,
                     span(site),
@@ -751,7 +806,7 @@ fn source_body(
             }
             // It injects `clock`, `logger` and `global_state`, "and not
             // `out`, `scheduler`, or `alarm`".
-            WrittenForm::InjectDecl => {
+            Some(Construct::Inject) => {
                 let taken: Vec<String> = names(body, site)
                     .filter(|name| matches!(&*name.text, "out" | "scheduler" | "alarm"))
                     .map(|name| format!("`{}`", name.text))
@@ -772,7 +827,7 @@ fn source_body(
         }
         // TIME-5 has the declarations and the lifecycle hooks at the
         // level of the body, in a source as in any node.
-        if (is_declaration(form) || form == WrittenForm::LifecycleBlock)
+        if kind.is_some_and(|kind| kind.is_declaration() || kind == Construct::Lifecycle)
             && !in_body(site)
             && let Some((word, at)) = keyword(body, site, file)
         {
@@ -794,8 +849,8 @@ fn source_body(
     // "A source with no declaration and no hook has a body of
     // statements, `yield` among them."
     let structured = statements.iter().any(|statement| {
-        let form = body.origin(statement.at).form;
-        is_declaration(form) || form == WrittenForm::LifecycleBlock
+        construct_of(body, statement.term)
+            .is_some_and(|kind| kind.is_declaration() || kind == Construct::Lifecycle)
     });
     if !structured {
         return;
@@ -816,20 +871,23 @@ fn source_body(
     let mut lifecycle: Vec<(&str, Location)> = Vec::new();
     for statement in &statements {
         let at = span(statement.at);
-        let origin = body.origin(statement.at);
-        let form = origin.form;
-        // `{ ... }` as a statement is a block in an expression
-        // statement.
-        let is_block = match form {
-            WrittenForm::While | WrittenForm::For => true,
-            WrittenForm::Expr => origin
-                .wrapped
-                .is_some_and(|inner| body.origin(inner).form == WrittenForm::Block),
+        let kind = construct_of(body, statement.term);
+        // `{ ... }` as a statement is a block in an expression statement:
+        // a region the statement wraps. A statement loop collects
+        // nothing.
+        let is_block = match body.term(statement.term) {
+            Term::Iterate {
+                collect: CollectionMode::Nothing,
+                ..
+            } => true,
+            Term::Region { .. } => {
+                body.origin(statement.at).wrapped == Some(body.term_site(statement.term))
+            }
             _ => false,
         };
-        let place = if is_declaration(form) {
+        let place = if kind.is_some_and(Construct::is_declaration) {
             Place::Declarations
-        } else if form == WrittenForm::LifecycleBlock {
+        } else if kind == Some(Construct::Lifecycle) {
             let Some((word, word_at)) = keyword(body, statement.at, file) else {
                 continue;
             };
@@ -855,7 +913,8 @@ fn source_body(
             }
             // "A `yield` in a hook" is no part of the one block.
             for inner in own_constructs(body, [*statement]).iter().filter(|inner| {
-                inner.site != statement.at && body.origin(inner.site).form == WrittenForm::Yield
+                inner.site != statement.at
+                    && construct_of(body, inner.term) == Some(Construct::Yield)
             }) {
                 rejected(
                     diagnostics,
@@ -889,7 +948,7 @@ fn source_body(
             }
             block = Some(at);
             Place::Block
-        } else if form == WrittenForm::When {
+        } else if kind == Some(Construct::When) {
             // Reported above, as `source.when`.
             continue;
         } else {
@@ -972,13 +1031,15 @@ fn node_body(
     // they "precede executable hooks", and "At most one start and one
     // stop are admitted."
     for construct in own_constructs(body, roots(body)) {
-        let form = body.origin(construct.site).form;
         let in_body = statements.as_ref().is_some_and(|statements| {
             statements
                 .iter()
                 .any(|statement| statement.at == construct.site)
         });
-        if !is_node_construct(form) || in_body {
+        let Some(kind) = construct_of(body, construct.term).filter(|kind| kind.is_node()) else {
+            continue;
+        };
+        if in_body {
             continue;
         }
         let Some((word, at)) = keyword(body, construct.site, file) else {
@@ -992,7 +1053,7 @@ fn node_body(
                 "`{}` stands in a node's body itself, and not inside another block",
                 word.text
             ),
-            if form == WrittenForm::When {
+            if kind == Construct::When {
                 "TIME-3"
             } else {
                 "TIME-5"
@@ -1008,8 +1069,7 @@ fn node_body(
     // Where `start` and `stop` were first written.
     let mut lifecycle: Vec<(&str, Location)> = Vec::new();
     for statement in &statements {
-        let form = body.origin(statement.at).form;
-        if !is_node_construct(form) {
+        let Some(kind) = construct_of(body, statement.term).filter(|kind| kind.is_node()) else {
             // FN-2: "and nothing else: a local that every hook reads is
             // a `cache`, and work done once belongs in `start`."
             diagnostics.emit(
@@ -1029,11 +1089,11 @@ fn node_body(
                 ),
             );
             continue;
-        }
+        };
         let Some((word, at)) = keyword(body, statement.at, file) else {
             continue;
         };
-        if is_declaration(form) {
+        if kind.is_declaration() {
             // TIME-5: "State/cache/inject declarations precede
             // executable hooks."
             if let Some(hook) = hook {
@@ -1053,7 +1113,7 @@ fn node_body(
             }
             // TIME-7: `inject out` "is rejected for outputless
             // functions."
-            if form == WrittenForm::InjectDecl && outputless {
+            if kind == Construct::Inject && outputless {
                 for name in names(body, statement.at).filter(|name| &*name.text == "out") {
                     diagnostics.emit(error(
                         Category::Injectable,
@@ -1067,9 +1127,9 @@ fn node_body(
                     ));
                 }
             }
-        } else if is_hook(form) {
+        } else if kind.is_hook() {
             hook.get_or_insert(at);
-            if form == WrittenForm::LifecycleBlock {
+            if kind == Construct::Lifecycle {
                 // TIME-5: "At most one start and one stop are admitted."
                 match lifecycle
                     .iter()
