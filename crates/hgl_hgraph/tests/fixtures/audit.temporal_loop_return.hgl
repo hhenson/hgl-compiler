@@ -79,3 +79,31 @@ fn counted(key: i64, input: i64) -> i64 {
     return input + count
 }
 test ordinary_carry { assert eval counted([0, 1, 2], [10, 10, 10]) == [11, 12, 13] }
+
+# CTRL-5, CTRL-14, CTRL-15 and UNIT-12: a nested return can select either
+# pass. Falling through leaves the block, updates the total and tries again.
+fn scoped_range(key: i64, initial: i64, const search: bool) -> i64 {
+    var total = initial
+    if search {
+        let answer = initial
+        for item in 0..<2 {
+            {
+                let amount = total + item
+                if key == item { return answer + amount }
+                total = amount + 10
+            }
+            let amount = total + 1
+            total = amount
+        }
+    } else {
+        let answer = initial + 20
+        total = answer
+    }
+    let answer = total + 100
+    return answer
+}
+
+test ranged_block_return {
+    assert eval scoped_range([0, 1, 2], [1, 1, 1], true) == [2, 14, 124]
+    assert eval scoped_range([0], [1], false) == [121]
+}
