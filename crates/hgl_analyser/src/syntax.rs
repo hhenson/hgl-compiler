@@ -207,17 +207,6 @@ pub(crate) fn written_use<'p>(
     Some((owner, tree.store.owner(owner), used))
 }
 
-/// [`crate::laws::query`] of the use `node` lowered to, written in a
-/// declaration of `module`.
-pub(crate) fn law_query(
-    program: &crate::Program,
-    module: &crate::Module,
-    node: &SyntaxNode,
-) -> Option<(crate::laws::Law, String)> {
-    let (owner, body, used) = written_use(program, node)?;
-    crate::laws::query(module, (owner, body), used)
-}
-
 // ---- The constant reader, for the readers of the parser's tree ----
 //
 // The constant reader (`crate::constant`) reads the body tree (slice 4,
@@ -258,6 +247,7 @@ pub(crate) fn use_of<'p>(
 /// [`crate::constant::read`] of the constant expression `node`. A node
 /// that is no term's use, an argument or a binder, is no constant
 /// expression.
+#[cfg(test)]
 pub(crate) fn constant_read(
     node: &SyntaxNode,
     expected: Option<&crate::types::Type>,
@@ -269,7 +259,7 @@ pub(crate) fn constant_read(
 }
 
 /// [`crate::constant::typed`] of the constant expression `node`, as
-/// [`constant_read`] finds it.
+/// found by [`use_of`].
 pub(crate) fn constant_typed(
     node: &SyntaxNode,
     expected: Option<&crate::types::Type>,
@@ -315,18 +305,6 @@ pub(crate) fn literal_atom(token: &SyntaxToken) -> Option<crate::body::terms::Li
 /// [`crate::constant::literal`] of the literal token `token`.
 pub(crate) fn literal(token: &SyntaxToken) -> Option<(crate::hir::Value, crate::types::Scalar)> {
     crate::constant::literal(&literal_atom(token)?)
-}
-
-/// True when `node` is the integer literal 2^63 (LEX-7), which only a
-/// minus before it makes an `i64`.
-pub(crate) fn is_least_magnitude(node: &SyntaxNode) -> bool {
-    node.kind() == SyntaxKind::Literal
-        && tokens(node).next().is_some_and(|token| {
-            // A literal the lexer rejected has been reported there.
-            token.kind() == SyntaxKind::Int
-                && hgl_lexer::literal::decode_integer(token.text())
-                    == Ok(hgl_lexer::literal::MAX_INTEGER_MAGNITUDE)
-        })
 }
 
 // ---- Written types, for the readers of the parser's tree ----

@@ -64,13 +64,6 @@ impl<'a> Typer<'a> {
         self.expression_with_fit(node, expected, value_use, ExpressionFit::Value)
     }
 
-    /// Check a public operator input pattern through its written literal
-    /// parts and through block and branch values. The candidate still
-    /// reads the operand in its own context.
-    pub(super) fn expression_for_input_pattern(&mut self, node: &SyntaxNode, ty: &Type) -> Expr {
-        self.read_literal_part(node, ty, ExpressionFit::InputPattern)
-    }
-
     pub(super) fn expression_with_fit(
         &mut self,
         node: &SyntaxNode,
@@ -242,8 +235,8 @@ impl<'a> Typer<'a> {
             SyntaxKind::PackKeyMembership => {
                 self.pack_key_membership(&self.operand_node(node).retain())
             }
-            SyntaxKind::UnaryExpr => self.unary(node, expected),
-            SyntaxKind::BinaryExpr => self.binary(node, expected),
+            SyntaxKind::UnaryExpr => self.unary(&self.operand_node(node).retain(), expected),
+            SyntaxKind::BinaryExpr => self.binary(&self.operand_node(node).retain(), expected),
             SyntaxKind::CallExpr => self.call(
                 &self.operand_node(node).retain(),
                 expected,
@@ -274,11 +267,10 @@ impl<'a> Typer<'a> {
             // The body has its own scope and result (FN-7, FN-14).
             // The function itself has no general callable type.
             SyntaxKind::FnExpr => {
-                let parameters = self.anonymous_parameters(node);
-                let result = child(node, SyntaxKind::ReturnType)
-                    .and_then(|annotation| self.anonymous_type(&annotation))
-                    .unwrap_or(Type::Unknown);
-                self.anonymous_body(node, parameters, &result);
+                let function = self.operand_node(node).retain();
+                let parameters = self.anonymous_parameters(&function);
+                let result = self.anonymous_result(&function).unwrap_or(Type::Unknown);
+                self.anonymous_body(&function, parameters, &result);
                 (ExprKind::Unread, Type::Unknown)
             }
             SyntaxKind::ImpliedMember => self.implied_member(self.operand_node(node), expected),

@@ -1199,7 +1199,7 @@ impl<'a> Typer<'a> {
         }
         #[cfg(test)]
         super::calls::count_anonymous_read();
-        let mut parameters = self.callback_parameters(node);
+        let mut parameters = self.anonymous_parameters(node);
         if !takes_input_count(template, parameters.len()) {
             let count = template.parameters.len();
             let at_least = if template.named_pack.is_some() {
@@ -1255,7 +1255,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let result = written
-            .then(|| self.callback_result(node))
+            .then(|| self.anonymous_result(node))
             .flatten()
             .or_else(|| {
                 if infer_result {
@@ -1290,7 +1290,7 @@ impl<'a> Typer<'a> {
             |modes| &mut modes.hook,
             hook,
             |typer| {
-                typer.callback_definition(
+                typer.anonymous_definition(
                     node,
                     parameters,
                     (result.as_ref(), infer_result),

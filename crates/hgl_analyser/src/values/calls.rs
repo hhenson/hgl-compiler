@@ -426,7 +426,7 @@ impl<'a> Typer<'a> {
         if direct.lambda()
             && let Some(keyword) = direct.tokens().find(|token| token.is_fn()).cloned()
         {
-            return self.invoke_anonymous(&direct, &keyword, &list, expected, node.at());
+            return self.call_anonymous(&direct, &keyword, &list, expected, node.at());
         }
         if direct.is_name()
             && let Some(index) = self.source_local(&direct)
@@ -712,7 +712,7 @@ impl<'a> Typer<'a> {
                 module,
                 declaration,
             };
-            return self.invoke_operator(name, list, operator, expected, generics);
+            return self.call_operator(name, list, operator, expected, generics);
         }
         // NATIVE-6: "a native type is not constructed in HGL: a call of
         // its name rejects."
@@ -1873,13 +1873,7 @@ impl<'a> Typer<'a> {
         // GEN-3, GEN-10: positive existential equalities can settle
         // the result's otherwise unresolved type from the first match.
         let known_packs: Vec<_> = type_packs.iter().flatten().cloned().collect();
-        super::quantifiers::bind(
-            &program.modules[module],
-            callee,
-            generics,
-            &known_packs,
-            &mut found,
-        );
+        super::quantifiers::bind(program, callee, generics, &known_packs, &mut found);
         self.apply_law_defaults(
             (module, declaration),
             signature,

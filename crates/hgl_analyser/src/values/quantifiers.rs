@@ -4,29 +4,27 @@
 //! both sides are known equal, so a failed earlier pack entry cannot leak
 //! its tentative inference into the entry that follows.
 
+use super::SourceUse;
+use crate::body::terms::{CollectionMode, Predicate};
 use hgl_diagnostics::Location;
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
 use super::dependent_packs::PackTypes;
 use super::inference::infer;
 use crate::declared::{names_parameter, same_type};
 use crate::hir::{PackKey, TypePackArgument};
-use crate::program::{Declaration, Module};
-use crate::syntax::{child, has_token, tokens};
+use crate::program::{Declaration, Program};
 use crate::types::{Argument, Constant, ConstantValue, GenericParameter, Type};
 
 /// Resolve the single unknown generic of a positive equality or `any`.
 /// Revisit conjuncts to a fixed point, without changing supplied bindings.
 pub(super) fn bind(
-    unit: &Module,
+    program: &Program,
     declaration: &Declaration,
     generics: &[GenericParameter],
     packs: &[TypePackArgument],
     found: &mut [Option<Argument>],
 ) {
-    let Some(condition) = child(declaration.syntax.syntax_node(), SyntaxKind::RequiresClause)
-        .and_then(|clause| clause.children().next())
-    else {
+    let Some(condition) = declaration.written_condition(program) else {
         return;
     };
     let mut conjuncts = Vec::new();
@@ -35,22 +33,19 @@ pub(super) fn bind(
     for _ in 0..=generics.len() {
         let before = found.iter().filter(|argument| argument.is_some()).count();
         for condition in &conjuncts {
-            if condition.kind() == SyntaxKind::ConstraintRelation {
-                equality(unit, declaration, condition, generics, &types, &[], found);
+            if condition.relation() {
+                equality(program, condition, generics, &types, &[], found);
                 continue;
             }
-            let mut parts = condition.children();
-            let (Some(view), Some(body)) = (parts.next(), parts.next()) else {
+            let (Some(view), Some(body)) =
+                (condition.iteration_domain(), condition.iteration_body())
+            else {
                 continue;
             };
             let Some((callee, pack_name)) = super::requirements::pack_view(view) else {
                 continue;
             };
-            if unit
-                .uses
-                .iter()
-                .any(|used| used.at == Location::new(declaration.at.file, callee.span()))
-            {
+            if program.binding_of(callee.owner, callee.used).is_some() {
                 continue;
             }
             let Some(parameter) = generics
@@ -62,12 +57,10 @@ pub(super) fn bind(
             let Some(pack) = packs.iter().find(|pack| pack.parameter == parameter) else {
                 continue;
             };
-            // `any` is a scalar keyword; only the bound name is an Ident.
-            let Some(name) = tokens(condition).find(|token| token.kind() == SyntaxKind::Ident)
-            else {
+            let Some(name) = condition.quantifier_name() else {
                 continue;
             };
-            let at = Location::new(declaration.at.file, name.span());
+            let at = Location::new(declaration.at.file, name.span);
             for (index, ty) in pack.types.iter().enumerate() {
                 let argument = if callee.text() == "types" {
                     Argument::Type(ty.clone())
@@ -82,29 +75,15 @@ pub(super) fn bind(
                         }
                     };
                     Argument::Constant(Constant {
-                        text: name.text().to_string(),
+                        text: name.text.to_string(),
                         value,
                     })
                 };
                 // GEN-10: the body of an `any` may be a membership in
                 // a set of types, which binds as an equality does.
-                if equality(
-                    unit,
-                    declaration,
-                    &body,
-                    generics,
-                    &types,
-                    &[(at, &argument)],
-                    found,
-                ) || membership(
-                    unit,
-                    declaration,
-                    &body,
-                    generics,
-                    &types,
-                    &[(at, &argument)],
-                    found,
-                ) {
+                if equality(program, &body, generics, &types, &[(at, &argument)], found)
+                    || membership(program, &body, generics, &types, &[(at, &argument)], found)
+                {
                     break;
                 }
             }
@@ -116,52 +95,31 @@ pub(super) fn bind(
 }
 
 /// GEN-3: only positive conjuncts may contribute an inferred binding.
-pub(super) fn positive(node: &SyntaxNode, conjuncts: &mut Vec<SyntaxNode>) {
-    match node.kind() {
-        SyntaxKind::ConstraintParen => {
-            if let Some(inside) = node.children().next() {
-                positive(&inside, conjuncts);
-            }
-        }
-        SyntaxKind::ConstraintBinary if has_token(node, SyntaxKind::AmpAmp) => {
-            for side in node.children() {
-                positive(&side, conjuncts);
-            }
-        }
-        SyntaxKind::ConstraintRelation | SyntaxKind::ConstraintAny => conjuncts.push(node.clone()),
-        _ => {}
-    }
+pub(super) fn positive(node: &SourceUse, conjuncts: &mut Vec<SourceUse>) {
+    super::requirements::conjoined_terms(
+        node,
+        &|part| part.relation() || part.quantifier() == Some(CollectionMode::Any),
+        conjuncts,
+    )
 }
 
 fn equality(
-    unit: &Module,
-    declaration: &Declaration,
-    relation: &SyntaxNode,
+    program: &Program,
+    relation: &SourceUse,
     generics: &[GenericParameter],
     packs: &PackTypes<'_>,
     keys: &[(Location, &Argument)],
     found: &mut [Option<Argument>],
 ) -> bool {
-    if relation.kind() == SyntaxKind::ConstraintParen {
-        return relation.children().next().is_some_and(|inside| {
-            equality(unit, declaration, &inside, generics, packs, keys, found)
-        });
-    }
-    if relation.kind() != SyntaxKind::ConstraintRelation || !has_token(relation, SyntaxKind::EqEq) {
+    let relation = &relation.condition_term();
+    if !relation.relation() || relation.predicate() != Some(Predicate::Equal) {
         return false;
     }
-    let sides: Vec<_> = relation.children().collect();
-    let [left, right] = sides.as_slice() else {
+    let Some((ref left, ref right)) = relation.predicate_pair() else {
         return false;
     };
-    let written = |node: &SyntaxNode, values: &[Option<Argument>]| -> Option<Type> {
-        let ty = &unit
-            .written
-            .iter()
-            .find(|written| {
-                written.at.file == declaration.at.file && written.at.span.start == node.span().start
-            })?
-            .ty;
+    let written = |node: &SourceUse, values: &[Option<Argument>]| -> Option<Type> {
+        let ty = &program.written_of(node.owner, node.used)?.ty;
         let mut map: Vec<_> = generics
             .iter()
             .zip(values)
@@ -225,39 +183,25 @@ fn equality(
 /// is resolved, the T of a `strip_null(T)` it names included, and the
 /// unresolved generic stands inside no `strip_null` (GEN-3).
 fn membership(
-    unit: &Module,
-    declaration: &Declaration,
-    relation: &SyntaxNode,
+    program: &Program,
+    relation: &SourceUse,
     generics: &[GenericParameter],
     packs: &PackTypes<'_>,
     keys: &[(Location, &Argument)],
     found: &mut [Option<Argument>],
 ) -> bool {
-    if relation.kind() == SyntaxKind::ConstraintParen {
-        return relation.children().next().is_some_and(|inside| {
-            membership(unit, declaration, &inside, generics, packs, keys, found)
-        });
-    }
-    if relation.kind() != SyntaxKind::ConstraintRelation {
+    let relation = &relation.condition_term();
+    if !relation.relation() {
         return false;
     }
-    let operands: Vec<_> = relation.children().collect();
-    let [left, right] = operands.as_slice() else {
+    let Some((ref left, ref right)) = relation.predicate_pair() else {
         return false;
     };
-    if right.kind() != SyntaxKind::ConstraintSet
-        || !tokens(relation).any(|token| token.kind() == SyntaxKind::Ident && token.text() == "in")
-    {
+    if !right.constraint_set() || relation.predicate() != Some(Predicate::Membership) {
         return false;
     }
-    let written = |node: &SyntaxNode, values: &[Option<Argument>]| -> Option<Type> {
-        let ty = &unit
-            .written
-            .iter()
-            .find(|written| {
-                written.at.file == declaration.at.file && written.at.span.start == node.span().start
-            })?
-            .ty;
+    let written = |node: &SourceUse, values: &[Option<Argument>]| -> Option<Type> {
+        let ty = &program.written_of(node.owner, node.used)?.ty;
         let mut map: Vec<_> = generics
             .iter()
             .zip(values)
@@ -271,7 +215,7 @@ fn membership(
     let Some(left) = written(left, found) else {
         return false;
     };
-    for alternative in right.children() {
+    for alternative in right.parts() {
         let Some(alternative) = written(&alternative, found) else {
             continue;
         };

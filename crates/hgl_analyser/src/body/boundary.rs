@@ -90,6 +90,21 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/instantiations.rs",
     "values/call_checks.rs",
     "values/operands.rs",
+    // Slice 5 (#1441), C3: operators.
+    "values/symbols.rs",
+    "values/operators.rs",
+    // Slice 5 (#1441), C3: requirements.
+    "values/requirements.rs",
+    "values/requirements/categories.rs",
+    "values/requirements/fields.rs",
+    "values/requirements/finite.rs",
+    "values/requirements/solving.rs",
+    "values/quantifiers.rs",
+    "values/requirement_solver.rs",
+    // Slice 5 (#1441), C3: callbacks.
+    "values/anonymous.rs",
+    "values/callback_evidence.rs",
+    "values/callback_phases.rs",
 ];
 
 /// The `WrittenForm::` reads of each converted file's code, counted by
@@ -153,7 +168,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/candidate_contracts.rs", 0),
     ("values/candidate_contracts/ties.rs", 0),
     ("values/inference.rs", 0),
-    ("values/forwarded_packs.rs", 1),
+    ("values/forwarded_packs.rs", 0),
     ("values/dependent_packs.rs", 0),
     ("values/format_calls.rs", 0),
     ("values/law_calls.rs", 0),
@@ -161,6 +176,21 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/instantiations.rs", 0),
     ("values/call_checks.rs", 0),
     ("values/operands.rs", 1),
+    // Slice 5 (#1441), C3: operators.
+    ("values/symbols.rs", 0),
+    ("values/operators.rs", 0),
+    // Slice 5 (#1441), C3: requirements.
+    ("values/requirements.rs", 1),
+    ("values/requirements/categories.rs", 0),
+    ("values/requirements/fields.rs", 0),
+    ("values/requirements/finite.rs", 0),
+    ("values/requirements/solving.rs", 0),
+    ("values/quantifiers.rs", 0),
+    ("values/requirement_solver.rs", 0),
+    // Slice 5 (#1441), C3: callbacks.
+    ("values/anonymous.rs", 0),
+    ("values/callback_evidence.rs", 0),
+    ("values/callback_phases.rs", 0),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.

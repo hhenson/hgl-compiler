@@ -120,7 +120,7 @@ impl Typer<'_> {
         let unit = &self.env.program.modules[receiver.0];
         let declaration = &unit.declarations[receiver.1];
         let generics = &signature.generics;
-        super::quantifiers::bind(unit, declaration, generics, packs, found);
+        super::quantifiers::bind(self.env.program, declaration, generics, packs, found);
         let unbound: Vec<_> = generics
             .iter()
             .zip(found.iter())

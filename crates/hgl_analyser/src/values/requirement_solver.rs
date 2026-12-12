@@ -3,8 +3,8 @@
 
 use std::{num::NonZeroUsize, rc::Rc};
 
+use super::SourceUse;
 use hgl_diagnostics::Location;
-use hgl_parser::SyntaxNode;
 use hgl_source::FileId;
 
 use crate::hir;
@@ -657,7 +657,7 @@ pub(super) struct SpecRoot {
     pub(super) file: FileId,
     /// The types it is supplied with, each with the node it is written
     /// as.
-    pub(super) operands: Vec<(SyntaxNode, Type)>,
+    pub(super) operands: Vec<(SourceUse, Type)>,
     /// The type its arrow states.
     pub(super) result: Option<Type>,
     /// Where the call or the requirement is written.

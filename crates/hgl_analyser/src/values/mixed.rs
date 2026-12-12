@@ -7,10 +7,9 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::{Construct, SourceUse, Typer, Written};
 use crate::body::{OwnerId, Site, TokenSite, Use};
-use crate::constant::{Fault, Typed};
+use crate::constant::Fault;
 use crate::hir::{EndpointOperation, Expr, ExprKind};
-use crate::program::{OperatorRef, Program};
-use crate::types::{Argument, CallArguments, ConstantValue, GenericParameter, Type};
+use crate::types::{CallArguments, ConstantValue, Type};
 use hgl_source::FileId;
 
 impl Typer<'_> {
@@ -82,16 +81,6 @@ impl<'a> Typer<'a> {
         Ok(self.env.program.operand_use(owner, used))
     }
 
-    /// A constant in its defining scope.
-    pub(super) fn typed_in(
-        &self,
-        file: FileId,
-        node: &SyntaxNode,
-        expected: Option<&Type>,
-    ) -> Result<Typed, Fault> {
-        self.typed_value(self.in_file(file, node)?, expected)
-    }
-
     /// A constant fitted to its place.
     pub(super) fn read_in(
         &self,
@@ -109,17 +98,6 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
         self.read_in(self.env.file, node, expected)
-    }
-
-    /// The public operator supplies a default to a candidate.
-    pub(super) fn read_instance_default(
-        &self,
-        file: FileId,
-        node: &SyntaxNode,
-        expected: &Type,
-        args: (&[GenericParameter], &[Argument]),
-    ) -> Result<ConstantValue, Fault> {
-        self.instance_default_value(self.in_file(file, node)?, expected, args)
     }
 }
 
@@ -146,7 +124,7 @@ pub(super) fn call_callee(node: &SyntaxNode) -> Option<SyntaxNode> {
 }
 
 impl Typer<'_> {
-    /// Recover the C3/C4 dispatch input only for the duration of that read.
+    /// Recover the C4 dispatch input only for the duration of that read.
     pub(super) fn dispatch_node(&self, value: &SourceUse) -> SyntaxNode {
         self.written_node(value.site()).clone()
     }
@@ -163,74 +141,65 @@ impl Typer<'_> {
             .filter(|part| part.span() == token.span)
             .expect("the call's written token")
     }
-    /// C3, C4: an argument list's application.
+    /// C4: an argument list's application.
     pub(super) fn application(&self, list: &SyntaxNode) -> SourceUse {
         self.operand_node(&list.parent().expect("argument list's call"))
             .retain()
             .construction()
     }
-    /// C3: parameters in the expected callback's scope.
-    pub(super) fn callback_parameters(
+    /// TIME-8: keep only the sites of possible keys while the callback
+    /// is typed. The capability reader moves in C4.
+    pub(super) fn callback_keys(
         &mut self,
         function: &SourceUse,
-    ) -> Vec<(TokenSite, Option<Type>)> {
-        self.anonymous_parameters(&self.dispatch_node(function))
+    ) -> Vec<(Site, crate::hir::LocalId)> {
+        self.check_capability_captures(&self.dispatch_node(function))
             .into_iter()
-            .map(|(name, ty)| (TokenSite::of(&name), ty))
+            .map(|(name, local)| (self.written_site(&name), local))
             .collect()
     }
-    /// C3: read the written callback result.
-    pub(super) fn callback_result(&mut self, function: &SourceUse) -> Option<Type> {
-        let annotation =
-            crate::syntax::child(&self.dispatch_node(function), SyntaxKind::ReturnType)?;
-        self.anonymous_type(&annotation)
-    }
-    /// C3: hand back the parameter tokens expected by the callback reader.
-    pub(super) fn callback_definition(
+
+    /// TIME-8: the capability reader now has the committed key roles.
+    pub(super) fn check_callback_keys(
         &mut self,
-        function: &SourceUse,
-        parameters: Vec<(TokenSite, Option<Type>)>,
-        result: (Option<&Type>, bool),
-        temporal: bool,
-    ) -> Option<super::anonymous::AnonymousDefinition> {
-        let parameters = parameters
+        keys: Vec<(Site, crate::hir::LocalId)>,
+        start: usize,
+    ) {
+        let names = keys
             .into_iter()
-            .map(|(name, ty)| (self.dispatch_name(function, &name), ty))
+            .map(|(site, local)| (self.written_node(site).clone(), local))
             .collect();
-        self.anonymous_definition(&self.dispatch_node(function), parameters, result, temporal)
+        self.check_keyed_captures(names, start);
     }
-    /// C3: an immediately invoked function.
-    pub(super) fn invoke_anonymous(
+
+    /// FN-7: the statement reader moves in C4.
+    pub(super) fn check_callback_body(
         &mut self,
         function: &SourceUse,
-        keyword: &TokenSite,
-        list: &SourceUse,
-        expected: Option<&Type>,
-        at: Location,
-    ) -> (ExprKind, Type) {
-        self.call_anonymous(
+        result: Option<&Type>,
+    ) -> Option<Vec<crate::hir::Stmt>> {
+        self.check_body(
             &self.dispatch_node(function),
-            &self.dispatch_name(function, keyword),
-            &self.dispatch_list(list),
-            expected,
-            at,
+            result,
+            function.at(),
+            "this anonymous function",
         )
     }
-    /// C3: named operator dispatch.
-    pub(super) fn invoke_operator(
+    /// TST-4: the trace reader moves with evaluation in C4.
+    pub(super) fn gives_trace_use(&self, value: &SourceUse) -> bool {
+        self.gives_trace(&self.dispatch_node(value))
+    }
+    /// TST-4: compare traces without operator selection.
+    pub(super) fn compare_trace_uses(
         &mut self,
-        name: &TokenSite,
-        list: &SourceUse,
-        operator: OperatorRef,
-        expected: Option<&Type>,
-        generics: Option<&CallArguments>,
+        operator: crate::hir::BinaryOperator,
+        left: &SourceUse,
+        right: &SourceUse,
     ) -> (ExprKind, Type) {
-        self.call_operator(
-            &self.dispatch_name(list, name),
-            &self.dispatch_list(list),
+        self.trace_comparison(
             operator,
-            expected,
-            generics,
+            &self.dispatch_node(left),
+            &self.dispatch_node(right),
         )
     }
     /// C4: endpoint dispatch.
@@ -295,69 +264,5 @@ impl Typer<'_> {
     /// C4: a function passed by name.
     pub(super) fn named_function(&self, node: &SourceUse) -> Option<(usize, usize)> {
         self.function_name(&self.dispatch_node(node))
-    }
-}
-
-/// C3: the condition evaluator still supplies nodes to its queries.
-pub(super) fn holds(
-    condition: &SourceUse,
-    of: &super::requirements::Condition<'_, SourceUse>,
-) -> Option<bool> {
-    let program = of.program;
-    let operand = |node: &SyntaxNode| {
-        let (owner, _, used) = crate::syntax::use_of(program, condition.at().file, node)?;
-        Some(program.operand_use(owner, used).retain())
-    };
-    let callbacks = super::requirements::Condition {
-        program,
-        value_of: of.value_of,
-        type_of: of.type_of,
-        unvalued: of.unvalued,
-        written: &|node| (of.written)(&operand(node)?),
-        callable: &|node| (of.callable)(&operand(node)?),
-        category: &|node, categories| (of.category)(&operand(node)?, categories),
-        constant: &|node, name| (of.constant)(&operand(node)?, name),
-    };
-    let node = program
-        .typing_tree()
-        .bridge
-        .node_of_site(condition.site())?;
-    super::requirements::holds(node, &callbacks)
-}
-
-impl Typer<'_> {
-    /// C3: the two quantified views the requirement reader recognizes.
-    pub(super) fn over_fields(&self, node: &SourceUse) -> bool {
-        super::requirements::over_fields(&self.dispatch_node(node))
-    }
-    /// C3: read a pack view in a requirement.
-    pub(super) fn pack_view_name(&self, node: &SourceUse) -> Option<TokenSite> {
-        let (view, _) = super::requirements::pack_view(self.dispatch_node(node))?;
-        Some(TokenSite::of(&view))
-    }
-    /// C3: pass the original operands through the named requirement reader.
-    pub(super) fn requirement_call(
-        &mut self,
-        unit: &crate::Module,
-        node: &SourceUse,
-        written: &dyn Fn(&SourceUse) -> Option<Type>,
-    ) -> Option<bool> {
-        let program = self.env.program;
-        let file = node.at().file;
-        let node = self.dispatch_node(node);
-        let (operator, operands, result) =
-            super::requirements::read_requirement(program, unit, file, &node, &|value| {
-                let (owner, _, used) = crate::syntax::use_of(program, file, value)?;
-                written(&program.operand_use(owner, used).retain())
-            })?;
-        self.callable(operator, (file, operands), result.as_ref(), &node)
-    }
-}
-
-impl Program {
-    /// A remaining reader supplies a node from another declaration.
-    pub(super) fn retain_node(&self, file: FileId, node: &SyntaxNode) -> Option<SourceUse> {
-        let (owner, _, used) = crate::syntax::use_of(self, file, node)?;
-        Some(self.operand_use(owner, used).retain())
     }
 }

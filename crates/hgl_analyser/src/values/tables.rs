@@ -423,6 +423,88 @@ pub(super) fn format_owner<'a>(
 }
 
 impl Program {
+    /// GEN-3, TST-1: the types published within a declaration or test.
+    pub(super) fn owner_annotations(
+        &self,
+        owner: OwnerId,
+    ) -> impl Iterator<Item = &crate::types::WrittenType> {
+        let store = &self.typing_tree().store;
+        let body = store.owner(owner);
+        let header = body.key.file as usize;
+        let module = super::required(self.module_by_header[header]);
+        let at = Location::new(store.files[header].file, body.origin(body.at).span);
+        let sites = self.instance_sites.get(module);
+        published(
+            &self.modules[module].written,
+            sites.map(|sites| {
+                let written = &sites.written;
+                let start = written.partition_point(|(key, _)| *key < (at.file, at.span.start));
+                // Include an empty recovery site at the end of the declaration.
+                let end = written.partition_point(|(key, _)| *key <= (at.file, at.span.end));
+                &written[start..end]
+            }),
+        )
+        .filter(move |read| {
+            read.at.file == at.file
+                && at.span.start <= read.at.span.start
+                && read.at.span.end <= at.span.end
+        })
+    }
+
+    /// TST-1: a test checks its own statements. Each declaration inside
+    /// the test checks its annotations separately, once per instance.
+    pub(super) fn test_annotations<'a>(
+        &'a self,
+        module: &Module,
+        test: usize,
+    ) -> impl Iterator<Item = &'a crate::types::WrittenType> + use<'a> {
+        let nested: Vec<_> = module
+            .declarations
+            .iter()
+            .filter(|declaration| declaration.test_owner == Some(test))
+            .map(|declaration| declaration.extent(self))
+            .collect();
+        self.owner_annotations(module.tests[test].owner)
+            .filter(move |written| {
+                let span = written.at.span;
+                !nested
+                    .iter()
+                    .any(|inner| inner.start <= span.start && span.end <= inner.end)
+            })
+    }
+
+    /// FN-4, FN-17: variable uses can connect different statements in
+    /// one graph. Restore resolution order after the owner range join so
+    /// capture trials take dependent statements in the same order.
+    pub(super) fn variable_uses(
+        &self,
+        owner: OwnerId,
+    ) -> impl Iterator<Item = (Location, Location)> {
+        let store = &self.typing_tree().store;
+        let body = store.owner(owner);
+        let header = body.key.file as usize;
+        let module = super::required(self.module_by_header[header]);
+        let at = Location::new(store.files[header].file, body.origin(body.at).span);
+        let unit = &self.modules[module];
+        let mut uses: Vec<_> = sites_in(&self.instance_sites[module].bindings, at)
+            .iter()
+            .filter_map(|&(_, index)| {
+                let usage = &unit.uses[index];
+                if let Binding::Local {
+                    at,
+                    kind: crate::LocalKind::Var,
+                } = usage.binding
+                {
+                    Some((index, at, usage.at))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        uses.sort_unstable_by_key(|&(index, _, _)| index);
+        uses.into_iter().map(|(_, target, usage)| (target, usage))
+    }
+
     /// TYPE-18: recover the declaration use of a deferred table record
     /// which still stores only a location (#1442).
     pub(super) fn declaration_operand(
@@ -498,16 +580,7 @@ impl Program {
             .map(|used| body.origin(used.at).span);
         let branches = std::cell::OnceCell::new();
         let sites = self.instance_sites.get(module);
-        let annotations = published(
-            &unit.written,
-            sites.map(|sites| {
-                let written = &sites.written;
-                let start = written.partition_point(|(key, _)| *key < (at.file, span.start));
-                // Include an empty recovery site at the end of the declaration.
-                let end = written.partition_point(|(key, _)| *key <= (at.file, span.end));
-                &written[start..end]
-            }),
-        );
+        let annotations = self.owner_annotations(owner);
         let calls = published(
             &unit.call_arguments,
             sites.map(|sites| sites_in(&sites.calls, at)),
