@@ -46,7 +46,9 @@ use super::selection::{self, Specific};
 use super::{Candidate, Typer};
 use crate::body::{
     Term,
-    terms::{Aggregate, CollectionMode, CoreName, Head, Literal, Primitive, TypeConstructor},
+    terms::{
+        Aggregate, CollectionMode, CoreName, Head, Literal, Operand, Primitive, TypeConstructor,
+    },
 };
 use crate::constant::Fault;
 use crate::declared::{
@@ -3617,7 +3619,7 @@ pub(crate) struct Selecting {
     /// ([`Wanted::among`]).
     pub(crate) among: Option<Vec<Type>>,
     /// Whether `place` is the type the call writes for the operator's
-    /// result ([`Wanted::written`]).
+    /// result ([`Wanted::explicit_result`]).
     pub(crate) explicit_result: bool,
     /// True in composition, where a call selects among the temporal
     /// candidates too (GEN-5).
@@ -5504,12 +5506,12 @@ pub(super) fn typed_by_place(node: &SourceUse) -> bool {
 fn is_integer_written(node: &SourceUse) -> bool {
     match node.term() {
         Term::Atom(Literal::Integer(_)) => true,
+        // EXPR-10: a configured operator is not a literal sign.
         Term::Apply {
             head: Head::Identity(CoreName::Unary(_)),
             ..
-        } => node
-            .parts()
-            .next()
+        } if !node.ungrouped().configured() => node
+            .operand(Operand::Sole)
             .is_some_and(|inner| is_integer_written(&inner)),
         _ => false,
     }
@@ -5521,6 +5523,29 @@ mod tests {
     use crate::values::read_results::{Results, ResultsMark};
     use hgl_diagnostics::Diagnostics;
     use hgl_source::{SourceMap, Span};
+
+    /// EXPR-5, EXPR-10: the option is not the operand, and a
+    /// configured operator does not introduce a signed literal.
+    #[test]
+    fn configured_unary_is_not_a_written_integer() {
+        for (expr, expected) in [("-{k: 1} x", false), ("-{k: x} 1", false), ("-1", true)] {
+            let (_, tree) = crate::body::tests::built(&format!(
+                "module m\nconst fn f(x: i64) -> i64 => {expr}\n"
+            ));
+            let owner = crate::body::OwnerId(0);
+            let body = tree.store.owner(owner);
+            let root = SourceUse {
+                owner,
+                used: body.root(crate::body::Slot::Body).unwrap(),
+                store: tree.store,
+            };
+            assert_eq!(
+                is_integer_written(&root.tail().unwrap()),
+                expected,
+                "{expr}"
+            );
+        }
+    }
 
     // ERR-12 and GEN-7: a probe may reread a result selected before its mark.
     #[test]

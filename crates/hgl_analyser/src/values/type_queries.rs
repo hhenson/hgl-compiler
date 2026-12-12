@@ -133,11 +133,16 @@ fn query_type_with_bindings_inner(
             .instantiation_owners
             .contains(&query.owner)
             .then_some(query.owner);
+        let bridge = &program.typing_tree().bridge;
+        let handle = match owner {
+            Some(item) => bridge.handle(item),
+            None => super::required(bridge.site_handle(query.site())),
+        };
         stand_in = Declaration::stand_in(
             "type query",
             Location::new(file, query.span()),
             file_index,
-            &program.typing_tree().bridge.handle(query.owner),
+            &handle,
             owner,
             false,
         );
@@ -385,17 +390,17 @@ fn is_declaration_level(program: &Program, module_index: usize, at: Location) ->
     let Some((_, node)) = program.declaration_operand(module, at) else {
         return false;
     };
-    use crate::body::{Slot, Term};
+    use crate::body::{OwnerRole, Slot, Term};
     let body = node.body();
+    let root = body.parents.root(node.used.term);
+    // TYPE-18: enum numbers and operator properties belong to the
+    // header. Only a struct member's value is a field default.
+    if matches!(root, Some(Slot::MemberValue(_))) && body.declaration.role == OwnerRole::Struct {
+        return false;
+    }
     !matches!(
-        body.parents.root(node.used.term),
-        None | Some(
-            Slot::Body
-                | Slot::ParamDefault(_)
-                | Slot::ConfigDefault(_)
-                | Slot::MemberValue(_)
-                | Slot::Value
-        )
+        root,
+        None | Some(Slot::Body | Slot::ParamDefault(_) | Slot::ConfigDefault(_) | Slot::Value)
     ) && !std::iter::once(node.used)
         .chain(body.parents.ancestors(node.used.term))
         .any(|used| {
@@ -1117,4 +1122,33 @@ fn compound_places_visit_one_outer_query() {
     outermost_type_queries(&root, &mut queries);
     assert_eq!(queries.len(), 1);
     assert_eq!(queries[0].view().text(), "type(type(1))");
+}
+
+/// TYPE-18: an enum member or operator property can hold a query
+/// in its header. The same expression in a field default is deferred.
+#[test]
+fn member_queries_keep_their_declaration_level() {
+    for (declaration, header) in [
+        ("enum E { A = f<type(x)>() }", true),
+        (
+            "operator op<T>(lhs: T, rhs: T) -> T properties<i64> { identity = f<type(x)>() }",
+            true,
+        ),
+        ("struct S { a: i64 = f<type(x)>() }", false),
+    ] {
+        let source = format!(
+            "module m\nconst fn f<const T: Type>() -> i64 => 1\nconst x: i64 = 1\n{declaration}\n"
+        );
+        let program = crate::body::tests::analyse_callback(&source);
+        let start = source.find("type(x)").unwrap() as u32;
+        let at = Location::new(
+            program.modules[0].files[0].file,
+            hgl_source::Span::new(start, start + 7),
+        );
+        assert_eq!(
+            is_declaration_level(&program, 0, at),
+            header,
+            "{declaration}"
+        );
+    }
 }

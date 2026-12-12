@@ -336,9 +336,13 @@ The remaining adapters outside `values/mixed.rs` are listed by the slice that re
 
 ### Slice 5, C2 record
 
-Family 5 reads calls, generic arguments, pack passes, candidates and cold queries from the body tree. In `values/operands.rs`, `SourceUse` keeps the owner, use and a shared reference to the immutable store. A trial or a deferred selection can keep an argument after the originating typer returns. The direct readers borrow the same occurrence as `Written`. The argument list has an origin even for `()`. An undecided run keeps the resolution and GEN-8 lookup on the run and supplies operands from its constructor arm (GEN-14).
+Family 5 reads calls, generic arguments, pack passes, candidates and cold queries from the body tree. In `values/operands.rs`, `SourceUse` keeps the owner, use and a shared reference to the immutable store. A trial or a deferred selection can keep an argument after the originating typer returns. The direct readers borrow the same occurrence as `Written`. The builder stores the argument-list origin in `Origin.arguments` even for `()`. `Origin.has_configuration` records braces on calls and unary and binary operators, including an empty configuration. Only the left, right and sole operand slots participate in the guard, sign and null checks. An undecided run keeps the resolution and GEN-8 lookup on the run and supplies operands from its constructor arm (GEN-14).
 
 Candidate order, `Mark`, `take_back`, the debug rollback check and `keep_flow` are unchanged. The pair cache indexes references from the call's own terms. A GEN-18 law answer follows its site through a trial. A TYPE-18 query identifies its declaration by owner and carries its own site even without a declaration. The query and FN-9 walks visit each term once, including when EXPR-15 shares a place. Each stops at its own boundary, an outer query or a nested lambda. The member and index readers keep their direct dispatch.
+
+The dispatch reader excludes other shapes and graph and type-query reads before looking up a use for the closed-result cache. A retained `SourceUse` owns a shared reference so a delayed trial can walk its operands without borrowing the mutable typing environment. Its lookup key is the owner and use. C5 can drop the store reference from records read with a program in hand.
+
+C3 replaces the remaining positional `parts()` reads of iterations, selections, projections, predicates and queries with their edges. The edge mode replaces the FN-19 name-form check in `forwarded_packs`. With operators, C3 gives a synthetic tie witness an explicit unwritten operand in place of the borrowed formal annotation.
 
 C2 removes the four C1 call adapters. `constant_queries` now returns the use directly. The spelling and default adapters `constant_text`, `generic_default` and `default_at` leave `mixed.rs`. The remaining crossings are temporary.
 
@@ -346,7 +350,7 @@ C2 removes the four C1 call adapters. `constant_queries` now returns the use dir
 | --- | --- |
 | C3 | `mixed.rs` adapts operator invocation, requirement evaluation and callback parameters, definitions and results. `requirements/solving.rs` converts operands for the requirement replay root and the format conversion probe. |
 | C4 | `mixed.rs` adapts expression and endpoint dispatch, statement budgets, constant reads, names and arguments. `expressions.rs` still supplies `literal_use`, `read_local_use` and query operand dispatch. |
-| C5 | `tables.rs` projects field defaults and cold queries with `project_operand`. It joins deferred locations to declaration uses and returns GEN-17 annotations and call arguments in publication order within one owner. |
+| C5 | `tables.rs` projects field defaults and cold queries with `project_operand`. It joins deferred, format and instantiation locations to their owners and returns GEN-17 annotations and call arguments in publication order. Before the indexes exist it streams the two tables. |
 
 ### Slice 5, C3 record
 

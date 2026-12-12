@@ -424,10 +424,7 @@ impl<'a> Typer<'a> {
         };
         let direct = callee.ungrouped();
         if direct.lambda()
-            && let Some(keyword) = direct
-                .tokens()
-                .find(|token| token.text.as_ref() == "fn")
-                .cloned()
+            && let Some(keyword) = direct.tokens().find(|token| token.is_fn()).cloned()
         {
             return self.call_anonymous(&direct, &keyword, &list, expected, node.at());
         }
@@ -2747,8 +2744,6 @@ pub(crate) mod tests {
 
     /// FN-4 and TST-5: an eval inside a pair's argument retains its
     /// ordinary type diagnostic when the same phase probe is reused.
-    /// FN-4: phase probes can cross a computed spread without probing
-    /// the same three calls again during the selected call's reading.
     #[test]
     fn phased_pairs_share_reads_around_an_eval_operand() {
         let (diagnostics, roots, probes) = check_with_phase_count(

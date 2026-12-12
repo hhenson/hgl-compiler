@@ -175,7 +175,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/type_queries.rs", 0),
     ("values/instantiations.rs", 0),
     ("values/call_checks.rs", 0),
-    ("values/operands.rs", 0),
+    ("values/operands.rs", 1),
     // Slice 5 (#1441), C3: operators.
     ("values/symbols.rs", 0),
     ("values/operators.rs", 0),
@@ -239,6 +239,10 @@ const FORBIDDEN_TOKENS: &[&str] = &[
     "node_at",
     "syntax_of",
     "use_in_read",
+    "dispatch_node",
+    "dispatch_list",
+    "dispatch_name",
+    "call_callee",
     // Temporary offset joins and the old binding reader (#1553).
     "binding_at",
     "written_key",
@@ -1073,6 +1077,17 @@ mod tests {
             violations("let used = tree.bridge.use_of(owner, &node);"),
             [(1, "use_of")]
         );
+        for reader in [
+            "dispatch_node",
+            "dispatch_list",
+            "dispatch_name",
+            "call_callee",
+        ] {
+            assert_eq!(
+                violations(&format!("let inferred = {reader}(input);")),
+                [(1, reader)]
+            );
+        }
         // The bridge's and the mixed typer's node readers are found as
         // tokens, called as methods or by path, across spaces and lines
         // (#1554 review).

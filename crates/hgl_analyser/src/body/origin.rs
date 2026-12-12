@@ -312,6 +312,11 @@ impl TokenSite {
         }
     }
 
+    /// FN-14: the function expression keyword.
+    pub(crate) fn is_fn(&self) -> bool {
+        self.kind == SyntaxKind::KwFn
+    }
+
     /// True for an identifier: a name, or a word the language reads in
     /// context only (LEX-10), which the lexer gives as a name.
     pub(crate) fn is_identifier(&self) -> bool {

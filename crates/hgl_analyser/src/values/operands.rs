@@ -316,7 +316,9 @@ impl SourceUse {
 
     /// CTRL-10: blocks can affect local flow even in a tentative read.
     pub(super) fn block(&self) -> bool {
-        matches!(self.term(), Term::Region { .. }) && self.tokens().any(|t| t.text.as_ref() == "{")
+        // CTRL-10: a braced block and an arrow both lower to a region.
+        matches!(self.term(), Term::Region { .. })
+            && self.store.origin(self.site()).form == crate::body::WrittenForm::Block
     }
 
     /// CTRL-10: only blocks consisting of literal expressions are replayable.
