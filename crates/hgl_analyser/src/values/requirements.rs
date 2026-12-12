@@ -2272,7 +2272,10 @@ impl<'a> Typer<'a> {
                 supplied &= if argument.retried {
                     // Read again as the type supplied; what the trial
                     // reports is taken back.
-                    self.fits_place(&argument.node, operand, false)
+                    argument
+                        .node
+                        .as_ref()
+                        .is_some_and(|node| self.fits_place(node, operand, false))
                 } else {
                     *operand == argument.value.ty
                 };

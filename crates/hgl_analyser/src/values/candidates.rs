@@ -962,7 +962,7 @@ impl<'a> Typer<'a> {
                         {
                             return None;
                         }
-                        let node = given.node.ungrouped();
+                        let node = given.node.as_ref()?.ungrouped();
                         (node.lambda()
                             && matches!(node.term(),Term::Lambda{result:None,..}))
                         .then_some(index)
@@ -1065,11 +1065,12 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let expected = (!names_parameter(declared)).then_some(declared);
+            let Some(node) = &argument.node else { continue };
             let value = self
-                .given_constant(&argument.node, expected)
+                .given_constant(node, expected)
                 .unwrap_or(ConstantValue::Unknown);
             found[index] = Some(Argument::Constant(Constant {
-                text: constant_text(&argument.node),
+                text: constant_text(node),
                 value,
             }));
         }
@@ -1142,7 +1143,8 @@ impl<'a> Typer<'a> {
         widening: bool,
     ) -> PackLiteralFit {
         let literal = |argument: &Given| {
-            argument.explicit.is_none() && (argument.by_place || is_integer_written(&argument.node))
+            argument.explicit.is_none()
+                && (argument.by_place || argument.node.as_ref().is_some_and(is_integer_written))
         };
         if !given.iter().any(literal) {
             return PackLiteralFit::default();
@@ -1441,7 +1443,10 @@ impl<'a> Typer<'a> {
         let mut fitting: Vec<Type> = Vec::new();
         for choice in stated.iter().flat_map(|(set, _)| set) {
             if tried.contains(&choice)
-                || !form_admits(&argument.node, choice)
+                || !argument
+                    .node
+                    .as_ref()
+                    .is_some_and(|node| form_admits(node, choice))
                 || !stated
                     .iter()
                     .all(|(set, waits)| *waits || set.contains(choice))
@@ -1471,14 +1476,16 @@ impl<'a> Typer<'a> {
                 Some(&pack.types[entry])
             })
             .filter(|ty| fitting.contains(ty));
-        if argument.node.empty_collection() {
+        if let Some(node) = &argument.node
+            && node.empty_collection()
+        {
             // MAP-2, EXPR-9: an empty collection takes its parameter's type
             // in the callback its pack is for, not a same-named parameter of
             // another callback. With no direct reading, an empty sequence
             // loses only its dictionary readings, not list or set readings.
             if let Some(parameter) = direct {
                 fitting.retain(|ty| *ty == *parameter);
-            } else if argument.node.ungrouped().sequence() {
+            } else if node.ungrouped().sequence() {
                 fitting.retain(|ty| !matches!(not_null(Some(ty)), Some(Type::Dict { .. })));
             }
         }
@@ -1903,13 +1910,13 @@ impl<'a> Typer<'a> {
                     && (given.retried || !keeps_function_read(&given.value, template))
                 {
                     self.operator_function_argument(
-                        &given.node,
+                        given.source(),
                         template,
                         &CallbackInputs::default(),
                     )
                 } else if given.retried && !matches!(given.value.kind, ExprKind::StaticCallable(_))
                 {
-                    self.read_source(&given.node, Some(ty))
+                    self.read_source(given.source(), Some(ty))
                 } else {
                     given.value
                 };
@@ -2347,7 +2354,7 @@ impl<'a> Typer<'a> {
             if let Some(position) = argument {
                 return typer
                     .borrow()
-                    .given_constant(&given[position].node, Some(ty))
+                    .given_constant(given[position].node.as_ref()?, Some(ty))
                     .ok();
             }
             // A default and the file it is written in: the candidate's,
@@ -2482,7 +2489,10 @@ impl<'a> Typer<'a> {
             // but its independently established struct schema stays fixed.
             _ if given.by_place
                 && let Some(schema) = &given.explicit
-                && super::braces::contains_braced_literal(given.node.view())
+                && given
+                    .node
+                    .as_ref()
+                    .is_some_and(|node| super::braces::contains_braced_literal(node.view()))
                 && !self.admits(ty, schema)
                 && !super::fit::fits_declared_input_pattern(ty, schema)
                 && !crate::declared::agrees_with_brace_schema(ty, schema) =>
@@ -2543,8 +2553,11 @@ impl<'a> Typer<'a> {
     /// Candidate-only context may choose a collection reading or extent.
     /// It cannot provide the schema for a shorthand struct construction.
     fn fits_argument_place(&mut self, given: &Given, ty: &Type, widening: bool) -> bool {
-        let node = given.node.view();
-        self.fits_literal(&given.node, ty, widening, |read| {
+        let Some(source) = &given.node else {
+            return false;
+        };
+        let node = source.view();
+        self.fits_literal(source, ty, widening, |read| {
             !super::braces::contains_braced_literal(node)
                 || super::braces::keeps_struct_fields(node, &given.value, read)
         })
@@ -2653,8 +2666,8 @@ impl<'a> Typer<'a> {
             }
             // A callback whose reading is kept is not read again, and
             // spends none of the construct's allowance (EXPR-5, #1039).
-            let kept =
-                given.dependent_callback.is_none() && self.keeps_callback(&given.node, &template);
+            let source = given.node.as_ref()?;
+            let kept = given.dependent_callback.is_none() && self.keeps_callback(source, &template);
             if !kept && !self.may_reread() {
                 return None;
             }
@@ -2699,14 +2712,17 @@ impl<'a> Typer<'a> {
                     written.result.as_ref(),
                     &map,
                     checking.iter().zip(bound).filter_map(|(argument, slot)| {
-                        Some((&signature.parameters[slot.parameter()?].ty, &argument.node))
+                        Some((
+                            &signature.parameters[slot.parameter()?].ty,
+                            argument.node.as_ref()?,
+                        ))
                     }),
                 );
                 if template.result.as_ref() == Some(&Type::Unknown) {
                     template.result.clone_from(&reading.template.result);
                 }
                 let mut law_inputs = Vec::new();
-                if given.node.ungrouped().reference() {
+                if source.ungrouped().reference() {
                     if let Some(public_slot) = given.key.public_parameter(public) {
                         law_inputs.extend(self.callback_law_inputs(
                             (operator.module, operator.declaration, public),
@@ -2715,7 +2731,7 @@ impl<'a> Typer<'a> {
                             checking.iter().filter_map(|argument| {
                                 Some((
                                     argument.key.public_parameter(public)?,
-                                    &argument.node,
+                                    argument.node.as_ref()?,
                                     Some(&argument.value),
                                 ))
                             }),
@@ -2726,12 +2742,16 @@ impl<'a> Typer<'a> {
                         &defaulted,
                         slot.parameter()?,
                         checking.iter().zip(bound).filter_map(|(argument, slot)| {
-                            Some((slot.parameter()?, &argument.node, Some(&argument.value)))
+                            Some((
+                                slot.parameter()?,
+                                argument.node.as_ref()?,
+                                Some(&argument.value),
+                            ))
                         }),
                     ));
                 }
                 self.operator_function_argument(
-                    &given.node,
+                    source,
                     &template,
                     &CallbackInputs {
                         supplied: Some(&supplied),
@@ -2742,7 +2762,7 @@ impl<'a> Typer<'a> {
                     },
                 )
             } else {
-                self.operator_function_argument(&given.node, &template, &CallbackInputs::default())
+                self.operator_function_argument(source, &template, &CallbackInputs::default())
             };
             let mut errors = self.results.diagnostics.as_slice()[reported..].to_vec();
             if !self.take_back(mark, false) {
@@ -2770,7 +2790,7 @@ impl<'a> Typer<'a> {
                 // a nonmatch of the outer call (GEN-5). A named
                 // function's type or an anonymous body's own error is
                 // still reported against this candidate (FN-17).
-                let node = given.node.ungrouped();
+                let node = given.node.as_ref()?.ungrouped();
                 if node.is_name()
                     && self.source_local(&node).is_none()
                     && let Some((module, names)) = self.named_declarations(&node)
@@ -2871,7 +2891,7 @@ impl<'a> Typer<'a> {
         if !generic_operands
             && !wanted.place.is_some_and(|place| mentions(place, &own))
             && !given.iter().any(|given| {
-                self.source_constant(&given.node, None)
+                self.source_constant(given.source(), None)
                     .is_ok_and(|value| value.names_one_of(&own))
             })
         {
@@ -2901,7 +2921,7 @@ impl<'a> Typer<'a> {
         // A key occurring only in a projected type identifies that pack member.
         let supplied: Vec<_> = given
             .iter()
-            .filter_map(|arg| self.source_constant(&arg.node, None).ok())
+            .filter_map(|arg| self.source_constant(arg.node.as_ref()?, None).ok())
             .collect();
         let values: Vec<_> = own
             .iter()
@@ -2994,9 +3014,9 @@ impl<'a> Typer<'a> {
         };
         let constants = given.iter().all(|given| {
             !given.by_place
-                || given.node.ungrouped().sequence()
+                || given.source().ungrouped().sequence()
                 || !matches!(
-                    self.source_constant(&given.node, None),
+                    self.source_constant(given.source(), None),
                     Err(Fault::NotConstant)
                 )
         });
@@ -3499,7 +3519,7 @@ impl<'a> Typer<'a> {
                 })
         };
         for Given { key, node, .. } in &selecting.arguments {
-            let Key::Generic(name) = key else {
+            let (Key::Generic(name), Some(node)) = (key, node) else {
                 continue;
             };
             let Ok(value) = self.source_constant(node, None) else {
@@ -4045,7 +4065,10 @@ fn stated_member_types(
                 _ if crate::declared::mentions(&ty, &[own]) => {}
                 // A type the literal's form cannot be is not waited for.
                 _ if crate::declared::mentions(&ty, unread) => {
-                    waits |= form_admits(&search.given[literal.position].node, &ty);
+                    waits |= search.given[literal.position]
+                        .node
+                        .as_ref()
+                        .is_some_and(|node| form_admits(node, &ty));
                 }
                 _ if whole(&ty) => known.push(ty),
                 _ => return None,
@@ -4119,8 +4142,8 @@ pub(super) struct Given {
     /// How it is written: in a position, or by a name. Which parameter
     /// of a candidate that is, is the candidate's to say (GEN-6).
     pub(super) key: Key,
-    /// Where it is written.
-    pub(super) node: SourceUse,
+    /// GEN-6: a synthetic tie witness has no written argument.
+    pub(super) node: Option<SourceUse>,
     /// True when it is read as the type of the parameter it is given
     /// to: see [`typed_by_place`].
     pub(super) by_place: bool,
@@ -4161,8 +4184,20 @@ pub(super) struct DependentCallback {
 }
 
 impl Given {
+    /// Only actual calls can be committed, replayed or read as symbols.
+    /// A GEN-6 witness stops at candidate admission.
+    pub(super) fn source(&self) -> &SourceUse {
+        self.node.as_ref().expect("a written operator argument")
+    }
+
+    /// Move the written operand into a fresh scalar or temporal reading.
+    pub(super) fn into_source(self) -> SourceUse {
+        self.node.expect("a written operator argument")
+    }
+
     fn operand<'p>(&self, program: &'p Program) -> Option<super::Written<'p>> {
-        Some(program.operand_use(self.node.owner, self.node.used))
+        let node = self.node.as_ref()?;
+        Some(program.operand_use(node.owner, node.used))
     }
 
     fn reads_child(&self) -> bool {
@@ -4197,8 +4232,16 @@ impl Given {
     /// candidates are: in the place `position`, with the value it has.
     pub(super) fn read(position: usize, node: SourceUse, value: Expr) -> Given {
         Given {
-            key: Key::Position(position),
-            node,
+            node: Some(node),
+            ..Self::witness(Key::Position(position), value)
+        }
+    }
+
+    /// GEN-6: a local with the supplied type and no source expression.
+    pub(super) fn witness(key: Key, value: Expr) -> Given {
+        Given {
+            key,
+            node: None,
             by_place: false,
             by_function: false,
             type_evidence: true,
@@ -4379,7 +4422,7 @@ pub(super) struct CallbackRequest<'w> {
 fn exact_dictionary_fallback(signature: &Signature, given: &[Given], bound: &[Place]) -> bool {
     given.iter().zip(bound).any(|(argument, place)| {
         place.parameter() == Some(2)
-            && !written_null(&argument.node)
+            && !argument.node.as_ref().is_some_and(written_null)
             && dictionary_fallback_type(argument, &signature.parameters[2].ty)
     })
 }
@@ -5003,11 +5046,12 @@ fn candidate_bindings(
                 GenericKind::Value(ty) if !names_parameter(ty) => Some(ty),
                 _ => None,
             };
+            let Some(node) = &given.node else { continue };
             let value = typer
-                .given_constant(&given.node, expected)
+                .given_constant(node, expected)
                 .unwrap_or(ConstantValue::Unknown);
             found[index] = Some(Argument::Constant(Constant {
-                text: constant_text(&given.node),
+                text: constant_text(node),
                 value,
             }));
         }
@@ -5266,7 +5310,10 @@ fn candidate_bindings(
                     && matches!(argument.value.kind, ExprKind::Unread)
                     && matches!(&signature.parameters[slot].ty,
                         Type::Function(template) if template.named_pack.is_some())
-                    && argument.node.ungrouped().lambda();
+                    && argument
+                        .node
+                        .as_ref()
+                        .is_some_and(|node| node.ungrouped().lambda());
                 (!unread_reflection).then_some(slot)
             })
             .collect();
@@ -5489,15 +5536,15 @@ pub(super) fn typed_by_place(node: &SourceUse) -> bool {
             collect: CollectionMode::List,
             ..
         } => node
-            .parts()
-            .nth(1)
+            .iteration_body()
             .is_some_and(|entry| super::braces::contains_braced_literal(entry.view())),
         Term::Region { .. } => node
             .tail()
             .is_some_and(|value| typed_by_place(&value) || is_integer_written(&value)),
-        Term::Select { .. } if node.conditional() => {
-            node.parts().skip(1).any(|branch| typed_by_place(&branch))
-        }
+        Term::Select { .. } if node.conditional() => [true, false]
+            .into_iter()
+            .filter_map(|yes| node.branch(yes))
+            .any(|branch| typed_by_place(&branch)),
         _ => takes_its_type(node),
     }
 }

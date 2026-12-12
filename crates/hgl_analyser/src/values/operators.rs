@@ -588,7 +588,7 @@ impl<'a> Typer<'a> {
         for argument in &mut given {
             if !argument.by_place
                 || argument.explicit.is_some()
-                || !contains_sequence(argument.node.view())
+                || !contains_sequence(argument.source().view())
             {
                 continue;
             }
@@ -1470,7 +1470,7 @@ impl<'a> Typer<'a> {
                 match ready {
                     Some(value) => Given {
                         key: key.clone(),
-                        node: node.clone(),
+                        node: Some(node.clone()),
                         value: value.clone(),
                         by_place: false,
                         by_function: false,
@@ -1606,7 +1606,7 @@ impl<'a> Typer<'a> {
                     let by_place = replayed.contextual[position] && !by_function;
                     Given {
                         key,
-                        node,
+                        node: Some(node),
                         value: replayed.arguments[position].value.clone(),
                         by_place,
                         by_function,
@@ -1618,7 +1618,7 @@ impl<'a> Typer<'a> {
                 } else if let Some(value) = ready {
                     Given {
                         key,
-                        node,
+                        node: Some(node),
                         value,
                         by_place: false,
                         by_function: false,
@@ -1662,7 +1662,7 @@ impl<'a> Typer<'a> {
                     let open_callback = unselectable && !whole(&value.ty);
                     Given {
                         key,
-                        node,
+                        node: Some(node),
                         value,
                         by_place: false,
                         by_function: by_function || open_callback,
@@ -1677,7 +1677,7 @@ impl<'a> Typer<'a> {
                     let at = node.at();
                     Given {
                         key,
-                        node,
+                        node: Some(node),
                         value: Expr {
                             kind: ExprKind::Unread,
                             ty: Type::Unknown,
@@ -1696,7 +1696,7 @@ impl<'a> Typer<'a> {
                     let value = self.fit_input(value, ty, "the explicitly typed pack argument");
                     Given {
                         key,
-                        node,
+                        node: Some(node),
                         value,
                         by_place: false,
                         by_function: false,
@@ -1716,7 +1716,7 @@ impl<'a> Typer<'a> {
                     Given {
                         key,
                         value: self.unknown_input(&node),
-                        node,
+                        node: Some(node),
                         by_place: false,
                         by_function: false,
                         type_evidence: true,
@@ -1845,7 +1845,7 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|given| {
                 let value = if given.by_place || given.by_function {
-                    given.node.text().to_string().trim().to_string()
+                    given.source().text().to_string().trim().to_string()
                 } else {
                     given.ty().to_string()
                 };
@@ -2107,7 +2107,7 @@ impl<'a> Typer<'a> {
             value,
             explicit: schema.cloned(),
             retried,
-            node: node.clone(),
+            node: Some(node.clone()),
         }
     }
 
@@ -2176,7 +2176,7 @@ impl<'a> Typer<'a> {
             if argument.by_function {
                 if let Type::Function(template) = &ty {
                     self.operator_function_argument(
-                        &argument.node,
+                        argument.source(),
                         template,
                         &CallbackInputs::default(),
                     );
@@ -2184,7 +2184,7 @@ impl<'a> Typer<'a> {
             } else {
                 let value = if argument.retried {
                     self.literal_use(
-                        argument.node.view(),
+                        argument.source().view(),
                         &ty,
                         super::expressions::ExpressionFit::InputPattern,
                     )
@@ -2542,7 +2542,7 @@ impl<'a> Typer<'a> {
     /// Reads an argument before its place takes its form.
     pub(super) fn argument_read(&mut self, given: Given, ty: &Type) -> Expr {
         if given.retried {
-            self.committed_expression(&given.node, ty)
+            self.committed_expression(given.source(), ty)
         } else {
             given.value
         }
@@ -2559,15 +2559,15 @@ impl<'a> Typer<'a> {
                 pack: None,
                 value: if given.retried && !given.by_function {
                     if let Some(schema) = &given.explicit
-                        && super::braces::contains_braced_literal(given.node.view())
+                        && super::braces::contains_braced_literal(given.source().view())
                     {
                         self.literal_use(
-                            given.node.view(),
+                            given.source().view(),
                             schema,
                             super::expressions::ExpressionFit::InputPattern,
                         )
                     } else {
-                        self.read_source(&given.node, Some(&Type::Unknown))
+                        self.read_source(given.source(), Some(&Type::Unknown))
                     }
                 } else {
                     given.value
@@ -2672,15 +2672,16 @@ impl Typer<'_> {
             // ERR-6, EXPR-9: a written colon bracket can take its key/value
             // types from the dictionary candidate, even though without that
             // context its provisional reading is an ordinary list of tuples.
-            _ if matches!(store.value.kind, ExprKind::Pairs(_)) || {
-                let node = ungrouped(store.node.clone());
-                node.sequence()
-                    && node
-                        .view()
-                        .entries()
-                        .next()
-                        .is_some_and(|entry| entry.pair())
-            } =>
+            _ if matches!(store.value.kind, ExprKind::Pairs(_))
+                || store.node.as_ref().is_some_and(|node| {
+                    let node = node.ungrouped();
+                    node.sequence()
+                        && node
+                            .view()
+                            .entries()
+                            .next()
+                            .is_some_and(|entry| entry.pair())
+                }) =>
             {
                 None
             }
@@ -2706,7 +2707,11 @@ impl Typer<'_> {
             return Ok(DictionaryFallback::Omitted);
         };
         let argument = &given[fallback];
-        if argument.node.view().null() {
+        if argument
+            .node
+            .as_ref()
+            .is_some_and(|node| node.view().null())
+        {
             return Ok(DictionaryFallback::WrittenNull(fallback));
         }
         if let Some(value) = value_type

@@ -268,6 +268,76 @@ impl SourceUse {
         self.view().operand(slot).map(Written::retain)
     }
 
+    /// FN-19: a type input names a type even though both forms of
+    /// lexical reference lower to Ref.
+    pub(super) fn type_input(&self) -> bool {
+        use crate::body::{terms::ReadMode, walk::Edge};
+        let Some((parent, edge)) = self.body().parents.parent(self.used.term) else {
+            return false;
+        };
+        match edge {
+            Edge::Annotation | Edge::ParamAnnotation(_) | Edge::Result => true,
+            Edge::Input(index) => self.view().to(parent).inputs()[index].mode == ReadMode::Type,
+            _ => false,
+        }
+    }
+
+    /// Follow a named edge only if its value was written.
+    pub(super) fn child(&self, used: Use) -> Option<Self> {
+        self.view().child_use(used).map(Written::retain)
+    }
+
+    /// FN-19: the sequence or pack whose keys the loop visits.
+    pub(super) fn iteration_domain(&self) -> Option<Self> {
+        let Term::Iterate { domain, .. } = self.term() else {
+            return None;
+        };
+        self.child(*domain)
+    }
+
+    /// FN-19: the expression collected on each pass.
+    pub(super) fn iteration_body(&self) -> Option<Self> {
+        let Term::Iterate { body, .. } = self.term() else {
+            return None;
+        };
+        self.child(*body)
+    }
+
+    /// CTRL-1: the guard of an if, excluding static selections.
+    pub(super) fn guard(&self) -> Option<Self> {
+        let Term::Select { arms, .. } = self.term() else {
+            return None;
+        };
+        let Match::Boolean(test) = arms.first()?.test else {
+            return None;
+        };
+        self.child(test)
+    }
+
+    /// CTRL-1: the body of the selected Boolean branch, if written.
+    pub(super) fn branch(&self, yes: bool) -> Option<Self> {
+        let Term::Select { arms, .. } = self.term() else {
+            return None;
+        };
+        let arm = arms.iter().find(|arm| {
+            matches!(
+                (&arm.test, yes),
+                (Match::Boolean(_), true) | (Match::Default, false)
+            )
+        })?;
+        self.child(arm.body)
+    }
+
+    /// GEN-3: membership uses element and domain. Other relations and
+    /// connectives use the left and right slots.
+    pub(super) fn predicate_pair(&self) -> Option<(Self, Self)> {
+        let (left, right) = match self.predicate()? {
+            crate::body::terms::Predicate::Membership => (Operand::Element, Operand::Domain),
+            _ => (Operand::Left, Operand::Right),
+        };
+        Some((self.operand(left)?, self.operand(right)?))
+    }
+
     /// The enclosing operation through parentheses.
     pub(super) fn parent(&self) -> Option<Self> {
         self.body().parents.parent(self.used.term).map(|(used, _)| {

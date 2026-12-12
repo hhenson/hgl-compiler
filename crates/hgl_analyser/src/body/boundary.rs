@@ -168,7 +168,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/candidate_contracts.rs", 0),
     ("values/candidate_contracts/ties.rs", 0),
     ("values/inference.rs", 0),
-    ("values/forwarded_packs.rs", 1),
+    ("values/forwarded_packs.rs", 0),
     ("values/dependent_packs.rs", 0),
     ("values/format_calls.rs", 0),
     ("values/law_calls.rs", 0),

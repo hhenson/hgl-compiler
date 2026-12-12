@@ -151,7 +151,7 @@ impl<'a> Typer<'a> {
                     identity,
                     at,
                     expected: symbol.place.map(Box::new),
-                    operand_at: only.node.at(),
+                    operand_at: only.source().at(),
                     configuration: self.deferred_configuration(given),
                     operand: Box::new(only.value),
                 },
@@ -530,7 +530,7 @@ impl<'a> Typer<'a> {
             if let Form::Binary(operator) = form
                 && scalar
             {
-                let mut nodes = given.into_iter().map(|given| given.node);
+                let mut nodes = given.into_iter().map(Given::into_source);
                 let first = nodes.next().expect("a Boolean connective has operands");
                 let first = self.read_source(&first, Some(&BOOL));
                 let value = nodes.fold(first, |left, right| {
@@ -545,8 +545,8 @@ impl<'a> Typer<'a> {
                 .into_iter()
                 .enumerate()
                 .map(|(position, given)| {
-                    let value = self.read_source(&given.node, Some(&BOOL));
-                    Given::read(position, given.node, value)
+                    let value = self.read_source(given.source(), Some(&BOOL));
+                    Given::read(position, given.into_source(), value)
                 })
                 .collect();
         }
@@ -617,7 +617,7 @@ impl<'a> Typer<'a> {
                 };
                 let declaration = self.flow.locals[*local].at;
                 operands[position + 1..].iter().any(|operand| {
-                    let source = &operand.node;
+                    let source = operand.source();
                     crate::body::walk::references(source.body(), source.used).any(|used| {
                         matches!(self.env.program.binding_of(source.owner,used),
                             Some(Binding::Local {at,..}) if *at==declaration)
@@ -777,7 +777,7 @@ impl<'a> Typer<'a> {
         // for its place to say, `repeat(1)`.
         let equality = matches!(operator, Op::Equal | Op::NotEqual);
         let as_written = |operand: &Given| {
-            (operand.node.needs_place() && !operand.node.ungrouped().implied())
+            (operand.source().needs_place() && !operand.source().ungrouped().implied())
                 || !operand.by_place
                     && match &operand.value.ty {
                         Type::Nullable(_) => equality,
@@ -810,11 +810,11 @@ impl<'a> Typer<'a> {
             && let Some(identity) = identity
             && [&left, &right].into_iter().all(|operand| {
                 !operand.by_place
-                    && !(operand.node.needs_place() && !operand.node.ungrouped().implied())
+                    && !(operand.source().needs_place() && !operand.source().ungrouped().implied())
                     && (!as_written(operand) || !whole(&operand.value.ty))
             })
         {
-            let operands = [left.node.at(), right.node.at()];
+            let operands = [left.source().at(), right.source().at()];
             let (left, right) = self.operands_as_written(left, right);
             return (
                 ExprKind::DeferredBinary {
@@ -831,7 +831,7 @@ impl<'a> Typer<'a> {
             );
         }
         let Some(identity) = identity.filter(|_| !blocked) else {
-            let (left_node, right_node) = (left.node.clone(), right.node.clone());
+            let (left_node, right_node) = (left.source().clone(), right.source().clone());
             let (left, right) = self.operands_as_written(left, right);
             // ERR-15: a result "compared with `null`, where T is not
             // nullable, ... expects the `T?`", and where T is nullable
@@ -916,7 +916,7 @@ impl<'a> Typer<'a> {
             .filter_map(|given| {
                 Some(DeferredOption {
                     name: given.key.name()?.to_string(),
-                    at: given.node.at(),
+                    at: given.source().at(),
                     value: (!given.retried).then_some(given.value),
                 })
             })
@@ -952,7 +952,7 @@ impl<'a> Typer<'a> {
                         by_function: false,
                         type_evidence: true,
                         dependent_callback: None,
-                        node: node.clone(),
+                        node: Some(node.clone()),
                         value: value.clone(),
                         explicit: None,
                         retried: false,
@@ -1007,13 +1007,13 @@ impl<'a> Typer<'a> {
         // nothing is reported of it (ERR-9). So `eval f(...) == []` says
         // nothing of its `[]` while `eval` is not read.
         let reread = |this: &mut Self, operand: &Given, other: Option<&Type>| {
-            if super::operands::takes_its_type(&operand.node) {
-                let expected = beside(&operand.node, other.unwrap_or(&Type::Unknown));
-                this.read_source(&operand.node, Some(&expected))
+            if super::operands::takes_its_type(operand.source()) {
+                let expected = beside(operand.source(), other.unwrap_or(&Type::Unknown));
+                this.read_source(operand.source(), Some(&expected))
             } else if operand.by_place && other.is_some_and(open) {
-                this.read_source(&operand.node, Some(&Type::Unknown))
+                this.read_source(operand.source(), Some(&Type::Unknown))
             } else {
-                this.read_source(&operand.node, None)
+                this.read_source(operand.source(), None)
             }
         };
         match (left.retried, right.retried) {
@@ -1028,8 +1028,8 @@ impl<'a> Typer<'a> {
             }
             // One that takes its type from the other is read after it.
             (true, true)
-                if super::operands::takes_its_type(&left.node)
-                    && !super::operands::takes_its_type(&right.node) =>
+                if super::operands::takes_its_type(left.source())
+                    && !super::operands::takes_its_type(right.source()) =>
             {
                 let right = reread(self, &right, None);
                 let left = reread(self, &left, Some(&right.ty));
@@ -1068,7 +1068,7 @@ impl<'a> Typer<'a> {
             value,
             explicit: None,
             retried,
-            node: node.clone(),
+            node: Some(node.clone()),
         }
     }
 
@@ -1177,12 +1177,12 @@ impl<'a> Typer<'a> {
             // Its type is the candidate's to say (GEN-6): it is read as a
             // value of that once the candidate is (`instance`). Whether
             // it is a constant at all is asked here, once.
-            let value = self.source_constant(&given.node, None);
+            let value = self.source_constant(given.source(), None);
             if let Some(why) = Self::not_constant(&value) {
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_CONSTANT,
-                    given.node.at(),
+                    given.source().at(),
                     format!(
                         "`{name}` is a generic value parameter, and this is no compile-time \
                          constant: {why}"
@@ -1228,7 +1228,7 @@ impl<'a> Typer<'a> {
         let mut found = vec![None; public.generics.len()];
         let said = self.operator_generic_arguments(
             public,
-            given.iter().map(|given| (&given.key, &given.node)),
+            given.iter().map(|given| (&given.key, given.source())),
             &mut found,
         );
         if self.results.diagnostics.len() != reported {
@@ -1307,7 +1307,7 @@ impl<'a> Typer<'a> {
             let written = given
                 .iter()
                 .find(|given| matches!(given.key, Key::Position(0)))
-                .and_then(|given| given.node.parent())
+                .and_then(|given| given.source().parent())
                 .map_or(symbol.at, |node| node.at());
             let provisional = (selected.len() == 1).then(|| &mut selected[0]);
             let settled = self.select_per_instance(
@@ -1409,7 +1409,7 @@ impl<'a> Typer<'a> {
                 // An operand with no type of its own is named as it is
                 // written: `.buy`.
                 if given.by_place {
-                    format!("`{}`", given.node.text().to_string().trim())
+                    format!("`{}`", given.source().text().to_string().trim())
                 } else {
                     format!("`{}`", given.value.ty)
                 }
@@ -1420,7 +1420,7 @@ impl<'a> Typer<'a> {
             .filter_map(|given| {
                 let name = given.key.name()?;
                 let value = if given.by_place {
-                    given.node.text().to_string().trim().to_string()
+                    given.source().text().to_string().trim().to_string()
                 } else {
                     given.value.ty.to_string()
                 };

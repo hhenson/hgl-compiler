@@ -356,6 +356,8 @@ C2 removes the four C1 call adapters. `constant_queries` now returns the use dir
 
 Family 6 reads the symbol identity, left and right operands and ordered configuration inputs from the application. EXPR-10 retains a configuration even when recovery left it empty. EXPR-13 keeps evaluation in written order. The logical chain reader respects grouping and the scalar short circuit. A deferred list can identify its application through its origin.
 
+GEN-6 tie witnesses carry typed locals without written operands. Admission can inspect their types without reading a candidate's annotation as an argument. Only written calls reach replay and commitment. C3 also replaces the remaining positional reads listed in C2 with branch, iteration, projection, predicate and query edges. FN-19 reads the input mode and annotation edges, bringing the written-form count for `forwarded_packs.rs` to zero.
+
 Family 7 reads conditions, quantifiers and requirement calls in their original owners. A missing condition is an insertion site and cannot supply a predicate. GEN-3 distinguishes a written type name from a reference to a value. The temporary table join returns annotations in publication order and leaves a test's nested declarations to their own checks.
 
 Family 8 reads lambda parameters, results and captures by use. When an open graph fails, the capture search finds the outermost statement or arrow containing each diagnostic's primary span. It follows local initializers and possible writes, keeping the resolution order of variable uses. Each trial charges that scope's stored written-node count. Exhaustion reports at that same scope, including a return that uses a callback bound earlier.

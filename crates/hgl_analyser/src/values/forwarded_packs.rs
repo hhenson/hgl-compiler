@@ -4,7 +4,7 @@
 
 use crate::body::{
     Term,
-    terms::{CoreName, Head, Match, Operand, Policy, Predicate, Primitive, Role},
+    terms::{CoreName, Head, Operand, Policy, Predicate, Primitive, Role},
 };
 use crate::values::{SourceUse, operands::ungrouped};
 use std::collections::{HashMap, HashSet};
@@ -110,11 +110,10 @@ impl<'a> Typer<'a> {
         self.results.record_pack_branches(
             std::iter::successors(Some(branch.clone()), SourceUse::parent).filter_map(|arm| {
                 let parent = arm.parent()?;
-                (parent.conditional()
-                    && parent.parts().next()?.predicate() == Some(Predicate::Membership)
-                    && parent
-                        .parts()
-                        .skip(1)
+                (parent.guard()?.predicate() == Some(Predicate::Membership)
+                    && [true, false]
+                        .into_iter()
+                        .filter_map(|yes| parent.branch(yes))
                         .any(|child| child.used.term == arm.used.term))
                 .then(|| Location::new(file, arm.span()))
             }),
@@ -223,7 +222,7 @@ impl<'a> Typer<'a> {
     /// Its generic passes and their branch values stay unread (FN-19).
     pub(super) fn check_pack_comprehension(&mut self, node: &SourceUse) {
         self.check_pack_iterable(node);
-        let Some(entry) = node.parts().nth(1) else {
+        let Some(entry) = node.iteration_body() else {
             return;
         };
         self.check_pack_conditions(entry.ungrouped());
@@ -439,12 +438,7 @@ impl<'a> Typer<'a> {
             } if self.is_pack_member_type_argument(node) => return,
             // FN-19: only a value expression reads the pack. A name
             // in an annotation or a generic type argument is a type.
-            Term::Ref(_)
-                if crate::body::walk::form(node.body(), node.used)
-                    == crate::body::WrittenForm::Name =>
-            {
-                self.check_pack_entry_name(node)
-            }
+            Term::Ref(_) if !node.type_input() => self.check_pack_entry_name(node),
             Term::Apply {
                 head: Head::Primitive(Primitive::Store),
                 ..
@@ -476,7 +470,7 @@ impl<'a> Typer<'a> {
     }
 
     fn check_pack_iterable(&mut self, node: &SourceUse) {
-        let Some(iterable) = node.parts().next().map(ungrouped) else {
+        let Some(iterable) = node.iteration_domain().map(ungrouped) else {
             return;
         };
         // The resolver checks the required iterable syntax (FN-19).
@@ -512,10 +506,8 @@ impl<'a> Typer<'a> {
     /// The pack's condition chain reads fixed values only (FN-19). A
     /// condition that depends on a pack pass stays symbolic here.
     fn check_pack_conditions(&mut self, mut entry: SourceUse) {
-        while let Term::Select { arms, .. } = entry.term()
-            && let Some(Match::Boolean(test)) = arms.first().map(|arm| &arm.test)
-        {
-            if let Some(condition) = entry.view().child_use(*test).map(|test| test.retain())
+        while entry.conditional() {
+            if let Some(condition) = entry.guard()
                 && self.reads_runtime_binding(&condition)
             {
                 self.results.diagnostics.emit(error(
@@ -528,10 +520,10 @@ impl<'a> Typer<'a> {
             }
             // CTRL-1: only the default arm continues an else-if chain.
             // The guard can itself be a conditional.
-            let Some(next) = arms.iter().find(|arm| matches!(arm.test, Match::Default)) else {
+            let Some(next) = entry.branch(false) else {
                 break;
             };
-            entry = entry.to(next.body);
+            entry = next;
         }
     }
 
@@ -608,7 +600,7 @@ impl<'a> Typer<'a> {
 
     /// EXPR-3: an iteration binding is read-only before it has a key.
     fn check_pack_key_assignment(&mut self, assignment: &SourceUse) {
-        let Some(mut place) = assignment.parts().next().map(ungrouped) else {
+        let Some(mut place) = assignment.operand(Operand::Place).map(ungrouped) else {
             return;
         };
         let at = place.at();
@@ -619,7 +611,7 @@ impl<'a> Typer<'a> {
                 ..
             }
         ) {
-            let Some(base) = place.parts().next().map(ungrouped) else {
+            let Some(base) = place.operand(Operand::Base).map(ungrouped) else {
                 return;
             };
             place = base;
@@ -726,7 +718,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-7: the pack's keys exist only in the instance that supplies it.
     fn computed_pack(&self, comprehension: &SourceUse) -> Option<&'a TypePackArgument> {
-        self.iterable_pack(&ungrouped(comprehension.parts().next()?))
+        self.iterable_pack(&ungrouped(comprehension.iteration_domain()?))
     }
 
     /// GEN-7, GEN-17: the type pack an `arg_keys(Ps)` iterable names,
@@ -770,7 +762,7 @@ impl<'a> Typer<'a> {
         let (Some(pack), Some(name), Some(entry)) = (
             self.computed_pack(comprehension),
             comprehension.name(),
-            comprehension.parts().nth(1),
+            comprehension.iteration_body(),
         ) else {
             return false;
         };
@@ -868,7 +860,7 @@ impl<'a> Typer<'a> {
         let (Some(pack), Some(name), Some(entry)) = (
             self.computed_pack(comprehension),
             comprehension.name(),
-            comprehension.parts().nth(1),
+            comprehension.iteration_body(),
         ) else {
             return;
         };
@@ -914,8 +906,7 @@ impl<'a> Typer<'a> {
         key: (Location, &Argument),
     ) -> Result<Option<SourceUse>, (SourceUse, Fault)> {
         while entry.conditional() {
-            let mut parts = entry.parts();
-            let (Some(condition), Some(then)) = (parts.next(), parts.next()) else {
+            let (Some(condition), Some(then)) = (entry.guard(), entry.branch(true)) else {
                 return Ok(None);
             };
             if self
@@ -924,7 +915,7 @@ impl<'a> Typer<'a> {
             {
                 return Ok(Some(then));
             }
-            let Some(otherwise) = parts.next() else {
+            let Some(otherwise) = entry.branch(false) else {
                 return Ok(None);
             };
             entry = ungrouped(otherwise);
@@ -1917,6 +1908,30 @@ mod tests {
     use super::{ForwardingInstance, PACK_GROWTH, PackInput, PackKey, PackShape, Scalar, Type};
     use crate::hir::{ReflectedInputs, TypePackArgument};
     use crate::{Argument, Constant, ConstantValue};
+
+    /// FN-19: a reference in a pack entry can name a type or read a
+    /// value. Only the latter is subject to the pack value check.
+    #[test]
+    fn pack_entry_references_keep_their_input_mode() {
+        use crate::body::{OwnerId, Slot, Term};
+
+        let (_, tree) = crate::body::tests::built(
+            "module m\nconst fn f<...Ts>(xs: ...Ts) -> i64 =>\n\
+             pick(...{for k in arg_keys(Ts): { let a: Ts = Ts\n a }})\n",
+        );
+        let owner = OwnerId(0);
+        let root = super::SourceUse {
+            owner,
+            used: tree.store.owner(owner).root(Slot::Body).unwrap(),
+            store: tree.store,
+        };
+        let modes: Vec<_> = root
+            .operations()
+            .filter(|node| matches!(node.term(), Term::Ref(_)) && node.text() == "Ts")
+            .map(|node| node.type_input())
+            .collect();
+        assert_eq!(modes, [false, true, false]);
+    }
 
     /// FN-14/17: three finite copies of one typed callback introduce
     /// only a source edge and its selected leaf. A different leaf still

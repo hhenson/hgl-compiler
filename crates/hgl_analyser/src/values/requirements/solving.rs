@@ -757,10 +757,10 @@ impl<'a> Typer<'a> {
                 GenericKind::Type => Argument::Type(argument.ty().clone()),
                 GenericKind::Value(ty) => {
                     let value = self
-                        .given_constant(&argument.node, Some(ty))
+                        .given_constant(argument.node.as_ref()?, Some(ty))
                         .unwrap_or(ConstantValue::Unknown);
                     Argument::Constant(Constant {
-                        text: crate::values::operands::constant_text(&argument.node),
+                        text: crate::values::operands::constant_text(argument.node.as_ref()?),
                         value,
                     })
                 }
@@ -797,7 +797,7 @@ impl<'a> Typer<'a> {
                 .zip(&public.parameters)
                 .zip(given)
                 .filter(|((_, parameter), _)| !parameter.configuration)
-                .filter_map(|((ty, _), argument)| ty.cloned().map(|ty| (argument.node.clone(), ty)))
+                .filter_map(|((ty, _), argument)| Some((argument.node.clone()?, ty.cloned()?)))
                 .collect();
             SpecRoot {
                 operator,
