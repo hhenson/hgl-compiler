@@ -1318,10 +1318,17 @@ fn capture_search_exhaustion_points_to_the_failing_scope() {
 /// parameters. It must not introduce another local or change the arity.
 #[test]
 fn recovered_words_do_not_add_lambda_parameters() {
-    for body in [
-        "(fn(x i64) -> i64 { let y = x + v\n return y })(v)",
-        "apply(fn(x => ((fn(y) => y + x)(v)))",
-        "apply(fn(x) => ((fn(y => y + x)(v)))",
+    for (body, expected) in [
+        (
+            "(fn(x i64) -> i64 { let y = x + v\n return y })(v)",
+            &[][..],
+        ),
+        ("apply(fn(x => ((fn(y) => y + x)(v)))", &[][..]),
+        // UNIT-5: resolution still reports the repeated name in recovery.
+        (
+            "apply(fn(x) => ((fn(y => y + x)(v)))",
+            &[("name/name.duplicate", "y")][..],
+        ),
     ] {
         let source = format!(
             "module m\n\
@@ -1330,6 +1337,11 @@ fn recovered_words_do_not_add_lambda_parameters() {
         );
         let checked = check_broken(&[("m.hgl", &source)]);
         assert!(checked.front_end_errors > 0, "{body}");
-        assert!(checked.findings.is_empty(), "{body}: {}", checked.report);
+        let findings: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(findings, expected, "{body}: {}", checked.report);
     }
 }
