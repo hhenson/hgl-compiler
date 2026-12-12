@@ -541,11 +541,19 @@ impl<'a> Typer<'a> {
         let expression = expression.ungrouped();
         match expression.term() {
             Term::Apply {
-                head: Head::Identity(CoreName::Binary(_) | CoreName::Unary(_)),
+                head: Head::Identity(CoreName::Binary(_)),
+                ..
+            } => [Operand::Left, Operand::Right].into_iter().any(|slot| {
+                expression
+                    .operand(slot)
+                    .is_some_and(|operand| self.reads_runtime_binding(&operand))
+            }),
+            Term::Apply {
+                head: Head::Identity(CoreName::Unary(_)),
                 ..
             } => expression
-                .parts()
-                .any(|operand| self.reads_runtime_binding(&operand)),
+                .operand(Operand::Sole)
+                .is_some_and(|operand| self.reads_runtime_binding(&operand)),
             Term::Ref(_) => self.is_runtime_guard_name(&expression),
             _ => false,
         }

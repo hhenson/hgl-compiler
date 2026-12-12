@@ -312,6 +312,11 @@ impl TokenSite {
         }
     }
 
+    /// FN-14: the function expression keyword.
+    pub(crate) fn is_fn(&self) -> bool {
+        self.kind == SyntaxKind::KwFn
+    }
+
     /// True for an identifier: a name, or a word the language reads in
     /// context only (LEX-10), which the lexer gives as a name.
     pub(crate) fn is_identifier(&self) -> bool {
@@ -440,7 +445,7 @@ pub(crate) struct Origin {
     pub(crate) wrapped: Option<OriginId>,
     /// EXPR-2: the argument list of an application, including an empty list.
     pub(crate) arguments: Option<OriginId>,
-    /// A call or binary operator wrote a braced configuration, including an empty one the
+    /// A call or operator wrote a braced configuration, including an empty one the
     /// parser rejected (EXPR-10).
     pub(crate) has_configuration: bool,
     /// The outermost written scope containing this origin whose form

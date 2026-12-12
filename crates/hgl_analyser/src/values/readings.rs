@@ -441,20 +441,9 @@ impl<'a> Typer<'a> {
     pub(super) fn closed_result(&mut self, node: &SourceUse) -> Option<Type> {
         use crate::body::{
             Term,
-            terms::{CoreName, Head},
+            terms::{CoreName, Head, Operand},
         };
-        if self.modes.graph
-            || self.modes.type_query
-            || !node.direct()
-            || !matches!(
-                node.term(),
-                Term::Apply {
-                    head: Head::Identity(CoreName::Binary(_)) | Head::Callable(_),
-                    ..
-                }
-            )
-            || super::braces::contains_braced_literal(node.view())
-        {
+        if !node.direct() || super::braces::contains_braced_literal(node.view()) {
             return None;
         }
         let program = self.env.program;
@@ -466,7 +455,11 @@ impl<'a> Typer<'a> {
             // `&&` and `||` short-circuit, and a null presence check is
             // not a call (EXPR-6, ERR-12).
             if matches!(symbol, BinaryOperator::And | BinaryOperator::Or)
-                || node.parts().any(|operand| operand.view().null())
+                || [Operand::Left, Operand::Right].into_iter().any(|slot| {
+                    node.view()
+                        .operand(slot)
+                        .is_some_and(|operand| operand.null())
+                })
             {
                 return None;
             }

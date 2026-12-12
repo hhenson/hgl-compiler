@@ -1742,3 +1742,17 @@ fn a_pack_loop_checks_the_guard_after_a_conditional_guard() {
     );
     assert_eq!(checked.findings[0].primary, "runtime");
 }
+
+/// FN-19, EXPR-10: the declaration-time runtime-name check follows
+/// operands of the guard. An option has its own checks at selection.
+#[test]
+fn a_pack_loop_guard_does_not_read_options_as_operands() {
+    for guard in ["1 =={tol: runtime} 1", "-{k: runtime} 1 == 1"] {
+        let checked = module(&format!(
+            "const fn pick(value: i64 = 3) -> i64 => value\n\
+             const fn collect<...Ts>(runtime: i64, items: ...Ts) -> i64 =>\n\
+                 pick(...{{for key in arg_keys(Ts): if {guard} {{ 1 }} }})\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+}

@@ -79,8 +79,12 @@ impl<'a> Typer<'a> {
         fit: ExpressionFit,
     ) -> Expr {
         // GEN-5, EXPR-5: a call whose result its place cannot shape is
-        // read once, whatever its place (#1039).
-        if let Some((owner, used)) = self.use_in_read(node)
+        // read once, whatever its place (#1039). Reject other shapes at
+        // dispatch before looking up or retaining a trial operand.
+        if !self.modes.graph
+            && !self.modes.type_query
+            && matches!(node.kind(), SyntaxKind::BinaryExpr | SyntaxKind::CallExpr)
+            && let Some((owner, used)) = self.use_in_read(node)
             && let source = self.env.program.operand_use(owner, used).retain()
             && let Some(result) = self.closed_result(&source)
         {

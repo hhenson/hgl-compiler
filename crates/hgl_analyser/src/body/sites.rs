@@ -163,6 +163,12 @@ impl Bridge {
         ParseHandle::new(self.owner_node(owner).clone())
     }
 
+    /// TYPE-18: an ownerless stand-in sees only its written query,
+    /// even when a test or application surrounds the query.
+    pub(crate) fn site_handle(&self, site: Site) -> Option<ParseHandle> {
+        self.node_of_site(site).cloned().map(ParseHandle::new)
+    }
+
     /// The parse handle of a file's root, as the module file record
     /// keeps it. `None` for a tree that is no source file.
     pub(crate) fn file_handle(

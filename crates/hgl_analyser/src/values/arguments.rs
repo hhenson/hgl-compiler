@@ -757,8 +757,9 @@ impl<'a> Typer<'a> {
                         .origin(site)
                         .tokens
                         .iter()
-                        .map(|(_, token)| token)
-                        .find(|token| token.text.as_ref() == ")")
+                        .find_map(|(role, token)| {
+                            (*role == crate::body::TokenRole::Close).then_some(token)
+                        })
                 })
                 .map_or_else(
                     || list.list_at(),

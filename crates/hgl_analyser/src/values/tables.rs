@@ -386,6 +386,42 @@ impl Module {
     }
 }
 
+/// Finds the owning file index, `InstantiateDecl` parse handle and owner
+/// for `at`.
+pub(super) fn instantiation_syntax(
+    program: &Program,
+    module: &Module,
+    at: Location,
+) -> Option<(usize, crate::body::ParseHandle, OwnerId)> {
+    module
+        .instantiations
+        .iter()
+        .zip(&module.instantiation_owners)
+        .find_map(|((file_index, handle), owner)| {
+            let file = module.files.get(*file_index)?.file;
+            let body = program.typing_tree().store.owner(*owner);
+            let span = body.origin(body.at).span;
+            (file == at.file && span.start <= at.span.start && at.span.end <= span.end)
+                .then(|| (*file_index, handle.clone(), *owner))
+        })
+}
+
+/// FMT-3: a late pattern read can belong to any statement of a
+/// combined body. Its HIR still carries the call location (#1442).
+pub(super) fn format_owner<'a>(
+    program: &Program,
+    owners: &'a [crate::Declaration],
+    at: Location,
+) -> &'a crate::Declaration {
+    owners
+        .iter()
+        .find(|owner| {
+            let span = owner.extent(program);
+            owner.at.file == at.file && span.start <= at.span.start && at.span.end <= span.end
+        })
+        .unwrap_or(&owners[0])
+}
+
 impl Program {
     /// TYPE-18: recover the declaration use of a deferred table record
     /// which still stores only a location (#1442).

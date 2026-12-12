@@ -1966,17 +1966,14 @@ fn extract_relation_domains(
                     }
                 }
             }
-        } else if matches!(right.term(), Term::Atom(Literal::Category(_)))
+        } else if let Term::Atom(Literal::Category(category)) = right.term()
             && let Some(index) = ctx.unresolved_type_node(left)
         {
             // GEN-3: these domains only choose witnesses, which the call
             // matcher then checks. `NamedKind::Struct` holds both struct
             // categories, so either stands for all structs when it must
             // hold, and excludes none when it must not.
-            let next = match (
-                right.tokens().any(|token| token.text.as_ref() == "enum"),
-                positive,
-            ) {
+            let next = match (category.as_ref() == "enum", positive) {
                 (true, true) => Some(DomainValues::with_category(NamedKind::Enum)),
                 (true, false) => Some(DomainValues::exclude_category(NamedKind::Enum)),
                 (false, true) => Some(DomainValues::with_category(NamedKind::Struct)),

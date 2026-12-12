@@ -100,16 +100,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                     // phases from their enclosing declaration (FMT-9, TST-3).
                     typer.modes.graph = graph;
                     typer.modes.value_code = value_code;
-                    // The owner whose syntax holds the call.
-                    let owner = owners
-                        .iter()
-                        .find(|owner| {
-                            let span = owner.extent(typer.env.program);
-                            owner.at.file == value.at.file
-                                && span.start <= value.at.span.start
-                                && value.at.span.end <= span.end
-                        })
-                        .unwrap_or(&owners[0]);
+                    let owner = tables::format_owner(typer.env.program, owners, value.at);
                     let env = super::env::Env {
                         declaration: owner,
                         ..super::env::Env::clone(&typer.env)

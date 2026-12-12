@@ -14,10 +14,9 @@ use std::cell::RefCell;
 
 use hgl_diagnostics::{Diagnostics, Location, Severity};
 
-use crate::body::ParseHandle;
 use crate::declared::substitute_within;
 use crate::hir;
-use crate::program::{Declaration, DeclarationKind, Module, OperatorRef, Program};
+use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, InstantiationRequest, Scalar,
     Signature, Type,
@@ -28,7 +27,7 @@ use super::inference::{infer, placed};
 use super::operands::generic_default;
 use super::{Typer, tables};
 
-/// Populates [`Module::instantiation_requests`] for every module in `program`
+/// Populates [`crate::Module::instantiation_requests`] for every module in `program`
 /// from its valid `instantiate` declarations (GEN-8).
 pub(crate) fn materialize(program: &mut Program, diagnostics: &Diagnostics) {
     let mut collected: Vec<Vec<InstantiationRequest>> = Vec::with_capacity(program.modules.len());
@@ -70,7 +69,8 @@ fn materialize_module(
         if has_error_in(diagnostics, check.at) {
             continue;
         }
-        let Some((file_index, syntax, owner)) = instantiation_syntax(program, module, check.at)
+        let Some((file_index, syntax, owner)) =
+            super::tables::instantiation_syntax(program, module, check.at)
         else {
             continue;
         };
@@ -127,26 +127,6 @@ fn has_error_in(diagnostics: &Diagnostics, at: Location) -> bool {
             && at.span.start <= report.primary.span.start
             && report.primary.span.end <= at.span.end
     })
-}
-
-/// Finds the owning file index, `InstantiateDecl` parse handle and owner
-/// for `at`.
-pub(super) fn instantiation_syntax(
-    program: &Program,
-    module: &Module,
-    at: Location,
-) -> Option<(usize, ParseHandle, crate::body::OwnerId)> {
-    module
-        .instantiations
-        .iter()
-        .zip(&module.instantiation_owners)
-        .find_map(|((file_index, handle), owner)| {
-            let file = module.files.get(*file_index)?.file;
-            let body = program.typing_tree().store.owner(*owner);
-            let span = body.origin(body.at).span;
-            (file == at.file && span.start <= at.span.start && at.span.end <= span.end)
-                .then(|| (*file_index, handle.clone(), *owner))
-        })
 }
 
 /// Resolves written `instantiate` arguments in the request owner's scope.
