@@ -234,8 +234,8 @@ impl Typer<'_> {
         if let ExprKind::StaticCallable(callback) = &expression.kind
             && let Callee::Parameter { parameter, .. } = callback.as_ref()
         {
-            let tree = self.env.program.body_tree.as_ref()?;
-            let owner = self.env.declaration.owner?;
+            let tree = self.env.tree();
+            let owner = self.env.declaration.typing_owner();
             return crate::laws::stated(
                 self.env.module,
                 (owner, tree.store.owner(owner)),

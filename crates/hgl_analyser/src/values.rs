@@ -178,12 +178,34 @@ pub(crate) fn walk_body_calls(body: &hir::Body, visit: &mut dyn FnMut(&hir::Expr
         }
     });
 }
+// Typing only runs on analysed programs. A missing store, owner or site
+// for a written construct is a broken builder/reader invariant (#1555).
+// A missing operand in recovered source is different: it has a gap term.
+#[track_caller]
+fn required<T>(entry: Option<T>) -> T {
+    entry.expect("a typing read must have its written body, owner and site")
+}
+
+impl Program {
+    /// The one store and bridge shared by all typing reads of this program.
+    fn typing_tree(&self) -> &Rc<Built> {
+        required(self.body_tree.as_ref())
+    }
+}
+
+impl Declaration {
+    /// The owner of an actual declaration. A cold query supplies its own root.
+    fn typing_owner(&self) -> OwnerId {
+        required(self.owner)
+    }
+}
+
 /// Types the bodies of the program, filling in [`Module::bodies`].
 pub(crate) fn check(
     program: &mut Program,
     diagnostics: &mut Diagnostics,
 ) -> crate::store_keys::KeyUses {
-    let tree = program.body_tree.clone().expect("typing has a body store");
+    let tree = Rc::clone(program.typing_tree());
     program.instance_sites = program.modules.iter().map(InstanceSites::new).collect();
     // The signature of what has none: a test, a run statement, a
     // constant.
@@ -598,8 +620,8 @@ pub(crate) fn reread_instance_body(
 ) -> Option<(hir::Body, Vec<Location>)> {
     let owner = &program.modules[module];
     let declared = &owner.declarations[declaration];
-    let store = &program.body_tree.as_ref()?.store;
-    let body = store.owner(declared.owner?);
+    let store = &program.typing_tree().store;
+    let body = store.owner(declared.typing_owner());
     let reading = Signature {
         generics: match &owner.details[declaration] {
             Detail::Callable(declared) => candidates::in_instance(declared, map).generics,
@@ -616,12 +638,12 @@ pub(crate) fn reread_instance_body(
     let projected = tables::project_instance(
         program,
         module,
-        declared.owner?,
+        declared.typing_owner(),
         map,
         &pack_types,
         &branches,
         project,
-    )?;
+    );
     let (bindings, written, calls) = projected.tables();
     let selecting = RefCell::new(Vec::new());
     let found = Tables {

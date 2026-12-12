@@ -893,7 +893,7 @@ pub(crate) fn reread_parameter_default(
         fallback = InstanceSites::new(owner);
         &fallback
     };
-    let body = program.body_tree.as_ref()?.store.owner(declared.owner?);
+    let body = program.typing_tree().store.owner(declared.typing_owner());
     let at = Location::new(declared.at.file, body.origin(body.at).span);
     let bindings = sites_in(&sites.bindings, at)
         .iter()

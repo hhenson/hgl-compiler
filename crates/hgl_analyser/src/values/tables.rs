@@ -166,9 +166,9 @@ pub(super) fn project_instance<'a>(
     pack_types: &PackTypes,
     branches: &[Span],
     project: &dyn Fn(&Type) -> Type,
-) -> Option<Projected<'a>> {
+) -> Projected<'a> {
     let owner = &program.modules[module];
-    let store = &program.body_tree.as_ref()?.store;
+    let store = &program.typing_tree().store;
     let body = store.owner(id);
     let file = store.files[body.key.file as usize].file;
     let at = Location::new(file, body.origin(body.at).span);
@@ -253,11 +253,11 @@ pub(super) fn project_instance<'a>(
             )
         })
         .collect();
-    Some(Projected {
+    Projected {
         bindings,
         annotations: projected,
         arguments: projected_calls,
         absent_type_uses,
         guarded_pack_faults,
-    })
+    }
 }

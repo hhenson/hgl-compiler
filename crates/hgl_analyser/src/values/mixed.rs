@@ -19,10 +19,11 @@ impl Typer<'_> {
     pub(super) fn written_site(&self, node: &SyntaxNode) -> Site {
         let tree = self.env.tree();
         let owner = self.env.read_root().owner;
-        tree.bridge
-            .site_of(&tree.store, owner, node)
-            .or_else(|| tree.bridge.locate_site(node))
-            .expect("a written construct has a site")
+        super::required(
+            tree.bridge
+                .site_of(&tree.store, owner, node)
+                .or_else(|| tree.bridge.locate_site(node)),
+        )
     }
 
     /// Resolve the use in this read's owner first. Two inputs can share a
@@ -38,11 +39,7 @@ impl Typer<'_> {
 
     /// Materialize the node for a family that still takes one.
     pub(super) fn written_node(&self, site: Site) -> &SyntaxNode {
-        self.env
-            .tree()
-            .bridge
-            .node_of_site(site)
-            .expect("a written site has a node")
+        super::required(self.env.tree().bridge.node_of_site(site))
     }
 
     /// Start a statement's budget at the exact occurrence handed to the reader.
