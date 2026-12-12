@@ -210,9 +210,20 @@ pub(crate) fn tokens(body: &OwnerBody, used: Use) -> impl Iterator<Item = &Token
         .map(|(_, token)| token)
 }
 
+/// The references under one use (UNIT-10). Walk terms, since several
+/// references can share a written origin, as in a dependent pack.
+pub(crate) fn references(body: &OwnerBody, root: Use) -> impl Iterator<Item = Use> + '_ {
+    reached(body, [root]).into_iter().filter_map(|entry| {
+        let term = entry.term;
+        matches!(body.term(term), Term::Ref(_)).then(|| Use {
+            term,
+            at: body.term_site(term),
+        })
+    })
+}
+
 /// The identifier a reference uses: of `alias::name` the one after the
-/// `::`, otherwise its first identifier. That is the token resolution
-/// keyed the reference's binding by.
+/// `::`, otherwise its first identifier. Resolution reports the reference there.
 pub(crate) fn path_name(path: &[TokenSite]) -> Option<&TokenSite> {
     let mut identifiers = path.iter().filter(|token| token.is_identifier());
     if path.iter().any(TokenSite::is_qualifier) {

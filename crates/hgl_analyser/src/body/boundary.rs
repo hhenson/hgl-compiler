@@ -1,6 +1,7 @@
 //! The mechanical boundary of the body-tree migration (body-tree design,
 //! "Acceptance evidence"): the files converted to read the store, and a
-//! test that fails when one of them reads the parser's tree.
+//! test that fails when one of them reads the parser's tree or looks
+//! lexical facts up directly (#1553).
 //!
 //! The list grows with each slice (#1437 to #1443). A listed file may not
 //! name the parser's syntax types, use rowan, the parser's AST or its
@@ -149,6 +150,26 @@ const FORBIDDEN_TOKENS: &[&str] = &[
     "written_site",
     "node_at",
     "syntax_of",
+    "use_in_read",
+    // Temporary offset joins and the old binding reader (#1553).
+    "binding_at",
+    "written_key",
+    "sites_in",
+];
+
+/// Lexical tables a converted reader must ask about by owner and use
+/// (#1553). Their producers still populate them and roll back trials.
+/// Any field read can give a reference to a table. The check therefore
+/// allows only the operations used to publish and roll back records.
+/// A local named `written` can also be a walk of the written origins.
+const FORBIDDEN_TABLES: &[&str] = &[
+    "bindings",
+    "written",
+    "calls",
+    "decided",
+    "uses",
+    "call_arguments",
+    "decisions",
 ];
 
 /// The one use of the parser a converted file may make: its reader of a
@@ -531,16 +552,65 @@ fn violations(text: &str) -> Vec<(usize, &'static str)> {
     found
 }
 
-/// The [`FORBIDDEN_TOKENS`] of one file's code, with their line numbers.
+/// Forbidden names and direct lexical lookups in one file, with line numbers.
 fn forbidden_tokens(text: &str) -> Vec<(usize, &'static str)> {
-    tokens(text)
-        .iter()
-        .filter_map(|token| {
-            let name = token.text.strip_prefix("r#").unwrap_or(&token.text);
-            let word = FORBIDDEN_TOKENS.iter().find(|word| **word == name)?;
-            Some((token.line, *word))
+    let stream = tokens(text);
+    let name = |index: usize| {
+        stream.get(index).map_or("", |token| {
+            token.text.strip_prefix("r#").unwrap_or(&token.text)
         })
-        .collect()
+    };
+    let mut found = Vec::new();
+    for (index, token) in stream.iter().enumerate() {
+        let word = name(index);
+        if let Some(&forbidden) = FORBIDDEN_TOKENS.iter().find(|&&item| item == word) {
+            found.push((token.line, forbidden));
+        }
+        let Some(&table) = FORBIDDEN_TABLES.iter().find(|&&item| item == word) else {
+            continue;
+        };
+        let field = index > 0 && name(index - 1) == ".";
+        // Resolution passes its unfinished table directly to the same
+        // lookup as a published module. No alias escapes that call.
+        const LOOKUP: &[&str] = &[
+            "crate",
+            "::",
+            "lookup",
+            "::",
+            "binding_of",
+            "(",
+            "&",
+            "self",
+            ".",
+        ];
+        let resolver_lookup = word == "bindings"
+            && name(index + 1) == ","
+            && (index.saturating_sub(LOOKUP.len())..index)
+                .map(name)
+                .eq(LOOKUP.iter().copied());
+        // Check the field itself. A copy of a shared reference needs
+        // no `&`, and a later lookup can use any local name (#1553).
+        let direct = match name(index + 1) {
+            "(" => false, // A method such as `module.decided(owner, used)`.
+            "=" if !matches!(name(index + 2), "=" | ">") => false,
+            "." if name(index + 3) == "("
+                && matches!(name(index + 2), "push" | "insert" | "len" | "truncate") =>
+            {
+                false
+            }
+            _ if field => !resolver_lookup,
+            "[" => true,
+            "." => matches!(
+                name(index + 2),
+                "get" | "get_mut" | "contains_key" | "get_key_value" | "entry" | "index"
+            ),
+            _ => false,
+        };
+        if direct {
+            found.push((token.line, table));
+        }
+    }
+    found
 }
 
 /// True when `word` stands in `code` and is not part of a longer name.
@@ -836,6 +906,62 @@ mod tests {
             hidden_forms("fn name(self) -> &'static str { x }\nfn f() -> WrittenForm { y }")
                 .is_empty()
         );
+    }
+
+    /// #1553: the check covers both generations of tables, including
+    /// line breaks and raw identifiers. Publication and rollback stay legal.
+    #[test]
+    fn converted_readers_must_use_lexical_lookups() {
+        for table in FORBIDDEN_TABLES {
+            assert_eq!(
+                violations(&format!("let alias = &self.env.{table};")),
+                [(1, *table)]
+            );
+            for access in ["[key]", ".get(&key)", ".contains_key(&key)", ".iter()"] {
+                let text = format!("env.\n r#{table} /* split */ {access}");
+                assert_eq!(violations(&text), [(2, *table)], "{text}");
+            }
+        }
+        assert!(violations("crate::lookup::binding_of(&self.bindings, owner, used)").is_empty());
+        assert_eq!(violations("modules.flat_map(|m| &m.uses)"), [(1, "uses")]);
+        assert_eq!(violations("bindings.get(&key)"), [(1, "bindings")]);
+        assert_eq!(
+            violations("let table = &module.bindings; table.get(&key)"),
+            [(1, "bindings")]
+        );
+        assert_eq!(
+            violations("for (key, choice) in &module.decided {}"),
+            [(1, "decided")]
+        );
+        assert!(
+            violations("self.bindings.insert(key, value); self.decided.insert(key, choice);")
+                .is_empty()
+        );
+        assert_eq!(
+            violations("self.binding_at(file, start)"),
+            [(1, "binding_at")]
+        );
+        assert!(violations("module.decided(owner, used); module.bindings = bindings;").is_empty());
+        assert!(violations("self.written.truncate(n); self.calls.push(call);").is_empty());
+        assert!(violations("// module.uses.iter()\nlet s = \"calls.get(x)\";").is_empty());
+    }
+
+    /// #1553: Env already stores references. A field read can copy one
+    /// without a borrow token, and a mutable borrow can also iterate.
+    #[test]
+    fn converted_readers_cannot_alias_lexical_tables() {
+        for table in FORBIDDEN_TABLES {
+            for access in [
+                "for ty in &mut module.TABLE { consume(ty); }",
+                "let table = self.env.TABLE; table.get(&key)",
+                "let alias = &mut self.env.r#TABLE;",
+            ] {
+                let text = access.replace("TABLE", table);
+                assert_eq!(violations(&text), [(1, *table)], "{text}");
+            }
+        }
+        assert!(violations("module.written = written; module.call_arguments = calls;").is_empty());
+        assert!(violations("let n = self.written.len(); self.written.truncate(n);").is_empty());
     }
 
     /// The check finds what it looks for: a name, a path and a renamed

@@ -551,6 +551,13 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
             matches!(body.terms[key.term().index()], Term::Select { .. })
                 && Location::new(files[0].file, body.origin(site).span) == decision.at
                 && **constructor == decision.constructor
+                && module.decided(
+                    key.owner(),
+                    super::Use {
+                        term: key.term(),
+                        at: site,
+                    },
+                ) == decision.constructor
         });
         assert!(
             found.is_some(),
@@ -583,13 +590,65 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
         panic!("an arrow body");
     };
     assert_eq!(body.origin(tail.at).form, WrittenForm::Paren);
-    let key = super::TermKey::new(super::owner::OwnerId(owner as u32), tail.term);
     assert!(matches!(
-        module.bindings.get(&key),
+        program.binding_of(super::owner::OwnerId(owner as u32), *tail),
         Some(crate::Binding::Local { .. })
     ));
     assert!(decided.contains(&Some(true)), "{decided:?}");
     assert!(decided.contains(&Some(false)), "{decided:?}");
+}
+
+/// UNIT-10, UNIT-13, GEN-8 and GEN-14: a second type read must not
+/// need the resolver's lists for the remaining by-location readers.
+/// File order is deliberately different from assembled module order.
+#[test]
+fn types_and_calls_read_only_the_published_term_bindings() {
+    let mut sources = SourceMap::new();
+    let files = [
+        parsed(
+            &mut sources,
+            "z.hgl",
+            concat!(
+                "module z\n",
+                "use a as lib\n",
+                "const fn f<T>(x: T) -> T => lib::same<T>(x)\n",
+                "const fn sized(x: list<i64, lib::size>) -> i64 => 1\n",
+            ),
+        ),
+        parsed(
+            &mut sources,
+            "a.hgl",
+            concat!(
+                "module a\n",
+                "const base: i64 = 2\n",
+                "export const size: i64 = base\n",
+                "export const fn same<T>(x: T) -> T => x\n",
+            ),
+        ),
+    ];
+    let mut diagnostics = Diagnostics::new();
+    let mut program = crate::analyse(&files, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let module = program.module("z").expect("the consumer");
+    let written = module.written.clone();
+    let calls = module.call_arguments.clone();
+    assert!(!written.is_empty());
+    assert_eq!(calls.len(), 1);
+    // GEN-14: the named argument admits both readings. This call needs
+    // the published decision even after the legacy list is cleared.
+    assert_eq!(module.decisions.len(), 1);
+    assert_eq!(module.decisions[0].constructor, Some(true));
+    for module in &mut program.modules {
+        module.uses.clear();
+        module.decisions.clear();
+        module.written.clear();
+        module.call_arguments.clear();
+    }
+    crate::read::read(&mut program, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let reread = program.module("z").expect("the consumer");
+    assert_eq!(reread.written, written);
+    assert_eq!(reread.call_arguments, calls);
 }
 
 /// The clean-parse check (#1468) finds each fault the recovery fixture
@@ -1080,6 +1139,63 @@ fn files_that_share_a_syntax_tree_verify() {
                 .is_none()
         );
     }
+}
+
+/// UNIT-14 keeps the first of two applications with the same path.
+/// Both parsed files share one tree (#1469). UNIT-10, UNIT-13 and TYPE-18
+/// must use the retained file's bindings even when the global node index
+/// points into the discarded application.
+#[test]
+fn mixed_constant_reads_use_the_retained_application() {
+    use crate::constant::{Constants, Scope};
+    use crate::types::ConstantValue;
+
+    let text = concat!(
+        "application demo\n",
+        "const size: i64 = 2\n",
+        "const fn pick<const N: i64>() -> i64 => N\n",
+        "const direct: Type = type(size)\n",
+        "const labelled: Type = type(pick(N: size))\n",
+    );
+    let mut sources = SourceMap::new();
+    let first = parsed(&mut sources, "first.hgl", text);
+    let second = ParsedFile::new(
+        sources.add("second.hgl", text).expect("a source file"),
+        first.root.clone(),
+    );
+    let files = [first, second];
+    let mut diagnostics = Diagnostics::new();
+    let program = crate::analyse(&files, &mut diagnostics);
+    let file = files[0].file;
+    assert_eq!(program.module("demo").unwrap().files[0].file, file);
+    let reads: Vec<_> = files[0]
+        .root
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::NameExpr && node.text() == "size")
+        .collect();
+    let [direct, labelled] = reads.as_slice() else {
+        panic!("the two uses of size");
+    };
+    let scope = Scope {
+        program: &program,
+        file,
+        parameter: &|_| None,
+        arguments: &[],
+        type_packs: &[],
+        constants: &Constants::default(),
+    };
+    let value = crate::syntax::constant_read(direct, None, &scope);
+    let typed = crate::syntax::constant_typed(labelled, None, &scope).map(|read| read.value);
+    // GEN-8: the labelled generic argument needs the constant's value
+    // even inside a cold type query.
+    let cold = |node| crate::syntax::is_unevaluated_type_query_use(&program, file, node);
+    let queries = (cold(direct), cold(labelled));
+    assert!(
+        matches!(value, Ok(ConstantValue::Int(2))),
+        "{value:?}, {typed:?}, {queries:?}"
+    );
+    assert!(matches!(typed, Ok(ConstantValue::Int(2))), "{typed:?}");
+    assert_eq!(queries, (true, false));
 }
 
 /// Typing looks up each location in the current owner's site index (#1469). Each of an

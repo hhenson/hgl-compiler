@@ -15,7 +15,7 @@ use hgl_source::FileId;
 use super::expressions::written_null;
 use super::fit::{not_null, whole};
 use super::inference::placed;
-use super::{InstanceSites, PackInputs, PackTypes, Tables, Typer, sites_in, tables};
+use super::{InstanceSites, PackInputs, PackTypes, Tables, Typer, tables, tables::sites_in};
 use crate::constant::{Fault, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
@@ -387,11 +387,9 @@ impl<'a> Typer<'a> {
         parameter: &dyn Fn(Location) -> Option<Type>,
         arguments: &[(Location, &Argument)],
     ) -> Result<Typed, Fault> {
-        let binding = |file: FileId, offset: u32| self.binding_at(file, offset);
         let scope = Scope {
             program: self.env.program,
             file,
-            binding: &binding,
             parameter,
             arguments,
             type_packs: &[],

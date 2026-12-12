@@ -16,9 +16,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::terms::{Head, NameKey, Operand, Policy, Predicate, Primitive, Role};
 use crate::body::walk::{own, written};
-use crate::body::{
-    BodyStore, OwnerBody, OwnerId, Slot, Term, TermId, TermKey, TokenSite, Use, WrittenForm,
-};
+use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, TermId, TokenSite, Use, WrittenForm};
 use crate::declared::{names_parameter, same_type};
 use crate::hir::Callee;
 use crate::program::{Declaration, Module, Program};
@@ -164,10 +162,7 @@ pub(crate) fn requirement(
     let callee = inputs
         .iter()
         .find(|input| input.role == Role::Operand(Operand::Callee))?;
-    if module
-        .bindings
-        .contains_key(&TermKey::new(owner, callee.value.term))
-    {
+    if module.binding_of(owner, callee.value).is_some() {
         return None;
     }
     predicate(body, call)
@@ -320,20 +315,13 @@ pub(crate) fn holds(
     }
     let module = &program.modules[operator.0];
     let declaration = &module.declarations[operator.1];
-    let file = module.files[declaration.file].file;
     let (Some(tree), Some(owner)) = (&program.body_tree, declaration.owner) else {
         return Some(false);
     };
     let body = tree.store.owner(owner);
     for domains in law_domains(body, Some(law)) {
         for domain in domains {
-            let at = Location::new(file, body.origin(domain.at).span);
-            let Some(domain) = module
-                .written
-                .iter()
-                .find(|written| written.at == at)
-                .map(|written| &written.ty)
-            else {
+            let Some(domain) = program.written_of(owner, domain).map(|entry| &entry.ty) else {
                 continue;
             };
             if !names_parameter(domain)
@@ -429,12 +417,7 @@ pub(crate) fn check_properties(
                 let earlier = seen.len();
                 for domain in domains {
                     let at = Location::new(declaration.at.file, body.origin(domain.at).span);
-                    let Some(ty) = module
-                        .written
-                        .iter()
-                        .find(|written| written.at == at)
-                        .map(|written| &written.ty)
-                    else {
+                    let Some(ty) = program.written_of(owner, domain).map(|entry| &entry.ty) else {
                         continue;
                     };
                     if names_parameter(ty) {

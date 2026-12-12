@@ -6,7 +6,9 @@ use std::rc::Rc;
 use hgl_diagnostics::Location;
 use hgl_source::FileId;
 
+use super::dependent_packs::MemberFault;
 use super::{Anonymous, GuardedPackFaults, PackInputs, Tables, Typer};
+use crate::body::{OwnerId, Use};
 use crate::hir::{Callee, Expr};
 use crate::program::{Binding, Declaration, Module, Program};
 use crate::types::{Argument, CallArguments, Signature, Type};
@@ -79,6 +81,39 @@ pub(super) struct Env<'a> {
 }
 
 impl<'a> Env<'a> {
+    /// The written type in this reading, projected for an instance (GEN-7).
+    pub(super) fn written_of(&self, owner: OwnerId, used: Use) -> Option<&'a Type> {
+        self.written
+            .get(&self.tree().store.written_key(owner, used))
+            .copied()
+    }
+
+    /// GEN-8: explicit arguments in this lexical or concrete reading.
+    pub(super) fn call_of(&self, owner: OwnerId, used: Use) -> Option<&'a CallArguments> {
+        self.calls
+            .get(&self.tree().store.written_key(owner, used))
+            .copied()
+    }
+
+    /// CTRL-16: a pack member fault held until its branch is read.
+    pub(super) fn guarded_fault(
+        &self,
+        owner: OwnerId,
+        used: Use,
+    ) -> Option<&'a (Location, MemberFault)> {
+        self.inputs
+            .guarded_pack_faults?
+            .get(&self.tree().store.written_key(owner, used))
+    }
+
+    /// GEN-1: a use that requires an absent result to supply a type.
+    pub(super) fn absent_type(&self, owner: OwnerId, used: Use) -> Option<Location> {
+        self.inputs
+            .absent_type_uses?
+            .get(&self.tree().store.written_key(owner, used))
+            .copied()
+    }
+
     /// The immutable tree shared by lexical and instance reads.
     pub(super) fn tree(&self) -> &'a crate::body::Built {
         self.program

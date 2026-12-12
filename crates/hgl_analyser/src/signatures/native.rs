@@ -6,7 +6,7 @@ use hgl_diagnostics::{Category, Diagnostics};
 use crate::body::walk::own;
 use crate::body::{BodyStore, Slot, Term, Use, WrittenForm};
 use crate::declared::{names_parameter, same_type, substitute_within};
-use crate::program::{Declaration, DeclarationKind, Module, Program};
+use crate::program::{Declaration, DeclarationKind, Program};
 use crate::types::{Argument, Detail, GenericKind, Signature, Type};
 use crate::{codes, error};
 
@@ -51,7 +51,7 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     continue;
                 };
                 let reason = difference(contract, written).or_else(|| {
-                    finite_constraints_differ(store, module, (public, contract), (part, written))
+                    finite_constraints_differ(store, program, (public, contract), (part, written))
                         .then(|| {
                             "this declaration and its implementation admit different types".into()
                         })
@@ -199,7 +199,7 @@ fn dependent_signature_part(ty: &Type) -> bool {
 /// (GEN-8) and the types each set admits (GEN-3).
 fn finite_constraints_differ(
     store: &BodyStore,
-    module: &Module,
+    program: &Program,
     public: (&Declaration, &Signature),
     part: (&Declaration, &Signature),
 ) -> bool {
@@ -211,9 +211,9 @@ fn finite_constraints_differ(
     let public_requires = requires(public.0);
     let part_requires = requires(part.0);
     let public_bound =
-        public_requires.and_then(|requires| finite_membership(store, module, public, requires));
+        public_requires.and_then(|requires| finite_membership(store, program, public.1, requires));
     let part_bound =
-        part_requires.and_then(|requires| finite_membership(store, module, part, requires));
+        part_requires.and_then(|requires| finite_membership(store, program, part.1, requires));
     let excludes_a_type = |a: &[&Type], b: &[&Type]| {
         a.iter()
             .any(|ty| b.iter().all(|other| same_type(ty, other) == Some(false)))
@@ -235,8 +235,8 @@ fn finite_constraints_differ(
 /// equivalence check.
 fn finite_membership<'a>(
     store: &BodyStore,
-    module: &'a Module,
-    (declaration, signature): (&Declaration, &Signature),
+    program: &'a Program,
+    signature: &Signature,
     (owner, requires): (crate::body::OwnerId, Use),
 ) -> Option<(usize, Vec<&'a Type>)> {
     let body = store.owner(owner);
@@ -249,20 +249,7 @@ fn finite_membership<'a>(
     {
         return None;
     }
-    let file = module.files[declaration.file].file;
-    // The type read at a written operand, by where it starts.
-    let written_at = |operand: &Use| {
-        let origin = body.origin(own(body, *operand).at);
-        if !origin.written {
-            return None;
-        }
-        let start = origin.span.start;
-        module
-            .written
-            .iter()
-            .find(|written| written.at.file == file && written.at.span.start == start)
-            .map(|written| &written.ty)
-    };
+    let written_at = |operand: &Use| program.written_of(owner, *operand).map(|entry| &entry.ty);
     let Term::Apply { inputs, .. } = body.term(relation.term) else {
         return None;
     };

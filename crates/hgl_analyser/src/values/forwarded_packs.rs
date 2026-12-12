@@ -974,7 +974,6 @@ impl<'a> Typer<'a> {
             .map(|(at, value)| (*at, value))
             .chain(key)
             .collect();
-        let binding = |file, start| self.binding_at(file, start);
         let parameter = |at| {
             let generic = self
                 .env
@@ -990,7 +989,6 @@ impl<'a> Typer<'a> {
         let scope = Scope {
             program: self.env.program,
             file: self.env.file,
-            binding: &binding,
             parameter: &parameter,
             arguments: &arguments,
             type_packs: inputs.types.bindings(),

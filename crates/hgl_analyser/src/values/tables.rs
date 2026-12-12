@@ -1,0 +1,263 @@
+//! Temporary storage and joins for the lexical and projected typing
+//! tables (#1442). Body readers ask the environment about an owner and
+//! use. Only the table builders and unconverted readers need positions.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use hgl_diagnostics::Location;
+use hgl_source::{FileId, Span};
+
+use super::{PackTypes, ResolvedWritten, Selecting, dependent_packs::MemberFault};
+use crate::body::OwnerId;
+use crate::program::{Binding, Module, Program};
+use crate::types::{Argument, CallArguments, Type};
+
+/// What the earlier passes found of a module, each by the file and
+/// offset it is written at. It holds references only, so it is copied
+/// to each `Typer` (`Copy`).
+#[derive(Clone, Copy)]
+pub(super) struct Tables<'a> {
+    /// What each name resolved to (UNIT-10).
+    pub(super) bindings: &'a HashMap<(FileId, u32), &'a Binding>,
+    /// What each written type means.
+    pub(super) written: &'a HashMap<(FileId, u32), &'a Type>,
+    /// The generic arguments each call writes (GEN-8).
+    pub(super) calls: &'a HashMap<(FileId, u32), &'a CallArguments>,
+    /// Where each call is put whose candidate a generic parameter of the
+    /// declaration being read selects, for each instance to select
+    /// ([`Selecting`]). A `RefCell` lets a reader that holds
+    /// the tables by a shared reference add to it.
+    pub(super) selecting: &'a RefCell<Vec<Selecting>>,
+}
+
+/// What the earlier passes found of `module`, by where each is written:
+/// what each name resolved to, what each written type means, and the
+/// generic arguments each call writes ([`Tables`]).
+#[allow(clippy::type_complexity)]
+pub(super) fn tables(
+    module: &Module,
+) -> (
+    HashMap<(FileId, u32), &Binding>,
+    HashMap<(FileId, u32), &Type>,
+    HashMap<(FileId, u32), &CallArguments>,
+) {
+    let bindings = module
+        .uses
+        .iter()
+        .map(|used| ((used.at.file, used.at.span.start), &used.binding))
+        .collect();
+    let written = module
+        .written
+        .iter()
+        .map(|written| ((written.at.file, written.at.span.start), &written.ty))
+        .collect();
+    let calls = module
+        .call_arguments
+        .iter()
+        .map(|call| ((call.at.file, call.at.span.start), call))
+        .collect();
+    (bindings, written, calls)
+}
+
+/// Applies body-level resolved `type(...)` annotations back to `module.written`
+/// for non-generic declarations, tests, constants, and defaults so later passes
+/// such as `sizes::applied_sizes` see concrete constant arguments (TYPE-18).
+pub(super) fn apply_resolved_written(module: &mut Module, resolved: ResolvedWritten) {
+    if resolved.is_empty() {
+        return;
+    }
+    let mut latest: HashMap<Location, Type> = HashMap::new();
+    for (key, ty) in resolved {
+        latest.insert(key, ty);
+    }
+    for entry in &mut module.written {
+        if let Some(ty) = latest.get(&entry.at) {
+            entry.ty = ty.clone();
+        }
+    }
+}
+
+/// Positions of the lexical records an instance can revisit (GEN-7).
+/// A reread uses the declaration's range instead of rebuilding the
+/// enclosing module's lookup tables for every concrete configuration.
+#[derive(Debug, Clone)]
+pub(crate) struct InstanceSites {
+    /// Positions in the module’s bindings table.
+    pub(super) bindings: Vec<Site>,
+    /// Positions in the module’s written table.
+    pub(super) written: Vec<Site>,
+    /// Positions in the module’s calls table.
+    pub(super) calls: Vec<Site>,
+}
+
+type Site = ((FileId, u32), usize);
+/// CTRL-16: faults held until the selected branch reads the type.
+pub(super) type GuardedPackFaults = HashMap<(FileId, u32), (Location, MemberFault)>;
+
+impl InstanceSites {
+    /// Index the lexical records of a module once.
+    pub(super) fn new(module: &Module) -> Self {
+        Self {
+            bindings: index_sites(module.uses.iter().map(|used| used.at)),
+            written: index_sites(module.written.iter().map(|written| written.at)),
+            calls: index_sites(module.call_arguments.iter().map(|call| call.at)),
+        }
+    }
+}
+
+fn index_sites(locations: impl Iterator<Item = Location>) -> Vec<Site> {
+    let mut sites: Vec<_> = locations
+        .enumerate()
+        .map(|(index, at)| ((at.file, at.span.start), index))
+        .collect();
+    sites.sort_unstable();
+    sites
+}
+
+/// The lexical records in the declaration or default at `at`.
+pub(super) fn sites_in(sites: &[Site], at: Location) -> &[Site] {
+    let Location { file, span } = at;
+    let start = sites.partition_point(|(position, _)| *position < (file, span.start));
+    let end = sites.partition_point(|(position, _)| *position < (file, span.end));
+    &sites[start..end]
+}
+
+/// The lexical records of a GEN-7 instance after substitution.
+pub(super) struct Projected<'a> {
+    /// The declaration's lexical bindings.
+    bindings: HashMap<(FileId, u32), &'a Binding>,
+    /// Projected annotations, owned for the lifetime of the read.
+    annotations: Vec<((FileId, u32), Type)>,
+    /// Projected explicit call arguments.
+    arguments: Vec<((FileId, u32), CallArguments)>,
+    /// GEN-1: a result used where an ordinary type is needed.
+    pub(super) absent_type_uses: HashMap<(FileId, u32), Location>,
+    /// CTRL-16: deferred faults in conditional branches.
+    pub(super) guarded_pack_faults: GuardedPackFaults,
+}
+
+impl Projected<'_> {
+    /// Borrow this instance's projected records for the shared typer.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn tables(
+        &self,
+    ) -> (
+        &HashMap<(FileId, u32), &Binding>,
+        HashMap<(FileId, u32), &Type>,
+        HashMap<(FileId, u32), &CallArguments>,
+    ) {
+        let written = self.annotations.iter().map(|(at, ty)| (*at, ty)).collect();
+        let calls = self
+            .arguments
+            .iter()
+            .map(|(at, call)| (*at, call))
+            .collect();
+        (&self.bindings, written, calls)
+    }
+}
+
+/// Project only this owner's lexical records, in the table's original order.
+pub(super) fn project_instance<'a>(
+    program: &'a Program,
+    module: usize,
+    id: OwnerId,
+    map: &[(Location, &Argument)],
+    pack_types: &PackTypes,
+    branches: &[Span],
+    project: &dyn Fn(&Type) -> Type,
+) -> Option<Projected<'a>> {
+    let owner = &program.modules[module];
+    let store = &program.body_tree.as_ref()?.store;
+    let body = store.owner(id);
+    let file = store.files[body.key.file as usize].file;
+    let at = Location::new(file, body.origin(body.at).span);
+    let fallback;
+    let sites = if let Some(sites) = program.instance_sites.get(module) {
+        sites
+    } else {
+        fallback = InstanceSites::new(owner);
+        &fallback
+    };
+    let bindings = sites_in(&sites.bindings, at)
+        .iter()
+        .map(|&(at, index)| (at, &owner.uses[index].binding))
+        .collect();
+    let absent: Vec<_> = map
+        .iter()
+        .filter_map(|(at, argument)| matches!(argument, Argument::NoResult).then_some(*at))
+        .collect();
+    let needs_absent_type = |ty: &Type| {
+        !absent.is_empty()
+            && ty.any_part(
+                &|part| matches!(part, Type::Parameter { at, .. } if absent.contains(at)),
+                &|_| false,
+            )
+    };
+    let mut guarded_pack_faults = HashMap::new();
+    let mut project_written = |key, at: Location, ty: &Type| {
+        if branches
+            .iter()
+            .any(|branch| branch.start <= at.span.start && at.span.end <= branch.end)
+            && let Err(fault) = pack_types.project(ty, map)
+        {
+            guarded_pack_faults.entry(key).or_insert((at, fault));
+            return Type::Unknown;
+        }
+        project(ty)
+    };
+    let mut absent_type_uses = HashMap::new();
+    let projected: Vec<_> = sites_in(&sites.written, at)
+        .iter()
+        .map(|&(key, index)| {
+            let written = &owner.written[index];
+            if needs_absent_type(&written.ty) {
+                absent_type_uses.insert(key, written.at);
+            }
+            (key, project_written(key, written.at, &written.ty))
+        })
+        .collect();
+    let projected_calls: Vec<_> = sites_in(&sites.calls, at)
+        .iter()
+        .map(|&(at_key, index)| {
+            let call = &owner.call_arguments[index];
+            let arguments = call
+                .arguments
+                .iter()
+                .map(|(at, argument)| {
+                    let argument = match argument {
+                        // GEN-1: a bare argument can forward the absence
+                        // to another result-only parameter. The receiving
+                        // signature checks which slots admit it.
+                        Argument::Type(Type::Parameter { at, .. }) if absent.contains(at) => {
+                            Argument::NoResult
+                        }
+                        Argument::Type(ty) => {
+                            if needs_absent_type(ty) {
+                                absent_type_uses.entry(at_key).or_insert(*at);
+                            }
+                            Argument::Type(project_written(at_key, *at, ty))
+                        }
+                        crate::Argument::Constant(_) => crate::instance::placed(argument, map),
+                        crate::Argument::NoResult => crate::Argument::NoResult,
+                    };
+                    (*at, argument)
+                })
+                .collect();
+            (
+                at_key,
+                CallArguments {
+                    at: call.at,
+                    arguments,
+                },
+            )
+        })
+        .collect();
+    Some(Projected {
+        bindings,
+        annotations: projected,
+        arguments: projected_calls,
+        absent_type_uses,
+        guarded_pack_faults,
+    })
+}

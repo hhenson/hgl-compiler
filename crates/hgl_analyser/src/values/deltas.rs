@@ -179,8 +179,9 @@ impl<'a> Typer<'a> {
         let Some(list) = child(node, SyntaxKind::ArgList) else {
             return (ExprKind::Unread, Type::Unknown);
         };
-        // The delta is recorded where the constructor starts.
-        let written = self.written_type_at(node.span().start);
+        let written = self
+            .use_in_read(node)
+            .and_then(|(owner, used)| self.written_type_at(owner, used));
         let properties = match written.as_deref() {
             Some(Type::Delta(of)) => self.env.program.delta_properties(of),
             _ => None,

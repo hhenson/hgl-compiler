@@ -280,14 +280,34 @@ pub(crate) fn law_default_parameter(
 // #1254 converts it, hands it the use the node lowered to, through the
 // bridge (body-tree design, "Mixed readers").
 
-/// The owner `node` is written in and the use it lowered to. `None` for
-/// a node that is no term's use.
-pub(crate) fn use_of(
-    program: &crate::Program,
+/// Locate a constant in the requested input. Two headers can share a
+/// parsed tree (#1469), even when UNIT-14 discards one application.
+fn use_of<'p>(
+    program: &'p crate::Program,
+    file: hgl_source::FileId,
     node: &SyntaxNode,
-) -> Option<(crate::body::OwnerId, crate::body::Use)> {
-    let (owner, _, used) = written_use(program, node)?;
-    Some((owner, used))
+) -> Option<(
+    crate::body::OwnerId,
+    &'p crate::body::OwnerBody,
+    crate::body::Use,
+)> {
+    let tree = program.body_tree.as_ref()?;
+    // Only a shared tree needs a search for another input header.
+    let (owner, body, used) = written_use(program, node)?;
+    if tree.store.files[body.key.file as usize].file == file {
+        return Some((owner, body, used));
+    }
+    let header = tree
+        .store
+        .files
+        .iter()
+        .position(|input| input.file == file)?;
+    let owner = tree.bridge.site_in_file(&tree.store, header, node)?.owner;
+    Some((
+        owner,
+        tree.store.owner(owner),
+        tree.bridge.use_of(owner, node)?,
+    ))
 }
 
 /// [`crate::constant::read`] of the constant expression `node`. A node
@@ -298,8 +318,9 @@ pub(crate) fn constant_read(
     expected: Option<&crate::types::Type>,
     scope: &crate::constant::Scope,
 ) -> Result<crate::types::ConstantValue, crate::constant::Fault> {
-    let used = use_of(scope.program, node).ok_or(crate::constant::Fault::NotConstant)?;
-    crate::constant::read(used, expected, scope)
+    let (owner, _, used) =
+        use_of(scope.program, scope.file, node).ok_or(crate::constant::Fault::NotConstant)?;
+    crate::constant::read((owner, used), expected, scope)
 }
 
 /// [`crate::constant::typed`] of the constant expression `node`, as
@@ -309,22 +330,22 @@ pub(crate) fn constant_typed(
     expected: Option<&crate::types::Type>,
     scope: &crate::constant::Scope,
 ) -> Result<crate::constant::Typed, crate::constant::Fault> {
-    let used = use_of(scope.program, node).ok_or(crate::constant::Fault::NotConstant)?;
-    crate::constant::typed(used, expected, scope)
+    let (owner, _, used) =
+        use_of(scope.program, scope.file, node).ok_or(crate::constant::Fault::NotConstant)?;
+    crate::constant::typed((owner, used), expected, scope)
 }
 
 /// [`crate::constant::is_unevaluated_type_query_use`] of the name
 /// `node` (TYPE-18).
-pub(crate) fn is_unevaluated_type_query_use<'s>(
+pub(crate) fn is_unevaluated_type_query_use(
     program: &crate::Program,
     file: hgl_source::FileId,
-    binding: &'s dyn Fn(hgl_source::FileId, u32) -> Option<&'s crate::program::Binding>,
     node: &SyntaxNode,
 ) -> bool {
-    let Some((_, body, used)) = written_use(program, node) else {
+    let Some((owner, body, used)) = use_of(program, file, node) else {
         return false;
     };
-    crate::constant::is_unevaluated_type_query_use(program, file, binding, body, used)
+    crate::constant::is_unevaluated_type_query_use(program, owner, body, used)
 }
 
 /// The literal the literal token `token` writes, as the builder makes
