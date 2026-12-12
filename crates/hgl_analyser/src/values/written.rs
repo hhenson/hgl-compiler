@@ -108,9 +108,8 @@ impl<'a> Written<'a> {
 
     /// Preserve the spelling, including interior comments, in reports.
     pub(super) fn text(self) -> &'a str {
-        let span = self.span();
         let file = &self.store.files[self.body().key.file as usize];
-        &file.source.text()[span.start as usize..span.end as usize]
+        file.spelling(self.owner, self.span())
     }
 
     /// The identifier written here, including a qualified reference.
@@ -205,7 +204,15 @@ impl<'a> Written<'a> {
             } => one = self.child_use(*body),
             Term::Region {
                 tail: Some(tail), ..
-            } => one = self.child_use(*tail),
+            } => {
+                // CTRL-10: a block tail wraps the expression in a statement.
+                // Follow that edge before EXPR-1 strips any parentheses.
+                let mut value = self.to(*tail).own().used;
+                if let Some(inner) = self.body().origin(value.at).wrapped {
+                    value.at = inner;
+                }
+                one = self.child_use(value);
+            }
             Term::Select { arms, .. }
                 if arms
                     .first()

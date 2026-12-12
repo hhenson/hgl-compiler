@@ -169,12 +169,27 @@ impl Typer<'_> {
                     self.check_window_size_expressions(node, in_header)
                 }
                 _ => {
-                    nodes.extend(
-                        node.term()
-                            .edges()
-                            .into_iter()
-                            .map(|(_, used)| node.to(used)),
-                    );
+                    // EXPR-15: the generated update already contains the
+                    // place. Follow it once with the RHS and configuration.
+                    if matches!(
+                        node.term(),
+                        Term::Apply {
+                            head: Head::Primitive(Primitive::Store),
+                            ..
+                        }
+                    ) && let Some(update) = node.operand(Operand::Value)
+                        && update.site() == node.site()
+                    {
+                        nodes.push(update);
+                        continue;
+                    }
+                    // TYPE-10, TYPE-11: push siblings in written order.
+                    // Core edge order can put an arm before its guard.
+                    let mut children = node.term().edges();
+                    children.sort_unstable_by_key(|(_, child)| {
+                        node.body().origin(child.at).source_order
+                    });
+                    nodes.extend(children.into_iter().map(|(_, used)| node.to(used)));
                     continue;
                 }
             }

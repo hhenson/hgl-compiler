@@ -119,6 +119,7 @@ pub(crate) fn has_dependent_index(
     // the declaration's file, or direct-call argument.
     let context = AnonymousIndexContext {
         program,
+        module,
         own,
         unread_spans,
         unread_dependent_calls,
@@ -135,6 +136,7 @@ fn contains_span(outer: Span, inner: Span) -> bool {
 
 struct AnonymousIndexContext<'a> {
     program: &'a Program,
+    module: usize,
     own: Vec<Location>,
     unread_spans: Vec<Span>,
     unread_dependent_calls: Vec<Span>,
@@ -161,7 +163,8 @@ impl AnonymousIndexContext<'_> {
                         || self
                             .unread_dependent_calls
                             .iter()
-                            .any(|&outer| contains_span(outer, node.span())))
+                            .any(|&outer| contains_span(outer, node.span()))
+                        || self.dependent_annotations(node, &mut evidence.cold))
                 {
                     return true;
                 }
@@ -174,8 +177,33 @@ impl AnonymousIndexContext<'_> {
             .any(|(_, part)| self.scan(node.to(part)))
     }
 
-    /// FN-7: include captures and the annotations and explicit arguments
-    /// inside this lambda. TYPE-18 operands are cold.
+    /// Only an indexed lambda needs lexical evidence. TYPE-18 queries
+    /// were skipped as whole subtrees, so their spans do not overlap.
+    fn dependent_annotations(&self, lambda: Written<'_>, cold: &mut [Span]) -> bool {
+        cold.sort_unstable_by_key(|span| span.start);
+        let live = |span: Span| {
+            let end = cold.partition_point(|outer| outer.start <= span.start);
+            contains_span(lambda.span(), span)
+                && !cold[..end]
+                    .last()
+                    .is_some_and(|&outer| contains_span(outer, span))
+        };
+        let depends = |ty: &Type| {
+            crate::declared::names_parameter(ty) || crate::declared::mentions(ty, &self.own)
+        };
+        let (mut types, mut calls) = super::tables::lambda_sites(self.program, self.module, lambda);
+        types.any(|written| live(written.at.span) && depends(&written.ty))
+            || calls.any(|call| {
+                live(call.at.span)
+                    && call.arguments.iter().any(|(_, argument)| match argument {
+                        Argument::Type(ty) => depends(ty),
+                        Argument::Constant(constant) => constant.value.names_one_of(&self.own),
+                        Argument::NoResult => false,
+                    })
+            })
+    }
+
+    /// FN-7: scan brackets and captures without probing lexical tables.
     fn scan_anonymous_body<'p>(
         &self,
         node: Written<'p>,
@@ -187,7 +215,10 @@ impl AnonymousIndexContext<'_> {
             Term::Apply {
                 head: Head::Primitive(Primitive::TypeQuery),
                 ..
-            } => return,
+            } => {
+                evidence.cold.push(node.ungrouped().span());
+                return;
+            }
             Term::Apply {
                 head: Head::Identity(CoreName::GetItem),
                 ..
@@ -211,23 +242,6 @@ impl AnonymousIndexContext<'_> {
             }
             _ => {}
         }
-        let depends = |ty: &Type| {
-            crate::declared::names_parameter(ty) || crate::declared::mentions(ty, &self.own)
-        };
-        evidence.dependent |= self
-            .program
-            .written_of(node.owner, node.used)
-            .is_some_and(|written| depends(&written.ty))
-            || self
-                .program
-                .call_of(node.owner, node.used)
-                .is_some_and(|call| {
-                    call.arguments.iter().any(|(_, argument)| match argument {
-                        Argument::Type(ty) => depends(ty),
-                        Argument::Constant(constant) => constant.value.names_one_of(&self.own),
-                        Argument::NoResult => false,
-                    })
-                });
         for (_, part) in node.term().edges() {
             self.scan_anonymous_body(node.to(part), shadowed, evidence);
         }
@@ -239,6 +253,7 @@ impl AnonymousIndexContext<'_> {
 
 #[derive(Default)]
 struct IndexEvidence {
+    cold: Vec<Span>,
     index: bool,
     dependent: bool,
 }

@@ -117,10 +117,35 @@ fn index_sites(locations: impl Iterator<Item = Location>) -> Vec<Site> {
 
 /// The lexical records in the declaration or default at `at`.
 pub(super) fn sites_in(sites: &[Site], at: Location) -> &[Site] {
+    #[cfg(test)]
+    crate::lookup::LEXICAL_LOOKUPS.set(crate::lookup::LEXICAL_LOOKUPS.get() + 1);
     let Location { file, span } = at;
     let start = sites.partition_point(|(position, _)| *position < (file, span.start));
     let end = sites.partition_point(|(position, _)| *position < (file, span.end));
     &sites[start..end]
+}
+
+/// FN-7, GEN-8: use the two existing sorted indexes to restrict
+/// dependency evidence to this discarded lambda, even in a large module.
+pub(super) fn lambda_sites<'a>(
+    program: &'a Program,
+    module: usize,
+    lambda: super::Written<'_>,
+) -> (
+    impl Iterator<Item = &'a crate::types::WrittenType>,
+    impl Iterator<Item = &'a CallArguments>,
+) {
+    let sites = &program.instance_sites[module];
+    let unit = &program.modules[module];
+    let at = lambda.at();
+    (
+        sites_in(&sites.written, at)
+            .iter()
+            .map(|&(_, i)| &unit.written[i]),
+        sites_in(&sites.calls, at)
+            .iter()
+            .map(|&(_, i)| &unit.call_arguments[i]),
+    )
 }
 
 /// The lexical records of a GEN-7 instance after substitution.

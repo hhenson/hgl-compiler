@@ -105,6 +105,14 @@ impl Builder {
             imports: Vec::new(),
             items: Vec::new(),
             examples: Vec::new(),
+            example_text: parsed
+                .examples
+                .iter()
+                .map(|example| {
+                    let test = &example.test;
+                    (test.span().start, test.text().to_string().into_boxed_str())
+                })
+                .collect(),
             example_targets: Vec::new(),
             fence_root: None,
             origins: Vec::new(),

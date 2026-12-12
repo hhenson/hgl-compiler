@@ -340,10 +340,8 @@ impl<'a> Typer<'a> {
         if let [chosen] = selected.as_mut_slice()
             && !pending
             && !crate::resolve::suppresses_warning(
-                self.env
-                    .tree()
-                    .store
-                    .owner(self.env.declaration.typing_owner()),
+                // TYPE-18: the query's owner can be a test without a declaration.
+                self.env.tree().store.owner(self.env.read_root().owner),
                 codes::OPERATOR_SEQUENCE_READING,
             )
         {

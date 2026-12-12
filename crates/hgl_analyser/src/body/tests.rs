@@ -1681,6 +1681,116 @@ fn a_parse_handle_debugs_without_its_node() {
     assert!(!declaration.contains('@'), "{declaration}");
 }
 
+/// Include runnable fences and Core, keeping diagnostics in publication order.
+fn typed_diagnostics(source: &str) -> Diagnostics {
+    let mut sources = SourceMap::new();
+    let mut files = vec![parsed(&mut sources, "m.hgl", source)];
+    for &(name, text) in crate::CORE_FILES.iter() {
+        files.push(parsed(&mut sources, name, text));
+    }
+    let mut diagnostics = Diagnostics::new();
+    crate::analyse(&files, &mut diagnostics);
+    diagnostics
+}
+
+const PICK: &str = concat!(
+    "module m\n",
+    "operator pick<T>(x: T) -> i64\n",
+    "impl const fn pick(x: list<i64, 2>) -> i64 => 1\n",
+    "impl const fn pick(x: set<i64>) -> i64 => 2\n",
+);
+
+#[test]
+fn sequence_warning_in_cold_test_query() {
+    // GEN-19 probes the name before rejecting it. TYPE-18 has a test
+    // owner for GEN-5 suppression even without a declaration.
+    let source = format!("{PICK}test probe {{ let v = getattr_(0, type(pick([1,2]))) }}\n");
+    let diagnostics = typed_diagnostics(&source);
+    let codes: Vec<_> = diagnostics
+        .as_slice()
+        .iter()
+        .map(|d| d.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        ["operator.no_candidate", "operator.sequence_reading"]
+    );
+}
+
+#[test]
+fn sequence_warning_in_example_uses_mapped_text() {
+    // SDOC-9, GEN-5: the span covers the Markdown, the binding spells HGL.
+    let source = format!(
+        "{PICK}/**\nExamples:\n    > ~~~hgl\n    > let x = pick([\n    >     1, 2\n    > ])\n    > ~~~\n*/\nexport const fn helper() -> i64 => 1\n"
+    );
+    let diagnostics = typed_diagnostics(&source);
+    let [warning] = diagnostics.as_slice() else {
+        panic!("{:?}", diagnostics.as_slice())
+    };
+    let span = warning.primary.span;
+    assert_eq!(
+        &source[span.start as usize..span.end as usize],
+        "[\n    >     1, 2\n    > ]"
+    );
+    assert!(
+        warning.notes[0].contains("let members: set<i64> = [\n          1, 2\n      ]"),
+        "{warning:?}"
+    );
+}
+
+#[test]
+fn sequence_warning_in_grouped_block_tail() {
+    // CTRL-10, EXPR-1, GEN-5: warn at the literal inside both wrappers.
+    let source = format!("{PICK}const fn tail() -> i64 => pick({{ ([1,2]) }})\n");
+    let diagnostics = typed_diagnostics(&source);
+    let [warning] = diagnostics.as_slice() else {
+        panic!("{:?}", diagnostics.as_slice())
+    };
+    let span = warning.primary.span;
+    assert_eq!(&source[span.start as usize..span.end as usize], "[1,2]");
+    assert!(warning.notes[0].contains("let members: set<i64> = [1,2]"));
+}
+
+#[test]
+fn cold_sizes_in_reverse_sibling_order() {
+    // TYPE-10, TYPE-18: the size stack pops the arm before its condition.
+    let source = concat!(
+        "module m\nconst fn pick<T>() -> bool => true\n",
+        "const fn tagged<const K: Type>() -> i64 => 3\n",
+        "instantiate tagged<type(if pick<list<i64, 6us // 2>>() { ",
+        "pick<list<i64, 8us // 2>>() } else { true })>\n",
+    );
+    let diagnostics = typed_diagnostics(source);
+    let starts: Vec<_> = diagnostics
+        .as_slice()
+        .iter()
+        .map(|d| d.primary.span.start as usize)
+        .collect();
+    assert_eq!(
+        starts,
+        [source.rfind("//").unwrap(), source.find("//").unwrap()]
+    );
+}
+
+#[test]
+fn cold_sizes_in_compound_place_checked_once() {
+    // TYPE-10, TYPE-18, EXPR-15: both uses of the LHS share a single size.
+    let source = concat!(
+        "module m\nconst fn pick<T>() -> i64 => 0\n",
+        "const fn tagged<const K: Type>() -> i64 => 3\n",
+        "instantiate tagged<type({ var xs = [1,2]\n",
+        " xs[pick<list<i64, 9us // 2>>()] += 1\n xs })>\n",
+    );
+    let diagnostics = typed_diagnostics(source);
+    let [error] = diagnostics.as_slice() else {
+        panic!("{:?}", diagnostics.as_slice())
+    };
+    assert_eq!(
+        error.primary.span.start as usize,
+        source.find("//").unwrap()
+    );
+}
+
 // EXPR-7: cross-file and discarded lambda fixtures need the parser.
 mod dependent_indices {
     use hgl_diagnostics::Diagnostics;
@@ -1721,6 +1831,22 @@ mod dependent_indices {
             .as_ref()
             .unwrap_or_else(|| panic!("missing body for `{name}`"));
         has_dependent_index(program, (0, position), body)
+    }
+
+    #[test]
+    fn discarded_callbacks_avoid_module_scans() {
+        // FN-7, EXPR-7: skip evidence for an unindexed callback and
+        // bound the lookup to the indexed callback's own lexical sites.
+        let program = analyse_module(concat!(
+            "module m\n",
+            "const fn plain<T>(src: T?) -> i64 => (fn(i: i64) => i)(0)\n",
+            "const fn indexed<T>(xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
+        ));
+        for (name, expected) in [("plain", 0), ("indexed", 2)] {
+            crate::lookup::LEXICAL_LOOKUPS.set(0);
+            assert!(!dependent_index_for(&program, name));
+            assert_eq!(crate::lookup::LEXICAL_LOOKUPS.get(), expected, "{name}");
+        }
     }
 
     #[test]
