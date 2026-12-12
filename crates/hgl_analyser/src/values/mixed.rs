@@ -7,10 +7,9 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::{Construct, SourceUse, Typer, Written};
 use crate::body::{OwnerId, Site, TokenSite, Use};
-use crate::constant::{Fault, Typed};
+use crate::constant::Fault;
 use crate::hir::{EndpointOperation, Expr, ExprKind};
-use crate::program::Program;
-use crate::types::{Argument, CallArguments, ConstantValue, GenericParameter, Type};
+use crate::types::{CallArguments, ConstantValue, Type};
 use hgl_source::FileId;
 
 impl Typer<'_> {
@@ -82,16 +81,6 @@ impl<'a> Typer<'a> {
         Ok(self.env.program.operand_use(owner, used))
     }
 
-    /// A constant in its defining scope.
-    pub(super) fn typed_in(
-        &self,
-        file: FileId,
-        node: &SyntaxNode,
-        expected: Option<&Type>,
-    ) -> Result<Typed, Fault> {
-        self.typed_value(self.in_file(file, node)?, expected)
-    }
-
     /// A constant fitted to its place.
     pub(super) fn read_in(
         &self,
@@ -109,17 +98,6 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
         self.read_in(self.env.file, node, expected)
-    }
-
-    /// The public operator supplies a default to a candidate.
-    pub(super) fn read_instance_default(
-        &self,
-        file: FileId,
-        node: &SyntaxNode,
-        expected: &Type,
-        args: (&[GenericParameter], &[Argument]),
-    ) -> Result<ConstantValue, Fault> {
-        self.instance_default_value(self.in_file(file, node)?, expected, args)
     }
 }
 
@@ -295,69 +273,5 @@ impl Typer<'_> {
     /// C4: a function passed by name.
     pub(super) fn named_function(&self, node: &SourceUse) -> Option<(usize, usize)> {
         self.function_name(&self.dispatch_node(node))
-    }
-}
-
-/// C3: the condition evaluator still supplies nodes to its queries.
-pub(super) fn holds(
-    condition: &SourceUse,
-    of: &super::requirements::Condition<'_, SourceUse>,
-) -> Option<bool> {
-    let program = of.program;
-    let operand = |node: &SyntaxNode| {
-        let (owner, _, used) = crate::syntax::use_of(program, condition.at().file, node)?;
-        Some(program.operand_use(owner, used).retain())
-    };
-    let callbacks = super::requirements::Condition {
-        program,
-        value_of: of.value_of,
-        type_of: of.type_of,
-        unvalued: of.unvalued,
-        written: &|node| (of.written)(&operand(node)?),
-        callable: &|node| (of.callable)(&operand(node)?),
-        category: &|node, categories| (of.category)(&operand(node)?, categories),
-        constant: &|node, name| (of.constant)(&operand(node)?, name),
-    };
-    let node = program
-        .typing_tree()
-        .bridge
-        .node_of_site(condition.site())?;
-    super::requirements::holds(node, &callbacks)
-}
-
-impl Typer<'_> {
-    /// C3: the two quantified views the requirement reader recognizes.
-    pub(super) fn over_fields(&self, node: &SourceUse) -> bool {
-        super::requirements::over_fields(&self.dispatch_node(node))
-    }
-    /// C3: read a pack view in a requirement.
-    pub(super) fn pack_view_name(&self, node: &SourceUse) -> Option<TokenSite> {
-        let (view, _) = super::requirements::pack_view(self.dispatch_node(node))?;
-        Some(TokenSite::of(&view))
-    }
-    /// C3: pass the original operands through the named requirement reader.
-    pub(super) fn requirement_call(
-        &mut self,
-        unit: &crate::Module,
-        node: &SourceUse,
-        written: &dyn Fn(&SourceUse) -> Option<Type>,
-    ) -> Option<bool> {
-        let program = self.env.program;
-        let file = node.at().file;
-        let node = self.dispatch_node(node);
-        let (operator, operands, result) =
-            super::requirements::read_requirement(program, unit, file, &node, &|value| {
-                let (owner, _, used) = crate::syntax::use_of(program, file, value)?;
-                written(&program.operand_use(owner, used).retain())
-            })?;
-        self.callable(operator, (file, operands), result.as_ref(), &node)
-    }
-}
-
-impl Program {
-    /// A remaining reader supplies a node from another declaration.
-    pub(super) fn retain_node(&self, file: FileId, node: &SyntaxNode) -> Option<SourceUse> {
-        let (owner, _, used) = crate::syntax::use_of(self, file, node)?;
-        Some(self.operand_use(owner, used).retain())
     }
 }

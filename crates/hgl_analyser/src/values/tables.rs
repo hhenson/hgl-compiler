@@ -379,6 +379,24 @@ impl Module {
 }
 
 impl Program {
+    /// GEN-3, TST-1: the types published within a declaration or test.
+    /// Include an empty recovery site at its end, as containment does.
+    pub(super) fn owner_annotations(
+        &self,
+        owner: OwnerId,
+    ) -> impl Iterator<Item = &crate::types::WrittenType> {
+        let store = &self.typing_tree().store;
+        let body = store.owner(owner);
+        let header = body.key.file as usize;
+        let module = super::required(self.module_by_header[header]);
+        let file = store.files[header].file;
+        let span = body.origin(body.at).span;
+        let sites = &self.instance_sites[module].written;
+        let first = sites.partition_point(|(key, _)| *key < (file, span.start));
+        let end = sites.partition_point(|(key, _)| *key <= (file, span.end));
+        self.published_types(module, &sites[first..end], span)
+    }
+
     /// GEN-7: annotations inside one body use, in publication order.
     /// The temporary index (#1442) orders by position, so restore the
     /// table order before the first size fault selects a report.
@@ -389,12 +407,25 @@ impl Program {
     ) -> impl Iterator<Item = &crate::types::WrittenType> {
         let body = self.operand_use(owner, used);
         let module = super::required(self.module_by_header[body.body().key.file as usize]);
-        let unit = &self.modules[module];
         let at = body.at();
-        let mut indices: Vec<_> = sites_in(&self.instance_sites[module].written, at)
+        self.published_types(
+            module,
+            sites_in(&self.instance_sites[module].written, at),
+            at.span,
+        )
+    }
+
+    fn published_types<'a>(
+        &'a self,
+        module: usize,
+        sites: &[Site],
+        span: Span,
+    ) -> impl Iterator<Item = &'a crate::types::WrittenType> + use<'a> {
+        let unit = &self.modules[module];
+        let mut indices: Vec<_> = sites
             .iter()
             .map(|&(_, index)| index)
-            .filter(|&index| unit.written[index].at.span.end <= at.span.end)
+            .filter(|&index| unit.written[index].at.span.end <= span.end)
             .collect();
         indices.sort_unstable();
         indices.into_iter().map(|index| &unit.written[index])

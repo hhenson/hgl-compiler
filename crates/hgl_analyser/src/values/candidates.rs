@@ -33,7 +33,6 @@ use super::inference::{
 };
 use super::law_calls::CallbackLawInput;
 use super::lifting::preferred_call_role;
-use super::mixed::holds;
 use super::operands::{constant_text, default_at, generic_default};
 use super::operands::{takes_its_type, written_null};
 use super::operators::{
@@ -41,6 +40,7 @@ use super::operators::{
     unreadable,
 };
 use super::requirement_solver::AdmissionFrame;
+use super::requirements::holds;
 use super::requirements::{Condition, passes_value_on};
 use super::selection::{self, Specific};
 use super::{Candidate, Typer};
@@ -685,12 +685,12 @@ impl<'a> Typer<'a> {
                 let Some(condition) = &condition else {
                     return false;
                 };
-                let partial: Condition<SourceUse> = Condition {
+                let partial: Condition = Condition {
                     program,
                     value_of: &|_| None,
                     constant: &|_, _| None,
                     type_of: &|name| (name == generic.name).then(|| ty.clone()),
-                    written: &|node| {
+                    annotation: &|node| {
                         let read = program.written_of(node.owner, node.used)?;
                         (whole(&read.ty) && !names_parameter(&read.ty)).then(|| read.ty.clone())
                     },
@@ -2249,15 +2249,16 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Callable(_),
                 ..
-            } => self
-                .pack_view_name(&node)
-                .is_some_and(|view| view.text.as_ref() == "arg_keys"),
+            } => super::requirements::pack_view(node)
+                .is_some_and(|(view, _)| view.text() == "arg_keys"),
             _ => false,
         };
         // GEN-10: the `field_types(S)` view is read of the candidate's
         // generic arguments, a pack or none.
         let quantified = (!type_packs.is_empty() && condition.operations().any(pack_operand))
-            || condition.operations().any(|node| self.over_fields(&node));
+            || condition
+                .operations()
+                .any(|node| super::requirements::over_fields(&node));
         // GEN-3: "`requires` may use type/category membership,
         // equalities ...". What a generic parameter of the candidate
         // stands for at this call, and what a type written in the
@@ -2278,7 +2279,6 @@ impl<'a> Typer<'a> {
                 Argument::Constant(_) | Argument::NoResult => None,
             }
         };
-        let declared_in = &self.env.program.modules[module];
         let program = self.env.program;
         let written = |node: &SourceUse| -> Option<Type> {
             let read = program.written_of(node.owner, node.used)?;
@@ -2296,9 +2296,11 @@ impl<'a> Typer<'a> {
             if let Some((_, answer)) = laws.iter().find(|(site, _)| *site == node.site()) {
                 return *answer;
             }
-            typer
-                .borrow_mut()
-                .requirement_call(declared_in, node, &written)
+            let mut typer = typer.borrow_mut();
+            let file = node.at().file;
+            let (operator, operands, result) =
+                super::requirements::read_requirement(typer.env.program, node, &written)?;
+            typer.callable(operator, (file, operands), result.as_ref(), node)
         };
         // The value an option has at this call: what the call gives
         // it, or its default, the candidate's and then, for one of the
@@ -2407,12 +2409,12 @@ impl<'a> Typer<'a> {
         // A candidate's condition not told is no admission either way
         // (`Admits::Unknown`), whatever it is not told for.
         let unvalued = std::cell::Cell::new(false);
-        let condition_of: Condition<SourceUse> = Condition {
+        let condition_of: Condition = Condition {
             program,
             value_of: &value_of,
             constant: &constant,
             type_of: &type_of,
-            written: &written,
+            annotation: &written,
             callable: &callable,
             category: &|node, category| {
                 let ty = node
@@ -5281,13 +5283,7 @@ fn candidate_bindings(
         type_packs.sort_by_key(|pack| pack.parameter);
     }
     let bind = |found: &mut [Option<Argument>]| {
-        super::quantifiers::bind(
-            &typer.env.program.modules[module],
-            declaration,
-            generics,
-            &type_packs,
-            found,
-        );
+        super::quantifiers::bind(typer.env.program, declaration, generics, &type_packs, found);
     };
     // GEN-3: a positive equality can solve the result without the
     // nullable place's guess. Keep the original admission bindings

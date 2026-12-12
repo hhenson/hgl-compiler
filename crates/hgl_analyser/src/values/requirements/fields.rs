@@ -3,56 +3,25 @@
 //! it is written, and which requirements its `each` makes known in a
 //! loop over the struct's fields.
 
-use hgl_parser::{SyntaxKind, SyntaxNode, SyntaxToken};
-
+use crate::values::SourceUse;
 use hgl_diagnostics::Location;
 
 use crate::FIELD_TYPES;
 use crate::declared::{substitute_with_packs, weight};
 use crate::program::Program;
-use crate::syntax::{child, name_token, ungrouped};
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Type};
 use crate::values::inference::fixed;
 
 /// The view name and the type's name in a `field_types(S)` form, the
 /// iterable of an `each` or an `any`.
-pub(in crate::values) fn field_view(source: SyntaxNode) -> Option<(SyntaxToken, SyntaxToken)> {
-    let source = ungrouped(source);
-    if source.kind() != SyntaxKind::CallExpr {
-        return None;
-    }
-    let callee = child(&source, SyntaxKind::NameExpr)?;
-    let view = name_token(&callee)?;
-    if view.text() != FIELD_TYPES || child(&callee, SyntaxKind::QualifiedName).is_some() {
-        return None;
-    }
-    let mut arguments = child(&source, SyntaxKind::ArgList)?.children();
-    let argument = arguments.next()?;
-    if argument.kind() != SyntaxKind::Arg || arguments.next().is_some() {
-        return None;
-    }
-    let subject = ungrouped(argument.children().next()?);
-    if subject.kind() != SyntaxKind::NameExpr {
-        return None;
-    }
-    // `alias::Row` (UNIT-2): the name after the alias is the one bound.
-    let name = match child(&subject, SyntaxKind::QualifiedName) {
-        Some(qualified) => qualified
-            .children_with_tokens()
-            .filter_map(|element| element.into_token())
-            .filter(|token| token.kind() == SyntaxKind::Ident)
-            .last()?,
-        None => name_token(&subject)?,
-    };
-    Some((view, name))
+pub(in crate::values) fn field_view(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
+    let (view, subject) = super::view_operands(source)?;
+    (view.text() == FIELD_TYPES).then_some((view, subject))
 }
 
-/// Whether `node` is an `each` or `any` over `field_types(S)`.
-pub(in crate::values) fn over_fields(node: &SyntaxNode) -> bool {
-    matches!(
-        node.kind(),
-        SyntaxKind::ConstraintEach | SyntaxKind::ConstraintAny
-    ) && node.children().next().and_then(field_view).is_some()
+/// Whether a quantifier ranges over field types (GEN-10).
+pub(in crate::values) fn over_fields(node: &SourceUse) -> bool {
+    node.quantifier().is_some() && node.parts().next().and_then(field_view).is_some()
 }
 
 /// GEN-10: the view of `ty`. `Some(Some(types))` for a struct: the

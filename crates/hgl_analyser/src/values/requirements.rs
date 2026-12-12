@@ -15,8 +15,15 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use super::SourceUse;
+use crate::body::{
+    Term, TokenSite,
+    terms::{
+        Aggregate, CollectionMode, CoreName, Head, Literal, NameKey, Operand, Predicate, Primitive,
+        Role as InputRole, TypeConstructor,
+    },
+};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::FileId;
 
 use super::Typer;
@@ -25,6 +32,7 @@ use super::dependent_packs::PackTypes;
 use super::fit::{open, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
 use super::inference::{fixed, mentions, placed, unsaid};
+use super::operands::ungrouped;
 use super::operators::{Requested, from_place, has_generic_configuration_default, unreadable};
 use crate::constant::Scope;
 use crate::declared::{
@@ -35,13 +43,118 @@ use crate::instance_set::{InstanceKey, by_value};
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Phase, Program, Role,
 };
-use crate::syntax::is_type;
-use crate::syntax::{child, has_token, name_token, tokens, ungrouped};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
     Type,
 };
 use crate::{codes, error};
+
+impl Declaration {
+    /// GEN-3: an incomplete requires clause has an insertion site,
+    /// but no condition for the solver to test.
+    pub(super) fn written_condition(&self, program: &Program) -> Option<SourceUse> {
+        self.requirement(program)
+            .filter(|node| node.store.origin(node.site()).is_written())
+    }
+}
+
+impl SourceUse {
+    /// GEN-15: test an operation beneath transparent constraint groups.
+    pub(super) fn condition_term(&self) -> Self {
+        let term = self.view().own().used.term;
+        self.to(crate::body::Use {
+            term,
+            at: self.body().term_site(term),
+        })
+    }
+
+    /// GEN-3: a comparison or membership between requirement operands.
+    pub(super) fn relation(&self) -> bool {
+        matches!(
+            self.predicate(),
+            Some(Predicate::Equal | Predicate::NotEqual | Predicate::Membership | Predicate::Is)
+        )
+    }
+
+    /// GEN-10: a universal or existential test, distinct from a pack loop.
+    pub(super) fn quantifier(&self) -> Option<CollectionMode> {
+        match self.term() {
+            Term::Iterate {
+                collect: mode @ (CollectionMode::All | CollectionMode::Any),
+                ..
+            } => Some(*mode),
+            _ => None,
+        }
+    }
+
+    /// GEN-3: a generic option can occupy a written type name. A lexical
+    /// reference alone also represents an expression or a Boolean condition.
+    fn named_type(&self) -> bool {
+        crate::body::walk::form(self.body(), self.used) == crate::body::WrittenForm::NamedType
+    }
+
+    /// GEN-16: the types a requirement can supply directly. GEN-17
+    /// also permits an index when it resolves to a pack member.
+    pub(super) fn requirement_type(&self) -> bool {
+        if !self.direct() {
+            return false;
+        }
+        match self.term() {
+            Term::Ref(NameKey::Builtin(_)) => true,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(kind)),
+                ..
+            } => !matches!(kind, TypeConstructor::Pack | TypeConstructor::Function(_)),
+            _ => self.named_type(),
+        }
+    }
+
+    fn index_operand(&self) -> bool {
+        self.direct()
+            && matches!(
+                self.term(),
+                Term::Apply {
+                    head: Head::Identity(CoreName::GetItem),
+                    ..
+                }
+            )
+    }
+
+    pub(super) fn constraint_set(&self) -> bool {
+        self.direct() && self.view().aggregate() == Some(Aggregate::Braces)
+    }
+
+    fn category_operand(&self) -> bool {
+        matches!(self.term(), Term::Atom(Literal::Category(_)))
+    }
+
+    fn type_query_operand(&self) -> bool {
+        matches!(
+            self.term(),
+            Term::Apply {
+                head: Head::Primitive(Primitive::TypeQuery),
+                ..
+            }
+        )
+    }
+
+    /// GEN-16: the written argument types, excluding the callee and result.
+    fn requirement_operands(&self) -> impl Iterator<Item = Self> {
+        self.view()
+            .inputs()
+            .iter()
+            .filter(|i| i.role == InputRole::Positional)
+            .filter_map(|i| self.view().child_use(i.value).map(super::Written::retain))
+    }
+
+    /// GEN-10 and GEN-15: the surrounding quantifiers and connectives.
+    fn enclosing_conditions(&self) -> impl Iterator<Item = Self> {
+        self.body()
+            .parents
+            .ancestors(self.used.term)
+            .map(|used| self.to(used))
+    }
+}
 
 impl<'a> Typer<'a> {
     /// GEN-3: each type written in the declaration being read is held
@@ -53,16 +166,8 @@ impl<'a> Typer<'a> {
     /// parameter has its default. An argument that is written is never
     /// taken for the default.
     pub(super) fn applications(&mut self) {
-        let within = self.env.declaration.syntax.syntax_node().span();
-        let module = self.env.module;
-        let file = self.env.file;
         let program = self.env.program;
-        let written = module.written.iter().filter(|written| {
-            written.at.file == file
-                && written.at.span.start >= within.start
-                && written.at.span.end <= within.end
-        });
-        for written in written {
+        for written in program.owner_annotations(self.env.declaration.typing_owner()) {
             let mut found = Vec::new();
             struct_applications(&written.ty, &mut found);
             if !found
@@ -114,50 +219,34 @@ impl<'a> Typer<'a> {
     /// one of the parameter's type; one under `!` or `||`, and a
     /// membership, binds nothing.
     pub(super) fn bindings(&self) -> Vec<(Location, Argument)> {
-        let Some(clause) = child(
-            self.env.declaration.syntax.syntax_node(),
-            SyntaxKind::RequiresClause,
-        ) else {
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Vec::new();
         };
         let mut relations = Vec::new();
-        if let Some(condition) = clause.children().next() {
-            conjoined_relations(&condition, &mut relations);
-        }
+        conjoined_relations(&condition, &mut relations);
         let own: Vec<Location> = self.env.generic_locations();
         let mut bound: Vec<(Location, Argument)> = Vec::new();
         // GEN-3, GEN-6: a positive bool term states the same bound as
         // `flag == true`, and its negation as `flag == false`.
-        fn bool_terms(node: &SyntaxNode, found: &mut Vec<(SyntaxToken, bool)>) {
-            match node.kind() {
-                SyntaxKind::ConstraintParen => {
-                    if let Some(inside) = node.children().next() {
-                        bool_terms(&inside, found);
-                    }
-                }
-                SyntaxKind::ConstraintBinary if has_token(node, SyntaxKind::AmpAmp) => {
-                    for side in node.children() {
+        fn bool_terms(node: &SourceUse, found: &mut Vec<(TokenSite, bool)>) {
+            let node = &node.condition_term();
+            match node.predicate() {
+                Some(Predicate::And) => {
+                    for side in node.parts() {
                         bool_terms(&side, found);
                     }
                 }
-                SyntaxKind::ConstraintValue => {
-                    if let Some(name) = name_token(node) {
+                None if matches!(node.term(), Term::Ref(_)) => {
+                    if let Some(name) = node.name() {
                         found.push((name, true));
                     }
                 }
-                SyntaxKind::ConstraintNot => {
-                    let Some(mut inside) = node.children().next() else {
+                Some(Predicate::Not) => {
+                    let Some(inside) = node.parts().next().map(|part| part.condition_term()) else {
                         return;
                     };
-                    // GEN-15: grouping does not change the negated term.
-                    while inside.kind() == SyntaxKind::ConstraintParen {
-                        let Some(inner) = inside.children().next() else {
-                            return;
-                        };
-                        inside = inner;
-                    }
-                    if inside.kind() == SyntaxKind::ConstraintValue
-                        && let Some(name) = name_token(&inside)
+                    if matches!(inside.term(), Term::Ref(_))
+                        && let Some(name) = inside.name()
                     {
                         found.push((name, false));
                     }
@@ -166,12 +255,10 @@ impl<'a> Typer<'a> {
             }
         }
         let mut terms = Vec::new();
-        if let Some(condition) = clause.children().next() {
-            bool_terms(&condition, &mut terms);
-        }
+        bool_terms(&condition, &mut terms);
         for (name, value) in terms {
             if let Some(generic) = self.env.signature.generics.iter().find(|generic| {
-                generic.name == name.text()
+                generic.name == name.text.as_ref()
                     && matches!(
                         generic.kind,
                         GenericKind::Value(Type::Scalar(crate::types::Scalar::Bool))
@@ -187,17 +274,17 @@ impl<'a> Typer<'a> {
             }
         }
         for relation in relations {
-            if !has_token(&relation, SyntaxKind::EqEq) {
+            if relation.predicate() != Some(Predicate::Equal) {
                 continue;
             }
-            let operands: Vec<SyntaxNode> = relation.children().collect();
+            let operands: Vec<SourceUse> = relation.parts().collect();
             let [left, right] = operands.as_slice() else {
                 continue;
             };
             // The generic value parameter a lone name is.
-            let parameter = |operand: &SyntaxNode| {
-                (operand.kind() == SyntaxKind::NamedType)
-                    .then(|| operand.text().to_string().trim().to_string())
+            let parameter = |operand: &SourceUse| {
+                (operand.named_type())
+                    .then(|| operand.text().trim().to_string())
                     .and_then(|name| {
                         self.env.signature.generics.iter().find(|generic| {
                             generic.name == name && matches!(generic.kind, GenericKind::Value(_))
@@ -212,7 +299,7 @@ impl<'a> Typer<'a> {
             let GenericKind::Value(ty) = &generic.kind else {
                 continue;
             };
-            let Ok(value) = self.read_constant(constant, Some(ty)) else {
+            let Ok(value) = self.source_constant(constant, Some(ty)) else {
                 continue;
             };
             if !crate::constant::worked_out(&value)
@@ -224,7 +311,7 @@ impl<'a> Typer<'a> {
             bound.push((
                 generic.at,
                 Argument::Constant(Constant {
-                    text: constant.text().to_string().trim().to_string(),
+                    text: constant.text().trim().to_string(),
                     value,
                 }),
             ));
@@ -243,9 +330,7 @@ impl<'a> Typer<'a> {
         found: &mut [Option<Argument>],
         fallback: &mut [bool],
     ) {
-        let Some(condition) = child(declaration.syntax.syntax_node(), SyntaxKind::RequiresClause)
-            .and_then(|clause| clause.children().next())
-        else {
+        let Some(condition) = declaration.written_condition(self.env.program) else {
             return;
         };
         let mut conjuncts = Vec::new();
@@ -254,16 +339,16 @@ impl<'a> Typer<'a> {
         for _ in 0..=generics.len() {
             let before = (found.to_vec(), fallback.to_vec());
             for relation in &conjuncts {
-                if !has_token(relation, SyntaxKind::EqEq) {
+                if relation.predicate() != Some(Predicate::Equal) {
                     continue;
                 }
-                let operands: Vec<_> = relation.children().collect();
+                let operands: Vec<_> = relation.parts().collect();
                 let [left, right] = operands.as_slice() else {
                     continue;
                 };
-                let parameter = |operand: &SyntaxNode| {
-                    (operand.kind() == SyntaxKind::NamedType)
-                        .then(|| operand.text().to_string().trim().to_string())
+                let parameter = |operand: &SourceUse| {
+                    (operand.named_type())
+                        .then(|| operand.text().trim().to_string())
                         .and_then(|name| {
                             generics.iter().enumerate().find(|(_, generic)| {
                                 generic.name == name
@@ -300,19 +385,16 @@ impl<'a> Typer<'a> {
                     .collect();
                 let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
                 let expected = substitute_within(ty, &map);
-                let Ok(value) = self.read_instance_default(
-                    declaration.at.file,
-                    constant,
-                    &expected,
-                    (generics, &resolved),
-                ) else {
+                let Ok(value) =
+                    self.instance_default_value(constant.view(), &expected, (generics, &resolved))
+                else {
                     continue;
                 };
                 if !crate::constant::worked_out(&value) || value.names_one_of(&own) {
                     continue;
                 }
                 found[index] = Some(Argument::Constant(Constant {
-                    text: constant.text().to_string().trim().to_string(),
+                    text: constant.text().trim().to_string(),
                     value,
                 }));
                 fallback[index] = source.is_some_and(|source| fallback[source]);
@@ -326,11 +408,7 @@ impl<'a> Typer<'a> {
     /// SOURCE-2 and GEN-7: the known type bound on a yield time's
     /// parameter, where its declaration states a finite set of types.
     pub(super) fn yield_time_types(&self, parameter: Location) -> Option<Vec<Type>> {
-        let clause = child(
-            self.env.declaration.syntax.syntax_node(),
-            SyntaxKind::RequiresClause,
-        )?;
-        let condition = clause.children().next()?;
+        let condition = self.env.declaration.written_condition(self.env.program)?;
         let own: Vec<Location> = self.env.generic_locations();
         self.type_bound(&condition, parameter, &own)
     }
@@ -345,12 +423,7 @@ impl<'a> Typer<'a> {
         if !own.contains(at) {
             return None;
         }
-        let condition = child(
-            self.env.declaration.syntax.syntax_node(),
-            SyntaxKind::RequiresClause,
-        )?
-        .children()
-        .next()?;
+        let condition = self.env.declaration.written_condition(self.env.program)?;
         let bound = self.type_bound(&condition, *at, &own)?;
         let [only] = bound.as_slice() else {
             return None;
@@ -364,12 +437,15 @@ impl<'a> Typer<'a> {
     /// member in the bound.
     fn type_bound(
         &self,
-        condition: &SyntaxNode,
+        condition: &SourceUse,
         parameter: Location,
         own: &[Location],
     ) -> Option<Vec<Type>> {
-        match condition.kind() {
-            SyntaxKind::ConstraintRelation => {
+        let condition = &condition.condition_term();
+        match condition.predicate() {
+            Some(
+                Predicate::Membership | Predicate::Is | Predicate::Equal | Predicate::NotEqual,
+            ) => {
                 let (at, members) = self.stated_membership(condition, own, false)?;
                 if at != parameter {
                     return None;
@@ -382,14 +458,11 @@ impl<'a> Typer<'a> {
                     })
                     .collect()
             }
-            SyntaxKind::ConstraintParen => {
-                self.type_bound(&condition.children().next()?, parameter, own)
-            }
-            SyntaxKind::ConstraintBinary => {
-                let mut sides = condition.children();
+            Some(Predicate::And | Predicate::Or) => {
+                let mut sides = condition.parts();
                 let left = self.type_bound(&sides.next()?, parameter, own);
                 let right = self.type_bound(&sides.next()?, parameter, own);
-                if has_token(condition, SyntaxKind::AmpAmp) {
+                if condition.predicate() == Some(Predicate::And) {
                     match (left, right) {
                         (Some(mut left), Some(right)) => {
                             left.retain(|ty| {
@@ -401,7 +474,7 @@ impl<'a> Typer<'a> {
                         }
                         (left, right) => left.or(right),
                     }
-                } else if has_token(condition, SyntaxKind::PipePipe) {
+                } else if condition.predicate() == Some(Predicate::Or) {
                     let mut left = left?;
                     left.extend(right?);
                     Some(left)
@@ -416,16 +489,16 @@ impl<'a> Typer<'a> {
     /// A relation that names the known members of one generic parameter.
     fn stated_membership(
         &self,
-        relation: &SyntaxNode,
+        relation: &SourceUse,
         own: &[Location],
         dependent_types: bool,
     ) -> Option<(Location, Vec<Argument>)> {
-        let mut operands = relation.children();
+        let mut operands = relation.parts();
         let (Some(left), Some(right), None) = (operands.next(), operands.next(), operands.next())
         else {
             return None;
         };
-        if left.kind() != SyntaxKind::NamedType {
+        if !left.named_type() {
             return None;
         }
         let name = left.text().to_string();
@@ -435,34 +508,33 @@ impl<'a> Typer<'a> {
             .generics
             .iter()
             .find(|generic| generic.name == name.trim())?;
-        let within = tokens(relation).any(|token| token.text() == "in")
-            && right.kind() == SyntaxKind::ConstraintSet;
+        let within = relation.predicate() == Some(Predicate::Membership) && right.constraint_set();
         // A set can name another ordinary type parameter. Its alternatives
         // are supplied by that parameter's own finite domain (GEN-3, GEN-7).
-        let type_at = |node: &SyntaxNode| -> Option<Type> {
-            let ty = self.env.written.get(&(self.env.file, node.span().start))?;
+        let type_at = |node: &SourceUse| -> Option<Type> {
+            let ty = self.env.written_of(node.owner, node.used)?;
             let ordinary = dependent_types
                 && within
                 && matches!(ty, Type::Parameter { at, .. }
                 if self.env.signature.generics.iter().any(|p| p.at == *at && matches!(p.kind, GenericKind::Type | GenericKind::Plain)));
             (whole(ty) && (ordinary || !mentions(ty, own))).then(|| (*ty).clone())
         };
-        let equal = has_token(relation, SyntaxKind::EqEq);
+        let equal = relation.predicate() == Some(Predicate::Equal);
         let members: Vec<Argument> = match &generic.kind {
             GenericKind::Type | GenericKind::Plain if within => right
-                .children()
+                .parts()
                 .map(|member| type_at(&member).map(Argument::Type))
                 .collect::<Option<Vec<_>>>()?,
             GenericKind::Type | GenericKind::Plain if equal => {
                 vec![Argument::Type(type_at(&right)?)]
             }
             GenericKind::Value(ty) if within => right
-                .children()
+                .parts()
                 .map(|member| {
-                    let value = self.read_constant(&member, Some(ty)).ok()?;
+                    let value = self.source_constant(&member, Some(ty)).ok()?;
                     (crate::constant::worked_out(&value) && !value.names_one_of(own)).then(|| {
                         Argument::Constant(Constant {
-                            text: member.text().to_string().trim().to_string(),
+                            text: member.text().trim().to_string(),
                             value,
                         })
                     })
@@ -495,26 +567,21 @@ impl<'a> Typer<'a> {
         };
         let module = &self.env.program.modules[operator.module];
         let declaration = &module.declarations[operator.declaration];
-        let clause = child(declaration.syntax.syntax_node(), SyntaxKind::RequiresClause)?;
+        let condition = declaration.written_condition(self.env.program)?;
         let mut sets = Vec::new();
-        result_sets(&clause.children().next()?, name, &mut sets);
-        let file = module.files[declaration.file].file;
+        result_sets(&condition, name, &mut sets);
         // The types one set admits; `None` for a set with a member that
         // is no type, or that still names a generic parameter. Such a
         // set says nothing here.
-        let types_of = |set: &SyntaxNode| -> Option<Vec<Type>> {
+        let types_of = |set: &SourceUse| -> Option<Vec<Type>> {
             let mut types = Vec::new();
-            for member in set.children() {
-                if !is_type(member.kind()) {
+            for member in set.parts() {
+                if !member.requirement_type() {
                     return None;
                 }
                 // What the `read` pass said the type written there
                 // means.
-                let start = member.span().start;
-                let written = module
-                    .written
-                    .iter()
-                    .find(|written| written.at.file == file && written.at.span.start == start)?;
+                let written = self.env.program.written_of(member.owner, member.used)?;
                 let ty = placed(substitute_within(&written.ty, map), own);
                 if !whole(&ty) {
                     return None;
@@ -727,7 +794,7 @@ impl<'a> Typer<'a> {
         super::quantifiers::positive(&condition, &mut conjuncts);
         if !conjuncts
             .iter()
-            .any(|node| node.kind() == SyntaxKind::ConstraintAny)
+            .any(|node| node.quantifier() == Some(CollectionMode::Any))
         {
             return false;
         }
@@ -800,7 +867,7 @@ impl<'a> Typer<'a> {
         at: Location,
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-        condition: &SyntaxNode,
+        condition: &SourceUse,
     ) -> bool {
         let program = self.env.program;
         let own: Vec<Location> = self.env.generic_locations();
@@ -1056,38 +1123,26 @@ impl<'a> Typer<'a> {
         {
             return Vec::new();
         }
-        let Some(condition) = child(
-            self.env.declaration.syntax.syntax_node(),
-            SyntaxKind::RequiresClause,
-        )
-        .and_then(|clause| clause.children().next()) else {
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Vec::new();
         };
         let mut terms = Vec::new();
         conjoined_terms(
             &condition,
-            &|kind| {
-                matches!(
-                    kind,
-                    SyntaxKind::ConstraintRelation | SyntaxKind::ConstraintEach
-                )
-            },
+            &|kind| kind.relation() || kind.quantifier() == Some(CollectionMode::All),
             &mut terms,
         );
         let mut members = Vec::new();
         for term in terms {
-            if term.kind() == SyntaxKind::ConstraintRelation {
+            if term.relation() {
                 members.extend(self.stated_member_bound(&term));
                 continue;
             }
             // An existential `any` never proves an arbitrary member's type.
-            let Some(bound) = tokens(&term)
-                .filter(|token| token.kind() == SyntaxKind::Ident)
-                .nth(1)
-            else {
+            let Some(bound) = term.tokens().filter(|token| token.is_identifier()).nth(1) else {
                 continue;
             };
-            let mut parts = term.children();
+            let mut parts = term.parts();
             let (Some((view, name)), Some(body)) = (parts.next().and_then(pack_view), parts.next())
             else {
                 continue;
@@ -1104,7 +1159,7 @@ impl<'a> Typer<'a> {
             if view.text() != "arg_keys" {
                 continue;
             }
-            let bound = Location::new(self.env.file, bound.span());
+            let bound = Location::new(self.env.file, bound.span);
             let mut relations = Vec::new();
             conjoined_relations(&body, &mut relations);
             for relation in relations {
@@ -1123,23 +1178,22 @@ impl<'a> Typer<'a> {
     }
 
     /// The member and type bound stated in one GEN-3 relation.
-    fn stated_member_bound(&self, relation: &SyntaxNode) -> Option<StatedPackMember> {
-        if tokens(relation).any(|token| token.text() == "in") {
+    fn stated_member_bound(&self, relation: &SourceUse) -> Option<StatedPackMember> {
+        if relation.predicate() == Some(Predicate::Membership) {
             return self.stated_member_membership(relation);
         }
-        if !has_token(relation, SyntaxKind::EqEq) {
+        if relation.predicate() != Some(Predicate::Equal) {
             return None;
         }
-        let mut operands = relation.children();
-        let left_at = operands.next()?.span().start;
-        let right_at = operands.next()?.span().start;
-        let left = self.env.written.get(&(self.env.file, left_at))?;
-        let right = self.env.written.get(&(self.env.file, right_at))?;
+        let mut operands = relation.parts();
+        let (left, right) = (operands.next()?, operands.next()?);
+        let left = self.env.written_of(left.owner, left.used)?;
+        let right = self.env.written_of(right.owner, right.used)?;
         // A relation to another member does not read either member's type.
         let readable = |given| {
             whole(given) && !given.any_part(&|ty| matches!(ty, Type::PackMember { .. }), &|_| false)
         };
-        let (pack, key, given) = match (*left, *right) {
+        let (pack, key, given) = match (left, right) {
             (Type::PackMember { pack, key, .. }, given) if readable(given) => (pack, key, given),
             (given, Type::PackMember { pack, key, .. }) if readable(given) => (pack, key, given),
             _ => return None,
@@ -1682,23 +1736,20 @@ impl<'a> Typer<'a> {
     }
 
     /// A positive membership of a named member in a finite set of types.
-    fn stated_member_membership(&self, relation: &SyntaxNode) -> Option<StatedPackMember> {
-        let mut operands = relation.children();
+    fn stated_member_membership(&self, relation: &SourceUse) -> Option<StatedPackMember> {
+        let mut operands = relation.parts();
         let (member, set) = (operands.next()?, operands.next()?);
-        if set.kind() != SyntaxKind::ConstraintSet {
+        if !set.constraint_set() {
             return None;
         }
-        let Type::PackMember { pack, key, .. } = self
-            .env
-            .written
-            .get(&(self.env.file, member.span().start))?
+        let Type::PackMember { pack, key, .. } = self.env.written_of(member.owner, member.used)?
         else {
             return None;
         };
         let types: Vec<_> = set
-            .children()
+            .parts()
             .map(|item| {
-                let ty = self.env.written.get(&(self.env.file, item.span().start))?;
+                let ty = self.env.written_of(item.owner, item.used)?;
                 (whole(ty) && !ty.any_part(&|ty| matches!(ty, Type::PackMember { .. }), &|_| false))
                     .then(|| (*ty).clone())
             })
@@ -1877,11 +1928,7 @@ impl<'a> Typer<'a> {
     /// type". The name is an operator when it is bound to one; a
     /// requirement supplied with what is no type is not read here.
     fn requirements(&self) -> Vec<Requirement> {
-        let Some(condition) = child(
-            self.env.declaration.syntax.syntax_node(),
-            SyntaxKind::RequiresClause,
-        )
-        .and_then(|clause| clause.children().next()) else {
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Vec::new();
         };
         let mut calls = Vec::new();
@@ -1933,38 +1980,35 @@ impl<'a> Typer<'a> {
     /// supplied with what is no type.
     fn requirement_of(
         &self,
-        call: &SyntaxNode,
+        call: &SourceUse,
         binding: &[(Location, Argument)],
     ) -> Option<(OperatorRef, Vec<Type>, Option<Type>)> {
         let program = self.env.program;
         // What the `read` pass said a type written here means, with a
         // quantifier's name in place.
-        let type_at = |node: &SyntaxNode| -> Option<Type> {
-            let ty = self.env.written.get(&(self.env.file, node.span().start))?;
+        let type_at = |node: &SourceUse| -> Option<Type> {
+            let ty = self.env.written_of(node.owner, node.used)?;
             let map: Vec<(Location, &Argument)> = binding
                 .iter()
                 .map(|(at, argument)| (*at, argument))
                 .collect();
             Some(substitute_within(ty, &map))
         };
-        let name = name_token(call)?;
-        let (module, declarations) = self.declarations(&name)?;
+        let (module, declarations) = self.named_declarations(call)?;
         let declaration = declarations.iter().copied().find(|&declaration| {
             program.modules[module].declarations[declaration].kind == DeclarationKind::Operator
         })?;
         let mut operands = Vec::new();
-        let mut result = None;
-        for part in call.children() {
-            match part.kind() {
-                // `alias::name`: the callee.
-                SyntaxKind::QualifiedName => {}
-                SyntaxKind::ReturnType => {
-                    result = Some(type_at(&part.children().next()?)?);
-                }
-                kind if is_type(kind) => operands.push(type_at(&part)?),
-                _ => return None,
+        for part in call.requirement_operands() {
+            if !part.requirement_type() {
+                return None;
             }
+            operands.push(type_at(&part)?);
         }
+        let result = match call.operand(Operand::Result) {
+            Some(part) => Some(type_at(&part)?),
+            None => None,
+        };
         Some((
             OperatorRef {
                 module,
@@ -1985,32 +2029,28 @@ impl<'a> Typer<'a> {
     /// not matter.
     fn field_guarantees(
         &self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         subject: Location,
         field: &Type,
     ) -> Vec<(OperatorRef, Vec<Type>, Option<Type>)> {
-        match node.kind() {
-            SyntaxKind::ConstraintParen => node
-                .children()
-                .next()
-                .map(|inner| self.field_guarantees(&inner, subject, field))
-                .unwrap_or_default(),
-            SyntaxKind::ConstraintBinary => {
-                let mut sides = node.children();
+        let node = &node.condition_term();
+        match node.predicate() {
+            Some(Predicate::And | Predicate::Or) => {
+                let mut sides = node.parts();
                 let (Some(left), Some(right)) = (sides.next(), sides.next()) else {
                     return Vec::new();
                 };
                 let mut left = self.field_guarantees(&left, subject, field);
                 let right = self.field_guarantees(&right, subject, field);
-                if has_token(node, SyntaxKind::AmpAmp) {
+                if node.predicate() == Some(Predicate::And) {
                     left.extend(right);
                 } else {
                     left.retain(|guarantee| right.contains(guarantee));
                 }
                 left
             }
-            SyntaxKind::ConstraintEach => {
-                let mut parts = node.children();
+            None if node.quantifier() == Some(CollectionMode::All) => {
+                let mut parts = node.parts();
                 let (Some((_, name)), Some(body)) =
                     (parts.next().and_then(field_view), parts.next())
                 else {
@@ -2018,30 +2058,21 @@ impl<'a> Typer<'a> {
                 };
                 // The parameter the name is bound to, however it is
                 // spelled: `s::Row` names no generic parameter `Row`.
-                let at = Location::new(self.env.file, name.span());
-                let bound_to = self
-                    .env
-                    .module
-                    .uses
-                    .iter()
-                    .find_map(|used| match used.binding {
-                        Binding::Local {
-                            at: declared,
-                            kind: LocalKind::GenericParameter,
-                        } if used.at == at => Some(declared),
-                        _ => None,
-                    });
-                let Some(bound) = tokens(node)
-                    .filter(|token| token.kind() == SyntaxKind::Ident)
-                    .nth(1)
-                else {
+                let bound_to = match self.binding(&name) {
+                    Some(Binding::Local {
+                        at,
+                        kind: LocalKind::GenericParameter,
+                    }) => Some(*at),
+                    _ => None,
+                };
+                let Some(bound) = node.tokens().filter(|token| token.is_identifier()).nth(1) else {
                     return Vec::new();
                 };
                 if bound_to != Some(subject) {
                     return Vec::new();
                 }
                 let binding = [(
-                    Location::new(self.env.file, bound.span()),
+                    Location::new(self.env.file, bound.span),
                     Argument::Type(field.clone()),
                 )];
                 self.stated_guarantees(&body, &binding)
@@ -2056,24 +2087,20 @@ impl<'a> Typer<'a> {
     /// resolve to alike.
     fn stated_guarantees(
         &self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         binding: &[(Location, Argument)],
     ) -> Vec<(OperatorRef, Vec<Type>, Option<Type>)> {
-        match node.kind() {
-            SyntaxKind::ConstraintCall => self.requirement_of(node, binding).into_iter().collect(),
-            SyntaxKind::ConstraintParen => node
-                .children()
-                .next()
-                .map(|inner| self.stated_guarantees(&inner, binding))
-                .unwrap_or_default(),
-            SyntaxKind::ConstraintBinary => {
-                let mut sides = node.children();
+        let node = &node.condition_term();
+        match node.predicate() {
+            Some(Predicate::Call) => self.requirement_of(node, binding).into_iter().collect(),
+            Some(Predicate::And | Predicate::Or) => {
+                let mut sides = node.parts();
                 let (Some(left), Some(right)) = (sides.next(), sides.next()) else {
                     return Vec::new();
                 };
                 let mut left = self.stated_guarantees(&left, binding);
                 let right = self.stated_guarantees(&right, binding);
-                if has_token(node, SyntaxKind::AmpAmp) {
+                if node.predicate() == Some(Predicate::And) {
                     left.extend(right);
                 } else {
                     left.retain(|guarantee| right.contains(guarantee));
@@ -2425,29 +2452,18 @@ fn requirement_inputs<'a>(
 /// A requirement as it is read at a call ([`Typer::requirements_read`]):
 /// the operator it names, the types it is supplied with, each with
 /// where it is written, and the type its arrow states.
-type Read = (OperatorRef, Vec<(SyntaxNode, Type)>, Option<Type>);
+type Read = (OperatorRef, Vec<(SourceUse, Type)>, Option<Type>);
 
-type RequirementType<'a> = dyn Fn(&SyntaxNode) -> Option<Type> + 'a;
+type RequirementType<'a> = dyn Fn(&SourceUse) -> Option<Type> + 'a;
 
 /// The operator a constraint call names (GEN-16), through the binding
 /// `resolve` gave its callee. `None` for a predicate, which names no
 /// operator, and for a callee that binds no declaration.
-fn named_operator(
-    program: &Program,
-    declared_in: &crate::Module,
-    file: FileId,
-    call: &SyntaxNode,
-) -> Option<OperatorRef> {
-    let name = name_token(call)?;
-    let start = name.span().start;
-    let used = declared_in
-        .uses
-        .iter()
-        .find(|used| used.at.file == file && used.at.span.start == start)?;
+fn named_operator(program: &Program, call: &SourceUse) -> Option<OperatorRef> {
     let Binding::Declarations {
         module,
         declarations,
-    } = &used.binding
+    } = program.binding_of(call.owner, call.used)?
     else {
         return None;
     };
@@ -2463,27 +2479,22 @@ fn named_operator(
 /// Read a GEN-16 requirement using the types in scope at this occurrence.
 pub(super) fn read_requirement(
     program: &Program,
-    declared_in: &crate::Module,
-    file: FileId,
-    call: &SyntaxNode,
+    call: &SourceUse,
     written: &RequirementType<'_>,
 ) -> Option<Read> {
-    let operator = named_operator(program, declared_in, file, call)?;
+    let operator = named_operator(program, call)?;
     let mut operands = Vec::new();
-    let mut result = None;
-    for part in call.children() {
-        match part.kind() {
-            SyntaxKind::QualifiedName => {}
-            SyntaxKind::ReturnType => result = Some(written(&part.children().next()?)?),
-            // An indexed operand is a type only where the read table
-            // resolved it to a pack member (GEN-17).
-            kind if is_type(kind) || kind == SyntaxKind::IndexExpr => {
-                let ty = written(&part)?;
-                operands.push((part, ty));
-            }
-            _ => return None,
+    for part in call.requirement_operands() {
+        if !part.requirement_type() && !part.index_operand() {
+            return None;
         }
+        let ty = written(&part)?;
+        operands.push((part, ty));
     }
+    let result = match call.operand(Operand::Result) {
+        Some(part) => Some(written(&part)?),
+        None => None,
+    };
     Some((operator, operands, result))
 }
 
@@ -2503,49 +2514,28 @@ pub(super) fn read_requirement(
 pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         for declaration in &module.declarations {
-            let Some(clause) = child(declaration.syntax.syntax_node(), SyntaxKind::RequiresClause)
-            else {
+            let Some(clause) = declaration.written_condition(program) else {
                 continue;
             };
             let file = module.files[declaration.file].file;
-            for call in clause
-                .descendants()
-                .filter(|node| node.kind() == SyntaxKind::ConstraintCall)
-            {
-                if named_operator(program, module, file, &call).is_none() {
+            for call in clause.operations().filter(|node| node.constraint_call()) {
+                if named_operator(program, &call).is_none() {
                     continue;
                 }
-                for operand in call.children() {
-                    // True where nothing is to be reported here: the
-                    // operand is a type, or is built on a name whose own
-                    // read has already reported it.
-                    let accepted = match operand.kind() {
-                        // The callee's name and the arrow the call states.
-                        SyntaxKind::QualifiedName | SyntaxKind::ReturnType => true,
-                        kind if is_type(kind) => true,
-                        // GEN-17: a pack member is a type where the read
-                        // pass recorded one.
-                        SyntaxKind::IndexExpr
-                            if module.written.iter().any(|written| {
-                                written.at.file == file
-                                    && written.at.span.start == operand.span().start
-                            }) =>
-                        {
-                            true
-                        }
-                        // UNIT-10: an index built on a name nothing binds
-                        // is already `name.unknown` where it is read. The
-                        // unresolved name gives no basis for classing the
-                        // operand a value, so no finding stands here.
-                        SyntaxKind::IndexExpr => !indexes_a_bound_name(module, file, &operand),
-                        _ => false,
-                    };
-                    if accepted {
+                for operand in call.requirement_operands() {
+                    // GEN-17: a resolved pack member supplies a type.
+                    // UNIT-10: leave an unbound index to name resolution.
+                    if operand.requirement_type()
+                        || operand.index_operand()
+                            && (program.written_of(operand.owner, operand.used).is_some()
+                                || !indexes_a_bound_name(program, &operand))
+                    {
                         continue;
                     }
-                    let what = match operand.kind() {
-                        SyntaxKind::ConstraintSet => "a set",
-                        _ => "a value",
+                    let what = if operand.constraint_set() {
+                        "a set"
+                    } else {
+                        "a value"
                     };
                     diagnostics.emit(error(
                         Category::Constraint,
@@ -2566,21 +2556,10 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
 /// where the name is read, `name.unknown`, and gives no basis for saying
 /// the operand is a value. An index of any other shape is no name of the
 /// program and stays a value.
-fn indexes_a_bound_name(module: &crate::Module, file: FileId, operand: &SyntaxNode) -> bool {
-    let Some(base) = operand
-        .children()
-        .next()
-        .filter(|base| base.kind() == SyntaxKind::NameExpr)
-    else {
-        return false;
-    };
-    let Some(name) = name_token(&base) else {
-        return false;
-    };
-    // The resolver records a use where the name is written (UNIT-10),
-    // which for a qualified name is its last part, the one this reads.
-    let at = Location::new(file, name.span());
-    module.uses.iter().any(|used| used.at == at)
+fn indexes_a_bound_name(program: &Program, operand: &SourceUse) -> bool {
+    operand
+        .operand(Operand::Base)
+        .is_some_and(|base| base.is_name() && program.binding_of(base.owner, base.used).is_some())
 }
 
 /// Why FMT-5 finds no conversion to text ([`Typer::text_converter`]).
@@ -2631,16 +2610,12 @@ struct RequiredPlace {
 
 /// The constraint calls of a condition that hold wherever the condition
 /// does: the condition itself, and each side of an `&&` (GEN-15).
-fn required_calls(node: &SyntaxNode, calls: &mut Vec<SyntaxNode>) {
-    match node.kind() {
-        SyntaxKind::ConstraintCall => calls.push(node.clone()),
-        SyntaxKind::ConstraintParen => {
-            if let Some(inner) = node.children().next() {
-                required_calls(&inner, calls);
-            }
-        }
-        SyntaxKind::ConstraintBinary if has_token(node, SyntaxKind::AmpAmp) => {
-            for side in node.children() {
+fn required_calls(node: &SourceUse, calls: &mut Vec<SourceUse>) {
+    let node = &node.condition_term();
+    match node.predicate() {
+        Some(Predicate::Call) => calls.push(node.clone()),
+        Some(Predicate::And) => {
+            for side in node.parts() {
                 required_calls(&side, calls);
             }
         }
@@ -2701,37 +2676,30 @@ pub(super) fn each_member_sets(
     module: usize,
     candidate: &Declaration,
 ) -> Vec<EachMemberSet> {
-    let Some(condition) = child(candidate.syntax.syntax_node(), SyntaxKind::RequiresClause)
-        .and_then(|clause| clause.children().next())
-    else {
+    let Some(condition) = candidate.written_condition(program) else {
         return Vec::new();
     };
     let declared_in = &program.modules[module];
     let file = declared_in.files[candidate.file].file;
-    let written = |node: &SyntaxNode| {
-        declared_in
-            .written
-            .iter()
-            .find(|read| read.at.file == file && read.at.span.start == node.span().start)
-            .map(|read| &read.ty)
+    let written = |node: &SourceUse| {
+        program
+            .written_of(node.owner, node.used)
+            .map(|entry| &entry.ty)
     };
     let mut terms = Vec::new();
     conjoined_terms(
         &condition,
-        &|kind| kind == SyntaxKind::ConstraintEach,
+        &|kind| kind.quantifier() == Some(CollectionMode::All),
         &mut terms,
     );
     let mut sets = Vec::new();
     for term in terms {
         // `each` itself is the first name, and the key the second.
-        let Some(key) = tokens(&term)
-            .filter(|token| token.kind() == SyntaxKind::Ident)
-            .nth(1)
-        else {
+        let Some(key) = term.tokens().filter(|token| token.is_identifier()).nth(1) else {
             continue;
         };
-        let key = Location::new(file, key.span());
-        let mut parts = term.children();
+        let key = Location::new(file, key.span);
+        let mut parts = term.parts();
         let (Some((view, visited)), Some(body)) = (parts.next().and_then(pack_view), parts.next())
         else {
             continue;
@@ -2742,14 +2710,14 @@ pub(super) fn each_member_sets(
         let mut relations = Vec::new();
         conjoined_relations(&body, &mut relations);
         for relation in relations {
-            if !tokens(&relation).any(|token| token.text() == "in") {
+            if relation.predicate() != Some(Predicate::Membership) {
                 continue;
             }
-            let mut operands = relation.children();
+            let mut operands = relation.parts();
             let (Some(member), Some(set)) = (operands.next(), operands.next()) else {
                 continue;
             };
-            if set.kind() != SyntaxKind::ConstraintSet {
+            if !set.constraint_set() {
                 continue;
             }
             let Some(Type::PackMember {
@@ -2764,7 +2732,7 @@ pub(super) fn each_member_sets(
                 continue;
             }
             let Some(types) = set
-                .children()
+                .parts()
                 .map(|item| written(&item).cloned())
                 .collect::<Option<Vec<_>>>()
             else {
@@ -2783,62 +2751,48 @@ pub(super) fn each_member_sets(
 
 /// The relations of a condition that hold wherever the condition does
 /// (GEN-15).
-fn conjoined_relations(node: &SyntaxNode, relations: &mut Vec<SyntaxNode>) {
-    conjoined_terms(
-        node,
-        &|kind| kind == SyntaxKind::ConstraintRelation,
-        relations,
-    );
+fn conjoined_relations(node: &SourceUse, relations: &mut Vec<SourceUse>) {
+    conjoined_terms(node, &|kind| kind.relation(), relations);
 }
 
 /// Select terms only from the condition itself and the sides of `&&`.
 pub(super) fn conjoined_terms(
-    node: &SyntaxNode,
-    take: &dyn Fn(SyntaxKind) -> bool,
-    terms: &mut Vec<SyntaxNode>,
+    node: &SourceUse,
+    take: &dyn Fn(&SourceUse) -> bool,
+    terms: &mut Vec<SourceUse>,
 ) {
-    match node.kind() {
-        kind if take(kind) => terms.push(node.clone()),
-        SyntaxKind::ConstraintParen => {
-            if let Some(inner) = node.children().next() {
-                conjoined_terms(&inner, take, terms);
-            }
+    let node = &node.condition_term();
+    if take(node) {
+        terms.push(node.clone());
+    } else if node.predicate() == Some(Predicate::And) {
+        for side in node.parts() {
+            conjoined_terms(&side, take, terms);
         }
-        SyntaxKind::ConstraintBinary if has_token(node, SyntaxKind::AmpAmp) => {
-            for side in node.children() {
-                conjoined_terms(&side, take, terms);
-            }
-        }
-        _ => {}
     }
 }
 
 /// The set of each requirement `name in {...}` in `node`: the relation
 /// itself, the sides of an `&&`, and those in parentheses. Each must
 /// hold, so the name is in every one of them.
-fn result_sets(node: &SyntaxNode, name: &str, sets: &mut Vec<SyntaxNode>) {
-    match node.kind() {
-        SyntaxKind::ConstraintRelation => {
-            let operands: Vec<SyntaxNode> = node.children().collect();
+fn result_sets(node: &SourceUse, name: &str, sets: &mut Vec<SourceUse>) {
+    let node = &node.condition_term();
+    match node.predicate() {
+        Some(Predicate::Membership | Predicate::Is | Predicate::Equal | Predicate::NotEqual) => {
+            let operands: Vec<SourceUse> = node.parts().collect();
             let [left, right] = operands.as_slice() else {
                 return;
             };
-            let named = left.kind() == SyntaxKind::NamedType
-                && left.text().to_string().trim() == name
-                && right.kind() == SyntaxKind::ConstraintSet
-                && tokens(node).any(|token| token.text() == "in");
+            let named = left.named_type()
+                && left.text().trim() == name
+                && right.constraint_set()
+                && node.predicate() == Some(Predicate::Membership);
             if named {
                 sets.push(right.clone());
             }
         }
-        SyntaxKind::ConstraintBinary if has_token(node, SyntaxKind::AmpAmp) => {
-            for side in node.children() {
+        Some(Predicate::And) => {
+            for side in node.parts() {
                 result_sets(&side, name, sets);
-            }
-        }
-        SyntaxKind::ConstraintParen => {
-            if let Some(inner) = node.children().next() {
-                result_sets(&inner, name, sets);
             }
         }
         _ => {}
@@ -3054,15 +3008,8 @@ pub(super) fn instances_hold(
                 .test_only
                 .then(|| crate::TestCandidateScope::of(program, module))
                 .flatten();
-            let span = module.declarations[position].syntax.syntax_node().span();
-            let file = module.files[module.declarations[position].file].file;
-            for written in &module.written {
-                if written.at.file == file
-                    && written.at.span.start >= span.start
-                    && written.at.span.end <= span.end
-                {
-                    applied_in(&written.ty, written.at, scope, &mut made);
-                }
+            for written in program.owner_annotations(module.declarations[position].typing_owner()) {
+                applied_in(&written.ty, written.at, scope, &mut made);
             }
             if !declared.is_empty()
                 && super::operator_defaults::selects_configuration(program, module, position)
@@ -3163,7 +3110,6 @@ pub(super) fn instances_hold(
         // `Outer<T>?` is told for each instance.
         let scope = crate::TestCandidateScope::of(program, module);
         for (owner, test) in module.tests.iter().enumerate() {
-            let span = test.syntax.syntax_node().span();
             let file = module.files[test.file].file;
             let within = |at: Location, outer: hgl_source::Span| {
                 at.file == file && at.span.start >= outer.start && at.span.end <= outer.end
@@ -3174,12 +3120,10 @@ pub(super) fn instances_hold(
                 .declarations
                 .iter()
                 .filter(|declaration| declaration.test_owner == Some(owner))
-                .map(|declaration| declaration.syntax.syntax_node().span())
+                .map(|declaration| declaration.extent(program))
                 .collect();
-            for written in &module.written {
-                if within(written.at, span)
-                    && !nested.iter().any(|inner| within(written.at, *inner))
-                {
+            for written in program.owner_annotations(test.owner) {
+                if !nested.iter().any(|inner| within(written.at, *inner)) {
                     applied_in(&written.ty, written.at, scope, &mut given);
                 }
             }
@@ -3369,7 +3313,7 @@ pub(super) fn instances_hold(
                 && diagnostics.as_slice()[..declared_reports]
                     .iter()
                     .any(|report| {
-                        let span = declaration.syntax.syntax_node().span();
+                        let span = declaration.extent(program);
                         report.severity == Severity::Error
                             && report.primary.file == declaration.at.file
                             && (span.start..span.end).contains(&report.primary.span.start)
@@ -5481,15 +5425,15 @@ pub(super) fn category_holds(program: &Program, ty: &Type, categories: Categorie
         _ => return None,
     };
     for (index, module) in program.modules.iter().enumerate() {
-        for position in 0..module.declarations.len() {
+        for (position, declaration) in module.declarations.iter().enumerate() {
             let Some((parameters, condition)) = required(program, (index, position)) else {
                 continue;
             };
             if parameters.iter().any(|generic| generic.at == at) {
-                let file = module.declarations[position].at.file;
+                let file = declaration.at.file;
                 // A stated set within those asked holds; one apart from
                 // them does not, and neither does one that excludes them.
-                return category_facts(&condition, module, file, subject, true)
+                return category_facts(&condition, program, file, subject, true)
                     .into_iter()
                     .find_map(|(stated, positive)| {
                         if positive && stated.within(categories) {
@@ -5537,27 +5481,25 @@ fn guaranteed_member(program: &Program, pack: Location, key: &Constant) -> bool 
 /// (GEN-3). Negation reverses these operations rather than turning a
 /// non-struct into an enum.
 fn category_facts(
-    node: &SyntaxNode,
-    module: &crate::Module,
+    node: &SourceUse,
+    program: &Program,
     file: FileId,
     subject: CategorySubject<'_>,
     positive: bool,
 ) -> Vec<(Categories, bool)> {
-    match node.kind() {
-        SyntaxKind::ConstraintParen => node.children().next().map_or_else(Vec::new, |inner| {
-            category_facts(&inner, module, file, subject, positive)
+    let node = &node.condition_term();
+    match node.predicate() {
+        Some(Predicate::Not) => node.parts().next().map_or_else(Vec::new, |inner| {
+            category_facts(&inner, program, file, subject, !positive)
         }),
-        SyntaxKind::ConstraintNot => node.children().next().map_or_else(Vec::new, |inner| {
-            category_facts(&inner, module, file, subject, !positive)
-        }),
-        SyntaxKind::ConstraintBinary => {
-            let mut children = node.children();
+        Some(Predicate::And | Predicate::Or) => {
+            let mut children = node.parts();
             let (Some(left), Some(right)) = (children.next(), children.next()) else {
                 return Vec::new();
             };
-            let mut left = category_facts(&left, module, file, subject, positive);
-            let right = category_facts(&right, module, file, subject, positive);
-            if has_token(node, SyntaxKind::AmpAmp) == positive {
+            let mut left = category_facts(&left, program, file, subject, positive);
+            let right = category_facts(&right, program, file, subject, positive);
+            if (node.predicate() == Some(Predicate::And)) == positive {
                 left.extend(right);
                 return left;
             }
@@ -5581,7 +5523,7 @@ fn category_facts(
             }
             either
         }
-        SyntaxKind::ConstraintEach if positive => {
+        None if positive && node.quantifier() == Some(CollectionMode::All) => {
             let at = match subject {
                 CategorySubject::Parameter(at)
                 | CategorySubject::Member {
@@ -5593,16 +5535,11 @@ fn category_facts(
                     guaranteed: false, ..
                 } => return Vec::new(),
             };
-            let mut children = node.children();
+            let mut children = node.parts();
             let (Some(view), Some(body)) = (children.next(), children.next()) else {
                 return Vec::new();
             };
-            let names_subject = |name: &SyntaxToken| {
-                module.uses.iter().any(|used| {
-                    used.at == Location::new(file, name.span())
-                        && matches!(&used.binding, Binding::Local { at: declared, .. } if *declared == at)
-                })
-            };
+            let names_subject = |name: &SourceUse| matches!(program.binding_of(name.owner,name.used),Some(Binding::Local{at:declared,..}) if *declared==at);
             // GEN-10: over a type that is no struct an `each` over
             // `field_types(S)` does not hold, so where it must hold `S`
             // is a struct, abstract or not.
@@ -5616,47 +5553,35 @@ fn category_facts(
             let Some((view, name)) = pack_view(view) else {
                 return Vec::new();
             };
-            if view.text() != "types" || !module.uses.iter().any(|used|
-                used.at == Location::new(file, name.span())
-                    && matches!(&used.binding, Binding::Local { at: declared, .. } if *declared == at)) {
+            if view.text() != "types" || !names_subject(&name) {
                 return Vec::new();
             }
-            let Some(bound) = tokens(node)
-                .filter(|token| token.kind() == SyntaxKind::Ident)
-                .nth(1)
-            else {
+            let Some(bound) = node.tokens().filter(|token| token.is_identifier()).nth(1) else {
                 return Vec::new();
             };
             category_facts(
                 &body,
-                module,
+                program,
                 file,
-                CategorySubject::Parameter(Location::new(file, bound.span())),
+                CategorySubject::Parameter(Location::new(file, bound.span)),
                 true,
             )
         }
-        SyntaxKind::ConstraintRelation if tokens(node).any(|token| token.text() == "in") => {
-            let mut children = node.children();
+        Some(Predicate::Membership) => {
+            let mut children = node.parts();
             let (Some(left), Some(right)) = (children.next(), children.next()) else {
                 return Vec::new();
             };
-            if right.kind() != SyntaxKind::ConstraintCategory {
+            if !right.category_operand() {
                 return Vec::new();
             }
             let matches = match subject {
-                CategorySubject::Parameter(at) => name_token(&left).is_some_and(|name| {
-                    module.uses.iter().any(|used| {
-                        used.at == Location::new(file, name.span())
-                            && matches!(&used.binding, Binding::Local { at: declared, .. } if *declared == at)
-                    })
-                }),
+                CategorySubject::Parameter(at) => matches!(program.binding_of(left.owner,left.used),Some(Binding::Local{at:declared,..}) if *declared==at),
                 // GEN-17: a category asserted for one reflected key is
                 // evidence only for that member.
-                CategorySubject::Member { pack, key, .. } => module.written.iter().any(|written| {
-                    written.at.file == file
-                        && written.at.span.start == left.span().start
-                        && matches!(&written.ty, Type::PackMember { pack: written_pack, key: written_key, .. }
-                            if *written_pack == pack && written_key.value.same(&key.value) == Some(true))
+                CategorySubject::Member { pack, key, .. } => program.written_of(left.owner,left.used).is_some_and(|written| {
+                    matches!(&written.ty, Type::PackMember { pack: written_pack, key: member_key, .. }
+                            if *written_pack == pack && member_key.value.same(&key.value) == Some(true))
                 }),
             };
             if !matches {
@@ -5669,7 +5594,7 @@ fn category_facts(
 }
 
 /// What a candidate's condition is checked against at a call.
-pub(super) struct Condition<'c, N = SyntaxNode> {
+pub(super) struct Condition<'c> {
     /// Declaration identities used to prove category facts of symbolic types.
     pub(super) program: &'c Program,
     /// The value an option has at the call: what the call gives it, or
@@ -5678,19 +5603,19 @@ pub(super) struct Condition<'c, N = SyntaxNode> {
     /// What a constant the condition compares the option named with
     /// comes to, as a value of the option's type (`crate::constant`).
     /// `None` when it is no constant this pass reads.
-    pub(super) constant: &'c dyn Fn(&N, &str) -> Option<ConstantValue>,
+    pub(super) constant: &'c dyn Fn(&SourceUse, &str) -> Option<ConstantValue>,
     /// What a generic parameter of the candidate stands for at the
     /// call. `None` for a name that is no generic parameter of it.
     pub(super) type_of: &'c dyn Fn(&str) -> Option<Type>,
     /// What a type written in the condition means, the candidate's
     /// generic parameters in place. `None` for what is no type, or is
     /// not known.
-    pub(super) written: &'c dyn Fn(&N) -> Option<Type>,
+    pub(super) annotation: &'c dyn Fn(&SourceUse) -> Option<Type>,
     /// Whether a named operator requirement written in the condition
     /// holds at the call (GEN-16). `None` when it cannot be told.
-    pub(super) callable: &'c dyn Fn(&N) -> Option<bool>,
+    pub(super) callable: &'c dyn Fn(&SourceUse) -> Option<bool>,
     /// A category fact, including a caller's stated generic requirement.
-    pub(super) category: &'c dyn Fn(&N, Categories) -> Option<bool>,
+    pub(super) category: &'c dyn Fn(&SourceUse, Categories) -> Option<bool>,
     /// Set where a comparison is not told because a value it compares
     /// is one this compiler does not work out: a constant held by its
     /// name, or one not worked out. Such a constant is not taken as
@@ -5894,7 +5819,7 @@ fn typed_alike(left: &Type, right: &Type, of: &Condition) -> Option<bool> {
 fn required(
     program: &Program,
     (module, declaration): (usize, usize),
-) -> Option<(&[GenericParameter], SyntaxNode)> {
+) -> Option<(&[GenericParameter], SourceUse)> {
     let declared_in = &program.modules[module];
     let parameters: &[GenericParameter] = match declared_in.details.get(declaration)? {
         Detail::Callable(signature) => &signature.generics,
@@ -5902,15 +5827,14 @@ fn required(
         _ => return None,
     };
     let declared = &declared_in.declarations[declaration];
-    let clause = child(declared.syntax.syntax_node(), SyntaxKind::RequiresClause)?;
-    Some((parameters, clause.children().next()?))
+    Some((parameters, declared.written_condition(program)?))
 }
 
 /// An option of a candidate, by its name, with its type and the value a
 /// call gives it, a default included (GEN-6).
 pub(super) type CandidateOption = (String, Type, ConstantValue);
 
-type QuantifiedCall<'a> = dyn Fn(&SyntaxNode, &RequirementType<'_>) -> Option<bool> + 'a;
+type QuantifiedCall<'a> = dyn Fn(&SourceUse, &RequirementType<'_>) -> Option<bool> + 'a;
 
 /// What the place a `requires` is tested at says of it, beyond the
 /// generic arguments ([`requires_holds`]).
@@ -5923,10 +5847,10 @@ struct Told<'t> {
     /// What a constant written in the condition comes to as a value of
     /// the type given (`crate::constant`), read where the declaration
     /// is written. `None` where it is no constant read so.
-    constant: &'t dyn Fn(&SyntaxNode, Option<&Type>) -> Option<ConstantValue>,
+    constant: &'t dyn Fn(&SourceUse, Option<&Type>) -> Option<ConstantValue>,
     /// Whether a named operator requirement holds (GEN-16). `None`
     /// when it cannot be told.
-    callable: &'t dyn Fn(&SyntaxNode) -> Option<bool>,
+    callable: &'t dyn Fn(&SourceUse) -> Option<bool>,
     /// Read a requirement using this iteration's bound type or key.
     quantified: &'t QuantifiedCall<'t>,
     /// See [`Condition::unvalued`].
@@ -5954,7 +5878,7 @@ pub(super) fn declared_requirement(
         &Told {
             symbolic_member: false,
             options: &[],
-            constant: &|node, ty| crate::syntax::constant_read(node, ty, scope).ok(),
+            constant: &|node, ty| crate::constant::read((node.owner, node.used), ty, scope).ok(),
             callable: &|_| None,
             quantified: &|_, _| None,
             unvalued: &std::cell::Cell::new(false),
@@ -5973,7 +5897,7 @@ fn requires_holds(
     program: &Program,
     (module, declaration): (usize, usize),
     generics: &[Argument],
-    condition: &SyntaxNode,
+    condition: &SourceUse,
     place: &Told,
 ) -> Option<bool> {
     let (parameters, _) = required(program, (module, declaration))?;
@@ -6017,14 +5941,10 @@ fn requires_holds(
         }
     };
     let file = declared_in.files[declared.file].file;
-    let pack = |view: &SyntaxToken, name: &str| -> Option<&hir::TypePackArgument> {
+    let pack = |view: &SourceUse, name: &str| -> Option<&hir::TypePackArgument> {
         // `types` here is the language's pack view. A resolved name
         // belongs to a different declaration.
-        if declared_in
-            .uses
-            .iter()
-            .any(|used| used.at == Location::new(file, view.span()))
-        {
+        if program.binding_of(view.owner, view.used).is_some() {
             return None;
         }
         let parameter = parameters.iter().position(|generic| generic.name == name)?;
@@ -6034,12 +5954,8 @@ fn requires_holds(
             .find(|pack| pack.parameter == parameter)
     };
     let pack_types = super::dependent_packs::PackTypes::new(parameters, place.type_packs);
-    let keyed_type = |node: &SyntaxNode, keys: &[ConstraintKey<'_>]| -> Option<Type> {
-        let start = node.span().start;
-        let read = declared_in
-            .written
-            .iter()
-            .find(|written| written.at.file == file && written.at.span.start == start)?;
+    let keyed_type = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
+        let read = program.written_of(node.owner, node.used)?;
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
         // GEN-10: a known outer shape can rule out a quantified entry
@@ -6066,20 +5982,16 @@ fn requires_holds(
             }
         }
     };
-    let written = |node: &SyntaxNode| keyed_type(node, &[]);
+    let written = |node: &SourceUse| keyed_type(node, &[]);
     // GEN-10: `field_types(Row)` names a type where the declaration is
     // written: a struct, an enum or a native type, over which neither
     // quantifier holds. A struct that takes generic arguments names no
     // one type.
-    let named = |name: &SyntaxToken| -> Option<Type> {
-        let used = declared_in
-            .uses
-            .iter()
-            .find(|used| used.at == Location::new(file, name.span()))?;
+    let named = |name: &SourceUse| -> Option<Type> {
         let Binding::Declarations {
             module,
             declarations,
-        } = &used.binding
+        } = program.binding_of(name.owner, name.used)?
         else {
             return None;
         };
@@ -6117,8 +6029,8 @@ fn requires_holds(
             })
         })
     };
-    let callable = |call: &SyntaxNode, keys: &[ConstraintKey<'_>]| {
-        let written = |operand: &SyntaxNode| {
+    let callable = |call: &SourceUse, keys: &[ConstraintKey<'_>]| {
+        let written = |operand: &SourceUse| {
             let ty = placed(keyed_type(operand, keys)?, &own);
             (whole(&ty) && !names_parameter(&ty)).then_some(ty)
         };
@@ -6126,7 +6038,7 @@ fn requires_holds(
     };
     // A constant the condition compares an option with is a value of
     // the option's type (EXPR-5), its generic parameters in place.
-    let constant = |node: &SyntaxNode, name: &str| -> Option<ConstantValue> {
+    let constant = |node: &SourceUse, name: &str| -> Option<ConstantValue> {
         if let Some((_, ty, _)) = given(name) {
             return (place.constant)(node, Some(ty));
         }
@@ -6136,14 +6048,14 @@ fn requires_holds(
         };
         (place.constant)(node, Some(&ty))
     };
-    let category = |node: &SyntaxNode, category| {
-        let raw = (node.kind() == SyntaxKind::NamedType)
-            .then(|| name_token(node))
+    let category = |node: &SourceUse, category| {
+        let raw = (node.named_type())
+            .then(|| node.name())
             .flatten()
             .and_then(|name| {
                 parameters
                     .iter()
-                    .position(|generic| generic.name == name.text())
+                    .position(|generic| generic.name == name.text.as_ref())
             })
             .and_then(|index| generics.get(index))
             .and_then(|argument| match argument {
@@ -6151,10 +6063,7 @@ fn requires_holds(
                 Argument::Constant(_) | Argument::NoResult => None,
             })
             .or_else(|| {
-                let read = declared_in
-                    .written
-                    .iter()
-                    .find(|read| read.at.file == file && read.at.span.start == node.span().start)?;
+                let read = program.written_of(node.owner, node.used)?;
                 pack_types.project(&read.ty, &map).ok()
             })?;
         category_holds(program, &raw, category)
@@ -6166,7 +6075,7 @@ fn requires_holds(
             value_of: &value_of,
             constant: &constant,
             type_of: &type_of,
-            written: &written,
+            annotation: &written,
             callable: place.callable,
             category: &category,
             unvalued: place.unvalued,
@@ -6174,7 +6083,7 @@ fn requires_holds(
         Some(&PackScope {
             file,
             pack: &pack,
-            written: &keyed_type,
+            annotation: &keyed_type,
             callable: &callable,
             constant: place.constant,
             named: &named,
@@ -6190,7 +6099,7 @@ fn unmet(
     program: &Program,
     (module, declaration): (usize, usize),
     at: Location,
-    condition: &SyntaxNode,
+    condition: &SourceUse,
 ) -> hgl_diagnostics::Diagnostic {
     let declared_in = &program.modules[module];
     let declared = &declared_in.declarations[declaration];
@@ -6223,7 +6132,7 @@ fn untold(
     program: &Program,
     (module, declaration): (usize, usize),
     at: Location,
-    condition: &SyntaxNode,
+    condition: &SourceUse,
 ) -> hgl_diagnostics::Diagnostic {
     untold_with_reason(
         program,
@@ -6240,7 +6149,7 @@ fn untold_with_reason(
     program: &Program,
     (module, declaration): (usize, usize),
     at: Location,
-    condition: &SyntaxNode,
+    condition: &SourceUse,
     reason: &str,
 ) -> hgl_diagnostics::Diagnostic {
     let declared_in = &program.modules[module];
@@ -6328,7 +6237,7 @@ fn struct_applications(ty: &Type, found: &mut Vec<((usize, usize), Vec<Argument>
 /// condition "may use type/category membership, equalities": of a
 /// generic parameter, `T == i64` or `T in {i64, f64}`. GEN-15:
 /// "negation binds before conjunction, which binds before disjunction".
-pub(super) fn holds(node: &SyntaxNode, of: &Condition) -> Option<bool> {
+pub(super) fn holds(node: &SourceUse, of: &Condition) -> Option<bool> {
     holds_with_packs(node, of, None, &[])
 }
 
@@ -6349,39 +6258,38 @@ impl ConstraintKey<'_> {
     }
 }
 
-type PackView<'a> = dyn Fn(&SyntaxToken, &str) -> Option<&'a hir::TypePackArgument> + 'a;
-type KeyedType<'a> = dyn Fn(&SyntaxNode, &[ConstraintKey<'_>]) -> Option<Type> + 'a;
-type KeyedCall<'a> = dyn Fn(&SyntaxNode, &[ConstraintKey<'_>]) -> Option<bool> + 'a;
-type ScopedConstant<'a> = dyn Fn(&SyntaxNode, Option<&Type>) -> Option<ConstantValue> + 'a;
+type PackView<'a> = dyn Fn(&SourceUse, &str) -> Option<&'a hir::TypePackArgument> + 'a;
+type KeyedType<'a> = dyn Fn(&SourceUse, &[ConstraintKey<'_>]) -> Option<Type> + 'a;
+type KeyedCall<'a> = dyn Fn(&SourceUse, &[ConstraintKey<'_>]) -> Option<bool> + 'a;
+type ScopedConstant<'a> = dyn Fn(&SourceUse, Option<&Type>) -> Option<ConstantValue> + 'a;
 
 /// The known packs and written types of a declaration being specialized.
 struct PackScope<'a> {
     file: FileId,
     pack: &'a PackView<'a>,
-    written: &'a KeyedType<'a>,
+    annotation: &'a KeyedType<'a>,
     callable: &'a KeyedCall<'a>,
     constant: &'a ScopedConstant<'a>,
     /// The type a name written in the condition declares, a struct
     /// that takes no generic argument (GEN-10's `field_types(Row)`).
-    named: &'a dyn Fn(&SyntaxToken) -> Option<Type>,
+    named: &'a dyn Fn(&SourceUse) -> Option<Type>,
 }
 
 /// GEN-3: a disjunction of category memberships of one operand, written
 /// the same in each, as that operand and the categories it names.
-fn category_disjunction(node: &SyntaxNode) -> Option<(SyntaxNode, Categories)> {
-    match node.kind() {
-        SyntaxKind::ConstraintParen => category_disjunction(&node.children().next()?),
-        SyntaxKind::ConstraintBinary if has_token(node, SyntaxKind::PipePipe) => {
-            let mut sides = node.children();
+fn category_disjunction(node: &SourceUse) -> Option<(SourceUse, Categories)> {
+    let node = &node.condition_term();
+    match node.predicate() {
+        Some(Predicate::Or) => {
+            let mut sides = node.parts();
             let (left, categories) = category_disjunction(&sides.next()?)?;
             let (right, more) = category_disjunction(&sides.next()?)?;
             (left.text() == right.text()).then(|| (left, categories.union(more)))
         }
-        SyntaxKind::ConstraintRelation if tokens(node).any(|token| token.text() == "in") => {
-            let mut operands = node.children();
+        Some(Predicate::Membership) => {
+            let mut operands = node.parts();
             let (left, right) = (operands.next()?, operands.next()?);
-            (right.kind() == SyntaxKind::ConstraintCategory)
-                .then(|| (left, Categories::written(&right)))
+            (right.category_operand()).then(|| (left, Categories::written(&right)))
         }
         _ => None,
     }
@@ -6390,7 +6298,7 @@ fn category_disjunction(node: &SyntaxNode) -> Option<(SyntaxNode, Categories)> {
 /// GEN-3, GEN-13: whether the type `left` writes or describes is in one
 /// of the categories `category` holds.
 fn category_membership(
-    left: &SyntaxNode,
+    left: &SourceUse,
     category: Categories,
     of: &Condition,
     scope: Option<&PackScope<'_>>,
@@ -6398,14 +6306,12 @@ fn category_membership(
 ) -> Option<bool> {
     // The option is the lone name; the read pass has checked that it
     // names one.
-    let option = |operand: &SyntaxNode| {
-        (operand.kind() == SyntaxKind::NamedType)
-            .then(|| operand.text().to_string().trim().to_string())
-    };
+    let option =
+        |operand: &SourceUse| (operand.named_type()).then(|| operand.text().trim().to_string());
     // GEN-13: `type(e)` is a `Type`: the category is held by
     // the type it describes, and told only where that is
     // resolved. An unevaluated query is not told.
-    if left.kind() == SyntaxKind::TypeOfExpr {
+    if left.type_query_operand() {
         let ty = queried_option(left)
             .and_then(|name| (of.value_of)(&name))
             .and_then(|value| crate::constant::ordinary_type(of.program, &value))
@@ -6416,8 +6322,8 @@ fn category_membership(
         return category_holds(of.program, &ty?, category);
     }
     if option(left).and_then(|name| (of.value_of)(&name)).is_some()
-        || (left.kind() != SyntaxKind::NamedType
-            && !is_type(left.kind())
+        || (!left.named_type()
+            && !left.requirement_type()
             && scope.is_some_and(|scope| (scope.constant)(left, None).is_some()))
     {
         return Some(false);
@@ -6433,7 +6339,7 @@ fn category_membership(
                 })
         })
         .or_else(|| option(left).and_then(|name| (of.type_of)(&name)))
-        .or_else(|| (scope?.written)(left, keys));
+        .or_else(|| (scope?.annotation)(left, keys));
     if let Some(ty) = ty
         && let Some(held) = category_holds(of.program, &ty, category)
     {
@@ -6444,22 +6350,20 @@ fn category_membership(
 
 /// The verdict for a condition with any resolved type packs in scope.
 fn holds_with_packs(
-    node: &SyntaxNode,
+    node: &SourceUse,
     of: &Condition,
     scope: Option<&PackScope<'_>>,
     keys: &[ConstraintKey<'_>],
 ) -> Option<bool> {
-    match node.kind() {
-        SyntaxKind::ConstraintParen => holds_with_packs(&node.children().next()?, of, scope, keys),
-        SyntaxKind::ConstraintNot => {
-            holds_with_packs(&node.children().next()?, of, scope, keys).map(|held| !held)
+    let node = &node.condition_term();
+    match node.predicate() {
+        Some(Predicate::Not) => {
+            holds_with_packs(&node.parts().next()?, of, scope, keys).map(|held| !held)
         }
-        SyntaxKind::ConstraintEach | SyntaxKind::ConstraintAny => {
-            each_holds(node, of, scope?, keys)
-        }
-        SyntaxKind::ConstraintValue => {
-            let name = name_token(node)?;
-            match (of.value_of)(name.text()) {
+        None if node.quantifier().is_some() => each_holds(node, of, scope?, keys),
+        None if matches!(node.term(), Term::Ref(_)) => {
+            let name = node.name()?;
+            match (of.value_of)(name.text.as_ref()) {
                 Some(ConstantValue::Bool(value)) => Some(value),
                 _ => {
                     of.unvalued.set(true);
@@ -6468,22 +6372,22 @@ fn holds_with_packs(
             }
         }
         // GEN-16: a named operator requirement.
-        SyntaxKind::ConstraintCall => (of.callable)(node).or_else(|| {
+        Some(Predicate::Call) => (of.callable)(node).or_else(|| {
             if keys.is_empty() {
                 return None;
             }
             (scope?.callable)(node, keys)
         }),
-        SyntaxKind::ConstraintBinary => {
+        Some(Predicate::And | Predicate::Or) => {
             // GEN-3: `T in struct || T in abstract struct` asks whether T
             // is in either category, which a struct of either kind known
             // only as that answers where neither side alone is told.
             if let Some((left, categories)) = category_disjunction(node) {
                 return category_membership(&left, categories, of, scope, keys);
             }
-            let mut sides = node.children();
+            let mut sides = node.parts();
             let left = holds_with_packs(&sides.next()?, of, scope, keys);
-            let both = has_token(node, SyntaxKind::AmpAmp);
+            let both = node.predicate() == Some(Predicate::And);
             if left == Some(!both) {
                 return left;
             }
@@ -6497,22 +6401,21 @@ fn holds_with_packs(
                 _ => None,
             }
         }
-        SyntaxKind::ConstraintRelation => {
-            let operands: Vec<SyntaxNode> = node.children().collect();
+        Some(Predicate::Membership | Predicate::Is | Predicate::Equal | Predicate::NotEqual) => {
+            let operands: Vec<SourceUse> = node.parts().collect();
             let [left, right] = operands.as_slice() else {
                 return None;
             };
             // The option is the lone name; the read pass has checked
             // that it names one.
-            let option = |operand: &SyntaxNode| {
-                (operand.kind() == SyntaxKind::NamedType)
-                    .then(|| operand.text().to_string().trim().to_string())
+            let option = |operand: &SourceUse| {
+                (operand.named_type()).then(|| operand.text().trim().to_string())
             };
-            let within = tokens(node).any(|token| token.text() == "in");
-            if within && right.kind() == SyntaxKind::ConstraintCategory {
+            let within = node.predicate() == Some(Predicate::Membership);
+            if within && right.category_operand() {
                 return category_membership(left, Categories::written(right), of, scope, keys);
             }
-            let key = |operand: &SyntaxNode| {
+            let key = |operand: &SourceUse| {
                 let name = option(operand)?;
                 keys.iter()
                     .rev()
@@ -6537,8 +6440,11 @@ fn holds_with_packs(
                         .is_some(),
                 );
             }
-            if has_token(node, SyntaxKind::EqEq) || has_token(node, SyntaxKind::BangEq) {
-                let equal = has_token(node, SyntaxKind::EqEq);
+            if matches!(
+                node.predicate(),
+                Some(Predicate::Equal | Predicate::NotEqual)
+            ) {
+                let equal = node.predicate() == Some(Predicate::Equal);
                 if let Some((known, operand)) = key(left)
                     .map(|key| (key, right))
                     .or_else(|| key(right).map(|key| (key, left)))
@@ -6549,8 +6455,8 @@ fn holds_with_packs(
                     return known.equals(&other).map(|same| same == equal);
                 }
             }
-            let written = |operand: &SyntaxNode| {
-                (of.written)(operand).or_else(|| (scope?.written)(operand, keys))
+            let written = |operand: &SourceUse| {
+                (of.annotation)(operand).or_else(|| (scope?.annotation)(operand, keys))
             };
             // A generic parameter of the candidate: the condition is of
             // the type it stands for. `T == i64`, `T in {i64, f64}`.
@@ -6560,7 +6466,7 @@ fn holds_with_packs(
             // GEN-13: `type(N)` of a value parameter is the ordinary type
             // of the value the call gives it, and says nothing of what
             // that value is. With no value given it is not told.
-            let queried = |operand: &SyntaxNode| -> Option<Type> {
+            let queried = |operand: &SourceUse| -> Option<Type> {
                 let name = queried_option(operand)?;
                 let value = (of.value_of)(&name)?;
                 crate::constant::ordinary_type(of.program, &value)
@@ -6568,25 +6474,34 @@ fn holds_with_packs(
             if let Some(ty) = option(left)
                 .and_then(|name| (of.type_of)(&name))
                 .or_else(|| queried(left))
-                .or_else(|| (scope?.written)(left, keys))
+                .or_else(|| (scope?.annotation)(left, keys))
             {
-                return if has_token(node, SyntaxKind::EqEq) || has_token(node, SyntaxKind::BangEq) {
+                return if matches!(
+                    node.predicate(),
+                    Some(Predicate::Equal | Predicate::NotEqual)
+                ) {
                     typed_alike(&written(right)?, &ty, of)
-                        .map(|same| same == has_token(node, SyntaxKind::EqEq))
-                } else if within && right.kind() == SyntaxKind::ConstraintSet {
+                        .map(|same| same == (node.predicate() == Some(Predicate::Equal)))
+                } else if within && right.constraint_set() {
                     let mut found = Some(false);
                     let mut remaining = false;
-                    for member in right.children() {
+                    for member in right.parts() {
                         let Some(member_ty) = written(&member) else {
                             // GEN-3: an alternative that names
                             // `strip_null(T)` where T is not resolved
                             // supplies no type, at any depth; the set
                             // is the alternatives that remain.
-                            if member.kind() == SyntaxKind::StripNullType
-                                || member
-                                    .descendants()
-                                    .any(|part| part.kind() == SyntaxKind::StripNullType)
-                            {
+                            if member.operations().any(|part| {
+                                matches!(
+                                    part.term(),
+                                    Term::Apply {
+                                        head: Head::Primitive(Primitive::Type(
+                                            TypeConstructor::StripNull
+                                        )),
+                                        ..
+                                    }
+                                )
+                            }) {
                                 continue;
                             }
                             return None;
@@ -6606,14 +6521,16 @@ fn holds_with_packs(
                     None
                 };
             }
-            if (has_token(node, SyntaxKind::EqEq) || has_token(node, SyntaxKind::BangEq))
-                && let Some(ty) = option(right)
-                    .and_then(|name| (of.type_of)(&name))
-                    .or_else(|| queried(right))
-                    .or_else(|| (scope?.written)(right, keys))
+            if (matches!(
+                node.predicate(),
+                Some(Predicate::Equal | Predicate::NotEqual)
+            )) && let Some(ty) = option(right)
+                .and_then(|name| (of.type_of)(&name))
+                .or_else(|| queried(right))
+                .or_else(|| (scope?.annotation)(right, keys))
             {
                 return typed_alike(&written(left)?, &ty, of)
-                    .map(|same| same == has_token(node, SyntaxKind::EqEq));
+                    .map(|same| same == (node.predicate() == Some(Predicate::Equal)));
             }
             // What an operand that is a constant comes to as a value of
             // the option `name`'s type: the value another option has at
@@ -6621,15 +6538,18 @@ fn holds_with_packs(
             // membership of a constant in a set of constants", of two
             // options too: `N == M`, `N in {M, 5}`), and otherwise the
             // constant it is.
-            let operand = |operand: &SyntaxNode, name: &str| -> Option<ConstantValue> {
+            let operand = |operand: &SourceUse, name: &str| -> Option<ConstantValue> {
                 option(operand)
                     .and_then(|other| (of.value_of)(&other))
                     .or_else(|| (of.constant)(operand, name))
             };
-            if has_token(node, SyntaxKind::EqEq) || has_token(node, SyntaxKind::BangEq) {
+            if matches!(
+                node.predicate(),
+                Some(Predicate::Equal | Predicate::NotEqual)
+            ) {
                 // The option is the operand that has a value at the call:
                 // the left where both do.
-                let valued = |operand: &SyntaxNode| {
+                let valued = |operand: &SourceUse| {
                     option(operand).filter(|name| (of.value_of)(name).is_some())
                 };
                 let (name, constant) = match (valued(left), valued(right)) {
@@ -6644,10 +6564,10 @@ fn holds_with_packs(
                 // is `-0.0`." Where the value is not known, whether it
                 // holds is not either.
                 compared(&(of.value_of)(&name)?, &operand(constant, &name)?, of)
-                    .map(|same| same == has_token(node, SyntaxKind::EqEq))
+                    .map(|same| same == (node.predicate() == Some(Predicate::Equal)))
             } else if within {
                 let name = option(left)?;
-                if right.kind() != SyntaxKind::ConstraintSet {
+                if !right.constraint_set() {
                     return None;
                 }
                 let value = (of.value_of)(&name)?;
@@ -6655,7 +6575,7 @@ fn holds_with_packs(
                 // constants": it holds where it is one of them, and does
                 // not where it is known to be none.
                 let mut found = Some(false);
-                for member in right.children() {
+                for member in right.parts() {
                     match operand(&member, &name).and_then(|member| compared(&value, &member, of)) {
                         Some(true) => return Some(true),
                         Some(false) => {}
@@ -6673,42 +6593,39 @@ fn holds_with_packs(
 
 /// GEN-13: the name `N` of a requirement operand `type(N)`, the query of
 /// one name, which constrains the ordinary type of a value parameter.
-pub(super) fn queried_option(operand: &SyntaxNode) -> Option<String> {
-    if operand.kind() != SyntaxKind::TypeOfExpr {
+pub(super) fn queried_option(operand: &SourceUse) -> Option<String> {
+    if !operand.type_query_operand() {
         return None;
     }
-    let subject = ungrouped(operand.children().next()?);
-    if subject.kind() != SyntaxKind::NameExpr
-        || child(&subject, SyntaxKind::QualifiedName).is_some()
-    {
+    let subject = ungrouped(operand.parts().next()?);
+    if !subject.is_name() || subject.qualified() {
         return None;
     }
-    Some(name_token(&subject)?.text().to_string())
+    Some(subject.name()?.text.to_string())
 }
 
 /// GEN-10: test every selected type, with the quantifier's name bound
 /// to that member. One false test settles the verdict even where
 /// another is untold. An empty pack has no false or untold test.
 fn each_holds(
-    node: &SyntaxNode,
+    node: &SourceUse,
     of: &Condition,
     scope: &PackScope<'_>,
     keys: &[ConstraintKey<'_>],
 ) -> Option<bool> {
-    let existential = node.kind() == SyntaxKind::ConstraintAny;
-    let bound = tokens(node)
-        .filter(|token| token.kind() == SyntaxKind::Ident)
+    let existential = node.quantifier() == Some(CollectionMode::Any);
+    let bound = node
+        .tokens()
+        .filter(|token| token.is_identifier())
         .nth(usize::from(!existential))?;
-    let mut parts = node.children();
+    let mut parts = node.parts();
     let iterable = parts.next()?;
     let body = parts.next()?;
     if let Some((_, subject)) = field_view(iterable.clone()) {
         // GEN-10: the type the view is of: a name an enclosing
         // quantifier binds, or a generic parameter of the declaration.
         // `alias::Row` is only a declaration of the module aliased.
-        let qualified = subject
-            .parent()
-            .is_some_and(|parent| parent.kind() == SyntaxKind::QualifiedName);
+        let qualified = subject.qualified();
         let ty = keys
             .iter()
             .rev()
@@ -6726,7 +6643,7 @@ fn each_holds(
         };
         let mut held = Some(!existential);
         for ty in &types {
-            match type_pass(&body, of, scope, keys, &bound, ty) {
+            match type_pass(&body, of, scope, keys, bound, ty) {
                 Some(value) if value == existential => return Some(value),
                 Some(_) => {}
                 None => held = None,
@@ -6738,7 +6655,7 @@ fn each_holds(
     let pack = (scope.pack)(&view, pack.text())?;
     let mut held = Some(!existential);
     if view.text() == "arg_keys" {
-        let at = Location::new(scope.file, bound.span());
+        let at = Location::new(scope.file, bound.span);
         let mut nested = keys.to_vec();
         for key in &pack.keys {
             let value = match key {
@@ -6748,20 +6665,20 @@ fn each_holds(
                 }
             };
             nested.push(ConstraintKey {
-                name: bound.text(),
+                name: bound.text.as_ref(),
                 at,
                 argument: Argument::Constant(Constant {
-                    text: bound.text().to_string(),
+                    text: bound.text.as_ref().to_string(),
                     value,
                 }),
             });
             // GEN-17: written operands such as Field<key> take this
             // pass's key before falling back to an enclosing type binding.
-            let written = |operand: &SyntaxNode| {
-                (scope.written)(operand, &nested).or_else(|| (of.written)(operand))
+            let written = |operand: &SourceUse| {
+                (scope.annotation)(operand, &nested).or_else(|| (of.annotation)(operand))
             };
             let here = Condition {
-                written: &written,
+                annotation: &written,
                 ..*of
             };
             let checked = holds_with_packs(&body, &here, Some(scope), &nested);
@@ -6789,7 +6706,7 @@ fn each_holds(
         if bounds.is_some_and(|(_, maximum)| maximum == Some(0)) {
             continue;
         }
-        match type_pass(&body, of, scope, keys, &bound, ty) {
+        match type_pass(&body, of, scope, keys, bound, ty) {
             Some(value) if value == existential => {
                 // A decisive any-true or each-false answer needs an
                 // actual element. A symbolic pack may still be empty.
@@ -6808,36 +6725,36 @@ fn each_holds(
 
 /// GEN-10: the body of a quantifier with its name bound to `ty`.
 fn type_pass(
-    body: &SyntaxNode,
+    body: &SourceUse,
     of: &Condition,
     scope: &PackScope<'_>,
     keys: &[ConstraintKey<'_>],
-    bound: &SyntaxToken,
+    bound: &TokenSite,
     ty: &Type,
 ) -> Option<bool> {
     let mut nested = keys.to_vec();
     nested.push(ConstraintKey {
-        name: bound.text(),
-        at: Location::new(scope.file, bound.span()),
+        name: bound.text.as_ref(),
+        at: Location::new(scope.file, bound.span),
         argument: Argument::Type(ty.clone()),
     });
     let type_of = |name: &str| {
-        if name == bound.text() {
+        if name == bound.text.as_ref() {
             (whole(ty) && !names_parameter(ty)).then(|| ty.clone())
         } else {
             (of.type_of)(name)
         }
     };
-    let written = |operand: &SyntaxNode| {
-        if operand.kind() == SyntaxKind::NamedType && operand.text() == bound.text() {
-            type_of(bound.text())
+    let written = |operand: &SourceUse| {
+        if operand.named_type() && operand.text() == bound.text.as_ref() {
+            type_of(bound.text.as_ref())
         } else {
-            (scope.written)(operand, &nested).or_else(|| (of.written)(operand))
+            (scope.annotation)(operand, &nested).or_else(|| (of.annotation)(operand))
         }
     };
     let here = Condition {
         type_of: &type_of,
-        written: &written,
+        annotation: &written,
         ..*of
     };
     holds_with_packs(body, &here, Some(scope), &nested)
@@ -6877,29 +6794,21 @@ pub(super) fn type_pack_bounds(program: &Program, at: Location) -> Option<(u64, 
 }
 
 /// The view name and pack name in a `types(Ts)` or `arg_keys(Ps)` form.
-pub(super) fn pack_view(source: SyntaxNode) -> Option<(SyntaxToken, SyntaxToken)> {
-    let source = ungrouped(source);
-    if source.kind() != SyntaxKind::CallExpr {
+pub(super) fn pack_view(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
+    let (view, pack) = view_operands(source)?;
+    (matches!(view.text(), "types" | "arg_keys") && !pack.qualified()).then_some((view, pack))
+}
+
+/// GEN-10: a single named operand of a pack or field view.
+fn view_operands(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
+    let source = source.ungrouped();
+    let view = source.callee()?;
+    if !view.is_name() || view.qualified() || source.spreads().next().is_some() {
         return None;
     }
-    let callee = child(&source, SyntaxKind::NameExpr)?;
-    let view = name_token(&callee)?;
-    if !matches!(view.text(), "types" | "arg_keys")
-        || child(&callee, SyntaxKind::QualifiedName).is_some()
-    {
-        return None;
-    }
-    let arguments = child(&source, SyntaxKind::ArgList)?;
-    let mut arguments = arguments.children();
-    let argument = arguments.next()?;
-    if argument.kind() != SyntaxKind::Arg || arguments.next().is_some() {
-        return None;
-    }
-    let pack = ungrouped(argument.children().next()?);
-    if pack.kind() != SyntaxKind::NameExpr || child(&pack, SyntaxKind::QualifiedName).is_some() {
-        return None;
-    }
-    Some((view, name_token(&pack)?))
+    let mut args = source.view().arguments();
+    let subject = args.next()?.1.ungrouped().retain();
+    (args.next().is_none() && subject.is_name()).then_some((view, subject))
 }
 
 #[cfg(test)]

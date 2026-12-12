@@ -6,25 +6,21 @@ use super::{
     MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, conjoined_relations,
     pack_view,
 };
+use crate::body::terms::Predicate;
 use crate::declared::{same_type, substitute_within};
-use crate::syntax::{child, has_token, tokens, ungrouped};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::Typer;
 use crate::values::candidates::combinations;
 use crate::values::fit::whole;
 use crate::values::inference::mentions;
+use crate::values::{SourceUse, operands::ungrouped};
 use hgl_diagnostics::Location;
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
 impl Typer<'_> {
     /// The finite choices that hold throughout this declaration's requirements.
     pub(in crate::values) fn finite_domains(&self) -> FiniteDomains {
         let mut domains = FiniteDomains::default();
-        let Some(condition) = child(
-            self.env.declaration.syntax.syntax_node(),
-            SyntaxKind::RequiresClause,
-        )
-        .and_then(|clause| clause.children().next()) else {
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return domains;
         };
         let own: Vec<_> = self
@@ -58,23 +54,18 @@ impl Typer<'_> {
                 }
                 continue;
             }
-            let mut operands = relation.children();
+            let mut operands = relation.parts();
             let (Some(left), Some(right)) = (operands.next(), operands.next()) else {
                 continue;
             };
-            if tokens(&relation).any(|token| token.text() == "in")
+            if relation.predicate() == Some(Predicate::Membership)
                 && let Some(member) = self.present_member(&left, &right)
             {
                 present.push(member);
                 continue;
             }
-            let written = |node: &SyntaxNode| {
-                self.env
-                    .written
-                    .get(&(self.env.file, node.span().start))
-                    .copied()
-            };
-            if has_token(&relation, SyntaxKind::EqEq) {
+            let written = |node: &SourceUse| self.env.written_of(node.owner, node.used);
+            if relation.predicate() == Some(Predicate::Equal) {
                 let (Some(left), Some(right)) = (written(&left), written(&right)) else {
                     continue;
                 };
@@ -111,22 +102,16 @@ impl Typer<'_> {
 
     /// A positive named key in arg_keys(Ps) guarantees that Ps[key] exists
     /// (GEN-17). The universal on its own also admits an empty pack.
-    fn present_member(
-        &self,
-        left: &SyntaxNode,
-        right: &SyntaxNode,
-    ) -> Option<(Location, Constant)> {
+    fn present_member(&self, left: &SourceUse, right: &SourceUse) -> Option<(Location, Constant)> {
         let (view, name) = pack_view(right.clone())?;
         let left = ungrouped(left.clone());
-        if view.text() != "arg_keys"
-            || !matches!(left.kind(), SyntaxKind::NamedType | SyntaxKind::NameExpr)
-        {
+        if view.text() != "arg_keys" || !(left.named_type() || left.is_name()) {
             return None;
         }
         let pack = self.env.signature.generics.iter().find(|slot| {
             slot.name == name.text() && matches!(slot.kind, GenericKind::Pack { .. })
         })?;
-        let key = self.typed_in(self.env.file, &left, None).ok()?;
+        let key = self.typed_value(left.view(), None).ok()?;
         if !matches!(key.ty(), Some(Type::Scalar(Scalar::I64 | Scalar::Str))) {
             return None;
         }

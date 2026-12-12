@@ -1876,13 +1876,7 @@ impl<'a> Typer<'a> {
         // GEN-3, GEN-10: positive existential equalities can settle
         // the result's otherwise unresolved type from the first match.
         let known_packs: Vec<_> = type_packs.iter().flatten().cloned().collect();
-        super::quantifiers::bind(
-            &program.modules[module],
-            callee,
-            generics,
-            &known_packs,
-            &mut found,
-        );
+        super::quantifiers::bind(program, callee, generics, &known_packs, &mut found);
         self.apply_law_defaults(
             (module, declaration),
             signature,

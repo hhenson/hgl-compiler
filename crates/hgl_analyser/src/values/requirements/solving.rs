@@ -58,7 +58,7 @@ impl<'a> Typer<'a> {
         &mut self,
         callee: (usize, usize),
         generics: &[Argument],
-    ) -> Option<(SyntaxNode, Option<bool>, bool)> {
+    ) -> Option<(SourceUse, Option<bool>, bool)> {
         self.requires_told_with_packs(callee, generics, &[], None)
     }
 
@@ -72,7 +72,7 @@ impl<'a> Typer<'a> {
         member_fault: Option<
             &std::cell::RefCell<Option<crate::values::dependent_packs::MemberFault>>,
         >,
-    ) -> Option<(SyntaxNode, Option<bool>, bool)> {
+    ) -> Option<(SourceUse, Option<bool>, bool)> {
         self.requires_told_with_laws(
             (module, declaration),
             generics,
@@ -127,7 +127,7 @@ impl<'a> Typer<'a> {
             &std::cell::RefCell<Option<crate::values::dependent_packs::MemberFault>>,
         >,
         laws: &[(crate::body::Site, Option<bool>)],
-    ) -> Option<(SyntaxNode, Option<bool>, bool)> {
+    ) -> Option<(SourceUse, Option<bool>, bool)> {
         self.requires_for_trial(
             (module, declaration),
             (generics, type_packs),
@@ -145,7 +145,7 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         laws: &[(crate::body::Site, Option<bool>)],
         options: &[CandidateOption],
-    ) -> Option<(SyntaxNode, Option<bool>, bool)> {
+    ) -> Option<(SourceUse, Option<bool>, bool)> {
         self.requires_for_trial(
             (module, declaration),
             (generics, type_packs),
@@ -164,7 +164,7 @@ impl<'a> Typer<'a> {
         member_fault: Option<&RefCell<Option<crate::values::dependent_packs::MemberFault>>>,
         (laws, options): (&[(crate::body::Site, Option<bool>)], &[CandidateOption]),
         symbolic_member: bool,
-    ) -> Option<(SyntaxNode, Option<bool>, bool)> {
+    ) -> Option<(SourceUse, Option<bool>, bool)> {
         let program = self.env.program;
         let (parameters, condition) = required(program, (module, declaration))?;
         let declared = &program.modules[module].declarations[declaration];
@@ -184,49 +184,41 @@ impl<'a> Typer<'a> {
         // the condition comes to it, so a side the Boolean connectives
         // never reach, or an option's relation that settles the
         // condition first, tests nothing (GEN-15, GEN-6).
-        let callable = |node: &SyntaxNode| -> Option<bool> {
+        let callable = |node: &SourceUse| -> Option<bool> {
             if !laws.is_empty()
-                && let Some(source) = program.retain_node(file, node)
-                && let Some((_, answer)) = laws.iter().find(|(site, _)| *site == source.site())
+                && let Some((_, answer)) = laws.iter().find(|(site, _)| *site == node.site())
             {
                 return *answer;
             }
             // GEN-10: a call in the body of an `each` or an `any` over
             // `field_types` is tested by the pack evaluator with each
             // iteration's bound operands, not here.
-            if node.ancestors().any(|parent| {
-                matches!(
-                    parent.kind(),
-                    SyntaxKind::ConstraintEach | SyntaxKind::ConstraintAny
-                )
-            }) {
+            if node
+                .enclosing_conditions()
+                .any(|parent| parent.quantifier().is_some())
+            {
                 return None;
             }
             let read = {
                 let typer = typer.borrow();
-                let declared_in = &typer.env.program.modules[module];
-                let written = |operand: &SyntaxNode| -> Option<Type> {
-                    let start = operand.span().start;
-                    let read = declared_in.written.iter().find(|written| {
-                        written.at.file == file && written.at.span.start == start
-                    })?;
+                let written = |operand: &SourceUse| -> Option<Type> {
+                    let read = program.written_of(operand.owner, operand.used)?;
                     let ty = placed(substitute_within(&read.ty, &map), &own);
                     whole(&ty).then_some(ty)
                 };
-                read_requirement(typer.env.program, declared_in, file, node, &written)
+                read_requirement(typer.env.program, node, &written)
             }?;
             let (operator, operands, result) = read;
             typer
                 .borrow_mut()
                 .callable(operator, (file, operands), result.as_ref(), node)
         };
-        let constant = |node: &SyntaxNode, ty: Option<&Type>| -> Option<ConstantValue> {
-            typer.borrow().read_in(declared.at.file, node, ty).ok()
+        let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
+            typer.borrow().source_constant(node, ty).ok()
         };
-        let quantified = |call: &SyntaxNode, written: &RequirementType<'_>| -> Option<bool> {
+        let quantified = |call: &SourceUse, written: &RequirementType<'_>| -> Option<bool> {
             let file = declared.at.file;
-            let (operator, operands, result) =
-                read_requirement(program, &program.modules[module], file, call, written)?;
+            let (operator, operands, result) = read_requirement(program, call, written)?;
             typer
                 .borrow_mut()
                 .callable(operator, (file, operands), result.as_ref(), call)
@@ -260,24 +252,17 @@ impl<'a> Typer<'a> {
     /// type, or with a type that is not known.
     fn requirements_read(
         &self,
-        declared: &Declaration,
         parameters: &[GenericParameter],
-        (module, generics): (usize, &[Argument]),
-        calls: &[SyntaxNode],
+        generics: &[Argument],
+        calls: &[SourceUse],
     ) -> Vec<Option<Read>> {
         let program = self.env.program;
-        let declared_in = &program.modules[module];
-        let file = declared_in.files[declared.file].file;
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
         // What a type written in the condition means, the declaration's
         // generic parameters in place.
-        let written = |node: &SyntaxNode| -> Option<Type> {
-            let start = node.span().start;
-            let read = declared_in
-                .written
-                .iter()
-                .find(|written| written.at.file == file && written.at.span.start == start)?;
+        let written = |node: &SourceUse| -> Option<Type> {
+            let read = program.written_of(node.owner, node.used)?;
             // GEN-3: `strip_null(T)` reads the resolved T without its
             // outer `?`; an unresolved T supplies no type.
             let ty = strip_null(placed(substitute_within(&read.ty, &map), &own))?;
@@ -285,7 +270,7 @@ impl<'a> Typer<'a> {
         };
         calls
             .iter()
-            .map(|call| read_requirement(program, declared_in, file, call, &written))
+            .map(|call| read_requirement(program, call, &written))
             .collect()
     }
 
@@ -331,20 +316,16 @@ impl<'a> Typer<'a> {
         let Some(Detail::Callable(signature)) = declared_in.details.get(declaration) else {
             return Vec::new();
         };
-        let Some(clause) = child(declared.syntax.syntax_node(), SyntaxKind::RequiresClause) else {
+        let Some(condition) = declared.written_condition(self.env.program) else {
             return Vec::new();
         };
-        let Some(condition) = clause.children().next() else {
-            return Vec::new();
-        };
-        let mut calls = Vec::new();
-        required_calls(&condition, &mut calls);
-        if calls.is_empty() {
+        let mut predicates = Vec::new();
+        required_calls(&condition, &mut predicates);
+        if predicates.is_empty() {
             return Vec::new();
         }
         let file = declared_in.files[declared.file].file;
-        let read =
-            self.requirements_read(declared, &signature.generics, (module, generics), &calls);
+        let read = self.requirements_read(&signature.generics, generics, &predicates);
         let report_unmet = !uses.is_empty()
             && generics.len() == signature.generics.len()
             && generics.iter().all(resolved_default_argument);
@@ -371,7 +352,7 @@ impl<'a> Typer<'a> {
                 // under it reports there.
                 let rooted = self
                     .solver
-                    .root_if_idle(Location::new(file, calls[index].span()));
+                    .root_if_idle(Location::new(file, predicates[index].span()));
                 // GEN-10: answered with the steps it was tested with. One
                 // that holds by coming back through `field_types`, or
                 // does not hold where the candidate is left out (GEN-16),
@@ -380,7 +361,7 @@ impl<'a> Typer<'a> {
                     operator,
                     &operands,
                     result.as_ref(),
-                    &calls[index],
+                    &predicates[index],
                     file,
                 );
                 let at = self.solver.root();
@@ -414,7 +395,7 @@ impl<'a> Typer<'a> {
                     // a requirement tested on the way is the rejection
                     // of the whole test; the check runs where the test
                     // began.
-                    self.flip_check(at.unwrap_or(Location::new(file, calls[index].span())));
+                    self.flip_check(at.unwrap_or(Location::new(file, predicates[index].span())));
                 }
                 self.solver.set_answering(answering);
                 answer
@@ -425,15 +406,15 @@ impl<'a> Typer<'a> {
     }
 
     /// What answers one requirement of `declared`, at `index` among its
-    /// calls ([`Typer::answers_for_default`]).
+    /// predicates ([`Typer::answers_for_default`]).
     fn answer(
         &mut self,
         (module, declaration): (usize, usize),
         (index, operator): (usize, OperatorRef),
-        (file, operands): (FileId, Vec<(SyntaxNode, Type)>),
+        (file, operands): (FileId, Vec<(SourceUse, Type)>),
         result: Option<&Type>,
         negated: bool,
-        (report_unmet, uses, condition): (bool, &[(usize, Location)], &SyntaxNode),
+        (report_unmet, uses, condition): (bool, &[(usize, Location)], &SourceUse),
     ) -> hir::Answer {
         let program = self.env.program;
         let cycles_before = self.solver.cycles();
@@ -517,9 +498,9 @@ impl<'a> Typer<'a> {
     pub(in crate::values) fn callable(
         &mut self,
         operator: OperatorRef,
-        supplied: (FileId, Vec<(SyntaxNode, Type)>),
+        supplied: (FileId, Vec<(SourceUse, Type)>),
         result: Option<&Type>,
-        site: &SyntaxNode,
+        site: &SourceUse,
     ) -> Option<bool> {
         // Where no test is underway, this requirement begins the whole
         // test, and a cycle found under it reports here (GEN-16), not at
@@ -694,9 +675,9 @@ impl<'a> Typer<'a> {
     fn requirement_step(
         &mut self,
         operator: OperatorRef,
-        operands: &[(SyntaxNode, Type)],
+        operands: &[(SourceUse, Type)],
         result: Option<&Type>,
-        site: &SyntaxNode,
+        site: &SourceUse,
         file: FileId,
     ) -> (Testing, Step) {
         let requested = self.requested_result(operator, operands, result);
@@ -709,11 +690,10 @@ impl<'a> Typer<'a> {
             // gives `str`.
             result: requested.clone().flatten(),
             site: Location::new(file, site.span()),
-            through_fields: site.ancestors().any(|node| over_fields(&node)),
+            through_fields: site.enclosing_conditions().any(|node| over_fields(&node)),
             negated: site
-                .ancestors()
-                .take_while(|node| node.kind() != SyntaxKind::RequiresClause)
-                .any(|node| node.kind() == SyntaxKind::ConstraintNot),
+                .enclosing_conditions()
+                .any(|node| node.predicate() == Some(Predicate::Not)),
             candidate: None,
         };
         // A mismatched arrow cannot hold through a cycle (GEN-16).
@@ -811,24 +791,13 @@ impl<'a> Typer<'a> {
         // each operand with the node it is written as, to run the test
         // again both ways where it meets a repeat
         // ([`Typer::flip_check`]).
-        let bridge = &self.env.program.typing_tree().bridge;
         self.solver.remember_root(|| {
             let operands = supplied
                 .iter()
                 .zip(&public.parameters)
                 .zip(given)
                 .filter(|((_, parameter), _)| !parameter.configuration)
-                .filter_map(|((ty, _), argument)| {
-                    ty.cloned().map(|ty| {
-                        (
-                            bridge
-                                .node_of_site(argument.node.site())
-                                .expect("retained operand")
-                                .clone(),
-                            ty,
-                        )
-                    })
-                })
+                .filter_map(|((ty, _), argument)| ty.cloned().map(|ty| (argument.node.clone(), ty)))
                 .collect();
             SpecRoot {
                 operator,
@@ -871,7 +840,7 @@ impl<'a> Typer<'a> {
     fn requested_result(
         &self,
         operator: OperatorRef,
-        operands: &[(SyntaxNode, Type)],
+        operands: &[(SourceUse, Type)],
         result: Option<&Type>,
     ) -> Option<Option<Type>> {
         let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
@@ -975,10 +944,7 @@ impl<'a> Typer<'a> {
         } = self
             .answered(
                 operator,
-                (
-                    self.env.file,
-                    vec![(self.dispatch_node(&operand), ty.clone())],
-                ),
+                (self.env.file, vec![(operand.clone(), ty.clone())]),
                 Some(&result),
                 false,
                 false,
@@ -1034,7 +1000,7 @@ impl<'a> Typer<'a> {
     fn answered(
         &mut self,
         operator: OperatorRef,
-        (file, operands): (FileId, Vec<(SyntaxNode, Type)>),
+        (file, operands): (FileId, Vec<(SourceUse, Type)>),
         result: Option<&Type>,
         testing_requirement: bool,
         negated: bool,
@@ -1167,11 +1133,7 @@ impl<'a> Typer<'a> {
                     at,
                     category: ValueCategory::Unsettled,
                 };
-                Some(Given::read(
-                    position,
-                    self.env.program.retain_node(file, &node)?,
-                    value,
-                ))
+                Some(Given::read(position, node, value))
             })
             .collect::<Option<_>>()?;
         // A requirement writes no generic argument (GEN-16).

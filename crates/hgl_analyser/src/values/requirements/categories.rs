@@ -3,10 +3,10 @@
 //! The typing pass tests a type's category at a call with these, and
 //! states what a declaration's requirement says of a generic parameter.
 
-use hgl_parser::{SyntaxKind, SyntaxNode};
+use crate::body::{Term, terms::Literal};
+use crate::values::SourceUse;
 
 use crate::program::{DeclarationKind, Program};
-use crate::syntax::has_token;
 use crate::types::{NamedKind, Type};
 
 /// A set of categories. GEN-3: "The two struct categories are disjoint",
@@ -29,13 +29,13 @@ impl Categories {
     pub(crate) const ANY_STRUCT: Self = Self(1 | 2);
 
     /// The category a `ConstraintCategory` node writes.
-    pub(crate) fn written(node: &SyntaxNode) -> Self {
-        if has_token(node, SyntaxKind::KwEnum) {
-            Self::ENUM
-        } else if has_token(node, SyntaxKind::KwAbstract) {
-            Self::ABSTRACT_STRUCT
-        } else {
-            Self::STRUCT
+    pub(crate) fn written(node: &SourceUse) -> Self {
+        match node.term() {
+            Term::Atom(Literal::Category(category)) if category.as_ref() == "enum" => Self::ENUM,
+            Term::Atom(Literal::Category(category)) if category.as_ref() == "abstract struct" => {
+                Self::ABSTRACT_STRUCT
+            }
+            _ => Self::STRUCT,
         }
     }
 
@@ -57,7 +57,12 @@ impl Categories {
                 let declared = &program.modules[*module].declarations[*declaration];
                 Some(Some(
                     if declared.kind == DeclarationKind::Struct
-                        && has_token(declared.syntax.syntax_node(), SyntaxKind::KwAbstract)
+                        && program
+                            .typing_tree()
+                            .store
+                            .owner(declared.typing_owner())
+                            .declaration
+                            .abstract_struct
                     {
                         Self::ABSTRACT_STRUCT
                     } else {

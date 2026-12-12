@@ -93,6 +93,14 @@ pub(crate) const CONVERTED: &[&str] = &[
     // Slice 5 (#1441), C3: operators.
     "values/symbols.rs",
     "values/operators.rs",
+    // Slice 5 (#1441), C3: requirements.
+    "values/requirements.rs",
+    "values/requirements/categories.rs",
+    "values/requirements/fields.rs",
+    "values/requirements/finite.rs",
+    "values/requirements/solving.rs",
+    "values/quantifiers.rs",
+    "values/requirement_solver.rs",
 ];
 
 /// The `WrittenForm::` reads of each converted file's code, counted by
@@ -167,6 +175,14 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 5 (#1441), C3: operators.
     ("values/symbols.rs", 0),
     ("values/operators.rs", 0),
+    // Slice 5 (#1441), C3: requirements.
+    ("values/requirements.rs", 1),
+    ("values/requirements/categories.rs", 0),
+    ("values/requirements/fields.rs", 0),
+    ("values/requirements/finite.rs", 0),
+    ("values/requirements/solving.rs", 0),
+    ("values/quantifiers.rs", 0),
+    ("values/requirement_solver.rs", 0),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.

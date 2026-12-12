@@ -1112,7 +1112,7 @@ impl<'a> Typer<'a> {
             })
             .collect();
         super::quantifiers::bind(
-            unit,
+            self.env.program,
             declaration,
             &public.generics,
             &resolved.packs,
@@ -1442,14 +1442,14 @@ impl<'a> Typer<'a> {
             )
         });
         let fixed = public.positional_parameters().count();
-        let written: Vec<_> = written.into_iter().collect();
+        let inputs: Vec<_> = written.into_iter().collect();
         // For FN-17 selection the dependent arguments supply type
         // evidence even when written after the callback itself.
         let positional_pack = public
             .parameters
             .iter()
             .any(|p| p.pack == Some(Pack::Positional));
-        let dependent_positions: Vec<_> = written
+        let dependent_positions: Vec<_> = inputs
             .iter()
             .enumerate()
             .filter_map(|(index, (key, _, _))| {
@@ -1466,7 +1466,7 @@ impl<'a> Typer<'a> {
         if context.is_some() && replay.is_none() && dependent.is_some() {
             let mark = self.mark();
             dependent_values.extend(dependent_positions.iter().map(|&index| {
-                let (key, node, ready) = &written[index];
+                let (key, node, ready) = &inputs[index];
                 match ready {
                     Some(value) => Given {
                         key: key.clone(),
@@ -1503,7 +1503,7 @@ impl<'a> Typer<'a> {
                     public,
                     template.result.as_ref(),
                     &map,
-                    written.iter().filter_map(|(key, node, _)| {
+                    inputs.iter().filter_map(|(key, node, _)| {
                         Some((&public.parameters[key.public_parameter(public)?].ty, node))
                     }),
                 ))
@@ -1517,7 +1517,7 @@ impl<'a> Typer<'a> {
                     .position(|parameter| parameter.at == pack.function)
             })
             .filter(|&slot| {
-                written.iter().any(|(key, node, ready)| {
+                inputs.iter().any(|(key, node, ready)| {
                     key.public_parameter(public) == Some(slot)
                         && ready.is_none()
                         && node.ungrouped().reference()
@@ -1529,12 +1529,12 @@ impl<'a> Typer<'a> {
                     (operator.module, operator.declaration, public),
                     &defaulted,
                     slot,
-                    written.iter().filter_map(|(key, node, ready)| {
+                    inputs.iter().filter_map(|(key, node, ready)| {
                         Some((key.public_parameter(public)?, node, ready.as_ref()))
                     }),
                 )
             });
-        written
+        inputs
             .into_iter()
             .enumerate()
             .map(|(position, (key, node, ready))| {
