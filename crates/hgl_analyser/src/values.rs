@@ -165,6 +165,8 @@ mod statements;
 // `-`, `!` and the operators with two operands, as calls of core's (NUM-1, EXPR-6).
 mod symbols;
 mod tables;
+#[cfg(test)]
+pub(crate) use tables::INDEX_BUILDS;
 mod type_queries;
 pub(crate) use type_queries::{query_type_of, resolve_declared_type_queries};
 

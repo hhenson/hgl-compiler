@@ -1705,6 +1705,41 @@ fn lexical_lookups_require_the_store() {
     );
 }
 
+/// TYPE-18, GEN-17: a cold declaration query can read a pack in
+/// another module before the body pass indexes its lexical records.
+#[test]
+fn cold_pack_queries_do_not_rebuild_the_callee_index() {
+    let mut sources = SourceMap::new();
+    let files = [
+        parsed(
+            &mut sources,
+            "lib.hgl",
+            concat!(
+                "module lib\n",
+                "export const fn positional<...Ts>(items: ...Ts) -> i64 => 1\n",
+                "const fn unrelated(x: i64) -> i64 => x\n",
+            ),
+        ),
+        parsed(
+            &mut sources,
+            "m.hgl",
+            concat!(
+                "module m\nuse lib as l\n",
+                "struct Tagged<const K: Type> { value: i64 }\n",
+                "struct Query {\n",
+                "    first: Tagged<type(l::positional<i64>(1))>\n",
+                "    second: Tagged<type(l::positional<i64>(2))>\n",
+                "}\n",
+            ),
+        ),
+    ];
+    let mut diagnostics = Diagnostics::new();
+    crate::values::INDEX_BUILDS.set(0);
+    let program = crate::analyse(&files, &mut diagnostics);
+    assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
+    assert_eq!(crate::values::INDEX_BUILDS.get(), program.modules.len());
+}
+
 /// Include runnable fences and Core, keeping diagnostics in publication order.
 fn typed_diagnostics(source: &str) -> Diagnostics {
     let mut sources = SourceMap::new();

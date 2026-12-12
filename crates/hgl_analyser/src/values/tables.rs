@@ -95,9 +95,17 @@ type Site = ((FileId, u32), usize);
 /// CTRL-16: faults held until the selected branch reads the type.
 pub(super) type GuardedPackFaults = HashMap<(FileId, u32), (Location, MemberFault)>;
 
+#[cfg(test)]
+thread_local! {
+    /// Number of full module indexes constructed on this test thread.
+    pub(crate) static INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl InstanceSites {
     /// Index the lexical records of a module once.
     pub(super) fn new(module: &Module) -> Self {
+        #[cfg(test)]
+        INDEX_BUILDS.set(INDEX_BUILDS.get() + 1);
         Self {
             bindings: index_sites(module.uses.iter().map(|used| used.at)),
             written: index_sites(module.written.iter().map(|written| written.at)),
@@ -412,28 +420,28 @@ impl Program {
         let body = self.operand_use(owner, used);
         let module = super::required(self.module_by_header[body.body().key.file as usize]);
         let at = body.at();
-        self.published_types(
-            module,
-            sites_in(&self.instance_sites[module].written, at),
-            at.span,
-        )
+        let sites = sites_in(&self.instance_sites[module].written, at);
+        published(&self.modules[module].written, Some(sites))
+            .filter(move |read| read.at.span.end <= at.span.end)
     }
+}
 
-    fn published_types<'a>(
-        &'a self,
-        module: usize,
-        sites: &[Site],
-        span: Span,
-    ) -> impl Iterator<Item = &'a crate::types::WrittenType> + use<'a> {
-        let unit = &self.modules[module];
-        let mut indices: Vec<_> = sites
-            .iter()
-            .map(|&(_, index)| index)
-            .filter(|&index| unit.written[index].at.span.end <= span.end)
-            .collect();
+/// A cold TYPE-18 query runs before the body pass builds its indexes.
+/// Stream the table in publication order then. With an index, restore
+/// that order among just the selected records.
+fn published<'a, T>(
+    records: &'a [T],
+    selected: Option<&[Site]>,
+) -> impl Iterator<Item = &'a T> + use<'a, T> {
+    let mut indices = Vec::new();
+    let mut scan = records;
+    if let Some(sites) = selected {
+        indices.extend(sites.iter().map(|&(_, index)| index));
         indices.sort_unstable();
-        indices.into_iter().map(|index| &unit.written[index])
+        scan = &[];
     }
+    scan.iter()
+        .chain(indices.into_iter().map(|index| &records[index]))
 }
 
 impl Program {
@@ -453,27 +461,23 @@ impl Program {
             .root(crate::body::Slot::Requires)
             .map(|used| body.origin(used.at).span);
         let branches = std::cell::OnceCell::new();
-        // A cold declaration query can run before body typing builds the index.
-        let fallback;
-        let sites = if let Some(sites) = self.instance_sites.get(module) {
-            sites
-        } else {
-            fallback = InstanceSites::new(unit);
-            &fallback
-        };
-        let written = &sites.written;
-        let start = written.partition_point(|(key, _)| *key < (at.file, span.start));
-        // Include an empty recovery site at the end of the declaration.
-        let end = written.partition_point(|(key, _)| *key <= (at.file, span.end));
-        let annotations = self.published_types(module, &written[start..end], span);
-        let mut calls: Vec<_> = sites_in(&sites.calls, at)
-            .iter()
-            .map(|&(_, index)| index)
-            .collect();
-        calls.sort_unstable();
+        let sites = self.instance_sites.get(module);
+        let annotations = published(
+            &unit.written,
+            sites.map(|sites| {
+                let written = &sites.written;
+                let start = written.partition_point(|(key, _)| *key < (at.file, span.start));
+                // Include an empty recovery site at the end of the declaration.
+                let end = written.partition_point(|(key, _)| *key <= (at.file, span.end));
+                &written[start..end]
+            }),
+        );
+        let calls = published(
+            &unit.call_arguments,
+            sites.map(|sites| sites_in(&sites.calls, at)),
+        );
         let arguments = calls
-            .into_iter()
-            .flat_map(|index| &unit.call_arguments[index].arguments)
+            .flat_map(|call| &call.arguments)
             .filter_map(|(at, arg)| match arg {
                 crate::types::Argument::Type(ty) => Some((*at, ty)),
                 _ => None,
