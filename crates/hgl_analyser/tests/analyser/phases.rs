@@ -1313,3 +1313,23 @@ fn capture_search_exhaustion_points_to_the_failing_scope() {
         assert_eq!(limit.primary, scope);
     }
 }
+
+/// FN-7, FN-17: recovery can leave an identifier between a lambda's
+/// parameters. It must not introduce another local or change the arity.
+#[test]
+fn recovered_words_do_not_add_lambda_parameters() {
+    for body in [
+        "(fn(x i64) -> i64 { let y = x + v\n return y })(v)",
+        "apply(fn(x => ((fn(y) => y + x)(v)))",
+        "apply(fn(x) => ((fn(y => y + x)(v)))",
+    ] {
+        let source = format!(
+            "module m\n\
+             const fn apply(cb: const fn(i64) -> i64) -> i64 => cb(0)\n\
+             const fn f(v: i64) -> i64 => {body}\n"
+        );
+        let checked = check_broken(&[("m.hgl", &source)]);
+        assert!(checked.front_end_errors > 0, "{body}");
+        assert!(checked.findings.is_empty(), "{body}: {}", checked.report);
+    }
+}
