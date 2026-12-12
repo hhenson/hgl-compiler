@@ -516,7 +516,7 @@ impl<'a> Typer<'a> {
                 && self.binding(&callee).is_none()
                 && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
             {
-                return self.invoke_endpoint(operation, &name, &list);
+                return self.endpoint(operation, &name, &list);
             }
             // TIME-9: "`scheduled()` is the handler selector for a wake by
             // the node's scheduler or alarm". Core declares no function
@@ -587,7 +587,7 @@ impl<'a> Typer<'a> {
             && Some(module) == self.env.program.core()
             && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
         {
-            return self.invoke_endpoint(operation, &name, &list);
+            return self.endpoint(operation, &name, &list);
         }
         // GEN-19: with a constant name, core's `getattr_` is the read
         // `x.name`, whatever candidates the operator has.
@@ -1482,7 +1482,7 @@ impl<'a> Typer<'a> {
             && argument_name
                 .as_ref()
                 .is_none_or(|name| name.text.as_ref() == "input")
-            && let Some(query) = self.activity_input(list, name, argument, given)
+            && let Some(query) = self.packed_activity(name, argument, given)
         {
             return query;
         }

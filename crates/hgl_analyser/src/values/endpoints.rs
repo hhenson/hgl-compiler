@@ -4,19 +4,23 @@
 //! Part of the typing pass ([`super`]); a child of a collection named as
 //! an endpoint is read in [`super::children`].
 
+use super::SourceUse;
+use crate::body::{
+    Slot, Term, TokenSite,
+    terms::{CoreName, Head},
+};
 use hgl_diagnostics::{Category, Diagnostic, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::fit::{not_null, nullable, reads_cycle, whole};
 use super::inference::type_pack;
 use super::node::RefRead;
+use super::operands::ungrouped;
 use super::{BOOL, Fact, Typer, children};
 use crate::hir::{
     EndpointOperation, Expr, ExprKind, Hook, LocalId, Node, PackEndpointSelection, PackKey, Stmt,
     ValueCategory, walk_statement_nodes,
 };
 use crate::program::{DeclarationKind, Module, Phase, Role};
-use crate::syntax::{child, tokens, ungrouped};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, NamedKind, Scalar, Signature, Type,
 };
@@ -28,15 +32,19 @@ impl<'a> Typer<'a> {
     /// read from its body, so that one written after the initialiser
     /// being read counts.
     fn injects_a_wake(&self) -> bool {
-        let Some(body) = child(self.env.declaration.syntax.syntax_node(), SyntaxKind::Block) else {
+        let Some(body) = self
+            .env
+            .declaration
+            .source_root(self.env.program, Slot::Body)
+            .filter(SourceUse::block)
+        else {
             return false;
         };
-        body.children()
-            .filter(|statement| statement.kind() == SyntaxKind::InjectDecl)
-            .flat_map(|statement| tokens(&statement).collect::<Vec<_>>())
-            .any(|name| {
-                name.kind() == SyntaxKind::Ident && matches!(name.text(), "scheduler" | "alarm")
+        body.statements().filter(SourceUse::injection).any(|s| {
+            s.tokens().any(|name| {
+                name.is_identifier() && matches!(name.text.as_ref(), "scheduler" | "alarm")
             })
+        })
     }
 
     /// Reports `scheduled()`, at `selector`, in a node that injects
@@ -124,17 +132,17 @@ impl<'a> Typer<'a> {
     pub(super) fn endpoint(
         &mut self,
         operation: EndpointOperation,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
     ) -> (ExprKind, Type) {
-        if let Some(unread) = self.unread_pack_call(&self.application(list)) {
+        if let Some(unread) = self.unread_pack_call(list) {
             return unread;
         }
-        let at = Location::new(self.env.file, name.span());
-        self.reject_configuration(&crate::body::TokenSite::of(name), &self.application(list));
-        let arguments: Vec<_> = super::calls::arguments_of(&self.application(list))
+        let at = Location::new(self.env.file, name.span);
+        self.reject_configuration(name, list);
+        let arguments: Vec<_> = super::calls::arguments_of(list)
             .into_iter()
-            .map(|(_, argument)| self.dispatch_node(&argument.ungrouped()))
+            .map(|(_, argument)| argument.ungrouped())
             .collect();
         // How many it takes: a selector may stand with none, and with
         // as many inputs as it names (TIME-3: "`modified(a, b)`
@@ -158,7 +166,7 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_UNEXPECTED,
-                self.at(surplus),
+                surplus.at(),
                 format!(
                     "`{}` takes {}, and this is one more",
                     operation.name(),
@@ -180,7 +188,7 @@ impl<'a> Typer<'a> {
             && let Some(hook @ (Hook::Start | Hook::Stop)) = self.modes.hook
         {
             // The selector: `scheduled()`, its name to its `)`.
-            let selector = list.parent().map_or(at, |call| self.at(&call));
+            let selector = list.at();
             let hook = if hook == Hook::Start { "start" } else { "stop" };
             self.results.diagnostics.emit(
                 error(
@@ -203,7 +211,7 @@ impl<'a> Typer<'a> {
             operation,
             EndpointOperation::Valid | EndpointOperation::Modified
         ) && matches!(arguments.as_slice(), [only]
-                if only.kind() == SyntaxKind::SequenceExpr && only.children().next().is_none());
+if only.sequence() && only.view().entries().next().is_none());
         // TIME-9: "`scheduled()` is the handler selector for a wake by
         // the node's scheduler or alarm ... A node that injects neither
         // rejects it". With a scheduler it is the scheduler's
@@ -211,7 +219,7 @@ impl<'a> Typer<'a> {
         // temporal input has ticked: with neither it asks nothing.
         if operation == EndpointOperation::Scheduled && !self.injects_a_wake() {
             // The selector: `scheduled()`, its name to its `)`.
-            let selector = list.parent().map_or(at, |call| self.at(&call));
+            let selector = list.at();
             self.no_scheduler(selector);
         }
         if matches!(
@@ -244,14 +252,8 @@ impl<'a> Typer<'a> {
             )
         {
             let reported = self.results.diagnostics.len();
-            if let Some(found) = self.read_child_endpoint(self.operand_node(only), true, false) {
-                return self.child_operation(
-                    operation,
-                    at,
-                    self.operand_node(only),
-                    found,
-                    reported,
-                );
+            if let Some(found) = self.read_child_endpoint(only.view(), true, false) {
+                return self.child_operation(operation, at, only.view(), found, reported);
             }
         }
         let inputs: Option<Vec<LocalId>> = if arguments.is_empty() || most == 0 {
@@ -310,7 +312,7 @@ impl<'a> Typer<'a> {
                 if !all_valid_shape(ty) {
                     self.results
                         .diagnostics
-                        .emit(invalid_all_valid_shape(ty, self.at(given)));
+                        .emit(invalid_all_valid_shape(ty, given.at()));
                 }
             }
         }
@@ -391,12 +393,20 @@ impl<'a> Typer<'a> {
 
     /// FN-19: a direct selection of one of this node's temporal inputs.
     /// A subsequent field or index is handled by the child endpoint reader.
-    fn pack_endpoint_base(&self, node: &SyntaxNode) -> Option<(LocalId, SyntaxNode)> {
-        if node.kind() != SyntaxKind::IndexExpr {
+    fn pack_endpoint_base(&self, node: &SourceUse) -> Option<(LocalId, SourceUse)> {
+        if !node.direct()
+            || !matches!(
+                node.term(),
+                Term::Apply {
+                    head: Head::Identity(CoreName::GetItem),
+                    ..
+                }
+            )
+        {
             return None;
         }
-        let base = ungrouped(node.children().next()?);
-        let pack = self.local_of(&base)?;
+        let base = node.operand(crate::body::terms::Operand::Base)?.ungrouped();
+        let pack = self.source_local(&base)?;
         (self.is_temporal_input(pack) && self.env.signature.parameters.get(pack)?.pack.is_some())
             .then_some((pack, base))
     }
@@ -404,8 +414,8 @@ impl<'a> Typer<'a> {
     /// Core's bound activity query names one packed direct input (TIME-9, FN-19).
     pub(super) fn packed_activity(
         &mut self,
-        name: &SyntaxToken,
-        argument: &SyntaxNode,
+        name: &TokenSite,
+        argument: &SourceUse,
         given: Option<&CallArguments>,
     ) -> Option<(ExprKind, Type)> {
         self.modes.hook?;
@@ -414,7 +424,7 @@ impl<'a> Typer<'a> {
         self.modes.take_eval();
         let (kind, ty) = self.packed_endpoint(
             EndpointOperation::IsActive,
-            Location::new(self.env.file, name.span()),
+            Location::new(self.env.file, name.span),
             std::iter::once(&argument),
         );
         self.endpoint_generics(name, given, &kind);
@@ -432,13 +442,14 @@ impl<'a> Typer<'a> {
             ExprKind::DeferredPackRead => {
                 // A positional argument wrapper can have the same span
                 // as the selection it holds.
-                let written = self.syntax_of(value)?.descendants().find(|node| {
-                    node.kind() == SyntaxKind::IndexExpr && node.span() == value.at.span
-                })?;
+                let written = self.source_at(value.at)?.condition_term();
+                if written.span() != value.at.span {
+                    return None;
+                }
                 let (pack, _) = self.pack_endpoint_base(&written)?;
                 Some(PackEndpointSelection {
                     pack,
-                    key: self.endpoint_key(self.operand_node(&written)),
+                    key: self.endpoint_key(written.view()),
                 })
             }
             _ => None,
@@ -466,12 +477,12 @@ impl<'a> Typer<'a> {
         &mut self,
         operation: EndpointOperation,
         at: Location,
-        arguments: impl Iterator<Item = &'s SyntaxNode>,
+        arguments: impl Iterator<Item = &'s SourceUse>,
     ) -> (ExprKind, Type) {
         let mut inputs = Vec::new();
         for argument in arguments {
             let input = if let Some((pack, base)) = self.pack_endpoint_base(argument) {
-                let naming = Some(self.at(&base));
+                let naming = Some(base.at());
                 let mut input = self.with_position(
                     |modes| &mut modes.naming,
                     naming,
@@ -503,7 +514,7 @@ impl<'a> Typer<'a> {
                 Expr {
                     kind: ExprKind::EndpointOf(local),
                     ty: self.flow.locals[local].ty.clone(),
-                    at: self.at(argument),
+                    at: argument.at(),
                     category: ValueCategory::Unsettled,
                 }
             } else {
@@ -548,7 +559,7 @@ impl<'a> Typer<'a> {
     /// type the endpoint holds, `valid<T>(input: endpoint<T>)` (TIME-9).
     pub(super) fn endpoint_generics(
         &mut self,
-        name: &SyntaxToken,
+        name: &TokenSite,
         given: Option<&CallArguments>,
         kind: &ExprKind,
     ) {
@@ -559,10 +570,10 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_COUNT,
-                Location::new(self.env.file, name.span()),
+                Location::new(self.env.file, name.span),
                 format!(
                     "`{}` takes 1 generic argument and is given {}",
-                    name.text(),
+                    name.text.as_ref(),
                     given.arguments.len()
                 ),
                 "GEN-8",
@@ -579,7 +590,7 @@ impl<'a> Typer<'a> {
                     *at,
                     format!(
                         "`{}` takes the type its endpoint holds, and this is a value",
-                        name.text()
+                        name.text.as_ref()
                     ),
                     "GEN-14",
                 ));
@@ -596,7 +607,7 @@ impl<'a> Typer<'a> {
                     *at,
                     format!(
                         "`{}<{held}>` takes an endpoint of `{held}`, and this child holds `{}`",
-                        name.text(),
+                        name.text.as_ref(),
                         child.ty
                     ),
                     "EXPR-5",
@@ -613,7 +624,7 @@ impl<'a> Typer<'a> {
                         *at,
                         format!(
                             "`{}<{held}>` takes an endpoint of `{held}`, and this input holds `{}`",
-                            name.text(),
+                            name.text.as_ref(),
                             input.ty
                         ),
                         "EXPR-5",
@@ -644,7 +655,7 @@ impl<'a> Typer<'a> {
                 *at,
                 format!(
                     "`{}<{held}>` takes an endpoint of `{held}`, and {}",
-                    name.text(),
+                    name.text.as_ref(),
                     other.join(" and ")
                 ),
                 "EXPR-5",
@@ -659,12 +670,18 @@ impl<'a> Typer<'a> {
     /// call may supply its generic arguments as a generic constructor
     /// does"). The read pass keeps no arguments for a name no
     /// declaration binds, so they are counted as written.
-    pub(super) fn scheduled_generics(&mut self, node: &SyntaxNode, name: &SyntaxToken) {
-        let given = child(node, SyntaxKind::GenericArgs).map_or(0, |list| {
-            list.children()
-                .filter(|argument| argument.kind() != SyntaxKind::Error)
-                .count()
-        });
+    pub(super) fn scheduled_generics(&mut self, node: &SourceUse, name: &TokenSite) {
+        // GEN-8: count written generic arguments, excluding recovered errors.
+        let call = node.construction();
+        let given = call
+            .view()
+            .inputs()
+            .iter()
+            .filter(|i| {
+                i.role == crate::body::terms::Role::Generic
+                    && call.body().origin(i.at).form != crate::body::WrittenForm::Error
+            })
+            .count();
         if given == 0 {
             return;
         }
@@ -672,10 +689,10 @@ impl<'a> Typer<'a> {
             error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_COUNT,
-                Location::new(self.env.file, name.span()),
+                Location::new(self.env.file, name.span),
                 format!(
                     "`{}` takes no generic arguments and is given {given}",
-                    name.text()
+                    name.text.as_ref()
                 ),
                 "GEN-8",
             )
@@ -690,21 +707,20 @@ impl<'a> Typer<'a> {
     /// The input is named and not read: its payload may be invalid, and
     /// the function is given the endpoint to ask. In a graph or a value
     /// function there is no enclosing node, and nothing to give.
-    pub(super) fn endpoint_given(&mut self, node: &SyntaxNode) -> Expr {
+    pub(super) fn endpoint_given(&mut self, node: &SourceUse) -> Expr {
         self.read_endpoint_given(node, false)
     }
 
     /// For core's activity query, defer a child's shape until its pack
     /// entry is fitted, then apply the direct-input rule (TIME-9, GEN-7).
-    pub(super) fn read_endpoint_given(&mut self, node: &SyntaxNode, defer_child: bool) -> Expr {
-        let at = self.at(node);
+    pub(super) fn read_endpoint_given(&mut self, node: &SourceUse, defer_child: bool) -> Expr {
+        let at = node.at();
         let named = endpoint_argument(node);
         // TIME-9: "a child of one, `parts[1]`, `quote.bid` or
         // `parts[i]`", in a hook.
         let reported = self.results.diagnostics.len();
         if self.modes.hook.is_some()
-            && let Some(found) =
-                self.read_child_endpoint(self.operand_node(&named), defer_child, true)
+            && let Some(found) = self.read_child_endpoint(named.view(), defer_child, true)
         {
             if let Some(child) = found {
                 self.child_in_start(at, &child);
@@ -725,8 +741,9 @@ impl<'a> Typer<'a> {
                 };
             }
         }
-        let local = (named.kind() == SyntaxKind::NameExpr)
-            .then(|| self.local_of(&named))
+        let local = named
+            .is_name()
+            .then(|| self.source_local(&named))
             .flatten()
             .filter(|&local| {
                 self.modes.hook.is_some()
@@ -798,12 +815,9 @@ impl<'a> Typer<'a> {
     fn endpoint_named(
         &mut self,
         operation: EndpointOperation,
-        node: &SyntaxNode,
+        node: &SourceUse,
     ) -> Option<LocalId> {
-        let local = match node.kind() {
-            SyntaxKind::NameExpr => self.local_of(node),
-            _ => None,
-        };
+        let local = node.is_name().then(|| self.source_local(node)).flatten();
         // TIME-9: only direct inputs have a subscription to change.
         let input_only = matches!(
             operation,
@@ -826,7 +840,7 @@ impl<'a> Typer<'a> {
                 self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::ENDPOINT_ARGUMENT,
-                    self.at(node),
+                    node.at(),
                     if output_only {
                         "`invalidate` takes this node's own `out`".to_string()
                     } else {
@@ -1013,7 +1027,7 @@ pub(crate) fn node_endpoint_reads(
 /// every check reads it: EXPR-1, "Parentheses select grouping", so
 /// `valid((quote.bid))` names what `valid(quote.bid)` does, and grouping
 /// never changes what an argument is, its admission or its guard.
-pub(super) fn endpoint_argument(node: &SyntaxNode) -> SyntaxNode {
+pub(super) fn endpoint_argument(node: &SourceUse) -> SourceUse {
     ungrouped(node.clone())
 }
 

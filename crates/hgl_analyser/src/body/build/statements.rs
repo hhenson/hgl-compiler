@@ -257,6 +257,8 @@ impl Lower<'_> {
                 .peek()
                 .map_or(node.span().end, |next| next.span().start);
             while let Some(config) = configurations.next_if(|config| config.span().start < next) {
+                let braces = self.origin(config);
+                self.body.run_configurations.insert(value.term, braces);
                 inputs.extend(self.configuration(config));
             }
         }

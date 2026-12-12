@@ -89,11 +89,11 @@ impl<'a> Typer<'a> {
                     && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
                     && self.language_name(node)
                 {
-                    let read = self.invoke_endpoint(operation, &name, &list);
+                    let read = self.endpoint(operation, &name, &list);
                     if operation == EndpointOperation::Scheduled {
-                        self.scheduled_inputs(node, &name);
+                        self.scheduled_generics(node, &name);
                     } else {
-                        self.endpoint_inputs(node, &name, generics, &read.0);
+                        self.endpoint_generics(&name, generics, &read.0);
                     }
                     return read;
                 }
@@ -106,7 +106,7 @@ impl<'a> Typer<'a> {
                     && self.language_name(node)
                 {
                     self.scheduled_outside_hooks(node.at());
-                    self.scheduled_inputs(node, &name);
+                    self.scheduled_generics(node, &name);
                     return self.unread_call(&list);
                 }
                 match (generics, self.named_declarations(node)) {

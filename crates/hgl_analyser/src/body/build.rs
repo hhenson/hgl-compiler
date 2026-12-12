@@ -416,6 +416,7 @@ impl Builder {
             roots: Vec::new(),
             terms: Vec::new(),
             parents: Default::default(),
+            run_configurations: Default::default(),
             term_sites: Vec::new(),
             origins: Vec::new(),
             children: Vec::new(),

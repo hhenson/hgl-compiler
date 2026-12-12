@@ -679,6 +679,8 @@ impl Lower<'_> {
         let mut kids = Kids::of(node);
         let mut inputs = Vec::new();
         if let Some(config) = kids.kind(SyntaxKind::OperatorConfig) {
+            let braces = self.origin(&config);
+            self.body.run_configurations.insert(id, braces);
             inputs.extend(self.configuration(&config));
         }
         let target = match kids.take(|_| true) {

@@ -3,21 +3,24 @@
 //! temporal inputs, and what the node publishes (FN-2, SOURCE-1, TIME-1,
 //! TIME-3, TIME-5, TIME-7). Part of the typing pass ([`super`]).
 
+use super::SourceUse;
+use crate::body::{
+    Slot, Term, TokenSite,
+    terms::{Head, Hook as BodyHook, Operand, Policy, Primitive, Role},
+};
 use hgl_diagnostics::{Category, Location};
-use hgl_parser::{HasSpan, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
-use super::control::{ValueUse, value_of_branch};
+use super::control::ValueUse;
 use super::endpoints::endpoint_argument;
 use super::fit::{accepts_float, is_integer_literal, open, whole};
-use super::mixed::call_callee;
 use super::modes::Initializer;
+use super::operands::ungrouped;
 use super::symbols::symbol_span;
 use super::{Fact, Typer, children};
 use crate::hir::{
     self, Body, ConfigEntry, EndpointOperation, Expr, ExprKind, Hook, LocalId, Stmt, ValueCategory,
 };
 use crate::program::{LocalKind, RUN_CONFIG};
-use crate::syntax::{child, leads_its_test, name_token, tokens, ungrouped};
 use crate::types::{Detail, Scalar, Type};
 use crate::{codes, error, warning};
 
@@ -26,25 +29,35 @@ impl<'a> Typer<'a> {
     /// A statement that is neither has been reported by `phases`, and
     /// is not read.
     pub(super) fn node_body(mut self) -> Option<Body> {
-        let block = child(self.env.declaration.syntax.syntax_node(), SyntaxKind::Block)?;
+        let block = self
+            .env
+            .declaration
+            .source_root(self.env.program, Slot::Body)
+            .filter(SourceUse::block)?;
         let mut statements = Vec::new();
-        for statement in block.children() {
+        for statement in block.statements() {
             // Each declaration and hook has its own allowance of rereads
             // (`Typer::begin_construct`).
-            self.begin_written_construct(&statement);
-            match statement.kind() {
-                SyntaxKind::StateDecl | SyntaxKind::CacheDecl => {
+            self.begin_construct(statement.site());
+            match statement.term() {
+                Term::Bind { binder } if matches!(binder.policy, Policy::State | Policy::Cache) => {
                     // TIME-5: "State initializers cannot read current
                     // temporal inputs." TIME-1: nor can a cache's.
-                    let initializer = if statement.kind() == SyntaxKind::StateDecl {
+                    let initializer = if binder.policy == Policy::State {
                         Initializer::State
                     } else {
                         Initializer::Cache
                     };
                     statements.push(self.read_initializer(&statement, Some(initializer)));
                 }
-                SyntaxKind::InjectDecl => statements.extend(self.inject(&statement)),
-                SyntaxKind::LifecycleBlock | SyntaxKind::WhenStmt => {
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Capability),
+                    ..
+                } => statements.extend(self.inject(&statement)),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Hook(_)),
+                    ..
+                } => {
                     statements.push(self.hook(&statement));
                 }
                 _ => statements.push(self.unread(&statement)),
@@ -103,21 +116,34 @@ impl<'a> Typer<'a> {
     /// value functions"). Which statements may stand where is the phase
     /// pass's to say.
     pub(super) fn source(mut self) -> Option<Body> {
-        let block = child(self.env.declaration.syntax.syntax_node(), SyntaxKind::Block)?;
+        let block = self
+            .env
+            .declaration
+            .source_root(self.env.program, Slot::Body)
+            .filter(SourceUse::block)?;
         let mut statements = Vec::new();
-        for statement in block.children() {
-            self.begin_written_construct(&statement);
-            match statement.kind() {
-                SyntaxKind::StateDecl | SyntaxKind::CacheDecl => {
+        for statement in block.statements() {
+            self.begin_construct(statement.site());
+            match statement.term() {
+                Term::Bind { binder } if matches!(binder.policy, Policy::State | Policy::Cache) => {
                     let initializer =
-                        (statement.kind() == SyntaxKind::StateDecl).then_some(Initializer::State);
+                        (binder.policy == Policy::State).then_some(Initializer::State);
                     statements.push(self.read_initializer(&statement, initializer));
                 }
-                SyntaxKind::InjectDecl => statements.extend(self.inject(&statement)),
-                SyntaxKind::LifecycleBlock => statements.push(self.hook(&statement)),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Capability),
+                    ..
+                } => statements.extend(self.inject(&statement)),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Hook(BodyHook::Start | BodyHook::Stop)),
+                    ..
+                } => statements.push(self.hook(&statement)),
                 // "A source has no `when`": it is reported, and not
                 // read.
-                SyntaxKind::WhenStmt => statements.push(self.unread(&statement)),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Hook(BodyHook::When)),
+                    ..
+                } => statements.push(self.unread(&statement)),
                 _ => {
                     // Each pass of the source begins here: nothing has
                     // returned.
@@ -136,10 +162,10 @@ impl<'a> Typer<'a> {
 
     /// `yield time: value` (SOURCE-1): it "writes its output and sets
     /// its next evaluation". The value is of the source's result type.
-    pub(super) fn yield_statement(&mut self, node: &SyntaxNode) -> Stmt {
-        let at = self.at(node);
-        let mut parts = node.children();
-        let (Some(time), Some(value)) = (parts.next(), parts.next()) else {
+    pub(super) fn yield_statement(&mut self, node: &SourceUse) -> Stmt {
+        let at = node.at();
+        let (Some(time), Some(value)) = (node.operand(Operand::Time), node.operand(Operand::Value))
+        else {
             return self.unread(node);
         };
         let time = self.yield_time(&time);
@@ -163,7 +189,7 @@ impl<'a> Typer<'a> {
     /// or nullable's payload as that type (ERR-12, ERR-15). A generic
     /// time keeps its type for the instance where its requirement
     /// admits only those types (GEN-7).
-    fn yield_time(&mut self, node: &SyntaxNode) -> Expr {
+    fn yield_time(&mut self, node: &SourceUse) -> Expr {
         let time = self.expression(node, None);
         if let Some(taken) = [Scalar::Duration, Scalar::Datetime]
             .into_iter()
@@ -211,110 +237,118 @@ impl<'a> Typer<'a> {
     /// (`inject.position`). Braces "on an `inject` of any other
     /// capability" reject (`inject.configuration`), and what they hold
     /// is not read (ERR-9).
-    pub(super) fn inject(&mut self, node: &SyntaxNode) -> Vec<Stmt> {
-        // Each name, and the configuration written after it, which the
-        // parser keeps beside the name in the `InjectDecl`.
-        let mut injected: Vec<(SyntaxToken, Option<SyntaxNode>)> = Vec::new();
-        for element in node.children_with_tokens() {
-            match element {
-                SyntaxElement::Token(token) if token.kind() == SyntaxKind::Ident => {
-                    injected.push((token, None));
+    pub(super) fn inject(&mut self, node: &SourceUse) -> Vec<Stmt> {
+        // RUN-6: each binder owns the inputs up to the next binder. The
+        // braces themselves survive even when the configuration is empty.
+        let mut inputs = node.view().inputs().iter().peekable();
+        let mut statements = Vec::new();
+        while let Some(input) = inputs.next() {
+            let Term::Bind { binder } = node.body().term(input.value.term) else {
+                continue;
+            };
+            let Some(name) = &binder.name else {
+                continue;
+            };
+            let braces = node
+                .body()
+                .run_configurations
+                .get(&input.value.term)
+                .map(|id| node.body().origin(*id));
+            let mut entries = Vec::new();
+            while let Some(entry) = inputs.next_if(|i| i.role != Role::Binder) {
+                if let Role::Configuration(label) = &entry.role
+                    && let Some(value) = node.child(entry.value)
+                {
+                    entries.push((label.clone(), value));
                 }
-                SyntaxElement::Node(braces) if braces.kind() == SyntaxKind::OperatorConfig => {
-                    if let Some((_, config)) = injected.last_mut() {
-                        *config = Some(braces);
-                    }
-                }
-                _ => {}
             }
-        }
-        injected
-            .into_iter()
-            .map(|(name, braces)| {
-                let at = Location::new(self.env.file, name.span());
-                let config = match braces {
-                    // Where `run_config` has a place: what the phase pass
-                    // reports elsewhere is not judged again (ERR-9).
-                    Some(braces) if name.text() == RUN_CONFIG => {
-                        if self.env.applying() || (self.env.integration() && leads_its_test(node)) {
-                            self.run_configuration(&braces)
-                        } else {
-                            Vec::new()
-                        }
-                    }
-                    Some(braces) => {
-                        // An application's `inject` of a capability it
-                        // may not inject has been reported itself
-                        // (`application.statement`).
-                        // And so has any capability but `run_config` in a test
-                        // (`test.statement_phase`).
-                        if !self.env.testing()
-                            && (!self.env.applying() || name.text() == "global_state")
-                        {
-                            self.inject_configuration(&braces, name.text());
-                        }
+            let at = Location::new(self.env.file, name.span);
+            let config = match braces {
+                // Where `run_config` has a place: what the phase pass
+                // reports elsewhere is not judged again (ERR-9).
+                Some(_) if name.text.as_ref() == RUN_CONFIG => {
+                    if self.env.applying() || (self.env.integration() && node.leads_test()) {
+                        self.run_configuration(entries)
+                    } else {
                         Vec::new()
                     }
-                    None => Vec::new(),
-                };
-                let is_out = name.text() == "out";
-                // TIME-8: "`inject` binds each of the others to a local
-                // of its capability's type, which core declares".
-                let ty = match (&self.env.signature.result, is_out) {
-                    (Some(result), true) => result.clone(),
-                    (_, true) => Type::Unknown,
-                    (_, false) => self
-                        .env
-                        .program
-                        .capability_type(name.text())
-                        .unwrap_or(Type::Unknown),
-                };
-                // TIME-8: "A node injects `alarm` or `scheduler`, not
-                // both."
-                let other = match name.text() {
-                    "alarm" => Some("scheduler"),
-                    "scheduler" => Some("alarm"),
-                    _ => None,
-                };
-                let earlier = other.and_then(|other| {
-                    self.flow
-                        .locals
-                        .iter()
-                        .find(|local| local.kind == LocalKind::Inject && local.name == other)
-                        .map(|local| (other, local.at))
-                });
-                if let Some((other, first)) = earlier {
-                    self.results.diagnostics.emit(
-                        error(
-                            Category::Injectable,
-                            codes::INJECT_ALARM_AND_SCHEDULER,
-                            at,
-                            format!(
-                                "a node injects `alarm` or `scheduler`, not both: `{other}` is \
+                }
+                Some(braces) => {
+                    // An application's `inject` of a capability it
+                    // may not inject has been reported itself
+                    // (`application.statement`).
+                    // And so has any capability but `run_config` in a test
+                    // (`test.statement_phase`).
+                    if !self.env.testing()
+                        && (!self.env.applying() || name.text.as_ref() == "global_state")
+                    {
+                        self.inject_configuration(braces, name.text.as_ref());
+                    }
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
+            let is_out = name.text.as_ref() == "out";
+            // TIME-8: "`inject` binds each of the others to a local
+            // of its capability's type, which core declares".
+            let ty = match (&self.env.signature.result, is_out) {
+                (Some(result), true) => result.clone(),
+                (_, true) => Type::Unknown,
+                (_, false) => self
+                    .env
+                    .program
+                    .capability_type(name.text.as_ref())
+                    .unwrap_or(Type::Unknown),
+            };
+            // TIME-8: "A node injects `alarm` or `scheduler`, not
+            // both."
+            let other = match name.text.as_ref() {
+                "alarm" => Some("scheduler"),
+                "scheduler" => Some("alarm"),
+                _ => None,
+            };
+            let earlier = other.and_then(|other| {
+                self.flow
+                    .locals
+                    .iter()
+                    .find(|local| local.kind == LocalKind::Inject && local.name == other)
+                    .map(|local| (other, local.at))
+            });
+            if let Some((other, first)) = earlier {
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Injectable,
+                        codes::INJECT_ALARM_AND_SCHEDULER,
+                        at,
+                        format!(
+                            "a node injects `alarm` or `scheduler`, not both: `{other}` is \
                                  injected already"
-                            ),
-                            "TIME-8",
-                        )
-                        .with_related(first, "injected here"),
-                    );
-                }
-                let local = self.declare(name.text(), at, LocalKind::Inject, ty, true);
-                if is_out {
-                    self.flow.out = Some(local);
-                }
-                Stmt::Inject { local, config, at }
-            })
-            .collect()
+                        ),
+                        "TIME-8",
+                    )
+                    .with_related(first, "injected here"),
+                );
+            }
+            let local = self.declare(name.text.as_ref(), at, LocalKind::Inject, ty, true);
+            if is_out {
+                self.flow.out = Some(local);
+            }
+            statements.push(Stmt::Inject { local, config, at });
+        }
+        statements
     }
 
     /// Reports the braces `braces` written after `name`, a capability
     /// that is not `run_config` (RUN-6: "and so do braces on an `inject`
     /// of any other capability (`inject.configuration`)"), at the brace.
-    fn inject_configuration(&mut self, braces: &SyntaxNode, name: &str) {
-        let at = match braces.first_token() {
-            Some(brace) => Location::new(self.env.file, brace.span()),
-            None => self.at(braces),
-        };
+    fn inject_configuration(&mut self, braces: &crate::body::origin::Origin, name: &str) {
+        let at = Location::new(
+            self.env.file,
+            braces
+                .tokens
+                .first()
+                .map_or(braces.span, |(_, token)| token.span),
+        );
         self.results.diagnostics.emit(
             error(
                 Category::Injectable,
@@ -340,7 +374,10 @@ impl<'a> Typer<'a> {
     /// options": the parser reports empty braces, and a field named
     /// twice is a parameter given twice (`argument.duplicate`). The
     /// entries are read in the order written (EXPR-13).
-    pub(super) fn run_configuration(&mut self, braces: &SyntaxNode) -> Vec<ConfigEntry> {
+    pub(super) fn run_configuration(
+        &mut self,
+        entries_in: impl IntoIterator<Item = (TokenSite, SourceUse)>,
+    ) -> Vec<ConfigEntry> {
         let fields: Vec<(String, Type)> = self
             .env
             .program
@@ -365,19 +402,9 @@ impl<'a> Typer<'a> {
             .unwrap_or_default();
         let mut entries: Vec<ConfigEntry> = Vec::new();
         let mut named: Vec<String> = Vec::new();
-        for entry in braces
-            .children()
-            .filter(|entry| entry.kind() == SyntaxKind::ConfigArg)
-        {
-            // `configuration_argument = member_name, ":", expression ;`
-            let Some(name) = tokens(&entry).next() else {
-                continue;
-            };
-            let Some(value) = entry.children().next() else {
-                continue;
-            };
-            let at = Location::new(self.env.file, name.span());
-            let field = name.text().to_string();
+        for (name, value) in entries_in {
+            let at = Location::new(self.env.file, name.span);
+            let field = name.text.to_string();
             let Some((_, ty)) = fields.iter().find(|(known, _)| *known == field) else {
                 // Core not supplied, or its `RunConfig` not read: what
                 // the field is is not known, and nothing is judged.
@@ -427,7 +454,7 @@ impl<'a> Typer<'a> {
 
     fn read_initializer(
         &mut self,
-        statement: &SyntaxNode,
+        statement: &SourceUse,
         initializer: Option<Initializer>,
     ) -> Stmt {
         self.with_position(
@@ -439,10 +466,16 @@ impl<'a> Typer<'a> {
 
     /// `start { ... }`, `when condition { ... }`, `stop { ... }`: a hook
     /// of a node, read as value code (FN-3).
-    fn hook(&mut self, node: &SyntaxNode) -> Stmt {
-        let hook = match tokens(node).next().map(|token| token.kind()) {
-            Some(SyntaxKind::KwStart) => Hook::Start,
-            Some(SyntaxKind::KwStop) => Hook::Stop,
+    fn hook(&mut self, node: &SourceUse) -> Stmt {
+        let hook = match node.term() {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Hook(BodyHook::Start)),
+                ..
+            } => Hook::Start,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Hook(BodyHook::Stop)),
+                ..
+            } => Hook::Stop,
             _ => Hook::When,
         };
         // Each hook is run from its beginning: nothing has returned.
@@ -454,15 +487,12 @@ impl<'a> Typer<'a> {
         )
     }
 
-    fn read_hook(&mut self, node: &SyntaxNode, hook: Hook) -> Stmt {
-        let at = self.at(node);
-        let block = child(node, SyntaxKind::Block);
+    fn read_hook(&mut self, node: &SourceUse, hook: Hook) -> Stmt {
+        let at = node.at();
+        let block = node.operand(Operand::Body);
         // CTRL-9: what stands before the body's `{` is the condition of
         // a `when`, which may have none.
-        let header = node
-            .children()
-            .find(|part| part.kind() != SyntaxKind::Block)
-            .filter(|_| hook == Hook::When);
+        let header = node.operand(Operand::Guard).filter(|_| hook == Hook::When);
         let frame = self.flow.present.len();
         // TIME-3: "`valid()` requires all temporal inputs to be valid.
         // Omitting either selector uses the same default as its
@@ -570,7 +600,7 @@ impl<'a> Typer<'a> {
     /// reading of each header and no more: it needs no bound, and the
     /// judgment of a header's reads never falls back to the default
     /// admission, however many handlers come before it.
-    fn header_requires(&mut self, header: &SyntaxNode) -> hir::Header {
+    fn header_requires(&mut self, header: &SourceUse) -> hir::Header {
         let rereads = self.rereads;
         let mark = self.mark();
         let probe = self.condition(header);
@@ -776,7 +806,7 @@ impl<'a> Typer<'a> {
             pack,
             written.at(),
             needs_all_valid,
-            Some((key, written.text().to_string())),
+            Some((key, written.text.to_string())),
         );
     }
 
@@ -952,7 +982,7 @@ impl<'a> Typer<'a> {
     /// complete value is read again as the delta, and stands as that
     /// where it reads clean; otherwise the complete value's reading
     /// stands, with what it reports.
-    pub(super) fn published(&mut self, node: &SyntaxNode, result: &Type, what: &str) -> Expr {
+    pub(super) fn published(&mut self, node: &SourceUse, result: &Type, what: &str) -> Expr {
         if let Type::RollingWindow {
             value: arriving, ..
         } = result
@@ -1028,7 +1058,7 @@ impl<'a> Typer<'a> {
     /// own result has a delta shape.
     fn unresolved_publication_result(
         &self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         value: &Expr,
         reported: usize,
     ) -> bool {
@@ -1037,16 +1067,16 @@ impl<'a> Typer<'a> {
             ExprKind::Block {
                 value: Some(tail), ..
             } => {
-                return value_of_branch(&node).is_some_and(|source| {
+                return node.tail().is_some_and(|source| {
                     self.unresolved_publication_result(&source, tail, reported)
                 });
             }
             ExprKind::If {
                 then, otherwise, ..
             } => {
-                return node
-                    .children()
-                    .skip(1)
+                return [true, false]
+                    .into_iter()
+                    .filter_map(|yes| node.branch(yes))
                     .zip(std::iter::once(then.as_ref()).chain(otherwise.as_deref()))
                     .any(|(source, value)| {
                         self.unresolved_publication_result(&source, value, reported)
@@ -1061,9 +1091,10 @@ impl<'a> Typer<'a> {
         if *bare != Type::Unknown {
             return false;
         }
-        let Some(span) = call_callee(&node)
+        let Some(span) = node
+            .callee()
             .map(|callee| callee.span())
-            .or_else(|| symbol_span(&self.operand_node(&node).retain()))
+            .or_else(|| symbol_span(&node))
         else {
             return false;
         };
@@ -1090,7 +1121,10 @@ impl<'a> Typer<'a> {
     /// "At a named function, `@suppress_warning(\"node.no_activation\")`
     /// acknowledges the dormant-node warning for that declaration."
     fn acknowledges(&self, code: &str) -> bool {
-        crate::syntax::suppresses_warning(self.env.declaration.syntax.syntax_node(), code)
+        crate::resolve::suppresses_warning(
+            self.env.tree().store.owner(self.env.read_root().owner),
+            code,
+        )
     }
 
     /// What a `return` to a `ref` result of type `result`, or `out =` of
@@ -1109,11 +1143,11 @@ impl<'a> Typer<'a> {
     /// (FN-7, EXPR-5). A value is read for what it reports of itself, a
     /// read of a `ref` parameter among them, and is reported as no
     /// endpoint where it reports nothing.
-    pub(super) fn designation(&mut self, node: &SyntaxNode, result: &Type) -> Expr {
-        let at = self.at(node);
+    pub(super) fn designation(&mut self, node: &SourceUse, result: &Type) -> Expr {
+        let at = node.at();
         let named = endpoint_argument(node);
         let reported = self.results.diagnostics.len();
-        let endpoint = match self.child_endpoint(self.operand_node(&named)) {
+        let endpoint = match self.child_endpoint(named.view()) {
             Some(found) => found.map(|child| {
                 let ty = child.ty.clone();
                 Expr {
@@ -1123,8 +1157,9 @@ impl<'a> Typer<'a> {
                     category: ValueCategory::Unsettled,
                 }
             }),
-            None => (named.kind() == SyntaxKind::NameExpr)
-                .then(|| self.local_of(&named))
+            None => named
+                .is_name()
+                .then(|| self.source_local(&named))
                 .flatten()
                 .filter(|&local| self.is_temporal_input(local))
                 .map(|local| Expr {
@@ -1140,10 +1175,11 @@ impl<'a> Typer<'a> {
         }
         if self.results.diagnostics.len() == reported {
             let source = ungrouped(node.clone());
-            let designating = call_callee(&source)
-                .and_then(|callee| name_token(&callee))
-                .map(|name| name.span())
-                .or_else(|| symbol_span(&self.operand_node(&source).retain()))
+            let designating = source
+                .callee()
+                .and_then(|callee| callee.name())
+                .map(|name| name.span)
+                .or_else(|| symbol_span(&source))
                 .map(|span| Location::new(self.env.file, span));
             let value = self.with_position(
                 |modes| &mut modes.designating,
@@ -1293,4 +1329,28 @@ pub(super) enum RefRead {
     Delta,
     /// A window's `removed_value`.
     Removed,
+}
+
+impl SourceUse {
+    /// TST-17: declarations local to a test are separate owners. Its
+    /// leading injections are exactly the initial capability steps.
+    fn leads_test(&self) -> bool {
+        let Some(body) = self.body().root(Slot::Body) else {
+            return false;
+        };
+        self.to(body)
+            .statements()
+            .take_while(Self::injection)
+            .any(|step| step == *self)
+    }
+    /// TIME-8: a capability declaration.
+    pub(super) fn injection(&self) -> bool {
+        matches!(
+            self.term(),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Capability),
+                ..
+            }
+        )
+    }
 }

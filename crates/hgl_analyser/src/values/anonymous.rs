@@ -207,7 +207,7 @@ impl Typer<'_> {
         direct_call: Option<(Location, &[Argument])>,
     ) -> (Option<AnonymousDefinition>, bool, bool) {
         // CTRL-5: a return belongs to this function alone.
-        let keyed = self.callback_keys(function);
+        let keyed = self.check_capability_captures(function);
         let record_keys = !keyed.is_empty() && self.results.capture_key_reads.is_none();
         if record_keys {
             self.results.capture_key_reads = Some(Vec::new());
@@ -272,7 +272,15 @@ impl Typer<'_> {
                     typer.flow.locals[local].category = ValueCategory::Connection;
                 }
             }
-            let mut statements = typer.check_callback_body(function, result);
+            let mut statements = match function.term() {
+                Term::Lambda { body, .. } => typer.check_body(
+                    &function.to(*body),
+                    result,
+                    function.at(),
+                    "this anonymous function",
+                ),
+                _ => None,
+            };
             let live_result = typer.modes.graph
                 && !typer.modes.type_query
                 && typer
@@ -284,7 +292,7 @@ impl Typer<'_> {
                             flow::result_is_live(typer, body, known, &scope.immediate_calls)
                         })
                     });
-            typer.check_callback_keys(keyed, capture_keys_before);
+            typer.check_keyed_captures(keyed, capture_keys_before);
             if record_keys {
                 typer.results.finish_capture_keys(&mark.results);
             }
