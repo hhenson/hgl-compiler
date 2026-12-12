@@ -1251,7 +1251,10 @@ impl Resolver<'_> {
             }
             Head::Identity(identity) => {
                 self.inputs(inputs, within);
-                if *identity == "lt_" && form == WrittenForm::Binary {
+                if *identity
+                    == crate::body::terms::CoreName::Binary(crate::hir::BinaryOperator::Less)
+                    && form == WrittenForm::Binary
+                {
                     self.check_application(term, inputs);
                 }
             }

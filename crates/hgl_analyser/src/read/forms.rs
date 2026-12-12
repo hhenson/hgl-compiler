@@ -233,7 +233,7 @@ impl Reader<'_> {
             && matches!(
                 body.term(used.term),
                 Term::Apply {
-                    head: Head::Identity("getitem_"),
+                    head: Head::Identity(crate::body::terms::CoreName::GetItem),
                     ..
                 }
             )

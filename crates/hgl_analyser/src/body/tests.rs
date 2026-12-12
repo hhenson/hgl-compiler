@@ -254,7 +254,7 @@ fn a_compound_update_reads_its_place_once() {
         })
         .expect("a store");
     let Term::Apply {
-        head: Head::Identity("add_"),
+        head: Head::Identity(super::terms::CoreName::Binary(crate::hir::BinaryOperator::Add)),
         inputs,
     } = &body.terms[value.term.index()]
     else {

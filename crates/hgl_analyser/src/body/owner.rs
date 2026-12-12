@@ -240,6 +240,8 @@ pub(crate) struct Descriptor {
     pub(crate) constant: bool,
     /// True for `impl fn` and `native impl fn` (GEN-4, NATIVE-1).
     pub(crate) implementation: bool,
+    /// True for an `abstract struct` (TYPE-6).
+    pub(crate) abstract_struct: bool,
     /// True for `integration_test` (TST-17).
     pub(crate) integration: bool,
     /// The duration of a test's `@timeout(...)` (TST-17), when written.

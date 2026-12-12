@@ -240,7 +240,32 @@ pub(crate) enum NameKey {
     Lexical(Vec<TokenSite>),
 }
 
-/// What an [`Term::Apply`] applies.
+/// The Core operation bound by syntax (GEN-4). Keep the operator itself
+/// so the HIR identity tables are the only mapping to Core spellings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CoreName {
+    /// An operator with two operands, including a compound update.
+    Binary(crate::hir::BinaryOperator),
+    /// An operator with one operand.
+    Unary(crate::hir::UnaryOperator),
+    /// The index projection, `getitem_`.
+    GetItem,
+    /// The member projection, `getattr_`.
+    GetAttr,
+}
+
+impl std::fmt::Display for CoreName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Binary(operator) => operator.identity(),
+            Self::Unary(operator) => operator.identity(),
+            Self::GetItem => "getitem_",
+            Self::GetAttr => "getattr_",
+        })
+    }
+}
+
+/// What a [`Term::Apply`] applies.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Head {
     /// A callable term: a call, a construction or a constraint call.
@@ -248,7 +273,7 @@ pub(crate) enum Head {
     /// A Core identity that pinned Core declares for the operation:
     /// `add_`, `neg_`, `getitem_`, `getattr_` (the generics chapter:
     /// "Syntax binds these core identities").
-    Identity(&'static str),
+    Identity(CoreName),
     /// An analyser primitive, where pinned Core declares no identity.
     Primitive(Primitive),
 }

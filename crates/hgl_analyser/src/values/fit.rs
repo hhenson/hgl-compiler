@@ -327,10 +327,7 @@ impl<'a> Typer<'a> {
         let owner = declared.typing_owner();
         let descriptor = &self.env.tree().store.owner(owner).declaration;
         declared.kind == DeclarationKind::Struct
-            && descriptor
-                .modifiers
-                .iter()
-                .any(|word| word.text.as_ref() == "abstract")
+            && descriptor.abstract_struct
             && whole(decided)
             && !agree(later, decided)
             && self.inherits(decided, later)
