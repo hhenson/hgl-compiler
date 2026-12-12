@@ -95,9 +95,17 @@ type Site = ((FileId, u32), usize);
 /// CTRL-16: faults held until the selected branch reads the type.
 pub(super) type GuardedPackFaults = HashMap<(FileId, u32), (Location, MemberFault)>;
 
+#[cfg(test)]
+thread_local! {
+    /// Number of full module indexes constructed on this test thread.
+    pub(crate) static INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl InstanceSites {
     /// Index the lexical records of a module once.
     pub(super) fn new(module: &Module) -> Self {
+        #[cfg(test)]
+        INDEX_BUILDS.set(INDEX_BUILDS.get() + 1);
         Self {
             bindings: index_sites(module.uses.iter().map(|used| used.at)),
             written: index_sites(module.written.iter().map(|written| written.at)),
@@ -313,16 +321,35 @@ pub(super) fn field_default<R>(
     map: &[(Location, &Argument)],
     read: impl FnOnce(Tables<'_>) -> R,
 ) -> R {
+    project_operand(
+        owner,
+        initialized,
+        map,
+        |ty| crate::declared::substitute_within(ty, map),
+        read,
+    )
+}
+
+/// TYPE-18 and TYPE-5: a cold query specializes nested applications,
+/// whereas a field default only substitutes generic parameters.
+pub(super) fn project_operand<R>(
+    owner: &Module,
+    initialized: super::Written<'_>,
+    map: &[(Location, &Argument)],
+    project: impl Fn(&Type) -> Type,
+    read: impl FnOnce(Tables<'_>) -> R,
+) -> R {
     let (bindings, mut written, mut calls) = tables(owner);
     let span = initialized.span();
-    let within =
-        |(file, start)| file == initialized.at().file && (span.start..span.end).contains(&start);
+    let within = |(file, start)| {
+        !map.is_empty() && file == initialized.at().file && (span.start..span.end).contains(&start)
+    };
     // A written type or call argument in the expression can refer to
     // the struct's generic parameters, just as its local values can.
     let types: Vec<_> = written
         .iter()
         .filter(|&(&at, _)| within(at))
-        .map(|(&at, ty)| (at, crate::declared::substitute_within(ty, map)))
+        .map(|(&at, ty)| (at, project(ty)))
         .collect();
     written.extend(types.iter().map(|(at, ty)| (*at, ty)));
     let applied_calls: Vec<_> = calls
@@ -359,7 +386,65 @@ impl Module {
     }
 }
 
+/// Finds the owning file index, `InstantiateDecl` parse handle and owner
+/// for `at`.
+pub(super) fn instantiation_syntax(
+    program: &Program,
+    module: &Module,
+    at: Location,
+) -> Option<(usize, crate::body::ParseHandle, OwnerId)> {
+    module
+        .instantiations
+        .iter()
+        .zip(&module.instantiation_owners)
+        .find_map(|((file_index, handle), owner)| {
+            let file = module.files.get(*file_index)?.file;
+            let body = program.typing_tree().store.owner(*owner);
+            let span = body.origin(body.at).span;
+            (file == at.file && span.start <= at.span.start && at.span.end <= span.end)
+                .then(|| (*file_index, handle.clone(), *owner))
+        })
+}
+
+/// FMT-3: a late pattern read can belong to any statement of a
+/// combined body. Its HIR still carries the call location (#1442).
+pub(super) fn format_owner<'a>(
+    program: &Program,
+    owners: &'a [crate::Declaration],
+    at: Location,
+) -> &'a crate::Declaration {
+    owners
+        .iter()
+        .find(|owner| {
+            let span = owner.extent(program);
+            owner.at.file == at.file && span.start <= at.span.start && at.span.end <= span.end
+        })
+        .unwrap_or(&owners[0])
+}
+
 impl Program {
+    /// TYPE-18: recover the declaration use of a deferred table record
+    /// which still stores only a location (#1442).
+    pub(super) fn declaration_operand(
+        &self,
+        module: &Module,
+        at: Location,
+    ) -> Option<(usize, super::Written<'_>)> {
+        let (index, declaration) =
+            module
+                .declarations
+                .iter()
+                .enumerate()
+                .find(|(_, declaration)| {
+                    let span = declaration.extent(self);
+                    declaration.at.file == at.file
+                        && span.start <= at.span.start
+                        && at.span.end <= span.end
+                })?;
+        let body = self.typing_tree().store.owner(declaration.typing_owner());
+        Some((index, self.at_site(body.sites.at(at)?)?))
+    }
+
     /// GEN-7: annotations inside one body use, in publication order.
     /// The temporary index (#1442) orders by position, so restore the
     /// table order before the first size fault selects a report.
@@ -370,14 +455,95 @@ impl Program {
     ) -> impl Iterator<Item = &crate::types::WrittenType> {
         let body = self.operand_use(owner, used);
         let module = super::required(self.module_by_header[body.body().key.file as usize]);
-        let unit = &self.modules[module];
         let at = body.at();
-        let mut indices: Vec<_> = sites_in(&self.instance_sites[module].written, at)
-            .iter()
-            .map(|&(_, index)| index)
-            .filter(|&index| unit.written[index].at.span.end <= at.span.end)
-            .collect();
+        let sites = sites_in(&self.instance_sites[module].written, at);
+        published(&self.modules[module].written, Some(sites))
+            .filter(move |read| read.at.span.end <= at.span.end)
+    }
+}
+
+/// A cold TYPE-18 query runs before the body pass builds its indexes.
+/// Stream the table in publication order then. With an index, restore
+/// that order among just the selected records.
+fn published<'a, T>(
+    records: &'a [T],
+    selected: Option<&[Site]>,
+) -> impl Iterator<Item = &'a T> + use<'a, T> {
+    let mut indices = Vec::new();
+    let mut scan = records;
+    if let Some(sites) = selected {
+        indices.extend(sites.iter().map(|&(_, index)| index));
         indices.sort_unstable();
-        indices.into_iter().map(|index| &unit.written[index])
+        scan = &[];
+    }
+    scan.iter()
+        .chain(indices.into_iter().map(|index| &records[index]))
+}
+
+impl Program {
+    /// GEN-17: check one declaration in publication order, annotations
+    /// before explicit type arguments (GEN-8). Keep the positional join
+    /// here until #1442 keys both tables by use. Requirements read their
+    /// own members and CTRL-16 leaves guarded branches to the instance.
+    pub(super) fn pack_member_types(&self, owner: OwnerId) -> impl Iterator<Item = &Type> {
+        let store = &self.typing_tree().store;
+        let body = store.owner(owner);
+        let header = body.key.file as usize;
+        let module = super::required(self.module_by_header[header]);
+        let unit = &self.modules[module];
+        let span = body.origin(body.at).span;
+        let at = Location::new(store.files[header].file, span);
+        let requires = body
+            .root(crate::body::Slot::Requires)
+            .map(|used| body.origin(used.at).span);
+        let branches = std::cell::OnceCell::new();
+        let sites = self.instance_sites.get(module);
+        let annotations = published(
+            &unit.written,
+            sites.map(|sites| {
+                let written = &sites.written;
+                let start = written.partition_point(|(key, _)| *key < (at.file, span.start));
+                // Include an empty recovery site at the end of the declaration.
+                let end = written.partition_point(|(key, _)| *key <= (at.file, span.end));
+                &written[start..end]
+            }),
+        );
+        let calls = published(
+            &unit.call_arguments,
+            sites.map(|sites| sites_in(&sites.calls, at)),
+        );
+        let arguments = calls
+            .flat_map(|call| &call.arguments)
+            .filter_map(|(at, arg)| match arg {
+                crate::types::Argument::Type(ty) => Some((*at, ty)),
+                _ => None,
+            });
+        annotations
+            .map(|read| (read.at, &read.ty))
+            .chain(arguments)
+            .filter_map(move |(site, ty)| {
+                let within =
+                    |outer: Span| outer.start <= site.span.start && site.span.end <= outer.end;
+                if site.file != at.file
+                    || !within(span)
+                    || requires.is_some_and(within)
+                    || !ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+                    || branches
+                        .get_or_init(|| super::pack_key_branches(store, body))
+                        .iter()
+                        .copied()
+                        .any(within)
+                {
+                    return None;
+                }
+                Some(ty)
+            })
+    }
+}
+
+impl Module {
+    /// TYPE-18: publish a resolved declaration annotation in its original slot.
+    pub(super) fn resolve_annotation(&mut self, slot: usize, ty: Type) {
+        self.written[slot].ty = ty;
     }
 }

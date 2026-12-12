@@ -91,7 +91,8 @@ impl<'a> Typer<'a> {
         packs: &[hir::TypePackArgument],
         argument: &dyn Fn(&Typer<'_>, usize, crate::laws::Law) -> Option<bool>,
     ) -> Option<bool> {
-        let (_, condition) = required(self.env.program, target)?;
+        let condition = self.env.program.modules[target.0].declarations[target.1]
+            .requirement(self.env.program)?;
         self.apply_law_defaults(target, signature, defaulted, bindings, argument);
         let laws = super::super::law_calls::verdicts(&condition, &|node| {
             self.law_answer(target, signature, node, argument)
@@ -125,7 +126,7 @@ impl<'a> Typer<'a> {
         member_fault: Option<
             &std::cell::RefCell<Option<crate::values::dependent_packs::MemberFault>>,
         >,
-        laws: &[(u32, Option<bool>)],
+        laws: &[(crate::body::Site, Option<bool>)],
     ) -> Option<(SyntaxNode, Option<bool>, bool)> {
         self.requires_for_trial(
             (module, declaration),
@@ -142,7 +143,7 @@ impl<'a> Typer<'a> {
         &mut self,
         (module, declaration): (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-        laws: &[(u32, Option<bool>)],
+        laws: &[(crate::body::Site, Option<bool>)],
         options: &[CandidateOption],
     ) -> Option<(SyntaxNode, Option<bool>, bool)> {
         self.requires_for_trial(
@@ -161,7 +162,7 @@ impl<'a> Typer<'a> {
         (module, declaration): (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         member_fault: Option<&RefCell<Option<crate::values::dependent_packs::MemberFault>>>,
-        (laws, options): (&[(u32, Option<bool>)], &[CandidateOption]),
+        (laws, options): (&[(crate::body::Site, Option<bool>)], &[CandidateOption]),
         symbolic_member: bool,
     ) -> Option<(SyntaxNode, Option<bool>, bool)> {
         let program = self.env.program;
@@ -184,8 +185,10 @@ impl<'a> Typer<'a> {
         // never reach, or an option's relation that settles the
         // condition first, tests nothing (GEN-15, GEN-6).
         let callable = |node: &SyntaxNode| -> Option<bool> {
-            let start = node.span().start;
-            if let Some((_, answer)) = laws.iter().find(|(at, _)| *at == start) {
+            if !laws.is_empty()
+                && let Some(source) = program.retain_node(file, node)
+                && let Some((_, answer)) = laws.iter().find(|(site, _)| *site == source.site())
+            {
                 return *answer;
             }
             // GEN-10: a call in the body of an `each` or an `any` over
@@ -777,7 +780,7 @@ impl<'a> Typer<'a> {
                         .given_constant(&argument.node, Some(ty))
                         .unwrap_or(ConstantValue::Unknown);
                     Argument::Constant(Constant {
-                        text: crate::values::mixed::constant_text(&argument.node),
+                        text: crate::values::operands::constant_text(&argument.node),
                         value,
                     })
                 }
@@ -808,13 +811,24 @@ impl<'a> Typer<'a> {
         // each operand with the node it is written as, to run the test
         // again both ways where it meets a repeat
         // ([`Typer::flip_check`]).
+        let bridge = &self.env.program.typing_tree().bridge;
         self.solver.remember_root(|| {
             let operands = supplied
                 .iter()
                 .zip(&public.parameters)
                 .zip(given)
                 .filter(|((_, parameter), _)| !parameter.configuration)
-                .filter_map(|((ty, _), argument)| ty.cloned().map(|ty| (argument.node.clone(), ty)))
+                .filter_map(|((ty, _), argument)| {
+                    ty.cloned().map(|ty| {
+                        (
+                            bridge
+                                .node_of_site(argument.node.site())
+                                .expect("retained operand")
+                                .clone(),
+                            ty,
+                        )
+                    })
+                })
                 .collect();
             SpecRoot {
                 operator,
@@ -932,7 +946,7 @@ impl<'a> Typer<'a> {
     /// that the native formatter does not directly format.
     pub(in crate::values) fn text_converter(
         &mut self,
-        operand: SyntaxNode,
+        operand: crate::values::SourceUse,
         ty: &Type,
     ) -> Result<Callee, Unconverted> {
         use Unconverted::NoCandidate;
@@ -961,7 +975,10 @@ impl<'a> Typer<'a> {
         } = self
             .answered(
                 operator,
-                (self.env.file, vec![(operand, ty.clone())]),
+                (
+                    self.env.file,
+                    vec![(self.dispatch_node(&operand), ty.clone())],
+                ),
                 Some(&result),
                 false,
                 false,
@@ -1150,14 +1167,18 @@ impl<'a> Typer<'a> {
                     at,
                     category: ValueCategory::Unsettled,
                 };
-                Given::read(position, node, value)
+                Some(Given::read(
+                    position,
+                    self.env.program.retain_node(file, &node)?,
+                    value,
+                ))
             })
-            .collect();
+            .collect::<Option<_>>()?;
         // A requirement writes no generic argument (GEN-16).
         let wanted = Wanted {
             place: asked.as_ref(),
             among,
-            written: false,
+            explicit_result: false,
             callback: None,
         };
         // FMT-5's conversion is a call, as a named one is: its own test

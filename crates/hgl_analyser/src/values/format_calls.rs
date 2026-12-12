@@ -1,14 +1,18 @@
 //! FMT-1 to FMT-5, FMT-7 and FMT-9 at a selected native value call.
 
+use crate::values::{SourceUse, operands::ungrouped};
 use std::cell::RefCell;
 
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
 use hgl_lexer::literal::string_source_range;
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::Span;
 
 use super::requirements::Unconverted;
-use super::{Tables, Typer, calls::call_callee, fit::not_null, tables};
+use super::{Tables, Typer, fit::not_null, tables};
+use crate::body::{
+    Slot, Term,
+    terms::{CoreName, Head, Operand},
+};
 use crate::declared::names_parameter;
 use crate::formatting::{
     self, PATTERN_DECLARATIONS, PatternFault, PatternMemo, PatternText, Piece,
@@ -16,7 +20,6 @@ use crate::formatting::{
 use crate::hir::{
     self, Argument, Body, Callee, Expr, ExprKind, Form, TextCall, Value, ValueCategory,
 };
-use crate::syntax::{child, name_token, ungrouped};
 use crate::{ConstantValue, DeclarationKind, Detail, Role, Scalar, Signature, Type, codes, error};
 
 /// FMT-3 and UNIT-13: retry only native module-constant patterns left
@@ -97,16 +100,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                     // phases from their enclosing declaration (FMT-9, TST-3).
                     typer.modes.graph = graph;
                     typer.modes.value_code = value_code;
-                    // The owner whose syntax holds the call.
-                    let owner = owners
-                        .iter()
-                        .find(|owner| {
-                            let span = owner.syntax.syntax_node().span();
-                            owner.at.file == value.at.file
-                                && span.start <= value.at.span.start
-                                && value.at.span.end <= span.end
-                        })
-                        .unwrap_or(&owners[0]);
+                    let owner = tables::format_owner(typer.env.program, owners, value.at);
                     let env = super::env::Env {
                         declaration: owner,
                         ..super::env::Env::clone(&typer.env)
@@ -170,7 +164,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 &test.name,
                 test.at,
                 test.file,
-                &test.syntax,
+                &program.typing_tree().bridge.handle(test.owner),
                 Some(test.owner),
                 true,
             );
@@ -191,7 +185,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 "run",
                 source.at,
                 source.file,
-                &source.syntax,
+                &program.typing_tree().bridge.handle(source.owner),
                 Some(source.owner),
                 false,
             );
@@ -256,7 +250,7 @@ impl Typer<'_> {
             self.env.instance(),
         ) {
             Err(PatternFault::Unread) => self
-                .node_at(pattern.value.at)
+                .source_at(pattern.value.at)
                 .ok_or(PatternFault::Unread)
                 .and_then(|source| {
                     self.fold_source_pattern(
@@ -465,7 +459,7 @@ impl Typer<'_> {
     /// expression in that declaration's scope with a bounded call chain.
     fn fold_source_pattern(
         &self,
-        source: &SyntaxNode,
+        source: &SourceUse,
         remaining: usize,
         memo: &mut PatternMemo,
     ) -> PatternText {
@@ -474,31 +468,22 @@ impl Typer<'_> {
         let mut text = String::new();
         let mut pending = vec![source.clone()];
         while let Some(source) = pending.pop() {
-            let source = if source.kind() == SyntaxKind::Arg {
-                source.children().last().ok_or(Unread)?
-            } else {
-                source
-            };
             let source = ungrouped(source);
-            match source.kind() {
-                SyntaxKind::Literal => {
+            match source.term() {
+                Term::Atom(_) => {
                     let Ok(ConstantValue::Str(value)) =
-                        self.read_constant(&source, Some(&Type::Scalar(Scalar::Str)))
+                        self.source_constant(&source, Some(&Type::Scalar(Scalar::Str)))
                     else {
                         return Err(Unread);
                     };
                     formatting::append_pattern(&mut text, &value)?;
                 }
-                SyntaxKind::BinaryExpr
-                    if source.children_with_tokens().any(|child| {
-                        child
-                            .into_token()
-                            .is_some_and(|token| token.kind() == SyntaxKind::Plus)
-                    }) && child(&source, SyntaxKind::OperatorConfig).is_none() =>
-                {
-                    let mut operands = source.children();
-                    let left = operands.next().ok_or(Unread)?;
-                    let right = operands.next().ok_or(Unread)?;
+                Term::Apply {
+                    head: Head::Identity(CoreName::Binary(hir::BinaryOperator::Add)),
+                    ..
+                } if !source.configured() => {
+                    let left = source.operand(Operand::Left).ok_or(Unread)?;
+                    let right = source.operand(Operand::Right).ok_or(Unread)?;
                     pending.extend([right, left]);
                 }
                 _ => {
@@ -512,31 +497,26 @@ impl Typer<'_> {
 
     fn fold_pattern_reference(
         &self,
-        source: &SyntaxNode,
+        source: &SourceUse,
         remaining: usize,
         memo: &mut PatternMemo,
     ) -> PatternText {
         use PatternFault::Unread;
 
-        let (name, kind) = if source.kind() == SyntaxKind::NameExpr {
-            (name_token(source).ok_or(Unread)?, DeclarationKind::Constant)
+        let (node, kind) = if source.is_name() {
+            (source.clone(), DeclarationKind::Constant)
         } else {
-            let callee = call_callee(source).ok_or(Unread)?;
-            if callee.kind() != SyntaxKind::NameExpr
-                || child(source, SyntaxKind::ArgList)
-                    .ok_or(Unread)?
-                    .children()
-                    .next()
-                    .is_some()
+            let callee = source.callee().ok_or(Unread)?;
+            if !callee.is_name()
+                || source.list_site().is_none()
+                || source.view().arguments().next().is_some()
+                || source.spreads().next().is_some()
             {
                 return Err(Unread);
             }
-            (
-                name_token(&callee).ok_or(Unread)?,
-                DeclarationKind::Function(Role::Value),
-            )
+            (callee, DeclarationKind::Function(Role::Value))
         };
-        let (module, declarations) = self.declarations(&name).ok_or(Unread)?;
+        let (module, declarations) = self.named_declarations(&node).ok_or(Unread)?;
         let [declaration] = declarations else {
             return Err(Unread);
         };
@@ -572,30 +552,30 @@ impl Typer<'_> {
                     && signature.parameters.is_empty()
                     && signature.result.as_ref() == Some(&text) =>
             {
-                let expression =
-                    if let Some(arrow) = child(owner.syntax.syntax_node(), SyntaxKind::ArrowBody) {
-                        arrow.children().next().ok_or(Unread)?
-                    } else {
-                        let block =
-                            child(owner.syntax.syntax_node(), SyntaxKind::Block).ok_or(Unread)?;
-                        let mut statements = block.children();
-                        let only = statements.next().ok_or(Unread)?;
-                        if statements.next().is_some()
-                            || !matches!(only.kind(), SyntaxKind::ReturnStmt | SyntaxKind::ExprStmt)
-                        {
+                let body = owner
+                    .source_root(self.env.program, Slot::Body)
+                    .ok_or(Unread)?;
+                let expression = match body.term() {
+                    Term::Region {
+                        steps,
+                        tail: Some(_),
+                    } if steps.is_empty() => body.tail().ok_or(Unread)?,
+                    Term::Region { steps, tail: None } if steps.len() == 1 => {
+                        let Term::Leave {
+                            value: Some(value), ..
+                        } = body.to(steps[0]).term().clone()
+                        else {
                             return Err(Unread);
-                        }
-                        only.children().next().ok_or(Unread)?
-                    };
+                        };
+                        body.to(value)
+                    }
+                    _ => return Err(Unread),
+                };
                 (expression, signature)
             }
             Detail::Constant(ty) if ty == &text => {
-                let written = crate::syntax::type_child(owner.syntax.syntax_node());
                 let expression = owner
-                    .syntax
-                    .syntax_node()
-                    .children()
-                    .find(|node| Some(node) != written.as_ref())
+                    .source_root(self.env.program, Slot::Value)
                     .ok_or(Unread)?;
                 (expression, &empty)
             }
@@ -623,7 +603,7 @@ impl Typer<'_> {
     /// Record the selected ordinary call, with an input supplied by
     /// the formatter when it uses the call.
     fn text_conversion(&mut self, ty: &Type, at: Location) -> Result<Expr, Unconverted> {
-        let written = self.node_at(at).ok_or(Unconverted::NoCandidate)?;
+        let written = self.source_at(at).ok_or(Unconverted::NoCandidate)?;
         let callee = self.text_converter(written, ty)?;
         let (module, declaration) = callee.declaration().ok_or(Unconverted::NoCandidate)?;
         let Detail::Callable(signature) = &self.env.program.modules[module].details[declaration]
@@ -684,12 +664,12 @@ impl Typer<'_> {
         rule: &'static str,
     ) {
         let at = self
-            .node_at(pattern.at)
+            .source_at(pattern.at)
             .filter(|_| matches!(pattern.kind, ExprKind::Literal(Value::Str(_))))
-            .and_then(|node| node.first_token())
+            .and_then(|node| node.ungrouped().tokens().next().cloned())
             .and_then(|token| {
-                let source = string_source_range(token.text(), decoded)?;
-                let start = token.span().start;
+                let source = string_source_range(token.text.as_ref(), decoded)?;
+                let start = token.span.start;
                 Some(Location::new(
                     pattern.at.file,
                     Span::new(start + source.start as u32, start + source.end as u32),

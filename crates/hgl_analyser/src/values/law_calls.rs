@@ -4,14 +4,13 @@
 use super::dependent_packs::PackTypes;
 use super::fit::whole;
 use super::inference::mentions;
-use super::mixed::generic_default;
+use super::operands::generic_default;
 use super::{Candidate, Typer};
 use crate::declared::names_parameter;
 use crate::hir::{Callee, Expr, ExprKind, TypePackArgument};
 use crate::laws::Law;
-use crate::syntax::{child, ungrouped};
 use crate::types::{Argument, Constant, ConstantValue, Signature, Type};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
+use crate::values::SourceUse;
 
 /// A known static sibling of a reflected callback, by receiving declaration and slot.
 pub(super) struct CallbackLawInput {
@@ -23,7 +22,7 @@ pub(super) struct CallbackLawInput {
 enum CallbackLawValue {
     Static(Box<Expr>),
     Anonymous,
-    Named(SyntaxNode),
+    Named(SourceUse),
 }
 
 impl CallbackLawInput {
@@ -50,22 +49,23 @@ impl Typer<'_> {
         (module, declaration, signature): Candidate<'_>,
         defaulted: &[usize],
         callback_slot: usize,
-        arguments: impl IntoIterator<Item = (usize, &'e SyntaxNode, Option<&'e Expr>)>,
+        arguments: impl IntoIterator<Item = (usize, &'e SourceUse, Option<&'e Expr>)>,
     ) -> Vec<CallbackLawInput> {
         let unit = &self.env.program.modules[module];
         let declared = &unit.declarations[declaration];
-        let mut needed: Vec<_> = child(declared.syntax.syntax_node(), SyntaxKind::RequiresClause)
+        let mut needed: Vec<_> = declared
+            .requirement(self.env.program)
             .into_iter()
-            .flat_map(|clause| clause.descendants())
-            .filter(|node| node.kind() == SyntaxKind::ConstraintCall)
+            .flat_map(|clause| clause.operations().collect::<Vec<_>>())
+            .filter(|node| node.constraint_call())
             .filter_map(|node| {
-                let (_, name) = crate::syntax::law_query(self.env.program, unit, &node)?;
+                let (_, name) = crate::laws::query(unit, (node.owner, node.body()), node.used)?;
                 crate::laws::parameter(signature, &name)
             })
             .collect();
         needed.extend(defaulted.iter().filter_map(|&index| {
             let node = generic_default(self.env.program, declared, &signature.generics[index])?;
-            crate::syntax::law_default_parameter(self.env.program, signature, &node)
+            crate::laws::default_parameter(signature, node.body(), node.used)
         }));
         if needed.is_empty() {
             return Vec::new();
@@ -75,19 +75,16 @@ impl Typer<'_> {
             if slot == callback_slot || !needed.contains(&slot) {
                 continue;
             }
-            let node = ungrouped(node.clone());
+            let node = node.ungrouped();
             let value = if let Some(value) =
                 ready.filter(|value| matches!(value.kind, ExprKind::StaticCallable(_)))
             {
                 CallbackLawValue::Static(Box::new(value.clone()))
-            } else if node.kind() == SyntaxKind::FnExpr {
+            } else if node.lambda() {
                 // GEN-18: anonymous callbacks declare no laws even before
                 // the argument reader has checked the body against its slot.
                 CallbackLawValue::Anonymous
-            } else if matches!(
-                node.kind(),
-                SyntaxKind::NameExpr | SyntaxKind::FunctionReference
-            ) {
+            } else if node.is_name() || node.reference() {
                 CallbackLawValue::Named(node)
             } else {
                 continue;
@@ -206,7 +203,7 @@ impl Typer<'_> {
         &self,
         callee: (usize, usize),
         signature: &Signature,
-        node: &SyntaxNode,
+        node: &SourceUse,
         argument: &dyn Fn(usize) -> Option<&'e Expr>,
     ) -> Option<Option<bool>> {
         self.law_answer(callee, signature, node, &|typer, slot, law| {
@@ -219,11 +216,11 @@ impl Typer<'_> {
         &self,
         callee: (usize, usize),
         signature: &Signature,
-        node: &SyntaxNode,
+        node: &SourceUse,
         argument: &dyn Fn(&Typer<'_>, usize, Law) -> Option<bool>,
     ) -> Option<Option<bool>> {
         let module = &self.env.program.modules[callee.0];
-        let (law, name) = crate::syntax::law_query(self.env.program, module, node)?;
+        let (law, name) = crate::laws::query(module, (node.owner, node.body()), node.used)?;
         let parameter = crate::laws::parameter(signature, &name)?;
         Some(argument(self, parameter, law))
     }
@@ -249,16 +246,16 @@ impl Typer<'_> {
 }
 
 /// Collect this call's answers to the built-in law requirements: for
-/// each constraint call `condition` writes, by where it starts, what
+/// each constraint call `condition` writes, by its site, what
 /// `query` answers. The query returns no entry for an ordinary
 /// named-operator requirement.
 pub(super) fn verdicts(
-    condition: &SyntaxNode,
-    query: &dyn Fn(&SyntaxNode) -> Option<Option<bool>>,
-) -> Vec<(u32, Option<bool>)> {
+    condition: &SourceUse,
+    query: &dyn Fn(&SourceUse) -> Option<Option<bool>>,
+) -> Vec<(crate::body::Site, Option<bool>)> {
     condition
-        .descendants()
-        .filter(|node| node.kind() == SyntaxKind::ConstraintCall)
-        .filter_map(|node| Some((node.span().start, query(&node)?)))
+        .operations()
+        .filter(|node| node.constraint_call())
+        .filter_map(|node| Some((node.site(), query(&node)?)))
         .collect()
 }

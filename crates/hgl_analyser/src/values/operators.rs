@@ -10,7 +10,6 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::arguments::Takes;
 use super::callback_evidence::CallbackEvidence;
-use super::calls::arguments_of;
 use super::candidates::{
     Chosen, DependentCallback, Given, Key, Settled, Wanted, bound, contains_sequence,
     typed_by_place,
@@ -18,7 +17,6 @@ use super::candidates::{
 use super::dependent_packs::{
     PackTypes, dependent_slot, operator_packs, pack_exclusions, reflects, specialize_named_pack,
 };
-use super::expressions::written_null;
 use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, whole};
 use super::function_arguments::CallbackInputs;
 use super::inference::{
@@ -26,7 +24,7 @@ use super::inference::{
     pack_bounds, placed, unsaid,
 };
 use super::lifting::contextual_type_is_pending;
-use super::mixed::{constant_text, generic_default};
+use super::operands::generic_default;
 use super::requirements::cycle_reported;
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
@@ -224,7 +222,7 @@ impl<'a> Typer<'a> {
         // defaults, each with the default.
         let own_generics: Vec<Location> =
             public.generics.iter().map(|generic| generic.at).collect();
-        let mut defaulted: Vec<(usize, SyntaxNode)> = Vec::new();
+        let mut defaulted: Vec<(usize, super::SourceUse)> = Vec::new();
         for (index, generic) in public.generics.iter().enumerate() {
             if found[index].is_none()
                 && let Some(default) = generic_default(program, operator_declaration, generic)
@@ -273,9 +271,7 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let resolved = placed(substitute_within(declared, &map), &own_generics);
-            if let Some(Err(described)) =
-                self.unfit_default(operator_declaration, &default, &resolved, declared)
-            {
+            if let Some(Err(described)) = self.unfit_default(&default, &resolved, declared) {
                 return Requested::rejected(Unfit::Mismatch {
                     generic: index,
                     described,
@@ -401,18 +397,20 @@ impl<'a> Typer<'a> {
             Detail::Callable(signature) => signature.result.as_ref(),
             _ => None,
         };
-        if let Some(call) = self.defer_pack_call_with(list, result, expected, |typer| {
-            typer
-                .call_operator_with(
-                    name,
-                    list,
-                    operator,
-                    expected,
-                    generics,
-                    OperatorRead::BeforeSpread,
-                )
-                .0
-        }) {
+        if let Some(call) =
+            self.defer_pack_call_with(&self.application(list), result, expected, |typer| {
+                typer
+                    .call_operator_with(
+                        name,
+                        list,
+                        operator,
+                        expected,
+                        generics,
+                        OperatorRead::BeforeSpread,
+                    )
+                    .0
+            })
+        {
             return call;
         }
         self.call_operator_with(
@@ -445,7 +443,7 @@ impl<'a> Typer<'a> {
             .details
             .get(operator.declaration)
         else {
-            return self.unread_call(list);
+            return self.unread_call(&self.application(list));
         };
         // GEN-8: the generic arguments the call writes are the
         // operator's: with `operator convert<T, V>(value: V) -> T`,
@@ -457,12 +455,12 @@ impl<'a> Typer<'a> {
             fixed: written,
             faulty,
             pack,
-        }) = self.explicit_generics(name, public, generics)
+        }) = self.explicit_generics(&crate::body::TokenSite::of(name), public, generics)
         else {
-            return self.unread_call(list);
+            return self.unread_call(&self.application(list));
         };
         if faulty {
-            return self.unread_call(list);
+            return self.unread_call(&self.application(list));
         }
         // GEN-8: "A generic value parameter the call does not give takes
         // its default, when it has one. An operator's takes part in the
@@ -473,7 +471,7 @@ impl<'a> Typer<'a> {
         let mut explicit = written;
         let candidates = self.value_candidates(operator);
         if unreadable(public, &candidates) {
-            return self.unread_call(list);
+            return self.unread_call(&self.application(list));
         }
 
         // EXPR-2: "Named arguments use the selected public callable's
@@ -565,7 +563,7 @@ impl<'a> Typer<'a> {
         }
         let operands: Vec<_> = written
             .iter()
-            .map(|(key, node, ready)| (key, self.operand_node(node), ready.as_ref()))
+            .map(|(key, node, ready)| (key, node.view(), ready.as_ref()))
             .collect();
         let brace_schemas = self.operator_brace_schemas(public, &found, &operands);
         let mut given = self.read_operator_arguments(
@@ -591,7 +589,7 @@ impl<'a> Typer<'a> {
         for argument in &mut given {
             if !argument.by_place
                 || argument.explicit.is_some()
-                || !contains_sequence(self.operand_node(&argument.node))
+                || !contains_sequence(argument.node.view())
             {
                 continue;
             }
@@ -843,7 +841,7 @@ impl<'a> Typer<'a> {
                 .as_ref()
                 .or(expected.filter(|expected| !open(expected))),
             among,
-            written: result_written,
+            explicit_result: result_written,
             callback: None,
         };
         let past_requiring = self.solver.past_requiring();
@@ -931,7 +929,7 @@ impl<'a> Typer<'a> {
         let at = Location::new(self.env.file, name.span());
         let nullable_place = match wanted.place {
             Some(Type::Nullable(payload))
-                if !wanted.written && self.modes.designating != Some(at) =>
+                if !wanted.explicit_result && self.modes.designating != Some(at) =>
             {
                 Some(payload.as_ref())
             }
@@ -1077,7 +1075,11 @@ impl<'a> Typer<'a> {
         let mut resolved = match reflected {
             Ok(resolved) => resolved,
             Err(fault) => {
-                self.operator_pack_fault((name, list), given, &fault);
+                self.operator_pack_fault(
+                    (&crate::body::TokenSite::of(name), &self.application(list)),
+                    given,
+                    &fault,
+                );
                 return Err(());
             }
         };
@@ -1157,7 +1159,9 @@ impl<'a> Typer<'a> {
             .map(|generic| generic.at)
             .zip(&generics)
             .collect();
-        if let Some(missing) = packs.written_member_fault(unit, operator.declaration, &map) {
+        if let Some(missing) =
+            packs.written_member_fault(self.env.program, unit, operator.declaration, &map)
+        {
             self.pack_member_fault(at, &missing);
             return Err(());
         }
@@ -1334,7 +1338,14 @@ impl<'a> Typer<'a> {
         }
         let parent = list.parent()?;
         let callable = if deferred.captured {
-            Some(arguments_of(&list).into_iter().next()?.1)
+            Some(
+                self.dispatch_node(
+                    &super::calls::arguments_of(&self.application(&list))
+                        .into_iter()
+                        .next()?
+                        .1,
+                ),
+            )
         } else {
             None
         };
@@ -1395,7 +1406,7 @@ impl<'a> Typer<'a> {
             Option<&DependentPack>,
             bool,
         ),
-        written: impl IntoIterator<Item = (Key, SyntaxNode, Option<Expr>)>,
+        written: impl IntoIterator<Item = (Key, super::SourceUse, Option<Expr>)>,
         OperatorContext {
             generics: context,
             brace_schemas,
@@ -1474,7 +1485,7 @@ impl<'a> Typer<'a> {
                         explicit: None,
                         retried: false,
                     },
-                    None => self.give(key.clone(), node.clone()),
+                    None => self.give(key.clone(), self.dispatch_node(node)),
                 }
             }));
             self.take_back(mark, false);
@@ -1515,8 +1526,9 @@ impl<'a> Typer<'a> {
                 written.iter().any(|(key, node, ready)| {
                     key.public_parameter(public) == Some(slot)
                         && ready.is_none()
-                        && ungrouped(node.clone()).kind() == SyntaxKind::FunctionReference
-                        && !(candidate_evidence && self.uses_callback_evidence(node))
+                        && node.ungrouped().reference()
+                        && !(candidate_evidence
+                            && self.uses_callback_evidence(&self.dispatch_node(node)))
                 })
             })
             .map_or_else(Vec::new, |slot| {
@@ -1542,7 +1554,7 @@ impl<'a> Typer<'a> {
                     matches!(ty, Type::Function(template) if template.named_pack.is_none())
                 };
                 let candidate_callback = || {
-                    let node = ungrouped(node.clone());
+                    let node = ungrouped(self.dispatch_node(&node));
                     if !self.is_static_callback(&node) {
                         return false;
                     }
@@ -1572,14 +1584,14 @@ impl<'a> Typer<'a> {
                 let dependent_callback = (candidate_evidence
                     && dependent_function
                     && ready.is_none()
-                    && self.uses_callback_evidence(&node))
+                    && self.uses_callback_evidence(&self.dispatch_node(&node)))
                 .then(|| match substitute_within(public_type?, &map) {
                     Type::Function(template) => Some(Box::new(DependentCallback {
                         template: *template,
                         supplied: dependent_positions.clone(),
                         excluded: excluded.iter().map(|name| (*name).to_string()).collect(),
                         call: None,
-                        bindings: map.iter().map(|(at, value)| (*at, (*value).clone())).collect(),
+                        substitutions: map.iter().map(|(at, value)| (*at, (*value).clone())).collect(),
                         defaulted: defaulted.clone(),
                     })),
                     _ => None,
@@ -1669,7 +1681,7 @@ impl<'a> Typer<'a> {
                 } else if by_function {
                     // Read this callback under the candidate's
                     // template (FN-17).
-                    let at = self.at(&node);
+                    let at = node.at();
                     Given {
                         key,
                         node,
@@ -1687,7 +1699,7 @@ impl<'a> Typer<'a> {
                         retried: true,
                     }
                 } else if let Some(ty) = explicit {
-                    let value = self.expression(&node, Some(ty));
+                    let value = self.read_source(&node, Some(ty));
                     let value = self.fit_input(value, ty, "the explicitly typed pack argument");
                     Given {
                         key,
@@ -1701,16 +1713,16 @@ impl<'a> Typer<'a> {
                         retried: false,
                     }
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
-                    self.give_in(key, node, Some(schema))
+                    self.give_in(key, self.dispatch_node(&node), Some(schema))
                 } else if dependent_positions.contains(&position)
-                    && self.function_name(&node).is_some()
+                    && self.named_function(&node).is_some()
                 {
                     // FN-8 and FN-17: an entry of a pack declared for a
                     // function goes to that function's own parameters,
                     // one of which may take a function.
                     Given {
                         key,
-                        value: self.unknown_operand(&node),
+                        value: self.unknown_input(&node),
                         node,
                         by_place: false,
                         by_function: false,
@@ -1720,7 +1732,7 @@ impl<'a> Typer<'a> {
                         retried: false,
                     }
                 } else {
-                    self.give(key, node)
+                    self.give(key, self.dispatch_node(&node))
                 }
             })
             .collect()
@@ -2078,7 +2090,7 @@ impl<'a> Typer<'a> {
     }
 
     fn give_in(&mut self, key: Key, node: SyntaxNode, schema: Option<&Type>) -> Given {
-        let mut by_place = typed_by_place(self.env.program, &node);
+        let mut by_place = typed_by_place(&self.operand_node(&node).retain());
         let mark = self.mark();
         let value = match schema {
             Some(schema) => self.expression_for_input_pattern(&node, schema),
@@ -2115,7 +2127,7 @@ impl<'a> Typer<'a> {
             value,
             explicit: schema.cloned(),
             retried,
-            node,
+            node: self.operand_node(&node).retain(),
         }
     }
 
@@ -2191,7 +2203,7 @@ impl<'a> Typer<'a> {
                 }
             } else {
                 let value = if argument.retried {
-                    self.expression_for_input_pattern(&argument.node, &ty)
+                    self.expression_for_input_pattern(&self.dispatch_node(&argument.node), &ty)
                 } else {
                     argument.value.clone()
                 };
@@ -2244,7 +2256,7 @@ impl<'a> Typer<'a> {
         options: &OperatorOptions<'_>,
         written_pack: Option<&hir::TypePackArgument>,
         before_spread: bool,
-    ) -> Vec<(Key, SyntaxNode, Option<Expr>)> {
+    ) -> Vec<(Key, super::SourceUse, Option<Expr>)> {
         let mut named_seen = false;
         let mut position = 0;
         let mut names = HashSet::new();
@@ -2260,10 +2272,10 @@ impl<'a> Typer<'a> {
         let spreads = if before_spread {
             Vec::new()
         } else {
-            self.forwarded_arguments(list)
+            self.forwarded_arguments(&self.application(list))
         };
         let explicit = self
-            .call_entries(list)
+            .call_entries(&self.application(list))
             .into_iter()
             .map(|(brace, name, node)| (brace, name, node, None));
         let expanded = spreads
@@ -2271,8 +2283,8 @@ impl<'a> Typer<'a> {
             .map(|entry| (false, None, entry.source, Some((entry.key, entry.value))));
         for (brace, name, value, forwarded) in explicit.chain(expanded) {
             let at = name.as_ref().map_or_else(
-                || self.at(&value),
-                |name| Location::new(self.env.file, name.span()),
+                || value.at(),
+                |name| Location::new(self.env.file, name.span),
             );
             let key = match (&forwarded, name) {
                 (Some((hir::PackKey::Name(name), _)), _) => {
@@ -2344,9 +2356,9 @@ impl<'a> Typer<'a> {
                     // into their named-argument portion (EXPR-2, EXPR-10).
                     named_seen |= !brace;
                     if !brace && dependent.is_some() {
-                        Key::Name(name.text().to_string())
+                        Key::Name(name.text.as_ref().to_string())
                     } else {
-                        options.name_key(name.text(), brace)
+                        options.name_key(name.text.as_ref(), brace)
                     }
                 }
             };
@@ -2398,7 +2410,11 @@ impl<'a> Typer<'a> {
                 && let Key::Generic(name) = &key
             {
                 if !duplicate {
-                    self.report_forwarded_generic_value(callee, name, at);
+                    self.report_forwarded_generic_value(
+                        &crate::body::TokenSite::of(callee),
+                        name,
+                        at,
+                    );
                 }
                 continue;
             }
@@ -2429,7 +2445,7 @@ impl<'a> Typer<'a> {
                 None => continue,
             };
             let bounds = pack_bounds(parameter, &public.generics, written_pack);
-            self.check_pack_count(list, &parameter.name, bounds, captured);
+            self.check_pack_count(&self.application(list), &parameter.name, bounds, captured);
         }
         arguments
     }
@@ -2439,7 +2455,7 @@ impl<'a> Typer<'a> {
     pub(super) fn operator_generic_arguments<'s>(
         &mut self,
         signature: &Signature,
-        written: impl Iterator<Item = (&'s Key, &'s SyntaxNode)>,
+        written: impl Iterator<Item = (&'s Key, &'s super::SourceUse)>,
         found: &mut [Option<Argument>],
     ) -> bool {
         let mut said = false;
@@ -2452,7 +2468,7 @@ impl<'a> Typer<'a> {
                 self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
-                    self.at(node),
+                    node.at(),
                     format!("`{}` is given twice", generic.name),
                     "EXPR-2",
                 ));
@@ -2463,11 +2479,11 @@ impl<'a> Typer<'a> {
                 _ => None,
             };
             self.remember_type_queries_in(node);
-            let read = self.read_constant(node, expected);
+            let read = self.source_constant(node, expected);
             if let (Some(ty @ Type::Set(element)), Err(fault)) = (expected, &read)
                 && **element == Type::Scalar(Scalar::Str)
                 && let Some(report) = fault.report(
-                    self.at(node),
+                    node.at(),
                     &format!("the generic value parameter `{}`", generic.name),
                     ty,
                 )
@@ -2478,13 +2494,13 @@ impl<'a> Typer<'a> {
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_CONSTANT,
-                    self.at(node),
+                    node.at(),
                     format!("`{name}` is a generic value parameter, and this is no compile-time constant: {why}"),
                     "GEN-8",
                 ));
             }
             found[index] = Some(Argument::Constant(Constant {
-                text: constant_text(node),
+                text: super::operands::constant_text(node),
                 value: read.unwrap_or(ConstantValue::Unknown),
             }));
             said = true;
@@ -2557,11 +2573,11 @@ impl<'a> Typer<'a> {
                 pack: None,
                 value: if given.retried && !given.by_function {
                     if let Some(schema) = &given.explicit
-                        && super::braces::contains_braced_literal(self.operand_node(&given.node))
+                        && super::braces::contains_braced_literal(given.node.view())
                     {
-                        self.expression_for_input_pattern(&given.node, schema)
+                        self.expression_for_input_pattern(&self.dispatch_node(&given.node), schema)
                     } else {
-                        self.expression(&given.node, Some(&Type::Unknown))
+                        self.read_source(&given.node, Some(&Type::Unknown))
                     }
                 } else {
                     given.value
@@ -2667,7 +2683,7 @@ impl Typer<'_> {
             // types from the dictionary candidate, even though without that
             // context its provisional reading is an ordinary list of tuples.
             _ if matches!(store.value.kind, ExprKind::Pairs(_)) || {
-                let node = ungrouped(store.node.clone());
+                let node = ungrouped(self.dispatch_node(&store.node));
                 node.kind() == SyntaxKind::SequenceExpr
                     && node
                         .children()
@@ -2699,7 +2715,7 @@ impl Typer<'_> {
             return Ok(DictionaryFallback::Omitted);
         };
         let argument = &given[fallback];
-        if written_null(&argument.node) {
+        if argument.node.view().null() {
             return Ok(DictionaryFallback::WrittenNull(fallback));
         }
         if let Some(value) = value_type

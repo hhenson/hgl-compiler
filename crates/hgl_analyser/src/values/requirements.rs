@@ -1771,7 +1771,9 @@ impl<'a> Typer<'a> {
         packs: &[hir::TypePackArgument],
         arguments: &[hir::Argument],
     ) -> bool {
-        let Some((_, condition)) = required(self.env.program, callee) else {
+        let Some(condition) =
+            self.env.program.modules[callee.0].declarations[callee.1].requirement(self.env.program)
+        else {
             return false;
         };
         let Detail::Callable(signature) = &self.env.program.modules[callee.0].details[callee.1]
@@ -5667,7 +5669,7 @@ fn category_facts(
 }
 
 /// What a candidate's condition is checked against at a call.
-pub(super) struct Condition<'c> {
+pub(super) struct Condition<'c, N = SyntaxNode> {
     /// Declaration identities used to prove category facts of symbolic types.
     pub(super) program: &'c Program,
     /// The value an option has at the call: what the call gives it, or
@@ -5676,19 +5678,19 @@ pub(super) struct Condition<'c> {
     /// What a constant the condition compares the option named with
     /// comes to, as a value of the option's type (`crate::constant`).
     /// `None` when it is no constant this pass reads.
-    pub(super) constant: &'c dyn Fn(&SyntaxNode, &str) -> Option<ConstantValue>,
+    pub(super) constant: &'c dyn Fn(&N, &str) -> Option<ConstantValue>,
     /// What a generic parameter of the candidate stands for at the
     /// call. `None` for a name that is no generic parameter of it.
     pub(super) type_of: &'c dyn Fn(&str) -> Option<Type>,
     /// What a type written in the condition means, the candidate's
     /// generic parameters in place. `None` for what is no type, or is
     /// not known.
-    pub(super) written: &'c dyn Fn(&SyntaxNode) -> Option<Type>,
+    pub(super) written: &'c dyn Fn(&N) -> Option<Type>,
     /// Whether a named operator requirement written in the condition
     /// holds at the call (GEN-16). `None` when it cannot be told.
-    pub(super) callable: &'c dyn Fn(&SyntaxNode) -> Option<bool>,
+    pub(super) callable: &'c dyn Fn(&N) -> Option<bool>,
     /// A category fact, including a caller's stated generic requirement.
-    pub(super) category: &'c dyn Fn(&SyntaxNode, Categories) -> Option<bool>,
+    pub(super) category: &'c dyn Fn(&N, Categories) -> Option<bool>,
     /// Set where a comparison is not told because a value it compares
     /// is one this compiler does not work out: a constant held by its
     /// name, or one not worked out. Such a constant is not taken as

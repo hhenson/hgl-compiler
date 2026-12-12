@@ -207,7 +207,7 @@ impl<'a> Typer<'a> {
 
     /// Read one statement into its containing list.
     pub(super) fn append_statement(&mut self, node: &SyntaxNode, statements: &mut Vec<Stmt>) {
-        if !self.bind_let_pack(node, statements) {
+        if !self.bind_let_pack(&self.operand_node(node).retain(), statements) {
             statements.push(self.statement(node));
         }
     }
@@ -639,7 +639,7 @@ impl<'a> Typer<'a> {
                 // `name += value` assigns what `name + value` is: the
                 // target is the left operand, and is read.
                 let left = self.read_local(local, &place);
-                let left = Given::read(0, place.clone(), left);
+                let left = Given::read(0, self.operand_node(&place).retain(), left);
                 let right = self.operand(1, value.clone());
                 let identity = self.symbol_operator(operator.identity(), operator_at);
                 // What the sum is given to says what it is to be.
@@ -851,7 +851,7 @@ impl<'a> Typer<'a> {
             Some(operator) => {
                 // `place += value` assigns what `place + value` is: the
                 // place is the left operand, and has been read.
-                let left = Given::read(0, place.clone(), target.clone());
+                let left = Given::read(0, self.operand_node(place).retain(), target.clone());
                 let right = self.operand(1, value.clone());
                 let identity = self.symbol_operator(operator.identity(), operator_at);
                 let (kind, result) = self.symbol(

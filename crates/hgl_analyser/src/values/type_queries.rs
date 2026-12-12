@@ -4,14 +4,14 @@
 //! The ordinary expression reader checks the operand; its HIR and effects
 //! are discarded, so no second expression semantics is maintained here.
 
+use crate::values::SourceUse;
 use std::cell::RefCell;
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::FileId;
 
-use super::{Tables, Typer, tables};
+use super::{Typer, tables};
 use crate::constant::{
     Constants, Fault, QueryType, Scope, has_deferred_type_query, type_has_deferred_query,
 };
@@ -22,36 +22,39 @@ use crate::{Declaration, Detail, Program, Scalar, Signature, Type, codes, error}
 
 /// Collects every outermost `type(...)` query inside `node` (queries nested
 /// inside another `type(...)` are typed as part of the outer operand).
-pub(crate) fn outermost_type_queries(node: &SyntaxNode, found: &mut Vec<SyntaxNode>) {
-    if node.kind() == SyntaxKind::TypeOfExpr {
-        found.push(node.clone());
-        return;
-    }
-    for child in node.children() {
-        outermost_type_queries(&child, found);
-    }
+pub(crate) fn outermost_type_queries(node: &SourceUse, found: &mut Vec<SourceUse>) {
+    node.visit(|node| {
+        if matches!(
+            node.term(),
+            crate::body::Term::Apply {
+                head: crate::body::terms::Head::Primitive(crate::body::terms::Primitive::TypeQuery),
+                ..
+            }
+        ) {
+            found.push(node.ungrouped());
+            return false;
+        }
+        true
+    });
 }
 
-/// [`query_type`] of the query `used`, written in `owner`, as the
-/// converted constant reader holds it (body-tree design, "Mixed
-/// readers"): the node the use was made at is read. A use with no node
-/// has been reported by the parser.
+/// TYPE-18: a cold query supplied by the constant reader.
 pub(crate) fn query_type_of(
     program: &Program,
     file: FileId,
     (owner, used): (crate::body::OwnerId, crate::body::Use),
 ) -> QueryType {
-    let tree = program.typing_tree();
-    match tree.bridge.node_of_use(&tree.store, owner, used) {
-        Some(node) => query_type(program, file, node),
-        None => QueryType::Unresolved,
+    let query = program.operand_use(owner, used);
+    if !query.store.origin(query.site()).is_written() {
+        return QueryType::Unresolved;
     }
+    query_type(program, file, &query.retain())
 }
 
 /// Read a query in its declaration's lexical environment without emitting
 /// diagnostics. Used when `crate::constant` evaluates a module constant
 /// whose expression contains `type(...)` (TYPE-18).
-pub(crate) fn query_type(program: &Program, file: FileId, query: &SyntaxNode) -> QueryType {
+pub(crate) fn query_type(program: &Program, file: FileId, query: &SourceUse) -> QueryType {
     query_type_with_bindings(program, file, query, &[], true, None)
 }
 
@@ -63,7 +66,7 @@ pub(crate) fn query_type(program: &Program, file: FileId, query: &SyntaxNode) ->
 pub(crate) fn query_type_into(
     program: &Program,
     file: FileId,
-    query: &SyntaxNode,
+    query: &SourceUse,
     sink: Option<&mut Diagnostics>,
 ) -> QueryType {
     query_type_with_bindings(program, file, query, &[], false, sink)
@@ -72,7 +75,7 @@ pub(crate) fn query_type_into(
 fn query_type_with_bindings(
     program: &Program,
     file: FileId,
-    query: &SyntaxNode,
+    query: &SourceUse,
     instance: &[(Location, Argument)],
     declaration_pass: bool,
     sink: Option<&mut Diagnostics>,
@@ -104,46 +107,47 @@ fn query_type_with_bindings(
 fn query_type_with_bindings_inner(
     program: &Program,
     file: FileId,
-    query: &SyntaxNode,
+    query: &SourceUse,
     instance: &[(Location, Argument)],
     declaration_pass: bool,
     sink: Option<&mut Diagnostics>,
 ) -> QueryType {
-    let Some(module) = program
-        .modules
-        .iter()
-        .find(|module| module.files.iter().any(|source| source.file == file))
-    else {
+    let Some(module) = program.module_of(query.owner) else {
         return QueryType::Unresolved;
     };
     let found = module
         .declarations
         .iter()
         .enumerate()
-        .find(|(_, declaration)| {
-            let span = declaration.syntax.syntax_node().span();
-            declaration.at.file == file
-                && span.start <= query.span().start
-                && query.span().end <= span.end
-        });
-    let Some(file_index) = module.files.iter().position(|source| source.file == file) else {
-        return QueryType::Unresolved;
+        .find(|(_, declaration)| declaration.owner == Some(query.owner));
+    // TYPE-18: a test has no declaration. An instantiate item supplies
+    // its own owner for lookup, just as in its ordinary check (#1469).
+    let stand_in;
+    let declaration = if let Some((_, declaration)) = found {
+        declaration
+    } else {
+        let Some(file_index) = module.files.iter().position(|source| source.file == file) else {
+            return QueryType::Unresolved;
+        };
+        let owner = module
+            .instantiation_owners
+            .contains(&query.owner)
+            .then_some(query.owner);
+        let bridge = &program.typing_tree().bridge;
+        let handle = match owner {
+            Some(item) => bridge.handle(item),
+            None => super::required(bridge.site_handle(query.site())),
+        };
+        stand_in = Declaration::stand_in(
+            "type query",
+            Location::new(file, query.span()),
+            file_index,
+            &handle,
+            owner,
+            false,
+        );
+        &stand_in
     };
-    // A query no declaration holds is read under the owner that holds
-    // it, an `instantiate` item, with that item's syntax, as the item's
-    // own check is: `node_at` then answers as the item's site index does
-    // (#1469). One that no item holds either has no owner.
-    let at = Location::new(file, query.span());
-    let stand_in = match super::instantiations::instantiation_syntax(module, at) {
-        Some((file_index, item, owner)) => {
-            Declaration::stand_in("type query", at, file_index, &item, Some(owner), false)
-        }
-        None => {
-            let query = crate::body::ParseHandle::new(query.clone());
-            Declaration::stand_in("type query", at, file_index, &query, None, false)
-        }
-    };
-    let declaration = found.map_or(&stand_in, |(_, declaration)| declaration);
     let empty = Signature {
         generics: Vec::new(),
         parameters: Vec::new(),
@@ -159,132 +163,89 @@ fn query_type_with_bindings_inner(
         }
         _ => &empty,
     };
-    let (bindings, mut written, mut calls) = tables(module);
     let map: Vec<_> = instance.iter().map(|(at, arg)| (*at, arg)).collect();
-    let contains = |position: &(FileId, u32)| {
-        position.0 == file && query.span().start <= position.1 && position.1 < query.span().end
-    };
-    let projected_types: Vec<_> = written
-        .iter()
-        .filter(|(at, _)| !map.is_empty() && contains(at))
-        .map(|(&at, ty)| (at, program.specialize_type(ty, &map)))
-        .collect();
-    for (at, ty) in &projected_types {
-        written.insert(*at, ty);
-    }
-    let projected_calls: Vec<_> = calls
-        .iter()
-        .filter(|(at, _)| !map.is_empty() && contains(at))
-        .map(|(&at, call)| {
-            let mut call = (**call).clone();
-            for (_, arg) in &mut call.arguments {
-                *arg = crate::instance::placed(arg, &map);
+    tables::project_operand(
+        module,
+        query.view(),
+        &map,
+        |ty| program.specialize_type(ty, &map),
+        |found| {
+            let mut discard = Diagnostics::new();
+            let diagnostics = sink.unwrap_or(&mut discard);
+            let before = diagnostics.len();
+            // Skip lexical prechecks so a TYPE-18 query in a requirement or
+            // declaration header cannot recurse back into query_type_into.
+            // TYPE-18: even in a named test the query retains its own scope.
+            let query_root = declaration.owner.is_none().then(|| query.site());
+            let env = super::Env {
+                query_root,
+                inputs: super::InstanceInputs {
+                    arguments: Some(instance.iter().cloned().collect()),
+                    ..Default::default()
+                },
+                ..super::Env::new(program, module, declaration, signature, found)
+            };
+            let mut typer = Typer::from_env(env, found.selecting, diagnostics);
+            for parameter in &signature.parameters {
+                let ty = match parameter.pack {
+                    Some(_) => Type::Unknown,
+                    None => program.specialize_type(&parameter.ty, &map),
+                };
+                let kind = if parameter.var {
+                    LocalKind::Var
+                } else {
+                    LocalKind::Parameter
+                };
+                typer.declare(&parameter.name, parameter.at, kind, ty, true);
             }
-            (at, call)
-        })
-        .collect();
-    for (at, call) in &projected_calls {
-        calls.insert(*at, call);
-    }
-    let selecting = RefCell::new(Vec::new());
-    let mut discard = Diagnostics::new();
-    let diagnostics = sink.unwrap_or(&mut discard);
-    let before = diagnostics.len();
-    // Skip lexical prechecks so a TYPE-18 query in a requirement or
-    // declaration header cannot recurse back into query_type_into.
-    let found = Tables {
-        bindings: &bindings,
-        written: &written,
-        calls: &calls,
-        selecting: &selecting,
-    };
-    let query_root = if declaration.owner.is_none() {
-        let tree = program.typing_tree();
-        let site = tree
-            .bridge
-            .site_in_file(&tree.store, module.files[file_index].header, query);
-        // TYPE-18: even outside a declaration a cold query must belong
-        // to a written owner. Check that premise on recovered files too.
-        debug_assert!(site.is_some(), "ownerless cold query at {at:?}");
-        Some(super::required(site))
-    } else {
-        None
-    };
-    let env = super::Env {
-        query_root,
-        inputs: super::InstanceInputs {
-            arguments: Some(instance.iter().cloned().collect()),
-            ..Default::default()
+            let Some(operand) = query.parts().next() else {
+                return QueryType::Unresolved;
+            };
+            let mut ty = typer.in_type_query(|typer| typer.read_source(&operand, None).ty);
+            if !map.is_empty() {
+                // A nested constructor can keep ordinary value expressions such as
+                // N*2+1 in its nominal arguments. The enclosing Type describes the
+                // concrete application after those arguments have also been placed.
+                ty = program.specialize_type(&ty, &map);
+            }
+            let new_errors = typer.results.diagnostics.as_slice()[before..]
+                .iter()
+                .any(|report| report.severity == Severity::Error);
+            let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
+            if new_errors {
+                QueryType::Reported
+            // A selected generic fallback can already have a definite result, yet
+            // a more-specific overload can replace it when the instance is made.
+            } else if declaration_pass
+                && !signature.generics.is_empty()
+                && !type_has_deferred_query(&ty)
+                && (!found.selecting.borrow().is_empty() || typer.results.nested_query_selects)
+            {
+                // Capture only parameters used by the operand. The argument taking
+                // this default is not an input unless the default actually names it.
+                let used: HashSet<_> = crate::body::walk::references(query.body(), query.used)
+                    .filter_map(
+                        |reference| match program.binding_of(query.owner, reference)? {
+                            Binding::Local { at, .. } => Some(*at),
+                            _ => None,
+                        },
+                    )
+                    .collect();
+                let visible = signature.generics.iter().filter(|generic| {
+                    used.contains(&generic.at)
+                        || signature.parameters.iter().any(|parameter| {
+                            used.contains(&parameter.at)
+                                && super::inference::mentions(&parameter.ty, &[generic.at])
+                        })
+                });
+                QueryType::InstanceDependent(visible.map(query_binding).collect())
+            } else if has_unknown || type_has_deferred_query(&ty) {
+                QueryType::Unresolved
+            } else {
+                QueryType::Resolved(ty)
+            }
         },
-        ..super::Env::new(program, module, declaration, signature, found)
-    };
-    let mut typer = Typer::from_env(env, found.selecting, diagnostics);
-    for parameter in &signature.parameters {
-        let ty = match parameter.pack {
-            Some(_) => Type::Unknown,
-            None => program.specialize_type(&parameter.ty, &map),
-        };
-        let kind = if parameter.var {
-            LocalKind::Var
-        } else {
-            LocalKind::Parameter
-        };
-        typer.declare(&parameter.name, parameter.at, kind, ty, true);
-    }
-    let Some(operand) = query.children().next() else {
-        return QueryType::Unresolved;
-    };
-    let mut ty = typer.in_type_query(|typer| typer.expression(&operand, None).ty);
-    if !map.is_empty() {
-        // A nested constructor can keep ordinary value expressions such as
-        // N*2+1 in its nominal arguments. The enclosing Type describes the
-        // concrete application after those arguments have also been placed.
-        ty = program.specialize_type(&ty, &map);
-    }
-    let new_errors = typer.results.diagnostics.as_slice()[before..]
-        .iter()
-        .any(|report| report.severity == Severity::Error);
-    let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
-    if new_errors {
-        QueryType::Reported
-    // A selected generic fallback can already have a definite result, yet
-    // a more-specific overload can replace it when the instance is made.
-    } else if declaration_pass
-        && !signature.generics.is_empty()
-        && !type_has_deferred_query(&ty)
-        && (!selecting.borrow().is_empty() || typer.results.nested_query_selects)
-    {
-        // Capture only parameters used by the operand. The argument taking
-        // this default is not an input unless the default actually names it.
-        let used: HashSet<_> = module
-            .uses
-            .iter()
-            .filter_map(|used| {
-                if used.at.file != file
-                    || used.at.span.start < query.span().start
-                    || query.span().end < used.at.span.end
-                {
-                    return None;
-                }
-                match &used.binding {
-                    Binding::Local { at, .. } => Some(*at),
-                    _ => None,
-                }
-            })
-            .collect();
-        let visible = signature.generics.iter().filter(|generic| {
-            used.contains(&generic.at)
-                || signature.parameters.iter().any(|parameter| {
-                    used.contains(&parameter.at)
-                        && super::inference::mentions(&parameter.ty, &[generic.at])
-                })
-        });
-        QueryType::InstanceDependent(visible.map(query_binding).collect())
-    } else if has_unknown || type_has_deferred_query(&ty) {
-        QueryType::Unresolved
-    } else {
-        QueryType::Resolved(ty)
-    }
+    )
 }
 
 /// Capture a generic parameter until a cold operand selects its concrete result.
@@ -404,7 +365,7 @@ fn has_any_declared_deferred(program: &Program) -> bool {
                 return true;
             }
         }
-        if module.written.iter().any(|written| {
+        if module.annotations().any(|written| {
             type_has_deferred_query(&written.ty)
                 && is_declaration_level(program, module_index, written.at)
         }) {
@@ -426,45 +387,28 @@ fn has_any_declared_deferred(program: &Program) -> bool {
 /// statement, or default/constant initializer expression.
 fn is_declaration_level(program: &Program, module_index: usize, at: Location) -> bool {
     let module = &program.modules[module_index];
-    let Some(declaration) = module.declarations.iter().find(|declaration| {
-        let span = declaration.syntax.syntax_node().span();
-        declaration.at.file == at.file && span.start <= at.span.start && at.span.end <= span.end
-    }) else {
+    let Some((_, node)) = program.declaration_operand(module, at) else {
         return false;
     };
-    let Some(node) = declaration
-        .syntax
-        .syntax_node()
-        .descendants()
-        .find(|node| node.span() == at.span)
-    else {
+    use crate::body::{OwnerRole, Slot, Term};
+    let body = node.body();
+    let root = body.parents.root(node.used.term);
+    // TYPE-18: enum numbers and operator properties belong to the
+    // header. Only a struct member's value is a field default.
+    if matches!(root, Some(Slot::MemberValue(_))) && body.declaration.role == OwnerRole::Struct {
         return false;
-    };
-    let mut current = Some(node);
-    while let Some(node) = current {
-        if node.span() == declaration.syntax.syntax_node().span()
-            && node.kind() == declaration.syntax.syntax_node().kind()
-        {
-            return true;
-        }
-        if matches!(
-            node.kind(),
-            SyntaxKind::Block | SyntaxKind::ArrowBody | SyntaxKind::FnExpr
-        ) {
-            return false;
-        }
-        if let Some(parent) = node.parent()
-            && matches!(
-                parent.kind(),
-                SyntaxKind::Param | SyntaxKind::StructMember | SyntaxKind::ConstantDecl
-            )
-            && !crate::syntax::is_type(node.kind())
-        {
-            return false;
-        }
-        current = node.parent();
     }
-    true
+    !matches!(
+        root,
+        None | Some(Slot::Body | Slot::ParamDefault(_) | Slot::ConfigDefault(_) | Slot::Value)
+    ) && !std::iter::once(node.used)
+        .chain(body.parents.ancestors(node.used.term))
+        .any(|used| {
+            matches!(
+                body.term(used.term),
+                Term::Lambda { .. } | Term::Region { .. }
+            )
+        })
 }
 
 /// An unresolved constant compares unequal even to itself. Only replacing
@@ -617,7 +561,7 @@ fn resolve_pass(
                 _ => {}
             }
         }
-        for (slot, written) in module.written.iter().enumerate() {
+        for (slot, written) in module.annotations().enumerate() {
             if type_has_deferred_query(&written.ty)
                 && is_declaration_level(program, module_index, written.at)
             {
@@ -690,7 +634,7 @@ fn apply_updates(program: &mut Program, updates: Vec<SlotUpdate>) {
                 }
             }
             SlotUpdate::Written(module, slot, ty) => {
-                program.modules[module].written[slot].ty = ty;
+                program.modules[module].resolve_annotation(slot, ty);
             }
             SlotUpdate::DeltaInput(module, slot, ty) => {
                 program.modules[module].delta_inputs[slot].payload = ty;
@@ -1030,7 +974,7 @@ fn evaluate_deferred_declared(
         type_packs: &[],
         constants: &constants,
     };
-    let read = crate::syntax::constant_read(&node, expected, &scope);
+    let read = crate::constant::read((node.owner, node.used), expected, &scope);
     match read {
         Ok(value) if crate::constant::worked_out(&value) && !has_deferred_type_query(&value) => {
             pass.instance_dependent |= depends_on_instance;
@@ -1080,35 +1024,17 @@ fn evaluate_deferred_declared(
     }
 }
 
-/// Locates the syntax node at `at` across all modules of `program`.
+/// Locates the written use at `at` across all modules of `program`.
 pub(crate) fn find_node(
     program: &Program,
     at: Location,
-) -> Option<(&crate::Module, Option<usize>, SyntaxNode)> {
+) -> Option<(&crate::Module, Option<usize>, SourceUse)> {
     let module = program
         .modules
         .iter()
         .find(|module| module.files.iter().any(|source| source.file == at.file))?;
-    if let Some((index, declaration)) =
-        module
-            .declarations
-            .iter()
-            .enumerate()
-            .find(|(_, declaration)| {
-                let span = declaration.syntax.syntax_node().span();
-                declaration.at.file == at.file
-                    && span.start <= at.span.start
-                    && at.span.end <= span.end
-            })
-        && let Some(node) = declaration
-            .syntax
-            .syntax_node()
-            .descendants()
-            .find(|node| node.span() == at.span)
-    {
-        return Some((module, Some(index), node));
-    }
-    None
+    let (index, node) = program.declaration_operand(module, at)?;
+    Some((module, Some(index), node.retain()))
 }
 
 impl Program {
@@ -1147,7 +1073,7 @@ impl Program {
 impl<'a> Typer<'a> {
     /// Remember TYPE-18 queries before a deferred constant is evaluated.
     pub(super) fn constant_queries(&mut self, expr_at: Location) -> Option<super::Written<'a>> {
-        let node = if let Some(node) = self.node_at(expr_at) {
+        let node = if let Some(node) = self.source_at(expr_at) {
             self.remember_type_queries_in(&node);
             node
         } else if let Some((_, _, node)) = find_node(self.env.program, expr_at) {
@@ -1170,7 +1096,59 @@ impl<'a> Typer<'a> {
         } else {
             return None;
         };
-        let (owner, _, used) = crate::syntax::use_of(self.env.program, expr_at.file, &node)?;
-        Some(self.env.program.operand_use(owner, used))
+        Some(self.env.program.operand_use(node.owner, node.used))
+    }
+}
+
+/// EXPR-15, TYPE-18: both edges to each indexed place reach the
+/// same query. Only the outer query is read here.
+#[test]
+fn compound_places_visit_one_outer_query() {
+    use crate::body::{OwnerId, Slot};
+    let (_, tree) = crate::body::tests::built(concat!(
+        "module m\nconst fn f() {\n",
+        "    var cells = [1, 2]\n",
+        "    cells[{ cells[{ let t = type(type(1))\n",
+        "        0 }] += 1\n",
+        "        0 }] += 1\n}\n",
+    ));
+    let owner = OwnerId(0);
+    let root = SourceUse {
+        owner,
+        used: tree.store.owner(owner).root(Slot::Body).unwrap(),
+        store: tree.store,
+    };
+    let mut queries = Vec::new();
+    outermost_type_queries(&root, &mut queries);
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].view().text(), "type(type(1))");
+}
+
+/// TYPE-18: an enum member or operator property can hold a query
+/// in its header. The same expression in a field default is deferred.
+#[test]
+fn member_queries_keep_their_declaration_level() {
+    for (declaration, header) in [
+        ("enum E { A = f<type(x)>() }", true),
+        (
+            "operator op<T>(lhs: T, rhs: T) -> T properties<i64> { identity = f<type(x)>() }",
+            true,
+        ),
+        ("struct S { a: i64 = f<type(x)>() }", false),
+    ] {
+        let source = format!(
+            "module m\nconst fn f<const T: Type>() -> i64 => 1\nconst x: i64 = 1\n{declaration}\n"
+        );
+        let program = crate::body::tests::analyse_callback(&source);
+        let start = source.find("type(x)").unwrap() as u32;
+        let at = Location::new(
+            program.modules[0].files[0].file,
+            hgl_source::Span::new(start, start + 7),
+        );
+        assert_eq!(
+            is_declaration_level(&program, 0, at),
+            header,
+            "{declaration}"
+        );
     }
 }

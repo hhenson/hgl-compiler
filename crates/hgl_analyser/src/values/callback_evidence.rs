@@ -10,7 +10,7 @@ use super::dependent_packs::{bind, dependent_slot, pack_exclusions, reflected_ar
 use super::fit::{open, whole};
 use super::inference::{infer, mentions, type_pack, unsaid};
 use super::law_calls::CallbackLawInput;
-use super::mixed::generic_default;
+use super::operands::generic_default;
 use super::requirements::{conjoined_terms, pack_view};
 use super::selection::{Specific, alternative_specificity};
 use crate::declared::{
@@ -277,7 +277,7 @@ impl CallbackEvidence {
                     && crate::syntax::law_query(program, unit, &node).is_some()
             }) || defaulted.iter().any(|&index| {
                 generic_default(program, declared, &signature.generics[index]).is_some_and(|node| {
-                    crate::syntax::law_default_parameter(program, signature, &node).is_some()
+                    crate::laws::default_parameter(signature, node.body(), node.used).is_some()
                 })
             });
             if laws
