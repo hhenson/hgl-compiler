@@ -3,21 +3,24 @@
 //! statement, and the statements that set its run's store (TST-3 to
 //! TST-17, RUN-1, UNIT-14). Part of the typing pass ([`super`]).
 
+use super::SourceUse;
+use crate::body::{
+    Slot, Term, TokenSite,
+    terms::{Head, Literal, Operand, Primitive},
+};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_string;
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::FileId;
 
 use super::env::Env;
-use super::expressions::written_null;
 use super::fit::{open, whole};
+use super::operands::{ungrouped, written_null};
 use super::{BOOL, Typer};
 use crate::declared::names_parameter;
 use crate::hir::{
     self, BinaryOperator, Body, Expr, ExprKind, Hook, LocalId, Run, Stmt, Value, ValueCategory,
 };
 use crate::program::{Declaration, DeclarationKind, LocalKind, RUN_CONFIG, Role, StoreStatement};
-use crate::syntax::{child, name_token, test_statements, tokens, ungrouped};
 use crate::types::{CallArguments, ConstantValue, Detail, NamedKind, Scalar, TraceStyle, Type};
 use crate::{codes, error};
 
@@ -25,9 +28,11 @@ use crate::{codes, error};
 #[derive(Clone)]
 struct Called<'a> {
     /// The name of what is called.
-    name: SyntaxToken,
+    name: TokenSite,
+    /// The reference whose binding selected the target.
+    reference: SourceUse,
     /// The call's argument list.
-    arguments: SyntaxNode,
+    arguments: SourceUse,
     /// The generic arguments it writes after the name, when it writes
     /// them (GEN-8).
     generics: Option<&'a CallArguments>,
@@ -63,16 +68,17 @@ pub(super) fn trace_pack_type(trace: &Type) -> Option<&Type> {
 /// own statements at its word. Signature defaults use this same check as
 /// expression typing.
 pub(crate) fn report_run_outside_own_statements(
-    node: &SyntaxNode,
+    node: &SourceUse,
     file: FileId,
     diagnostics: &mut Diagnostics,
 ) {
     let at = Location::new(file, node.span());
     let word = node
-        .first_token()
-        .map(|word| Location::new(file, word.span()))
+        .tokens()
+        .next()
+        .map(|word| Location::new(file, word.span))
         .unwrap_or(at);
-    report_run_position(word, node.kind() == SyntaxKind::RunExpr, diagnostics);
+    report_run_position(word, node.real_time(), diagnostics);
 }
 
 /// RUN-3: the `run.position` report itself, at the word of a `run`
@@ -100,11 +106,14 @@ impl<'a> Typer<'a> {
     /// integration test "may inject `run_config`, before its other
     /// statements ... Its value code may read `run_config` then".
     pub(super) fn test(mut self) -> Option<Body> {
-        child(self.env.declaration.syntax.syntax_node(), SyntaxKind::Block)?;
+        let body = self
+            .env
+            .declaration
+            .source_root(self.env.program, Slot::Body)
+            .filter(SourceUse::block)?;
         self.modes.graph = false;
         self.modes.value_code = true;
-        let statements =
-            self.read_statements(test_statements(self.env.declaration.syntax.syntax_node()));
+        let statements = self.read_statements(body.statements());
         Some(Body {
             locals: self.flow.locals,
             statements,
@@ -166,24 +175,28 @@ impl<'a> Typer<'a> {
 
     /// One statement of an application's store, read under its owner.
     fn store_statement(&mut self, store: &StoreStatement, statements: &mut Vec<Stmt>) {
-        let Some(node) = store.syntax.syntax_node().children().next() else {
+        let Some(node) = self
+            .env
+            .declaration
+            .source_root(self.env.program, Slot::Body)
+        else {
             return;
         };
-        if node.kind() == SyntaxKind::InjectDecl {
+        if node.injection() {
             // FN-9: "An application injects `global_state`, which it
             // uses only to set the run's store before its run
             // statement (UNIT-14), and `run_config` (RUN-6), and no
             // other."
-            for name in tokens(&node).filter(|token| token.kind() == SyntaxKind::Ident) {
-                if name.text() != "global_state" && name.text() != RUN_CONFIG {
+            for name in node.tokens().filter(|token| token.is_identifier()) {
+                if name.text.as_ref() != "global_state" && name.text.as_ref() != RUN_CONFIG {
                     self.results.diagnostics.emit(error(
                         Category::Phase,
                         codes::APPLICATION_STATEMENT,
-                        Location::new(self.env.file, name.span()),
+                        Location::new(self.env.file, name.span),
                         format!(
                             "an application injects `run_config` and `global_state`, and \
                              not `{}`",
-                            name.text()
+                            name.text.as_ref()
                         ),
                         "UNIT-14",
                     ));
@@ -303,22 +316,37 @@ impl<'a> Typer<'a> {
 
     /// `assert condition`, or `assert raises("code") { ... }` (TST-4,
     /// TST-10). TST-4: "Assert requires a wiring-time bool."
-    pub(super) fn assertion(&mut self, node: &SyntaxNode) -> Stmt {
-        let at = self.at(node);
-        let Some(asserted) = node.children().next() else {
+    pub(super) fn assertion(&mut self, node: &SourceUse) -> Stmt {
+        let at = node.at();
+        let Some(asserted) = node.operand(Operand::Sole) else {
             return self.unread(node);
         };
-        if asserted.kind() == SyntaxKind::RaisesAssertion {
+        if matches!(
+            asserted.term(),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Raises),
+                ..
+            }
+        ) {
             // TST-11: "The block has ordinary lexical test scope". Its
             // code is the phase pass's to check: it is read here as it
             // is written, a string literal between the parentheses.
             let code = asserted
-                .children()
-                .find(|part| part.kind() == SyntaxKind::Literal)
-                .and_then(|literal| tokens(&literal).next())
-                .filter(|token| token.kind() == SyntaxKind::Str)
-                .and_then(|token| decode_string(token.text()).ok());
-            let body = self.loop_body(child(&asserted, SyntaxKind::Block).as_ref());
+                .operand(Operand::Code)
+                .filter(SourceUse::literal)
+                .and_then(|literal| {
+                    literal
+                        .tokens()
+                        .next()
+                        .filter(|token| token.is_string())
+                        .and_then(|token| decode_string(&token.text).ok())
+                });
+            let body = self.loop_body(
+                asserted
+                    .operand(Operand::Body)
+                    .filter(SourceUse::block)
+                    .as_ref(),
+            );
             return Stmt::AssertRaises { code, body, at };
         }
         let condition = self.expression(&asserted, Some(&BOOL));
@@ -359,12 +387,15 @@ impl<'a> Typer<'a> {
 
     /// True when the expression at `node` is one that gives a trace:
     /// an `eval`, or a local one is bound to, in parentheses or not.
-    pub(super) fn gives_trace(&self, node: &SyntaxNode) -> bool {
+    pub(super) fn gives_trace(&self, node: &SourceUse) -> bool {
         let node = &ungrouped(node.clone());
-        match node.kind() {
-            SyntaxKind::EvalExpr | SyntaxKind::RunExpr => true,
-            SyntaxKind::NameExpr => self
-                .local_of(node)
+        match node.term() {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Eval | Primitive::Run),
+                ..
+            } => true,
+            _ if node.is_name() => self
+                .source_local(node)
                 .is_some_and(|local| matches!(self.flow.locals[local].ty, Type::Trace { .. })),
             _ => false,
         }
@@ -378,8 +409,8 @@ impl<'a> Typer<'a> {
     pub(super) fn trace_comparison(
         &mut self,
         operator: BinaryOperator,
-        left: &SyntaxNode,
-        right: &SyntaxNode,
+        left: &SourceUse,
+        right: &SourceUse,
     ) -> (ExprKind, Type) {
         // The operands are read in the order written (EXPR-13): a block
         // in one may assign what the other reads (CTRL-10). Where only
@@ -447,7 +478,7 @@ impl<'a> Typer<'a> {
     /// statements rejects at its word. This includes every function body
     /// and declaration expression; a test's own statement blocks remain
     /// with [`Typer::eval`].
-    pub(super) fn run_outside_own_statements(&mut self, node: &SyntaxNode) -> (ExprKind, Type) {
+    pub(super) fn run_outside_own_statements(&mut self, node: &SourceUse) -> (ExprKind, Type) {
         report_run_outside_own_statements(node, self.env.file, self.results.diagnostics);
         (ExprKind::Unread, Type::Unknown)
     }
@@ -482,13 +513,13 @@ impl<'a> Typer<'a> {
     /// The configuration is read first, as it is written (EXPR-13), and
     /// then the call, as any call of its function is, with a trace
     /// expected of each temporal parameter.
-    pub(super) fn eval(&mut self, node: &SyntaxNode) -> (ExprKind, Type) {
-        let at = self.at(node);
-        let real_time = node.kind() == SyntaxKind::RunExpr;
+    pub(super) fn eval(&mut self, node: &SourceUse) -> (ExprKind, Type) {
+        let at = node.at();
+        let real_time = node.real_time();
         if real_time && !self.env.integration() {
             // "the word": the first token of the form.
-            let word = match node.first_token() {
-                Some(word) => Location::new(self.env.file, word.span()),
+            let word = match node.tokens().next() {
+                Some(word) => Location::new(self.env.file, word.span),
                 None => at,
             };
             self.results.diagnostics.emit(
@@ -505,10 +536,7 @@ impl<'a> Typer<'a> {
                 ),
             );
         }
-        let config = match child(node, SyntaxKind::OperatorConfig) {
-            Some(braces) => self.run_configuration(&braces),
-            None => Vec::new(),
-        };
+        let config = self.run_configuration(node.configuration());
         let inherited = self.injected_run_config();
         // The parser has reported a form with no call.
         let Some(target) = run_target(node) else {
@@ -517,7 +545,7 @@ impl<'a> Typer<'a> {
         let called = self.call_taken(&target);
         let function = called
             .as_ref()
-            .and_then(|called| self.evaluated(&called.name));
+            .and_then(|called| self.evaluated(&called.reference));
         let (Some(called), Some((module, declaration))) = (called.clone(), function) else {
             // A call of a name nothing binds is left for the prelude,
             // and is not judged (ERR-9).
@@ -526,7 +554,7 @@ impl<'a> Typer<'a> {
                     error(
                         Category::Type,
                         codes::EVAL_TARGET,
-                        self.at(&target),
+                        target.at(),
                         "an eval takes a call of a module function or a helper of this test"
                             .to_string(),
                         "TST-5",
@@ -537,7 +565,7 @@ impl<'a> Typer<'a> {
             // What the call was given is read all the same, with
             // nothing expected of it.
             return match &called {
-                Some(called) => self.unread_call(&self.application(&called.arguments)),
+                Some(called) => self.unread_call(&called.arguments),
                 None => (ExprKind::Unread, Type::Unknown),
             };
         };
@@ -551,15 +579,15 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::EVAL_TARGET,
-                self.at(&target),
+                target.at(),
                 format!(
                     "`{}` has a `var` parameter, and is no target of an eval",
-                    called.name.text()
+                    called.name.text.as_ref()
                 ),
                 "FN-15",
             ));
             // Nothing more is reported of the call (ERR-9).
-            return self.unread_call(&self.application(&called.arguments));
+            return self.unread_call(&called.arguments);
         }
         let name = called.name.clone();
         // TST-5: the call an eval takes is composition's: "Composition
@@ -573,8 +601,8 @@ impl<'a> Typer<'a> {
             true,
             |typer| {
                 typer.call_function(
-                    &crate::body::TokenSite::of(&called.name),
-                    &typer.application(&called.arguments),
+                    &called.name,
+                    &called.arguments,
                     (module, declaration),
                     None,
                     called.generics,
@@ -623,14 +651,14 @@ impl<'a> Typer<'a> {
         if !has_result {
             // "Its eval stands as a statement and has no value". One in
             // parentheses is the same statement (EXPR-1).
-            let mut holder = node.parent();
-            while let Some(parent) = holder
-                .as_ref()
-                .filter(|parent| parent.kind() == SyntaxKind::ParenExpr)
-            {
-                holder = parent.parent();
-            }
-            let statement = holder.is_some_and(|parent| parent.kind() == SyntaxKind::ExprStmt);
+            // TST-8: parentheses do not change the enclosing statement.
+            let statement = node
+                .body()
+                .parents
+                .holder(node.used.term)
+                .is_some_and(|(_, site)| {
+                    node.body().origin(site).form == crate::body::WrittenForm::Expr
+                });
             if !statement {
                 self.results.diagnostics.emit(
                     error(
@@ -639,7 +667,7 @@ impl<'a> Typer<'a> {
                         at,
                         format!(
                             "`{}` has no result, so this eval has no value to bind or compare",
-                            name.text()
+                            name.text.as_ref()
                         ),
                         "TST-8",
                     )
@@ -697,54 +725,42 @@ impl<'a> Typer<'a> {
     /// GEN-14: `name<...>(...)` the parser left undecided is the call
     /// too, where the resolver decided it is one. `None` for anything
     /// else.
-    fn call_taken(&self, target: &SyntaxNode) -> Option<Called<'a>> {
-        let target_at = self.at(target);
-        let generic = match target.kind() {
-            SyntaxKind::TypedConstructor => true,
-            SyntaxKind::UndecidedConstructor => self
-                .env
-                .module
-                .decisions
-                .iter()
-                .any(|decision| decision.at == target_at && decision.constructor == Some(true)),
-            _ => false,
+    fn call_taken(&self, target: &SourceUse) -> Option<Called<'a>> {
+        target.list_site()?;
+        let (reference, generics) = if let Some(callee) = target.callee().filter(SourceUse::is_name)
+        {
+            (callee, None)
+        } else {
+            let construction = target.construction();
+            if !target.direct()
+                || target.callee().is_some()
+                || !matches!(
+                    construction.term(),
+                    Term::Apply {
+                        head: Head::Callable(_),
+                        ..
+                    }
+                )
+                || (matches!(target.term(), Term::Select { .. })
+                    && self.env.module.decided(target.owner, target.used) != Some(true))
+            {
+                return None;
+            }
+            (target.clone(), self.env.call_of(target.owner, target.used))
         };
-        let arguments = child(target, SyntaxKind::ArgList)?;
-        match target.kind() {
-            SyntaxKind::CallExpr => {
-                let callee = target
-                    .children()
-                    .next()
-                    .filter(|callee| callee.kind() == SyntaxKind::NameExpr)?;
-                Some(Called {
-                    name: name_token(&callee)?,
-                    arguments,
-                    generics: None,
-                })
-            }
-            _ if generic => {
-                // As `typed_constructor` finds them: the generic
-                // arguments are recorded where the whole name starts.
-                let name = name_token(target)?;
-                let start = match child(target, SyntaxKind::QualifiedName) {
-                    Some(qualified) => qualified.span().start,
-                    None => name.span().start,
-                };
-                Some(Called {
-                    name,
-                    arguments,
-                    generics: self.env.calls.get(&(self.env.file, start)).copied(),
-                })
-            }
-            _ => None,
-        }
+        Some(Called {
+            name: reference.name()?,
+            reference,
+            arguments: target.construction(),
+            generics,
+        })
     }
 
     /// The function `name` stands for where it is evaluated or run: a
     /// module function or a helper of the test. FN-4: "Composition and eval
     /// choose the temporal definition if one exists".
-    fn evaluated(&self, name: &SyntaxToken) -> Option<(usize, usize)> {
-        let (module, declarations) = self.declarations(name)?;
+    fn evaluated(&self, reference: &SourceUse) -> Option<(usize, usize)> {
+        let (module, declarations) = self.named_declarations(reference)?;
         let kind_of =
             |declaration: usize| self.env.program.modules[module].declarations[declaration].kind;
         let of_role = |role: Role| {
@@ -764,12 +780,7 @@ impl<'a> Typer<'a> {
     /// True for a call of a name nothing binds, which is left for the
     /// prelude and not judged (ERR-9).
     fn unbound(&self, called: Option<&Called<'a>>) -> bool {
-        called.is_some_and(|called| {
-            !self
-                .env
-                .bindings
-                .contains_key(&(self.env.file, called.name.span().start))
-        })
+        called.is_some_and(|called| self.binding(&called.reference).is_none())
     }
 
     /// An application's run statement (RUN-1): "its run statement is
@@ -812,17 +823,18 @@ impl<'a> Typer<'a> {
         let form = self
             .env
             .declaration
-            .syntax
-            .syntax_node()
-            .children()
-            .next()?;
-        let at = self.at(&form);
-        let real_time = form.kind() == SyntaxKind::RunExpr;
-        if let Some(braces) = child(&form, SyntaxKind::OperatorConfig) {
-            let brace = match braces.first_token() {
-                Some(brace) => Location::new(self.env.file, brace.span()),
-                None => self.at(&braces),
-            };
+            .source_root(self.env.program, Slot::Body)?;
+        let at = form.at();
+        let real_time = form.real_time();
+        if let Some(&site) = form.body().run_configurations.get(&form.used.term) {
+            let braces = form.body().origin(site);
+            let brace = Location::new(
+                self.env.file,
+                braces
+                    .tokens
+                    .first()
+                    .map_or(braces.span, |(_, token)| token.span),
+            );
             self.results.diagnostics.emit(
                 error(
                     Category::Phase,
@@ -844,7 +856,7 @@ impl<'a> Typer<'a> {
         let called = self.call_taken(&target);
         let function = called
             .as_ref()
-            .and_then(|called| self.evaluated(&called.name));
+            .and_then(|called| self.evaluated(&called.reference));
         // "An entry is a temporal function with no temporal
         // parameters." A signature not read is not judged.
         let entry = function.filter(|&(module, declaration)| {
@@ -862,8 +874,8 @@ impl<'a> Typer<'a> {
         let (kind, ty) = match (&called, entry) {
             (Some(called), Some(entry)) => {
                 let read = self.call_function(
-                    &crate::body::TokenSite::of(&called.name),
-                    &self.application(&called.arguments),
+                    &called.name,
+                    &called.arguments,
                     entry,
                     None,
                     called.generics,
@@ -879,7 +891,7 @@ impl<'a> Typer<'a> {
                         error(
                             Category::Type,
                             codes::RUN_ENTRY,
-                            self.at(&target),
+                            target.at(),
                             "a run statement's call is of an entry, and this is none".to_string(),
                             "RUN-1",
                         )
@@ -889,7 +901,7 @@ impl<'a> Typer<'a> {
                 // What the call was given is read all the same, with
                 // nothing expected of it.
                 match &called {
-                    Some(called) => self.unread_call(&self.application(&called.arguments)),
+                    Some(called) => self.unread_call(&called.arguments),
                     None => (ExprKind::Unread, Type::Unknown),
                 }
             }
@@ -897,7 +909,7 @@ impl<'a> Typer<'a> {
         let call = Expr {
             kind,
             ty,
-            at: self.at(&target),
+            at: target.at(),
             category: ValueCategory::Unsettled,
         };
         Some(Run {
@@ -938,10 +950,8 @@ impl<'a> Typer<'a> {
     /// TST-5: "Each cell is one cycle's publication". TST-7: "Timed
     /// entries use duration offsets from run start or absolute datetime
     /// keys. Keys strictly increase; no `_` occurs in timed traces."
-    pub(super) fn trace(&mut self, items: &[SyntaxNode], cell: &Type) -> (ExprKind, Type) {
-        let timed = items
-            .iter()
-            .any(|item| item.kind() == SyntaxKind::SequencePair);
+    pub(super) fn trace(&mut self, items: &[SourceUse], cell: &Type) -> (ExprKind, Type) {
+        let timed = items.iter().any(|item| item.direct() && item.view().pair());
         let mut cells = Vec::new();
         // The kind of key a timed trace has, and its last constant key.
         let mut key: Option<Scalar> = None;
@@ -949,11 +959,12 @@ impl<'a> Typer<'a> {
         for item in items {
             let (time, value) = if timed {
                 // A value among pairs has been reported by the parser.
-                let mut parts = item.children();
-                let (Some(time), Some(value)) = (parts.next(), parts.next()) else {
+                let (Some(time), Some(value)) =
+                    (item.operand(Operand::Key), item.operand(Operand::Value))
+                else {
                     continue;
                 };
-                if item.kind() != SyntaxKind::SequencePair {
+                if !item.direct() || !item.view().pair() {
                     continue;
                 }
                 (Some(time), value)
@@ -961,7 +972,7 @@ impl<'a> Typer<'a> {
                 (None, item.clone())
             };
             let time = time.and_then(|time| self.trace_time(&time, &mut key, &mut last));
-            let value = if value.kind() == SyntaxKind::Hole {
+            let value = if value.hole() {
                 if timed {
                     self.placeholder(
                         &value,
@@ -991,7 +1002,7 @@ impl<'a> Typer<'a> {
                     Some(Expr {
                         kind: ExprKind::Literal(Value::Null),
                         ty: cell.clone(),
-                        at: self.at(&value),
+                        at: value.at(),
                         category: ValueCategory::Unsettled,
                     })
                 } else if let Type::Delta(of) = cell
@@ -1077,11 +1088,11 @@ impl<'a> Typer<'a> {
     /// last constant key.
     fn trace_time(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         key: &mut Option<Scalar>,
         last: &mut Option<i128>,
     ) -> Option<Expr> {
-        if node.kind() == SyntaxKind::Hole {
+        if node.hole() {
             self.placeholder(
                 node,
                 "a timed trace has no `_`: each entry has the time it is published at",
@@ -1126,7 +1137,7 @@ impl<'a> Typer<'a> {
         // TST-7: "Keys strictly increase". Compare absolute keys by their
         // UTC instant (TYPE-2), using the same normalization as constants.
         // A mixed key type is already reported above and has no order here.
-        let now = match self.read_constant(node, None) {
+        let now = match self.source_constant(node, None) {
             Ok(ConstantValue::Duration(now)) if *key == Some(Scalar::Duration) => {
                 Some(i128::from(now))
             }
@@ -1155,11 +1166,11 @@ impl<'a> Typer<'a> {
     }
 
     /// Reports a `_` where none stands (EXPR-8, TST-7).
-    pub(super) fn placeholder(&mut self, hole: &SyntaxNode, message: &str, rule: &'static str) {
+    pub(super) fn placeholder(&mut self, hole: &SourceUse, message: &str, rule: &'static str) {
         self.results.diagnostics.emit(error(
             Category::Type,
             codes::TRACE_PLACEHOLDER,
-            self.at(hole),
+            hole.at(),
             message.to_string(),
             rule,
         ));
@@ -1169,9 +1180,24 @@ impl<'a> Typer<'a> {
 /// The call an `eval` or a `run` takes, `form` being the `EvalExpr` or
 /// the `RunExpr`: its one node but the configuration (`run_target` in
 /// the grammar). `None` where the parser found none.
-fn run_target(form: &SyntaxNode) -> Option<SyntaxNode> {
-    form.children()
-        .find(|part| part.kind() != SyntaxKind::OperatorConfig)
+fn run_target(form: &SourceUse) -> Option<SourceUse> {
+    form.operand(Operand::Target)
+}
+impl SourceUse {
+    /// RUN-3: real-time execution as opposed to simulated evaluation.
+    fn real_time(&self) -> bool {
+        matches!(
+            self.term(),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Run),
+                ..
+            }
+        )
+    }
+    /// TST-7: an absent publication.
+    pub(super) fn hole(&self) -> bool {
+        self.direct() && matches!(self.term(), Term::Atom(Literal::Absent))
+    }
 }
 
 /// TST-16: "A trace given to a `const fn` is an ordinary value there:
